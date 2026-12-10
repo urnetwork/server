@@ -164,6 +164,7 @@ Usage:
     bringyourctl upgrade-plan --network_id=<network_id> [--days=<days>] [(--commit --expect=<digest>)]
     bringyourctl proxy parse-id <signed_proxy_id>
     bringyourctl proxy keygen
+    bringyourctl proxy openvpn-keygen
     bringyourctl proxy reset-client-ipv4
     bringyourctl proxy inspect <proxy_id>
     bringyourctl provider inspect --client_id=<client_id>
@@ -822,6 +823,8 @@ func main() {
 			proxyParseId(opts)
 		} else if keygen, _ := opts.Bool("keygen"); keygen {
 			proxyKeygen(opts)
+		} else if openVpnKeygen, _ := opts.Bool("openvpn-keygen"); openVpnKeygen {
+			proxyOpenVpnKeygen(opts)
 		} else if r, _ := opts.Bool("reset-client-ipv4"); r {
 			proxyResetClientIpv4(opts)
 		} else if inspect, _ := opts.Bool("inspect"); inspect {
@@ -2694,6 +2697,30 @@ func proxyKeygen(opts docopt.Opts) {
 		panic(err)
 	}
 	fmt.Printf("%s %s\n", privateKey, publicKey)
+}
+
+// Prints a new OpenVPN trust as the vault's two files: openvpn.yml, which the
+// proxy hosts and the api read, and openvpn_issuer.yml, the CA key, which only
+// the api needs (server proxy/OPENVPN.md).
+func proxyOpenVpnKeygen(opts docopt.Opts) {
+	now := time.Now()
+	caCert, caKey, err := proxy.GenerateOpenVpnCa("URnetwork OpenVPN CA", now.Add(-time.Hour), now.Add(model.OpenVpnCaValidity))
+	if err != nil {
+		panic(err)
+	}
+	serverCert, serverKey, err := proxy.IssueOpenVpnServerCertificate(caCert, caKey, now.Add(-time.Hour), now.Add(model.OpenVpnServerCertificateValidity))
+	if err != nil {
+		panic(err)
+	}
+	tlsCryptV2Key, err := proxy.GenerateOpenVpnTlsCryptV2ServerKey()
+	if err != nil {
+		panic(err)
+	}
+	openVpnYml, issuerYml, err := model.OpenVpnVaultFiles(caCert, caKey, serverCert, serverKey, tlsCryptV2Key.Pem())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("# openvpn.yml\n%s---\n# openvpn_issuer.yml\n%s", openVpnYml, issuerYml)
 }
 
 func proxyResetClientIpv4(opts docopt.Opts) {

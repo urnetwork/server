@@ -1,0 +1,360 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/proxy"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+)
+
+// The OpenVPN bridge on a proxy host: the profiles it takes from proxy client
+// deliveries and full syncs, and, with a real openvpn client in a linux
+// container, the tunnel through a ProxyDevice's source NAT.
+
+type openVpnTestPki struct {
+	// sets the bridge's trust
+	apply  func(*proxy.OpenVpnProxySettings)
+	issuer *proxy.OpenVpnIssuer
+}
+
+func newOpenVpnTestPki(t testing.TB) *openVpnTestPki {
+	t.Helper()
+	now := time.Now()
+	caCert, caKey, err := proxy.GenerateOpenVpnCa("URnetwork OpenVPN test CA", now.Add(-time.Hour), now.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert, serverKey, err := proxy.IssueOpenVpnServerCertificate(caCert, caKey, now.Add(-time.Hour), now.Add(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsCryptV2Key, err := proxy.GenerateOpenVpnTlsCryptV2ServerKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, clientCas, serverKeys, _, err := proxy.OpenVpnServerTrust(caCert, serverCert, serverKey, tlsCryptV2Key.Pem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := proxy.NewOpenVpnIssuer(caCert, caKey, tlsCryptV2Key.Pem(), proxy.OpenVpnProfileTls{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &openVpnTestPki{
+		apply: func(settings *proxy.OpenVpnProxySettings) {
+			settings.Certificate = certificate
+			settings.ClientCas = clientCas
+			settings.TlsCryptV2ServerKeys = serverKeys
+		},
+		issuer: issuer,
+	}
+}
+
+func newOpenVpnTestServer(t testing.TB, pki *openVpnTestPki) *openVpnServer {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	settings := proxy.DefaultOpenVpnProxySettings()
+	pki.apply(settings)
+	settings.Log = connect.NewNoopLogger()
+	return &openVpnServer{
+		ctx:          ctx,
+		openVpnProxy: proxy.NewOpenVpnProxy(ctx, settings),
+		views:        map[server.Id]openVpnProxyView{},
+	}
+}
+
+func openVpnTestProfileKey(profileId server.Id, expireTime *time.Time) *model.ProxyOpenVpnProfileKey {
+	return &model.ProxyOpenVpnProfileKey{
+		ProfileId:  profileId,
+		Transport:  proxy.OpenVpnTransportUdp,
+		CreateTime: time.Now(),
+		ExpireTime: expireTime,
+	}
+}
+
+// A delivery adds a proxy's profiles; a newer read that no longer lists one
+// revokes it; an older read changes nothing; a full sync removes the profiles
+// of proxies it does not hold.
+func TestOpenVpnServerFollowsDeliveries(t *testing.T) {
+	pki := newOpenVpnTestPki(t)
+	s := newOpenVpnTestServer(t, pki)
+	proxyId := server.NewId()
+	otherProxyId := server.NewId()
+	first, second, other := server.NewId(), server.NewId(), server.NewId()
+	readTime := time.Now()
+	proxyClient := func(proxyId server.Id, readTime time.Time, profiles ...*model.ProxyOpenVpnProfileKey) *model.ProxyClient {
+		return model.Testing_NewProxyClientWithOpenVpnProfiles(model.ProxyClient{ProxyId: proxyId}, readTime, profiles...)
+	}
+
+	connect.AssertEqual(t, s.AddProxyClients(
+		proxyClient(proxyId, readTime, openVpnTestProfileKey(first, nil)),
+		proxyClient(otherProxyId, readTime, openVpnTestProfileKey(other, nil)),
+	), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
+
+	// a new profile; the first goes on until its expire time
+	expire := time.Now().Add(time.Hour)
+	readTime = readTime.Add(time.Second)
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(proxyId, readTime,
+		openVpnTestProfileKey(second, nil),
+		openVpnTestProfileKey(first, &expire),
+	)), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 3)
+
+	// an older read, as a warmup that raced the change, changes nothing
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(proxyId, readTime.Add(-time.Minute))), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 3)
+
+	// the first revoked
+	readTime = readTime.Add(time.Second)
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(proxyId, readTime, openVpnTestProfileKey(second, nil))), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
+
+	// an expired profile is not added
+	past := time.Now().Add(-time.Minute)
+	readTime = readTime.Add(time.Second)
+	connect.AssertEqual(t, s.AddProxyClients(proxyClient(proxyId, readTime,
+		openVpnTestProfileKey(second, nil),
+		openVpnTestProfileKey(first, &past),
+	)), nil)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
+
+	// a full sync without the other proxy removes its profile; an empty full
+	// set removes nothing
+	syncStart := time.Now().Add(time.Second)
+	s.SyncProxyClients([]*model.ProxyClient{proxyClient(proxyId, syncStart, openVpnTestProfileKey(second, nil))}, syncStart)
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+	s.SyncProxyClients(nil, syncStart.Add(time.Second))
+	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
+}
+
+// The device of an OpenVPN session is a ProxyDevice with a NAT address: its
+// egress is captured where a provider would get it, and it answers ICMP echo
+// requests to their senders, as a provider's host would.
+type openVpnTestDevice struct {
+	device *ProxyDevice
+	lock   sync.Mutex
+	egress [][]byte
+}
+
+type openVpnTestDeviceState struct{}
+
+func (openVpnTestDeviceState) GetWindowStatus() *sdk.WindowStatus { return &sdk.WindowStatus{} }
+func (openVpnTestDeviceState) AddWindowStatusChangeListener(sdk.WindowStatusChangeListener) sdk.Sub {
+	return openVpnTestSub{}
+}
+func (openVpnTestDeviceState) GetDone() bool { return false }
+
+type openVpnTestSub struct{}
+
+func (openVpnTestSub) Close() {}
+
+func newOpenVpnTestDevice(t *testing.T) *openVpnTestDevice {
+	t.Helper()
+	device := natTestDevice(t, true, netip.Addr{})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	device.ctx = ctx
+	device.cancel = cancel
+	device.deviceState = openVpnTestDeviceState{}
+	d := &openVpnTestDevice{device: device}
+	device.sendOwnedPacketForTest = func(packet []byte) bool {
+		d.lock.Lock()
+		d.egress = append(d.egress, bytes.Clone(packet))
+		d.lock.Unlock()
+		if reply := openVpnTestEchoReply(packet); reply != nil {
+			go device.deliverReturnPackets([][]byte{connect.MessagePoolCopy(reply)})
+		}
+		connect.MessagePoolReturn(packet)
+		return true
+	}
+	return d
+}
+
+func (self *openVpnTestDevice) egressPackets() [][]byte {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return append([][]byte(nil), self.egress...)
+}
+
+func openVpnTestEchoReply(packet []byte) []byte {
+	if len(packet) < 28 || packet[0] != 0x45 || packet[9] != 1 || packet[20] != 8 {
+		return nil
+	}
+	reply := bytes.Clone(packet)
+	copy(reply[12:16], packet[16:20])
+	copy(reply[16:20], packet[12:16])
+	reply[20] = 0
+	binary.BigEndian.PutUint16(reply[22:24], 0)
+	binary.BigEndian.PutUint16(reply[22:24], natTestChecksum(reply[20:]))
+	binary.BigEndian.PutUint16(reply[10:12], 0)
+	binary.BigEndian.PutUint16(reply[10:12], natTestChecksum(reply[:20]))
+	return reply
+}
+
+// A real openvpn client in a linux container pings through the bridge into a
+// ProxyDevice. What the device sends on, where a provider gets it, comes from
+// the device's NAT address and never from the tunnel address the client was
+// given; the replies come back through the NAT to the client. This is the hook
+// the privacy NAT changes: whatever address the device's NAT holds, the
+// OpenVPN path uses it. Needs docker: OPENVPN_DOCKER_TEST=1, and the image of
+// the proxy repo's openvpn_docker_test.go (OPENVPN_DOCKER_IMAGE).
+func TestOpenVpnTrafficGoesThroughTheDeviceNat(t *testing.T) {
+	if os.Getenv("OPENVPN_DOCKER_TEST") == "" {
+		t.Skip("set OPENVPN_DOCKER_TEST=1 to run openvpn in a linux container")
+	}
+	docker, err := exec.LookPath("docker")
+	if err != nil {
+		t.Skip("no docker")
+	}
+	image := os.Getenv("OPENVPN_DOCKER_IMAGE")
+	if image == "" {
+		image = "urnetwork-openvpn-test:alpine-3.23"
+	}
+	for _, transport := range []string{proxy.OpenVpnTransportUdp, proxy.OpenVpnTransportTcp} {
+		t.Run(transport, func(t *testing.T) {
+			pki := newOpenVpnTestPki(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			settings := proxy.DefaultOpenVpnProxySettings()
+			pki.apply(settings)
+			settings.Log = connect.NewNoopLogger()
+			bridge := proxy.NewOpenVpnProxy(ctx, settings)
+			udp4, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tcp4, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { _ = bridge.Serve([]*net.UDPConn{udp4}, []net.Listener{tcp4}) }()
+			defer bridge.Close()
+			port := udp4.LocalAddr().(*net.UDPAddr).Port
+			if transport == proxy.OpenVpnTransportTcp {
+				port = tcp4.Addr().(*net.TCPAddr).Port
+			}
+
+			device := newOpenVpnTestDevice(t)
+			profileId := server.NewId()
+			profile, err := pki.issuer.IssueProfile(proxy.OpenVpnProfileId(profileId.Bytes()), "ovpn-test-host", port, transport, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bridge.AddClients(&proxy.OpenVpnClient{
+				ProfileId:         proxy.OpenVpnProfileId(profileId.Bytes()),
+				CertificateSha256: profile.CertificateSha256,
+				ProxyKey:          "proxy",
+				Tun: func() (proxy.WgTun, error) {
+					return device.device, nil
+				},
+			})
+
+			output := runOpenVpnTestContainer(t, docker, image, profile.Ovpn)
+			if !strings.Contains(output, "PING_OK") {
+				t.Fatalf("no echo through the tunnel and the device:\n%s", output)
+			}
+			natAddr, clientAddr, active := device.device.natAddrs()
+			tunAddr := strings.TrimSuffix(openVpnTestLine(output, "TUN_ADDR"), "/30")
+			if !natAddr.IsValid() || natAddr.String() == tunAddr {
+				t.Fatalf("nat %s, tunnel %s", natAddr, tunAddr)
+			}
+			echoes := 0
+			for _, packet := range device.egressPackets() {
+				source := netip.AddrFrom4([4]byte(packet[12:16]))
+				if source != natAddr {
+					t.Fatalf("a packet from %s reached a provider; the nat address is %s, the tunnel address %s (attached %s, nat active %t)",
+						source, natAddr, tunAddr, clientAddr, active)
+				}
+				if packet[9] == 1 && netip.AddrFrom4([4]byte(packet[16:20])) == netip.MustParseAddr("203.0.113.7") {
+					echoes += 1
+				}
+			}
+			if echoes < 3 {
+				t.Fatalf("%d echo requests reached a provider:\n%s", echoes, output)
+			}
+		})
+	}
+}
+
+const openVpnTestHost = "ovpn-test-host"
+
+func runOpenVpnTestContainer(t *testing.T, docker string, image string, ovpn string) string {
+	t.Helper()
+	hostsOut, err := exec.Command(docker, "run", "--rm", "--add-host", openVpnTestHost+":host-gateway", image, "cat", "/etc/hosts").CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker: %v %s", err, hostsOut)
+	}
+	hostIpv4 := ""
+	for _, line := range strings.Split(string(hostsOut), "\n") {
+		fields := strings.Fields(line)
+		if 2 <= len(fields) && fields[1] == openVpnTestHost {
+			if addr, err := netip.ParseAddr(fields[0]); err == nil && addr.Is4() {
+				hostIpv4 = addr.String()
+			}
+		}
+	}
+	if hostIpv4 == "" {
+		t.Fatalf("no ipv4 host-gateway:\n%s", hostsOut)
+	}
+	script := `
+cat > /tmp/client.ovpn
+openvpn --config /tmp/client.ovpn --verb 3 > /tmp/client.log 2>&1 &
+pid=$!
+for i in $(seq 1 80); do
+  grep -q "Initialization Sequence Completed" /tmp/client.log && break
+  sleep 0.25
+done
+ip -4 addr show tun0 2>/dev/null | sed -n 's/.*inet \([0-9.\/]*\).*/TUN_ADDR \1/p'
+if ping -c 3 -W 2 203.0.113.7 > /tmp/ping.log 2>&1; then echo PING_OK; else echo PING_FAIL; fi
+kill -TERM $pid
+wait $pid
+sed 's/^/LOG /' /tmp/client.log
+`
+	cmd := exec.Command(docker, "run", "--rm", "-i",
+		"--cap-add", "NET_ADMIN",
+		"--device", "/dev/net/tun",
+		"--add-host", openVpnTestHost+":"+hostIpv4,
+		image, "sh", "-c", script,
+	)
+	cmd.Stdin = strings.NewReader(ovpn)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(90 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatalf("the container did not finish:\n%s", out.String())
+	}
+	return out.String()
+}
+
+func openVpnTestLine(output string, prefix string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.HasPrefix(line, prefix+" ") {
+			return strings.TrimPrefix(line, prefix+" ")
+		}
+	}
+	return fmt.Sprintf("(no %s)", prefix)
+}

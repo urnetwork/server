@@ -1,0 +1,102 @@
+# OPENVPN: the OpenVPN bridge for Pro (2026-12-10)
+
+Stock OpenVPN clients (OpenVPN Connect, the `openvpn` command line client, routers)
+connect to a hosted proxy. Each client's tunnel goes into the proxy's hosted URnetwork
+device, exactly as a WireGuard peer's does, and its traffic leaves through the network's
+providers.
+
+The owner's decisions:
+- "Design and build an OpenVPN bridge for Pro as its own change".
+- "the openvpn bridge should be in proxy/openvpn.go similar to proxy/wg.go".
+- "we should do a minimal version of openvpn that only support the exact configuration of
+  profile we hand out. the openvpn profile should allow the user to choose tcp or udp as
+  their transport. we should lock in all the encryption options to the version we think is
+  strong enough."
+
+The api is specified for the ur.io/app UI in `~/Library/Caches/sidecar-6d/par/openvpn/API.md`.
+
+## No sealed session
+
+The OpenVPN tunnel ends on the proxy host, inside the operator, which translates OpenVPN
+into the network's own protocol. So the bridge has no sealed session and cannot have one,
+the same trade as the WireGuard bridge. The proxy host sees the client's traffic as the
+providers' exits do, and its plaintext where the client's own protocol is not encrypted.
+The apps and the SDK remain the most private path. Every surface that offers OpenVPN says
+so; the profile's first lines say it too.
+
+## Where the code is
+
+| Repo | File | What |
+|---|---|---|
+| proxy | `openvpn.go` | The bridge: settings, profiles, udp and tcp listeners, sessions, the tunnel handoff to the device |
+| proxy | `openvpn_session.go` | One session: tls-crypt-v2, the reliability layer, TLS 1.3, key method 2, push, the AEAD data channel |
+| proxy | `openvpn_tlscrypt.go`, `openvpn_packet.go` | tls-crypt and tls-crypt-v2 keys; the wire format |
+| proxy | `openvpn_profile.go` | Issuing profiles: CA, server certificate, client certificate, tls-crypt-v2 key, the `.ovpn` file |
+| server | `proxy/openvpn_server.go` | The bridge on a proxy host: vault trust, profile sync from proxy client deliveries, Pro check, metrics, capability |
+| server | `model/network_client_proxy_openvpn_model.go` | Profiles: create with a proxy, new, revoke, list, what hosts read |
+| server | `proxy_client_openvpn_profile_schema.go` | The `proxy_client_openvpn_profile` table |
+
+The protocol is our own Go, written from OpenVPN 2.6's sources and the wire protocol draft,
+not a port of them. No sound, maintained Go OpenVPN server exists: `ooni/minivpn` is a
+client, `sagernet/sing-openvpn` is GPL-2.0 at v0.1.0, `veepin` (v1.0.0, 2026-12-07) carries
+sixteen protocols and no audit. Running the OpenVPN daemon beside the proxy would mean C on the attack surface, a
+kernel tun forwarded into the device, and a second process to deploy. The bridge is
+in-process like the WireGuard bridge, memory safe, and speaks only what our profile uses.
+
+## Locked settings
+
+| Setting | Value |
+|---|---|
+| Control channel | TLS 1.3 only, crypto/tls |
+| Control channel wrapping | tls-crypt-v2, a key of each profile's own; its metadata names the profile |
+| Key exchange | X25519MLKEM768 when the client has it, else X25519 (openvpn.yml `key_exchange`) |
+| TLS 1.3 suite | any of TLS 1.3's AEAD suites; `tls13_cipher_suite: TLS_AES_256_GCM_SHA384` pins one |
+| Data channel | AES-256-GCM, P_DATA_V2 with a peer id |
+| Data channel keys | the TLS keying material exporter (`tls-ekm`): OpenVPN 2.6 or later |
+| Certificates | ECDSA P-256; the client's pinned by SHA-256 in the profile store |
+| Compression | none |
+| Tunnel | IPv4, a random /30 per session; `redirect-gateway def1`; DNS 1.1.1.1 |
+
+Refusals: a packet without a valid tls-crypt-v2 key of a held profile gets no answer, before
+any TLS work. TLS below 1.3 or a certificate we did not issue fails the handshake. A client
+that differs after TLS (another data cipher, compression, a username, too old for tls-ekm,
+no Pro) gets `AUTH_FAILED` with the reason and stops.
+
+The server never renegotiates. It follows the client's soft resets (hourly by default) and
+ends with `RESTART` a session whose newest key is over two hours old.
+
+IPv6 is neither carried nor blocked, as for the WireGuard profile: `block-ipv6` needs an
+IPv6 address on the tunnel, and OpenVPN 2.6 on Linux exits when it cannot set one.
+
+## The privacy NAT
+
+The bridge hands each session's tunnel to the device with `SetReceiveForAddress(addr,
+receive)` and its packets with `Send`, the WireGuard peer's calls. The device then rewrites
+the source to its NAT address on the way out and back on the way in (`natRewriteEgress`,
+`natRewriteReturn`), so no tunnel address reaches a provider. The bridge's address is drawn
+at random for each session, so it is not stable even before the rewrite.
+
+The privacy NAT change that lands first (one reserved list, a random pick per NAT) changes
+how a device chooses its NAT address. The OpenVPN path needs no change for it: it reaches
+the NAT only through the device. If that change moves the rewrite out of `ProxyDevice`, the
+one place to hook it is `OpenVpnProxy.attach` (proxy `openvpn.go`), which makes the device
+attachment, and `ovpnTunnel.fromClient`, which sends. `TestOpenVpnTrafficGoesThroughTheDeviceNat`
+(server `proxy/openvpn_server_test.go`) runs a real client through a real device and fails
+if any packet reaches a provider from an address other than the device's NAT address.
+
+## Ops
+
+1. **Vault `openvpn.yml`** (proxy hosts and api):
+   `ca_cert`, `server_cert`, `server_key`, `tls_crypt_v2_server_keys` (a list; the first
+   wraps new profiles' keys, any unwraps), and the owner's `key_exchange` and
+   `tls13_cipher_suite`.
+2. **Vault `openvpn_issuer.yml`** (api only): `ca_key`.
+3. Make them once with the proxy repo's `GenerateOpenVpnCa` (ECDSA P-256, 20 years),
+   `IssueOpenVpnServerCertificate` (named `urnetwork-openvpn`) and
+   `GenerateOpenVpnTlsCryptV2ServerKey`, or `openvpn --genkey tls-crypt-v2-server`.
+4. **services.yml**: a new version with port `8085` in the proxy's `ports` and
+   `8085: ovpn` in its `public_ports`. warp allocates each block's external port and
+   forwards it on udp and tcp; the router opens it.
+5. **proxy.yml**: each block's `ovpn: <external port>` beside its `wg`.
+6. **DNS**: none new; profiles name the proxy host as WireGuard configs do.
+7. Migrate (the new table), deploy the proxy, then the api.
