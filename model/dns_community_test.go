@@ -433,8 +433,8 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 }
 
 // A suspended Community zone keeps its flags with its rows: the refresh leaves it, a write the suspension refuses,
-// committed as a label's draw or a reclaim commits it, moves neither, and the pass counts it waiting; once restored,
-// with the rows it served before, the pass brings both to the verification.
+// committed as a label's draw or a reclaim commits it, moves neither, and the pass counts it waiting. A lift uses
+// current verification in the same journal write, whether verification was lost or gained during the suspension.
 func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -473,19 +473,115 @@ func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 		}
 		testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
 
+		beforeLift := testDnsRootSerial(t, ctx, root)
 		if err := Restore(ctx, networkId, ""); err != nil {
 			t.Fatal(err)
 		}
+		testDnsCommunityRequireFlags(t, ctx, root, networkId, false, false)
 		served := testDnsSnapshotRows(t, ctx, root)
-		testDnsEdgeServed(t, served, "*."+apex, true)
-		testDnsEdgeServed(t, served, apex, true)
+		testDnsEdgeServed(t, served, "*."+apex, false)
+		testDnsEdgeServed(t, served, apex, false)
+		journal := testDnsJournal(t, ctx, root, beforeLift)
+		if len(journal) != 1 {
+			t.Fatalf("an unverified lift wrote %d journal rows", len(journal))
+		}
+		if slices.ContainsFunc(journal[0].Upserts, func(set dnsservice.DnsRecordSet) bool {
+			return set.Kind == dnsservice.DnsRecordKindEdge
+		}) {
+			t.Fatal("an unverified lift journaled held edge addresses")
+		}
 		result, err = ReconcileDnsEdgeRecords(ctx, server.NowUtc(), nil, DefaultDnsEdgeRecordsReconcileSettings())
-		if err != nil || result.WriteCount != 1 || result.WaitingCount != 0 || result.FailedCount != 0 {
+		if err != nil || result.WriteCount != 0 || result.WaitingCount != 0 || result.FailedCount != 0 {
 			t.Fatalf("the pass once restored did %+v, %v", result, err)
 		}
+
+		if err := SuspendZone(ctx, networkId, "abuse", nil); err != nil {
+			t.Fatal(err)
+		}
+		testDnsSetPasswordAuthVerified(t, ctx, adminUserId, true)
+		if !UpdateNetworkVerified(ctx, networkId) {
+			t.Fatal("the network did not gain verification during the second suspension")
+		}
 		testDnsCommunityRequireFlags(t, ctx, root, networkId, false, false)
+		beforeLift = testDnsRootSerial(t, ctx, root)
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
 		served = testDnsSnapshotRows(t, ctx, root)
-		testDnsEdgeServed(t, served, "*."+apex, false)
+		testDnsEdgeServed(t, served, "*."+apex, true)
+		testDnsEdgeServed(t, served, apex, true)
+		journal = testDnsJournal(t, ctx, root, beforeLift)
+		if len(journal) != 1 {
+			t.Fatalf("a verified lift wrote %d journal rows", len(journal))
+		}
+		upserts := testDnsCommunityUpsertKeys(journal[0])
+		for _, key := range testDnsCommunityEdgeKeys(apex) {
+			if !slices.Contains(upserts, key) {
+				t.Errorf("a verified lift omitted %+v from its journal write", key)
+			}
+		}
+	})
+}
+
+func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		root := testDnsRoot(t, ctx)
+		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		userAddress := testDnsUserA(apex, "192.0.2.1")
+		if _, err := DnsWrite(ctx, &DnsWriteArgs{Root: root, NetworkId: networkId, Upserts: []dnsservice.DnsRecordSet{userAddress}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := SuspendZone(ctx, networkId, "abuse", nil); err != nil {
+			t.Fatal(err)
+		}
+		beforeLift := testDnsRootSerial(t, ctx, root)
+		if err := SetDnsRestoring(ctx, root, true); err != nil {
+			t.Fatal(err)
+		}
+		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		requireDnsSerial(t, ctx, root, beforeLift)
+		testDnsCommunityRequireFlags(t, ctx, root, networkId, true, true)
+		served := testDnsSnapshotRows(t, ctx, root)
+		for _, key := range testDnsCommunityEdgeKeys(apex) {
+			set, ok := served[key]
+			if key == userAddress.Key() {
+				if !ok || !dnsRecordSetsEqual(&set, &userAddress) {
+					t.Errorf("root restore changed the existing user address to %+v", set)
+				}
+				continue
+			}
+			if !ok || set.Kind != dnsservice.DnsRecordKindEdge || set.Ttl != dnsZoneTtl().Edge {
+				t.Errorf("root restore snapshot has %+v at %+v", set, key)
+			}
+		}
+	})
+}
+
+func TestDnsCommunityEdgeRecordsLiftKeepsGraceGrants(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer testDnsCommunityOn()()
+		root := testDnsRoot(t, ctx)
+		networkId, _, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		testDnsCommunityHead(ctx, networkId)
+		if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := SuspendZone(ctx, networkId, "abuse", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := Restore(ctx, networkId, ""); err != nil {
+			t.Fatal(err)
+		}
+		testDnsCommunityRequireFlags(t, ctx, root, networkId, true, false)
+		served := testDnsSnapshotRows(t, ctx, root)
+		testDnsEdgeServed(t, served, "*."+apex, true)
 		testDnsEdgeServed(t, served, apex, false)
 	})
 }

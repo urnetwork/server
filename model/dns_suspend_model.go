@@ -4,8 +4,8 @@ package model
 // plan-DNS-metadata-rows #5): SuspendZone, SuspendHost and Restore withhold a
 // network's records, MX included, and return them, each within one write plus
 // the TTL. The rows stay: a withheld row leaves the journal as a delete and
-// every snapshot, and Restore puts back exactly what was there, its copy rows
-// as the zone then needs them.
+// every snapshot. Restore puts back the records still due at the lift, with
+// copy rows and Community edge addresses recomputed for that same write.
 //
 //   - A zone suspension is network_dns_zone's reason and until, and a withheld
 //     owner at each of the zone's apexes, its label and each live alias, so a
@@ -116,6 +116,7 @@ func SuspendHost(ctx context.Context, networkId server.Id, host string) error {
 
 // Returns what a suspension withheld: the zone's for host "", else that host's.
 // A zone still suspended keeps a lifted host's rows withheld until it lifts too.
+// A Community zone's edge addresses follow its verification at the lift.
 func Restore(ctx context.Context, networkId server.Id, host string) error {
 	if host == "" {
 		return changeDnsSuspension(ctx, networkId, func(suspension *dnsSuspension) {
@@ -352,6 +353,31 @@ func planDnsSuspensionRows(stored []*dnsStoredRow, apexes []string, before *dnsS
 	return rows
 }
 
+// Applies D-DNS-13 to the label's apex and wildcard before planning copy rows.
+// Existing user records and records at other owners keep their restore behavior.
+func (self *dnsSuspensionRows) reconcileCommunityEdge(apex string, stored []*dnsStoredRow, verified bool) {
+	ttl := dnsZoneTtl().Edge
+	edgeRows := append(dnsSystemEdgeRows(apex, ttl), dnsSystemEdgeRows("*."+apex, ttl)...)
+	for _, set := range edgeRows {
+		row := dnsZoneRowAt(stored, set.Owner, set.Type)
+		switch {
+		case verified && row == nil:
+			self.upserts = append(self.upserts, set)
+			self.served = append(self.served, set)
+		case !verified && row != nil && row.set.Kind == dnsservice.DnsRecordKindEdge:
+			key := set.Key()
+			matches := func(candidate dnsservice.DnsRecordSet) bool { return candidate.Key() == key }
+			self.served = slices.DeleteFunc(self.served, matches)
+			if row.withheld {
+				self.upserts = slices.DeleteFunc(self.upserts, matches)
+				self.quietDeletes = append(self.quietDeletes, key)
+			} else {
+				self.deletes = append(self.deletes, key)
+			}
+		}
+	}
+}
+
 // Adds the copy rows what edges serve once the change commits needs, as every
 // writer plans them (dnsservice.PlanCopyRows; QD-1190), apexes being the
 // zone's: at and below a withheld owner nothing, and above one what its
@@ -391,8 +417,8 @@ func (self *dnsSuspensionRows) planCopies(apexes []string) {
 // the visible rows it leaves and the copy rows they need, diffed against what
 // edges hold now.
 func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, change func(suspension *dnsSuspension)) error {
-	now := server.NowUtc()
 	lockDnsZoneInTx(ctx, tx, root, networkId)
+	now := server.NowUtc()
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -411,6 +437,13 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 	visible := dnsSuspensionVisible(suspension, apexes)
 
 	rows := planDnsSuspensionRows(stored, apexes, before, suspension)
+	var communityVerified *bool
+	if before.zoneSuspended && !suspension.zoneSuspended && len(apexes) > 0 && networkId != (server.Id{}) &&
+		isDnsCommunityNetworkWithQuery(ctx, tx, networkId) {
+		verified := isNetworkVerifiedWithQuery(ctx, tx, networkId, now)
+		communityVerified = &verified
+		rows.reconcileCommunityEdge(apexes[0], stored, verified)
+	}
 	rows.planCopies(apexes)
 	upserts := rows.upserts
 	deletes := rows.deletes
@@ -459,14 +492,18 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 		if restoring && visible(&set) {
 			withheldTime = nil
 		}
+		rdata := set.Rdata
+		if rdata == nil {
+			rdata = []string{}
+		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO network_dns_record (root, owner, rrtype, network_id, kind, ttl, rdata, create_time, withheld_time)
-				VALUES ($1, $2, $3, $4, $5, 0, '{}', $6, $7)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 				ON CONFLICT (root, owner, rrtype) DO UPDATE SET withheld_time = EXCLUDED.withheld_time
 			`,
-			root, set.Owner, int32(set.Type), networkId, string(set.Kind), now, withheldTime,
+			root, set.Owner, int32(set.Type), networkId, string(set.Kind), int64(set.Ttl), rdata, now, withheldTime,
 		))
 	}
 	for _, key := range quietDeletes {
@@ -484,11 +521,17 @@ func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, n
 	}
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE network_dns_zone SET suspend_reason = $3, suspend_until = $4 WHERE root = $1 AND network_id = $2`,
+		`
+			UPDATE network_dns_zone SET
+				suspend_reason = $3, suspend_until = $4,
+				edge_wildcard = COALESCE($5, edge_wildcard), edge_apex = COALESCE($5, edge_apex)
+			WHERE root = $1 AND network_id = $2
+		`,
 		root,
 		networkId,
 		reasonColumn,
 		suspension.until,
+		communityVerified,
 	))
 	if 0 < mapSerial {
 		touchDnsLabelMapInTx(ctx, tx, root, networkId, mapSerial)
