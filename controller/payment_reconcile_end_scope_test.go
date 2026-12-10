@@ -418,12 +418,14 @@ func TestPaymentReconcileAppleEndsOnlyTheRevokedSubscription(t *testing.T) {
 }
 
 // The same defect in the Solana leg: two USDC payments on one network, one of
-// which vanished from the chain.
+// which vanished from the chain. Both are credited as a build before the
+// unlink at the credit did, still linked, which is what the leg verifies.
 func TestPaymentReconcileSolanaEndsOnlyTheVanishedPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
+		solanaUnlinkTestOlderBuild(t)
 
 		networkId := server.NewId()
 		clientId := server.NewId()

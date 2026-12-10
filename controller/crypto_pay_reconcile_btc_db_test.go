@@ -199,8 +199,19 @@ func TestCryptoReconcileScreensACoveredBitcoinReviewBeforeItsCredit(t *testing.T
 		connect.AssertEqual(t, creditedAt(clean.IntentId) != nil, true)
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketBitcoin, model.PaymentReconcileActionCredited), 1)
-		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketBitcoin, model.PaymentReconcileActionError), 0)
-		connect.AssertEqual(t, result.StoreResults[model.SubscriptionMarketBitcoin].Errors, 0)
+		// no error but the verify leg's: the clean invoice's receipts, unlinked
+		// at its credit, carry the day, so they are due for re-verification at
+		// once, and this test runs no scanner the leg could trust
+		var errors []string
+		for _, event := range events {
+			if event.Store == model.SubscriptionMarketBitcoin && event.Action == model.PaymentReconcileActionError {
+				errors = append(errors, fmt.Sprint(event.Details["leg"]))
+			}
+		}
+		connect.AssertEqual(t, len(errors) <= 1, true)
+		for _, leg := range errors {
+			connect.AssertEqual(t, leg, "verify")
+		}
 
 		// the top-up's senders read clean now: the next run credits it, and the
 		// listed one stays held

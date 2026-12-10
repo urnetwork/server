@@ -523,20 +523,30 @@ func TestGiftCryptoOrderLifecycle(t *testing.T) {
 		_, err = RunCryptoPaymentScan(taskSession, model.CryptoAssetZec)
 		connect.AssertEqual(t, err, nil)
 
+		// unlinked at the credit: the order forgets the invoice, and its codes
+		// move to a base only the invoice's refund code derives
 		order = model.GetGiftOrder(ctx, giftOrderId)
 		connect.AssertEqual(t, order.Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, order.CryptoIntentId, (*server.Id)(nil))
+		refundSecret, ok := model.ParseCryptoRefundCode(invoice.RefundCode)
+		connect.AssertEqual(t, ok, true)
+		base := model.CryptoInvoiceUnlinkKeys(intentId, refundSecret).GiftPurchaseEventBase()
+		connect.AssertEqual(t, strings.Contains(base, intentId.String()), false)
 		codes := model.GetGiftOrderCodes(ctx, giftOrderId)
 		connect.AssertEqual(t, len(codes), 20)
 		for n, code := range codes {
 			balanceCode, err := model.GetBalanceCode(ctx, code.BalanceCodeId)
 			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("crypto/%s/gift/%d", intentId, n))
+			connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("%s/gift/%d", base, n))
 			connect.AssertEqual(t, code.RecipientIndex == nil, true)
 		}
 		credited := model.GetCryptoPaymentIntent(ctx, intentId)
 		connect.AssertEqual(t, credited.CreditedAt != nil, true)
-		connect.AssertEqual(t, *credited.BalanceCodeId, codes[0].BalanceCodeId)
+		connect.AssertEqual(t, credited.UnlinkedAt != nil, true)
+		connect.AssertEqual(t, credited.BalanceCodeId, (*server.Id)(nil))
 		connect.AssertEqual(t, credited.BalanceId == nil, true)
+		connect.AssertEqual(t, credited.RefundSecret, ([]byte)(nil))
+		connect.AssertEqual(t, credited.RefundHash, model.CryptoRefundHash(refundSecret))
 
 		// the invoice reads paid, and never shows one of the order's codes
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: invoice.IntentId, StatusToken: invoice.StatusToken}, pageSession)

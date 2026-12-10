@@ -1284,7 +1284,8 @@ func TestCryptoScanWhileSwitchedOff(t *testing.T) {
 		connect.AssertEqual(t, packIntent.CreditedAt != nil, true)
 		connect.AssertEqual(t, *packIntent.CreditedUsdNanoCents, packIntent.PriceUsdNanoCents)
 		receipts = model.GetCryptoPaymentReceiptsForIntent(ctx, packIntentId)
-		connect.AssertEqual(t, receipts[0].FirstSeenAt.Unix(), blockTime.Unix())
+		// seen at its block's time, which the credit's unlink keeps as the day
+		connect.AssertEqual(t, receipts[0].FirstSeenAt.Unix(), blockTime.Truncate(24*time.Hour).Unix())
 		connect.AssertEqual(t, *receipts[0].FirstSeenHeight, int64(1002))
 
 		// a wallet that derives another address than the pool holds: the scan
@@ -1420,6 +1421,10 @@ func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 		wallet := newFakeCryptoWallet(model.CryptoAssetXmr)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{model.CryptoAssetXmr: wallet})
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptoreconcileproof")
+		// credited as a build before the unlink at the credit did: only a
+		// credit still linked can be ended (one unlinked at its credit stands,
+		// TestCryptoReconcileLegs)
+		cryptoTestOlderBuildCredits(t)
 
 		// a plan and three data packs, credited, final, and all four unknown to
 		// the wallet (as a wallet rebuilt from keys would answer)

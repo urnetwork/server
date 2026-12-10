@@ -219,6 +219,38 @@ func cryptoUnlinkTestLinks(t testing.TB, ctx context.Context, values *cryptoUnli
 	return cryptoUnlinkTestRows(t, ctx, values.account, values.payment)
 }
 
+// cryptoUnlinkTestGiftIntent stores an open xmr invoice for a gift order
+// without the controller, with its refund secret, at a pool address of its
+// own or one the controller's invoices left free: whichever the pool hands
+// out first.
+func cryptoUnlinkTestGiftIntent(t testing.TB, ctx context.Context, priceUsd float64, refundSecret []byte) *model.CryptoPaymentIntent {
+	_, tokenHash := cryptoNewStatusToken()
+	now := server.NowUtc()
+	model.AddCryptoPaymentAddresses(ctx, []*model.CryptoPaymentAddress{{Asset: model.CryptoAssetXmr, AddressIndex: 7_000_001, Address: fakeCryptoAddress(model.CryptoAssetXmr, 7_000_001)}})
+	rate := 555.36
+	amountAtomic, ok := cryptoQuoteAmountAtomic(priceUsd, rate, 0.5, cryptoAssetDecimals(model.CryptoAssetXmr))
+	connect.AssertEqual(t, ok, true)
+	intent := &model.CryptoPaymentIntent{
+		IntentId:                 server.NewId(),
+		StatusTokenHash:          tokenHash,
+		Asset:                    model.CryptoAssetXmr,
+		Delivery:                 model.CryptoDeliveryCode,
+		Item:                     giftCryptoItem,
+		Tier:                     "standard",
+		PriceUsdNanoCents:        model.UsdToNanoCents(priceUsd),
+		RegularPriceUsdNanoCents: model.UsdToNanoCents(priceUsd),
+		AmountAtomic:             amountAtomic,
+		RateUsd:                  rate,
+		QuotedAt:                 now,
+		ExpiresAt:                now.Add(30 * time.Minute),
+		RefundSecret:             refundSecret,
+	}
+	connect.AssertEqual(t, model.CreateCryptoPaymentIntentWithAddress(ctx, intent, true), nil)
+	stored := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
+	connect.AssertEqual(t, stored.RefundSecret, refundSecret)
+	return stored
+}
+
 // Pays an open xmr invoice in full in a block and scans it, so the scanner
 // credits it.
 func cryptoUnlinkTestPayXmr(t testing.TB, ctx context.Context, wallet *fakeCryptoWallet, taskSession *session.ClientSession, intentId string, txId string, height uint64) {
@@ -377,9 +409,8 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	order := giftCryptoTestOrderOf(2, model.GiftDeliveryMe, time.Time{})
 	order.BuyerEmail = "unlinkgifter@synthetic.example"
 	connect.AssertEqual(t, model.CreateGiftOrder(ctx, order), nil)
-	giftIntent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, nil, giftCryptoItem, float64(order.TotalCents)/100, 7_000_001)
 	giftSecret := model.NewCryptoRefundSecret()
-	cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET refund_secret = $2 WHERE intent_id = $1`, giftIntent.IntentId, giftSecret)
+	giftIntent := cryptoUnlinkTestGiftIntent(t, ctx, float64(order.TotalCents)/100, giftSecret)
 	connect.AssertEqual(t, model.SetGiftOrderCryptoIntentId(ctx, order.GiftOrderId, giftIntent.IntentId), nil)
 	giftIntent = model.GetCryptoPaymentIntent(ctx, giftIntent.IntentId)
 	giftReceipt := cryptoDbReceipt(t, ctx, giftIntent, "tx-unlinkcredit-"+name+"-gift", giftIntent.AmountAtomic, 4)
