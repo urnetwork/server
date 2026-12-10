@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -186,8 +187,12 @@ func TestMemberInviteRefusals(t *testing.T) {
 		personalTier.tierOf = func(ctx context.Context, networkId server.Id) NetworkTier {
 			return NetworkTierFree
 		}
-		if _, err := personalTier.create(args(), self.owner); err == nil {
-			t.Fatal("an invite outside the team tier")
+		for _, caller := range []*session.ClientSession{self.owner, stranger} {
+			result, err := personalTier.create(args(), caller)
+			quota, ok := err.(*QuotaRefusalError)
+			if result != nil || !ok || !quota.Refusal.Upgrade || quota.Refusal.LimitKey != TeamTierLimitKey {
+				t.Fatalf("an invite outside the team tier: %v %v", result, err)
+			}
 		}
 
 		requireAcceptRefused := func(name string, caller *session.ClientSession, bearer string, message string) {
@@ -233,6 +238,141 @@ func TestMemberInviteRefusals(t *testing.T) {
 		requireAcceptRefused("by a member", ownerPersonal, forOwner.InviteBearer, networkInviteAlreadyMemberMessage)
 		found, _, _, _ = self.inviteRow(t, *forOwner.InviteId)
 		connect.AssertEqual(t, found, true)
+	})
+}
+
+// The invite uses the session's exact membership and checks its current state before writing.
+func TestMemberInviteRequiresCurrentMembership(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		personalNetworkId, adminUserId, _, _ := testTeamPersonalNetwork(t, self.ctx, "invite-admin")
+		admin, caller := joinTestTeamMember(t, self.ctx, self.teamNetworkId, adminUserId, NetworkMemberRoleAdmin)
+		args := &CreateNetworkMemberInviteArgs{Email: "invite-recipient@example.com", Role: NetworkMemberRoleMember, ExpireDays: 7}
+
+		created, err := self.invites.create(args, caller)
+		if err != nil || created == nil || created.Error != nil || created.InviteId == nil || created.InviteBearer == "" {
+			t.Fatalf("the current Admin's invite: %v %v", err, created)
+		}
+		events := self.eventActions(t)
+		if len(events) == 0 || events[len(events)-1] != AdminEventActionMemberInviteCreate {
+			t.Fatal("the current Admin's invite recorded no admin event")
+		}
+		notices := unsentTestNotices(t, self.ctx, self.teamNetworkId, SecurityNetworkAuthorityTemplateName)
+		if len(notices) == 0 {
+			t.Fatal("the current Admin's invite owed no authority notice")
+		}
+
+		requireRefused := func(state string) {
+			t.Helper()
+			result, err := self.invites.create(args, caller)
+			if result != nil || err == nil || err.Error() != "403 "+networkInviteRefusedMessage {
+				t.Fatalf("%s: invite answered %v %v", state, result, err)
+			}
+		}
+		caller.ByJwt.MemberId = nil
+		requireRefused("missing member id")
+		caller.ByJwt.MemberId = &self.ownerMemberId
+		requireRefused("membership of another user")
+		caller.ByJwt.MemberId = &admin.MemberId
+		caller.ByJwt.NetworkId = personalNetworkId
+		requireRefused("membership of another network")
+		caller.ByJwt.NetworkId = self.teamNetworkId
+
+		use := &session.AdminCommandUse{
+			NetworkId:  self.teamNetworkId,
+			MemberId:   admin.MemberId,
+			Jti:        "invite-" + server.NewId().String(),
+			Cmd:        "an invite command",
+			Scopes:     []string{networkInviteAdminScope},
+			ExpireTime: self.now.Add(time.Hour),
+		}
+		caller.AdminCommand = use
+		caller.UnsignedIdentity = true
+		reauthDeadline := self.now.Add(-time.Minute)
+		for _, state := range []struct {
+			name           string
+			role           NetworkMemberRole
+			pending        bool
+			reauthDeadline *time.Time
+		}{
+			{name: "pending membership", role: NetworkMemberRoleAdmin, pending: true},
+			{name: "reauthentication due", role: NetworkMemberRoleAdmin, reauthDeadline: &reauthDeadline},
+			{name: "changed role", role: NetworkMemberRoleMember},
+		} {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `
+					UPDATE network_member SET role = $2, pending = $3, reauth_deadline = $4 WHERE member_id = $1
+				`, admin.MemberId, string(state.role), state.pending, state.reauthDeadline))
+			})
+			requireRefused(state.name)
+		}
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_member WHERE member_id = $1`, admin.MemberId))
+		})
+		requireRefused("removed membership")
+
+		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM network_invite WHERE network_id IN ($1, $2)`, self.teamNetworkId, personalNetworkId), 1)
+		connect.AssertEqual(t, self.eventActions(t), events)
+		connect.AssertEqual(t, unsentTestNotices(t, self.ctx, self.teamNetworkId, SecurityNetworkAuthorityTemplateName), notices)
+		connect.AssertEqual(t, testTeamCount(self.ctx, `SELECT COUNT(*) FROM admin_token_use WHERE jti = $1`, use.Jti), 0)
+	})
+}
+
+// A valid invite holds the membership through its writes and releases it at commit.
+func TestMemberInviteHoldsMembershipThroughWrite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newInviteFixture(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		atNotice, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		pauseAtNotice := sync.OnceFunc(func() {
+			close(atNotice)
+			<-release
+		})
+		resume := sync.OnceFunc(func() { close(release) })
+		inviteCtx := context.WithValue(ctx, securityNoticeFaultKey{}, func(notice string, _ string) {
+			if notice == SecurityNoticeNetworkAuthority {
+				pauseAtNotice()
+			}
+		})
+		caller := session.Testing_CreateClientSession(inviteCtx, self.owner.ByJwt)
+		defer caller.Cancel()
+		var created *CreateNetworkMemberInviteResult
+		var inviteErr error
+		go func() {
+			defer close(done)
+			server.HandleError(func() {
+				args := &CreateNetworkMemberInviteArgs{Email: "invite-recipient@example.com", Role: NetworkMemberRoleMember, ExpireDays: 7}
+				created, inviteErr = self.invites.create(args, caller)
+			}, func(err error) { inviteErr = err })
+		}()
+		defer func() {
+			resume()
+			cancel()
+			<-done
+		}()
+
+		select {
+		case <-atNotice:
+		case <-done:
+			t.Fatalf("the invite returned before owing a notice: %v %v", created, inviteErr)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+
+		membershipAvailable := func() (available bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				result, err := tx.Query(ctx, `SELECT member_id FROM network_member WHERE member_id = $1 FOR NO KEY UPDATE SKIP LOCKED`, self.ownerMemberId)
+				server.WithPgResult(result, err, func() { available = result.Next() })
+			})
+			return available
+		}
+		connect.AssertEqual(t, membershipAvailable(), false)
+		resume()
+		<-done
+		if inviteErr != nil || created == nil || created.InviteId == nil || created.InviteBearer == "" {
+			t.Fatalf("the invite did not commit: %v %v", created, inviteErr)
+		}
+		connect.AssertEqual(t, membershipAvailable(), true)
 	})
 }
 
