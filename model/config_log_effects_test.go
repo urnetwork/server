@@ -373,7 +373,7 @@ func TestANewDelegationOwesItsNoticeOnce(t *testing.T) {
 		// api's verifier takes at the tip
 		forwarding := self.world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 			Header:               self.world.Header(),
-			Pubkey:               bridge.TestSigningKey("synthetic forwarding key").PublicKey(),
+			Pubkey:               sidecartest.TestForwardingKey("synthetic forwarding key").PublicKey(),
 			ReaderXwingPublicKey: bytes.Repeat([]byte("synthetic reader key "), 1216/len("synthetic reader key ")+1)[:1216],
 			Forward:              &bridge.ForwardScope{ForwardSidecarId: self.world.OwnerSidecarId().Bytes()},
 		})

@@ -626,7 +626,7 @@ func (self *exchangeScopesWorld) fileForwardingDelegation(label string) []byte {
 	readerKey := bytes.Repeat([]byte(label), 1216/len(label)+1)[:1216]
 	signedBytes := self.world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 		Header:               self.world.Header(),
-		Pubkey:               exchangeScopesIdentityKey(self.t),
+		Pubkey:               sidecartest.TestForwardingKey(label).PublicKey(),
 		ReaderXwingPublicKey: readerKey,
 		Forward:              &bridge.ForwardScope{ForwardSidecarId: sidecar.Id(self.ownerSidecarId).Bytes()},
 	})
