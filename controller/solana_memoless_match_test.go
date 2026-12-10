@@ -148,6 +148,59 @@ func TestSolanaMemolessExactAmountIsCredited(t *testing.T) {
 	connect.AssertEqual(t, decision.tokenAmountUsd, 40.004317)
 }
 
+// A memo-less payment of a quote's unique amount sent after the quote expired,
+// while the amount is still held for it, is the quote's and is credited, an
+// hour late or 29 days late; one sent after the hold ended names it no more.
+// Root cause: the match took the quote's expiry as the end of its window, so a
+// late payment the amount still identified was recorded no_intent, credited by
+// nothing.
+func TestSolanaMemolessLatePaymentInsideTheHoldIsCredited(t *testing.T) {
+	networkId := server.NewId()
+	intent := solanaMemolessIntent("memoless-late", networkId, 40.004317)
+	expiresAt := *intent.ExpiresAt
+	for _, sentAt := range []time.Time{
+		expiresAt.Add(time.Second),
+		expiresAt.Add(61 * time.Minute),
+		expiresAt.Add(29 * 24 * time.Hour),
+	} {
+		transfer := &solanaMemolessTransfer{
+			amountMicro:     40_004_317,
+			tokenAmountUsd:  40.004317,
+			transactionTime: sentAt,
+		}
+		matched, note := solanaMatchMemolessIntent(transfer, []*model.SolanaPaymentIntent{intent})
+		if matched == nil {
+			t.Fatalf("a payment sent at %s, inside the amount's hold, was not matched: %s", sentAt.Format(time.RFC3339), note)
+		}
+		connect.AssertEqual(t, matched.PaymentReference, "memoless-late")
+
+		lookups := &solanaFakePaymentLookups{intents: []*model.SolanaPaymentIntent{intent}}
+		// the webhook's decision of a payment without a memo, and the amount
+		// leg's of an exchange's withdrawal with its own memo past the grace
+		for _, decision := range []*solanaPaymentDecision{
+			solanaDecidePayment(solanaMemolessPayment("sig-memoless-late", solanaReceiverAddresses[0], 40.004317, sentAt), lookups),
+			solanaDecidePaymentPastMemoGrace(solanaExchangeMemoPayment("sig-exchange-late", 40.004317, sentAt), lookups),
+		} {
+			if decision.action != solanaPaymentActionCredit {
+				t.Fatalf("a payment sent at %s, inside the amount's hold, was not credited: action=%d", sentAt.Format(time.RFC3339), decision.action)
+			}
+			connect.AssertEqual(t, decision.intent.PaymentReference, "memoless-late")
+			connect.AssertEqual(t, *decision.intent.NetworkId, networkId)
+		}
+	}
+
+	// past the hold, the amount may be another quote's
+	holdEnd := expiresAt.Add(model.SolanaUniqueAmountHold)
+	matched, note := solanaMatchMemolessIntent(&solanaMemolessTransfer{
+		amountMicro:     40_004_317,
+		tokenAmountUsd:  40.004317,
+		transactionTime: holdEnd.Add(time.Second),
+	}, []*model.SolanaPaymentIntent{intent})
+	connect.AssertEqual(t, matched, (*model.SolanaPaymentIntent)(nil))
+	connect.AssertEqual(t, note, "memo-less: intent memoless-late (network "+networkId.String()+", plan yearly, quoted 40.004317 USDC): sent at "+
+		holdEnd.Add(time.Second).Format(time.RFC3339)+", after the amount's hold ended at "+holdEnd.Format(time.RFC3339))
+}
+
 // TestSolanaMemolessNotCreditedWhenAmbiguousOrOutsideTheQuote pins that only an
 // unambiguous match is credited. Every other case is recorded for support with
 // the signature, amount and time, and nothing is credited.
@@ -198,9 +251,9 @@ func TestSolanaMemolessNotCreditedWhenAmbiguousOrOutsideTheQuote(t *testing.T) {
 			transaction: solanaMemolessPayment("sig-plain-price", solanaReceiverAddresses[0], 40, sentAt),
 		},
 		{
-			name:        "sent after the quote expired",
+			name:        "sent after the amount's hold ended",
 			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("memoless-e", server.NewId(), 40.004317)},
-			transaction: solanaMemolessPayment("sig-expired", solanaReceiverAddresses[0], 40.004317, solanaMemolessQuoteTime.Add(time.Hour+time.Second)),
+			transaction: solanaMemolessPayment("sig-expired", solanaReceiverAddresses[0], 40.004317, solanaMemolessQuoteTime.Add(time.Hour+model.SolanaUniqueAmountHold+time.Second)),
 		},
 		{
 			name:        "sent before the quote was made",

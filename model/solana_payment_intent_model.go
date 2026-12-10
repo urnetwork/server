@@ -763,15 +763,22 @@ func GetUnfulfilledSolanaPayment(
 	return
 }
 
-// todo - create a task to cleanup expired intents without a tx_signature
+// CleanupExpiredPaymentIntents deletes the unpaid intents whose unique amount's
+// hold ran out before now: an intent is kept until its expiry plus
+// SolanaUniqueAmountHold, as long as no other quote can take its amount, so a
+// late payment still finds it, by the reference it names or by its unique
+// amount, and is credited (owner, December 2026: "Keep them 30 days"). It used
+// to be deleted an hour past its expiry, and a payment that came later was
+// recorded no_intent, credited by nothing. A paid intent is never deleted.
 //
 // An intent linked from a crypto payment invoice (USDC on the generic API) is
-// kept while the invoice is: re-quoting the invoice extends its intent, and a
-// late payment must still find it (mmm/ZCASH-CONTRACT.md §3.13.11). It is swept once
-// the invoice's retention unlink has run.
+// also kept while the invoice is: re-quoting the invoice extends its intent,
+// and a late payment must still find it (mmm/ZCASH-CONTRACT.md §3.13.11). It
+// is swept once the invoice's retention unlink has run and its hold has run
+// out.
 func CleanupExpiredPaymentIntents(
 	ctx context.Context,
-	minTime time.Time,
+	now time.Time,
 ) (err error) {
 
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -788,7 +795,7 @@ func CleanupExpiredPaymentIntents(
 				  AND invoice.unlinked_at IS NULL
 			  )
 			`,
-			minTime,
+			now.Add(-SolanaUniqueAmountHold),
 		)
 		server.Raise(err)
 
@@ -1417,9 +1424,10 @@ func SolanaMatchNoteNetworkIds(note string) []server.Id {
 // its renewal with its own clock (start_time), so that is a plan's credit
 // time. A data pack's credit wrote nothing the intent can be joined to, so its
 // clock is the intent's created_at: a pack is credited only while its intent
-// is open, and the sweep deletes an open intent an hour after its day-long
-// quote expires. Its link is kept at most unlink_after past the credit, and
-// at least about a day less.
+// is kept, and the sweep keeps an unpaid intent until its day-long quote's
+// expiry plus SolanaUniqueAmountHold (CleanupExpiredPaymentIntents). Its link
+// is kept at most unlink_after past the credit; a pack paid that late loses it
+// soon after its credit.
 //
 // For each intent, in one transaction:
 //   - a plan's renewal gets a fresh random transaction id. The renewal is

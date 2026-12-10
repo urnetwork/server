@@ -121,7 +121,8 @@ type cryptoWalletChain interface {
 // cryptoWalletKeepsCredits is a reader whose credited payments stand whatever
 // the chain does after (Bitcoin, mmm/BTCPAY.md §16.7: no credit is taken back
 // over a reorg). The reconciler reports a credited payment such a reader no
-// longer finds to an operator, and ends nothing.
+// longer finds to an operator once, marks its receipt orphaned, and ends
+// nothing.
 type cryptoWalletKeepsCredits interface {
 	KeepsCredits() bool
 }

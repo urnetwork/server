@@ -1,9 +1,19 @@
 package controller
 
 import (
+	"github.com/urnetwork/connect/protocol"
+
 	"github.com/urnetwork/server/session"
-	// "github.com/urnetwork/server/model"
 )
+
+// What a hello asks for besides the defaults.
+type HelloArgs struct {
+	// A client with post quantum on asks for the extender directory signers'
+	// certificates (the query's post_quantum=v1, connect
+	// ParsePlatformSignatureRequest), and names those it holds.
+	PostQuantum                 bool
+	HeldCertificateHashPrefixes [][protocol.PlatformCertificateHashPrefixSize]byte
+}
 
 type HelloResult struct {
 	ClientAddress string `json:"client_address,omitempty"`
@@ -19,9 +29,21 @@ type HelloResult struct {
 	// of the dial against (D3), so an operator running no gossip service
 	// serves none rather than an address a member could not verify.
 	GossipPeerId string `json:"gossip_peer_id,omitempty"`
+	// the extender directory signers' certificates in date, less those the
+	// client holds, for a client with post quantum on that asked: the
+	// certificates the post-quantum proofs of the records name (G8, connect
+	// PLATFORM-AUTH.md §12). A client verifies each under its pinned roots.
+	ExtenderDirectoryCertificates [][]byte `json:"extender_directory_certificates,omitempty"`
 }
 
 func Hello(
+	session *session.ClientSession,
+) (*HelloResult, error) {
+	return HelloWithArgs(&HelloArgs{}, session)
+}
+
+func HelloWithArgs(
+	args *HelloArgs,
 	session *session.ClientSession,
 ) (*HelloResult, error) {
 	result := &HelloResult{
@@ -35,6 +57,11 @@ func Hello(
 		// records still verify, they simply arrive by feed rather than by mesh
 		if gossipPeerId, err := config.GossipPeerId(); err == nil {
 			result.GossipPeerId = gossipPeerId
+		}
+		if args.PostQuantum {
+			if certificates := extenderDirectoryCertificates.Load().Certificates(args.HeldCertificateHashPrefixes); 0 < len(certificates) {
+				result.ExtenderDirectoryCertificates = certificates
+			}
 		}
 	}
 	return result, nil

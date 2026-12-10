@@ -87,10 +87,16 @@ func TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence(t *testing.T) {
 				seed: `INSERT INTO bulk_client_removal_quota(bulk_client_removal_quota_id,network_id,client_count,bucket_start)
 					VALUES($1,$1,5,'2000-01-01'),($2,$2,7,'2099-01-01')`,
 				verify: `SELECT count(*)=1 AND sum(client_count)=7 FROM bulk_client_removal_quota WHERE network_id IN ($1,$2)`},
+			// an unpaid intent is kept through its unique amount's hold (30
+			// days past its expiry), so a late payment still finds it: one
+			// expired 61 minutes ago (the old sweep's cutoff was an hour) and
+			// one 29 days ago stay, one 31 days ago goes
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(CleanupExpiredPaymentIntents, CleanupExpiredPaymentIntentsPost, &CleanupExpiredPaymentIntentsArgs{}),
 				seed: `INSERT INTO solana_payment_intent(payment_reference,network_id,expires_at,tx_signature)
-					VALUES('synthetic-old',$1,'2000-01-01',NULL),('synthetic-paid',$1,'2000-01-01','synthetic-signature'),('synthetic-live',$2,'2099-01-01',NULL)`,
-				verify: `SELECT count(*)=2 AND bool_and(payment_reference IN ('synthetic-paid','synthetic-live'))
+					VALUES('synthetic-old',$1,'2000-01-01',NULL),('synthetic-paid',$1,'2000-01-01','synthetic-signature'),('synthetic-live',$2,'2099-01-01',NULL),
+					('synthetic-late',$2,timezone('utc',now())-interval '61 minutes',NULL),('synthetic-held',$2,timezone('utc',now())-interval '29 days',NULL),
+					('synthetic-past-hold',$1,timezone('utc',now())-interval '31 days',NULL)`,
+				verify: `SELECT count(*)=4 AND bool_and(payment_reference IN ('synthetic-paid','synthetic-live','synthetic-late','synthetic-held'))
 					FROM solana_payment_intent WHERE network_id IN ($1,$2)`},
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredAuthCodes, RemoveExpiredAuthCodesPost, &RemoveExpiredAuthCodesArgs{}),
 				seed: `WITH codes AS (
