@@ -154,7 +154,7 @@ var giftCheckoutReportGateFunc = func(ctx context.Context, giftOrderId server.Id
 // and is fulfilled through the webhook's path when the session is paid and
 // its charge kept whole (see the header). Every other order, an order whose
 // session or charge cannot be read, and one whose charge was refunded or
-// disputed (the hourly reconciler records it), is answered as stored.
+// disputed (the hourly reconciler decides it), is answered as stored.
 func giftReportCardOrder(clientSession *session.ClientSession, order *model.GiftOrder) *model.GiftOrder {
 	if order.Rail != model.GiftRailStripe || order.Status != model.GiftOrderStatusPending || order.StripeSessionId == "" {
 		return order
