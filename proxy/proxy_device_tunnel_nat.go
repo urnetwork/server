@@ -8,18 +8,19 @@
 // the same of those flows.
 //
 // The device's tunnel nat (sdk DeviceLocal.MapTunnelNatAddresses, connect
-// tunnel_nat.go) takes both off the wire. Its multi client sends a packet from
-// a mapped address from that mapping's entry of connect's reserved list,
-// picked at random within the device, and restores the address, ICMP quotes
-// included, on each return. A mapped address therefore needs no rewrite here,
-// and a return reaches the device already addressed to the tun or the peer.
+// tunnel_nat.go) takes both off the wire. Its multi client sends each
+// connection from a mapped address from an address of connect's reserved list
+// and a port drawn for that connection, restores the address and port, ICMP
+// quotes included, on each return, and drops a packet from an address no
+// mapping holds. A mapped address therefore needs no rewrite here, and a
+// return reaches the device already addressed to the tun or the peer.
 // NewProxyDevice maps the tun's addresses and SetReceiveForAddress a peer's,
-// each before its first packet and in a map of its own, so that the two hold
-// distinct entries. Close releases both after the device join.
+// each before its first packet. Close releases both after the device join.
 //
-// A peer address the nat cannot map, when no entry is free, cancels the
-// device, whose packets would otherwise leave with the peer's own address; the
-// WireGuard proxy builds a fresh device for the peer's next packet.
+// A peer address the nat refuses to map, an invalid one or one of its
+// reserved list, cancels the device, whose packets from it would only be
+// dropped; the WireGuard proxy builds a fresh device for the peer's next
+// packet.
 package proxy
 
 import (
@@ -30,7 +31,7 @@ import (
 
 // Maps a peer's address unless an earlier attachment mapped it. The mapping
 // holds until Close, so a packet the peer sends after a detach, or from an
-// address the device moved off, still leaves from an entry. A canceled device
+// address the device moved off, still leaves through the nat. A canceled device
 // maps nothing: Close may have released the mappings, and the device sends
 // nothing. Callers hold stateLock.
 func (self *ProxyDevice) mapPeerTunnelNatAddressWithLock(peerAddr netip.Addr) {
