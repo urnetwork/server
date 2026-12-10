@@ -278,7 +278,7 @@ auth-code → JWT → `Authorization: Bearer` flow, which will stop working.
 
 | Table | Purpose |
 |---|---|
-| `oauth_client` | registered clients: CIMD-resolved, DCR-registered, or pre-registered |
+| `oauth_client` | registered clients: CIMD-resolved, DCR-registered, or pre-registered; a confidential client's secret hash |
 | `oauth_authorization_code` | single-use codes bound to PKCE, redirect, resource, scope, user, network |
 | `oauth_refresh_token` | hashed opaque refresh tokens, with family id for rotation and reuse detection |
 | `oauth_consent` | remembered (user, client, scope set) approvals |
@@ -306,7 +306,16 @@ settled before the first token is issued.
   test, and never add an OAuth key to `jwt.yml`.
 - **Audience binding** — a resource server accepts only tokens minted for it
   (RFC 8707). Verification requires naming the audience.
-- **PKCE is mandatory** (OAuth 2.1). No implicit grant.
+- **PKCE is mandatory for public clients** (OAuth 2.1). No implicit grant.
+  A confidential client (registered with `token_endpoint_auth_method`
+  `client_secret_basic` or `client_secret_post`, web redirects only) is checked
+  against its PKCE challenge when it sends one; a code it gets without one is
+  redeemable only with its secret. Integration platforms such as Zapier
+  register this way. The secret is returned once at registration and stored
+  only as its SHA-256 hash (`oauth_client.client_secret_hash`).
+- **Defaults for generic clients** — a request without `resource` is for the
+  MCP resource, and one without `scope` gets the client's registered scope,
+  else `mcp:read mcp:fetch offline_access`.
 - **Issuer validation** — emit `iss` on authorization responses and advertise
   it, so clients can defend against mix-up attacks.
 - **CIMD fetching is SSRF-exposed** (§8) and hardened accordingly.

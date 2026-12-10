@@ -433,21 +433,21 @@ func TestRegisterClientRejectsUnsafeRedirects(t *testing.T) {
 
 		// a web client may not redirect to loopback: that is how a code gets
 		// handed to something listening locally
-		_, err := RegisterClient(ctx, &clientMetadataDocument{
+		_, _, err := RegisterClient(ctx, &clientMetadataDocument{
 			ApplicationType: ApplicationTypeWeb,
 			RedirectUris:    []string{"http://127.0.0.1:1234/callback"},
 		})
 		connect.AssertEqual(t, err != nil, true)
 
 		// nor to plain http
-		_, err = RegisterClient(ctx, &clientMetadataDocument{
+		_, _, err = RegisterClient(ctx, &clientMetadataDocument{
 			ApplicationType: ApplicationTypeWeb,
 			RedirectUris:    []string{"http://example.com/callback"},
 		})
 		connect.AssertEqual(t, err != nil, true)
 
 		// a native client may
-		client, err := RegisterClient(ctx, &clientMetadataDocument{
+		client, _, err := RegisterClient(ctx, &clientMetadataDocument{
 			ApplicationType: ApplicationTypeNative,
 			RedirectUris:    []string{"http://127.0.0.1:1234/callback"},
 		})
@@ -508,6 +508,9 @@ func TestServerMetadataIsSpecCompliant(t *testing.T) {
 		connect.AssertEqual(t, metadata.ResponseTypesSupported[0], "code")
 		connect.AssertEqual(t, len(metadata.CodeChallengeMethodsSupported), 1)
 		connect.AssertEqual(t, metadata.CodeChallengeMethodsSupported[0], PkceMethodS256)
+		// public clients and confidential ones, by basic or post
+		connect.AssertEqual(t, len(metadata.TokenEndpointAuthMethodsSupported), 3)
+		connect.AssertEqual(t, metadata.TokenEndpointAuthMethodsSupported[0], TokenEndpointAuthNone)
 		// the issuer is compared verbatim, so it must not carry a trailing slash
 		connect.AssertEqual(t, metadata.Issuer[len(metadata.Issuer)-1:] != "/", true)
 	})

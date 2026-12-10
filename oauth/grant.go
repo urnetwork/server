@@ -67,15 +67,11 @@ func ValidateAuthorizationRequest(
 	if request.ResponseType != "code" {
 		return nil, fmt.Errorf("%w: only the code response_type is supported", ErrInvalidRequest)
 	}
-	// oauth 2.1 requires pkce for every client
-	if request.CodeChallenge == "" {
-		return nil, fmt.Errorf("%w: code_challenge is required", ErrInvalidRequest)
-	}
-	if request.CodeChallengeMethod != PkceMethodS256 {
-		return nil, fmt.Errorf("%w: code_challenge_method must be S256", ErrInvalidRequest)
-	}
+	// rfc 8707 makes resource optional. A client that names none, as most
+	// generic oauth clients do not, is asking for the one resource this
+	// server issues tokens for.
 	if request.Resource == "" {
-		return nil, fmt.Errorf("%w: resource is required", ErrInvalidRequest)
+		request.Resource = DefaultResource
 	}
 	if _, err := CanonicalResource(request.Resource); err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidRequest, err)
@@ -84,6 +80,24 @@ func ValidateAuthorizationRequest(
 	client, err := GetClient(ctx, request.ClientId)
 	if err != nil {
 		return nil, err
+	}
+
+	// oauth 2.1 requires pkce of every public client. A confidential client
+	// authenticates at the token endpoint instead (client_auth.go); when it
+	// sends a challenge, the challenge is checked all the same.
+	if request.CodeChallenge == "" {
+		if !client.Confidential() {
+			return nil, fmt.Errorf("%w: code_challenge is required", ErrInvalidRequest)
+		}
+		request.CodeChallengeMethod = ""
+	} else if request.CodeChallengeMethod != PkceMethodS256 {
+		return nil, fmt.Errorf("%w: code_challenge_method must be S256", ErrInvalidRequest)
+	}
+
+	// rfc 6749 3.3: a request without scope gets the default, here the scope
+	// the client registered, else the resource's scopes
+	if len(FilterSupportedScopes(request.Scopes)) == 0 && len(request.Scopes) == 0 {
+		request.Scopes = client.DefaultScopes()
 	}
 
 	if request.RedirectUri == "" {
@@ -218,14 +232,22 @@ type ExchangeCodeArgs struct {
 	ClientId     string
 	RedirectUri  string
 	CodeVerifier string
-	Resource     string
+	// optional (rfc 8707): when given it must be the resource the code was
+	// minted for
+	Resource string
+	// the client proved a secret at the token endpoint (client_auth.go)
+	ClientAuthenticated bool
 }
 
 // Exchanges an authorization code for tokens.
 func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, error) {
-	resource, err := CanonicalResource(args.Resource)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidRequest, err)
+	resource := ""
+	if args.Resource != "" {
+		var err error
+		resource, err = CanonicalResource(args.Resource)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrInvalidRequest, err)
+		}
 	}
 	// the redirect uri rules hold at the token step too: no code is exchanged
 	// for a redirect uri that no client may use
@@ -240,6 +262,7 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 		args.RedirectUri,
 		args.CodeVerifier,
 		resource,
+		args.ClientAuthenticated,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
