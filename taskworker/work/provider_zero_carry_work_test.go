@@ -64,3 +64,38 @@ func TestProviderZeroCarryConfirmationsCountEachOutcome(t *testing.T) {
 		}
 	}
 }
+
+// Each whole-day check is counted once by its outcome, deferred included,
+// and every outcome is exported from the start.
+func TestProviderZeroCarryWholeDayChecksCountEachOutcome(t *testing.T) {
+	before := map[string]float64{}
+	for _, outcome := range model.ProviderZeroCarryWholeDayOutcomes {
+		before[outcome] = testutil.ToFloat64(providerZeroCarryWholeDayChecksTotal.WithLabelValues(outcome))
+	}
+	want := map[string]int{
+		model.ProviderZeroCarryWholeDayVerdict:      5,
+		model.ProviderZeroCarryWholeDayOlderCarried: 1,
+		model.ProviderZeroCarryWholeDayIdle:         0,
+		model.ProviderZeroCarryWholeDayCapped:       2,
+		model.ProviderZeroCarryWholeDayTimeout:      3,
+		model.ProviderZeroCarryWholeDayDeferred:     4,
+	}
+	countProviderZeroCarryWholeDayChecks(&model.ProviderZeroCarryJudgement{KeptCappedCount: 15, WholeDayCounts: want})
+	for _, outcome := range model.ProviderZeroCarryWholeDayOutcomes {
+		if got := testutil.ToFloat64(providerZeroCarryWholeDayChecksTotal.WithLabelValues(outcome)) - before[outcome]; got != float64(want[outcome]) {
+			t.Errorf("%s counted %v, want %v", outcome, got, want[outcome])
+		}
+	}
+	if got := testutil.CollectAndCount(providerZeroCarryWholeDayChecksTotal); got != len(model.ProviderZeroCarryWholeDayOutcomes) {
+		t.Fatalf("the whole-day checks counter exports %d outcomes", got)
+	}
+}
+
+// A run's whole-day checks at the statement timeout fit inside the run's
+// bound, with room for its page and confirming reads.
+func TestProviderZeroCarryWholeDayChecksFitTheRun(t *testing.T) {
+	settings := model.DefaultProviderZeroCarrySettings()
+	if checks := time.Duration(settings.WholeDayCheckLimit) * settings.StatementTimeout; providerZeroCarryJudgeMaxTime/2 < checks {
+		t.Fatalf("%d whole-day checks may take %s of a run's %s", settings.WholeDayCheckLimit, checks, providerZeroCarryJudgeMaxTime)
+	}
+}
