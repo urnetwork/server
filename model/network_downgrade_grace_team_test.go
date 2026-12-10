@@ -55,20 +55,14 @@ func testingTeamGraceSetup(t testing.TB, ctx context.Context) {
 }
 
 // Makes the Team fall to Community: its last period's grant, its one-day billing grace included, ended an hour ago,
-// and it keeps a hosted log and hosted bytes. Answers its NetworkDowngradeTime, which is that grant's end.
+// and it keeps a hosted log, the pass tests' head row through api's own advance, and hosted bytes. Answers its
+// NetworkDowngradeTime, which is that grant's end.
 func testingFallenTeam(t testing.TB, ctx context.Context, networkId server.Id) time.Time {
 	t.Helper()
 	periodEnd := server.NowUtc().Add(-time.Hour).Add(-ProGrantGrace)
 	grant := testingAddTeamGrant(t, ctx, networkId, periodEnd.AddDate(0, -1, 0), periodEnd)
 	connect.AssertEqual(t, grant.EndTime.Equal(periodEnd.Add(ProGrantGrace)), true)
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`INSERT INTO network_acl_head (network_id, version, chain, has_document) VALUES ($1, 1, $2, true)`,
-			networkId,
-			[]byte{1},
-		))
-	})
+	testingGraceHostedLog(t, ctx, networkId)
 	connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, testTeamGraceHostedByteCount), nil)
 	connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierFree)
 	downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId)
