@@ -134,6 +134,9 @@ Usage:
     bringyourctl crypto refund (--intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
+    bringyourctl payins status
+    bringyourctl payins approve-config
+    bringyourctl payins release --week=<week> --coin=<coin>
 		bringyourctl wallets sync-circle
     bringyourctl contracts repair-expiry-route-check
     bringyourctl contracts repair-expiry --private-stdin [--apply]
@@ -426,6 +429,8 @@ Options:
     --asset=<asset>  A crypto payment asset: usdc_solana, zec or xmr.
     --state=<state>  A crypto invoice status: pending, seen, confirming, paid, expired or review.
     --intent=<intent_id>  A crypto invoice id.
+    --week=<week>    With payins release, the sweep's week: its Monday, as YYYY-MM-DD.
+    --coin=<coin>    With payins release, a sweep coin: btc, eth, sol, tao, usdc, zec or xmr.
     --sanctions-cleared  With crypto credit, credit an invoice whose payment the sanctions screen held as a match (sanctions_hold): only once the owner and counsel cleared it. With crypto return, record the return of such a payment: only once the owner and counsel cleared it.
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.
@@ -682,6 +687,8 @@ func main() {
 			os.Exit(cryptoReturnCommand(opts, os.Stdout, os.Stderr))
 		}
 		os.Exit(cryptoCommand(opts, os.Stdout))
+	} else if payins, _ := opts.Bool("payins"); payins {
+		os.Exit(payinsCommand(opts, os.Stdout))
 	} else if reengagement_, _ := opts.Bool("reengagement"); reengagement_ {
 		if status, _ := opts.Bool("status"); status {
 			reengagementStatus(opts)
