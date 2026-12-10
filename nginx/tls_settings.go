@@ -81,6 +81,17 @@ type TlsSettings struct {
 	// (api_connection.go). It must be quick and safe for concurrent use, and
 	// must not keep r. Nil observes nothing.
 	ApiConnectionObserver func(r *http.Request, transport string, clientAddr netip.Addr)
+	// the platform's post-quantum proof (platform_auth.go, connect
+	// PLATFORM-AUTH.md): given a request that asks for one, the proof of the
+	// request's connection for the name class it is for (api or connect), as
+	// the value of PlatformAuthProofHeader, or "" for none; the transport
+	// labels the request (PlatformAuthTransport...). The front calls it at
+	// most once a connection that gets a proof. It must be safe for
+	// concurrent use and must not keep r. Nil proves nothing.
+	PlatformAuthProof func(r *http.Request, nameClass NameClass, transport string) string
+	// counts the report a proof request carries (PlatformAuthReportHeader).
+	// Nil counts none.
+	PlatformAuthReport func(r *http.Request)
 	// exact request paths that urnetwork_front_tls_requests_total names in
 	// its path label, of whichever service the request is for, such as the
 	// paths partners post their notifications to, so the TLS version each

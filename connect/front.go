@@ -492,6 +492,12 @@ func (self *frontServer) startWithConnect(ctx context.Context, connectHandler ht
 	if err != nil {
 		return err
 	}
+	// the platform's post-quantum proof of each connection that asks
+	// (platform_auth.go), when connect's handler signs
+	if platformAuth, ok := connectQuic.(frontPlatformAuth); ok {
+		self.settings.Front.Tls.PlatformAuthProof = platformAuth.platformAuthProof
+		self.settings.Front.Tls.PlatformAuthReport = platformAuth.platformAuthReport
+	}
 	front, err := nginx.NewFront(
 		ctx,
 		self.routeTable,
