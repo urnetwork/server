@@ -234,7 +234,7 @@ func TestExtenderRecordsCarryTheDerivedCountry(t *testing.T) {
 
 		// the geo dns sets
 		dnsCountries := map[server.Id]string{}
-		for _, address := range GetActiveNetworkExtenderDnsAddresses(ctx) {
+		for _, address := range GetActiveNetworkExtenderDnsAddresses(ctx, server.NowUtc()) {
 			dnsCountries[address.ExtenderId] = address.CountryCode
 		}
 		connect.AssertEqual(t, dnsCountries[derived.Extender.ExtenderId], "jp")
