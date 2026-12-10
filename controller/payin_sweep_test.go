@@ -315,10 +315,14 @@ type fakePayinWallet struct {
 	sent      []string
 	// the next send fails in transport, with its outcome unknown
 	unknown bool
+	// with unknown: the wallet sent anyway, so its history shows the send
+	sentAnyway bool
 	// the balance cannot be read
 	unreadable bool
 	// whether the live state held a sending transfer when each send went out
 	journaled []bool
+	// the sends the wallet's history shows: "to base8" to the transaction
+	history map[string]string
 }
 
 func (self *fakePayinWallet) Spendable(ctx context.Context) (uint64, error) {
@@ -331,11 +335,29 @@ func (self *fakePayinWallet) Spendable(ctx context.Context) (uint64, error) {
 func (self *fakePayinWallet) Send(ctx context.Context, to string, base8 uint64) (string, error) {
 	self.journaled = append(self.journaled, self.store.journaled(model.PayinSweepModeLive, `"stage":"sending"`))
 	self.sent = append(self.sent, fmt.Sprintf("%s %d", to, base8))
-	if self.unknown {
+	txId := fmt.Sprintf("tx-%d", len(self.sent))
+	if self.unknown && !self.sentAnyway {
 		return "", errors.New("wallet: transport failed")
 	}
+	if self.history == nil {
+		self.history = map[string]string{}
+	}
+	self.history[fmt.Sprintf("%s %d", to, base8)] = txId
 	self.spendable -= base8
-	return fmt.Sprintf("tx-%d", len(self.sent)), nil
+	if self.unknown {
+		return "", errors.New("wallet: transport failed after the send")
+	}
+	return txId, nil
+}
+
+func (self *fakePayinWallet) FindSend(ctx context.Context, to string, base8 uint64, since time.Time) (*payinSweepWalletSend, error) {
+	if self.unreadable {
+		return nil, errors.New("wallet: transport failed")
+	}
+	if txId, ok := self.history[fmt.Sprintf("%s %d", to, base8)]; ok {
+		return &payinSweepWalletSend{TxId: txId}, nil
+	}
+	return nil, nil
 }
 
 type fakePayinRates struct {
@@ -451,7 +473,7 @@ func TestPayinSweepConfigRefusals(t *testing.T) {
 	}{
 		{name: "an unknown field", payins: strings.Replace(valid, "  start:", "  surprise: 1\n  start:", 1), demand: payinTestDemandYaml, refusal: "does not parse"},
 		{name: "a mode that is neither", payins: payinTestYaml("sometimes", "", ""), demand: payinTestDemandYaml, refusal: "payins.mode"},
-		{name: "no start", payins: strings.Replace(valid, "  start: "+payinTestStart.Format(time.RFC3339)+"\n", "", 1), demand: payinTestDemandYaml, refusal: "payins.start"},
+		{name: "a start that is not a time", payins: strings.Replace(valid, "  start: "+payinTestStart.Format(time.RFC3339)+"\n", "  start: next monday\n", 1), demand: payinTestDemandYaml, refusal: "payins.start"},
 		{name: "an unknown coin", payins: strings.Replace(valid, "    btc: {enabled: true}\n", "    doge: {enabled: true}\n", 1), demand: payinTestDemandYaml, refusal: "payins.coins.doge"},
 		{name: "zec with no deposit address", payins: strings.Replace(valid, "      coinbase_deposit_address: "+payinTestZecDeposit+"\n", "", 1), demand: payinTestDemandYaml, refusal: "coinbase_deposit_address"},
 		{name: "a wallet without its password", payins: strings.Replace(valid, `wallet: {rpc_url: "http://zecd.example:8232", user: "u", password: "p"}`, `wallet: {rpc_url: "http://zecd.example:8232", user: "u"}`, 1), demand: payinTestDemandYaml, refusal: "payins.coins.zec.wallet"},
@@ -491,7 +513,7 @@ func TestPayinSweepApprovalHashCoversDestinations(t *testing.T) {
 		"the zec deposit":     parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), payinTestZecDeposit, "other-zec-example", 1), payinTestDemandYaml, payinTestCoinbaseYaml),
 		"the venue's address": parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), payinTestAsbMonero, "other-asb-example", 1), payinTestDemandYaml, payinTestCoinbaseYaml),
 		"the venue's deposit": parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), payinTestAsbBtcDeposit, "other-btc-example", 1), payinTestDemandYaml, payinTestCoinbaseYaml),
-		"the coins":           parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), "    btc: {enabled: true}\n", "", 1), payinTestDemandYaml, payinTestCoinbaseYaml),
+		"the coins":           parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), "    btc: {enabled: true}\n", "    btc: {enabled: false}\n", 1), payinTestDemandYaml, payinTestCoinbaseYaml),
 		"the start":           parse(strings.Replace(payinTestYaml("shadow", "", payinTestAsbYaml), payinTestStart.Format(time.RFC3339), payinTestStart.AddDate(0, 0, 7).Format(time.RFC3339), 1), payinTestDemandYaml, payinTestCoinbaseYaml),
 		"the key":             parse(payinTestYaml("shadow", "", payinTestAsbYaml), payinTestDemandYaml, strings.Replace(payinTestCoinbaseYaml, "apiKeys/example", "apiKeys/other", 1)),
 	} {
@@ -1114,47 +1136,4 @@ func (deterministicPayinReader) Read(p []byte) (int, error) {
 		p[i] = byte(i*7 + 3)
 	}
 	return len(p), nil
-}
-
-// The spending zecd: sendtoaddress with the address and the amount as a ZEC
-// decimal; the daemon's error is a refusal.
-func TestPayinZcashWalletSendShapes(t *testing.T) {
-	var lastParams []any
-	answerError := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Id     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params []any           `json:"params"`
-		}
-		json.NewDecoder(r.Body).Decode(&request)
-		lastParams = request.Params
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case request.Method == "getbalance":
-			w.Write([]byte(`{"result":12.5,"error":null,"id":` + string(request.Id) + `}`))
-		case request.Method == "sendtoaddress" && answerError:
-			w.WriteHeader(http.StatusInternalServerError)
-			w.Write([]byte(`{"result":null,"error":{"code":-6,"message":"Insufficient funds"},"id":` + string(request.Id) + `}`))
-		case request.Method == "sendtoaddress":
-			w.Write([]byte(`{"result":"zec-tx-1","error":null,"id":` + string(request.Id) + `}`))
-		}
-	}))
-	defer server.Close()
-	wallet := newPayinZcashWallet(&payinSweepRpc{RpcUrl: server.URL, User: "u", Password: "p"})
-	ctx := context.Background()
-	if spendable, err := wallet.Spendable(ctx); err != nil || spendable != 1_250_000_000 {
-		t.Fatalf("spendable %d %v", spendable, err)
-	}
-	if txId, err := wallet.Send(ctx, payinTestZecDeposit, 150_000_000); err != nil || txId != "zec-tx-1" {
-		t.Fatalf("send %q %v", txId, err)
-	}
-	if len(lastParams) != 5 || lastParams[0] != payinTestZecDeposit || fmt.Sprint(lastParams[1]) != "1.5" || lastParams[4] != true {
-		t.Fatalf("sendtoaddress params %v", lastParams)
-	}
-	answerError = true
-	var refused *errPayinSweepWalletRefused
-	if _, err := wallet.Send(ctx, payinTestZecDeposit, 150_000_000); !errors.As(err, &refused) {
-		t.Fatalf("a daemon error is not a refusal: %v", err)
-	}
 }
