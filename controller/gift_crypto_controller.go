@@ -187,9 +187,10 @@ func giftCryptoIntent(
 		return giftCryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
 
-	// The log never names an invoice and its gift order together: the 30-day
-	// unlink forgets which order an invoice paid for (model.UnlinkCryptoPaymentIntents),
-	// and a log line must not remember it
+	// The log never names an invoice and its gift order together: the unlink
+	// at the credit forgets which order an invoice paid for
+	// (model.UnlinkCreditedCryptoPaymentIntentInTx), and a log line must not
+	// remember it
 	glog.Infof(
 		"[gift]invoice %s (%s) started for a gift order: %d gifts, %d cents\n",
 		intentId, asset, order.Quantity, order.TotalCents,
@@ -234,10 +235,17 @@ func cryptoCreditGiftIntentInConn(
 		return false, fmt.Errorf("USDC invoice %s needs its Solana reference and the paying signature", intent.IntentId)
 	}
 	// read before the transaction: the link is written before the invoice is
-	// handed out and never changes. On the caller's session: the reconciler's
+	// handed out, and only the invoice's credit drops it, unlinking the
+	// invoice from its order in the credit's own transaction (or the unlink of
+	// an invoice never credited). On the caller's session: the reconciler's
 	// crypto legs hold their run lock on it
 	giftOrderId := model.GetGiftOrderIdForCryptoIntentInConn(connOwner, ctx, intent.IntentId)
 	if giftOrderId == nil {
+		// another credit won the invoice, and unlinked it, since the caller
+		// read it: this credit lost, as its one-shot would have
+		if current := model.GetCryptoPaymentIntentInConn(connOwner, ctx, intent.IntentId); current != nil && current.CreditedAt != nil {
+			return false, nil
+		}
 		// the invoice stays open, and the credit failures put it in review
 		return false, fmt.Errorf("gift invoice %s has no gift order", intent.IntentId)
 	}
@@ -391,8 +399,8 @@ func (self *giftOrderHiddenError) Unwrap() error {
 
 // giftHideOrderId is err without the gift order's id, for what a coin's or
 // Gamma's credit returns: its caller logs it beside the payment's id, and a
-// log line must never name both (the 30-day unlink forgets which order a
-// payment paid for). Whatever the credit raised is covered, a raise from
+// log line must never name both (the unlink forgets which order a payment
+// paid for: a coin's at its credit, Gamma's 30 days on). Whatever the credit raised is covered, a raise from
 // deep in the fulfilment included. nil for nil.
 func giftHideOrderId(err error, giftOrderId server.Id) error {
 	if err == nil {

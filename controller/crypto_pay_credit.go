@@ -117,6 +117,11 @@ func cryptoCreditIntentInConn(
 		return false, fmt.Errorf("invoice %s has an unknown asset", intent.IntentId)
 	}
 	if intent.Delivery != model.CryptoDeliveryCode && intent.NetworkId == nil {
+		if intent.CreditedAt != nil {
+			// credited, and unlinked at its credit: a credit after the fact
+			// makes nothing, as its one-shot would
+			return false, nil
+		}
 		return false, fmt.Errorf("invoice %s has no network to deliver to", intent.IntentId)
 	}
 	if intent.Asset == model.CryptoAssetUsdcSolana && (intent.SolanaReference == nil || credit.solanaSignature == "") {
