@@ -1176,6 +1176,8 @@ var migrationCurrentSuffixContracts = migrationCurrentSuffixContractsInVersionOr
 	[]snMainnetMigrationContract{platformAuthServerKeyMigrationContract},
 	// confidential oauth clients' secret hash, versioned by its position
 	[]snMainnetMigrationContract{oauthClientSecretMigrationContract},
+	// the weekly pay-in sweep, versioned by its position
+	[]snMainnetMigrationContract{payinSweepMigrationContract},
 ))
 
 // Free space a table keeps on every page it writes, so an update of an
