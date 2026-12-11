@@ -140,12 +140,12 @@ func TestStoreListAndGetCrashReports(t *testing.T) {
 		if 0 < i {
 			now = day2
 		}
-		created, err := StoreCrashReport(ctx, store, report, now)
+		created, err := StoreCrashReport(ctx, store, report, settings, now)
 		if err != nil || !created {
 			t.Fatal("store", id, created, err)
 		}
 		// an upload retried the same day is stored once
-		created, err = StoreCrashReport(ctx, store, report, now)
+		created, err = StoreCrashReport(ctx, store, report, settings, now)
 		if err != nil || created {
 			t.Fatal("a retried report was stored again", id, created, err)
 		}

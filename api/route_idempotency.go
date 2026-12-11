@@ -414,6 +414,49 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	// answered as requested, and queues nothing
 	"POST /sn/claim-relay/claim-now": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
 	// end of group C
+
+	// ----- group D: analytics and reports -----
+	// Group D keys one route, POST /network/remove-clients, below. The rest of
+	// group D is idempotent through a natural key, kept by the model, and takes
+	// no key here. Each route's second operation (a new id, or none) is
+	// declared with it:
+	//   - POST /client/events: each event by the event_id it carries
+	//     (ON CONFLICT (event_id) DO NOTHING). A second event is stored; a
+	//     network has one connect.first and one welcome offer decision per
+	//     surface however many batches carry them (model.AddOnboardingEventsOnce).
+	//   - POST /onboarding/click: each event of a click by the click_id it
+	//     carries. A second click writes its events again; the welcome offer's
+	//     App Store code is drawn once per network.
+	//   - POST /updates/brevo: a delivery event by Brevo's message id, event,
+	//     link and time (BrevoWebhookArgs.eventIdFor). A redelivery stores and
+	//     counts nothing again; the suppressions and exits it sets are set again
+	//     to the same state.
+	//   - POST /log/{id}/upload: by its feedback. An upload that finished is
+	//     answered as done; a cut-off one uploads again under the network's one
+	//     row of the 5-minute bucket; another feedback's upload in that bucket is
+	//     refused, as before.
+	//   - POST /account/change-name, /account/claim-name: a rename to the name
+	//     held is answered as done and spends no attempt; renames take turns on
+	//     the network's row, so the day's budget holds.
+	//   - POST /client/crash-reports: by report_id, once per stored day and the
+	//     day before it (model.StoreCrashReport); a copy that crosses midnight
+	//     at the same time as its first send can be stored under both days.
+
+	// reserves its clients' count of the deployment's hourly bulk removal
+	// budget, again for a resend of clients it already removed. A body as
+	// large as the route takes is keyed too. A second removal, under another
+	// key or none, removes nothing more and reserves again; reservations take
+	// turns (model.ReserveBulkClientRemovalSlot), so the hourly budget holds.
+	"POST /network/remove-clients": func() *router.IdempotencyPolicy {
+		settings := router.DefaultIdempotencySettings()
+		settings.MaxRequestBodyByteCount = router.MaxJsonRequestBytes
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: settings,
+		}
+	},
+	// ----- end group D -----
 }
 
 // The policy of a money route: records in Postgres, refused with 503 when

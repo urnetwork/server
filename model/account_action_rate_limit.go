@@ -356,6 +356,25 @@ func RemoveExpiredAccountActionAttempts(ctx context.Context, minTime time.Time) 
 	return
 }
 
+// CheckAndRecordAccountActionRateLimit in the caller's transaction, for a
+// budget spent together with what it guards: the attempt commits or rolls back
+// with it, and a refusal records nothing. A caller that holds a lock on what
+// the budget guards spends it once per change, however many copies of a
+// request arrive together.
+func CheckAndRecordAccountActionRateLimitInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+) error {
+	if allow, _ := checkAndRecordAccountActionRateLimitInTx(ctx, tx, userId, action, limit, window); !allow {
+		return maxAccountActionAttemptsError(action, window)
+	}
+	return nil
+}
+
 // checkAndRecordAccountActionRateLimitInTx is CheckAndRecordAccountActionRateLimit
 // in the caller's transaction, for a budget that must be spent together with
 // what it guards. A refusal records nothing and returns how long until the
