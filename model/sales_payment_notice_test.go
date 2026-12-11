@@ -100,12 +100,8 @@ func (self *salesTestSlack) posts() []string {
 	return append([]string{}, self.bodies...)
 }
 
-// salesTestNetworkName names every network name, and reads no network as a
-// Founder.
-func salesTestNetworkName(t *testing.T, name string) {
-	previous := salesPaymentNoticeNetworkName
-	salesPaymentNoticeNetworkName = func(context.Context, server.Id) string { return name }
-	t.Cleanup(func() { salesPaymentNoticeNetworkName = previous })
+// salesTestNotFounder reads no network as a Founder.
+func salesTestNotFounder(t *testing.T) {
 	t.Cleanup(Testing_SetSalesPaymentNoticeFounder(func(context.Context, server.Id) bool { return false }))
 }
 
@@ -132,25 +128,34 @@ func salesTestNotice(recordKey string) *SalesPaymentNotice {
 	}
 }
 
-// A network named to mention the channel and disguise a link renders inert,
-// and a name cannot add lines of its own.
-func TestSalesPaymentNoticeTextEscapesTheNetworkName(t *testing.T) {
+// A notice names no network: not its name, which the notice used to read and
+// post, nor its id (2026-12-09 review).
+func TestSalesPaymentNoticeTextNamesNoNetwork(t *testing.T) {
 	notice := salesTestNotice("stripe_invoice/in_1")
-	text := SalesPaymentNoticeText(notice, "<!channel> & <https://x|y>")
-	connect.AssertEqual(t, text, "*Sale:* Pro monthly (renewal)\n*Network:* &lt;!channel&gt; &amp; &lt;https://x|y&gt;\n*Amount:* 4.99 USD\n*Payment method:* Stripe (card)")
+	text := SalesPaymentNoticeText(notice)
+	connect.AssertEqual(t, text, "*Sale:* Pro monthly (renewal)\n*Amount:* 4.99 USD\n*Payment method:* Stripe (card)")
+	if strings.Contains(text, notice.NetworkId.String()) || strings.Contains(text, "*Network:*") {
+		t.Fatalf("the notice names the network: %q", text)
+	}
+}
+
+// What a store reports renders inert: a field cannot mention the channel,
+// disguise a link or add lines of its own.
+func TestSalesPaymentNoticeTextEscapesWhatAStoreReports(t *testing.T) {
+	notice := salesTestNotice("stripe_invoice/in_1")
+	notice.Method = "Stripe (<!channel> & <https://x|y>)"
+	text := SalesPaymentNoticeText(notice)
+	connect.AssertEqual(t, text, "*Sale:* Pro monthly (renewal)\n*Amount:* 4.99 USD\n*Payment method:* Stripe (&lt;!channel&gt; &amp; &lt;https://x|y&gt;)")
 	for _, forbidden := range []string{"<!channel>", "<https://", "|y>"} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("unescaped %q in %q", forbidden, text)
 		}
 	}
 
-	text = SalesPaymentNoticeText(notice, "evil\n*Amount:* 0.00 USD\u2028<!here>")
-	connect.AssertEqual(t, len(strings.Split(text, "\n")), 4)
-	connect.AssertEqual(t, strings.Contains(text, "*Network:* evil *Amount:* 0.00 USD &lt;!here&gt;\n"), true)
-
-	// what the stores report is escaped too
-	notice.Method = "Stripe (<!everyone>)"
-	connect.AssertEqual(t, strings.Contains(SalesPaymentNoticeText(notice, "acme"), "Stripe (&lt;!everyone&gt;)"), true)
+	notice.Method = "evil\n*Amount:* 0.00 USD\u2028<!here>"
+	text = SalesPaymentNoticeText(notice)
+	connect.AssertEqual(t, len(strings.Split(text, "\n")), 3)
+	connect.AssertEqual(t, strings.HasSuffix(text, "\n*Payment method:* evil *Amount:* 0.00 USD &lt;!here&gt;"), true)
 }
 
 // A free trial's start says Trial, not Sale, and charged nothing.
@@ -161,26 +166,28 @@ func TestSalesPaymentNoticeTextOfATrial(t *testing.T) {
 	notice.Kind = SalesPaymentKindNew
 	notice.Amount = SalesFreeTrialAmount(time.Date(2026, 11, 22, 4, 7, 25, 0, time.UTC))
 	notice.Method = "Google Play"
-	connect.AssertEqual(t, SalesPaymentNoticeText(notice, "penguin1234"), "*Trial:* Pro yearly (new)\n*Network:* penguin1234\n*Amount:* no charge (free trial until 2026-11-22)\n*Payment method:* Google Play")
+	connect.AssertEqual(t, SalesPaymentNoticeText(notice), "*Trial:* Pro yearly (new)\n*Amount:* no charge (free trial until 2026-11-22)\n*Payment method:* Google Play")
 	connect.AssertEqual(t, SalesFreeTrialAmount(time.Time{}), "no charge (free trial)")
 }
 
-func TestSalesPaymentNoticeTextWithoutNetworkOrName(t *testing.T) {
+func TestSalesPaymentNoticeTextOfADataCode(t *testing.T) {
 	notice := salesTestNotice("balance_code/cs_1")
 	notice.NetworkId = nil
 	notice.Kind = SalesPaymentKindOneTime
 	notice.Item = "1 TiB data"
-	connect.AssertEqual(t, SalesPaymentNoticeText(notice, ""), "*Sale:* 1 TiB data (one-time)\n*Network:* none yet (a data code, redeemed later)\n*Amount:* 4.99 USD\n*Payment method:* Stripe (card)")
+	connect.AssertEqual(t, SalesPaymentNoticeText(notice), "*Sale:* 1 TiB data (one-time)\n*Network:* none yet (a data code, redeemed later)\n*Amount:* 4.99 USD\n*Payment method:* Stripe (card)")
 
-	// a network whose name cannot be read, and a store that reports no amount
+	// a store that reports no amount
 	notice = salesTestNotice("apple_transaction/1")
 	notice.Kind = ""
 	notice.Amount = ""
-	connect.AssertEqual(t, SalesPaymentNoticeText(notice, ""), "*Sale:* Pro monthly\n*Network:* (name unavailable)\n*Amount:* not reported\n*Payment method:* Stripe (card)")
+	connect.AssertEqual(t, SalesPaymentNoticeText(notice), "*Sale:* Pro monthly\n*Amount:* not reported\n*Payment method:* Stripe (card)")
 
-	// a very long name is cut
-	text := SalesPaymentNoticeText(salesTestNotice("x"), strings.Repeat("n", 500))
-	connect.AssertEqual(t, strings.Contains(text, strings.Repeat("n", salesPaymentNoticeMaxFieldLength)+"...\n"), true)
+	// a very long field is cut
+	notice = salesTestNotice("x")
+	notice.Method = strings.Repeat("n", 500)
+	text := SalesPaymentNoticeText(notice)
+	connect.AssertEqual(t, strings.HasSuffix(text, strings.Repeat("n", salesPaymentNoticeMaxFieldLength)+"..."), true)
 }
 
 // Amounts are exact: never rounded, zeros kept down to the currency's minor
@@ -277,7 +284,7 @@ func TestAddSalesPaymentNoticeInTxWithoutACommitHookPostsNothing(t *testing.T) {
 // hook again) posts once.
 func TestSalesPaymentNoticeDuplicateRecordPostsOnce(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 	queue := salesTestQueue(t, 8)
 
 	connect.AssertEqual(t, queue.enqueue(salesTestNotice("apple_transaction/1000")), true)
@@ -289,11 +296,10 @@ func TestSalesPaymentNoticeDuplicateRecordPostsOnce(t *testing.T) {
 	connect.AssertEqual(t, len(slack.posts()), 2)
 }
 
-// The post: one message with the network's name, Slack-escaped, and no link
-// or media unfurling.
+// The post: one message, Slack-escaped, and no link or media unfurling.
 func TestDeliverSalesPaymentNoticePostsTheMessage(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "<!channel> & <https://x|y>")
+	salesTestNotFounder(t)
 
 	enriched := false
 	notice := salesTestNotice("stripe_invoice/in_2")
@@ -316,7 +322,7 @@ func TestDeliverSalesPaymentNoticePostsTheMessage(t *testing.T) {
 		UnfurlMedia *bool  `json:"unfurl_media"`
 	}
 	connect.AssertEqual(t, json.Unmarshal([]byte(posts[0]), &message), nil)
-	connect.AssertEqual(t, message.Text, "*Sale:* Pro monthly (renewal)\n*Network:* &lt;!channel&gt; &amp; &lt;https://x|y&gt;\n*Amount:* 4.99 USD\n*Payment method:* Stripe (Link)")
+	connect.AssertEqual(t, message.Text, "*Sale:* Pro monthly (renewal)\n*Amount:* 4.99 USD\n*Payment method:* Stripe (Link)")
 	connect.AssertEqual(t, *message.UnfurlLinks, false)
 	connect.AssertEqual(t, *message.UnfurlMedia, false)
 }
@@ -350,7 +356,7 @@ func TestDeliverSalesPaymentNoticeUnconfiguredPostsNothing(t *testing.T) {
 func TestSalesPaymentNoticeCommitNeverWaitsOnSlack(t *testing.T) {
 	slack := newSalesTestSlack(t)
 	slack.block.Store(true)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 	queue := salesTestQueue(t, 1)
 	var post server.PostFunction
 	previous := salesPaymentNoticeTxPostCommit
@@ -376,7 +382,7 @@ func TestSalesPaymentNoticeCommitNeverWaitsOnSlack(t *testing.T) {
 // counts; the payment it announces was committed before any of it.
 func TestDeliverSalesPaymentNoticeSlackFailureOrTimeout(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 
 	slack.status.Store(http.StatusInternalServerError)
 	connect.AssertEqual(t, deliverSalesPaymentNotice(salesTestNotice("play_purchase/t/1")), SalesPaymentNoticeResultError)
@@ -396,7 +402,7 @@ func TestDeliverSalesPaymentNoticeSlackFailureOrTimeout(t *testing.T) {
 // The worker posts what the commit queued, after the commit, on its own.
 func TestSalesPaymentNoticeWorkerPostsAfterTheCommit(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 	queue := newSalesPaymentNoticeQueue(8)
 	previousQueue := salesPaymentNotices
 	salesPaymentNotices = queue
@@ -425,7 +431,7 @@ func TestSalesPaymentNoticeWorkerPostsAfterTheCommit(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("the worker did not post")
 	}
-	connect.AssertEqual(t, strings.Contains(slack.posts()[0], `"text":"*Sale:* Pro monthly (renewal)\n*Network:* acme\n`), true)
+	connect.AssertEqual(t, strings.Contains(slack.posts()[0], `"text":"*Sale:* Pro monthly (renewal)\n*Amount:* 4.99 USD\n`), true)
 	// the worker is done before the test's replacements are put back
 	connect.AssertEqual(t, queue.wait(time.Minute), true)
 }
@@ -455,7 +461,7 @@ func TestSalesPaymentNoticeErrorOmitsTheWebhookUrl(t *testing.T) {
 // bound when Slack does not answer.
 func TestWaitSalesPaymentNotices(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 	queue := newSalesPaymentNoticeQueue(8)
 	previousQueue := salesPaymentNotices
 	salesPaymentNotices = queue
@@ -491,7 +497,7 @@ func TestWaitSalesPaymentNotices(t *testing.T) {
 // plan, and the Founder read is not made for it.
 func TestDeliverSalesPaymentNoticeNamesAFounder(t *testing.T) {
 	slack := newSalesTestSlack(t)
-	salesTestNetworkName(t, "acme")
+	salesTestNotFounder(t)
 	reads := 0
 	t.Cleanup(Testing_SetSalesPaymentNoticeFounder(func(context.Context, server.Id) bool {
 		reads += 1

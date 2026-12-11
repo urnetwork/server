@@ -27,7 +27,7 @@ func TestScrubDescriptorOriginalDestinationNotInherited(t *testing.T) {
 	if err := syscall.Fstat(int(sink.Fd()), &identity); err != nil {
 		t.Fatal(err)
 	}
-	restore, err := scrubDescriptor(int(sink.Fd()))
+	restore, err := newLogScrubber(DefaultLogScrubSettings()).scrubDescriptor(int(sink.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}

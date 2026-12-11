@@ -311,9 +311,8 @@ func appleGetSubscriptionStatuses(
 }
 
 // appleServerApiAuthHeaderFunc signs the ES256 client JWT the App Store
-// Server API requires. Mirrors playAuthHeaderFunc: on signing failure the
-// header is simply absent and Apple answers 401, which surfaces as an error
-// event. Replaceable by tests.
+// Server API requires. On signing failure the header is simply absent and
+// Apple answers 401, which surfaces as an error event. Replaceable by tests.
 var appleServerApiAuthHeaderFunc = func(ctx context.Context, header http.Header) {
 	creds := appleReconcileCredentialsFunc()
 	if creds == nil {
@@ -673,9 +672,14 @@ type PaymentReconcileStoreResult struct {
 	GiftCheckoutErrors int `json:"gift_checkout_errors,omitempty"`
 	// Play data plans whose missing renewal poll was scheduled again
 	// (poll_rearmed, or would_rearm_poll in a dry run)
-	PollsRearmed    int  `json:"polls_rearmed,omitempty"`
-	Skipped         bool `json:"skipped,omitempty"`
-	BudgetExhausted bool `json:"budget_exhausted,omitempty"`
+	PollsRearmed int `json:"polls_rearmed,omitempty"`
+	// won Stripe disputes whose close the webhook missed, processed by the
+	// won-dispute pass (payment_reconcile_stripe_dispute_won.go), and those of
+	// them whose clawback's take came back
+	DisputesWon      int  `json:"disputes_won,omitempty"`
+	DisputesRestored int  `json:"disputes_restored,omitempty"`
+	Skipped          bool `json:"skipped,omitempty"`
+	BudgetExhausted  bool `json:"budget_exhausted,omitempty"`
 }
 
 type PaymentReconcileRunResult struct {
@@ -2936,22 +2940,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		paymentReconcilePurchaseFault(store, purchaseToken)
 	}
 
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		packageName,
-		purchaseToken,
-	)
 	// a transient failure is sent once more (payment_reconcile_retry.go)
 	sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
-		return server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
+		return playGetSubscription(ctx, packageName, purchaseToken)
 	})
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
@@ -3192,22 +3183,9 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 				return false
 			}
 
-			subUrl := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				packageName,
-				plan.PurchaseToken,
-			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			sub, err := paymentReconcileStoreCall(run, store, func() (*PlaySubscription, error) {
-				return server.HttpGetRequireStatusOk[*PlaySubscription](
-					ctx,
-					subUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*PlaySubscription],
-				)
+				return playGetSubscription(ctx, packageName, plan.PurchaseToken)
 			})
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {

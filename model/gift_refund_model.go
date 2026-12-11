@@ -751,7 +751,9 @@ func planGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, balanceCodeId 
 		endTime:       endTime,
 		cutTime:       cutTime,
 	}
-	// the network's cycle grant the cut ended with the year
+	// the network's cycle grant the cut ended with the year, unless a later
+	// cycle started since (proCycleNotMovedOnSql): a make-good the cut slid up
+	// to it, or another subscription, has the month's grant
 	result, err = tx.Query(
 		ctx,
 		`
@@ -761,7 +763,8 @@ func planGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, balanceCodeId 
 			WHERE
 				cycle.network_id = $1 AND
 				cycle.ended_time IS NOT NULL AND
-				balance.end_time = $2
+				balance.end_time = $2 AND
+				`+proCycleNotMovedOnSql+`
 		`,
 		*networkId,
 		cutTime,
@@ -779,7 +782,9 @@ func planGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, balanceCodeId 
 // Puts back a planned year, its balances admitted: the gift renewal and Pro
 // marker to the year's end, and the cycle grants the cut ended to their
 // cycle's end with the Pro grant's grace. A second year of the same network
-// and cut finds its cycle grants restored already.
+// and cut finds its cycle grants restored already. A make-good the cut slid up
+// (endGiftRenewalsInTx) overlaps the year again and moves back after it
+// (restackMakeGoodsAfterRestoreInTx).
 func applyGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, year *giftYearRestore) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -808,31 +813,31 @@ func applyGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, year *giftYea
 		year.markerId,
 		year.cutTime,
 	))
-	if len(year.cycleBalanceIds) == 0 {
-		return
-	}
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			WITH restored AS (
-				UPDATE pro_grant_cycle AS cycle SET ended_time = NULL
+	if 0 < len(year.cycleBalanceIds) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				WITH restored AS (
+					UPDATE pro_grant_cycle AS cycle SET ended_time = NULL
+					WHERE
+						cycle.network_id = $1 AND
+						cycle.balance_id = ANY($2::uuid[]) AND
+						cycle.ended_time IS NOT NULL
+					RETURNING cycle.balance_id, cycle.cycle_end_time
+				)
+				UPDATE transfer_balance AS balance SET end_time = restored.cycle_end_time + $4::interval
+				FROM restored
 				WHERE
-					cycle.network_id = $1 AND
-					cycle.balance_id = ANY($2::uuid[]) AND
-					cycle.ended_time IS NOT NULL
-				RETURNING cycle.balance_id, cycle.cycle_end_time
-			)
-			UPDATE transfer_balance AS balance SET end_time = restored.cycle_end_time + $4::interval
-			FROM restored
-			WHERE
-				balance.balance_id = restored.balance_id AND
-				balance.end_time = $3
-		`,
-		year.networkId,
-		year.cycleBalanceIds,
-		year.cutTime,
-		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
-	))
+					balance.balance_id = restored.balance_id AND
+					balance.end_time = $3
+			`,
+			year.networkId,
+			year.cycleBalanceIds,
+			year.cutTime,
+			fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
+		))
+	}
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, year.networkId, year.cutTime)
 }
 
 // Reads into the restoration what owing a friend's email again needs of the

@@ -31,7 +31,7 @@ func (closeDurationProbe) cadence() time.Duration { return time.Minute }
 
 func (closeDurationProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	target := pgTarget(env)
-	activeLog, activeLogSource, activeLogErr := readTaskLifecycleLog(
+	activeLog, activeLogSource, activeLogErr := readTaskLifecycleLogIds(
 		ctx,
 		env,
 		"CloseExpiredContracts",
@@ -45,18 +45,12 @@ func (closeDurationProbe) check(ctx context.Context, env *probeEnv) ([]finding, 
 	terminal := parseTaskTerminalRunAtLeast(activeLog, "CloseExpiredContracts", closeDurationLimit)
 	retryActive := parseTaskActiveRunForID(activeLog, "CloseExpiredContracts", terminal.taskID)
 
-	// These ids come only from taskRunIDRe's fixed hexadecimal shape, so they
-	// are safe SQL literals. Selecting both identities prevents later fast
-	// successors from pushing a completed retry or active attempt out of the
-	// small ranked result set.
-	activeTaskIDLiteral := "NULL"
-	if active.taskID != "" {
-		activeTaskIDLiteral = "'" + active.taskID + "'"
-	}
-	terminalTaskIDLiteral := "NULL"
-	if terminal.taskID != "" {
-		terminalTaskIDLiteral = "'" + terminal.taskID + "'"
-	}
+	// taskIDLiteral writes an id only in taskRunIDRe's fixed hexadecimal
+	// shape, so it is a safe SQL literal. Selecting both identities prevents
+	// later fast successors from pushing a completed retry or active attempt
+	// out of the small ranked result set.
+	activeTaskIDLiteral := taskIDLiteral(active.taskID)
+	terminalTaskIDLiteral := taskIDLiteral(terminal.taskID)
 	rows, err := env.runner.pg(ctx, fmt.Sprintf(`
 		WITH recent AS (
 			SELECT task_id::text AS task_id,
@@ -152,7 +146,9 @@ func (closeDurationProbe) check(ctx context.Context, env *probeEnv) ([]finding, 
 	}
 	completionForHeartbeat := latestCompletion
 	hasCompletionForHeartbeat := hasLatestCompletion
-	if active.taskID != "" {
+	// only a real id names a completion; a token no task's matched, or the
+	// marker, leaves the latest one (completedTaskSupersedesHeartbeat)
+	if taskUuidRe.MatchString(active.taskID) {
 		completionForHeartbeat = activeCompletion
 		hasCompletionForHeartbeat = hasActiveCompletion
 	}

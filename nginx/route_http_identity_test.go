@@ -282,9 +282,9 @@ func TestRouteHttpIdentityLimitChargesVerifiedRequestsToTheirIdentity(t *testing
 // The identity limit asks IdentifyRequest only for a request it could
 // charge: one of the shared zone, on an interface whose rate_limit turns it
 // on, to the api or connect, with the upstream's class, through the lb's
-// hidden routes too. A forwarded service, a route zone, an lb status path
-// and an interface without the identity limit never ask, and are charged by
-// their address alone.
+// hidden routes too. A forwarded service, a route zone with room under its
+// address's cap, an lb status path and an interface without the identity
+// limit never ask, and are charged by their address alone.
 func TestRouteHttpIdentityLimitIdentifiesOnlyApiAndConnectRequests(t *testing.T) {
 	routeTable := loadTestRouteTable(t)
 	setTestIdentityRateLimit(t, routeTable, "eth1", 0, 0, 0, 60, 10, 2)

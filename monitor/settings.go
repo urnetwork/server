@@ -155,11 +155,15 @@ type PostgreSQLSettings struct {
 	// Zero inherits the existing 30-second statement budget. Negative,
 	// fractional-millisecond or PostgreSQL-unrepresentable values refuse use.
 	StatementTimeout time.Duration
+	// The pg-freeze write heartbeat (SIGNALS.md §2.2b), which writes on its
+	// own direct session to Port with these credentials. Zero fields take
+	// DefaultPgFreezeHeartbeatSettings.
+	FreezeHeartbeat PgFreezeHeartbeatSettings
 }
 
 // Connection and statement defaults have one source for both SQL paths.
 func DefaultPostgreSQLSettings() PostgreSQLSettings {
-	return PostgreSQLSettings{Port: 5432, PgBouncerPort: 6432, StatementTimeout: 30 * time.Second}
+	return PostgreSQLSettings{Port: 5432, PgBouncerPort: 6432, StatementTimeout: 30 * time.Second, FreezeHeartbeat: DefaultPgFreezeHeartbeatSettings()}
 }
 
 // PostgreSQL's integer millisecond GUC must represent the exact owner budget.
@@ -614,6 +618,7 @@ func (s SignalSettings) withDefaults() SignalSettings {
 	if s.PostgreSQL.StatementTimeout == 0 {
 		s.PostgreSQL.StatementTimeout = DefaultPostgreSQLSettings().StatementTimeout
 	}
+	s.PostgreSQL.FreezeHeartbeat = s.PostgreSQL.FreezeHeartbeat.withDefaults()
 	if s.SourceAttribution.IPv4URL == "" {
 		s.SourceAttribution.IPv4URL = "https://api-v4.bringyour.com/my-ip-info"
 	}
@@ -650,6 +655,9 @@ func (s SignalSettings) Validate() error { return s.withDefaults().validate() }
 
 func (s SignalSettings) validate() error {
 	if _, err := pgStatementTimeoutMillis(s.PostgreSQL.StatementTimeout); err != nil {
+		return err
+	}
+	if err := s.PostgreSQL.FreezeHeartbeat.validate(); err != nil {
 		return err
 	}
 	if s.MigrationCensus == nil {

@@ -8,7 +8,9 @@ package nginx
 // was a parity difference LBALT-IMPL.md §4 accepted before that), with the
 // difference §4 still accepts: TLS 1.2, where a name still allows it (the
 // TLS 1.2 names, Tls12Paths), keeps only the ECDHE AES-GCM suites, since Go
-// has no finite-field DHE. Session tickets are Go's per-process default (D6c)
+// has no finite-field DHE. Since go1.27.5 Go also orders the classical groups
+// P-384 first where nginx puts X25519 first; the front keeps Go's order
+// (CurvePreferences). Session tickets are Go's per-process default (D6c)
 // unless SessionTicketSecrets sets keys every front shares (tls_ticket.go).
 //
 // TLS 1.3 only: a client that offers nothing newer than TLS 1.2 is refused
@@ -59,9 +61,13 @@ type TlsSettings struct {
 	// ECDHE CBC suites nginx doesn't offer.
 	CipherSuites []uint16
 	// the key exchange groups a client may use: X25519MLKEM768 and nginx's
-	// X25519, P-256 and P-384. Go ignores the order and prefers them in its
-	// own, which is the order listed. Empty means Go's defaults, which add the
-	// other ML-KEM hybrids and P-521.
+	// X25519, P-256 and P-384. Go ignores the order. In TLS 1.3 it takes the
+	// hybrid whenever offered, and otherwise prefers a group the client sent a
+	// share for. Among those, or for a retry when there are none, its own order
+	// decides: P-384, X25519, P-256, since go1.27.5 demoted the 256-bit curves
+	// (tlsdemote256ecc), where nginx lists X25519 first. TLS 1.2 takes the
+	// client's order. Empty means Go's defaults, which add the other ML-KEM
+	// hybrids and P-521.
 	CurvePreferences []tls.CurveID
 	// the secrets of the session ticket keys every front that holds them
 	// shares, by UTC day (LBALTOPT2 R22 (a); tls_ticket.go): at most

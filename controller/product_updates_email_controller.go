@@ -598,7 +598,9 @@ func ProductUpdatesEmailConfirm(
 // ----- Brevo -----
 
 type RemoveProductUpdatesEmailFromListsArgs struct {
-	Email string `json:"email"`
+	// keeps the email out of task logs (task.ArgumentsForLog)
+	Private bool   `json:"_private_task_arguments,omitempty"`
+	Email   string `json:"email"`
 }
 
 type RemoveProductUpdatesEmailFromListsResult struct {
@@ -608,7 +610,7 @@ func scheduleRemoveProductUpdatesEmailFromListsInTx(tx server.PgTx, clientSessio
 	task.ScheduleTaskInTx(
 		tx,
 		RemoveProductUpdatesEmailFromLists,
-		&RemoveProductUpdatesEmailFromListsArgs{Email: email},
+		&RemoveProductUpdatesEmailFromListsArgs{Private: true, Email: email},
 		clientSession,
 		task.RunOnce("remove_product_updates_email_from_lists", strings.ToLower(email)),
 	)

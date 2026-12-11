@@ -26,6 +26,7 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/qualityprobe/bandwidth"
 	"github.com/urnetwork/server/qualityprobe/confinement"
 	"github.com/urnetwork/server/qualityprobe/controlplane"
@@ -36,10 +37,37 @@ import (
 	"github.com/urnetwork/server/qualityprobe/providertunnel"
 )
 
+// The context a probe run winds down on, which the first SIGINT or SIGTERM
+// cancels. Signal capture ends at that point rather than at exit:
+// NotifyContext swallows signals for as long as it is registered, and a
+// second Ctrl-C must force-quit a probe stuck in teardown, so SIGINT's default
+// action returns. SIGTERM stays ignored: a stop can send it twice, as
+// systemd's goes to every process of the unit, the scrubbing parent (server
+// scrub_supervisor.go) and the prober alike, and the copy must not cut the
+// wind-down short.
+func windDownContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	context.AfterFunc(ctx, func() {
+		signal.Ignore(syscall.SIGTERM)
+		stop()
+	})
+	return ctx, stop
+}
+
 // Parses and validates the flags, runs the startup self-checks and fetches,
 // then claims paced URL-probe batches until a signal or, with -interval 0,
 // after one batch. Legacy independent measurement modes are rejected.
 func main() {
+	// Everything this process writes goes through the services' scrubber, so
+	// an identifier it logs (its own client id, a location) is hashed as the
+	// services hash it, and an address is scrubbed (owner, 2026-12-08: "Make
+	// no logs true - logs should not include unhashed ids"). Every way out
+	// below is logs.Exit, which forwards what is still in the pipe first.
+	logs := server.ScrubCommandLogs()
+	defer logs.Flush()
+	// The flag package would exit by itself on -help or a bad flag, past the
+	// scrubber's pipe, and the usage it wrote would be lost.
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	apiUrl := flag.String("api-url", "", "operator server api url, e.g. https://api.example.net (required)")
 	platformUrl := flag.String("platform-url", "", "operator platform websocket url, e.g. wss://connect.example.net (required)")
 	// The two secret flags must declare an empty default and read their env
@@ -76,10 +104,16 @@ func main() {
 	poolUrl := flag.String("pool-url", "", "configured catalog endpoint; empty derives <api-url>"+egresshealth.PoolPath+". A failed fetch stops this batch without provider evidence")
 	flag.String("ip-echo-url", "", "deprecated compatibility input; never fetched, and optional exit evidence can come only from an already-randomly-sampled successful HTTPS IP-text response")
 	flag.String("bandwidth-cdn-url", bandwidth.CdnTestUrl, "deprecated automatic bandwidth target input; never fetched by the sampled-only provider probe")
-	flag.Parse()
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		// the flag package has written the error or the help
+		if errors.Is(err, flag.ErrHelp) {
+			logs.Exit(0)
+		}
+		logs.Exit(2)
+	}
 	if err := validateUrlProbeFlags(flag.CommandLine); err != nil {
 		fmt.Fprintf(os.Stderr, "egress-prober: %s\n", err)
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// Env fallback, applied only after parsing so the secret is never a flag
@@ -105,7 +139,7 @@ func main() {
 	if 0 < len(missing) {
 		fmt.Fprintf(os.Stderr, "egress-prober: missing required flag(s): %s\n\n", strings.Join(missing, ", "))
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// M1: a negative -interval would otherwise fall straight into
@@ -115,7 +149,7 @@ func main() {
 	if *interval < 0 {
 		fmt.Fprintf(os.Stderr, "egress-prober: -interval must not be negative (got %s)\n\n", *interval)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 	// M5: -probe-timeout 0 disables both the http.Client.Timeout and the
 	// manual TLS handshake timeout in providertunnel's DialTLSContext (see
@@ -127,7 +161,7 @@ func main() {
 	if *probeTimeout <= 0 {
 		fmt.Fprintf(os.Stderr, "egress-prober: -probe-timeout must be positive (got %s)\n\n", *probeTimeout)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// A tiny -confinement-timeout turns the self-check off while it keeps
@@ -142,7 +176,7 @@ func main() {
 	if *confinementTimeout < confinement.MinTimeout {
 		fmt.Fprintf(os.Stderr, "egress-prober: -confinement-timeout must be at least %s (got %s): a shorter deadline expires before a direct connection could complete, so every probe address would look blocked whether or not it is and the self-check would report a pass having tested nothing\n\n", confinement.MinTimeout, *confinementTimeout)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// The server answers 400 to a non-positive limit rather than clamping it:
@@ -151,7 +185,7 @@ func main() {
 	if *dueLimit < 1 {
 		fmt.Fprintf(os.Stderr, "egress-prober: -due-limit must be positive (got %d)\n\n", *dueLimit)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// Same reasoning as -due-limit. A shard outside the range makes the server
@@ -161,7 +195,7 @@ func main() {
 	if *shardCount < 1 {
 		fmt.Fprintf(os.Stderr, "egress-prober: -shard-count must be at least 1 (got %d)\n\n", *shardCount)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 	if *shardIndex < 0 || *shardCount <= *shardIndex {
 		fmt.Fprintf(
@@ -170,7 +204,7 @@ func main() {
 			*shardIndex, *shardCount,
 		)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// A non-positive -pin-refresh-interval would make every pass re-fetch the
@@ -181,7 +215,7 @@ func main() {
 	if *pinRefreshInterval <= 0 {
 		fmt.Fprintf(os.Stderr, "egress-prober: -pin-refresh-interval must be positive (got %s)\n\n", *pinRefreshInterval)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 
 	// Each load attempt gets the smaller of -probe-timeout and the
@@ -197,22 +231,17 @@ func main() {
 				"  Raise -probe-timeout to at least %s.\n\n",
 			*probeTimeout, opts.PerRequestTimeout.Round(time.Millisecond), egresshealth.DefaultPerRequestTimeout, egresshealth.DefaultPerRequestTimeout)
 		flag.Usage()
-		os.Exit(2)
+		logs.Exit(2)
 	}
 	if *skipConfinementCheck {
 		log.Printf("egress-prober: WARNING -skip-confinement-check is set: the startup confinement self-check is DISABLED.")
 		log.Printf("egress-prober: WARNING a failed tunnel must never fall back to the operator's own network. Do not disable this check on the operator deployment.")
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	// The first signal cancels ctx and begins a graceful wind-down (the
-	// scheduler stops spawning and the in-flight probes fail fast). Undo the
-	// signal capture at that point rather than at exit: NotifyContext keeps
-	// swallowing signals for as long as it is registered, so without this a
-	// second Ctrl-C during the wind-down would be silently discarded and the
-	// operator could not force-quit a probe stuck in teardown.
-	context.AfterFunc(ctx, stop)
+	// scheduler stops spawning and the in-flight probes fail fast).
+	ctx, stop := windDownContext()
+	defer stop()
 
 	// Built here rather than after the jwt because the credential fetch below
 	// needs it. Nothing in it depends on the jwt: it authenticates with the
@@ -247,12 +276,13 @@ func main() {
 		return
 	default:
 		log.Printf("egress-prober: %s", err)
-		os.Exit(1)
+		logs.Exit(1)
 	}
 
 	clientId, err := parseByJwtClientId(*byJwt)
 	if err != nil {
-		log.Fatalf("parse by-jwt client id: %s", err)
+		log.Printf("parse by-jwt client id: %s", err)
+		logs.Exit(1)
 	}
 
 	// The credential self-check runs before the first tunnel, for the same
@@ -264,7 +294,7 @@ func main() {
 	case errors.Is(err, errCredentialRejected):
 		log.Printf("egress-prober: credential self-check FAILED: %s", err)
 		log.Printf("egress-prober: the byJwt parses but the server refuses it -- it has expired, or it predates a claim the server now enforces. Probes would not fail loudly: the operator-secret calls would keep working while every tunnel carried nothing and every provider was recorded as run_not_measured or with ok=0/N. Mint a fresh network client jwt (POST /network/auth-client) and set UR_PROBER_BY_JWT to it.")
-		os.Exit(1)
+		logs.Exit(1)
 	default:
 		log.Printf("egress-prober: WARNING credential self-check inconclusive: %s", err)
 		log.Printf("egress-prober: continuing, because being unable to check is not evidence the credential is bad. If every provider comes back with nothing measured or ok=0/N, suspect the byJwt first.")
@@ -299,7 +329,7 @@ func main() {
 	if err != nil {
 		log.Printf("egress-prober: %s", err)
 		log.Printf("egress-prober: refusing to start. Every request rides the tunnel of the provider being measured, and a pin the server serves is what stops that provider answering for the host with someone else's certificate -- so a pin set that cannot be fetched means no probing. Check -api-url and -operator-secret, and that the server is up.")
-		os.Exit(1)
+		logs.Exit(1)
 	}
 	pins.set(initialPins)
 	// The host list of a validated pin map, for a stable log line.
@@ -320,7 +350,7 @@ func main() {
 	initialPool, err := fleetprobe.LoadPool(ctx, operator.Http, *poolUrl, operator.OperatorSecret)
 	if err != nil {
 		log.Printf("egress-prober: configured URL catalog unavailable: %s", err)
-		os.Exit(1)
+		logs.Exit(1)
 	}
 	pools.set(initialPool)
 
@@ -335,7 +365,7 @@ func main() {
 			if !errors.Is(err, confinement.ErrNoEvidence) {
 				log.Printf("egress-prober: this process must not be able to reach a probe destination except through a provider tunnel. Confine it (a restricted docker network, or systemd IPAddressDeny=any with IPAddressAllow for the operator server only) and start it again.")
 			}
-			os.Exit(1)
+			logs.Exit(1)
 		}
 	}
 
@@ -394,7 +424,7 @@ func main() {
 			// a broken deployment, and must not exit non-zero.
 			if *interval == 0 && ctx.Err() == nil {
 				log.Printf("egress-prober: single-shot pass could not fetch the provider list; exiting non-zero")
-				os.Exit(1)
+				logs.Exit(1)
 			}
 		} else {
 			sum := dueScheduler.Run(ctx, providers)
@@ -414,7 +444,7 @@ func main() {
 					log.Printf("egress-prober: single-shot pass interrupted (%v) after %d submitted, %d failed; exiting zero", ctx.Err(), sum.Submitted, sum.Failed)
 				case sum.Submitted == 0 && 0 < sum.Failed:
 					log.Printf("egress-prober: single-shot pass submitted nothing and recorded %d failure(s); exiting non-zero", sum.Failed)
-					os.Exit(1)
+					logs.Exit(1)
 				}
 			}
 		}

@@ -12132,6 +12132,13 @@ var migrations = []any{
 	// that reads and writes them; the nightly's migrate does.
 	newSqlMigration(payinSweepSchemaSql),
 
+	// The monitor's write heartbeat (monitor_heartbeat_schema.go, monitor
+	// SIGNALS.md §2.2b): one new empty table, created only when absent, under
+	// a five-second lock bound. Nothing existing is locked or rewritten, and
+	// no service reads or writes it. Apply before starting a continuous
+	// monitor watcher that runs pg-freeze; the nightly's migrate does.
+	newSqlMigration(monitorHeartbeatSchemaSql),
+
 	// Crypto payments unlinked at their credit, with a refund hash
 	// (crypto_payment_refund_schema.go, model/crypto_payment_refund_model.go;
 	// owner, 2026-12-10): four nullable columns with no default on

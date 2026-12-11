@@ -889,20 +889,7 @@ func playLookupSubscriptionState(ctx context.Context, purchaseToken string) (*su
 	if !playReconcileHasCredentials() {
 		return nil, errors.New("no Play credentials")
 	}
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		playPackageNameFunc(),
-		purchaseToken,
-	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		ctx,
-		subUrl,
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	sub, err := playGetSubscription(ctx, playPackageNameFunc(), purchaseToken)
 	if err != nil {
 		return nil, fmt.Errorf("subscriptionsv2: %w", err)
 	}

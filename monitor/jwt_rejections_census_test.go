@@ -58,7 +58,7 @@ func jwtRejectionsNativeFixture(t *testing.T, mode string) (string, error) {
 	t.Helper()
 	now := syntheticSettings(nil).Now()
 	modeJson, _ := json.Marshal(mode)
-	prelude := fmt.Sprintf(`import builtins,io,json,os,socket,subprocess,time
+	prelude := fmt.Sprintf(`import builtins,io,json,os,socket,subprocess,time,types
 mode=%s
 now=%d
 calls={'ps':0,'stat':0}
@@ -72,10 +72,22 @@ def fake_open(path,mode_arg):
  elif path=='/proc/stat': text='btime '+str(now-3610)+'\n'
  elif path=='/proc/123/stat':
   calls['stat']+=1
-  ticks=1001 if mode=='pid changed' and calls['stat']>1 else 1000
+  ticks=1001 if mode=='pid changed' and calls['stat']>1 else {'supervised one tick':999,'supervised':966,'zombie beside supervised':966}.get(mode,1000)
   text='123 (bringyour-connect) '+' '.join(['S']+['0']*18+[str(ticks)]+['0']*10)+'\n'
+ elif path in ('/proc/456/stat','/proc/457/stat'):
+  text=path.split('/')[2]+' (bringyour-connect) '+' '.join(['S']+['0']*18+['1000']+['0']*10)+'\n'
+ elif path=='/proc/789/stat': text='789 (chromium) Z '+' '.join(['0']*28)+'\n'
+ elif path=='/proc/123/task/123/children': text={'supervised one tick':'456','supervised':'456','two supervised':'456 457','other executable child':'456','zombie beside supervised':'456 789','zombie without supervised':'789'}.get(mode,'')
+ elif path=='/proc/123/task/125/children': text=''
  else: raise AssertionError('unowned path')
  return io.BytesIO(text.encode())
+def fake_listdir(path):
+ if path!='/proc/123/task': raise AssertionError('unowned listing')
+ return ['123','125']
+def fake_stat(path):
+ if path=='/proc/789/exe': raise FileNotFoundError(path)
+ if path not in ('/proc/123/exe','/proc/456/exe','/proc/457/exe'): raise AssertionError('unowned stat')
+ return types.SimpleNamespace(st_dev=1,st_ino=2 if mode=='other executable child' and path=='/proc/456/exe' else 1)
 def fake_readlink(path):
  if path!='/proc/123/exe': raise AssertionError('unowned executable path')
  return '/private/unowned' if mode=='wrong executable' else '/usr/local/sbin/bringyour-connect'
@@ -112,6 +124,8 @@ class FakeChild:
 builtins.open=fake_open
 subprocess.Popen=FakeChild
 os.readlink=fake_readlink
+os.listdir=fake_listdir
+os.stat=fake_stat
 os.sysconf=lambda name: 100
 socket.gethostname=lambda: 'jwt-source'
 time.time=lambda: float(now)
@@ -133,10 +147,12 @@ time.time=lambda: float(now)
 // metadata cannot turn an unknown current generation into an empty census.
 func TestJwtRejectionsCensusNativeProgramControls(t *testing.T) {
 	now := syntheticSettings(nil).Now()
-	for _, mode := range []string{"healthy", "unrelated container", "missing labels", "absent service", "null service", "empty service", "wrong service", "wrong target service", "missing block", "wrong block", "wrong name", "wrong executable", "turnover", "pid changed", "duplicate ids", "command oversize", "private failure"} {
+	// The supervised modes put the scrubbing parent (server scrub_supervisor.go)
+	// first, one clock tick or 0.34 s before the connect main it runs.
+	for _, mode := range []string{"healthy", "unrelated container", "supervised one tick", "supervised", "other executable child", "zombie beside supervised", "zombie without supervised", "two supervised", "missing labels", "absent service", "null service", "empty service", "wrong service", "wrong target service", "missing block", "wrong block", "wrong name", "wrong executable", "turnover", "pid changed", "duplicate ids", "command oversize", "private failure"} {
 		t.Logf("case: %s", mode)
 		out, err := jwtRejectionsNativeFixture(t, mode)
-		if mode == "healthy" || mode == "unrelated container" {
+		if mode == "healthy" || mode == "unrelated container" || mode == "supervised one tick" || mode == "supervised" || mode == "other executable child" || mode == "zombie beside supervised" || mode == "zombie without supervised" {
 			if err != nil {
 				t.Fatalf("%s: complete mocked native census failed", mode)
 			}

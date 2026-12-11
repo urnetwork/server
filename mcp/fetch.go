@@ -16,16 +16,19 @@ package mcp
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -421,7 +424,7 @@ func fetchToolImpl(
 			fetchMaxBodyBytes,
 		)
 		if err != nil {
-			glog.Infof("[mcp]fetch %s error = %s\n", displayHost(pageUrl), err)
+			logFetchError(err)
 			return fetchErrorResult(fmt.Sprintf("The request failed: %s", err)), nil, nil
 		}
 
@@ -594,6 +597,43 @@ type fetchedResponse struct {
 	contentType string
 	body        []byte
 	truncated   bool
+}
+
+// The log line of a page fetch that failed: the kind of failure, and nothing
+// of where. The url, its host and the error's text, which quotes the url and
+// can name the host and the addresses it resolved to, are the caller's
+// destination, which no log keeps (owner, 2026-12-08: "Make no logs true -
+// logs should not include unhashed ids"; destinations are masked everywhere).
+// The caller still gets the error's text in the tool's result.
+func logFetchError(err error) {
+	glog.Infof("[mcp]fetch error = %s\n", fetchErrorKind(err))
+}
+
+// The kind of a fetch's failure, for its log line.
+func fetchErrorKind(err error) string {
+	var netErr net.Error
+	var dnsErr *net.DNSError
+	var certErr *tls.CertificateVerificationError
+	var recordErr tls.RecordHeaderError
+	var alertErr tls.AlertError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case errors.As(err, &dnsErr):
+		return "dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		return "reset"
+	case errors.As(err, &certErr), errors.As(err, &recordErr), errors.As(err, &alertErr):
+		return "tls"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	default:
+		return "other"
+	}
 }
 
 func fetchOne(

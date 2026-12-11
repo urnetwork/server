@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -100,9 +106,8 @@ func TestEffectiveSettingsGenerationComparesTheWebhookOnlyWhenPosting(t *testing
 }
 
 // The drain at exit releases signal handling before it waits on the
-// notifier, so a second interrupt or SIGTERM during the drain ends the
-// process. The notifier's one post is held at the webhook to keep Close
-// waiting.
+// notifier, so a second interrupt during the drain ends the process. The
+// notifier's one post is held at the webhook to keep Close waiting.
 func TestSlackNotifierDrainReleasesSignalsBeforeItWaits(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -153,6 +158,83 @@ func TestSlackNotifierDrainReleasesSignalsBeforeItWaits(t *testing.T) {
 	case <-drained:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the drain did not finish")
+	}
+}
+
+// The child of TestSlackNotifierDrainOutlastsACopyOfSIGTERM: a watcher that a
+// signal stops, whose notifier takes 3 s to drain.
+func TestSlackNotifierDrainChild(t *testing.T) {
+	if os.Getenv("URNETWORK_MONITOR_DRAIN_CHILD") == "" {
+		t.Skip("run by TestSlackNotifierDrainOutlastsACopyOfSIGTERM")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	fmt.Fprintln(os.Stderr, "ready")
+	<-ctx.Done()
+	drainSlackNotifier(stop, func(context.Context) {
+		fmt.Fprintln(os.Stderr, "draining")
+		<-time.After(3 * time.Second)
+	}, 15*time.Second)
+	fmt.Fprintln(os.Stderr, "drained")
+	os.Exit(0)
+}
+
+// A copy of the SIGTERM that stopped the watcher, as systemd's stop sends one
+// to every process of the unit, does not cut the notifier's drain short, and
+// a second ^C still ends the process at once. The drain used to restore
+// SIGTERM's default action, so a copy ended the process with its posts unsent.
+func TestSlackNotifierDrainOutlastsACopyOfSIGTERM(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, second := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		child := exec.Command(executable, "-test.run=^TestSlackNotifierDrainChild$", "-test.count=1")
+		child.Env = []string{
+			"WARP_HOME=" + t.TempDir(),
+			"WARP_ENV=local",
+			"URNETWORK_MONITOR_DRAIN_CHILD=1",
+		}
+		stderr, err := child.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(stderr)
+		readThrough := func(want string) {
+			for {
+				line, err := reader.ReadString('\n')
+				if err != nil {
+					child.Process.Kill()
+					child.Wait()
+					t.Fatalf("%v: the watcher never said %q: %v", second, want, err)
+				}
+				if line == want {
+					return
+				}
+			}
+		}
+		readThrough("ready\n")
+		child.Process.Signal(syscall.SIGTERM)
+		readThrough("draining\n")
+		child.Process.Signal(second)
+		rest, err := io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = child.Wait()
+		status := child.ProcessState.Sys().(syscall.WaitStatus)
+		switch second {
+		case syscall.SIGTERM:
+			if err != nil || !strings.Contains(string(rest), "drained\n") {
+				t.Fatalf("a copy of SIGTERM cut the drain short (%v): %q", err, rest)
+			}
+		default:
+			if !status.Signaled() || status.Signal() != second || strings.Contains(string(rest), "drained\n") {
+				t.Fatalf("a second %v did not end the drain at once (%v): %q", second, err, rest)
+			}
+		}
 	}
 }
 

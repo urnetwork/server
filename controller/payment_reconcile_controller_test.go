@@ -356,6 +356,9 @@ type stripeReconcileTestEnv struct {
 	disputes            []map[string]any
 	refundListRequests  atomic.Int64
 	disputeListRequests atomic.Int64
+	// the reads of GET /v1/disputes/{id}, which serves the dispute of that id
+	// in disputes, and answers any other id 404 as Stripe does
+	disputeReadRequests atomic.Int64
 
 	testServer *httptest.Server
 }
@@ -568,6 +571,22 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 	mux.HandleFunc("GET /v1/disputes", func(w http.ResponseWriter, r *http.Request) {
 		env.disputeListRequests.Add(1)
 		listAfter(w, r, env.disputes)
+	})
+	mux.HandleFunc("GET /v1/disputes/{disputeId}", func(w http.ResponseWriter, r *http.Request) {
+		env.disputeReadRequests.Add(1)
+		for _, dispute := range env.disputes {
+			if dispute["id"] == r.PathValue("disputeId") {
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(dispute)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+			"type": "invalid_request_error",
+			"code": "resource_missing",
+		}})
 	})
 	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
 		env.eventListRequests.Add(1)

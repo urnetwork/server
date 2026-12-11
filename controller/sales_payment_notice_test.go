@@ -29,13 +29,19 @@ func captureSalesNotices(t *testing.T) func() []*model.SalesPaymentNotice {
 	return notices
 }
 
-// salesNoticeLines is the posted text of a notice for a network named name.
-func salesNoticeLines(notice *model.SalesPaymentNotice, networkName string) string {
-	return model.SalesPaymentNoticeText(notice, networkName)
+// salesNoticeLines is the posted text of a notice.
+func salesNoticeLines(notice *model.SalesPaymentNotice) string {
+	return model.SalesPaymentNoticeText(notice)
 }
 
-func salesNoticeText(item string, network string, amount string, method string) string {
-	return fmt.Sprintf("*Sale:* %s\n*Network:* %s\n*Amount:* %s\n*Payment method:* %s", item, network, amount, method)
+// The posted text of a sale to a network, which names no network.
+func salesNoticeText(item string, amount string, method string) string {
+	return fmt.Sprintf("*Sale:* %s\n*Amount:* %s\n*Payment method:* %s", item, amount, method)
+}
+
+// The posted text of a sale of a data code, which no network holds yet.
+func salesDataCodeNoticeText(item string, amount string, method string) string {
+	return fmt.Sprintf("*Sale:* %s\n*Network:* none yet (a data code, redeemed later)\n*Amount:* %s\n*Payment method:* %s", item, amount, method)
 }
 
 // ----- stripe -----
@@ -86,9 +92,9 @@ func TestStripeInvoiceCreditPostsOncePerInvoice(t *testing.T) {
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "stripe_invoice/in_new")
 	connect.AssertEqual(t, *got[0].NetworkId, networkId)
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro monthly (new)", "acme", "4.99 USD", "Stripe"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro monthly (new)", "4.99 USD", "Stripe"))
 	connect.AssertEqual(t, got[1].RecordKey, "stripe_invoice/in_renewal")
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("Pro yearly (renewal)", "acme", "39.99 USD", "Stripe"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("Pro yearly (renewal)", "39.99 USD", "Stripe"))
 }
 
 // A network that is gone credits nothing and posts nothing.
@@ -166,47 +172,47 @@ func TestStripeInvoiceSalesNoticeReadsThePaymentFromStripe(t *testing.T) {
 			// as delivered, without the reason: the read back says new
 			invoice: &StripeEventInvoiceObject{Id: "in_card", Total: 499, Currency: "usd"},
 			paidEnd: start.Add(31 * 24 * time.Hour),
-			want:    salesNoticeText("Pro monthly (new)", "acme", "4.99 USD", "Stripe (card)"),
+			want:    salesNoticeText("Pro monthly (new)", "4.99 USD", "Stripe (card)"),
 		},
 		{
 			// the held trial invoice path delivers no currency
 			invoice: &StripeEventInvoiceObject{Id: "in_link", Total: 3999},
 			paidEnd: start.Add(14 * 24 * time.Hour),
-			want:    salesNoticeText("Pro yearly (renewal)", "acme", "39.99 USD", "Stripe (Link)"),
+			want:    salesNoticeText("Pro yearly (renewal)", "39.99 USD", "Stripe (Link)"),
 		},
 		{
 			invoice: &StripeEventInvoiceObject{Id: "in_wallet"},
 			paidEnd: start.Add(31 * 24 * time.Hour),
-			want:    salesNoticeText("Pro monthly (renewal)", "acme", "4.99 EUR", "Stripe (Link)"),
+			want:    salesNoticeText("Pro monthly (renewal)", "4.99 EUR", "Stripe (Link)"),
 		},
 		{
 			// the yearly plan's 14-day trial: no charge, no sale
 			invoice: &StripeEventInvoiceObject{Id: "in_trial", BillingReason: "subscription_create"},
 			paidEnd: start.Add(14 * 24 * time.Hour),
-			want:    strings.Replace(salesNoticeText("Pro yearly (new)", "acme", "no charge (free trial until 2026-10-15)", "Stripe"), "*Sale:*", "*Trial:*", 1),
+			want:    strings.Replace(salesNoticeText("Pro yearly (new)", "no charge (free trial until 2026-10-15)", "Stripe"), "*Sale:*", "*Trial:*", 1),
 		},
 		{
 			// a month for nothing (a 100% coupon) is no trial
 			invoice: &StripeEventInvoiceObject{Id: "in_coupon", BillingReason: "subscription_create"},
 			paidEnd: start.Add(31 * 24 * time.Hour),
-			want:    salesNoticeText("Pro monthly (new, no charge)", "acme", "0.00 USD", "Stripe (no charge)"),
+			want:    salesNoticeText("Pro monthly (new, no charge)", "0.00 USD", "Stripe (no charge)"),
 		},
 		{
 			// an API version whose invoice names no charge: through its payments
 			invoice: &StripeEventInvoiceObject{Id: "in_basil"},
 			paidEnd: start.Add(31 * 24 * time.Hour),
-			want:    salesNoticeText("Pro monthly (new)", "acme", "4.99 USD", "Stripe (card)"),
+			want:    salesNoticeText("Pro monthly (new)", "4.99 USD", "Stripe (card)"),
 		},
 		{
 			invoice: &StripeEventInvoiceObject{Id: "in_yen"},
 			paidEnd: start.Add(365 * 24 * time.Hour),
-			want:    salesNoticeText("Pro yearly (renewal)", "acme", "980 JPY", "Stripe (card, Apple Pay)"),
+			want:    salesNoticeText("Pro yearly (renewal)", "980 JPY", "Stripe (card, Apple Pay)"),
 		},
 	}
 	for _, c := range cases {
 		notice := stripeInvoiceSalesNotice(networkId, c.invoice, start, c.paidEnd)
 		notice.Enrich(context.Background(), notice)
-		connect.AssertEqual(t, salesNoticeLines(notice, "acme"), c.want)
+		connect.AssertEqual(t, salesNoticeLines(notice), c.want)
 	}
 }
 
@@ -217,7 +223,7 @@ func TestStripeInvoiceSalesNoticeWithoutStripeKeepsTheDeliveredInvoice(t *testin
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	notice := stripeInvoiceSalesNotice(server.NewId(), &StripeEventInvoiceObject{Id: "in_gone", Total: 499, Currency: "usd", BillingReason: "subscription_cycle"}, start, start.Add(30*24*time.Hour))
 	notice.Enrich(context.Background(), notice)
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("Pro monthly (renewal)", "acme", "4.99 USD", "Stripe"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("Pro monthly (renewal)", "4.99 USD", "Stripe"))
 
 	// and without a currency the amount is not reported
 	notice = stripeInvoiceSalesNotice(server.NewId(), &StripeEventInvoiceObject{Id: "in_gone", Total: 499}, start, start.Add(30*24*time.Hour))
@@ -239,13 +245,13 @@ func TestStripeCheckoutSalesNotice(t *testing.T) {
 	notice := stripeCheckoutSalesNotice("cs_1/1", 2*model.Tib, line, "pi_data", &networkId)
 	connect.AssertEqual(t, notice.RecordKey, "balance_code/cs_1/1")
 	notice.Enrich(context.Background(), notice)
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("2 TiB data (one-time)", "acme", "200.00 USD", "Stripe (Link)"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("2 TiB data (one-time)", "200.00 USD", "Stripe (Link)"))
 	authorization, _ := requested.Load("/v1/payment_intents/pi_data")
 	connect.AssertEqual(t, authorization, "Bearer sk_test_sales")
 
 	notice = stripeCheckoutSalesNotice("cs_2", model.Tib, &StripeLineItem{AmountTotal: 10000, Currency: "usd"}, "pi_old", nil)
 	notice.Enrich(context.Background(), notice)
-	connect.AssertEqual(t, salesNoticeLines(notice, ""), salesNoticeText("1 TiB data (one-time)", "none yet (a data code, redeemed later)", "100.00 USD", "Stripe (card)"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesDataCodeNoticeText("1 TiB data (one-time)", "100.00 USD", "Stripe (card)"))
 
 	// no payment intent: nothing to read
 	notice = stripeCheckoutSalesNotice("cs_3", model.Tib, &StripeLineItem{AmountTotal: 10000, Currency: "usd"}, "", &networkId)
@@ -282,7 +288,7 @@ func TestCoinbaseSalesNotice(t *testing.T) {
 	}}
 	notice := coinbaseSalesNotice("charge-1", model.Tib, payment, &networkId)
 	connect.AssertEqual(t, notice.RecordKey, "balance_code/charge-1")
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("1 TiB data (one-time)", "acme", "95.00 USD (net of the Coinbase fee)", "Coinbase Commerce (USDC)"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("1 TiB data (one-time)", "95.00 USD (net of the Coinbase fee)", "Coinbase Commerce (USDC)"))
 
 	// a malformed amount is not reported rather than guessed
 	payment.Net.Local.Amount = "95 dollars"
@@ -334,8 +340,8 @@ func TestAppleCreditPostsOncePerTransaction(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "apple_transaction/1000")
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro monthly (new)", "acme", "4.99 USD", "Apple App Store"))
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("Pro yearly (renewal)", "acme", "39.99 USD", "Apple App Store"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro monthly (new)", "4.99 USD", "Apple App Store"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("Pro yearly (renewal)", "39.99 USD", "Apple App Store"))
 }
 
 func TestAppleSalesNotice(t *testing.T) {
@@ -354,14 +360,14 @@ func TestAppleSalesNotice(t *testing.T) {
 	transaction.priceMilliunits = 600_000
 	transaction.currency = "JPY"
 	transaction.transactionReason = "RENEWAL"
-	connect.AssertEqual(t, salesNoticeLines(appleSalesNotice(transaction), "acme"), salesNoticeText("Pro monthly (renewal)", "acme", "600 JPY", "Apple App Store"))
+	connect.AssertEqual(t, salesNoticeLines(appleSalesNotice(transaction)), salesNoticeText("Pro monthly (renewal)", "600 JPY", "Apple App Store"))
 
 	// a free trial
 	transaction = appleSalesTransaction(networkId, "1000")
 	transaction.transactionReason = "PURCHASE"
 	transaction.priceMilliunits = 0
 	transaction.offerDiscountType = "FREE_TRIAL"
-	connect.AssertEqual(t, salesNoticeLines(appleSalesNotice(transaction), "acme"), strings.Replace(salesNoticeText("Pro monthly (new)", "acme", "no charge (free trial until 2026-11-01)", "Apple App Store"), "*Sale:*", "*Trial:*", 1))
+	connect.AssertEqual(t, salesNoticeLines(appleSalesNotice(transaction)), strings.Replace(salesNoticeText("Pro monthly (new)", "no charge (free trial until 2026-11-01)", "Apple App Store"), "*Sale:*", "*Trial:*", 1))
 
 	// a price without a currency says so
 	transaction = appleSalesTransaction(networkId, "1009")
@@ -427,15 +433,15 @@ func TestPlayCreditPostsOncePerWindow(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, fmt.Sprintf("play_purchase/token-1/%d", firstExpiry.Unix()))
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro monthly (new)", "acme", "4.99 EUR (Google Play list price, before tax and discounts)", "Google Play"))
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("Pro monthly (renewal)", "acme", "4.99 USD (configured list price; Google Play does not report the charged amount)", "Google Play"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro monthly (new)", "4.99 EUR (Google Play list price, before tax and discounts)", "Google Play"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("Pro monthly (renewal)", "4.99 USD (configured list price; Google Play does not report the charged amount)", "Google Play"))
 }
 
 func TestPlaySalesNoticeDataPack(t *testing.T) {
 	networkId := server.NewId()
 	sku := &Sku{BalanceByteCountHumanReadable: "100gib", PriceAmountUsd: 9.99}
 	notice := playSalesNotice(&PlaySubscriptionRenewalArgs{NetworkId: networkId, SubscriptionId: "data_100gib", PurchaseToken: "token-2"}, &PlaySubscription{LatestOrderId: "GPA.1"}, sku, time.Unix(1_800_000_000, 0), playCreditNew)
-	connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("100 GiB data (new)", "acme", "9.99 USD (configured list price; Google Play does not report the charged amount)", "Google Play"))
+	connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("100 GiB data (new)", "9.99 USD (configured list price; Google Play does not report the charged amount)", "Google Play"))
 }
 
 // ----- x402 -----
@@ -476,8 +482,8 @@ func TestX402GrantPostsOncePerSettleTransaction(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "x402/0xpro")
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro monthly (one-time)", "acme", "4.99 USDC", "x402 USDC on Base"))
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("1 TiB data (one-time)", "acme", "95.00 USDC", "x402 USDC on Solana"))
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro monthly (one-time)", "4.99 USDC", "x402 USDC on Base"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("1 TiB data (one-time)", "95.00 USDC", "x402 USDC on Solana"))
 }
 
 // ----- solana pay -----
@@ -507,15 +513,15 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "solana_intent/ref-yearly")
-	// a crypto payment's notice names no network: it is unlinked at its
-	// credit
+	// a crypto payment's notice holds no network: it is unlinked at its
+	// credit. Like every notice, it names none, and it is no data code
 	connect.AssertEqual(t, got[0].NetworkId == nil, true)
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", salesNoticeUnlinked, "40.000123 USDC", "USDC on Solana (Solana Pay)"))
-	connect.AssertEqual(t, salesNoticeLines(got[1], "acme"), salesNoticeText("1 TiB data (one-time)", salesNoticeUnlinked, "95.000017 USDC", "USDC on Solana (Solana Pay)"))
+	connect.AssertEqual(t, got[0].Unlinked, true)
+	connect.AssertEqual(t, got[1].NetworkId == nil, true)
+	connect.AssertEqual(t, got[1].Unlinked, true)
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (one-time)", "40.000123 USDC", "USDC on Solana (Solana Pay)"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("1 TiB data (one-time)", "95.000017 USDC", "USDC on Solana (Solana Pay)"))
 }
-
-// What a crypto payment's notice says of its network.
-const salesNoticeUnlinked = "not named (a crypto payment is unlinked at its credit)"
 
 // The credits these hermetic tests run on a fake transaction post their
 // notices; their unlink at the credit is the database tests'
@@ -576,9 +582,10 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "crypto_intent/"+yearly.IntentId.String())
 	connect.AssertEqual(t, got[0].NetworkId == nil, true)
-	connect.AssertEqual(t, salesNoticeLines(got[0], "acme"), salesNoticeText("Pro yearly (one-time)", salesNoticeUnlinked, "0.123456789 XMR invoice (credited as 40.00 USD)", "Monero"))
+	connect.AssertEqual(t, got[0].Unlinked, true)
+	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (one-time)", "0.123456789 XMR invoice (credited as 40.00 USD)", "Monero"))
 	connect.AssertEqual(t, got[1].NetworkId == nil, true)
-	connect.AssertEqual(t, salesNoticeLines(got[1], ""), salesNoticeText("1 TiB data (one-time)", "none yet (a data code, redeemed later)", "2.5 ZEC invoice (credited as 94.50 USD), paid late", "Zcash (shielded)"))
+	connect.AssertEqual(t, salesNoticeLines(got[1]), salesDataCodeNoticeText("1 TiB data (one-time)", "2.5 ZEC invoice (credited as 94.50 USD), paid late", "Zcash (shielded)"))
 }
 
 // ----- the purchase never depends on the notice -----

@@ -49,6 +49,7 @@ import (
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -773,7 +774,9 @@ func stCtfReport(cfg *StConfig, built *ctf.Ledger, prefix string) {
 				continue
 			}
 			stCtfAlert(cfg, StCtfAlertPotCapture, fmt.Sprintf("%sepoch %d %s %s rank %d", prefix, e.Epoch, award.Country, award.Role, award.Rank),
-				"client %x (coldkey 0x%x, unit %x) takes a pot share of %s rao in %s as %s rank %d, pending %t", award.ClientID, award.Coldkey, award.Unit, award.Pot.Dec(), award.Country, award.Role, award.Rank, award.Deferred)
+				// the client as its canonical id and the keys with 0x, the shapes
+				// the log scrubber hashes (server scrub.go)
+				"client %s (coldkey 0x%x, unit 0x%x) takes a pot share of %s rao in %s as %s rank %d, pending %t", server.Id(award.ClientID), award.Coldkey, award.Unit, award.Pot.Dec(), award.Country, award.Role, award.Rank, award.Deferred)
 		}
 	}
 	if len(built.Epochs) == 0 {

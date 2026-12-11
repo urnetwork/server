@@ -35,7 +35,7 @@ func TestCryptoSalesNoticeNamesEveryCoin(t *testing.T) {
 			AmountAtomic:      c.amountAtomic,
 		}
 		notice := cryptoSalesNotice(intent, &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}, true, 0)
-		connect.AssertEqual(t, salesNoticeLines(notice, "acme"), salesNoticeText("Pro yearly (one-time)", salesNoticeUnlinked, c.amount, c.method))
+		connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("Pro yearly (one-time)", c.amount, c.method))
 	}
 
 	// the next coin the rail sells needs its name and ticker here too

@@ -65,13 +65,13 @@ func (self *playSalesTrialFixture) credit(sub *PlaySubscription, expiry time.Tim
 func (self *playSalesTrialFixture) texts() []string {
 	texts := []string{}
 	for _, notice := range self.notices() {
-		texts = append(texts, salesNoticeLines(notice, "penguin1234"))
+		texts = append(texts, salesNoticeLines(notice))
 	}
 	return texts
 }
 
 func playSalesText(headline string, item string, amount string) string {
-	return "*" + headline + ":* " + item + "\n*Network:* penguin1234\n*Amount:* " + amount + "\n*Payment method:* Google Play"
+	return "*" + headline + ":* " + item + "\n*Amount:* " + amount + "\n*Payment method:* Google Play"
 }
 
 // Play's yearly trial is posted as a trial with no charge, on the yearly

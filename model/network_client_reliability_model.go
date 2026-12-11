@@ -549,7 +549,10 @@ func upsertClientReliabilityStatsBlock(
 			networkId, networkIdErr := server.IdFromBytes([]byte(field[32:48]))
 			clientId, clientIdErr := server.IdFromBytes([]byte(field[48:64]))
 			if clientReliabilityCounterCount <= counterIndex || networkIdErr != nil || clientIdErr != nil {
-				glog.Infof("[ncr]rollup drop malformed packed field %s\n", hex.EncodeToString([]byte(field)))
+				// the field is not logged: it holds the client address hash and
+				// the network and client ids (owner 2026-12-08: "logs should not
+				// include unhashed ids")
+				glog.Infof("[ncr]rollup drop malformed packed field\n")
 				continue
 			}
 			key = rowKey{
@@ -561,13 +564,13 @@ func upsertClientReliabilityStatsBlock(
 			// legacy ascii form, written by pre-RELIABILITY2 builds
 			parts := strings.Split(field, ":")
 			if len(parts) != 4 {
-				glog.Infof("[ncr]rollup drop malformed field %s\n", field)
+				glog.Infof("[ncr]rollup drop malformed field\n")
 				continue
 			}
 			var err error
 			counterIndex, err = strconv.Atoi(parts[3])
 			if err != nil || counterIndex < 0 || clientReliabilityCounterCount <= counterIndex {
-				glog.Infof("[ncr]rollup drop malformed field %s\n", field)
+				glog.Infof("[ncr]rollup drop malformed field\n")
 				continue
 			}
 			key = rowKey{
@@ -578,7 +581,7 @@ func upsertClientReliabilityStatsBlock(
 		}
 		count, err := strconv.ParseInt(countStr, 10, 64)
 		if err != nil {
-			glog.Infof("[ncr]rollup drop malformed count %s=%s\n", field, countStr)
+			glog.Infof("[ncr]rollup drop malformed count %q\n", countStr)
 			continue
 		}
 		counters, ok := rows[key]
@@ -616,11 +619,12 @@ func upsertClientReliabilityStatsBlock(
 				continue
 			}
 			if _, err := server.ParseId(key.networkIdStr); err != nil {
-				glog.Infof("[ncr]rollup drop malformed network id %s\n", key.networkIdStr)
+				// a malformed id can still be most of one, so it is not logged
+				glog.Infof("[ncr]rollup drop malformed network id\n")
 				continue
 			}
 			if _, err := server.ParseId(key.clientIdStr); err != nil {
-				glog.Infof("[ncr]rollup drop malformed client id %s\n", key.clientIdStr)
+				glog.Infof("[ncr]rollup drop malformed client id\n")
 				continue
 			}
 			clientAddressHashes = append(clientAddressHashes, clientAddressHash)

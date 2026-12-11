@@ -296,10 +296,11 @@ func contractRejectionFailureClass(err error) string {
 // Preserves wire meaning while isolating the failure
 // classes a client can act on safely. A missing companion origin or an
 // inactive destination means the selected route itself is stale, so a current
-// client must retire that exact window entry. A missing or inactive source is
-// the local caller's authorization failure, not evidence against the selected
-// destination, so it receives NoPermission without poisoning provider
-// selection.
+// client must retire that exact window entry; a window's own companion request
+// that found no origin says no such thing (contractRequestResultError). A
+// missing or inactive source is the local caller's authorization failure, not
+// evidence against the selected destination, so it receives NoPermission
+// without poisoning provider selection.
 //
 // Only a refusal that found the payer's balance short is InsufficientBalance:
 // the sdk raises its insufficient balance status for it and the apps tell the
@@ -326,6 +327,40 @@ func contractResultError(err error) protocol.ContractError {
 		return protocol.ContractError_InsufficientBalance
 	}
 	return protocol.ContractError_Setup
+}
+
+// The wire result of a refused contract request from a source of
+// sourceLifecycle: contractResultError's, except that a window's companion
+// request that found no origin is answered Setup.
+//
+// A window client is the paying side toward its exit. Its companion requests
+// there, a network quality hint, a subprotocol answer or a passive p2p signal
+// on the reply lane of the exit's return traffic, chain on a contract the exit
+// holds open toward the window, and an idle exit holds none. That says nothing
+// about the window's own forward lane to the exit, whose requests report the
+// exit's lifecycle themselves. But a client built before connect cf682f2d
+// (2026-12-10) retires a window's exit for Reliability to any request toward
+// it (multiClientWindow.contractStatusFromClient). Android sends a network
+// quality hint on every change of cell bars or cell type, so one change could
+// retire every idle exit of a window, and from 2026-12-09 these requests were
+// most of the missing-origin refusals. Setup is the answer every client
+// version reads as neither the route's nor the account's: the request's
+// sequence asks again on its own backoff, the window keeps the exit and the
+// sdk ignores it.
+//
+// A window is a derived client (network_client.source_client_id). A provider's
+// companion request toward a window, its return traffic, keeps Reliability: a
+// window with no forward contract open is gone for it, and the provider
+// retires that source (connect RemoteUserNatProvider.contractStatus). So does
+// a non-companion request that fell back to a companion Stream contract.
+func contractRequestResultError(err error, companion bool, sourceLifecycle model.NetworkClientLifecycle) protocol.ContractError {
+	if companion && errors.Is(err, model.ErrMissingCompanionOrigin) {
+		switch sourceLifecycle {
+		case model.NetworkClientLifecycleActiveDerived, model.NetworkClientLifecycleInactiveDerived:
+			return protocol.ContractError_Setup
+		}
+	}
+	return contractResultError(err)
 }
 
 func recordContractFailure(
@@ -887,7 +922,7 @@ func CreateContract(
 			},
 		)
 		contractRouteRejectionCounter.WithLabelValues(rejectionCause, "hit").Inc()
-		contractError := contractResultError(err)
+		contractError := contractRequestResultError(err, createContract.Companion, rejection.Relationship.SourceLifecycle)
 		frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
 		if err != nil {
 			return nil, err
@@ -1050,7 +1085,8 @@ func CreateContract(
 			if fence != nil {
 				recordRouteRejection(model.ContractRouteMissingOrigin, fence, fenced)
 			}
-			contractError := contractResultError(model.ErrMissingCompanionOrigin)
+			// a non-companion request's fallback: Reliability whatever its source
+			contractError := contractRequestResultError(model.ErrMissingCompanionOrigin, createContract.Companion, relationshipDetails.SourceLifecycle)
 			frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
 			if err != nil {
 				return nil, err
@@ -1123,7 +1159,9 @@ func CreateContract(
 	if err != nil {
 		// Preserve the cause as a bounded metric. Destination lifecycle and
 		// missing-origin failures are explicit Reliability results so a current
-		// multi-client can replace the stale route. An inactive local source is
+		// multi-client can replace the stale route, except a window's companion
+		// request that found no origin, which is Setup
+		// (contractRequestResultError). An inactive local source is
 		// NoPermission without condemning that route. A balance refusal is
 		// InsufficientBalance and any other failure is Setup.
 		rejectionCause = contractRejectionFailureClass(err)
@@ -1145,7 +1183,7 @@ func CreateContract(
 		// the verdict is recorded, and its refusal holds the pair, so the wait's
 		// watch may let go of it
 		originFence.watch.Close()
-		contractError := contractResultError(err)
+		contractError := contractRequestResultError(err, createContract.Companion, relationshipDetails.SourceLifecycle)
 		result := &protocol.CreateContractResult{
 			Error: &contractError,
 		}

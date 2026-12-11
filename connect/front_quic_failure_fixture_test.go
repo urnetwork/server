@@ -1316,6 +1316,9 @@ type testFailureRedis struct {
 	// holds every command until it closes while set, or until the command's
 	// context ends
 	hold chan struct{}
+	// with hold, holds past the command's context: a store that answers a
+	// command its caller no longer waits for
+	holdPastContext bool
 	// commands so far
 	commandCount int
 }
@@ -1373,15 +1376,28 @@ func (self *testFailureRedis) fail(err error) {
 // Holds every command from now on, until the returned release or the end of
 // the command's context.
 func (self *testFailureRedis) holdCommands() (release func()) {
+	return self.holdCommandsWithContext(false)
+}
+
+// Holds every command from now on until the returned release, past the end of
+// the command's context, as a store answers a command its caller stopped
+// waiting for.
+func (self *testFailureRedis) holdCommandsPastContext() (release func()) {
+	return self.holdCommandsWithContext(true)
+}
+
+func (self *testFailureRedis) holdCommandsWithContext(pastContext bool) (release func()) {
 	hold := make(chan struct{})
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.hold = hold
+	self.holdPastContext = pastContext
 	return sync.OnceFunc(func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		close(hold)
 		self.hold = nil
+		self.holdPastContext = false
 	})
 }
 
@@ -1456,13 +1472,15 @@ func (self *testFailureRedis) applyWithLock(cmd redis.Cmder) {
 
 // Answers commands together, after any hold.
 func (self *testFailureRedis) serve(ctx context.Context, cmds []redis.Cmder) error {
-	hold, err := func() (chan struct{}, error) {
+	hold, holdPastContext, err := func() (chan struct{}, bool, error) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.commandCount += len(cmds)
-		return self.hold, self.err
+		return self.hold, self.holdPastContext, self.err
 	}()
-	if hold != nil {
+	if hold != nil && holdPastContext {
+		<-hold
+	} else if hold != nil {
 		select {
 		case <-hold:
 		case <-ctx.Done():
