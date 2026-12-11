@@ -427,9 +427,7 @@ func TestConnectQuicSpoofedSourceSpendsNoRateLimit(t *testing.T) {
 
 		settings := DefaultConnectHandlerSettings()
 		settings.ConnectionRateLimitSettings.BurstConnectionCount = 1
-		settings.ConnectionRateLimitSettings.BurstConnectionDelay = time.Millisecond
 		settings.ConnectionRateLimitSettings.MaxTotalConnectionCount = 1
-		settings.ConnectionRateLimitSettings.TotalConnectionDelay = time.Millisecond
 		handlerId := server.NewId()
 		listener, clientTlsConfig := listenConnectQuicTestEarly(t, settings)
 
@@ -468,9 +466,11 @@ func TestConnectQuicSpoofedSourceSpendsNoRateLimit(t *testing.T) {
 	})
 }
 
-// A source whose handshake completed is charged by Connect admission exactly
-// as before: its total holds while it is connected, and over the total and
-// the burst limits it is refused with the limiter's own errors.
+// A source whose handshake completed is charged by Connect admission: its total
+// holds while it is connected, and over the total and the burst limits it is
+// refused with the limiter's own errors. A refused source gives back its
+// charge, the burst's place too, so a refusal of the total leaves the burst
+// to the network's next admission.
 func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -480,14 +480,12 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 
 		settings := DefaultConnectHandlerSettings()
 		settings.ConnectionRateLimitSettings.BurstConnectionCount = 2
-		settings.ConnectionRateLimitSettings.BurstConnectionDelay = time.Millisecond
 		settings.ConnectionRateLimitSettings.MaxTotalConnectionCount = 1
-		settings.ConnectionRateLimitSettings.TotalConnectionDelay = time.Millisecond
 		handler := &ConnectHandler{ctx: ctx, handlerId: server.NewId(), settings: settings}
 		totalKey := "total_" + handler.handlerId.String()
 		listener, clientTlsConfig := listenConnectQuicTestEarly(t, settings)
 
-		// keep the three burst charges below in one window
+		// keep the burst charges below in one window
 		windowSeconds := int64(settings.BurstDuration / time.Second)
 		for windowSeconds-server.NowUtc().Unix()%windowSeconds < 20 {
 			select {
@@ -506,11 +504,12 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 		default:
 		}
 
+		// refused over the total, it gives back both its places
 		_, served := serveConnectQuicTestValidatedSource(ctx, t, &serving, handler, listener, clientTlsConfig)
 		if err := waitForConnectQuicTestServed(ctx, t, served); err == nil || err.Error() != "Total connection count exceeded." {
 			t.Fatalf("second connectQuic = %v, want the total limit", err)
 		}
-		want := map[string]int64{"burst": 2, totalKey: 1}
+		want := map[string]int64{"burst": 1, totalKey: 1}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}
@@ -519,16 +518,29 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 		if err := waitForConnectQuicTestServed(ctx, t, firstServed); err == nil || err.Error() != connectQuicTestNonAuthFrameError {
 			t.Fatalf("first connectQuic = %v, want %q", err, connectQuicTestNonAuthFrameError)
 		}
+		want = map[string]int64{"burst": 1, totalKey: 0}
+		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
+			t.Fatalf("charges = %v, want %v", charges, want)
+		}
+
+		// so the burst still admits a second connection
+		third, thirdServed := serveConnectQuicTestValidatedSource(ctx, t, &serving, handler, listener, clientTlsConfig)
+		waitForConnectQuicTestCharges(ctx, t, "127.0.0.1", map[string]int64{"burst": 2, totalKey: 1})
+		writeConnectQuicTestNonAuthFrame(ctx, t, third)
+		if err := waitForConnectQuicTestServed(ctx, t, thirdServed); err == nil || err.Error() != connectQuicTestNonAuthFrameError {
+			t.Fatalf("third connectQuic = %v, want %q", err, connectQuicTestNonAuthFrameError)
+		}
 		want = map[string]int64{"burst": 2, totalKey: 0}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}
 
+		// and refuses the next, which gives its places back as well
 		_, served = serveConnectQuicTestValidatedSource(ctx, t, &serving, handler, listener, clientTlsConfig)
 		if err := waitForConnectQuicTestServed(ctx, t, served); err == nil || err.Error() != "Burst connection count exceeded." {
-			t.Fatalf("third connectQuic = %v, want the burst limit", err)
+			t.Fatalf("fourth connectQuic = %v, want the burst limit", err)
 		}
-		want = map[string]int64{"burst": 3, totalKey: 0}
+		want = map[string]int64{"burst": 2, totalKey: 0}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}

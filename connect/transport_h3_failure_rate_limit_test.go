@@ -105,7 +105,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 	storeErr := errors.New("synthetic")
 	runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
 		rateLimit := limit(t, t.Context())
-		err, disconnect := rateLimit.Connect()
+		err, disconnect := rateLimit.Admit()
 		if err != nil || rateLimit.OpenErr() != nil {
 			t.Fatalf("a healthy store: %v, open %v", err, rateLimit.OpenErr())
 		}
@@ -113,7 +113,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 
 		memoryRedis.fail(storeErr)
 		rateLimit = limit(t, t.Context())
-		err, disconnect = rateLimit.Connect()
+		err, disconnect = rateLimit.Admit()
 		disconnect()
 		if err != nil || !errors.Is(rateLimit.OpenErr(), storeErr) {
 			t.Fatalf("a failed store: %v, open %v", err, rateLimit.OpenErr())
@@ -121,7 +121,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 		ended, cancel := context.WithCancel(t.Context())
 		cancel()
 		rateLimit = limit(t, ended)
-		err, disconnect = rateLimit.Connect()
+		err, disconnect = rateLimit.Admit()
 		disconnect()
 		if err == nil || rateLimit.OpenErr() != nil {
 			t.Fatalf("an ended connection: %v, open %v", err, rateLimit.OpenErr())
@@ -130,7 +130,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 
 		memoryRedis.preload(0, int64(settings.MaxTotalConnectionCount))
 		rateLimit = limit(t, t.Context())
-		err, disconnect = rateLimit.Connect()
+		err, disconnect = rateLimit.Admit()
 		disconnect()
 		if err == nil || rateLimit.OpenErr() != nil {
 			t.Fatalf("over the total: %v, open %v", err, rateLimit.OpenErr())
@@ -142,7 +142,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 		release := memoryRedis.holdCommands()
 		rateLimit = limit(t, t.Context())
 		startTime := time.Now()
-		err, disconnect = rateLimit.Connect()
+		err, disconnect = rateLimit.Admit()
 		if err != nil || !errors.Is(rateLimit.OpenErr(), server.ErrConnectionRateLimitStoreTimeout) || time.Since(startTime) != settings.StoreTimeout {
 			t.Fatalf("a late store: %v, open %v after %s", err, rateLimit.OpenErr(), time.Since(startTime))
 		}
@@ -152,7 +152,7 @@ func TestConnectionRateLimitFailsOpenOnlyForItsStore(t *testing.T) {
 		time.AfterFunc(time.Second, leave)
 		rateLimit = limit(t, leaving)
 		startTime = time.Now()
-		err, disconnect = rateLimit.Connect()
+		err, disconnect = rateLimit.Admit()
 		disconnect()
 		if err == nil || rateLimit.OpenErr() != nil || time.Since(startTime) != time.Second {
 			t.Fatalf("a client that left: %v, open %v after %s", err, rateLimit.OpenErr(), time.Since(startTime))
@@ -348,56 +348,84 @@ func TestConnectH3FailureRateLimitRefusalsHoldNothing(t *testing.T) {
 	})
 }
 
-// Connect, which h1 uses, still keeps an address over a limit waiting the
-// limit's delay before it refuses it, or until its context ends; Admit refuses
-// it without a wait. Both charge and release alike.
-func TestConnectionRateLimitAdmitRefusesWhatConnectDelays(t *testing.T) {
+// Admit refuses an address over a limit at once and asks it to wait until the
+// refused budget frees, as far as the counters tell: the end of the burst
+// window, or the total's wait, TotalConnectionRetryAfter and a draw in
+// [0, TotalConnectionRetryAfterJitter); the later of the two when both refuse,
+// named the total. Before, h1 kept such a connection waiting a delay first,
+// half a second for each connection past the burst and 30 s past the total.
+func TestConnectionRateLimitRefusalWaitsUntilItsBudgetFrees(t *testing.T) {
 	settings := DefaultConnectionRateLimitSettings()
+	burst := int64(settings.BurstConnectionCount)
+	total := int64(settings.MaxTotalConnectionCount)
+	// the bubble's clock starts at a window's start, and the refusals come
+	// this far into it
+	const intoWindow = 12500 * time.Millisecond
+	burstWait := settings.BurstDuration - intoWindow
+	exactTotal := *settings
+	exactTotal.TotalConnectionRetryAfterJitter = 0
 	cases := []struct {
 		what         string
+		settings     *ConnectionRateLimitSettings
 		preloadBurst int64
 		preloadTotal int64
 		message      string
-		delay        time.Duration
+		limit        string
+		// the wait, a range for the total's draw
+		minRetryAfter time.Duration
+		maxRetryAfter time.Duration
 	}{
-		{what: "past the burst", preloadBurst: int64(settings.BurstConnectionCount) + 6, message: "Burst connection count exceeded.", delay: 7 * settings.BurstConnectionDelay},
-		{what: "past the total", preloadTotal: int64(settings.MaxTotalConnectionCount), message: "Total connection count exceeded.", delay: settings.TotalConnectionDelay},
+		{what: "one past the burst", settings: settings, preloadBurst: burst, message: "Burst connection count exceeded.", limit: server.ConnectionRateLimitBurst, minRetryAfter: burstWait, maxRetryAfter: burstWait},
+		{what: "a hundred past the burst", settings: settings, preloadBurst: burst + 99, message: "Burst connection count exceeded.", limit: server.ConnectionRateLimitBurst, minRetryAfter: burstWait, maxRetryAfter: burstWait},
+		{what: "past the total", settings: &exactTotal, preloadTotal: total, message: "Total connection count exceeded.", limit: server.ConnectionRateLimitTotal, minRetryAfter: exactTotal.TotalConnectionRetryAfter, maxRetryAfter: exactTotal.TotalConnectionRetryAfter},
+		{what: "past the total, drawn", settings: settings, preloadTotal: total, message: "Total connection count exceeded.", limit: server.ConnectionRateLimitTotal, minRetryAfter: settings.TotalConnectionRetryAfter, maxRetryAfter: settings.TotalConnectionRetryAfter + settings.TotalConnectionRetryAfterJitter - 1},
+		{what: "past both", settings: settings, preloadBurst: burst, preloadTotal: total, message: "Total connection count exceeded.", limit: server.ConnectionRateLimitTotal, minRetryAfter: burstWait, maxRetryAfter: burstWait},
 	}
 	for _, c := range cases {
 		runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
+			time.Sleep(intoWindow)
 			memoryRedis.preload(c.preloadBurst, c.preloadTotal)
-			// each from a network of its own, whose counters are fresh
-			limit := func(ctx context.Context, address string) *ConnectionRateLimit {
-				rateLimit, err := NewConnectionRateLimit(ctx, address, server.NewId(), settings)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return rateLimit
+			rateLimit, err := NewConnectionRateLimit(t.Context(), "192.0.2.10:40000", server.NewId(), c.settings)
+			if err != nil {
+				t.Fatal(err)
 			}
 			startTime := time.Now()
-			err, disconnect := limit(t.Context(), "192.0.2.10:40000").Admit()
+			err, disconnect := rateLimit.Admit()
 			disconnect()
 			var limitErr *server.ConnectionRateLimitError
-			if !errors.As(err, &limitErr) || limitErr.Error() != c.message || limitErr.Delay != c.delay {
+			if !errors.As(err, &limitErr) || limitErr.Error() != c.message || limitErr.Limit != c.limit {
 				t.Fatalf("%s: Admit: %v", c.what, err)
 			}
 			if elapsed := time.Since(startTime); elapsed != 0 {
 				t.Fatalf("%s: Admit waited %s", c.what, elapsed)
 			}
-			err, disconnect = limit(t.Context(), "198.51.100.10:40000").Connect()
-			disconnect()
-			if err == nil || err.Error() != c.message || time.Since(startTime) != c.delay {
-				t.Fatalf("%s: Connect: %v after %s, want %s", c.what, err, time.Since(startTime), c.delay)
-			}
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-			defer cancel()
-			startTime = time.Now()
-			err, disconnect = limit(ctx, "203.0.113.10:40000").Connect()
-			disconnect()
-			if err == nil || errors.As(err, &limitErr) || time.Since(startTime) != time.Second {
-				t.Fatalf("%s: Connect with its context ended: %v after %s", c.what, err, time.Since(startTime))
+			if limitErr.RetryAfter < c.minRetryAfter || c.maxRetryAfter < limitErr.RetryAfter {
+				t.Fatalf("%s: retry after %s, want [%s, %s]", c.what, limitErr.RetryAfter, c.minRetryAfter, c.maxRetryAfter)
 			}
 		})
+	}
+}
+
+// Retry-After is the refusal's wait in whole seconds, rounded up, at least 1
+// and at most the longest wait a client follows.
+func TestConnectRetryAfterSecondsRoundsUpWithinTheClientsBound(t *testing.T) {
+	cases := []struct {
+		wait time.Duration
+		want int
+	}{
+		{wait: -time.Second, want: 1},
+		{wait: 0, want: 1},
+		{wait: time.Millisecond, want: 1},
+		{wait: time.Second, want: 1},
+		{wait: time.Second + time.Microsecond, want: 2},
+		{wait: 47500 * time.Millisecond, want: 48},
+		{wait: time.Minute, want: 60},
+		{wait: time.Hour, want: 60},
+	}
+	for _, c := range cases {
+		if got := connectRetryAfterSeconds(c.wait); got != c.want {
+			t.Errorf("connectRetryAfterSeconds(%s) = %d, want %d", c.wait, got, c.want)
+		}
 	}
 }
 
