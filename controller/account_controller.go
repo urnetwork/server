@@ -58,6 +58,14 @@ var changeNetworkNameBeforeWrite func()
 // is refused the same way and rolls back the old name's cooldown. The write's
 // transaction also replaces the network's entry in the network name search,
 // and this process's in-memory index follows once it has committed.
+//
+// A name the network has already is set already: the request is answered as
+// the rename was, and spends no attempt. The attempt is spent in the write's
+// transaction, under a lock on the network's row, so copies of one rename
+// take turns there however they arrive: the resend of a rename whose answer
+// was lost, the user's retry of it, or two copies at once. The later finds
+// the name set. Each copy used to spend one of the day's two attempts. A
+// second rename to another name is a second rename, and spends an attempt.
 func changeNetworkName(
 	args ChangeNetworkNameArgs,
 	session *session.ClientSession,
@@ -112,29 +120,25 @@ func changeNetworkName(
 		rateLimitAction = model.AccountActionChangeNetworkName
 		rateLimitDailyLimit = model.AccountActionChangeNetworkNameDailyLimit
 	}
-	if err := model.CheckAndRecordAccountActionRateLimit(
-		session.Ctx,
-		session.ByJwt.UserId,
-		rateLimitAction,
-		rateLimitDailyLimit,
-		model.AccountActionDailyWindow,
-	); err != nil {
-		return &ChangeNetworkNameResult{
-			Error: &ChangeNetworkNameError{
-				Message: err.Error(),
-			},
-		}, nil
-	}
 
 	var posts []server.PostFunction
+	// the network has the name already: set by an earlier copy of this
+	// request, or an earlier rename
+	held := false
+	// the budget's refusal
+	var refused error
 	taken := model.NetworkNameTx(session.Ctx, func(tx server.PgTx) {
 		// a rerun starts over
 		posts = nil
+		held = false
+		refused = nil
 		available = networkNameAvailableForUser(session.Ctx, tx, normalizedName, session.ByJwt.UserId)
 		if !available {
 			return
 		}
 
+		// the user's network, locked: copies of one rename take turns here,
+		// and the later reads the name the earlier set
 		var networkId *server.Id
 		var oldName *string
 		result, err := tx.Query(
@@ -142,6 +146,7 @@ func changeNetworkName(
 			`
 			SELECT network_id, network_name FROM network
 			WHERE admin_user_id = $1
+			FOR UPDATE
 			`,
 			session.ByJwt.UserId,
 		)
@@ -152,6 +157,23 @@ func changeNetworkName(
 				oldName = &name
 			}
 		})
+		if oldName != nil && *oldName == normalizedName {
+			held = true
+			return
+		}
+		// spent with the rename and under its lock: once per rename, and
+		// given back when the write is refused
+		if err := model.CheckAndRecordAccountActionRateLimitInTx(
+			session.Ctx,
+			tx,
+			session.ByJwt.UserId,
+			rateLimitAction,
+			rateLimitDailyLimit,
+			model.AccountActionDailyWindow,
+		); err != nil {
+			refused = err
+			return
+		}
 
 		if changeNetworkNameBeforeWrite != nil {
 			changeNetworkNameBeforeWrite()
@@ -191,8 +213,17 @@ func changeNetworkName(
 	if !available || taken {
 		return notAvailable, nil
 	}
-	// the rename committed
-	server.RunPosts(session.Ctx, posts...)
+	if refused != nil {
+		return &ChangeNetworkNameResult{
+			Error: &ChangeNetworkNameError{
+				Message: refused.Error(),
+			},
+		}, nil
+	}
+	if !held {
+		// the rename committed
+		server.RunPosts(session.Ctx, posts...)
+	}
 
 	return &ChangeNetworkNameResult{
 		NetworkName: normalizedName,

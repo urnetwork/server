@@ -28,8 +28,11 @@ import (
 // drained and discarded, and only per-upload metadata is kept
 // (`model.CreateFeedbackLogUpload`, which is also the rate limiter). While it
 // is on the body is written to that minio bucket, not the db or aws s3, keyed
-// logs/feedback_<feedback_id>.zip, and expires after FeedbackLogRetention. Either way the metadata row and the rate limit are the
-// same. Apps upload logs only when the user sends feedback with logs.
+// logs/feedback_<feedback_id>.zip, and expires after FeedbackLogRetention.
+// Either way the metadata row and the rate limit are the same, and a
+// feedback's log file is uploaded once: its retries are answered as done once
+// an upload of it finished (UploadLogFile). Apps upload logs only when the
+// user sends feedback with logs.
 //
 // What is stored is a scrubbed copy, never the body as uploaded
 // (scrubFeedbackLog): every identifier hashed and every address scrubbed as in
@@ -452,15 +455,27 @@ func UploadLogFile(
 		return nil, fmt.Errorf("%d Feedback does not belong to your network.", 403)
 	}
 
+	// An upload is keyed by its feedback. A retry of an upload that finished
+	// (the app sends it again when the answer was lost, or from its other
+	// process) is answered as the upload was, unread. Before the key it met
+	// the rate bucket the upload itself had spent and was answered rate
+	// limited, and a retry after the bucket uploaded again. A copy that runs
+	// while another runs shares its row (CreateFeedbackLogUpload) and stores
+	// the same file again; a network keeps one row per rate bucket.
+	if model.FeedbackLogUploaded(session.Ctx, feedback.NetworkId, feedback.FeedbackId) {
+		return &UploadLogFileResult{}, nil
+	}
+
 	feedbackLogUploadId, allowed := model.CreateFeedbackLogUpload(
 		session.Ctx,
 		model.CreateFeedbackLogUploadArgs{
-			FeedbackId:  feedback.FeedbackId,
-			NetworkId:   session.ByJwt.NetworkId,
-			UserId:      session.ByJwt.UserId,
-			ClientId:    session.ByJwt.ClientId,
-			ContentType: uploadFile.ContentType,
-			Now:         uploadFile.Now,
+			FeedbackId:   feedback.FeedbackId,
+			NetworkId:    session.ByJwt.NetworkId,
+			UserId:       session.ByJwt.UserId,
+			ClientId:     session.ByJwt.ClientId,
+			ContentType:  uploadFile.ContentType,
+			Now:          uploadFile.Now,
+			MaxByteCount: LogFileMaxByteCount,
 		},
 	)
 	if !allowed {

@@ -388,9 +388,12 @@ func TestGiftGammaIntentRefusals(t *testing.T) {
 		})
 		connect.AssertEqual(t, refusal == nil, true)
 		_, intentsBefore = counts()
-		failed := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
+		failed, err := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
 			return nil, model.SetGiftOrderGammaIntentIdInTx(tx, ctx, server.NewId(), intent.IntentId)
-		})
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
 		connect.AssertEqual(t, failed.Error.Code, PurchaseErrorCodeStartFailed)
 		_, intentsAfter = counts()
 		connect.AssertEqual(t, intentsAfter, intentsBefore)

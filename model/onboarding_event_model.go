@@ -1,9 +1,14 @@
 package model
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,13 +45,49 @@ type OnboardingEvent struct {
 
 // AddOnboardingEvents stores a batch in one transaction. A failed insert
 // raises with its own error (see AddOnboardingEventInTx).
-func AddOnboardingEvents(ctx context.Context, events []*OnboardingEvent) (returnErr error) {
+func AddOnboardingEvents(ctx context.Context, events []*OnboardingEvent) error {
+	_, err := AddOnboardingEventsOnce(ctx, events)
+	return err
+}
+
+// AddOnboardingEventsOnce stores a batch in one transaction, each event at most
+// once by its id: an event whose id is stored already (a client's resend of
+// it, or a webhook's redelivery) is skipped. So is an event the network has
+// once and has already (onboardingEventOnceScope), however it arrives. stored
+// says, in the batch's order, which events this call stored. A failed insert
+// raises with its own error (see AddOnboardingEventInTx).
+func AddOnboardingEventsOnce(ctx context.Context, events []*OnboardingEvent) (stored []bool, returnErr error) {
+	stored = make([]bool, len(events))
 	if len(events) == 0 {
-		return nil
+		return
 	}
+	type onceKey struct {
+		name      string
+		networkId server.Id
+		scope     string
+	}
+	onceKeys := []onceKey{}
+	for _, event := range events {
+		if scope, once := onboardingEventOnceScope(event); once {
+			onceKeys = append(onceKeys, onceKey{name: event.Name, networkId: event.NetworkId, scope: scope})
+		}
+	}
+	// taken in one order, so two batches that carry the same keys take turns
+	// instead of deadlocking
+	slices.SortFunc(onceKeys, func(a onceKey, b onceKey) int {
+		return cmp.Or(strings.Compare(a.name, b.name), a.networkId.Cmp(b.networkId), strings.Compare(a.scope, b.scope))
+	})
+	onceKeys = slices.Compact(onceKeys)
 	server.Tx(ctx, func(tx server.PgTx) {
-		for _, event := range events {
-			if err := AddOnboardingEventInTx(tx, ctx, event); err != nil {
+		// a rerun starts over
+		clear(stored)
+		for _, key := range onceKeys {
+			lockOnboardingEventInsertInTx(tx, ctx, key.name, key.networkId, key.scope)
+		}
+		for i, event := range events {
+			var err error
+			stored[i], err = addOnboardingEventOnceInTx(tx, ctx, event)
+			if err != nil {
 				returnErr = err
 				return
 			}
@@ -60,11 +101,54 @@ func AddOnboardingEvent(ctx context.Context, event *OnboardingEvent) error {
 	return AddOnboardingEvents(ctx, []*OnboardingEvent{event})
 }
 
+// AddOnboardingEventOnce stores one event unless an event with its id is stored
+// already, and returns whether it stored it.
+func AddOnboardingEventOnce(ctx context.Context, event *OnboardingEvent) (bool, error) {
+	stored, err := AddOnboardingEventsOnce(ctx, []*OnboardingEvent{event})
+	if err != nil {
+		return false, err
+	}
+	return stored[0], nil
+}
+
 // Stores one event in the caller's transaction. Returns only a failure to
 // encode the event's props. A failed insert raises, which ends the transaction
 // at once with its own error; returning it let the caller's callback go on to
-// a commit that postgres rolled back.
+// a commit that postgres rolled back. An event whose id is stored already is
+// skipped.
 func AddOnboardingEventInTx(tx server.PgTx, ctx context.Context, event *OnboardingEvent) error {
+	_, err := addOnboardingEventOnceInTx(tx, ctx, event)
+	return err
+}
+
+// The scope within its network of an event a network has at most one of:
+// connect.first, once per network (""), and the welcome offer's decision
+// (offer.screen.eligible), once per network and surface. The client events
+// route is their only writer, and the client sends each again after a
+// reinstall or a flow that runs again. once is false for every other event.
+func onboardingEventOnceScope(event *OnboardingEvent) (scope string, once bool) {
+	switch event.Name {
+	case EventConnectFirst:
+		return "", true
+	case EventOfferScreenEligible:
+		surface, _ := event.Props["surface"].(string)
+		return surface, true
+	}
+	return "", false
+}
+
+// AddOnboardingEventInTx, returning whether the event was stored: false for an
+// event whose id is stored already, and for an event the network has once and
+// has already. An event without an id gets a new one, so only an event that
+// names its id (a client's, or one derived from a webhook's own identity) is
+// ever skipped by its id. A copy that meets a concurrent copy's uncommitted
+// insert waits for its transaction, and is skipped once it commits.
+//
+// An event the network has once is written under its key's insert lock by a
+// conditional insert, which then sees what an earlier holder committed: two
+// requests that carry one (two installs reporting connect.first, under two ids
+// or none) used to both read it missing and both store it.
+func addOnboardingEventOnceInTx(tx server.PgTx, ctx context.Context, event *OnboardingEvent) (bool, error) {
 	if event.EventId == (server.Id{}) {
 		event.EventId = server.NewId()
 	}
@@ -78,12 +162,79 @@ func AddOnboardingEventInTx(tx server.PgTx, ctx context.Context, event *Onboardi
 	if 0 < len(event.Props) {
 		propsJson, err := json.Marshal(event.Props)
 		if err != nil {
-			return err
+			return false, err
 		}
 		propsStr := string(propsJson)
 		props = &propsStr
 	}
-	server.RaisePgResult(tx.Exec(
+	args := []any{
+		event.EventId,
+		event.NetworkId,
+		event.Name,
+		event.At,
+		event.ReceivedAt,
+		event.Platform,
+		event.AppVersion,
+		event.Locale,
+		event.Tier,
+		event.Path,
+		event.Experiment,
+		event.Variant,
+		event.Session,
+		props,
+	}
+	if scope, once := onboardingEventOnceScope(event); once {
+		// held already when the batch took its keys first
+		lockOnboardingEventInsertInTx(tx, ctx, event.Name, event.NetworkId, scope)
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_onboarding_event (
+					event_id,
+					network_id,
+					name,
+					at,
+					received_at,
+					platform,
+					app_version,
+					locale,
+					tier,
+					path,
+					experiment,
+					variant,
+					session,
+					props
+				)
+				SELECT
+					$1::uuid,
+					$2::uuid,
+					$3::varchar,
+					$4::timestamp,
+					$5::timestamp,
+					$6::varchar,
+					$7::varchar,
+					$8::varchar,
+					$9::varchar,
+					$10::varchar,
+					$11::varchar,
+					$12::varchar,
+					$13::varchar,
+					$14::jsonb
+				WHERE NOT EXISTS (
+					SELECT 1
+					FROM network_onboarding_event
+					WHERE
+						network_id = $2::uuid AND
+						name = $3::varchar AND
+						($15::varchar = '' OR props->>'surface' = $15::varchar)
+				)
+				ON CONFLICT (event_id) DO NOTHING
+			`,
+			append(args, scope)...,
+		))
+		return tag.RowsAffected() == 1, nil
+	}
+	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			INSERT INTO network_onboarding_event (
@@ -103,23 +254,26 @@ func AddOnboardingEventInTx(tx server.PgTx, ctx context.Context, event *Onboardi
 				props
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (event_id) DO NOTHING
 		`,
-		event.EventId,
-		event.NetworkId,
-		event.Name,
-		event.At,
-		event.ReceivedAt,
-		event.Platform,
-		event.AppVersion,
-		event.Locale,
-		event.Tier,
-		event.Path,
-		event.Experiment,
-		event.Variant,
-		event.Session,
-		props,
+		args...,
 	))
-	return nil
+	return tag.RowsAffected() == 1, nil
+}
+
+// The id of the event `name` written for the occurrence that key names: the
+// same for every copy of the request or webhook that writes it, so a repeat is
+// stored once (AddOnboardingEventsOnce). It has an Id's shape, at's
+// milliseconds and then 80 bits of a digest of name and key, so event ids still
+// sort by time. key holds only what identifies the occurrence, never a secret,
+// and starts with its kind (a client's click id, a Brevo message id with its
+// event), so two kinds of key never meet.
+func OnboardingEventIdFor(at time.Time, name string, key string) server.Id {
+	digest := sha256.Sum256([]byte("urnetwork onboarding event id v1\x00" + name + "\x00" + key))
+	var id server.Id
+	binary.BigEndian.PutUint64(id[0:8], uint64(at.UnixMilli())<<16)
+	copy(id[6:16], digest[:10])
+	return id
 }
 
 // AppOpenAttributionWindow is how long after a landing click an app open is
@@ -211,12 +365,15 @@ func insertAppOpenAttributionInTx(tx server.PgTx, ctx context.Context, networkId
 }
 
 // Orders the conditional inserts that keep one event per key: app.opened per
-// network (scope ""), connect.day per network and UTC day (scope the day).
-// Each insert reads that its event is missing and writes it in one statement,
-// so two concurrent writers of a key can both read it missing and both insert.
-// Writers that hold this transaction-scoped advisory lock take turns instead.
-// Both names are server-only and written only after this lock, so every writer
-// of a key takes it.
+// network (scope ""), connect.day per network and UTC day (scope the day),
+// connect.first per network (scope "") and the welcome offer's decision per
+// network and surface (scope the surface). Each insert reads that its event is
+// missing and writes it in one statement, so two concurrent writers of a key
+// can both read it missing and both insert. Writers that hold this
+// transaction-scoped advisory lock take turns instead. The first two names are
+// server-only and the last two are written only through
+// AddOnboardingEventsOnce, each only after this lock, so every writer of a key
+// takes it.
 //
 // The caller's transaction must be read committed. The insert is a later
 // statement than the lock, so its snapshot is taken after the lock is granted,

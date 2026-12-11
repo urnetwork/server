@@ -34,6 +34,14 @@ var alertClassKinds = map[string]alertClassKind{
 	"contract-failure-share-unobservable":  visibilityAlertClass,
 	"contract-stage-inflight-high":         incidentAlertClass,
 	"contract-stage-inflight-unobservable": visibilityAlertClass,
+	// SIGNALS.md §25.6 API idempotency keys
+	"http-idempotency-store-failing":       incidentAlertClass,
+	"http-idempotency-store-unavailable":   incidentAlertClass,
+	"http-idempotency-in-progress-high":    incidentAlertClass,
+	"http-idempotency-key-misuse":          incidentAlertClass,
+	"http-idempotency-answer-not-retained": incidentAlertClass,
+	"http-idempotency-outcome-unknown":     incidentAlertClass,
+	"http-idempotency-unobservable":        visibilityAlertClass,
 	// SIGNALS.md §28 extender health
 	"extender-activations-stopped":          incidentAlertClass,
 	"extender-churn-high":                   incidentAlertClass,

@@ -1195,7 +1195,7 @@ func sendOnboardingCampaignEmail(ctx context.Context, row *model.NetworkOnboardi
 			SentAt:            now,
 		})
 	})
-	writeOnboardingEmailEvent(ctx, row.NetworkId, model.EventEmailSent, plan.Template, step, row.ExperimentId, row.EmailVariant, row.Platform, now)
+	writeOnboardingEmailEvent(ctx, server.Id{}, row.NetworkId, model.EventEmailSent, plan.Template, step, row.ExperimentId, row.EmailVariant, row.Platform, now)
 	if plan.OfferExperiment != "" {
 		// the network's exposure to the offer email experiment, from its
 		// first such send (the rollup counts the first)
@@ -1216,8 +1216,11 @@ func sendOnboardingCampaignEmail(ctx context.Context, row *model.NetworkOnboardi
 
 // writeOnboardingEmailEvent records an email.* event with the sequence
 // experiment stamped from the row (WriteServerEvent would stamp a per-step
-// surface instead). Never fails the caller.
-func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name string, template string, flowStep string, experiment string, variant string, platform string, at time.Time) {
+// surface instead). eventId names the event (BrevoWebhookArgs.eventIdFor), so
+// a repeat of what writes it stores it once; the zero id names nothing.
+// repeated is true only when an event with eventId was stored already. Never
+// fails the caller.
+func writeOnboardingEmailEvent(ctx context.Context, eventId server.Id, networkId server.Id, name string, template string, flowStep string, experiment string, variant string, platform string, at time.Time) (repeated bool) {
 	props := map[string]any{"step": template}
 	if onboarding.IsFlowStep(flowStep) {
 		props["flow_step"] = flowStep
@@ -1229,9 +1232,10 @@ func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name st
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
 		glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
-		return
+		return false
 	}
 	event := &model.OnboardingEvent{
+		EventId:    eventId,
 		NetworkId:  networkId,
 		Name:       name,
 		At:         at,
@@ -1242,9 +1246,12 @@ func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name st
 		Variant:    variant,
 		Props:      validated,
 	}
-	if err := model.AddOnboardingEvent(ctx, event); err != nil {
+	stored, err := model.AddOnboardingEventOnce(ctx, event)
+	if err != nil {
 		glog.Errorf("[onboarding]could not write %s for network %s: %s\n", name, networkId, err)
+		return false
 	}
+	return !stored
 }
 
 // ----- Brevo contacts -----
@@ -1359,6 +1366,29 @@ func brevoWebhookAnonymous(args *BrevoWebhookArgs) bool {
 	return messageId == "" && strings.TrimSpace(args.Email) == ""
 }
 
+// The id of the event a campaign stores as name for a delivery event, from
+// Brevo's own identity of the occurrence: the message id, Brevo's event, its
+// time to the second and, for a click, the link. Brevo posts an event again
+// when its post was not answered, and the redelivery then names the event the
+// first post stored, which is stored once (model.AddOnboardingEventsOnce),
+// as are two posts of it at once. Brevo's posts carry no id of the event
+// itself. A second occurrence (a later open) is a second event, and two
+// clicks of one link, or two opens, in the same second are one event. The
+// state an event sets runs again for a copy and is set once: a suppression
+// keeps its first time, and an episode exits once. Zero (an event named by
+// the server, as before) without a message id or a time.
+func (self *BrevoWebhookArgs) eventIdFor(name string) server.Id {
+	messageId := strings.TrimSpace(self.MessageId)
+	if messageId == "" || self.TsEvent <= 0 {
+		return server.Id{}
+	}
+	return model.OnboardingEventIdFor(
+		time.Unix(self.TsEvent, 0),
+		name,
+		fmt.Sprintf("brevo\x00%s\x00%s\x00%s\x00%d", messageId, self.Event, self.Link, self.TsEvent),
+	)
+}
+
 var brevoWebhookTemplateLabelPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // brevoWebhookCampaignTemplate is the template a campaign send's tags name
@@ -1428,8 +1458,11 @@ func handleOnboardingBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs) {
 	if 0 < args.TsEvent {
 		at = time.Unix(args.TsEvent, 0).UTC()
 	}
-	onboardingWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
-	writeOnboardingEmailEvent(ctx, email.NetworkId, name, email.Template, email.Step, email.Experiment, email.ExperimentVariant, "", at)
+	// a redelivery stores and counts the event once; what follows sets state,
+	// so it runs again, in case the first delivery stopped before it
+	if !writeOnboardingEmailEvent(ctx, args.eventIdFor(name), email.NetworkId, name, email.Template, email.Step, email.Experiment, email.ExperimentVariant, "", at) {
+		onboardingWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
+	}
 
 	switch name {
 	case model.EventEmailBounced:

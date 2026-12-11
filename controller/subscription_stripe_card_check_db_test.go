@@ -254,7 +254,7 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		connect.AssertEqual(t, stripeNetworkSubscriptionBills(ctx, retry.networkId, retry.customerId), false)
 		connect.AssertEqual(t, stripeNewSubscriptionRefusal(retry.clientSession, retry.customerId), "")
 		// StripePaymentSheet replaces the abandoned sheet before it makes the new one
-		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId)
+		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId, "")
 		connect.AssertEqual(t, fake.status("sub_retrybad"), "canceled")
 		addStripeCardCheckTrial(fake, retry, "retrygood", true, "pass")
 		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_retrygood", retry.customerId))
@@ -741,7 +741,7 @@ func TestStripeTrialCardCheckPaymentSheetDeclined(t *testing.T) {
 		connect.AssertEqual(t, len(forms), 1)
 
 		// a new sheet with a card the bank approves starts the trial
-		stripeCancelPendingPaymentSheetSubscriptions(network.customerId, network.networkId)
+		stripeCancelPendingPaymentSheetSubscriptions(network.customerId, network.networkId, "")
 		addStripeCardCheckTrial(fake, network, "sheetapproved", true, "pass")
 		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_sheetapproved", network.customerId))
 		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(network.customerId, "pm_sheetapproved"))

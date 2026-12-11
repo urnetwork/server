@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"net"
@@ -419,7 +420,14 @@ const (
 )
 
 type ClientEvent struct {
-	Name string `json:"name"`
+	// the client's id of this occurrence of the event (a uuid), the same in
+	// every send of it, so a resent event is stored once: the server stores it
+	// under an id derived from the caller's network and client and this one
+	// (clientEventStoredId). Missing, or one that does not parse, and the
+	// server names the event as before ids, and a resend of it is stored
+	// again.
+	EventId string `json:"event_id,omitempty"`
+	Name    string `json:"name"`
 	// At is the client's event time (RFC 3339); missing = now
 	At         *time.Time     `json:"at,omitempty"`
 	Platform   string         `json:"platform"`
@@ -439,9 +447,10 @@ type ClientEventRejection struct {
 }
 
 type ClientEventsSendResult struct {
-	// Accepted counts the events stored (or deduplicated, for once-per-network
-	// events); Rejected lists the schema refusals by batch index. A rejection is
-	// final: the client must not resend the event.
+	// Accepted counts the events stored (or deduplicated: once-per-network
+	// events, and an event stored already under its id); Rejected lists the
+	// schema refusals by batch index. A rejection is final: the client must
+	// not resend the event.
 	Accepted int                     `json:"accepted"`
 	Rejected []*ClientEventRejection `json:"rejected,omitempty"`
 }
@@ -451,6 +460,14 @@ type ClientEventsSendResult struct {
 // experiment and variant are stamped by the server. Every event of the batch
 // is counted in urnetwork_onboarding_client_events_total
 // (onboarding_client_event_intake.go).
+//
+// An event that names its id is stored once: the sdk resends a batch whose
+// answer it did not get, after a restart too, and in another batch once new
+// events join it, so the request is not the unit a resend repeats; the event
+// is. A resent event is answered as accepted, counted deduplicated, and does
+// not apply its answer (a welcome-back reason) again. A second operation, an
+// event under a new id or none, is a second event: stored and applied again,
+// except an event a network has once (model.AddOnboardingEventsOnce).
 func ClientEventsSend(
 	args *ClientEventsSendArgs,
 	clientSession *session.ClientSession,
@@ -484,12 +501,9 @@ func ClientEventsSend(
 	path := model.OnboardingPathForNetwork(model.GetOnboardingOffer(clientSession.Ctx, networkId))
 	assignments := planExperimentAssignments(networkId, now)
 
-	connectFirstSeen := false
-	// the surfaces whose welcome offer decision this batch stores
-	offerDecisionSurfaces := map[string]bool{}
 	events := []*model.OnboardingEvent{}
-	// the welcome-back sheet's answers, routed as R2 answers once stored
-	stopReasons := []string{}
+	// the client event each of events came from, for its outcome once stored
+	eventClientEvents := []*ClientEvent{}
 	for i, clientEvent := range args.Events {
 		if clientEvent == nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: "missing event"})
@@ -503,6 +517,9 @@ func ClientEventsSend(
 			continue
 		}
 		event.NetworkId = networkId
+		if event.EventId != (server.Id{}) {
+			event.EventId = clientEventStoredId(networkId, clientSession.ByJwt.ClientId, event.Name, event.EventId)
+		}
 		event.ReceivedAt = now
 		event.Tier = tier.Name
 		event.Path = path
@@ -510,46 +527,66 @@ func ClientEventsSend(
 			event.Experiment = a.ExperimentId
 			event.Variant = a.Variant
 		}
-		if event.Name == model.EventConnectFirst {
-			// once per network: the client may resend it after a reinstall
-			if connectFirstSeen || model.HasOnboardingEvent(clientSession.Ctx, networkId, model.EventConnectFirst) {
-				result.Accepted += 1
-				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
-				continue
-			}
-			connectFirstSeen = true
+		// connect.first, once per network (the client may resend it after a
+		// reinstall), and the welcome offer's decision, once per network and
+		// surface (the first decision is the exposure; a flow that runs
+		// again, or a resend, adds nothing), are kept once by the model,
+		// whatever their ids and however many batches carry them at once
+		events = append(events, event)
+		eventClientEvents = append(eventClientEvents, clientEvent)
+		result.Accepted += 1
+	}
+
+	stored, err := model.AddOnboardingEventsOnce(clientSession.Ctx, events)
+	if err != nil {
+		glog.Errorf("[onboarding]could not store %d events for network %s: %s\n", len(events), networkId, err)
+		return nil, fmt.Errorf("Could not store events.")
+	}
+	recorded = true
+	// the welcome-back sheet's answers, routed as R2 answers once stored
+	stopReasons := []string{}
+	for i, event := range events {
+		if !stored[i] {
+			// stored already: under its id (a resend of it), or as the
+			// network's one event of its name
+			intake.add(eventClientEvents[i], clientEventOutcomeDeduplicated, clientEventReasonNone)
+			continue
 		}
-		if event.Name == model.EventOfferScreenEligible {
-			// once per network and surface: the first decision is the
-			// exposure; a flow that runs again, or a resend, adds nothing
-			surface, _ := event.Props["surface"].(string)
-			if offerDecisionSurfaces[surface] || model.HasOnboardingEventForSurface(clientSession.Ctx, networkId, model.EventOfferScreenEligible, surface) {
-				result.Accepted += 1
-				intake.add(clientEvent, clientEventOutcomeDeduplicated, clientEventReasonNone)
-				continue
-			}
-			offerDecisionSurfaces[surface] = true
-		}
+		intake.add(eventClientEvents[i], clientEventOutcomeAccepted, clientEventReasonNone)
 		if event.Name == model.EventReengageReasonSubmitted {
 			if reason, ok := event.Props["reason"].(string); ok {
 				stopReasons = append(stopReasons, reason)
 			}
 		}
-		events = append(events, event)
-		result.Accepted += 1
-		intake.add(clientEvent, clientEventOutcomeAccepted, clientEventReasonNone)
 	}
-
-	if err := model.AddOnboardingEvents(clientSession.Ctx, events); err != nil {
-		glog.Errorf("[onboarding]could not store %d events for network %s: %s\n", len(events), networkId, err)
-		return nil, fmt.Errorf("Could not store events.")
-	}
-	recorded = true
 	intake.record()
 	for _, reason := range stopReasons {
 		applyReengagementAnswer(clientSession.Ctx, networkId, reason, now)
 	}
 	return result, nil
+}
+
+// The id an event the client named is stored under: derived from the caller's
+// network and client and the client's id of the event
+// (model.OnboardingEventIdFor), as a click's events are from its click id, so
+// a client's resend of the event is stored once, and an id that another
+// network or another client of the network sent names another event (owner
+// decision, 2026-12-11). Before, the client's id was the stored id: an event
+// under an id another network had stored was dropped as a resend. The client's
+// id leads the stored id with its own time (an Id's leading milliseconds),
+// which every send of the event carries, so stored ids still sort by when the
+// client made the event.
+func clientEventStoredId(networkId server.Id, clientId *server.Id, name string, clientEventId server.Id) server.Id {
+	client := ""
+	if clientId != nil {
+		client = clientId.String()
+	}
+	clientEventMillis := binary.BigEndian.Uint64(append([]byte{0, 0}, clientEventId[0:6]...))
+	return model.OnboardingEventIdFor(
+		time.UnixMilli(int64(clientEventMillis)),
+		name,
+		"client-event\x00"+networkId.String()+"\x00"+client+"\x00"+clientEventId.String(),
+	)
 }
 
 // normalizeClientEvent validates one client event against the schema and returns
@@ -595,6 +632,13 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 	if sessionId != "" && !model.IsEventToken(sessionId, 64) {
 		return nil, clientEventRefused(clientEventReasonBadSession, "session must be a token of at most 64 characters")
 	}
+	// an id names the event only for deduplication: one that does not parse
+	// leaves the event to an id of the server's, as before ids, rather than
+	// lose it to a refusal
+	var eventId server.Id
+	if id, err := server.ParseId(strings.TrimSpace(clientEvent.EventId)); err == nil {
+		eventId = id
+	}
 	at := now
 	if clientEvent.At != nil {
 		at = clientEvent.At.UTC()
@@ -617,6 +661,7 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 		}
 	}
 	return &model.OnboardingEvent{
+		EventId:    eventId,
 		Name:       clientEvent.Name,
 		At:         at,
 		Platform:   platform,
@@ -684,6 +729,13 @@ func redactEventText(value string) (string, bool) {
 // app.opened, signup.optout_changed at sign-up, ...). The name must be in the
 // schema. Never fails the caller: an event that cannot be stored is logged.
 func WriteServerEvent(clientSession *session.ClientSession, networkId server.Id, name string, props map[string]any, platform string) bool {
+	return writeServerEventOnce(clientSession, networkId, server.Id{}, name, props, platform)
+}
+
+// WriteServerEvent for an event a request names by eventId
+// (model.OnboardingEventIdFor): every copy of the request stores it once. The
+// zero id names nothing, and the event is stored as WriteServerEvent stores it.
+func writeServerEventOnce(clientSession *session.ClientSession, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string) bool {
 	ctx := context.Background()
 	tier := ""
 	if clientSession != nil {
@@ -692,7 +744,7 @@ func WriteServerEvent(clientSession *session.ClientSession, networkId server.Id,
 			tier = model.Pro().PriceTierForCountry(code).Name
 		}
 	}
-	return writeServerEvent(ctx, networkId, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, eventId, name, props, platform, tier)
 }
 
 // WriteServerEventWithContext is WriteServerEvent for callers that have no
@@ -706,10 +758,10 @@ func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name 
 			platform = row.Platform
 		}
 	}
-	return writeServerEvent(ctx, networkId, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, server.Id{}, name, props, platform, tier)
 }
 
-func writeServerEvent(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string, tier string) bool {
+func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string, tier string) bool {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]could not write %s for network %s: %v\n", name, networkId, r)
@@ -722,6 +774,7 @@ func writeServerEvent(ctx context.Context, networkId server.Id, name string, pro
 	}
 	now := server.NowUtc()
 	event := &model.OnboardingEvent{
+		EventId:    eventId,
 		NetworkId:  networkId,
 		Name:       name,
 		At:         now,
@@ -760,6 +813,10 @@ func AttributeAppOpen(clientSession *session.ClientSession, networkId server.Id)
 
 type OnboardingClickArgs struct {
 	Token string `json:"token"`
+	// the client's id of this click (a uuid), the same in every send of it, so
+	// a resent click writes its events once. Missing, or one that does not
+	// parse, and every send writes them, as before ids.
+	ClickId string `json:"click_id,omitempty"`
 }
 
 type OnboardingClickResult struct {
@@ -787,6 +844,12 @@ type OnboardingClickResult struct {
 // Apple's redeem link with the network's welcome offer code, for an offer
 // email to an App Store reader: the code is the offer the email itself
 // presents).
+//
+// A copy of a click (its click id) writes its events once. A second click,
+// under another click id or none, is a second click: it writes its events
+// again, and its answer is the first's. The welcome offer's App Store code is
+// drawn once per network however many clicks arrive together
+// (model.AssignOnboardingOfferAppleCode holds the network's lock).
 func OnboardingClick(
 	args *OnboardingClickArgs,
 	clientSession *session.ClientSession,
@@ -817,8 +880,25 @@ func OnboardingClick(
 		Step:        slug,
 		Destination: onboarding.Destination(slug),
 	}
+	// The id of each event this click writes, derived from the click's id
+	// and the token's network, so every copy of the click stores it once:
+	// the transport resends a click whose answer it lost. Zero (an event
+	// named by the server) for a click without an id.
+	clickEventId := func(name string) server.Id {
+		clickId, err := server.ParseId(strings.TrimSpace(args.ClickId))
+		if err != nil || clickId == (server.Id{}) {
+			return server.Id{}
+		}
+		// the click's time, the leading milliseconds of its id
+		clickMillis := binary.BigEndian.Uint64(append([]byte{0, 0}, clickId[0:6]...))
+		return model.OnboardingEventIdFor(
+			time.UnixMilli(int64(clickMillis)),
+			name,
+			"click\x00"+claims.NetworkId.String()+"\x00"+clickId.String(),
+		)
+	}
 	if onboarding.IsReengagementFlowStep(claims.FlowStep) {
-		recordReengagementClick(clientSession, claims, slug)
+		recordReengagementClick(clientSession, claims, slug, clickEventId)
 		if slug == onboarding.SlugWinback {
 			// the email named the App Store's offer: its link, not our plan screen
 			result.OpenUrl = winbackLandingOpenUrl(clientSession.Ctx, claims.NetworkId, now)
@@ -828,7 +908,7 @@ func OnboardingClick(
 		if onboarding.IsFlowStep(claims.FlowStep) {
 			props["flow_step"] = claims.FlowStep
 		}
-		WriteServerEvent(clientSession, claims.NetworkId, model.EventLandingClicked, props, "")
+		writeServerEventOnce(clientSession, claims.NetworkId, clickEventId(model.EventLandingClicked), model.EventLandingClicked, props, "")
 		if slug == onboarding.SlugOffer {
 			// an App Store reader's welcome offer: Apple's redeem sheet
 			result.OpenUrl = welcomeOfferLandingOpenUrl(clientSession, claims.NetworkId, now)

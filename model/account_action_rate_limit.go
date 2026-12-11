@@ -286,15 +286,21 @@ func CheckAccountActionRateLimit(
 // Call this only once the action it is guarding has actually succeeded.
 func RecordAccountActionAttempt(ctx context.Context, userId server.Id, action string) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-			VALUES ($1, $2, $3, $4)
-			`,
-			server.NewId(), userId, action, server.NowUtc(),
-		))
+		recordAccountActionAttemptInTx(ctx, tx, userId, action)
 	})
+}
+
+// Records one attempt of `action` by userId in tx, for an action that checks
+// its limit and records its attempt in its own transaction.
+func recordAccountActionAttemptInTx(ctx context.Context, tx server.PgTx, userId server.Id, action string) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
+		VALUES ($1, $2, $3, $4)
+		`,
+		server.NewId(), userId, action, server.NowUtc(),
+	))
 }
 
 // CheckAndRecordAccountActionRateLimit atomically checks and records an
@@ -350,6 +356,25 @@ var accountActionAttemptRetention = newTimeOrderedRetention(
 func RemoveExpiredAccountActionAttempts(ctx context.Context, minTime time.Time) (removedCount int64) {
 	removedCount, _ = accountActionAttemptRetention.RemoveBefore(ctx, minTime, retentionBatchSize, time.Now().Add(retentionRunBudget))
 	return
+}
+
+// CheckAndRecordAccountActionRateLimit in the caller's transaction, for a
+// budget spent together with what it guards: the attempt commits or rolls back
+// with it, and a refusal records nothing. A caller that holds a lock on what
+// the budget guards spends it once per change, however many copies of a
+// request arrive together.
+func CheckAndRecordAccountActionRateLimitInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+) error {
+	if allow, _ := checkAndRecordAccountActionRateLimitInTx(ctx, tx, userId, action, limit, window); !allow {
+		return maxAccountActionAttemptsError(action, window)
+	}
+	return nil
 }
 
 // checkAndRecordAccountActionRateLimitInTx is CheckAndRecordAccountActionRateLimit

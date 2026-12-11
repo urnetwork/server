@@ -49,6 +49,17 @@ func userAuthCodeSendBudgetId(userAuth string) server.Id {
 	return budgetId
 }
 
+// Takes the lock of a user's code sends of `action`, in the caller's read
+// committed transaction (lockAccountActionBudgetsInTx), before it reads the
+// budget or the live codes. The sends of a user run one after another, so each
+// reads the budget and the codes the one before it wrote: two copies of one
+// request sent together spend the budget twice and leave one live code, as two
+// sent one after the other do. Each used to read both before either wrote, so
+// both passed a budget with room for one, and neither voided the other's code.
+func lockUserAuthCodeSendsInTx(ctx context.Context, tx server.PgTx, userId server.Id, action string) {
+	lockAccountActionBudgetsInTx(ctx, tx, []string{fmt.Sprintf("user-auth-code-send/v1:%s:%s", action, userId)})
+}
+
 // Spends one code of `action` from the budget of userAuth, a normalized email
 // or phone, in the caller's transaction, and one from the budget of its email
 // domain (auth_code_domain_limit.go). The domain's budget is spent only for a

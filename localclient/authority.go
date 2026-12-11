@@ -294,6 +294,11 @@ func convert[T any](value any) (*T, error) {
 	return &out, err
 }
 
+// A mint reaches the authority by two paths, the hosted device's api through
+// the local api (Post) and its windows' credentials (connect
+// NetworkClientCredentials), and both end here. The owner's registration bound
+// admits it first; a keyed mint then runs under the route's record of its key
+// (authority_idempotency.go), and any other as before keys.
 func (self *Authority) AuthNetworkClient(ctx context.Context, args *connect.AuthNetworkClientArgs) (*connect.AuthNetworkClientResult, error) {
 	ctx = session.WithStateQuerySource(ctx, session.StateQueryHostedMint)
 	return server.HandleError2(func() (*connect.AuthNetworkClientResult, error) {
@@ -303,13 +308,25 @@ func (self *Authority) AuthNetworkClient(ctx context.Context, args *connect.Auth
 		if self.closed.Load() {
 			return nil, context.Canceled
 		}
-		// waits for a slot, and is refused, before any credential or database
-		// read
+		// waits for a slot, and is refused, before any credential, record or
+		// database read: past the bound a burst of keyed window mints costs
+		// the record nothing
 		lane, err := self.mintAdmission.acquire(ctx, self.noRoute, &self.reservedMints)
 		if err != nil {
 			return nil, err
 		}
 		defer self.mintAdmission.release(lane)
+		if key, ok := connect.IdempotencyKeyFromContext(ctx); ok {
+			return self.idempotentAuthNetworkClient(ctx, key, args)
+		}
+		return self.authNetworkClientAdmitted(ctx, args)
+	}, func(err error) (*connect.AuthNetworkClientResult, error) { return nil, err })
+}
+
+// The mint itself, once the registration bound admitted it, without the record
+// of a key.
+func (self *Authority) authNetworkClientAdmitted(ctx context.Context, args *connect.AuthNetworkClientArgs) (*connect.AuthNetworkClientResult, error) {
+	return server.HandleError2(func() (*connect.AuthNetworkClientResult, error) {
 		claims, err := self.parseClaimsPreflight(ctx, self.token(), true)
 		if err != nil {
 			return nil, err

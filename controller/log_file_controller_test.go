@@ -158,8 +158,19 @@ func TestLogFileUpload(t *testing.T) {
 		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(testBodyBytes(t))))
 		connect.AssertEqual(t, uploads[0].Complete, true)
 
-		// a second upload in the same rate bucket is rejected
+		// the upload's retry is answered as uploaded, and uploads nothing
 		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Error, nil)
+
+		uploads = model.GetFeedbackLogUploads(ctx, networkId)
+		connect.AssertEqual(t, len(uploads), 1)
+
+		// another feedback's upload in the same rate bucket is rejected
+		secondFeedbackId := testFeedback(t, userSession)
+		secondUploadArgs := uploadArgs
+		secondUploadArgs.FeedbackId = &secondFeedbackId
+		result, err = UploadLogFile(userSession, testBody(t), secondUploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, result.Error, nil)
 
@@ -167,8 +178,8 @@ func TestLogFileUpload(t *testing.T) {
 		connect.AssertEqual(t, len(uploads), 1)
 
 		// after the rate period the upload is allowed again
-		uploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
-		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
+		secondUploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
+		result, err = UploadLogFile(userSession, testBody(t), secondUploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
@@ -353,10 +364,13 @@ func TestLogFileUploadStorageIsGatedByFeedbackLogBucket(t *testing.T) {
 		connect.AssertEqual(t, result.Error, nil)
 		connect.AssertEqual(t, fake.RequestCount(), 0)
 
-		// with a feedback log bucket: stored at the feedback's key
+		// with a feedback log bucket: another feedback's upload is stored at
+		// its feedback's key (the first feedback's logs are uploaded already)
 		pop = server.Vault.PushSimpleResource("minio.yml", []byte(fakeMinioYml(fake, "feedback-logs")))
 		defer pop()
 
+		storedFeedbackId := testFeedback(t, userSession)
+		uploadArgs.FeedbackId = &storedFeedbackId
 		uploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
 		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
@@ -364,17 +378,20 @@ func TestLogFileUploadStorageIsGatedByFeedbackLogBucket(t *testing.T) {
 
 		writes := fake.Writes()
 		connect.AssertEqual(t, len(writes), 1)
-		connect.AssertEqual(t, writes[0].path, "/feedback-logs/"+FeedbackLogKey(feedbackId))
+		connect.AssertEqual(t, writes[0].path, "/feedback-logs/"+FeedbackLogKey(storedFeedbackId))
 		connect.AssertEqual(t, writes[0].contentType, "application/zip")
 		connect.AssertEqual(t, testStoredLogText(t, writes[0].body), testBodyText)
 
 		uploads := model.GetFeedbackLogUploads(ctx, networkId)
 		connect.AssertEqual(t, len(uploads), 2)
-		connect.AssertEqual(t, uploads[0].FeedbackId, feedbackId)
+		connect.AssertEqual(t, uploads[0].FeedbackId, storedFeedbackId)
 		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(testBodyBytes(t))))
 		connect.AssertEqual(t, uploads[0].Complete, true)
 
-		// a second upload in the same rate bucket is rejected before anything is stored
+		// a third feedback's upload in the same rate bucket is rejected before
+		// anything is stored
+		rejectedFeedbackId := testFeedback(t, userSession)
+		uploadArgs.FeedbackId = &rejectedFeedbackId
 		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, result.Error, nil)

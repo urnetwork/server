@@ -24,8 +24,8 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migrations are the non-provider data's six, 1039
-// to 1044: a client's connect facts (network_client_connect_facts_schema.go),
+// The real list: its last migrations are the non-provider data's six, 1041
+// to 1046: a client's connect facts (network_client_connect_facts_schema.go),
 // the address-keyed account action index
 // (account_action_address_retention_schema.go), and the outcomes kept in
 // place of countries and places by the mail programs
@@ -33,23 +33,27 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // unique exits (unique_exit_place_schema.go) and the extender ledger
 // (extender_ledger_split_schema.go). Each adds only what the release after it
 // reads and writes, the running release naming its columns beside it, so it
-// takes no allowance. Before them come the monitor's write heartbeat table,
-// 1038 (monitor_heartbeat_schema.go), after the weekly pay-in sweep's tables,
-// 1037 (payin_sweep_schema.go), the confidential oauth clients' secret
-// column, 1036 (oauth_client_secret_schema.go), the fronts' server key table,
-// 1035 (platform_auth_schema.go), and the one-click unsubscribe table, 1034
+// takes no allowance. Before them come the purchases' reuse slots, 1040
+// (purchase_reuse_schema.go), the durable idempotency record table, 1039
+// (http_idempotency_schema.go), the monitor's write heartbeat table, 1038
+// (monitor_heartbeat_schema.go), the weekly pay-in sweep's tables, 1037
+// (payin_sweep_schema.go), the confidential oauth clients' secret column,
+// 1036 (oauth_client_secret_schema.go), the fronts' server key table, 1035
+// (platform_auth_schema.go), and the one-click unsubscribe table, 1034
 // (email_unsubscribe_schema.go). Every mint reads the bans
 // (session.RegisterAndSignInTx refuses a banned network's), every send of a
-// stream a recipient can stop reads the unsubscribes, and the taskworker's
-// sweep reads and writes its tables. No service reads the heartbeat table, but
-// it takes no allowance: the running release never reads it, so it is
-// migrated before the release that writes it, like the others. Binaries
-// require the full head 1044.
-// Pinned to this list: whoever appends migration 1045 updates this test, and
+// stream a recipient can stop reads the unsubscribes, the taskworker's sweep
+// reads and writes its tables, every keyed request to a money route claims
+// its key in the record table, and every Gamma or crypto purchase for an
+// account writes its reuse slot. No service reads the heartbeat table, but it
+// takes no allowance: the running release never reads it, so it is migrated
+// before the release that writes it, like the others. Binaries require the
+// full head 1046.
+// Pinned to this list: whoever appends migration 1047 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1044 || required != 1044 {
-		t.Fatalf("%d migrations require head %d, want 1044 requiring 1044", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1046 || required != 1046 {
+		t.Fatalf("%d migrations require head %d, want 1046 requiring 1046", count, required)
 	}
 }
 

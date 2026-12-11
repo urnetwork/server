@@ -1704,6 +1704,10 @@ func AuthVerifyCreateCode(
 			return
 		}
 
+		// the user's code sends one after another, each reading what the one
+		// before it wrote: the budget, and the code it replaces
+		lockUserAuthCodeSendsInTx(clientSession.Ctx, tx, *userId, AccountActionVerifyCodeSend)
+
 		// the address's daily budget (auth_code_send_limit.go), spent before
 		// the code already sent is replaced, so a refusal leaves it usable
 		sendErr = spendUserAuthCodeSendInTx(clientSession.Ctx, tx, *userAuth, AccountActionVerifyCodeSend)
@@ -1751,7 +1755,7 @@ func AuthVerifyCreateCode(
 			userId,
 			verifyCode,
 		))
-	})
+	}, server.TxReadCommitted)
 
 	if sendErr != nil {
 		return nil, sendErr
@@ -1841,6 +1845,10 @@ func AuthPasswordResetCreateCode(
 			return
 		}
 
+		// the user's reset code sends one after another, each reading what
+		// the one before it wrote: the budget, and the code it replaces
+		lockUserAuthCodeSendsInTx(clientSession.Ctx, tx, *userId, AccountActionResetCodeSend)
+
 		// the address's daily budget (auth_code_send_limit.go), spent before
 		// the code already sent is replaced, so a refusal leaves it usable
 		sendErr = spendUserAuthCodeSendInTx(clientSession.Ctx, tx, *userAuth, AccountActionResetCodeSend)
@@ -1873,7 +1881,7 @@ func AuthPasswordResetCreateCode(
 			userId,
 			resetCode,
 		))
-	})
+	}, server.TxReadCommitted)
 
 	if sendErr != nil {
 		return nil, sendErr
@@ -2150,6 +2158,16 @@ func AuthCodeCreate(
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
+		// the network's code creates one after another, each counting the
+		// codes the one before it minted: two copies of one request sent
+		// together used to count before either minted, and both passed the
+		// limit with room for one. Taken after the shared lifecycle lock, as
+		// every create takes them.
+		server.RaisePgResult(tx.Exec(
+			clientSession.Ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			fmt.Sprintf("auth-code-create/v1:%s", clientSession.ByJwt.NetworkId),
+		))
 		server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false))
 		result, err := tx.Query(
 			clientSession.Ctx,

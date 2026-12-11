@@ -231,8 +231,9 @@ func giftGammaIntent(
 	}
 
 	// the account's other open gift purchases voided, the intent and the
-	// order's link to it, committed together or not at all
-	result := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
+	// order's link to it, committed together or not at all. The answer is
+	// more than the purchase's result, so it is recorded after this
+	result, err := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
 		voided, inFlight := model.VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, intent.CreateTime)
 		if inFlight {
 			return gammaIntentError(GiftErrorCodePaymentInProgress, giftGammaPaymentInProgressMessage), nil
@@ -241,11 +242,14 @@ func giftGammaIntent(
 			glog.Infof("[gift]gamma intent %s voided: a newer gift purchase replaces it\n", voidedIntentId)
 		}
 		return nil, model.SetGiftOrderGammaIntentIdInTx(tx, ctx, order.GiftOrderId, intent.IntentId)
-	})
-	if result.Error != nil {
+	}, false)
+	if err != nil || result.Error != nil {
 		// no intent was recorded, so the order was never started
 		if !model.RemoveUnstartedGiftOrder(ctx, order.GiftOrderId) {
 			glog.Errorf("[gift]gift order %s paid with gamma was never started and could not be removed\n", order.GiftOrderId)
+		}
+		if err != nil {
+			return nil, err
 		}
 		return giftGammaIntentRefusal(result), nil
 	}

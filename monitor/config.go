@@ -906,6 +906,13 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			fields: []credentialFieldSpec{field("client_ip_hash_pepper", "client_ip_hash_pepper")},
 		},
 		{
+			// without it every keyed request runs unrecorded on a Redis route
+			// and is refused 503 on a Postgres (money) route
+			// (router/idempotency.go loadIdempotencyPepper)
+			key: "http-idempotency", resource: "idempotency.yml", purpose: "HTTP idempotency record and provider key derivation", required: required,
+			fields: []credentialFieldSpec{field("idempotency_pepper", "idempotency_pepper")},
+		},
+		{
 			key: "wireguard-handoff", resource: "wireguard.yml", purpose: "WireGuard peer handoff encryption", required: required,
 			fields: []credentialFieldSpec{field("handoff_encryption_key", "handoff_encryption_key")},
 		},

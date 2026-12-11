@@ -103,7 +103,9 @@ var contractFailureCounter = prometheus.NewCounterVec(
 
 // Every generated protocol rejection, including branches before accounting.
 // Canceled owners may still return such a frame; this is not the completed
-// timing counter, a delivered response, or a measured provider outcome.
+// timing counter, a delivered response, or a measured provider outcome. The
+// request id record's in-progress and conflict answers are not rejections:
+// its own counter counts them (connect_contract_create_request.go).
 var contractRejectionCauses = []string{
 	"inactive_destination", "provide_mode_unavailable", "provide_secret_unavailable",
 	"insufficient_balance", "missing_companion_origin", "client_not_found",
@@ -841,6 +843,9 @@ func CreateContract(
 	ctx, timing := server.BeginContractCreationTiming(ctx, httpIngress)
 	timingResult := server.ContractCreationError
 	rejectionCause := "other"
+	// an in-progress or conflict answer of the request id record, which is
+	// not a rejection
+	requestIdAnswer := false
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			timing.Finish(server.ContractCreationPanic)
@@ -849,7 +854,7 @@ func CreateContract(
 		if resultErr != nil {
 			timingResult = server.ContractCreationError
 		}
-		if timingResult == server.ContractCreationRejected {
+		if timingResult == server.ContractCreationRejected && !requestIdAnswer {
 			ingress, companion := "internal", "false"
 			if httpIngress {
 				ingress = "http"
@@ -930,6 +935,90 @@ func CreateContract(
 		timingResult = server.ContractCreationRejected
 		return []*protocol.Frame{frame}, nil
 	}
+
+	// A request id is created at most once: a transport resend or a retry of
+	// the same need is answered with the contract the id created, and the id
+	// is held while one copy creates (connect_contract_create_request.go). The
+	// refusals above create nothing, so they are answered as before.
+	createRecord, createClaim, created, err := beginContractCreateRecord(ctx, clientId, createContract)
+	if err != nil {
+		return nil, err
+	}
+	// gives back a claim that recorded no contract, on every return and panic
+	defer createRecord.finish(ctx)
+	switch createClaim {
+	case contractCreateRepeat:
+		// Answered with the contract the id created, signed as its creation
+		// was, from the destination's current provide secret and metadata.
+		// Nothing is escrowed or written. A destination that no longer
+		// provides the contract's mode is answered NoPermission, as a new
+		// request would be, and the contract is left to the expiry sweep.
+		leaveSecret := server.EnterContractCreationStage(ctx, server.ContractStageProvideSecret)
+		provideSecretKey, err := getProvideSecretKey(ctx, destinationId, created.provideMode)
+		leaveSecret()
+		if err != nil {
+			rejectionCause = "provide_secret_unavailable"
+			contractError := protocol.ContractError_NoPermission
+			frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
+			if err != nil {
+				return nil, err
+			}
+			timingResult = server.ContractCreationRejected
+			return []*protocol.Frame{frame}, nil
+		}
+		var metadata model.ClientContractMetadata
+		leaveMetadata := server.EnterContractCreationStage(ctx, server.ContractStageMetadata)
+		server.HandleError(func() {
+			// as for a creation, optional metadata failure does not reject
+			metadata, _ = model.GetClientContractMetadata(ctx, destinationId)
+		})
+		leaveMetadata()
+		leaveResponse := server.EnterContractCreationStage(ctx, server.ContractStageResponse)
+		defer leaveResponse()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		frame, err := signedContractResultFrame(
+			ctx,
+			clientId,
+			destinationId,
+			createContract,
+			created,
+			provideSecretKey,
+			splitPemBlocks(metadata.TLSCertificatePEM),
+			metadata.ClientKeySignedTLSCertificate,
+			metadata.PublicKey,
+			contractManagerSettings,
+		)
+		if err != nil {
+			return nil, err
+		}
+		timingResult = server.ContractCreationReply
+		return []*protocol.Frame{frame}, nil
+	case contractCreateInProgress:
+		// Neither contract nor error: ask again with the same id. It completes
+		// as protocol_reject, the timing outcome of an answer without a
+		// contract, and is not counted as a rejection.
+		frame, err := connect.ToFrame(&protocol.CreateContractResult{}, connect.DefaultProtocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		requestIdAnswer = true
+		timingResult = server.ContractCreationRejected
+		return []*protocol.Frame{frame}, nil
+	case contractCreateConflict:
+		// an id sent again with other content: refused as Invalid and, like
+		// in progress above, not counted as a rejection
+		contractError := protocol.ContractError_Invalid
+		frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		requestIdAnswer = true
+		timingResult = server.ContractCreationRejected
+		return []*protocol.Frame{frame}, nil
+	}
+
 	relationshipDetails := getProvideRelationshipDetails(ctx, clientId, destinationId)
 	resolution := contractResolution{
 		path:                 contractResolutionRelationship,
@@ -1198,21 +1287,67 @@ func CreateContract(
 
 	// a contract records no verdict
 	originFence.watch.Close()
+	if expirationTime.IsZero() {
+		return nil, fmt.Errorf("new contract has no expiration time: %s", contractId)
+	}
+	createdContract := contractCreated{
+		contractId:        contractId,
+		transferByteCount: transferByteCount,
+		streamId:          streamId,
+		expirationTime:    expirationTime,
+		provideMode:       provideMode,
+	}
+	// committed: an answer refused or lost from here on leaves the contract
+	// to a repeat of the request's id
+	createRecord.created(ctx, createdContract)
 	leaveResponse := server.EnterContractCreationStage(ctx, server.ContractStageResponse)
 	defer leaveResponse()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if expirationTime.IsZero() {
-		return nil, fmt.Errorf("new contract has no expiration time: %s", contractId)
+	frame, err := signedContractResultFrame(
+		ctx,
+		clientId,
+		destinationId,
+		createContract,
+		createdContract,
+		provideSecretKey,
+		provideTlsCertificate,
+		clientKeySignedTlsCertificate,
+		destinationClientPublicKey,
+		contractManagerSettings,
+	)
+	if err != nil {
+		return nil, err
 	}
-	expirationTimeUnixMilli := expirationTime.UnixMilli()
+	// self.client.Send(frame, connect.Id(self.clientId), nil)
+	// server.Logger().Printf("CONTROL CREATE CONTRACT SENT\n")
+	timingResult = server.ContractCreationReply
+	return []*protocol.Frame{frame}, nil
+}
+
+// Signs the result of a committed contract with the destination's provide
+// secret and attaches the destination's metadata. A creation and a repeat of
+// its request id both answer this way.
+func signedContractResultFrame(
+	ctx context.Context,
+	clientId server.Id,
+	destinationId server.Id,
+	createContract *protocol.CreateContract,
+	created contractCreated,
+	provideSecretKey []byte,
+	provideTlsCertificate [][]byte,
+	clientKeySignedTlsCertificate []byte,
+	destinationClientPublicKey []byte,
+	contractManagerSettings *connect.ContractManagerSettings,
+) (*protocol.Frame, error) {
+	expirationTimeUnixMilli := created.expirationTime.UnixMilli()
 	// No paid status: contracts carried the payer's priority for the old idea
 	// that paid traffic earned the provider more and should be prioritized,
 	// which no longer holds (transfer.proto, StoredContract field 6).
 	storedContract := &protocol.StoredContract{
-		ContractId:                               contractId.Bytes(),
-		TransferByteCount:                        uint64(transferByteCount),
+		ContractId:                               created.contractId.Bytes(),
+		TransferByteCount:                        uint64(created.transferByteCount),
 		SourceId:                                 clientId.Bytes(),
 		DestinationId:                            destinationId.Bytes(),
 		ExpirationTimeUnixMilli:                  &expirationTimeUnixMilli,
@@ -1220,13 +1355,13 @@ func CreateContract(
 		DestinationClientPublicKey:               destinationClientPublicKey,
 		DestinationClientKeySignedTlsCertificate: clientKeySignedTlsCertificate,
 	}
-	if streamId != nil {
-		storedContract.StreamId = streamId.Bytes()
+	if created.streamId != nil {
+		storedContract.StreamId = created.streamId.Bytes()
 	}
 	// the source's roles and principal are sealed into the signed contract
 	// bytes only when the provide mode is network. For all other provide
 	// modes they are not set.
-	if provideMode == model.ProvideModeNetwork {
+	if created.provideMode == model.ProvideModeNetwork {
 		if identity := model.GetClientIdentity(ctx, clientId); identity != nil {
 			storedContract.Roles = identity.Roles
 			storedContract.Principal = identity.Principal
@@ -1240,7 +1375,7 @@ func CreateContract(
 		Contract: &protocol.Contract{
 			StoredContractBytes:                      storedContractBytes,
 			StoredContractHmac:                       storedContractHmac,
-			ProvideMode:                              protocol.ProvideMode(provideMode),
+			ProvideMode:                              protocol.ProvideMode(created.provideMode),
 			ProvideTlsCertificate:                    provideTlsCertificate,
 			DestinationClientPublicKey:               destinationClientPublicKey,
 			DestinationClientKeySignedTlsCertificate: clientKeySignedTlsCertificate,
@@ -1256,14 +1391,7 @@ func CreateContract(
 	default:
 		result.CreateContract = createContract
 	}
-	frame, err := connect.ToFrame(result, connect.DefaultProtocolVersion)
-	if err != nil {
-		return nil, err
-	}
-	// self.client.Send(frame, connect.Id(self.clientId), nil)
-	// server.Logger().Printf("CONTROL CREATE CONTRACT SENT\n")
-	timingResult = server.ContractCreationReply
-	return []*protocol.Frame{frame}, nil
+	return connect.ToFrame(result, connect.DefaultProtocolVersion)
 }
 
 // Carries the committed creation result through to signing without another read.
@@ -1350,6 +1478,9 @@ var createZeroEscrowCompanionContract = model.CreateZeroEscrowCompanionContract
 
 // Model creation owns commit and returns its immutable database deadline.
 // Later stream work may reject the response but never changes that deadline.
+// That work, the stream join after the escrow commit, keeps running when the
+// request ends first (committed below), so a committed contract is always
+// joined, and recorded for its request id (connect_contract_create_request.go).
 // Every contract tries escrow first, so a payer is charged, shrink-to-fit
 // included, while anything is left: public, network and friends-and-family
 // contracts by their source's network, companions by their destination's, and
@@ -1406,6 +1537,25 @@ func newContract(
 		MaxContractTransferByteCount,
 	) * model.ByteCount(len(intermediaryIds)+1)
 
+	// The context of the work after an escrow commit: the request's values
+	// without its cancellation, until the request's deadline or
+	// PostCommitTimeout from the commit, whichever is later. Under the
+	// request's own context, a client that went away during the stream join
+	// would make the join raise after the commit and give the request id back,
+	// and a retry of the id would create a second contract. A non-positive
+	// PostCommitTimeout keeps the request's context.
+	committed := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		timeout := contractCreateRequestSettingsFromContext(ctx).PostCommitTimeout
+		if timeout <= 0 {
+			return ctx, func() {}
+		}
+		deadline := time.Now().Add(timeout)
+		if requestDeadline, ok := ctx.Deadline(); ok && deadline.Before(requestDeadline) {
+			deadline = requestDeadline
+		}
+		return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	}
+
 	if provideMode == model.ProvideModeNetwork || provideMode == model.ProvideModeFriendsAndFamily {
 		// the insert writes the stream the contract joins below
 		// (model/contract_stream_binding.go)
@@ -1440,6 +1590,8 @@ func newContract(
 		// the request.
 		contractTransferByteCount = escrow.TransferByteCount
 
+		ctx, cancel := committed(ctx)
+		defer cancel()
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {
 		case 0:
@@ -1573,6 +1725,8 @@ func newContract(
 		// A zero escrow companion holds none and returns the request.
 		contractTransferByteCount = escrow.TransferByteCount
 
+		ctx, cancel := committed(ctx)
+		defer cancel()
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {
 		case 0:
@@ -1626,6 +1780,8 @@ func newContract(
 		// escrow contract holds none and returns the request.
 		contractTransferByteCount = escrow.TransferByteCount
 
+		ctx, cancel := committed(ctx)
+		defer cancel()
 		defer server.EnterContractCreationStage(ctx, server.ContractStageStream)()
 		switch streamVersion {
 		case 0:
