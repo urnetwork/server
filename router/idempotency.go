@@ -326,6 +326,12 @@ type IdempotencyPolicy struct {
 	RecordsInTransaction bool
 	// Nil uses DefaultIdempotencySettings.
 	Settings *IdempotencySettings
+	// The answer's body as the record keeps it, for a route whose answer
+	// holds a value that must not be kept beside its caller (a payment's
+	// refund code): the first request gets the whole answer, and a repeat the
+	// recorded one. Nil keeps the answer whole. The gate's own record only:
+	// not for a route that records in its transaction.
+	RecordedBody func(body []byte) []byte
 }
 
 // The request headers that change what an x402-aware handler does
@@ -1415,6 +1421,9 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 		}
 		if finalAnswer.retained {
 			finalAnswer.body = recorder.body.Bytes()
+			if policy.RecordedBody != nil {
+				finalAnswer.body = policy.RecordedBody(finalAnswer.body)
+			}
 		}
 		claim.record(r.Context(), finalAnswer)
 	}
