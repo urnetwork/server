@@ -51,11 +51,13 @@ type LimitSettings struct {
 	// or network its credential verifies as, or false for a request with no
 	// credential, or one that doesn't verify, which is charged as if the
 	// identity limit were off. The front calls it only on an interface whose
-	// rate_limit turns the identity limit on, for a request of the shared
-	// zone (not a route zone's) to the api or the connect service, named by
-	// upstream (NameClassApi or NameClassConnect), before the request is
-	// charged. It must be safe for concurrent use and must not keep r. Nil
-	// leaves the identity limit off whatever the route file says.
+	// rate_limit turns the identity limit on, for a request to the api or the
+	// connect service, named by upstream (NameClassApi or NameClassConnect):
+	// one of the shared zone before it is charged, and one of a route zone
+	// only once its address's cap of requests in flight refused it, to hold
+	// it under its identity instead (frontLimits.acquireRouteOverflow). It
+	// must be safe for concurrent use and must not keep r. Nil leaves the
+	// identity limit off whatever the route file says.
 	IdentifyRequest func(r *http.Request, upstream NameClass) (identity LimitIdentity, ok bool)
 }
 

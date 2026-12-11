@@ -14,7 +14,8 @@ import (
 // archive (server.ProviderUsageArchivePartitionMigrationVersion). The archive's
 // partitioned close-time index renders ON ONLY and is valid only with a valid
 // attached copy on every partition.
-var providerUsageArchiveArtifactQuery = `(
+var providerUsageArchiveArtifactQuery = migrationCatalogValue(func() string {
+	return `(
 	(SELECT count(*) = 4 FROM (VALUES
 		('contract_id','uuid','NO'), ('outcome','character varying','NO'),
 		('close_time','timestamp without time zone','YES'), ('provider_usage','jsonb','YES')
@@ -55,3 +56,4 @@ var providerUsageArchiveArtifactQuery = `(
 	AND ` + migrationContractLeafTriggers("transfer_contract", "transfer_contract_usage_archive_capture", "transfer_contract_usage_archive_truncate_guard") + `
 	AND ` + migrationContractLeafTriggers("st_provider_usage_archive", "st_provider_usage_archive_guard", "st_provider_usage_archive_truncate_guard") + `
 )`
+})

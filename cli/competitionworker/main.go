@@ -21,6 +21,15 @@ import (
 
 // Dispatches exact-generation probes before starting ordinary worker services.
 func main() {
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log (server
+	// ScrubCommandLogs): its lines reach the host journal and Loki, and must
+	// not carry an unhashed identifier (owner 2026-12-08). Every way out of
+	// main flushes it first: the deferred Flush for a return or a panic, and
+	// logs.Exit for an exit.
+	logs := server.ScrubCommandLogs()
+	defer logs.Flush()
+
 	usage := `Secure one-epoch sim-latency competition evaluator worker.
 
 The process exits successfully after admission closes and the FIFO drains.
@@ -59,7 +68,7 @@ Options:
   --distributed-sha256=<sha>  Exact immutable distributed coordinator configuration SHA-256.
   --worker_id=<id>   Stable evaluator identity; defaults to hostname.`
 
-	opts, err := docopt.ParseArgs(usage, os.Args[1:], server.RequireVersion())
+	opts, err := (&docopt.Parser{HelpHandler: logs.DocoptHelp}).ParseArgs(usage, os.Args[1:], server.RequireVersion())
 	if err != nil {
 		panic(err)
 	}

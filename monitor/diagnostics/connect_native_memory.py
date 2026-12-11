@@ -119,6 +119,20 @@ class Reader:
                 'proc-output-bound')
         return data.decode('ascii')
 
+    def children(self, pid):
+        # every thread's children: a Go parent forks from any of its threads
+        self.clock()
+        out = set()
+        for task in os.listdir('/proc/' + str(pid) + '/task'):
+            require(re.fullmatch(r'[0-9]{1,7}', task), 'proc-task-schema')
+            out.update(int(child) for child in
+                       self.text('/proc/' + str(pid) + '/task/' + task + '/children', 65536).split())
+        return sorted(out)
+
+    def exe_identity(self, pid):
+        self.clock()
+        return file_identity(os.stat('/proc/' + str(pid) + '/exe'))
+
     def executable(self, pid):
         path = '/proc/' + str(pid) + '/exe'
         self.clock()
@@ -383,6 +397,29 @@ def time_projection(reader, base, own_ns, time_ns):
         return projection, classify(error)
 
 
+def running_identity(reader, pid):
+    # A zombie, or a process that has exited since, is not a service: None.
+    try:
+        raw = reader.text('/proc/' + str(pid) + '/stat', 4096)
+        state = raw[raw.rfind(')') + 2:].split()[:1]
+        require(raw.startswith(str(pid) + ' (') and state, 'proc-stat-schema')
+        if state[0] in ('Z', 'X', 'x'):
+            return None
+        return reader.exe_identity(pid)
+    except FileNotFoundError:
+        return None
+
+
+def main_process(reader, pid):
+    # The scrubbing parent (server scrub_supervisor.go) is a container's first
+    # process, docker's State.Pid, and runs the service as its one child of the
+    # same executable. Without one, the first process is the service.
+    identity = reader.exe_identity(pid)
+    same = [child for child in reader.children(pid) if running_identity(reader, child) == identity]
+    require(len(same) <= 1, 'service-process-ambiguous')
+    return same[0] if same else pid
+
+
 def native_row(reader, state, boot, btime, policy):
     pid = state['pid']
     row = {'block': state['block'], 'container_sha256': hashlib.sha256(state['id'].encode()).hexdigest(),
@@ -393,6 +430,8 @@ def native_row(reader, state, boot, btime, policy):
            'metric_start_join_qualified': False, 'time_projection': None, 'causes': []}
     token = None
     try:
+        pid = main_process(reader, pid)
+        row['pid'] = pid
         base = '/proc/' + str(pid)
         ticks = process_stat(reader.text(base + '/stat'), pid)
         native = process_status(reader.text(base + '/status'), pid)

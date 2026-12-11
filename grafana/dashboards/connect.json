@@ -5180,7 +5180,7 @@
         {
             "id": 139,
             "type": "row",
-            "title": "connection rate limit without its store",
+            "title": "connection rate limit: refusals, and admissions without its store",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -5227,6 +5227,47 @@
                     "refId": "A",
                     "expr": "sum by (transport, failure) (rate(urnetwork_connect_rate_limit_open_admissions_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "{{transport}} {{failure}}"
+                }
+            ]
+        },
+        {
+            "id": 148,
+            "type": "timeseries",
+            "title": "connections refused over the rate limit / s",
+            "description": "New connections refused at once over their network's connect rate limit (a /29 of IPv4 or a /56 of IPv6), by transport and reason: burst, the network's new connections in its 60 s window, or total, its concurrent connections to one connect process. An H1 refusal is a 429 whose Retry-After is the wait until the refused budget frees; an H3 one is the front's connection cap close, 0x1001. A refused connection's charge is given back, so a refusal never spends the burst.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 506
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (transport, reason) (rate(urnetwork_connect_rate_limit_refusals_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{transport}} {{reason}}"
                 }
             ]
         },

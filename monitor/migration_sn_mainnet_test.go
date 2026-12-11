@@ -147,7 +147,7 @@ func snMainnetMigrationFaultTx(t testing.TB, callback func(context.Context, serv
 // The helper is selected by its published version rather than a guessed index.
 func snMainnetMigrationTestContract(t testing.TB, version int) snMainnetMigrationContract {
 	t.Helper()
-	for _, contract := range snMainnetMigrationContracts {
+	for _, contract := range snMainnetMigrationContracts() {
 		if contract.artifact.requiredVersion == version {
 			return contract
 		}
@@ -283,7 +283,7 @@ func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T)
 	if head < 779 {
 		t.Fatalf("mainnet catalog requires the original JSON repair at head779, got %d", head)
 	}
-	for _, contract := range snMainnetMigrationContracts {
+	for _, contract := range snMainnetMigrationContracts() {
 		// a superseded contract pages only while it is still required
 		dbVersion := head
 		if contract.artifact.removedVersion != 0 {
@@ -323,7 +323,7 @@ func TestMigrationsMainnetOriginalCatalogAcrossPublishedPrefixes(t *testing.T) {
 			if drift != "" {
 				t.Fatalf("coherent mainnet prefix %d reports drift: %s", version, drift)
 			}
-			for _, contract := range snMainnetMigrationContracts {
+			for _, contract := range snMainnetMigrationContracts() {
 				if len(row) <= contract.artifact.rowColumn {
 					t.Fatalf("mainnet prefix %d omitted artifact column %d", version, contract.artifact.rowColumn)
 				}

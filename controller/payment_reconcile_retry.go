@@ -16,8 +16,20 @@ package controller
 // after a short wait:
 //   - transient: a 5xx answer from any store, or an App Store answer whose
 //     errorCode Apple documents as retryable (appleRetryableErrorCodes). A 4xx,
-//     rate limits included, a store API's transport error and any other
-//     failure is never retried;
+//     rate limits included, and any other failure is never retried, with
+//     three exceptions (2026-12-11, the Play leg's failures of its own
+//     making, play_api.go):
+//   - a store call's transport failure before its request was sent (the
+//     name did not resolve, the connection was not made, the TLS handshake
+//     timed out) is transient whatever the call, since nothing reached the
+//     store; a GET's connection reset or closed before its answer is
+//     transient too, since a read sent twice changes nothing
+//     (paymentReconcileTransportTransient). Only the HTTP client's errors
+//     count: a database's never do;
+//   - a Play call not sent for want of an access token (a *playApiAuthError) is
+//     transient when the token endpoint failed on the way or answered a 5xx;
+//   - a Play 401 is transient: the API refused the cached token the call was
+//     sent with, play_api.go dropped it, and the retry fetches a fresh one;
 //   - a coin's daemon or chain source is read the same way (owner: "Retry
 //     once", read-only calls only): a read (cryptoRpcReadMethods) whose
 //     transport failed (refused, closed, reset, timed out) or that came back a
@@ -27,7 +39,10 @@ package controller
 //     a 4xx are not, and a call that may change a daemon never is, so nothing
 //     that can move money or change a wallet is sent twice;
 //   - the wait is the settings' StoreRetryDelay plus a random part of
-//     StoreRetryJitter, so the retries of many calls don't land together;
+//     StoreRetryJitter, so the retries of many calls don't land together, and
+//     long enough (4 to 8 s) to outlast the store's bursts: Play's 5xx come a
+//     few at a time within about 3 s, so a retry 1 to 2 s later often met the
+//     same burst;
 //   - the retry is a store call of its own: it spends one call of the leg's
 //     budget, and is not taken past the run's time budget or with the budget
 //     spent;
@@ -43,7 +58,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
+	"syscall"
 	"time"
 
 	mathrand "math/rand/v2"
@@ -67,10 +87,20 @@ var appleRetryableErrorCodes = map[int64]bool{
 
 // Whether a store call's error is transient, worth its one retry (see the file
 // header): a 5xx answer from any store, an App Store answer whose errorCode
-// Apple documents as retryable, or a daemon or chain read that failed on the
-// way (cryptoRpcTransientRead). Every other error is not.
+// Apple documents as retryable, a daemon or chain read that failed on the way
+// (cryptoRpcTransientRead), a store call's transport failure before its
+// request was sent or a GET's before its answer
+// (paymentReconcileTransportTransient), a Play call not sent because its
+// token fetch failed transiently, or a Play 401. Every other error is not.
 func paymentReconcileRetryable(store string, err error) bool {
 	if cryptoRpcTransientRead(err) {
+		return true
+	}
+	var authErr *playApiAuthError
+	if errors.As(err, &authErr) {
+		return authErr.transient
+	}
+	if paymentReconcileTransportTransient(err) {
 		return true
 	}
 	var statusErr *server.HttpStatusError
@@ -79,6 +109,11 @@ func paymentReconcileRetryable(store string, err error) bool {
 	}
 	if http.StatusInternalServerError <= statusErr.StatusCode && statusErr.StatusCode <= 599 {
 		return true
+	}
+	if store == model.SubscriptionMarketGoogle {
+		// the API refused the token the call was sent with: playApiGet
+		// dropped it, and the retry fetches a fresh one
+		return statusErr.StatusCode == http.StatusUnauthorized
 	}
 	if store != model.SubscriptionMarketApple {
 		return false
@@ -90,6 +125,40 @@ func paymentReconcileRetryable(store string, err error) bool {
 		return false
 	}
 	return appleRetryableErrorCodes[apiError.ErrorCode]
+}
+
+// Whether err is an HTTP store call's transport failure worth its one retry:
+// one before the request was sent (the name did not resolve, the connection
+// was not made, the TLS handshake timed out), which is safe to send again
+// whatever the call, since nothing reached the store; or a GET's or a HEAD's
+// connection reset or closed before its answer, which reads again harmlessly.
+// A POST's reset is not: the store may have acted on it. Only the HTTP
+// client's errors count (a *url.Error), never a database's.
+func paymentReconcileTransportTransient(err error) bool {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || urlErr.Err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(urlErr.Err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	if errors.As(urlErr.Err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	// net/http's handshake timeout has no exported type
+	var timeoutErr interface{ Timeout() bool }
+	if errors.As(urlErr.Err, &timeoutErr) && timeoutErr.Timeout() && strings.Contains(urlErr.Err.Error(), "TLS handshake timeout") {
+		return true
+	}
+	// url.Error names the method "Get", "Head", "Post"
+	if urlErr.Op != "Get" && urlErr.Op != "Head" {
+		return false
+	}
+	return errors.Is(urlErr.Err, syscall.ECONNRESET) ||
+		errors.Is(urlErr.Err, io.EOF) ||
+		errors.Is(urlErr.Err, io.ErrUnexpectedEOF)
 }
 
 // Makes one store API call of store, whose first attempt the caller already

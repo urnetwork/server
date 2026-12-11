@@ -250,7 +250,9 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				)
 				self.ApiKeyAuthenticated = true
 				if glog.V(2) {
-					glog.Infof("[session]authed via api key as (%s %s)\n", network.NetworkName, network.NetworkId)
+					// the network by id only: a network's name is the person's
+					// own, and no log boundary can recognize it to hash it
+					glog.Infof("[session]authed via api key as %s\n", network.NetworkId)
 				}
 				return false, nil
 
@@ -281,7 +283,8 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					return false, err
 				}
 				if glog.V(2) {
-					glog.Infof("[session]authed as %s (%s %s)\n", byJwt.UserId, byJwt.NetworkName, byJwt.NetworkId)
+					// the network by id only, as above
+					glog.Infof("[session]authed as %s (%s)\n", byJwt.UserId, byJwt.NetworkId)
 				}
 				self.ByJwt = byJwt
 				self.ObserveAuthenticatedUse()

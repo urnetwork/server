@@ -7,13 +7,13 @@ import (
 	"strings"
 )
 
-var competitionExecutorAdmissionClaimMigrationContract = func() snMainnetMigrationContract {
+var competitionExecutorAdmissionClaimMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	_, previous, _, _, _ := server.CompetitionDistributedEvaluationBodiesSql()
 	old := snMainnetMigrationLiteral(previous)
-	inherited := competitionExecutorAdmissionExceptionMigrationContract.query
+	inherited := competitionExecutorAdmissionExceptionMigrationContract().query
 	if strings.Count(inherited, old) != 1 {
 		panic("admitted claim predecessor custody is absent or ambiguous")
 	}
 	inherited = strings.Replace(inherited, old, snMainnetMigrationLiteral(server.CompetitionExecutorAdmissionClaimGuardBodySql()), 1)
 	return migrationCurrentSuffix(server.CompetitionExecutorAdmissionClaimMigrationVersion(), "executor claims honor admitted evidence with retained admission custody", inherited)
-}()
+})

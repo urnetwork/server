@@ -270,7 +270,7 @@ active missing capability and must not be read as green.
 <!-- numbered-coverage-start -->
 | Section | Kind | Executable boundary |
 |---|---|---|
-| 2.2b | Conditional reader | `pg-freeze` reduces qualified native PG18 JSON duration records; existing JSON/verbose source prerequisites and full-window coverage are required. Missing prerequisites or partial coverage remain unknown. |
+| 2.4e | Coverage gap | Disabled: PostgreSQL writes no jsonlog destination, so the cancellation-record source is missing. `pg-autovacuum-discard` sees passes that ended without completing, not why they ended. |
 | 2.5b | Runbook | `migrations` pins the retired queue: its guards and contract key dropped, its empty table kept until a later release drops it. The legacy settlement probe retired with the queue on 2026-10-24 (PARTITION-MAINTENANCE-PLAN.md, Part B). |
 | 2.5c | Runbook | `contract-rate`, `transfer-debits`, `open-contracts`, `task-health`, `migrations`, `pg-cpu`, `active-queries`, `wait-events`; exact target visitation and complete post-commit projection remain separately qualified evidence, not automatic probe coverage. |
 | 2.10 | Runbook | Retired 2026-11-13 with USDC provider payouts: no payment completion stamps contract retention. `retention-liveness` and `contract-horizon-reaper` watch contract retention. |
@@ -287,7 +287,7 @@ active missing capability and must not be read as green.
 | 5.8 | Runbook | `active-queries`, `planner-flips`, `wait-events` |
 | 5.9 | Runbook | `selection-freshness`, `selection-population`, `egress-coverage`, `egress-outcomes`, `key-publication` |
 | 5.10 | Runbook | `rollout-guard`, `provenance`, `log-errors`, `contract-rate`, `connection-rate` |
-| 5.12 | Runbook | `pgbouncer-pool-starvation`, `provider-connections`, `pgbouncer-stalls`, `pg-capacity`, `wait-events`, `host-load`, `connection-rate`, `log-errors`; freeze clusters use the conditional observed-log authority of §2.2b |
+| 5.12 | Runbook | `pgbouncer-pool-starvation`, `provider-connections`, `pgbouncer-stalls`, `pg-capacity`, `wait-events`, `host-load`, `connection-rate`, `log-errors`, `pg-freeze` |
 | 5.13 | Runbook | `connection-orphans`, `pgbouncer-stalls`, `rollout-guard`, `task-convergence`; the handler-age read and the pool drain are direct operator checks |
 | 5.14 | Runbook | `storage-runway`, `retention-liveness`, `contract-partition-retention-blocked`, `pg-disk-space`, `pg-disk-runway`, `pgbouncer-pool-starvation`; relation-size attribution and guarded partition drops are direct operator steps |
 | 8.1 | Runbook | `provenance`, `rollout-guard` |
@@ -6436,8 +6436,8 @@ checkpoint pressure: on 2026-10-12 checkpoint syncs took 0.12–1.03 s while the
 WAL fdatasync queued behind dm-crypt writeback bursts. False-negative
 qualifier: five-minute snapshots with a five-backend count guard and a
 one-minute age guard cannot see a 2–7 s freeze, so the absence of
-`wait-event-cluster` is no evidence against one; use §2.2b's duration-log
-clusters.
+`wait-event-cluster` is no evidence against one; §2.2b's write heartbeat
+(`pg-freeze`) measures freezes of 1 s or more directly.
 
 For `IPC:MessageQueueReceive`, this probe counts only client backends;
 parallel-worker rows are excluded by its `backend_type='client backend'`
@@ -7097,38 +7097,54 @@ maintenance alert may classify the structural blocker phase, but it must use
 the sibling target/marker diagnostic to explain why a full anchor exists and
 must never infer the predecessor's phase from a cleanup error.
 
-### 2.2b Whole-database freezes — release clusters in the duration log
+### 2.2b Whole-database freezes — the monitor's write heartbeat
 Probe: `pg-freeze`
 
 A whole-database freeze can stall unrelated writers for seconds and release
-many at once. With `log_min_duration_statement` at 1 s, native duration records
-can reveal slow operations whose end times fall within milliseconds. The
-historical incident analysis used `/var/log/postgresql/postgresql-18-main.log`
-and a private reducer (`freeze_report.py`); Mimir's 15-second samples did not
-capture these short bursts.
+many at once. Mimir's 15-second samples do not capture these short bursts. The
+incident analysis below used PostgreSQL's duration log
+(`log_min_duration_statement` at 1 s) and a private reducer
+(`freeze_report.py`) that chained slow statements' end times within 100 ms
+into release clusters. Text logging is now pinned to terse so that no log line
+holds an unhashed identifier, so no duration record exists in any log format,
+and the duration-log reader was retired (2026-12-09). The continuous watcher
+measures freezes directly instead.
 
-That historical plaintext reduction is not native-event authority for this
-monitor. PostgreSQL message/SQL continuation escaping does not protect raw
-startup identity fields in `log_line_prefix`: physical timestamp-looking rows
-can be produced by prefix text. `pg-freeze` therefore admits only primary PG18
-JSON records from the existing JSON destination, with the source-location and
-writer checks below. No plaintext fallback is allowed.
+**Source.** The continuous watcher runs a write heartbeat (monitor
+`pg_freeze_heartbeat.go`). On its own PostgreSQL session to the inventory's
+single pg-primary, reached over the monitor's ssh to that host and an
+`ssh -W` forward to PostgreSQL's own port there, never through PgBouncer, and
+with the monitor's `pg.yml` role, it rewrites one row of `monitor_heartbeat`
+every 100 ms. Each write is one simple-protocol message: begin, upsert slot 0,
+commit, and the server's own time from the start of the transaction to the end
+of the commit. The row has no other writer, so a write that takes 1 s or more
+waited on what every writer shares (the commit, the WAL and the storage under
+them), not on one relation's lock queue. The row holds a slot number, the time
+of the last write and a count of writes: no id.
 
-The cluster rule remains: sort qualified native duration records by end time,
-chain gaps at most 100 ms, and report each chain's first end time, size and
-median duration. Native extended-protocol Parse, Bind and Execute operations
-can have separate duration records; a record is not necessarily one distinct
-SQL statement or transaction.
+**Load.** One session (application name `urnetwork-monitor-heartbeat`) with one
+write in flight: about 10 commits and 2 KB of WAL a second. The session's
+`statement_timeout` and `idle_in_transaction_session_timeout` are the write
+timeout (10 s), so a frozen database holds at most one of its writes. A commit
+already waiting on its WAL flush cannot be canceled: the sampler waits up to
+the response timeout (60 s) for it, so that the write measures the freeze, and
+later writes queue behind its row lock, which the write timeout does cancel. A
+failed session is closed and a new one opened at most once per reconnect
+interval (5 s), each attempt bounded by the connect timeout (10 s). When the
+watcher stops, the sampler starts no new write, abandons the one in flight and
+closes its session before the watcher returns. A one-shot run has no
+heartbeat.
 
-- MEASURES: a freeze cluster is N or more native duration records of 1 s or
-  more whose end times are chained within 100 ms; its length is their median duration.
-  N = 250 qualifies the proposed cluster rule; N = 100 and N = 50 count smaller events.
-- ALERT (`pg-freeze-clusters`; proposed monitor policy, now implemented by
-  `pg-freeze`): WARN,
-  sustain 1, at the normal 15-minute cadence for any witnessed cluster with
-  median at least 3 s, or two with medians at least 2 s within 15 minutes.
-  There is no independent PAGE policy for this observed-log symptom.
-- REFERENCE: on 10-12 there were 12–38 freezes an hour, with 3 s or more at
+- MEASURES: a freeze is one heartbeat write of 1 s or more, dated by its end on
+  the monitor's clock. An answered write's length is the server's measure. A
+  write the server canceled at the write timeout, or one with no answer by the
+  response timeout, is unfinished and counts as a freeze of at least the
+  monitor's measure of it.
+- ALERT (`pg-freeze-clusters`): WARN, sustain 1, at the 15-minute cadence, for
+  a window with one freeze of at least 3 s, or two of at least 2 s. There is no
+  independent PAGE policy for this symptom.
+- REFERENCE (duration-log release clusters of N = 250): on 10-12 there were
+  12–38 freezes an hour, with 3 s or more at
   13:24, 16:18, 16:34 (7.2 s), 17:40, 19:06, 19:11, 19:28, 19:36 and 21:10Z;
   the 19:36Z and 21:10Z freezes started the PgBouncer livelocks (§2.11a). With
   the pools' 10/5/1 timeouts in place but before any storage fix, 21:30Z–00:10Z
@@ -7137,115 +7153,58 @@ SQL statement or transaction.
   two fixes below, freezes of 3 s or more returned on 10-13 at 05:12–05:57Z,
   including the 05:22Z one below, while four unthrottled vacuums ran and the
   2 MB vacuum ring forced WAL flushes; the two vacuum settings below followed.
-- HEALTHY: no cluster meets the alert rule. Smaller clusters still occur under
-  heavy vacuum load (10-13 01:28–02:10Z: up to 20 clusters of 100 or more per
-  15 minutes, the longest 1.9 s, no pool collapse) and are not alerts by
-  themselves.
+- HEALTHY: no window meets the alert rule. Shorter freezes still occur under
+  heavy vacuum load (duration log, 10-13 01:28–02:10Z: up to 20 clusters of 100
+  or more per 15 minutes, the longest 1.9 s, no pool collapse) and are not
+  alerts by themselves.
 
-**Bounded structured-log authority.** Before operational use, the intended
-PG18 cluster must already have `logging_collector = on`, `log_destination`
-including `jsonlog`, `log_error_verbosity = verbose`, UTC log timestamps,
-English messages, UTF-8 JSON, and unsampled native duration logging for all
-operations of at least 1 s (`log_min_duration_statement` from 0 through 1000 ms).
-These are source prerequisites, not changes performed by this probe. Existing
-owned configuration does not establish that Main has this JSON/verbose source;
-no configuration, restart or route change is included in this implementation.
+The window rules are the duration-log reader's: a freeze is dated by its
+release, the 15-minute cutoff is inclusive, a freeze still holding a write when
+a check runs is unknown and counts in the window where it ends, and recovery
+takes two complete quiet windows. The 250-member qualifier is gone: it told a
+freeze from one relation's lock queue among many writers, and the heartbeat's
+row has no other writer. A sequential writer's slow writes end at least 1 s
+apart, so the 100 ms chain never joins two: each slow write is one freeze, and
+its length takes the place of the cluster's median.
 
-The reader authenticates the selected `pg-primary` inventory host before
-opening `/var/lib/postgresql/18/main/current_logfiles`. It reads at most 8192
-metadata bytes, accepts one unambiguous `jsonlog` entry, preserves spaces in
-its filename, and resolves relative paths under that fixed PGDATA. It does not
-scan directories or guess a log filename. Missing, malformed, duplicate,
-unreadable or unsupported discovery returns a fixed unknown. The fixed cluster
-path and administrator-controlled path ancestry are trusted source premises;
-metadata and selected log must be regular nonsymlink leaves, owned by that
-cluster directory's owner and not writable by group or others. Metadata bytes,
-file identity and destination changes are checked around the observation.
+`pg-freeze-unobservable` (WARN, sustain 2) holds recovery while answered writes
+do not cover the window: the heartbeat stopped (`heartbeat-stopped`), its run
+of answered writes began after the window did (`window-start-uncovered`), a
+write is waiting past 1 s (`unclosed-window-freeze`), nothing was answered for
+longer than one interval and the threshold (`heartbeat-stalled`), or the run
+broke in the window: no session (`heartbeat-session-unavailable`), a failed,
+canceled or unanswered write (`heartbeat-write-failed`,
+`heartbeat-write-canceled`, `heartbeat-write-lost`), or a sampler that did not
+write for longer than a freeze (`heartbeat-paused`). A one-shot run reports
+`heartbeat-runs-only-in-the-continuous-watcher`, and an absent or ambiguous
+primary `primary-inventory-unavailable-or-ambiguous`. Sustain 2 keeps a
+watcher's first window, which its start leaves partly uncovered, from raising
+this alone. Freezes in the covered part of a window still warn beside it.
 
-The fixed Python program reads at most 40,000,000 bytes from one selected file,
-under a 20-second native timeout (two-second kill grace), a 25-second transport
-timeout and a 30-second signal budget. It decodes complete LF-terminated JSON
-objects once, rejecting duplicate keys before dictionary collapse, noninteger
-numeric values, malformed primary fields and duplicated/reordered writer line
-identities. Each complete physical record is limited to 1 MiB and each JSON
-object to 64 fields; an oversized record is unknown membership, never skipped
-to obtain a median or recovery. These parser resource limits leave the 40 MB
-file cap and numerical incident thresholds unchanged. Every admitted record has UTC millisecond time, a positive integer
-PID and line number, a consistent session ID/start time, primary severity,
-message/backend type and existing verbose source location. PG18 serializes all
-debug levels as the canonical `DEBUG` severity; `DEBUG1` through `DEBUG5` are
-not writer values. Native duration members require `LOG`, `client backend`, omitted ordinary-success `state_code`,
-`file_name = postgres.c`, a positive integer source line, and one of
-`exec_simple_query`, `exec_parse_message`, `exec_bind_message` or
-`exec_execute_message`. Exact source-line equality across patch builds is not
-required. This contract assumes the qualified PG18 writer/server build and
-trusted file ownership; it does not authenticate privileged server extensions
-or operating-system modifications.
+The watcher's stderr gets fixed lines only: `[monitor]pg-freeze <reason>`, with
+a failed write's SQLSTATE, once per fault, and `[monitor]pg-freeze
+heartbeat-writing` when writes resume. No error text, SQL, address or id is
+logged; alerts carry fixed reasons and counts.
 
-Only the primary `message` is inspected for the duration prefix. User/database,
-SQL, detail, context and JSON-looking message substrings are never reparsed as
-records. An identified `pl_exec.c` / `exec_stmt_raise` application `RAISE LOG`
-is excluded from native duration membership. Unknown duration-shaped emitters,
-missing verbose metadata, malformed records or wrong writer identity leave
-membership unknown and cannot be discarded to raise or lower a median. JSON
-framing alone is insufficient native-emitter evidence.
+Settings: monitor `PostgreSQLSettings.FreezeHeartbeat`, defaults in
+`DefaultPgFreezeHeartbeatSettings`: write interval 100 ms, freeze threshold
+1 s, write timeout 10 s, response timeout 60 s, reconnect interval 5 s,
+connect timeout 10 s, close timeout 5 s, ssh keepalive 5 s × 3, window 15
+minutes, retention 30 minutes, alert length 3 s, repeat length 2 s, repeat
+count 2. The session uses the monitor's ssh user, keys and address mode and
+`pg.yml`'s user, password, database and port; it needs no other host, port or
+vault value. Prerequisites: the `monitor_heartbeat` migration (server
+`monitor_heartbeat_schema.go`) applied before the watcher starts, and TCP
+forwarding to `localhost:<port>` allowed for the monitor's ssh user on the
+pg-primary (sshd's default).
 
-The wire uses a distinct structured-source version and exports only UTC end
-timestamps, integer durations, unique byte positions and fixed framing. SQL,
-user/database names, process/session identity, source paths, log lines and raw
-errors remain private. The projection is capped at 100,000 duration rows and
-8 MiB. These caps are visibility boundaries, not alert thresholds or permission
-to enlarge the budget.
-
-The reducer preserves the exact 100 ms chain, N=250 and median thresholds.
-Identical timestamp/duration observations count separately when their writer
-identities and byte positions are distinct. A positive cluster requires real
-native duration records more than 100 ms before and after it in the observed
-snapshot; EOF or source time is not a following-operation boundary. The first
-end timestamp dates the cluster and the 15-minute cutoff is inclusive. A
-partial cluster's median is not a lower bound. An unparsed record, row cap,
-partial final line or changed captured snapshot cannot manufacture a median.
-A stable closed interior cluster may still WARN beside a chronological capped
-tail or a subsequently changed destination/index. Full captured rows with
-nonchronological timestamps may be sorted for positives but cannot establish
-chronological window coverage; a nonchronological capped tail cannot establish
-complete membership.
-
-`pg-freeze-unobservable` (WARN, sustain 1) holds recovery for missing or ambiguous
-inventory, wrong host, unavailable JSON/verbose source, failed source, malformed
-or duplicated framing/identity/positions, changed boot/file/index, short read,
-rotation, byte/row/output caps, incomplete records, invalid/future clocks,
-nonchronological records, or an uncovered window. Source clocks must be within
-30 seconds of the monitor and agree with bounded monotonic elapsed time. Every
-unresolved first or last native-duration chain intersecting the window stays
-unknown, even when its observed count or median is small: missing members can
-change either value. Parent cancellation observed after the source read or
-completion-clock parsing returns cancellation with no verdict. Unknown may
-accompany independently complete positives and cannot resolve a prior incident.
-
-A quiet observed window requires the whole selected file to fit the unchanged
-40 MB budget, stable complete file/index reads, complete qualified chronological
-records beginning at or before the cutoff, matching boot and fresh source
-clocks, no other uncertainty, and no unresolved edge intersecting the window.
-With real following-record boundaries, any recent final native duration leaves
-such an edge; complete quiet/recovery is available only when no native duration
-of at least 1 s lies in the current window. Older rows may remain. Empty or
-unframed files cannot prove the span. A capped tail always leaves absence
-unknown even when its oldest returned line predates the cutoff. If 40 MB cannot
-span the normal 15-minute workload, that limitation remains visible.
-
-This is authority over an observed append-only structured log snapshot. It does
-not prove every backend event was flushed, continuously enabled logging,
-current logger liveness, or the deployed source/configuration. Runtime source
-qualification and collector resource measurements require separate authorized
-work. A release cluster can also follow heavy work or a relation-lock queue;
-it does not establish a whole-database freeze, unrelated-query impact or a
-storage cause. Native operations below one second, delayed logs, unavailable
-JSON/verbose metadata, unsupported locale/build, rotation and caps can hide
-clusters. These false-positive/false-negative limits remain explicit. Public
-signal, parser, origin, threshold, membership, privacy, cancellation and
-cadence/notifier controls are required; authored controls are not execution or
-Main qualification.
+False-positive qualifiers: a lock on `monitor_heartbeat` itself (DDL,
+`VACUUM FULL`, a second watcher's stuck write) or a stalled primary CPU looks
+the same, and a freeze does not name its cause. False-negative qualifiers: a
+freeze shorter than the write interval can fall between writes, and one that
+also stalls the primary's sshd past the keepalive (15 s) ends the session as a
+failed write, which is unobservable, not a freeze. The heartbeat measures its
+own commits; it does not prove unrelated-query impact or a storage cause.
 
 Mechanism, observed live on 10-12:
 
@@ -7848,10 +7807,11 @@ table looks like ordinary progress unless `heap_blks_scanned` is compared
 across samples, and `last_autovacuum` moves only on completion. The log line is
 the authority; an unreadable or rotated log leaves cancellations unknown.
 
-Observed cancellation has the narrower `pg-autovacuum-cancel` reader
-(§2.4e): WARN on exact structured PG18 cancellation records from a qualified
-JSON source, without attributing a maintenance fault or discarded work. Its
-quiet verdict covers only the bounded observed file.
+Observed cancellation had the narrower `pg-autovacuum-cancel` reader
+(§2.4e), now disabled because no JSON log source exists: it warned on exact
+structured PG18 cancellation records, without attributing a maintenance fault
+or discarded work, and its quiet verdict covered only the bounded observed
+file.
 
 **Discarded passes (`pg-autovacuum-discard`, 2026-10-22).** Every five
 minutes one bounded read-only statement on the single enabled `pg-primary`,
@@ -7905,9 +7865,10 @@ seen only by an earlier watcher is unclassified. Every tunable is a field of
 `PgAutovacuumDiscardSettings`.
 
 False-positive qualifiers: the discard cause is not this reader's to name;
-correlate §2.4e records in the same window (a qualified cancellation record
-means a lock-conflict cancel; none with complete log coverage points to a
-termination, an error or a crash). False-negative qualifiers: a pass that
+correlate §2.4e records in the same window when that reader runs (a
+qualified cancellation record means a lock-conflict cancel; none with complete
+log coverage points to a termination, an error or a crash); while it is
+disabled the cause stays unnamed. False-negative qualifiers: a pass that
 starts and ends between observations is never seen; the true phase at the
 end can be later than the last observation; operator-run maintenance is not
 recorded in the task tables and shows as `none-observed`; the canceling
@@ -8055,7 +8016,7 @@ favor of §2.4f remains an owner decision.
 Probe: `pg-freeze-age`
 
 This is the bounded age-risk portion of §2.4a. Observed cancellation records
-use the separate conditional reader in §2.4e; relation/pass correlation,
+use the separate conditional reader in §2.4e, now disabled; relation/pass correlation,
 big-table and late-phase discards, lost work and maintenance overlap are
 `pg-autovacuum-discard` (§2.4a).
 `vacuum-health` (§2.4) keeps its existing debt-only trigger, five-minute cadence,
@@ -8142,7 +8103,14 @@ complete below-limit age or positively observed same-pass advancement, and
 use §2.4a's discard findings for passes that ended without completing.
 
 ### 2.4e Observed autovacuum cancellation records
-Probe: `pg-autovacuum-cancel`
+Disabled: `pg-autovacuum-cancel` (2026-12-09). It reads the cluster's `jsonlog`
+destination, which the database play refuses so that no log line holds an
+unhashed identifier, and which no earlier configuration wrote either, so the
+reader has no data: it could only report itself unobservable. It is not
+registered (monitor registry.go `disabledSignals`); a focused run that names it
+fails with that reason. Its code is kept. `pg-autovacuum-discard` (§2.4a) still
+finds passes that ended without completing, without naming why they ended. The
+rest of this section describes the reader as it was.
 
 This is the observation-only part of §2.4a. Every fifteen minutes, one bounded
 read of the single enabled inventory `pg-primary` host observes structured
@@ -28064,8 +28032,10 @@ Decision tree:
     frozen on its log writes by a storage stall (§2.2b); re-read before
     acting.
   - Yes → livelock: steps 1–5 below.
-- Then find the trigger: is there a freeze cluster in the duration log at the
-  onset (§2.2b)?
+- Then find the trigger: did `pg-freeze` record a freeze, a heartbeat write
+  of 1 s or more, at the onset (§2.2b)? Where its windows were unobservable,
+  look for `LWLock:WALWrite`/`WALInsert` pile-ups released together (§2.2)
+  and the writeback signs below.
   - Yes → the writeback/WAL path: Dirty, dm-0 in-flight and write latency,
     `wal_buffers_full`, D-state stacks.
   - No → a lock pile-up or CPU wall (§2.2, §5.8, §1.3c).

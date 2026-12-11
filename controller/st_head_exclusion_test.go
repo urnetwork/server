@@ -456,11 +456,17 @@ func TestStHeadExcludedClientsRefusals(t *testing.T) {
 		}{
 			{"binding read", func([][16]byte) ([]*StFleetBindingState, error) { return nil, errors.New("bindings unavailable") }, "bindingAt batch: bindings unavailable"},
 			{"binding count", func([][16]byte) ([]*StFleetBindingState, error) { return nil, nil }, "returned 0 rows for 1 clients"},
-			{"nil binding", func([][16]byte) ([]*StFleetBindingState, error) { return []*StFleetBindingState{nil}, nil }, "row 0 for 01000000000000000000000000000000 is nil"},
+			// the client named in the canonical form the logs' scrubber hashes,
+			// never as bare hex (2026-12-09 review)
+			{"nil binding", func([][16]byte) ([]*StFleetBindingState, error) { return []*StFleetBindingState{nil}, nil }, "row 0 for 01000000-0000-0000-0000-000000000000 is nil"},
 		} {
 			stub := &stHeadExclusionStub{stubStClient: newStubStClient(state), events: []*model.StChainEvent{valid}, bindings: refused.bindings}
-			if excluded, err := stHeadExcludedClients(ctx, cfg, stub, 50, 100, 200, [][16]byte{{1}}); excluded != nil || err == nil || !strings.Contains(err.Error(), refused.want) {
+			excluded, err := stHeadExcludedClients(ctx, cfg, stub, 50, 100, 200, [][16]byte{{1}})
+			if excluded != nil || err == nil || !strings.Contains(err.Error(), refused.want) {
 				t.Fatalf("%s: excluded %v, error %v", refused.label, excluded, err)
+			}
+			if scrubbed := server.ScrubLogText(err.Error()); strings.Contains(scrubbed, "01000000") {
+				t.Fatalf("%s: the logged error names the client: %q", refused.label, scrubbed)
 			}
 		}
 		// a malformed mirrored FleetBound fails the candidate read

@@ -324,14 +324,7 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			page, err := paymentReconcileStoreCall(self, store, func() (*playVoidedPurchaseList, error) {
-				return server.HttpGetRequireStatusOk[*playVoidedPurchaseList](
-					ctx,
-					listUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*playVoidedPurchaseList],
-				)
+				return playApiGet(ctx, listUrl, server.ResponseJsonObject[*playVoidedPurchaseList])
 			})
 			if err != nil {
 				self.record(
@@ -416,22 +409,9 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 				budgetSpent = true
 				return nil, errPlayVoidedBudgetSpent
 			}
-			subUrl := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				packageName,
-				voided.PurchaseToken,
-			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
-				return server.HttpGetRequireStatusOk[*PlaySubscription](
-					ctx,
-					subUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*PlaySubscription],
-				)
+				return playGetSubscription(ctx, packageName, voided.PurchaseToken)
 			})
 			var statusErr *server.HttpStatusError
 			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusGone {
@@ -500,19 +480,7 @@ func playHandleVoidedPurchaseNotification(
 		notification.OrderId,
 		details,
 		func() (*PlaySubscription, error) {
-			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-				ctx,
-				fmt.Sprintf(
-					"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-					playPublisherApiBaseUrl,
-					packageName,
-					notification.PurchaseToken,
-				),
-				func(header http.Header) {
-					playAuthHeaderFunc(ctx, header)
-				},
-				server.ResponseJsonObject[*PlaySubscription],
-			)
+			sub, err := playGetSubscription(ctx, packageName, notification.PurchaseToken)
 			var statusErr *server.HttpStatusError
 			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusGone {
 				return nil, nil

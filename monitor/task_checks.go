@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 )
 
@@ -752,10 +753,22 @@ func (self taskCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding
 				"logs", env.cfg.env, "taskworker",
 				"--since=5m", "--limit=5000", "--query="+task, "--utc",
 			)
+			// the taskworker logs the task's id as its token: put the row's id
+			// back where its token stands (resolveTaskLogIds)
+			if id, err := server.ParseId(taskID); err == nil {
+				activeLog = resolveTaskLogIds(activeLog, server.ProcessLogIdHasher(), []connect.Id{connect.Id(id)}, time.Now())
+			}
 			active = parseTaskActiveRunForID(activeLog, task, taskID)
 			if active.taskID == taskID && 0 < active.seconds && active.seconds <= thresholdSeconds {
 				// The row waited in the due queue and only recently began running.
 				// Task convergence owns queue delay; this signal owns execution time.
+				continue
+			}
+			if active.taskID != taskID && taskLogNamesARunByTheMarker(activeLog, task) {
+				// Without the deployment's log key the taskworker names its runs
+				// by the marker, so this row's run is not observable from the
+				// log. Its due time alone, which counts time in the due queue,
+				// is not execution time and does not warn.
 				continue
 			}
 		}

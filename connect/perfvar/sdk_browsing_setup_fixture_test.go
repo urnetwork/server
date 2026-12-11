@@ -165,9 +165,8 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 		device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	}
 	device.SetRouteLocal(false)
-	// The baselines measure a device without post-quantum encryption, the
-	// app default before 2026-11-24, and these providers are not probed
-	// modern: an explicit profile keeps them comparable.
+	// Keep post-quantum encryption off for comparison with the baseline,
+	// which used the app default before 2026-11-24.
 	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto})
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
@@ -253,10 +252,14 @@ func (self *sdkBrowsingSetupFixture) buildProvider(ordinal int, plan *nativeBrow
 	})
 	select {
 	case err := <-registered:
-		if err == nil {
-			provider.ready.Store(true)
+		if err != nil {
+			return err
 		}
-		return err
+		if err := recordFixtureProviderModernEvidence(self.setupCtx, clientId); err != nil {
+			return err
+		}
+		provider.ready.Store(true)
+		return nil
 	case <-self.setupCtx.Done():
 		return self.setupCtx.Err()
 	}

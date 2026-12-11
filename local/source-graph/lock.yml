@@ -4,13 +4,13 @@
 # complete source revisions makes one server commit select one reproducible
 # graph. Bump the refs together after compiling the service commands. The tests
 # in this directory read the refs from here.
-go: 1.27.4
+go: 1.27.5
 siblings:
   # Connect's tracked sctp/ directory supplies the SCTP fork from the same
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: ffe5431464aefa85c10d8377bcab3c0382ca3d30
+    ref: cec0aee7c4304e269002756c4b15f94bfcbb0710
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
@@ -21,7 +21,7 @@ siblings:
     ref: e4773a4579a56a710f4a90b68580d2e82263b114
   - repository: urnetwork/sdk
     path: sdk
-    ref: c7bd58cc20080060139bd69c86ee44f6925a203f
+    ref: dc4a440a42a0e7299213d857e3f4b73ed80a095e
   - repository: urnetwork/proxy
     path: proxy
     ref: dbfda8ee2dae7f32779b82d8a755c4e81a025461
@@ -33,10 +33,10 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: 0b8cf31cf1f20822dadadc84ca304b714d0c7654
+    ref: c30c985a66aeb3120f14077ab25839e698573132
   - repository: urfoundation/sn
     path: sn
-    ref: 36cf5771011850e57948bc33e67b71480e7b431b
+    ref: e0d679316bc9964d305c4744e5ac9d21d71c1abc
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor

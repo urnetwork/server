@@ -34,6 +34,26 @@ package model
 //
 // The slide is in the end's transaction, so the end and the slide commit
 // together; the end's callers refresh the Pro cache of each network it ended.
+//
+// Every end that cuts a paid window short slides: the shared end core, the end
+// of a refunded or lost-dispute gift year (endGiftRenewalsInTx), and the hourly
+// re-base that moves queued gift years up after their cover ended early
+// (RebaseQueuedGiftYears), which leaves a gap before a make-good stacked after
+// them.
+//
+// A restore slides the other way, undoing the slide: the network gets the paid
+// time back and the whole make-good after it, never the two over each other,
+// and each month's grant once (paid means delivered, owner 2026-12-08). A
+// won Stripe dispute (RestoreDisputedStripeEntitlementInTx), an App Store
+// refund reversal (RestoreRefundedAppleEntitlementInTx) and a gift year put
+// back (applyGiftYearRestoreInTx) give back a window an end cut at cutTime, and
+// a make-good the end slid up now overlaps it. restackMakeGoodsAfterRestoreInTx
+// moves each make-good that starts at or after the cut, and that the paid
+// cover now overlaps, back after that cover, in start order, back to back,
+// each keeping its length, paid end and grace. And the restore leaves the cycle
+// grant of the cut window ended when a later cycle started since (the
+// make-good's first, granted when it slid): the chain moved on, and that grant
+// covers the month, so a second would grant it twice.
 
 import (
 	"context"
@@ -253,3 +273,158 @@ func slideStackedMakeGoodsInTx(
 	}
 	return
 }
+
+// Slides the network's make-goods that a restored window now overlaps back
+// after the paid cover they start inside (the file header), in the restore's
+// transaction, after the restore. cutTime is when the end cut the window the
+// restore gave back: a make-good the end slid up starts there or later, and
+// one the network was granted while the window was cut starts later still. A
+// make-good that starts before the cut was not stacked after the cut window,
+// and keeps its place. Each make-good that starts inside the paid cover moves
+// to the end of that cover: the latest paid end of the windows that start
+// before it, extended by every window that starts before that end, and of the
+// make-goods placed before it. It never moves earlier. Returns how many moved;
+// a make-good another writer changed since the read, or whose moved window
+// another row already holds, keeps its place.
+//
+// A make-good that moves keeps whatever cycle grant it was given when it slid
+// up: the restore leaves the cut window's own grant ended then, and the chain
+// continues from that grant's cycle on the restored window, so every month is
+// granted once (RestoreDisputedStripeEntitlementInTx and the others).
+func restackMakeGoodsAfterRestoreInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	cutTime time.Time,
+) (moved int) {
+	// the rows that end after the cut: every window that can cover a
+	// make-good starting at or after it
+	rows := readProRenewalRowsInTx(tx, ctx, networkId, cutTime)
+	isMakeGood := func(row proRenewalRow) bool {
+		return row.market == SubscriptionMarketManual &&
+			!row.startTime.Before(cutTime) &&
+			row.startTime.Before(row.endTime)
+	}
+	coverRows := []proRenewalRow{}
+	makeGoods := []proRenewalRow{}
+	for _, row := range rows {
+		if isMakeGood(row) {
+			makeGoods = append(makeGoods, row)
+		} else {
+			coverRows = append(coverRows, row)
+		}
+	}
+	slices.SortStableFunc(makeGoods, func(a proRenewalRow, b proRenewalRow) int {
+		if c := a.startTime.Compare(b.startTime); c != 0 {
+			return c
+		}
+		return a.endTime.Compare(b.endTime)
+	})
+
+	placed := []proRenewalRow{}
+	for _, makeGood := range makeGoods {
+		// the end of the paid cover the make-good starts inside: the make-goods
+		// placed before it, then the windows that start before the end found
+		// so far and pay past it
+		coverEndTime := makeGood.startTime
+		for _, row := range placed {
+			if paidEndTime, paid := row.paidEnd(); paid && coverEndTime.Before(paidEndTime) {
+				coverEndTime = paidEndTime
+			}
+		}
+		for extended := true; extended; {
+			extended = false
+			for _, cover := range coverRows {
+				if !cover.startTime.Before(coverEndTime) {
+					continue
+				}
+				if paidEndTime, paid := cover.paidEnd(); paid && coverEndTime.Before(paidEndTime) {
+					coverEndTime = paidEndTime
+					extended = true
+				}
+			}
+		}
+		if !makeGood.startTime.Before(coverEndTime) {
+			// nothing overlaps it
+			placed = append(placed, makeGood)
+			continue
+		}
+
+		delta := coverEndTime.Sub(makeGood.startTime)
+		movedRow := makeGood
+		movedRow.startTime = coverEndTime
+		movedRow.endTime = makeGood.endTime.Add(delta)
+		if makeGood.paidEndTime != nil {
+			paidEndTime := makeGood.paidEndTime.Add(delta)
+			movedRow.paidEndTime = &paidEndTime
+		}
+		// in start order, back to back, so a moved window is never another
+		// make-good's yet; a row that already holds it keeps this one in place
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			UPDATE subscription_renewal AS renewal
+			SET
+				start_time = $6,
+				end_time = $7,
+				paid_end_time = $8
+			WHERE renewal.network_id = $1
+			  AND renewal.subscription_type = $2
+			  AND renewal.market = $3
+			  AND renewal.start_time = $4
+			  AND renewal.end_time = $5
+			  AND NOT EXISTS (
+				SELECT 1 FROM subscription_renewal AS other
+				WHERE other.network_id = $1
+				  AND other.subscription_type = $2
+				  AND other.market = $3
+				  AND other.start_time = $6
+				  AND other.end_time = $7
+			  )
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			SubscriptionMarketManual,
+			makeGood.startTime,
+			makeGood.endTime,
+			movedRow.startTime,
+			movedRow.endTime,
+			movedRow.paidEndTime,
+		))
+		if tag.RowsAffected() != 1 {
+			glog.Infof(
+				"[sub]make-good of network %s from %s could not move back to %s after a restore; it keeps its place\n",
+				networkId,
+				makeGood.startTime.UTC().Format(time.RFC3339),
+				movedRow.startTime.UTC().Format(time.RFC3339),
+			)
+			placed = append(placed, makeGood)
+			continue
+		}
+		glog.Infof(
+			"[sub]make-good of network %s moved back from %s to %s (to %s with its grace), after a restore of a window cut at %s\n",
+			networkId,
+			makeGood.startTime.UTC().Format(time.RFC3339),
+			movedRow.startTime.UTC().Format(time.RFC3339),
+			movedRow.endTime.UTC().Format(time.RFC3339),
+			cutTime.UTC().Format(time.RFC3339),
+		)
+		moved += 1
+		placed = append(placed, movedRow)
+	}
+	return
+}
+
+// The query clause, on a pro_grant_cycle row aliased cycle, that leaves the
+// cycle grant of a window cut at the cycle's ended_time ended when a later
+// cycle started since: the chain moved on (another subscription's cycle, or a
+// make-good slid up to the cut, whose first cycle was granted then), and that
+// grant covers the month, so restoring this one would grant it twice. The App
+// Store refund reversal had it first (RestoreRefundedAppleEntitlementInTx).
+const proCycleNotMovedOnSql = `
+	NOT EXISTS (
+		SELECT 1 FROM pro_grant_cycle AS later
+		WHERE later.network_id = cycle.network_id
+		  AND later.cycle_start_time > cycle.cycle_start_time
+		  AND later.cycle_start_time >= cycle.ended_time
+	)`

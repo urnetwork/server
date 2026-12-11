@@ -200,7 +200,7 @@ script=sys.stdin.read()
 head,tail=script.split("result = {'schema':1",1)
 sys.argv=['fixture','synthetic','private-provider-fixture-a','["private-provider-fixture-blue"]']
 out=[]
-for mode in ['empty','live','two-live','changed-set','changed-pid','unknown-block','wrong-name','time-namespace','wrong-executable','malformed-list']:
+for mode in ['empty','live','two-live','changed-set','changed-pid','unknown-block','wrong-name','time-namespace','wrong-executable','malformed-list','two-supervised','other-executable-child']:
     ns={}
     exec(head,ns)
     calls={'ps':0,'inspect':0}
@@ -225,21 +225,24 @@ for mode in ['empty','live','two-live','changed-set','changed-pid','unknown-bloc
         if path=='/proc/sys/kernel/random/boot_id':return 'a'*8+'-'+'a'*4+'-'+'a'*4+'-'+'a'*4+'-'+'a'*12
         if path=='/proc/stat':return 'btime 1700000000\n'
         if path.endswith('/timens_offsets'):return 'monotonic 0 0\nboottime '+('1' if mode=='time-namespace' else '0')+' 0\n'
+        if path=='/proc/123/task/123/children':return {'two-supervised':'456 457','other-executable-child':'456'}.get(mode,'')
+        if path.endswith('/children'):return ''
         if path.endswith('/stat'):
             pid=int(path.split('/')[2]);fields=['S']+['0']*21;fields[19]=str(10000+pid)
             return str(pid)+' (bringyour-connect) '+' '.join(fields)
         raise ValueError('unexpected fixture read')
     def link(path):return 'time:[2]' if mode=='time-namespace' and not path.startswith('/proc/self/') else 'time:[1]'
-    def stat(path):return types.SimpleNamespace(st_dev=1,st_ino=2 if mode=='wrong-executable' and path.endswith('/exe') else 1)
+    def stat(path):return types.SimpleNamespace(st_dev=1,st_ino=2 if (mode=='wrong-executable' and path.endswith('/exe')) or (mode=='other-executable-child' and path=='/proc/456/exe') else 1)
+    def listdir(path):return [path.split('/')[2]]
     ns['command']=command;ns['read']=read
-    ns['os']=types.SimpleNamespace(uname=lambda:types.SimpleNamespace(nodename='private-provider-fixture-a'),readlink=link,stat=stat)
+    ns['os']=types.SimpleNamespace(uname=lambda:types.SimpleNamespace(nodename='private-provider-fixture-a'),readlink=link,stat=stat,listdir=listdir)
     capture=io.StringIO()
     with contextlib.redirect_stdout(capture):exec("result = {'schema':1"+tail,ns)
     frame=json.loads(capture.getvalue())
-    expected=mode in ('empty','live','two-live')
+    expected=mode in ('empty','live','two-live','other-executable-child')
     assert frame['complete']==expected,mode
-    if expected:assert len(frame['rows'])=={'empty':0,'live':1,'two-live':2}[mode],mode
-    if mode=='live':assert frame['rows'][0]['start']==1700000000+(10000+123)/100,mode
+    if expected:assert len(frame['rows'])=={'empty':0,'live':1,'two-live':2,'other-executable-child':1}[mode],mode
+    if mode in ('live','other-executable-child'):assert frame['rows'][0]['start']==1700000000+(10000+123)/100,mode
     out.append(mode)
 for mode in ['command-complete','command-overflow','command-timeout','command-exit']:
     ns={}
@@ -294,8 +297,101 @@ print(json.dumps(out))
 		t.Fatalf("synthetic native collector projection failed: %v\n%s", err, output)
 	}
 	var names []string
-	if json.Unmarshal(output, &names) != nil || len(names) != 14 {
+	if json.Unmarshal(output, &names) != nil || len(names) != 16 {
 		t.Fatal("collector fixture did not execute every mechanism case")
+	}
+}
+
+// The scrubbing parent (server scrub_supervisor.go) is a connect container's
+// first process, docker's State.Pid, and starts before the connect main that
+// publishes process_start_time_seconds: 0.34 s measured in a container, one
+// clock tick at least. The exact embedded collector runs against a synthetic
+// /proc in which the first process supervises a main of the same executable,
+// and its frames feed the native join; without a supervisor the first process
+// is the main.
+func TestProviderConnectionsNativeCensusFindsTheSupervisedMain(t *testing.T) {
+	now := providerConnectionsTestNow
+	wrapper := `import contextlib,io,json,sys,types
+script=sys.stdin.read()
+head,tail=script.split("result = {'schema':1",1)
+now,start,hosts=json.loads(sys.argv[1])
+frames={}
+for name,gap,children in [['supervised 0.01s',1,'456'],['supervised 0.34s',34,'456'],['no supervisor',None,''],['zombie beside the supervised main',34,'456 789'],['zombie without a supervised main',None,'789']]:
+    frames[name]={}
+    for host in hosts:
+        sys.argv=['fixture','synthetic',host,'["private-provider-fixture-blue"]']
+        ns={}
+        exec(head,ns)
+        row={'id':'a'*64,'name':'synthetic-connect-private-provider-fixture-blue-one','env':'synthetic','job':'connect','block':'private-provider-fixture-blue'}
+        def command(args,row=row):
+            if args[0]=='ps':return json.dumps(row).encode()
+            return json.dumps(dict(row,name='/'+row['name'],pid=123,running=True,started='2026-10-19T10:00:00Z',path='/usr/local/sbin/bringyour-connect')).encode()
+        def read(path,cap,gap=gap,children=children):
+            if path=='/proc/sys/kernel/random/boot_id':return 'a'*8+'-'+'a'*4+'-'+'a'*4+'-'+'a'*4+'-'+'a'*12
+            if path=='/proc/stat':return 'btime '+str(int(start)-100)+'\n'
+            if path.endswith('/timens_offsets'):return 'monotonic 0 0\nboottime 0 0\n'
+            if path=='/proc/123/task/123/children':return children
+            if path=='/proc/789/stat':return '789 (chromium) Z '+' '.join(['0']*21)
+            if path=='/proc/123/task/124/children':return ''
+            if path in ('/proc/123/stat','/proc/456/stat'):
+                pid=int(path.split('/')[2]);fields=['S']+['0']*21
+                fields[19]=str(10000-gap if pid==123 and gap is not None else 10000)
+                return str(pid)+' (bringyour-connect) '+' '.join(fields)
+            raise ValueError('unexpected fixture read')
+        def listdir(path):
+            if path=='/proc/123/task':return ['123','124']
+            raise ValueError('unexpected fixture listing')
+        def stat(path):
+            # a zombie has no executable
+            if path=='/proc/789/exe':raise FileNotFoundError(path)
+            return types.SimpleNamespace(st_dev=1,st_ino=1)
+        ns['command']=command;ns['read']=read
+        ns['os']=types.SimpleNamespace(uname=lambda host=host:types.SimpleNamespace(nodename=host),readlink=lambda path:'time:[1]',stat=stat,listdir=listdir)
+        ns['STARTED']=now
+        ns['time']=types.SimpleNamespace(time=lambda:now,monotonic=lambda:ns['BEGIN'])
+        capture=io.StringIO()
+        with contextlib.redirect_stdout(capture):exec("result = {'schema':1"+tail,ns)
+        frames[name][host]=capture.getvalue().strip()
+print(json.dumps(frames))
+`
+	arguments, err := json.Marshal([]any{float64(now.Unix()), providerConnectionsTestStart, providerConnectionsTestHosts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("python3", "-c", wrapper, string(arguments))
+	command.Stdin = strings.NewReader(providerConnectionsNativeScript)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("synthetic native collector failed: %v\n%s", err, output)
+	}
+	frames := map[string]map[string]string{}
+	if err := json.Unmarshal(output, &frames); err != nil || len(frames) != 5 {
+		t.Fatalf("synthetic native collector returned %s", output)
+	}
+	// A zombie child (Chromium helpers the taskworker kills) is neither the
+	// service nor a reason to doubt the census.
+	for _, name := range []string{"supervised 0.01s", "supervised 0.34s", "no supervisor", "zombie beside the supervised main", "zombie without a supervised main"} {
+		processes := providerConnectionsTestProcesses(1000)
+		source := &syntheticSource{hostFn: func(h HostSettings, command string) (string, error) {
+			return frames[name][h.Name], nil
+		}}
+		settings := providerConnectionsTestSettings(source, func() time.Time { return now })
+		env, err := newProbeEnv(settings.withDefaults())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts, blocks, reason := providerConnectionsScope(env)
+		if reason != "" {
+			t.Fatal(reason)
+		}
+		frame, reason := parseProviderConnectionsFrame(providerConnectionsTestJson(t, providerConnectionsTestRows(now, processes, 42000, 80000), nil), "synthetic", now, hosts, blocks)
+		if reason != "" {
+			t.Fatal(reason)
+		}
+		observation := (&providerConnectionsProbe{}).nativeSample(context.Background(), env, now, hosts, blocks, frame)
+		if observation.reason != "" || observation.current != 2000 {
+			t.Errorf("%s: native census reads %q with %.0f transports, want the main's 2000", name, observation.reason, observation.current)
+		}
 	}
 }
 

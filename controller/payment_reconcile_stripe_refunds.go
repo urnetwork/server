@@ -32,6 +32,10 @@ package controller
 //	    left (charge.dispute.funds_withdrawn ends it if it becomes a dispute)
 //	dispute won, never clawed back                         -> nothing: the
 //	    money is ours again and nothing was cut
+//	dispute clawed back (in the ledger), its close not recorded -> read by
+//	    the won-dispute pass (payment_reconcile_stripe_dispute_won.go), first
+//	    in every run: a won close gives back what the clawback took, through
+//	    the webhook's path, when charge.dispute.closed was missed
 //
 // The ledger, keyed on the refund or dispute id inside the clawback's
 // transaction, makes the leg and a late webhook one clawback between them.
@@ -126,6 +130,13 @@ func (self *paymentReconcileRun) reconcileStripeRefunds() {
 		refundsDone = checkpoint.RefundsDone
 		disputesAfter = checkpoint.DisputesAfter
 	}
+
+	// the won-dispute pass first, so a long listing never leaves its few reads
+	// without budget (payment_reconcile_stripe_dispute_won.go); when the
+	// budget runs out in it, the listing below finds none either and
+	// continues from its checkpoint next run
+	self.reconcileStripeDisputesWon()
+
 	examinedBefore := self.storeResult(store).Examined
 	complete := false
 	restart := false

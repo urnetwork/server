@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"strings"
@@ -75,18 +76,30 @@ type NetworkCreateIpRateLimitResult struct {
 	AttemptId Id
 }
 
-// Configures Connect's burst and concurrent-connection budgets.
+// Configures Connect's burst and concurrent-connection budgets. Both count by
+// the caller's network (ClientIpHashForAddr). An address over either is refused
+// at once, with the wait until its budget frees (ConnectionRateLimitError).
 type ConnectionRateLimitSettings struct {
+	// The new connections a network may open in one fixed window of
+	// BurstDuration, the windows counted from the Unix epoch in whole seconds.
+	// A refusal of the burst asks its client to wait until its window ends,
+	// when the network's burst is whole again. At least one second.
 	BurstDuration        time.Duration
 	BurstConnectionCount int
 
-	// Linear delay per connection above the burst allowance.
-	BurstConnectionDelay time.Duration
-
-	// Concurrent connections allowed for one ip and handler.
+	// Concurrent connections allowed for one network and handler.
 	MaxTotalConnectionCount int
-	TotalConnectionDelay    time.Duration
-	TotalExpiration         time.Duration
+	// The wait a refusal of the total asks for: TotalConnectionRetryAfter and a
+	// draw uniform in [0, TotalConnectionRetryAfterJitter). A slot frees when
+	// one of the network's connections to the handler ends, which no counter
+	// tells, so the draw spreads the clients behind one address that the
+	// total refused together. 5 s and 25 s are the wait a client takes after
+	// the front's QUIC connection cap (connect transport_retry_after.go), so
+	// H1 and H3 refusals of the total pace alike. Non-positive jitter draws
+	// nothing.
+	TotalConnectionRetryAfter       time.Duration
+	TotalConnectionRetryAfterJitter time.Duration
+	TotalExpiration                 time.Duration
 
 	// How long an admission waits for its counters. One whose store fails or
 	// takes longer is admitted uncounted (ConnectionRateLimit.OpenErr). Well
@@ -101,7 +114,7 @@ type ConnectionRateLimit struct {
 	client    *RateLimitClient
 	handlerId Id
 	settings  *ConnectionRateLimitSettings
-	// set by Connect when it admits uncounted
+	// set by Admit when it admits uncounted
 	openErr error
 }
 
@@ -183,13 +196,13 @@ return 1
 // Returns the production Connect admission limits.
 func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 	return &ConnectionRateLimitSettings{
-		BurstDuration:           60 * time.Second,
-		BurstConnectionCount:    200,
-		BurstConnectionDelay:    500 * time.Millisecond,
-		MaxTotalConnectionCount: 200,
-		TotalConnectionDelay:    30 * time.Second,
-		TotalExpiration:         7 * 24 * time.Hour,
-		StoreTimeout:            2 * time.Second,
+		BurstDuration:                   60 * time.Second,
+		BurstConnectionCount:            200,
+		MaxTotalConnectionCount:         200,
+		TotalConnectionRetryAfter:       5 * time.Second,
+		TotalConnectionRetryAfterJitter: 25 * time.Second,
+		TotalExpiration:                 7 * 24 * time.Hour,
+		StoreTimeout:                    2 * time.Second,
 	}
 }
 
@@ -679,12 +692,29 @@ func newConnectionRateLimit(
 	}
 }
 
-// The refusal of an address over one of its connection limits.
+// The limits a Connect admission refuses for, as their metric label values.
+const (
+	// the network's new connections in its burst window
+	ConnectionRateLimitBurst = "burst"
+	// the network's concurrent connections to the handler
+	ConnectionRateLimitTotal = "total"
+)
+
+// The refusal of an address over one of its connection limits. Its caller
+// answers at once and tells its client the wait: a connection kept waiting
+// outlasts what its client gives a dial, ends unanswered, and comes back as
+// the next connection of its network.
 type ConnectionRateLimitError struct {
 	// the limit, in words
 	Message string
-	// how long Connect keeps the connection waiting before it refuses it
-	Delay time.Duration
+	// ConnectionRateLimitBurst or ConnectionRateLimitTotal, the total when
+	// both refuse
+	Limit string
+	// how long until the refused budget frees, as far as the counters tell:
+	// the end of the burst window, or the total's wait
+	// (ConnectionRateLimitSettings.TotalConnectionRetryAfter), and the later
+	// of the two when both refuse
+	RetryAfter time.Duration
 }
 
 // Names the limit.
@@ -698,27 +728,19 @@ func (self *ConnectionRateLimit) OpenErr() error {
 	return self.openErr
 }
 
-// Records one Connect admission and returns its mandatory release callback. An
-// address over a limit is kept waiting its delay, or until ctx ends, before it
-// is refused: the caller has no refusal a client understands.
-func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
-	err, disconnect = self.Admit()
-	var limitErr *ConnectionRateLimitError
-	if !errors.As(err, &limitErr) {
-		return
-	}
-	select {
-	case <-self.ctx.Done():
-		err = fmt.Errorf("Done.")
-	case <-time.After(limitErr.Delay):
-	}
-	return
-}
-
-// Records one Connect admission and returns its mandatory release callback. An
-// address over a limit is refused at once, with a ConnectionRateLimitError:
-// the caller tells its client which. Excluded infrastructure returns before
-// touching Redis.
+// Records one Connect admission and returns its mandatory disconnect callback.
+// An address over a limit is refused at once, with a ConnectionRateLimitError
+// that carries the wait until its budget frees, for the caller to tell its
+// client. Excluded infrastructure returns before touching Redis.
+//
+// Only an admitted connection keeps its charge. Its disconnect gives back its
+// place in the total, and its place in the burst stays spent: the burst counts
+// the connections a network opened in its window. A connection that was not
+// admitted, refused over a limit or ended before its charge was decided, gives
+// back both, so the dial its client makes next is the only one counted.
+// Charged anyway, a refusal of the total spent the burst the network's next
+// admission needed, and a connection its client could not complete in time
+// counted twice.
 //
 // A store that fails, or takes longer than StoreTimeout, admits the connection
 // uncounted: an address's connections are still bound by the front's own caps,
@@ -736,19 +758,26 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 
 	// Both counters for one caller share a Redis hash tag so the transaction
 	// stays in one cluster slot while different callers distribute normally.
+	now := NowUtc()
+	windowSeconds := max(int64(self.settings.BurstDuration/time.Second), 1)
+	window := now.Unix() / windowSeconds
 	burstKey := fmt.Sprintf(
 		"{connect_%s}burst_%d",
 		self.client.clientIpHashHex,
-		NowUtc().Unix()/int64(self.settings.BurstDuration/time.Second),
+		window,
 	)
 	totalKey := fmt.Sprintf(
 		"{connect_%s}total_%s",
 		self.client.clientIpHashHex,
 		self.handlerId,
 	)
+	// a network the burst refuses is whole again when its window ends
+	burstWindowEnd := time.Unix((window+1)*windowSeconds, 0)
 
-	release := func() {
-		// Cleanup must survive cancellation of the admitted connection.
+	// Gives back a charge's place in the total, and with burst its place in the
+	// burst as well.
+	uncharge := func(burst bool) {
+		// Cleanup must survive cancellation of the connection.
 		cleanupCtx := context.Background()
 		var cleanupErr error
 		var totalCount int64
@@ -759,6 +788,10 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 				// A decrement can recreate an expired key. Keep that repair bounded
 				// without extending a live counter's original expiry.
 				pipe.ExpireNX(cleanupCtx, totalKey, self.settings.TotalExpiration)
+				if burst {
+					pipe.Decr(cleanupCtx, burstKey)
+					pipe.ExpireNX(cleanupCtx, burstKey, self.settings.BurstDuration)
+				}
 				return nil
 			})
 			if pipelineErr != nil {
@@ -777,10 +810,19 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			)
 		} else if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect]total -1 @%d\n",
+				"[ratelimit][connect]total -1 @%d (burst %t)\n",
 				totalCount,
+				burst,
 			)
 		}
+	}
+	// the end of an admitted connection
+	release := func() {
+		uncharge(false)
+	}
+	// a connection that was not admitted
+	refund := func() {
+		uncharge(true)
 	}
 
 	charged := make(chan connectionRateLimitCharge, 1)
@@ -792,11 +834,11 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 		}()
 		self.charge(burstKey, totalKey, &charge)
 	}()
-	// what the store charges once nothing waits for it is released when it has
-	releaseLate := func() {
+	// what the store charges once nothing waits for it is given back when it has
+	unchargeLate := func(uncharge func()) {
 		go HandleError(func() {
 			if charge := <-charged; charge.raised == nil && charge.err == nil {
-				release()
+				uncharge()
 			}
 		})
 	}
@@ -808,18 +850,20 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 	select {
 	case charge = <-charged:
 	case <-storeTimeout:
-		releaseLate()
+		// admitted uncounted: the burst keeps the place its late charge takes,
+		// and the total, which no disconnect releases, is given back
+		unchargeLate(release)
 		self.openErr = ErrConnectionRateLimitStoreTimeout
 		return
 	case <-self.ctx.Done():
-		releaseLate()
+		unchargeLate(refund)
 		err = self.ctx.Err()
 		return
 	}
 	if err = self.ctx.Err(); err != nil {
 		// its store's failure is the end of its context
 		if charge.raised == nil && charge.err == nil {
-			disconnect = release
+			disconnect = refund
 		}
 		return
 	}
@@ -830,7 +874,6 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 		self.openErr = charge.err
 		return
 	}
-	disconnect = release
 	burstCount := charge.burstCount
 	totalCount := charge.totalCount
 
@@ -840,40 +883,39 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			totalCount,
 		)
 	}
-	if int64(self.settings.MaxTotalConnectionCount) < totalCount {
-		delay := self.settings.TotalConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect]total limit @%d (+%.2fs delay)\n",
-				totalCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		err = &ConnectionRateLimitError{
-			Message: "Total connection count exceeded.",
-			Delay:   delay,
-		}
+	totalOver := int64(self.settings.MaxTotalConnectionCount) < totalCount
+	burstOver := int64(self.settings.BurstConnectionCount) < burstCount
+	if !totalOver && !burstOver {
+		disconnect = release
 		return
 	}
 
-	if int64(self.settings.BurstConnectionCount) < burstCount {
-		delay := time.Duration(
-			burstCount-int64(self.settings.BurstConnectionCount),
-		) * self.settings.BurstConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect]burst limit @%d (+%.2fs delay)\n",
-				burstCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		err = &ConnectionRateLimitError{
-			Message: "Burst connection count exceeded.",
-			Delay:   delay,
-		}
-		return
+	disconnect = refund
+	limitErr := &ConnectionRateLimitError{}
+	if burstOver {
+		limitErr.Message = "Burst connection count exceeded."
+		limitErr.Limit = ConnectionRateLimitBurst
+		limitErr.RetryAfter = burstWindowEnd.Sub(now)
 	}
-
+	if totalOver {
+		retryAfter := self.settings.TotalConnectionRetryAfter
+		if 0 < self.settings.TotalConnectionRetryAfterJitter {
+			retryAfter += rand.N(self.settings.TotalConnectionRetryAfterJitter)
+		}
+		limitErr.Message = "Total connection count exceeded."
+		limitErr.Limit = ConnectionRateLimitTotal
+		limitErr.RetryAfter = max(limitErr.RetryAfter, retryAfter)
+	}
+	if glog.V(1) {
+		glog.Infof(
+			"[ratelimit][connect]%s limit @%d total @%d burst (retry after %.2fs)\n",
+			limitErr.Limit,
+			totalCount,
+			burstCount,
+			limitErr.RetryAfter.Seconds(),
+		)
+	}
+	err = limitErr
 	return
 }
 

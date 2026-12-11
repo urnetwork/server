@@ -207,6 +207,7 @@ Usage:
     bringyourctl grafana test-alert [--grafana_url=<grafana_url>]
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
+    bringyourctl log id-hash [--at=<at>] <identifier>...
 
 Options:
     -h --help     Show this screen.
@@ -498,6 +499,7 @@ Options:
     --balance=<balance>  With balance-code create, the data each code grants; with balance grant, the data the grant gives, such as 500GiB.
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
     --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
+    --at=<at>  With log id-hash, a time (RFC 3339) in the period whose tokens are printed, with the period before it; omitted, now.
     -c --count=<count>	Number to process [default: 1000].`
 
 func main() {
@@ -652,6 +654,8 @@ func main() {
 		}
 	} else if crashReports, _ := opts.Bool("crash-reports"); crashReports {
 		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
+	} else if logIdHash, _ := opts.Bool("id-hash"); logIdHash {
+		os.Exit(logIdHashCommand(opts, os.Stdout, os.Stderr))
 	} else if balance, _ := opts.Bool("balance"); balance {
 		if moveRedeemed, _ := opts.Bool("move-redeemed"); moveRedeemed {
 			os.Exit(balanceMoveRedeemedCommand(opts, os.Stdout, os.Stderr))

@@ -19,9 +19,12 @@ import (
 
 // Payment notices for the sales Slack channel (owner request 2026-10-28):
 // each payment for Pro or for data -- a new subscription, a renewal, a
-// one-time purchase -- is posted once, with the network name, what was
-// bought, the amount and how it was paid. The channel is the sales webhook
-// (sales_webhook.go), which the Services leads post to as well.
+// one-time purchase -- is posted once, with what was bought, the amount and
+// how it was paid. The notice names no network: it leaves the services for
+// Slack, and a network's name is its owner's own words (owner, 2026-12-08:
+// "Make no logs true - logs should not include unhashed ids. We need to update
+// this everywhere."). The channel is the sales webhook (sales_webhook.go),
+// which the Services leads post to as well.
 //
 // A notice is registered in the transaction that newly creates the payment's
 // durable record (AddSalesPaymentNoticeInTx), on the branch where the record's
@@ -288,10 +291,6 @@ func (self *salesPaymentNoticeQueue) run() {
 // replace it to reach a local webhook.
 var salesPaymentNotifierFactory = newSalesWebhookNotifier
 
-// salesPaymentNoticeNetworkName reads the network's name, "" when it cannot.
-// Tests replace it.
-var salesPaymentNoticeNetworkName = getSalesPaymentNoticeNetworkName
-
 // salesPaymentNoticeFounder reads whether the network holds Pro (Founder),
 // false when it cannot. Tests replace it.
 var salesPaymentNoticeFounder = getSalesPaymentNoticeFounder
@@ -313,24 +312,6 @@ func Testing_SetSalesPaymentNoticeFounder(founder func(ctx context.Context, netw
 	}
 }
 
-func getSalesPaymentNoticeNetworkName(ctx context.Context, networkId server.Id) (networkName string) {
-	server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(
-				ctx,
-				`SELECT network_name FROM network WHERE network_id = $1`,
-				networkId,
-			)
-			server.WithPgResult(result, err, func() {
-				if result.Next() {
-					server.Raise(result.Scan(&networkName))
-				}
-			})
-		})
-	})
-	return
-}
-
 // deliverSalesPaymentNotice posts one notice and returns its result, which
 // the worker counts.
 func deliverSalesPaymentNotice(notice *SalesPaymentNotice) string {
@@ -347,12 +328,6 @@ func deliverSalesPaymentNotice(notice *SalesPaymentNotice) string {
 		enrichCancel()
 	}
 
-	networkName := ""
-	if notice.NetworkId != nil {
-		nameCtx, nameCancel := context.WithTimeout(context.Background(), salesPaymentNoticeNameTimeout)
-		networkName = salesPaymentNoticeNetworkName(nameCtx, *notice.NetworkId)
-		nameCancel()
-	}
 	// a Pro payment of a network that holds Pro (Founder) names it, read after
 	// the payment committed (network_founder_model.go)
 	if notice.NetworkId != nil && isSalesProItem(notice.Item) {
@@ -365,7 +340,7 @@ func deliverSalesPaymentNotice(notice *SalesPaymentNotice) string {
 
 	notifyCtx, notifyCancel := context.WithTimeout(context.Background(), salesPaymentNoticeNotifyTimeout)
 	defer notifyCancel()
-	if err := salesPaymentNotifierFactory().Notify(notifyCtx, webhookUrl, SalesPaymentNoticeText(notice, networkName)); err != nil {
+	if err := salesPaymentNotifierFactory().Notify(notifyCtx, webhookUrl, SalesPaymentNoticeText(notice)); err != nil {
 		// logged without the url
 		glog.Infof("[sales]payment notice %s slack notify failed: %s\n", notice.RecordKey, err)
 		return SalesPaymentNoticeResultError
@@ -373,12 +348,13 @@ func deliverSalesPaymentNotice(notice *SalesPaymentNotice) string {
 	return SalesPaymentNoticeResultOk
 }
 
-// SalesPaymentNoticeText is the message: a short block naming the network,
-// what was bought, the amount and how it was paid. Every field is
-// Slack-escaped and kept to one line, so a network name cannot mention a
+// SalesPaymentNoticeText is the message: a short block naming what was
+// bought, the amount and how it was paid, and never the network. A data code,
+// which no network holds until it is redeemed, says so. Every field is
+// Slack-escaped and kept to one line, so what a store reports cannot mention a
 // channel, disguise a link or add lines of its own. A trial's start says
 // "Trial" where a sale says "Sale".
-func SalesPaymentNoticeText(notice *SalesPaymentNotice, networkName string) string {
+func SalesPaymentNoticeText(notice *SalesPaymentNotice) string {
 	headline := "Sale"
 	if notice.Trial {
 		headline = "Trial"
@@ -387,24 +363,16 @@ func SalesPaymentNoticeText(notice *SalesPaymentNotice, networkName string) stri
 	if kind := salesPaymentNoticeField(notice.Kind, ""); kind != "" {
 		item = fmt.Sprintf("%s (%s)", item, kind)
 	}
-	var network string
-	switch {
-	case notice.NetworkId == nil:
-		network = "none yet (a data code, redeemed later)"
-	default:
-		network = salesPaymentNoticeField(networkName, "(name unavailable)")
+	lines := []string{fmt.Sprintf("*%s:* %s", headline, item)}
+	if notice.NetworkId == nil {
+		lines = append(lines, "*Network:* none yet (a data code, redeemed later)")
 	}
-	return fmt.Sprintf(
-		`*%s:* %s
-*Network:* %s
-*Amount:* %s
-*Payment method:* %s`,
-		headline,
-		item,
-		network,
-		salesPaymentNoticeField(notice.Amount, "not reported"),
-		salesPaymentNoticeField(notice.Method, "not reported"),
+	lines = append(
+		lines,
+		"*Amount:* "+salesPaymentNoticeField(notice.Amount, "not reported"),
+		"*Payment method:* "+salesPaymentNoticeField(notice.Method, "not reported"),
 	)
+	return strings.Join(lines, "\n")
 }
 
 // salesPaymentNoticeField is value on one line, cut to
