@@ -759,7 +759,7 @@ func cryptoRegisterAddresses(ctx context.Context, asset string, registrar crypto
 	cryptoPayWebhookRegistrations.WithLabelValues(asset, "registered").Add(float64(len(addresses)))
 }
 
-// ----- the unlink job (decision 9; at the credit since 2026-12-10) -----
+// ----- the unlink job (decision 9; at the credit since 2026-12-10, code shown) -----
 
 // One unlink batch.
 const cryptoUnlinkBatchSize = 500
@@ -778,24 +778,27 @@ type CryptoPaymentUnlinkResult struct {
 
 // RunCryptoPaymentUnlink is the unlink job (owner, 2026-12-10: a crypto
 // payment stops being linked to the account it paid for as soon as it is
-// credited). The credit itself unlinks its payment, in its own transaction
-// (model.UnlinkCreditedCryptoPaymentIntentInTx,
-// model.UnlinkCreditedSolanaPaymentIntentInTx); this job clears the links that
-// are older than their credit:
+// credited, when its client showed the buyer its refund code; owner decision
+// 30, 2026-12-11). The credit itself unlinks such a payment, in its own
+// transaction (model.UnlinkCreditedCryptoPaymentIntentInTx,
+// model.UnlinkCreditedSolanaPaymentIntentInTx); this job clears the rest:
 //   - every credited invoice still linked, and every paid intent of the old
 //     Solana Pay endpoints (POST /solana/payment-intent, POST
-//     /pay/data/solana-intent) still linked: those credited before this build,
-//     the 30 days of links the unlink used to keep, on its first run, and any
-//     an older api or taskworker credits while a deploy rolls, on the run
-//     after. Each is unlinked as the credit unlinks one, with the refund
-//     secret it has, or the old pointer keyed by its id when it has none
-//     (model/crypto_payment_refund_model.go);
-//   - every invoice never credited, unlink_after (30 days) past its creation:
-//     until then a late payment still credits the account it was for. A gift
+//     /pay/data/solana-intent) still linked, that has a refund secret: one an
+//     older api or taskworker credited while a deploy rolled, on the run
+//     after. Each is unlinked as the credit unlinks one;
+//   - every credited invoice and paid intent still linked that has none,
+//     unlink_after (30 days) after its credit: its client did not show a
+//     refund code (shows_refund_code), or it was made before refund codes, so
+//     it stays linked as before them, and is unlinked with the old pointer
+//     keyed by its id (model/crypto_payment_refund_model.go);
+//   - every invoice never credited, unlink_after past its creation: until
+//     then a late payment still credits the account it was for. A gift
 //     order's invoice that received a payment it was not credited for yet
 //     stays linked until the payment is resolved (owner, 2026-11-16);
-//   - the code of every data code invoice that its buyer no longer needs to
-//     read with the status token: redeemed, or credited unlink_after ago;
+//   - the code of every unlinked data code invoice that its buyer no longer
+//     needs to read with the status token: redeemed, or credited
+//     unlink_after ago;
 //   - every unfulfilled Solana payment recorded unlink_after ago loses its
 //     network (model.UnlinkSolanaUnfulfilledPayments), and so does every
 //     crypto store's reconciliation event older than that.

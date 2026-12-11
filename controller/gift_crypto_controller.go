@@ -54,6 +54,12 @@ type GiftCryptoIntentArgs struct {
 	Asset string `json:"asset"`
 	// "Made with Bittensor" on the cards and the friend emails
 	BittensorFooter bool `json:"bittensor_footer,omitempty"`
+	// as POST /pay/crypto/intent's: true from a client that shows the
+	// invoice's refund code to its buyer. Only then does the invoice get one,
+	// and only then is it unlinked from its order at its credit; absent or
+	// false, the order keeps its invoice until the 30-day unlink, as before
+	// refund codes
+	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
 // GiftCryptoIntentResult is POST /pay/gift/crypto-intent: the crypto invoice
@@ -152,12 +158,13 @@ func giftCryptoIntent(
 	// credit never emails a code (the delivery does)
 	priceUsd := float64(order.TotalCents) / 100.0
 	invoice := cryptoStartIntent(clientSession, config, &cryptoIntentRequest{
-		asset:         asset,
-		item:          giftCryptoItem,
-		delivery:      model.CryptoDeliveryCode,
-		priceUsd:      priceUsd,
-		regularUsd:    priceUsd,
-		maxInvoiceUsd: giftConfig.CryptoMaxInvoiceUsd,
+		asset:           asset,
+		item:            giftCryptoItem,
+		delivery:        model.CryptoDeliveryCode,
+		priceUsd:        priceUsd,
+		regularUsd:      priceUsd,
+		maxInvoiceUsd:   giftConfig.CryptoMaxInvoiceUsd,
+		showsRefundCode: args.ShowsRefundCode,
 	})
 	if invoice.Error != nil {
 		return &GiftCryptoIntentResult{CryptoPaymentIntentResult: *invoice}, nil
@@ -188,9 +195,9 @@ func giftCryptoIntent(
 	}
 
 	// The log never names an invoice and its gift order together: the unlink
-	// at the credit forgets which order an invoice paid for
-	// (model.UnlinkCreditedCryptoPaymentIntentInTx), and a log line must not
-	// remember it
+	// forgets which order an invoice paid for, at its credit or 30 days on
+	// (model.UnlinkCreditedCryptoPaymentIntentInTx,
+	// model.UnlinkCryptoPaymentIntents), and a log line must not remember it
 	glog.Infof(
 		"[gift]invoice %s (%s) started for a gift order: %d gifts, %d cents\n",
 		intentId, asset, order.Quantity, order.TotalCents,
@@ -359,16 +366,17 @@ func cryptoCreditGiftIntentInTx(
 	firstCodeId := codes[0].BalanceCodeId
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, nil, &firstCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
-	// unlinked at the credit, in its transaction: the order forgets the
-	// invoice, and its codes move to a base only the refund code derives. The
-	// order keeps its codes, its buyer's address and its delivery, which the
-	// unlink does not touch
-	cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
+	// unlinked at the credit, in its transaction, when its client showed the
+	// refund code: the order forgets the invoice, and its codes move to a base
+	// only the refund code derives. The order keeps its codes, its buyer's
+	// address and its delivery, which the unlink does not touch. Without the
+	// code, the order keeps its invoice until the 30-day unlink, as before
+	unlinked := cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	quantity := len(codes)
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		notice := cryptoSalesNotice(intent, credit, false, 0)
+		notice := cryptoSalesNotice(intent, credit, false, 0, unlinked)
 		notice.Item = giftSalesItem(quantity)
 		return notice
 	})
@@ -400,8 +408,9 @@ func (self *giftOrderHiddenError) Unwrap() error {
 // giftHideOrderId is err without the gift order's id, for what a coin's or
 // Gamma's credit returns: its caller logs it beside the payment's id, and a
 // log line must never name both (the unlink forgets which order a payment paid
-// for: a coin's at its credit, Gamma's 30 days on). Whatever the credit raised
-// is covered, a raise from deep in the fulfilment included. nil for nil.
+// for: a coin's at its credit when its refund code was shown, else 30 days
+// on, as Gamma's). Whatever the credit raised is covered, a raise from deep in
+// the fulfilment included. nil for nil.
 func giftHideOrderId(err error, giftOrderId server.Id) error {
 	if err == nil {
 		return nil

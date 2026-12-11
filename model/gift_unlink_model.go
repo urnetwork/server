@@ -1,8 +1,9 @@
 package model
 
 // The unlink of a gift order from the payment that paid it, or was made for it
-// (mmm/GIFTOFPRIVACY.md §9.1, call 5): a coin's invoice at its credit, or 30
-// days on when never credited (UnlinkCreditedCryptoPaymentIntentInTx,
+// (mmm/GIFTOFPRIVACY.md §9.1, call 5): a coin's invoice at its credit when its
+// refund code was shown, else 30 days after its credit, or 30 days on when
+// never credited (UnlinkCreditedCryptoPaymentIntentInTx,
 // UnlinkCryptoPaymentIntents, through unlinkCryptoGiftOrderInTx), and a Pay
 // with Gamma intent 30 days on (UnlinkGammaGiftOrders, which the gift
 // retention runs daily). The order keeps its codes, so its cards still deliver
@@ -22,7 +23,8 @@ import (
 )
 
 // A payment a gift order is linked to until its unlink: a coin's invoice's
-// at its credit, a Gamma intent's 30 days on.
+// at its credit (its refund code shown) or 30 days on, a Gamma intent's 30
+// days on.
 type giftOrderPaymentLink struct {
 	// the gift_order column that holds the payment's id (a source literal)
 	column string

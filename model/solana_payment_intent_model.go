@@ -859,8 +859,9 @@ type SolanaPaymentIntent struct {
 	TxSignature *string
 	// the refund secret while the intent is open, and the refund hash its
 	// credit keeps in its place (crypto_payment_refund_model.go); both nil
-	// for an intent made before refund codes, and for a USDC invoice's, whose
-	// invoice holds them
+	// for an intent whose client did not show a refund code
+	// (shows_refund_code) or made before refund codes, and for a USDC
+	// invoice's, whose invoice holds them
 	RefundSecret []byte
 	RefundHash   []byte
 	// why the crypto invoice the intent is linked from (USDC on the generic
@@ -1462,7 +1463,13 @@ type solanaUnlinkRow struct {
 // solanaCreditDataPackInTx): no committed state ever links the credited
 // payment to its network. The steps are unlinkSolanaPaymentIntentInTx's. The
 // credit's one-shot holds the intent's row lock already.
-func UnlinkCreditedSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, reference string) {
+//
+// Only an intent whose client showed its refund code is unlinked here: one
+// with a refund secret (shows_refund_code; owner decision 30, 2026-12-11).
+// Any other stays linked, as before refund codes, until the unlink job's
+// 30-day unlink, and an operator refunds it by its reference. unlinked is
+// false for such an intent.
+func UnlinkCreditedSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, reference string) (unlinked bool) {
 	var row *solanaUnlinkRow
 	result, err := tx.Query(
 		ctx,
@@ -1487,19 +1494,29 @@ func UnlinkCreditedSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, 
 		// credit that cannot unlink must not commit
 		server.Raise(fmt.Errorf("solana intent %s is not consumed in its credit's transaction", reference))
 	}
+	if row.refundSecret == nil {
+		// its buyer has no refund code: it stays linked, as before them
+		return false
+	}
 	unlinkSolanaPaymentIntentInTx(tx, ctx, row)
+	return true
 }
 
 // UnlinkSolanaPaymentIntents is the unlink job's pass over the old endpoints'
-// payments: every paid intent still linked to its network, whatever its
-// credit's time. The credit unlinks its intent in its own transaction
-// (UnlinkCreditedSolanaPaymentIntentInTx), so such an intent was credited
-// before that build, or by an older api or taskworker during its deploy: the
-// pass clears those links, the links of the 30 days the unlink used to wait.
-// After the batch, every Solana event older than cutoff (unlink_after before
-// now) loses its network, whatever it names, as the crypto stores' events do.
-// One batch per call, oldest first; the caller repeats while a batch comes
-// back full.
+// payments, every paid intent still linked to its network:
+//   - one with a refund secret, whatever its credit's time. The credit
+//     unlinks such an intent in its own transaction
+//     (UnlinkCreditedSolanaPaymentIntentInTx), so this one was credited by an
+//     older api or taskworker during a deploy;
+//   - one with none, credited before cutoff (unlink_after, 30 days, before
+//     now; the renewal's start, or the intent's creation for a data pack):
+//     its client did not show a refund code (shows_refund_code), or it was
+//     made before refund codes, and it stays linked for those 30 days, as
+//     before them.
+//
+// After the batch, every Solana event older than cutoff loses its network,
+// whatever it names, as the crypto stores' events do. One batch per call,
+// oldest first; the caller repeats while a batch comes back full.
 func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int) (unlinked int) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		unlinked = 0
@@ -1509,17 +1526,30 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			`
 				SELECT intent.payment_reference, intent.network_id, intent.tx_signature, intent.refund_secret
 				FROM solana_payment_intent intent
+				LEFT JOIN LATERAL (
+					SELECT min(renewal.start_time) AS start_time
+					FROM subscription_renewal renewal
+					WHERE renewal.network_id = intent.network_id
+					  AND renewal.market = $3
+					  AND renewal.transaction_id IN (intent.payment_reference, intent.tx_signature)
+				) credit ON true
 				WHERE intent.tx_signature IS NOT NULL
 				  AND intent.network_id IS NOT NULL
 				  AND NOT EXISTS (
 					SELECT 1 FROM crypto_payment_intent invoice
 					WHERE invoice.solana_reference = intent.payment_reference
 				  )
-				ORDER BY intent.created_at, intent.payment_reference
-				LIMIT $1
+				  AND (
+					intent.refund_secret IS NOT NULL
+					OR COALESCE(credit.start_time, intent.created_at) < $1
+				  )
+				ORDER BY COALESCE(credit.start_time, intent.created_at), intent.payment_reference
+				LIMIT $2
 				FOR UPDATE OF intent SKIP LOCKED
 			`,
+			cutoff,
 			limit,
+			SubscriptionMarketSolana,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1565,8 +1595,10 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 //     the reference;
 //   - the intent loses its network and the evidence of its price tier (the
 //     network's countries), its times are truncated to the day, and its
-//     refund secret is replaced by its refund hash (an intent made before
-//     refund codes has none, and its pointers are keyed by its reference);
+//     refund secret is replaced by its refund hash (an intent whose client
+//     did not show its refund code, or made before refund codes, has none:
+//     it is unlinked 30 days after its credit, and its pointers are keyed by
+//     its reference, so an operator still refunds it);
 //   - the reconciliation events about its payment (store solana, evidence its
 //     signature or its reference) lose their network;
 //   - the unfulfilled payments about it lose their network, also in the

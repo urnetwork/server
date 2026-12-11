@@ -48,10 +48,11 @@ type SalesPaymentNotice struct {
 	// NetworkId is the network the payment is for. nil when it has none: a data
 	// code bought without a network, redeemed later.
 	NetworkId *server.Id
-	// Unlinked marks a crypto payment's notice, which holds no network: the
-	// payment is unlinked from the account it paid for at its credit (owner,
-	// 2026-12-10), and the channel keeps what it is posted. Its text, which
-	// names no network as no notice's does, does not take it for a data code.
+	// Unlinked marks the notice of a crypto payment unlinked at its credit (its
+	// client showed the refund code), which holds no network: the payment is
+	// unlinked from the account it paid for (owner, 2026-12-10), and the
+	// channel keeps what it is posted. Its text, which names no network as no
+	// notice's does, does not take it for a data code.
 	Unlinked bool
 	// Item is what was bought: "Pro monthly", "Pro yearly", "1 TiB data".
 	Item string
@@ -369,8 +370,8 @@ func SalesPaymentNoticeText(notice *SalesPaymentNotice) string {
 		item = fmt.Sprintf("%s (%s)", item, kind)
 	}
 	lines := []string{fmt.Sprintf("*%s:* %s", headline, item)}
-	// a data code says that no network holds it yet. A crypto payment's
-	// notice, unlinked at its credit, holds no network either, but it is no
+	// a data code says that no network holds it yet. The notice of a crypto
+	// payment unlinked at its credit holds no network either, but it is no
 	// data code: like every other notice, it names no network
 	if notice.NetworkId == nil && !notice.Unlinked {
 		lines = append(lines, "*Network:* none yet (a data code, redeemed later)")

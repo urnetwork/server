@@ -118,8 +118,8 @@ func cryptoCreditIntentInConn(
 	}
 	if intent.Delivery != model.CryptoDeliveryCode && intent.NetworkId == nil {
 		if intent.CreditedAt != nil {
-			// credited, and unlinked at its credit: a credit after the fact
-			// makes nothing, as its one-shot would
+			// credited, and unlinked since (at its credit, or 30 days on): a
+			// credit after the fact makes nothing, as its one-shot would
 			return false, nil
 		}
 		return false, fmt.Errorf("invoice %s has no network to deliver to", intent.IntentId)
@@ -292,18 +292,20 @@ func cryptoCreditIntentInTx(
 
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, balanceId, balanceCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
-	// unlinked at the credit, in its transaction
-	cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
+	// unlinked at the credit, in its transaction, when its client showed the
+	// refund code; else linked until the 30-day unlink, as before refund codes
+	unlinked := cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return cryptoSalesNotice(intent, credit, plan, byteCount)
+		return cryptoSalesNotice(intent, credit, plan, byteCount, unlinked)
 	})
 	return true, nil
 }
 
 // The unlink in the credit's transaction
-// (model.UnlinkCreditedCryptoPaymentIntentInTx). Replaceable only by tests,
+// (model.UnlinkCreditedCryptoPaymentIntentInTx), true when it unlinked the
+// invoice: one whose client showed its refund code. Replaceable only by tests,
 // which leave it out to credit as a build before it did: the link a credit of
 // an older api or taskworker leaves during a deploy, which the unlink job
 // clears (RunCryptoPaymentUnlink).

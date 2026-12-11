@@ -1,18 +1,23 @@
 package model
 
-// Unlinked at the credit (owner, 2026-12-10): a crypto payment stops being
-// linked to the account it paid for as soon as it is credited, and only a
-// refund hash is kept, a value the buyer presents to claim a refund that names
-// no account. Every coin of the crypto rail and the USDC of the old Solana Pay
-// endpoints; the 30-day window the unlink waited before is gone
-// (UnlinkCryptoPaymentIntents, UnlinkSolanaPaymentIntents).
+// Unlinked at the credit (owner, 2026-12-10), as clients update (owner
+// decision 30, 2026-12-11): a crypto payment whose client shows its buyer the
+// refund code stops being linked to the account it paid for as soon as it is
+// credited, and only a refund hash is kept, a value the buyer presents to
+// claim a refund that names no account. Every coin of the crypto rail and the
+// USDC of the old Solana Pay endpoints. A client says that it shows the code
+// with shows_refund_code, on the call that makes the invoice or intent; only
+// a UI that displays the code may set it.
 //
 // The refund code. A crypto invoice, and a Solana Pay intent of the old
-// endpoints, gets a refund secret when it is made: 20 random bytes, which the
-// buyer receives as its refund code (FormatCryptoRefundCode) with the invoice, in
-// the intent's answer and, while the payment is open, its status. The row
-// keeps the secret only while the payment is open; nothing grants anything
-// before the credit, so there is nothing a refund could find.
+// endpoints, made with shows_refund_code gets a refund secret when it is
+// made: 20 random bytes, which the buyer receives as its refund code
+// (FormatCryptoRefundCode) with the invoice, in the intent's answer and,
+// while the payment is open, its status. The row keeps the secret only while
+// the payment is open; nothing grants anything before the credit, so there is
+// nothing a refund could find. An invoice keeps the choice it was made with:
+// a requote, a status, or the reuse of an open invoice neither makes a
+// secret nor drops one.
 //
 // At the credit, in the credit's own transaction, the unlink
 // (unlinkCryptoPaymentIntentInTx, unlinkSolanaPaymentIntentInTx) gives each
@@ -26,11 +31,13 @@ package model
 // derives both, so `bringyourctl crypto refund --refund-code` finds the
 // payment by its hash and what it bought by its pointers, and nothing else.
 //
-// A payment made before refund codes (an invoice or intent with no secret,
-// made before this build or by an older api during its deploy) is unlinked
-// with the old pointers, keyed by the payment's own id (cryptoUnlinkPointer):
-// nothing in the database alone ties it, the server's pepper does, and its
-// refund still finds what it bought by its invoice id or reference.
+// A payment with no secret, one whose client did not show the code (an older
+// client), or made before refund codes, stays linked as before them: the
+// unlink job unlinks it 30 days after its credit (UnlinkCryptoPaymentIntents,
+// UnlinkSolanaPaymentIntents), with the old pointers keyed by the payment's
+// own id (cryptoUnlinkPointer). Nothing in the database alone then ties it,
+// the server's pepper does, and its refund finds what it bought by its
+// invoice id or reference (`--intent`, `--reference`), linked or not.
 
 import (
 	"bytes"
@@ -137,17 +144,17 @@ func cryptoRefundPointer(purpose string, secret []byte) server.Id {
 }
 
 // CryptoUnlinkKeys names what one payment bought once it is unlinked: from its
-// refund secret, or, for a payment made before refund codes, from its own id
-// (the old pointers).
+// refund secret, or, for a payment with no refund code (its client did not
+// show one, or it was made before them), from its own id (the old pointers).
 type CryptoUnlinkKeys struct {
 	// the payment's own id: an invoice's id, or an old endpoint's reference
 	paymentId string
-	// nil for a payment made before refund codes
+	// nil for a payment with no refund code
 	secret []byte
 }
 
 // CryptoInvoiceUnlinkKeys are a crypto invoice's keys: from its refund secret
-// (nil for an invoice made before refund codes).
+// (nil for an invoice with no refund code).
 func CryptoInvoiceUnlinkKeys(intentId server.Id, secret []byte) *CryptoUnlinkKeys {
 	return &CryptoUnlinkKeys{paymentId: intentId.String(), secret: cloneCryptoRefundSecret(secret)}
 }

@@ -30,14 +30,16 @@ const cryptoPayTaskMaxTime = 10 * time.Minute
 // The pool is topped up this often.
 const cryptoAddressRefillInterval = 1 * time.Minute
 
-// The unlink job runs this often: the credit unlinks its own payment, and the
-// job clears a link an older build left while a deploy rolled
+// The unlink job runs this often: the credit unlinks its own payment when its
+// client showed the refund code, the job clears a link an older build left
+// while a deploy rolled, and any other payment's 30 days after its credit
 // (controller.RunCryptoPaymentUnlink).
 const cryptoPaymentUnlinkInterval = 1 * time.Hour
 
 // A taskworker that starts runs the unlink job this soon, whenever the
 // pending run was due: the first run of a build that unlinks at the credit
-// clears the links the builds before it kept.
+// clears the links an older build's credits kept of payments whose refund
+// code was shown.
 const cryptoPaymentUnlinkStartDelay = 1 * time.Minute
 
 // The longest a chain waits while its coin's daemon is not configured.

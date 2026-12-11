@@ -25,8 +25,8 @@ package model
 // purchase event base, a data pack's balance a purchase token. That id is an
 // HMAC under the server's pepper (password.yml) of the payment's refund secret,
 // which only its buyer's refund code carries once it is credited
-// (cryptoRefundPointer), or, for a payment made before refund codes, of the
-// payment's id (cryptoUnlinkPointer, below), so a refund finds exactly what
+// (cryptoRefundPointer), or, for a payment with no refund code (its client
+// did not show one, or it was made before them), of the payment's id (cryptoUnlinkPointer, below), so a refund finds exactly what
 // that payment bought, and nobody who reads only the database can tie it to
 // the payment. Payments unlinked before the pointer have random ids, which
 // nothing can find again: their refund ends nothing and says so.
@@ -114,7 +114,7 @@ const (
 )
 
 // The id the unlinks write in place of a payment's own on one thing it bought,
-// for a payment made before refund codes: HMAC-SHA256 of the purpose and the
+// for a payment with no refund code: HMAC-SHA256 of the purpose and the
 // payment's id under the server's pepper, truncated to an id. Deterministic,
 // so a refund computes it again; keyed, so the database alone does not. A
 // payment with a refund secret uses cryptoRefundPointer instead, which the
@@ -151,7 +151,7 @@ func CryptoPaymentUnlinkedPurchaseEventId(intentId server.Id) string {
 }
 
 // The purchase event base the unlink gives the codes of the gift order a
-// crypto invoice made before refund codes paid (unlinkGiftOrderPaymentInTx),
+// crypto invoice with no refund code paid (unlinkGiftOrderPaymentInTx),
 // which the order takes as its own.
 func CryptoPaymentUnlinkedGiftPurchaseEventBase(intentId server.Id) string {
 	return cryptoUnlinkedPurchasePrefix + cryptoUnlinkPointer(cryptoUnlinkPointerGift, intentId.String()).String()

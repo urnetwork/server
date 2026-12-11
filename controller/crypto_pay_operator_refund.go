@@ -10,17 +10,19 @@ package controller
 //   - a payment by its refund code (--refund-code), the value its buyer
 //     received with the invoice and presents to claim a refund
 //     (model/crypto_payment_refund_model.go): a crypto invoice or a payment of
-//     the old Solana Pay endpoints that its credit unlinked from the account
-//     it paid for. The code's keyed hash finds the payment, and the pointers
+//     the old Solana Pay endpoints made with shows_refund_code, which its
+//     credit unlinked from the account it paid for. The code's keyed hash finds the payment, and the pointers
 //     it derives find exactly what the payment bought and nothing else, never
 //     by network or amount. It is the only way to what such a payment bought:
 //     nothing the server keeps derives it;
-//   - a crypto invoice (--intent) made before refund codes: linked to its
-//     network, or unlinked, through the invoice's old unlink pointer, keyed
-//     by its id (model crypto_payment_return_model.go). An invoice that keeps
-//     a refund hash is refused here: its refund needs its code;
-//   - a payment of the old Solana Pay endpoints (--reference) made before
-//     refund codes: POST /solana/payment-intent (a plan, its renewal keyed by
+//   - a crypto invoice (--intent) with no refund code: one whose client did
+//     not show it (shows_refund_code), or made before refund codes, linked to
+//     its network, or unlinked 30 days after its credit, through the
+//     invoice's old unlink pointer, keyed by its id (model
+//     crypto_payment_return_model.go). An invoice that keeps a refund hash is
+//     refused here: its refund needs its code;
+//   - a payment of the old Solana Pay endpoints (--reference) with no refund
+//     code, the same way: POST /solana/payment-intent (a plan, its renewal keyed by
 //     the reference, or by the signature for the credits of 2025-09-06 to
 //     2025-09-09) and POST /pay/data/solana-intent (a data pack, its balance
 //     keyed by the reference as its purchase token), linked or unlinked.

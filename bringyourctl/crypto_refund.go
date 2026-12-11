@@ -2,8 +2,9 @@
 // owner decision 3, 2026-12-10: "Add them"): records the owner's refund of a
 // crypto purchase and ends what it bought that still runs: a payment by the
 // refund code its buyer presents (--refund-code), which is the only way to
-// what a payment unlinked at its credit bought, or, made before refund codes,
-// a crypto invoice (--intent) or a payment of the old Solana Pay endpoints
+// what a payment unlinked at its credit bought, or, for a payment with no
+// refund code (its client did not show one, or it was made before them), a
+// crypto invoice (--intent) or a payment of the old Solana Pay endpoints
 // (--reference). It records the refund whether what the payment bought still
 // runs or is over already. The coins are the owner's to send by hand; a
 // refund starts only when the customer asks (owner, 2026-11-11).

@@ -269,8 +269,9 @@ var errCryptoRefundGiftFinalSale = fmt.Errorf("%w; no refund was recorded", mode
 // A credit of a refunded invoice: its coins went back.
 var errCryptoCreditRefunded = errors.New("the invoice was refunded: its coins went back, so it is never credited again")
 
-// CryptoOperatorRefund refunds a credited invoice made before refund codes at
-// once, linked or unlinked, whether what it bought still runs or not: the
+// CryptoOperatorRefund refunds a credited invoice with no refund code (its
+// client did not show one, or it was made before them) at once, linked or
+// unlinked, whether what it bought still runs or not: the
 // refund's plan (CryptoOperatorPlanRefund), then its commit with the plan's
 // own digest (CryptoOperatorCommitRefund). It records the refund (with the
 // address the coins go to) as a reconciliation event, once: refunded_at is the

@@ -64,6 +64,12 @@ type PayDataSolanaIntentArgs struct {
 	// the Solana Pay reference the client generated (a base58 public key). It is
 	// also the transfer memo for a payment sent by hand.
 	Reference string `json:"reference"`
+	// true from a client that shows the payment's refund code to its buyer
+	// (refund_code): only then does the intent get one, and only then is the
+	// payment unlinked from the network at its credit. Absent or false, it
+	// stays linked until the 30-day unlink, as before refund codes, and an
+	// operator refunds it by its reference
+	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
 type PayDataSolanaIntentResult struct {
@@ -87,7 +93,8 @@ type PayDataSolanaIntentResult struct {
 	// refund once it is paid, which names no account: the credit unlinks the
 	// payment from the network and keeps only the code's keyed hash
 	// (model/crypto_payment_refund_model.go), so the server cannot show it
-	// again. Older clients ignore it
+	// again. Only for an intent made with shows_refund_code; left out for any
+	// other. Older clients ignore it
 	RefundCode string                `json:"refund_code,omitempty"`
 	Error      *PayDataCheckoutError `json:"error,omitempty"`
 }
@@ -190,10 +197,10 @@ func PayDataSolanaIntent(
 
 	// the quote carries a reserved sub-cent suffix, so a payment sent without
 	// the memo is still identified by its exact amount; the refund code is the
-	// buyer's, and the credit keeps only its keyed hash
-	// (model/crypto_payment_refund_model.go)
+	// buyer's, made only when the client shows it, and the credit then keeps
+	// only its keyed hash (model/crypto_payment_refund_model.go)
 	expiresAt := server.NowUtc().Add(payDataSolanaIntentDuration)
-	refundSecret := model.NewCryptoRefundSecret()
+	refundSecret := cryptoNewRefundSecret(args.ShowsRefundCode)
 	amountUsd, err := model.CreateSolanaPaymentIntentWithRefundSecret(
 		clientSession.Ctx,
 		reference,
@@ -213,7 +220,7 @@ func PayDataSolanaIntent(
 	}
 
 	// never the network beside the reference, which the payment puts on the
-	// chain: the credit unlinks the two
+	// chain: a log line must not link the two
 	glog.Infof(
 		"[paydata]solana intent %s: %s, %.6f USDC\n",
 		reference, itemId, amountUsd,
@@ -493,14 +500,16 @@ func solanaCreditDataPackInTx(
 	model.AddTransferBalanceInTx(clientSession.Ctx, tx, transferBalance)
 	// keyed by the balance the network holds, never by the reference
 	addDataAppliedNoteInTx(clientSession.Ctx, tx, networkId, byteCount, model.CryptoDataAppliedNoteKey(transferBalance.BalanceId))
-	// unlinked at the credit, in its transaction: the balance's purchase token
-	// becomes an id only the buyer's refund code derives, and the intent
-	// forgets the network (owner, 2026-12-10)
-	solanaCreditUnlinkInTx(tx, clientSession.Ctx, paymentSearchResult.PaymentReference)
+	// unlinked at the credit, in its transaction, when its client showed the
+	// refund code: the balance's purchase token becomes an id only the
+	// buyer's refund code derives, and the intent forgets the network (owner,
+	// 2026-12-10). Else it stays linked until the 30-day unlink, as before
+	// refund codes
+	unlinked := solanaCreditUnlinkInTx(tx, clientSession.Ctx, paymentSearchResult.PaymentReference)
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount)
+		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount, unlinked)
 	})
 	return true, nil
 }
