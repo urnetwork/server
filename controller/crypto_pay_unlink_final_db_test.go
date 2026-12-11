@@ -269,3 +269,35 @@ func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
 		connect.AssertEqual(t, balances[0].NetRevenue != model.UsdToNanoCents(pack.AmountUsd), true)
 	})
 }
+
+// A credit racing the 30-day unlink of an invoice never credited, which read
+// the invoice before the unlink forgot its network, credits nothing: its
+// one-shot no longer takes an account's invoice without its network, so no
+// renewal is written under the invoice's id, which no unlink would rename.
+func TestCryptoCreditAfterTheUnlinkOfAnInvoiceNeverCreditedMakesNothing(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, taskSession := cryptoUnlinkTestRail(t, ctx)
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinkrace")
+		stale := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 901)
+		receipt := cryptoDbReceipt(t, ctx, stale, "tx-unlink-race", stale.AmountAtomic, 2)
+
+		// 30 days on, the unlink forgets the invoice never credited
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = $2 WHERE intent_id = $1`, stale.IntentId, server.NowUtc().Add(-721*time.Hour))
+		result, err := RunCryptoPaymentUnlink(taskSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 1)
+
+		// a credit that read it before
+		credited, err := cryptoCreditIntent(clientSession, stale, &cryptoCredit{
+			usdNanoCents: stale.PriceUsdNanoCents,
+			receipts:     []model.CryptoPaymentReceiptKey{receipt.Key()},
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, credited, false)
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, stale.IntentId).CreditedAt, (*time.Time)(nil))
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM subscription_renewal WHERE transaction_id = $1`, stale.IntentId.String()), 0)
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
+	})
+}

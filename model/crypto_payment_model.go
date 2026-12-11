@@ -977,7 +977,13 @@ func ExtendSolanaCryptoPaymentIntent(ctx context.Context, intentId server.Id, re
 // UPDATE blocks on the row lock, re-evaluates `credited_at IS NULL` after the
 // first commits, and affects zero rows -- so a scanner run racing a reconcile
 // credit of the same invoice credits exactly once, and a void that commits
-// first wins over a credit (mmm/ZCASH-CONTRACT.md §3.13.12).
+// first wins over a credit (mmm/ZCASH-CONTRACT.md §3.13.12). An invoice
+// delivered to an account or a network that the 30-day unlink of invoices
+// never credited forgot is not credited either, even by a caller that read it
+// before: its credit would write a renewal named by the invoice that no
+// unlink renames (F6 of the second review); the payment is then held as
+// unlinked, for an operator. A code invoice still credits: its buyer reads
+// its code with the status token.
 func MarkCryptoPaymentIntentCreditedInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -991,10 +997,12 @@ func MarkCryptoPaymentIntentCreditedInTx(
 			UPDATE crypto_payment_intent
 			SET credited_at = $2, credited_usd_nano_cents = $3
 			WHERE intent_id = $1 AND credited_at IS NULL AND voided_at IS NULL
+			  AND (delivery = $4 OR network_id IS NOT NULL)
 		`,
 		intentId,
 		creditedAt,
 		creditedUsdNanoCents,
+		CryptoDeliveryCode,
 	))
 	return tag.RowsAffected() == 1
 }
