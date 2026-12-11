@@ -16,10 +16,10 @@ The owner's decisions:
   X25519 from clients without it, counted by `urnetwork_proxy_openvpn_key_exchanges`. Not
   chosen: X25519MLKEM768 only, which OpenVPN Connect for Windows 3.9, every OpenSSL 3.0
   build and mbedTLS routers cannot make; and a per-profile post-quantum-only switch.
-- The CA key on the edges (2026-12-10), option A of two: accept for launch that
-  `openvpn_issuer.yml` reaches every edge with the vault sync, documented here (Ops), and
-  narrow the proxy's vault mount later (Follow-up). Not chosen: an api-only vault path for
-  the CA key before launch.
+- The CA key on the edges (owner decision 22, 2026-12-10), option A of two: accept for
+  launch that `openvpn_issuer.yml` reaches every edge with the vault sync, documented here
+  (Ops), and narrow the proxy's vault mount later (Follow-up). Not chosen: an api-only
+  vault path for the CA key before launch.
 
 The api is specified for the ur.io/app UI in `~/Library/Caches/sidecar-6d/par/openvpn/API.md`.
 
@@ -150,8 +150,10 @@ What to add:
 5. **proxy.yml** (edited by hand): each block's `ovpn: <external port>` beside its `wg`, the
    same port on every host. The api reads it at start.
 6. **DNS and certificates**: none new; profiles name the proxy host as WireGuard configs do.
-7. **Monitoring**: the proxy dashboard has no OpenVPN panels yet. The bridge's metrics are
-   `urnetwork_proxy_openvpn_*`, and `urnetwork_proxy_client_removed_openvpn_session_ends_total`.
+7. **Monitoring**: the proxy dashboard (`grafana/dashboards/proxy.json`) has an OpenVPN row:
+   sessions and profiles, session events, refusals by reason, data packets, the TLS suites,
+   and the key exchange split with the post-quantum share over 24 hours. The removal row
+   counts the sessions a client's removal ended, and the Pro features row names OpenVPN.
 
 The order:
 
@@ -172,11 +174,10 @@ The order:
 
 ## Follow-up
 
-1. **Narrow the proxy's vault mount** (the owner's decision, 2026-12-10): warp mounts the
+1. **Narrow the proxy's vault mount** (owner decision 22, 2026-12-10): warp mounts the
    proxy only the vault files it reads, so `openvpn_issuer.yml` no longer sits beside the
    proxy on the edges. Until then the proxy can read the CA key on every edge, as accepted
    for launch (Ops, item 2).
 2. **At the rebase onto the privacy NAT**: rebuild `TestOpenVpnTrafficGoesThroughTheDeviceNat`
    on the landing's test device, and have `newOvpnTunnelAddrs` skip any address
    `connect.IsTunnelNatAddress` names (The privacy NAT, points 2 and 4).
-3. **Dashboards**: OpenVPN panels on the proxy dashboard, from `urnetwork_proxy_openvpn_*`.
