@@ -130,19 +130,38 @@ func NetworkCreate(
 			)
 		}
 
-		byJwt, err := session.ParseByJwt(clientSession.Ctx, *(result.Network.ByJwt))
-		if err == nil {
-			AccountPreferencesSet(
-				&model.AccountPreferencesSetArgs{
-					ProductUpdates: productUpdates,
-				},
-				clientSession.WithByJwt(byJwt),
-			)
+		// the product-updates sync mirrors the account's email logins to the
+		// lists (SyncProductUpdatesForUser). A new account without one, a
+		// wallet or seed-phrase sign-up, has nothing to mirror: its preference
+		// is written above, and a product-updates address it confirms later
+		// queues its own sync.
+		if networkCreateHasEmailLogin(result) {
+			byJwt, err := session.ParseByJwt(clientSession.Ctx, *(result.Network.ByJwt))
+			if err == nil {
+				AccountPreferencesSet(
+					&model.AccountPreferencesSetArgs{
+						ProductUpdates: productUpdates,
+					},
+					clientSession.WithByJwt(byJwt),
+				)
+			}
 		}
 
 	}
 
 	return result, nil
+}
+
+// networkCreateHasEmailLogin reports whether a signed-in sign-up's account has
+// an email login, the only login the product-updates sync mirrors
+// (model.GetProductUpdateUserEmailsForUser). A new account has one login: its
+// sign-up's.
+func networkCreateHasEmailLogin(result *model.NetworkCreateResult) bool {
+	if result.UserAuth == nil {
+		return false
+	}
+	_, userAuthType := model.NormalUserAuthV1(result.UserAuth)
+	return userAuthType == model.UserAuthTypeEmail
 }
 
 // recordNetworkCreateMailContextPostPrimary keeps what a committed sign-up
