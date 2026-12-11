@@ -1855,7 +1855,9 @@ type CryptoPaymentWatchedAddress struct {
 // The invoice addresses of a per-address coin (ETH, SOL) its scanner reads
 // every scan or often: open invoices, invoices with a receipt still in the
 // mempool or not yet confirmed, and invoices that expired, were credited or
-// were voided after watchSince. Hot first, newest first, at most limit. Every
+// were voided after watchSince; a credited invoice also once it is unlinked,
+// whose credit's time is its day, through the day after (a second payment's
+// webhook hint can be lost). Hot first, newest first, at most limit. Every
 // other address an invoice was given is read by the scan's sweep
 // (ListCryptoAddressesToSweepInConn). Reuse the caller's PostgreSQL session;
 // nil selects the outer acquisition boundary.
@@ -1890,10 +1892,12 @@ func ListCryptoPaymentWatchedAddressesInConn(
 					FROM crypto_payment_intent intent
 					WHERE intent.asset = $1
 					  AND intent.address_index IS NOT NULL
-					  AND intent.unlinked_at IS NULL
+					  AND (intent.unlinked_at IS NULL OR intent.credited_at IS NOT NULL)
 					  AND (
 						(intent.credited_at IS NULL AND intent.voided_at IS NULL AND $3 < intent.expires_at)
 						OR $3 < intent.credited_at
+						-- unlinked once final, its credit's time is its day
+						OR (intent.unlinked_at IS NOT NULL AND $3 < intent.credited_at + interval '1 day')
 						OR $3 < intent.voided_at
 						OR EXISTS (
 							SELECT 1 FROM crypto_payment_receipt receipt

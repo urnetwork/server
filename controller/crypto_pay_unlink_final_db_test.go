@@ -301,3 +301,29 @@ func TestCryptoCreditAfterTheUnlinkOfAnInvoiceNeverCreditedMakesNothing(t *testi
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
 	})
 }
+
+// A per-address coin's invoice, credited and unlinked once final, stays in
+// the scanner's warm watch tier through the day after its credit, as a
+// credited invoice still linked does, so a second payment whose webhook hint
+// was lost is still read: the unlink keeps its credit's time only as its day.
+func TestCryptoWatchKeepsAnUnlinkedCreditedInvoice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
+		networkId, _, _ := cryptoDbTestNetwork(t, ctx, "unlinkwatch")
+		intent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetEth, &networkId, model.SolanaPlanYearly, 40, 811)
+		cryptoDbExec(ctx, `
+			UPDATE crypto_payment_intent
+			SET credited_at = date_trunc('day', now() AT TIME ZONE 'UTC'), unlinked_at = date_trunc('day', now() AT TIME ZONE 'UTC'), network_id = NULL
+			WHERE intent_id = $1
+		`, intent.IntentId)
+		now := server.NowUtc()
+		found := false
+		for _, watched := range model.ListCryptoPaymentWatchedAddressesInConn(nil, ctx, model.CryptoAssetEth, now, now.Add(-24*time.Hour), 100) {
+			if watched.IntentId == intent.IntentId {
+				found = true
+			}
+		}
+		connect.AssertEqual(t, found, true)
+	})
+}
