@@ -284,14 +284,14 @@ func newPlayCancelFake(t *testing.T) *playCancelFake {
 
 	previousBaseUrl := playPublisherApiBaseUrl
 	previousPackageName := playPackageNameFunc
-	previousAuthHeader := playAuthHeaderFunc
+	previousAuthorization := playAuthorizationFunc
 	playPublisherApiBaseUrl = testServer.URL
 	playPackageNameFunc = func() string { return "synthetic.package" }
-	playAuthHeaderFunc = func(ctx context.Context, header http.Header) {}
+	playAuthorizationFunc = func(ctx context.Context) (string, error) { return "Bearer test-token", nil }
 	t.Cleanup(func() {
 		playPublisherApiBaseUrl = previousBaseUrl
 		playPackageNameFunc = previousPackageName
-		playAuthHeaderFunc = previousAuthHeader
+		playAuthorizationFunc = previousAuthorization
 		testServer.Close()
 	})
 	return fake

@@ -290,7 +290,7 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 			continue
 		}
 
-		_, err = server.HttpPostRequireStatusOk[[]byte](
+		_, err = playApiPost(
 			ctx,
 			playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
 			&playCancelSubscriptionRequest{
@@ -298,12 +298,7 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 					CancellationType: playCancellationTypeDeveloperStopPayments,
 				},
 			},
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			func(response *http.Response, responseBodyBytes []byte) ([]byte, error) {
-				return responseBodyBytes, nil
-			},
+			playApiRawBody,
 		)
 		if err != nil {
 			return fmt.Errorf("cancel Google Play subscription: %w", err)

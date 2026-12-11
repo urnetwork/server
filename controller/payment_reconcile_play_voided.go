@@ -324,14 +324,7 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			page, err := paymentReconcileStoreCall(self, store, func() (*playVoidedPurchaseList, error) {
-				return server.HttpGetRequireStatusOk[*playVoidedPurchaseList](
-					ctx,
-					listUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*playVoidedPurchaseList],
-				)
+				return playApiGet(ctx, listUrl, server.ResponseJsonObject[*playVoidedPurchaseList])
 			})
 			if err != nil {
 				self.record(

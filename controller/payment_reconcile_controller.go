@@ -311,9 +311,8 @@ func appleGetSubscriptionStatuses(
 }
 
 // appleServerApiAuthHeaderFunc signs the ES256 client JWT the App Store
-// Server API requires. Mirrors playAuthHeaderFunc: on signing failure the
-// header is simply absent and Apple answers 401, which surfaces as an error
-// event. Replaceable by tests.
+// Server API requires. On signing failure the header is simply absent and
+// Apple answers 401, which surfaces as an error event. Replaceable by tests.
 var appleServerApiAuthHeaderFunc = func(ctx context.Context, header http.Header) {
 	creds := appleReconcileCredentialsFunc()
 	if creds == nil {

@@ -960,14 +960,7 @@ func playAcknowledgeSubscription(
 		rtdnMessage.SubscriptionNotification.SubscriptionId,
 		rtdnMessage.SubscriptionNotification.PurchaseToken,
 	)
-	_, err := server.HttpPostRawRequireStatusOk(
-		ctx,
-		url,
-		[]byte{},
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-	)
+	_, err := playApiPost(ctx, url, []byte{}, playApiRawBody)
 	if err != nil {
 		glog.Errorf(
 			"[sub]play acknowledge failed for token %s: %s\n",
@@ -1133,7 +1126,6 @@ const playRtdnNotificationTypeRevoked = 12
 var playPublisherApiBaseUrl = "https://androidpublisher.googleapis.com"
 var playPackageNameFunc = playPackageName
 var playSkusFunc = func() map[string]*Sku { return playSkus() }
-var playAuthHeaderFunc = playAuthHeader
 
 // The onboarding trial outcome writers the webhook calls. Replaceable only by
 // the hermetic Play webhook tests, which record the outcome instead of reading
