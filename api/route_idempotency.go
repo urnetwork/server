@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/urnetwork/server/router"
 )
 
@@ -47,6 +49,112 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 			Settings: router.DefaultDurableIdempotencySettings(),
 		}
 	},
+
+	// group A: messages and codes (route_idempotency_messages_db_test.go).
+	// Every run of these sends an email, a text or a Slack post, or mints a
+	// code, and none of those providers takes an idempotency key: the record
+	// is the only guard against a second send. A send that fails or times out
+	// still ends in a 200 answer (a send_failed code, or the addresses a
+	// disconnect code did reach), which the record keeps, so a repeat does not
+	// send again. The exception is password-reset asked without result_errors,
+	// as verify-send: it answers 502, which gives the key back, and its repeat
+	// sends again, as before the key. A Slack post follows the answer, so its
+	// outcome never reaches the record. Each entry says what a second
+	// operation does, under a new key or none; the model keeps its invariants
+	// then too.
+
+	// mails or texts a password reset code, and voids the code sent before
+	// it. A second operation mails a second code, which voids the first, and
+	// spends a second of the address's daily code sends.
+	"POST /auth/password-reset": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeRoute,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a verified account: a new session and its token. An unverified one: a
+	// verification code mailed or texted, which voids the code before it. The
+	// body holds the password and the answer a session token, so the body is
+	// folded into the record key and the answer kept briefly
+	// (routeIdempotencySecretBodies). A second operation starts a second
+	// session, under the network's session cap, or mails a second code, which
+	// voids the first.
+	"POST /auth/login-with-password": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:                  router.RedisIdempotencyStore(),
+			Scope:                  router.IdempotencyScopeRoute,
+			FingerprintInRecordKey: true,
+			Settings:               router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// mails a code to the current and the new email, voids the codes of the
+	// change before it, owes a security notice, and spends one of the
+	// account's three changes a day. A second operation is a second change: it
+	// replaces the first, whose codes stop working, owes a second notice and
+	// spends a second change.
+	"POST /auth/email-change": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// mails the payout wallet disconnect code to every sign-in email, voids
+	// the code before it, and spends one of five codes a day. A second
+	// operation mails a second code, which voids the first, and spends a
+	// second code.
+	"POST /sn/wallet/disconnect-code": func() *router.IdempotencyPolicy {
+		settings := router.DefaultIdempotencySettings()
+		// one send after another to as many as 8 sign-in emails
+		// (model securityNoticeMaxRecipients), each bounded by the default 15 s
+		// send timeout (controller DefaultAccountMessageSendTimeout): two
+		// minutes when every send times out, which the claim outlasts
+		settings.ClaimTimeout = 3 * time.Minute
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: settings,
+		}
+	},
+	// mints a bearer auth code; an answer lost leaves a live code nobody
+	// holds, counted against the network's 500 active codes. A second
+	// operation mints a second code, within the 500.
+	"POST /auth/code-create": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// stores a sales lead and posts it to the sales Slack channel. A second
+	// operation is a second lead, stored and posted.
+	"POST /services/contact-sales": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeRoute,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// posts a Friends of the Network application to the sales Slack channel.
+	// A second operation is a second application, posted again.
+	"POST /friends/apply": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeRoute,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// stores a feedback, whose id names the log upload that follows it. A
+	// second operation is a second feedback, with an id of its own.
+	"POST /feedback/send-feedback": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// end of group A
 }
 
 // The public routes whose handler reads a credential when one is sent

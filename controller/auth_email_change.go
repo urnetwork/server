@@ -204,8 +204,10 @@ func authEmailChange(args *AuthEmailChangeArgs, clientSession *session.ClientSes
 			if glog.V(1) {
 				glog.Infof("[auth]email change code send failed: %s\n", err)
 			}
-			// both codes are needed: without one the change cannot complete
-			model.CancelEmailChange(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId)
+			// both codes are needed: without one the change cannot complete.
+			// Only this request's change ends: a later request may have
+			// replaced it while this one sent.
+			model.CancelStartedEmailChange(clientSession.Ctx, clientSession.ByJwt.UserId, start)
 			return &AuthEmailChangeResult{Error: &AuthEmailChangeError{Code: AuthEmailChangeErrorCodeSendFailed, Message: authEmailChangeSendFailedMessage}}, nil
 		}
 	}
