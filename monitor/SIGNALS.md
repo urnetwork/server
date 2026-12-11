@@ -20281,6 +20281,51 @@ controller regressions distinguish missing mode, missing secret, missing
 companion origin, healthy signed allocation and insufficient credit while
 checking unchanged wire results and reservations.
 
+`urnetwork_connect_contract_create_requests_total{result}` counts the
+CreateContract requests that carry a request id (`CreateContract.request_id`,
+controller/connect_contract_create_request.go) by what the id's Redis record
+did. A client keeps one id per contract need, for the transport's resends and
+its retries after no answer, and the platform creates once per id. Its ten
+initialized cells are:
+
+- `claimed`: the request held the id and created under it.
+- `repeat`: answered with the contract the id created, signed again; nothing
+  was escrowed or written. It completes as `contract_reply` in
+  `urnetwork_contract_creation_completed_total`, though it created nothing. A
+  repeat whose destination no longer provides the contract's mode is refused
+  `NoPermission`, as a new request would be, and is also counted as that
+  rejection.
+- `in_progress`: another copy still held the id when the 2-second wait ended,
+  or the record became unavailable during the wait. It was answered with a
+  result that has neither contract nor error, which asks again with the same
+  id, and created nothing.
+- `conflict`: the id named other request content and was refused `Invalid`.
+- `unrecorded`: the record was off, unreadable or unavailable at the claim,
+  so the request created without one, as before the id.
+- `malformed`: an id that is not 16 bytes; created without a record.
+- `recorded` and `record_failed`: the write of a created contract's record.
+- `released` and `release_failed`: a claim given back without a contract.
+
+`in_progress` and `conflict` answers are not rejections:
+`urnetwork_connect_contract_rejections_total` counts neither under any cause.
+Their calls still complete as `protocol_reject` in
+`urnetwork_contract_creation_completed_total`, the outcome of an answer
+without a contract, so that outcome includes these two cells and the
+rejection total does not.
+
+Read it against its own cells. `repeat` against `claimed` is the share of
+contract requests that would have escrowed a second contract before the id.
+`unrecorded` and `record_failed` should stay near zero: each lets a later copy
+of its id create a second contract, as before the id, because the record
+fails open. `release_failed` should too: it holds an id that created nothing
+until its 20-second claim ends, and its repeats are answered in progress until
+then. A sustained rise in any of them points at the Redis record rather than
+at contract creation. `in_progress` rises when resends arrive while creations
+run past the wait; it creates nothing. `conflict` above zero is a client that
+reused an id for other content. Clients from before the id send none and are
+not counted. No id enters a label. An executable without the collector is
+unavailable, not zero.
+
 A data-only URL probe also exposes an owner-local write-admission witness.
 `local_transport_admission` means a real writer is pending or refused its local
 route handoff and no application frame has ever been admitted by that tunnel.
