@@ -470,7 +470,6 @@ func TestOnboardingClicksSentTogetherDrawOneCode(t *testing.T) {
 				NetworkId:  fixture.networkId,
 				CreatedAt:  now.Add(-7 * 24 * time.Hour),
 				Email:      true,
-				TimeZone:   "UTC",
 				Platform:   "ios",
 				Path:       onboarding.PathB,
 				NextStep:   onboarding.StepE5,
