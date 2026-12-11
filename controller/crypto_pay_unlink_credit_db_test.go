@@ -478,13 +478,15 @@ func (self *cryptoUnlinkTestPayments) redeemCode(t testing.TB, ctx context.Conte
 	self.values.addNetwork(t, ctx, redeemNetworkId, redeemEmail)
 }
 
-// After its credit no row links a crypto payment, its address or its
-// transactions to the account it paid for, for every coin path and delivery:
+// Once credited and final, no row links a crypto payment whose client showed
+// the refund code, its address or its transactions to the account it paid
+// for, for every coin path and delivery:
 // a plan, a data pack, a data code once redeemed, USDC through Helius, the old
 // Solana Pay endpoints' plan and data pack, and a gift order. Nothing holds an
 // id the server could derive from the payment alone, and each payment keeps
-// only its refund hash, its amounts and its day. What the payments bought
-// stays: Pro, the data, the code and the gift order's cards.
+// only its refund hash, its amounts and its day: every time on a row that
+// names it is a day, and no account's revenue is its own amount. What the
+// payments bought stays: Pro, the data, the code and the gift order's cards.
 func TestCryptoCreditLeavesNoLinkToTheAccount(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -546,6 +548,22 @@ func TestCryptoCreditLeavesNoLinkToTheAccount(t *testing.T) {
 			connect.AssertEqual(t, *intent.CreditedUsdNanoCents, intent.PriceUsdNanoCents)
 			connect.AssertEqual(t, 0 < intent.AmountAtomic, true)
 		}
+		// and only days: no exact time on a row that names a payment is left
+		// to join with what it bought
+		for _, intentId := range []server.Id{payments.planIntentId, payments.packIntentId, payments.codeIntentId, payments.usdcIntentId, payments.giftIntentId} {
+			connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `
+				SELECT count(*) FROM crypto_payment_receipt
+				WHERE intent_id = $1 AND (
+					first_seen_at <> date_trunc('day', first_seen_at) OR confirmed_at <> date_trunc('day', confirmed_at)
+					OR final_at <> date_trunc('day', final_at) OR update_time <> date_trunc('day', update_time)
+				)
+			`, intentId), 0)
+			connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM crypto_payment_intent WHERE intent_id = $1 AND rate_sources::text LIKE '%fetched_at%'`, intentId), 0)
+		}
+		// and no revenue of an account is a payment's own amount: the old
+		// endpoints' are whole cents, not their quotes' unique amounts
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM subscription_renewal WHERE market = $1 AND net_revenue_nano_cents % 10000000 <> 0`, model.SubscriptionMarketSolana), 0)
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM transfer_balance WHERE network_id = $1 AND NOT pro AND net_revenue_nano_cents % 10000000 <> 0`, payments.oldPackNetworkId), 0)
 		for reference, refundCode := range map[string]string{
 			payments.oldPlanReference: payments.oldPlanRefundCode,
 			payments.oldPackReference: payments.oldPackRefundCode,
