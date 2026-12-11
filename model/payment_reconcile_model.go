@@ -72,8 +72,20 @@ const (
 	// a dispute was opened -- the funds are withdrawn, treated like a refund
 	PaymentReconcileActionDisputed = "disputed"
 	// a dispute closed in our favor -- the funds are back. details say whether
-	// the window its clawback cut was restored, and if not, why
+	// the window its clawback cut was restored, and if not, why, and which
+	// path found the close (source: the webhook, or the reconcile's
+	// won-dispute pass when the webhook was missed)
 	PaymentReconcileActionDisputeWon = "dispute_won"
+	// The payment reconciliation's won-dispute pass read a clawed-back
+	// dispute's close that gives nothing back (lost, or another terminal
+	// status that is not won): the clawback stands. Evidence is the dispute;
+	// details carry its status and charge. Written once per dispute
+	// (controller payment_reconcile_stripe_dispute_won.go), so the pass reads
+	// it no more (model.ListStripeDisputeClawbacksAwaitingCloseInConn).
+	PaymentReconcileActionDisputeClosed = "dispute_closed"
+	// A dry run of the won-dispute pass read a clawed-back dispute won and
+	// would give back what its clawback took; nothing was written.
+	PaymentReconcileActionWouldRestore = "would_restore"
 	// a store revoked an entitlement (Apple REFUND/REVOKE, Play
 	// SUBSCRIPTION_REVOKED) and the entitlement was ended
 	PaymentReconcileActionRevoked = "revoked"
@@ -1074,6 +1086,14 @@ func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disp
 // The outer transaction must use OptNoRetry: an ownership refusal aborts it with
 // its ledger receipt, so Stripe redelivers. ErrPaymentNetworkNotFound for a deleted
 // network, which writes nothing.
+//
+// The Pro cycle the clawback ended with the period comes back only while the
+// chain has not moved on (proCycleNotMovedOnSql): when a later cycle started
+// since, such as the first cycle of a make-good the clawback slid up to the
+// cut, that grant covers the month, and restoring this one beside it granted
+// the month twice. A make-good the restored window now overlaps moves back
+// after it (restackMakeGoodsAfterRestoreInTx): the network gets exactly the
+// paid time and the make-good.
 func RestoreDisputedStripeEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1147,7 +1167,8 @@ func RestoreDisputedStripeEntitlementInTx(
 		}
 	})
 	// the Pro cycle the clawback ended with the period
-	// (endReconciledEntitlementInTx), whose grant comes back to its cycle's end
+	// (endReconciledEntitlementInTx), whose grant comes back to its cycle's end,
+	// unless a later cycle started since
 	cycleBalanceIds := []server.Id{}
 	result, err = tx.Query(
 		ctx,
@@ -1158,6 +1179,7 @@ func RestoreDisputedStripeEntitlementInTx(
 		WHERE cycle.network_id = $1
 		  AND cycle.ended_time IS NOT NULL
 		  AND balance.end_time = $2
+		  AND `+proCycleNotMovedOnSql+`
 		`,
 		networkId,
 		cutTime,
@@ -1225,6 +1247,8 @@ func RestoreDisputedStripeEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
+	// a make-good the clawback slid up to the cut overlaps the window again
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

@@ -397,10 +397,37 @@ func giftClawbackCycleBalanceIdsInTx(tx server.PgTx, ctx context.Context, clawba
 // since raises errTransferBalanceOwnershipBusy, rolling the refund back for
 // redelivery. Returns the networks whose Pro changed. Idempotent: every
 // predicate requires an end after now.
+//
+// A make-good stacked after a year the end cuts short slides up to close the
+// gap the end left before it, as the shared end core slides one
+// (payment_make_good_slide_model.go). Before, a gift year ended here, outside
+// that core, and a make-good stacked after it kept its start: the network was
+// out of Pro from the refund until then.
 func endGiftRenewalsInTx(tx server.PgTx, ctx context.Context, clawback *giftClawback, admitted []server.Id, now time.Time) (endedNetworkIds []server.Id) {
 	if len(clawback.codeIds) == 0 {
 		return nil
 	}
+	// read before the end cuts the years they were stacked after; a gift
+	// year's transaction id is its code's id
+	makeGoodStackedAfter := makeGoodStackedAfterInTx(tx, ctx, nil, SubscriptionMarketGift, clawback.codeIds, "", now)
+
+	endedNetworkIds, yearNetworkIds := endGiftYearsInTx(tx, ctx, clawback, admitted, now)
+
+	// after the end and its cycle grants, in the end's transaction
+	slices.SortFunc(yearNetworkIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	for _, networkId := range slices.Compact(yearNetworkIds) {
+		if stackedAfter, ok := makeGoodStackedAfter[networkId]; ok {
+			slideStackedMakeGoodsInTx(tx, ctx, networkId, stackedAfter, now)
+		}
+	}
+	return
+}
+
+// The end of endGiftRenewalsInTx: the years, then the running cycle grants.
+// Returns the networks whose Pro changed, and those whose year it ended.
+func endGiftYearsInTx(tx server.PgTx, ctx context.Context, clawback *giftClawback, admitted []server.Id, now time.Time) (endedNetworkIds []server.Id, yearNetworkIds []server.Id) {
 	result, err := tx.Query(
 		ctx,
 		`
@@ -425,6 +452,7 @@ func endGiftRenewalsInTx(tx server.PgTx, ctx context.Context, clawback *giftClaw
 			endedNetworkIds = append(endedNetworkIds, networkId)
 		}
 	})
+	yearNetworkIds = slices.Clone(endedNetworkIds)
 	if len(clawback.networkIds) == 0 {
 		return
 	}
@@ -533,7 +561,10 @@ const rebaseQueuedGiftYearsBatchSize = 1000
 // starts is granted. A network re-based has cover at `now`, so a second run
 // changes nothing; a network still covered keeps its queue. Returns the
 // networks re-based with the number of years each moved; their Pro cache is
-// refreshed.
+// refreshed. A make-good stacked after the years slides up behind them, in the
+// re-base's transaction (slideStackedMakeGoodsInTx): before, it kept its
+// start, and the network was out of Pro from the last year's new end until
+// then.
 func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[server.Id]int) {
 	rebased = map[server.Id]int{}
 	for _, networkId := range rebaseQueuedGiftYearCandidates(ctx, now) {
@@ -782,6 +813,9 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 
 		// the data of the cycle the first year now starts
 		GrantProCycleInTx(tx, ctx, networkId)
+		// a make-good stacked after the years slides up behind them: they
+		// moved up, and left a gap before it (payment_make_good_slide_model.go)
+		slideStackedMakeGoodsInTx(tx, ctx, networkId, years[0].startTime, now)
 		count = len(years)
 	}, server.TxReadCommitted, server.OptNoRetry())
 	return
