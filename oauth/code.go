@@ -340,12 +340,30 @@ func RotateRefreshToken(
 	clientId string,
 	requestedScopes []string,
 ) (refreshToken *RefreshToken, nextTokenStr string, returnErr error) {
+	return rotateRefreshToken(ctx, tokenStr, clientId, requestedScopes, nil)
+}
+
+// Rotates as RotateRefreshToken does, and asks replayRotation, when set, about
+// a rotated token its own client presents again before the family is revoked:
+// true answers errRefreshTokenReplayed and keeps the family, for an exact
+// resend of the request that rotated it (refresh_replay.go). It is asked
+// outside the transaction, which holds the token's row only while it is read.
+func rotateRefreshToken(
+	ctx context.Context,
+	tokenStr string,
+	clientId string,
+	requestedScopes []string,
+	replayRotation func(familyId server.Id, rotateTime time.Time) bool,
+) (refreshToken *RefreshToken, nextTokenStr string, returnErr error) {
 	tokenHashValue := tokenHash(tokenStr)
 
 	var (
 		familyId     server.Id
 		reuseFamily  bool
 		revokeFamily bool
+		// the rotation of a token its own client presented again, which
+		// replayRotation is asked about
+		replayRotateTime *time.Time
 	)
 
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -413,7 +431,11 @@ func RotateRefreshToken(
 		}
 
 		if rotateTime != nil || revokeTime != nil {
-			// reuse of a retired token: treat the family as compromised
+			// reuse of a retired token: treat the family as compromised,
+			// unless it is an exact resend of the request that rotated it
+			if rotateTime != nil && revokeTime == nil && storedClientId == clientId {
+				replayRotateTime = rotateTime
+			}
 			reuseFamily = true
 			returnErr = fmt.Errorf("%w: reused", ErrInvalidRefreshToken)
 			return
@@ -483,6 +505,9 @@ func RotateRefreshToken(
 		}
 	})
 
+	if reuseFamily && replayRotateTime != nil && replayRotation != nil && replayRotation(familyId, *replayRotateTime) {
+		return nil, "", errRefreshTokenReplayed
+	}
 	if reuseFamily || revokeFamily {
 		// outside the transaction above, which is rolling back its own row
 		RevokeRefreshTokenFamily(ctx, familyId)

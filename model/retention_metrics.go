@@ -35,6 +35,9 @@ const (
 	RetentionTableContractOriginLinger = "contract_origin_linger"
 	// the feedback log uploads' metadata (feedback_log_upload_model.go)
 	RetentionTableFeedbackLogUpload = "feedback_log_upload"
+	// the durable idempotency records past their expiry
+	// (http_idempotency_record_retention.go)
+	RetentionTableHttpIdempotencyRecord = "http_idempotency_record"
 )
 
 var retentionTables = []string{
@@ -56,6 +59,7 @@ var retentionTables = []string{
 	RetentionTableNetworkClientLocationReliability,
 	RetentionTableContractOriginLinger,
 	RetentionTableFeedbackLogUpload,
+	RetentionTableHttpIdempotencyRecord,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

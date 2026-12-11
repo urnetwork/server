@@ -267,7 +267,7 @@ func TestStripeDataPackCheckoutsLeavePaymentMethodsToTheDashboard(t *testing.T) 
 		// once the name has resolved (a database lookup)
 		label = fmt.Sprintf("signed out %s, for a named network", pack.itemId)
 		namedNetworkId := server.NewId()
-		checkoutUrl, _, errCode, errMessage := payDataStripeCheckout(payDataTarget{
+		checkoutUrl, _, errCode, errMessage := payDataStripeCheckout(context.Background(), payDataTarget{
 			ItemId:      pack.itemId,
 			ByteCount:   pack.byteCount,
 			NetworkId:   &namedNetworkId,

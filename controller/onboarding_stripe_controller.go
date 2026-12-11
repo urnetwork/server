@@ -49,6 +49,10 @@ const (
 	stripeMetadataPaymentSheet = "payment_sheet"
 	stripePaymentSheetPending  = "pending"
 	stripePaymentSheetAttached = "attached"
+	// the provider idempotency key a keyed sheet request made its
+	// subscription with (provider_idempotency.go): a run of that request
+	// again does not cancel the subscription Stripe then answers it with
+	stripeMetadataIdempotencyKey = "idempotency_key"
 )
 
 // The default Stripe API version for the sheet's ephemeral key; the mobile SDKs
@@ -404,9 +408,15 @@ func StripePaymentSheet(
 		return stripePaymentSheetError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
 	}
 
+	// a keyed request's subscription carries a key derived from the request's,
+	// so a run again under that key (its record lost) gets the same
+	// subscription rather than a second one (provider_idempotency.go)
+	subscriptionIdempotencyKey := providerIdempotencyKey(clientSession.Ctx, "subscription")
+
 	// a sheet the customer abandoned leaves a pending subscription behind; replace
-	// it rather than pile up another one
-	stripeCancelPendingPaymentSheetSubscriptions(customerId, networkId)
+	// it rather than pile up another one. Not the one this request made in an
+	// earlier run, which Stripe answers this run with.
+	stripeCancelPendingPaymentSheetSubscriptions(customerId, networkId, subscriptionIdempotencyKey)
 
 	couponId, offer := stripeOnboardingDiscount(clientSession, plan)
 	// the win-back offer: the monthly plan's first month, through the
@@ -427,6 +437,9 @@ func StripePaymentSheet(
 	}
 	if winbackOffer != nil {
 		metadata[stripeMetadataWinbackOffer] = winbackOffer.OfferId.String()
+	}
+	if subscriptionIdempotencyKey != "" {
+		metadata[stripeMetadataIdempotencyKey] = subscriptionIdempotencyKey
 	}
 	params := &stripe.SubscriptionParams{
 		Customer:        stripe.String(customerId),
@@ -463,6 +476,9 @@ func StripePaymentSheet(
 	} else if winbackOffer != nil {
 		params.Discounts = []*stripe.SubscriptionDiscountParams{{PromotionCode: stripe.String(winbackPromotionCodeId)}}
 	}
+	if subscriptionIdempotencyKey != "" {
+		params.SetIdempotencyKey(subscriptionIdempotencyKey)
+	}
 
 	sub, err := subscription.New(params)
 	if err != nil {
@@ -476,10 +492,12 @@ func StripePaymentSheet(
 	if stripeVersion == "" {
 		stripeVersion = stripeEphemeralKeyDefaultVersion
 	}
-	ek, err := ephemeralkey.New(&stripe.EphemeralKeyParams{
+	ekParams := &stripe.EphemeralKeyParams{
 		Customer:      stripe.String(customerId),
 		StripeVersion: stripe.String(stripeVersion),
-	})
+	}
+	stripeSetIdempotencyKey(clientSession.Ctx, ekParams, "ephemeral-key")
+	ek, err := ephemeralkey.New(ekParams)
 	if err != nil {
 		glog.Errorf("[stripe]payment sheet: ephemeral key: %s\n", err)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
@@ -539,9 +557,13 @@ func stripeCustomerIdForSession(clientSession *session.ClientSession) (string, e
 	if existing, _ := model.GetStripeCustomer(clientSession); existing != nil && *existing != "" {
 		return *existing, nil
 	}
-	created, err := customer.New(&stripe.CustomerParams{
+	params := &stripe.CustomerParams{
 		Metadata: map[string]string{stripeMetadataNetworkId: clientSession.ByJwt.NetworkId.String()},
-	})
+	}
+	// a keyed request's run again gets the same customer
+	// (provider_idempotency.go)
+	stripeSetIdempotencyKey(clientSession.Ctx, params, "customer")
+	created, err := customer.New(params)
 	if err != nil {
 		return "", err
 	}
@@ -555,8 +577,6 @@ func stripeCustomerIdForSession(clientSession *session.ClientSession) (string, e
 	return created.ID, nil
 }
 
-// stripeCancelPendingPaymentSheetSubscriptions cancels the customer's
-// subscriptions still waiting for a payment sheet to finish. Best effort.
 // shown when a network that already pays for Pro starts another purchase
 const stripeAlreadySubscribedMessage = "You already have an active Pro subscription, so no new payment was made. Manage your subscription from your account."
 
@@ -723,7 +743,9 @@ func stripeLastWindowSubscriptionBilling(ctx context.Context, networkId server.I
 	return stripeSubscriptionBilling(sub.Status)
 }
 
-func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId server.Id) {
+// Cancels the customer's subscriptions still waiting for a payment sheet to
+// finish, but the one made with keepIdempotencyKey ("" for none). Best effort.
+func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId server.Id, keepIdempotencyKey string) {
 	iter := subscription.List(&stripe.SubscriptionListParams{
 		Customer: stripe.String(customerId),
 		Status:   stripe.String("all"),
@@ -731,6 +753,10 @@ func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId s
 	for iter.Next() {
 		sub := iter.Subscription()
 		if sub.Metadata[stripeMetadataPaymentSheet] != stripePaymentSheetPending {
+			continue
+		}
+		if keepIdempotencyKey != "" && sub.Metadata[stripeMetadataIdempotencyKey] == keepIdempotencyKey {
+			// made by an earlier run of the request asking now
 			continue
 		}
 		switch sub.Status {

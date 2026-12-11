@@ -150,6 +150,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the lingering origins' side table past its prune time
 		// (model/contract_origin_linger.go)
 		work.ScheduleRemoveExpiredContractOriginLinger(clientSession, tx)
+		// the durable idempotency records past their expiry
+		// (model/http_idempotency_record_retention.go)
+		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		work.ScheduleSweepOrphanContractData(clientSession, tx)
 		task.ScheduleTaskCleanup(clientSession, tx)
@@ -531,6 +534,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveExpiredContractOriginLinger,
 			work.RemoveExpiredContractOriginLingerPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredHttpIdempotencyRecords,
+			work.RemoveExpiredHttpIdempotencyRecordsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,

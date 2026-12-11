@@ -50,11 +50,20 @@ type DeviceAddError struct {
 	Message string `json:"message"`
 }
 
+// Adds the device that an adopt or share code names to the caller's network,
+// and records the attempt against the network's limit of adds
+// (NetworkAddLimit per NetworkAddLimitTimeout). A code the caller's network
+// holds already is answered as the add that took it was, and records no
+// attempt: a resend of an add whose answer was lost, by the transport or the
+// caller's retry, gets the add instead of "Invalid code." and spends nothing
+// (owner decision, 2026-12-11). Another network's code is refused as before.
 func DeviceAdd(
 	add *DeviceAddArgs,
 	clientSession *session.ClientSession,
 ) (addResult *DeviceAddResult, returnErr error) {
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		addResult = nil
 		result, err := tx.Query(
 			clientSession.Ctx,
 			`
@@ -81,6 +90,13 @@ func DeviceAdd(
 		})
 
 		addTime := server.NowUtc()
+
+		if deviceAssociationId != nil {
+			addResult = deviceAddHeldInTx(tx, clientSession, add.Code, *deviceAssociationId, codeType, addTime)
+			if addResult != nil {
+				return
+			}
+		}
 
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
@@ -264,6 +280,96 @@ func DeviceAdd(
 		return
 	}
 
+	return
+}
+
+// The answer to an add of a code the caller's network holds already, as the
+// add that took the code answered it, or nil when the network does not hold
+// it: an adopt code the network adopted, until the adoption expires, or a share
+// code the network is the guest of.
+func deviceAddHeldInTx(
+	tx server.PgTx,
+	clientSession *session.ClientSession,
+	code string,
+	deviceAssociationId server.Id,
+	codeType CodeType,
+	addTime time.Time,
+) (addResult *DeviceAddResult) {
+	networkId := clientSession.ByJwt.NetworkId
+	switch codeType {
+	case CodeTypeAdopt:
+		result, err := tx.Query(
+			clientSession.Ctx,
+			`
+                SELECT
+
+                    COALESCE(device_association_name.device_name, device_adopt.device_name) AS device_name,
+                    device_adopt.expire_time
+
+                FROM device_adopt
+                LEFT JOIN device_association_name ON
+                    device_association_name.device_association_id = device_adopt.device_association_id AND
+                    device_association_name.network_id = $2
+                WHERE
+                    device_adopt.device_association_id = $1 AND
+                    device_adopt.owner_network_id = $2 AND
+                    $3 < device_adopt.expire_time
+            `,
+			deviceAssociationId,
+			networkId,
+			addTime,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				addResult = &DeviceAddResult{
+					Code:     code,
+					CodeType: codeType,
+				}
+				var endTime time.Time
+				server.Raise(result.Scan(
+					&addResult.DeviceName,
+					&endTime,
+				))
+				addResult.DurationMinutes = float64(endTime.Sub(addTime)) / float64(time.Minute)
+			}
+		})
+	case CodeTypeShare:
+		result, err := tx.Query(
+			clientSession.Ctx,
+			`
+                SELECT
+
+                    COALESCE(device_association_name.device_name, device_share.device_name) AS device_name,
+                    device_share.client_id,
+                    network.network_name
+
+                FROM device_share
+                LEFT JOIN device_association_name ON
+                    device_association_name.device_association_id = device_share.device_association_id AND
+                    device_association_name.network_id = $2
+                INNER JOIN network ON
+                    network.network_id = device_share.source_network_id
+                WHERE
+                    device_share.device_association_id = $1 AND
+                    device_share.guest_network_id = $2
+            `,
+			deviceAssociationId,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				addResult = &DeviceAddResult{
+					Code:     code,
+					CodeType: codeType,
+				}
+				server.Raise(result.Scan(
+					&addResult.DeviceName,
+					&addResult.ClientId,
+					&addResult.AssociatedNetworkName,
+				))
+			}
+		})
+	}
 	return
 }
 

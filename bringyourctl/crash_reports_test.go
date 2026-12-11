@@ -66,7 +66,7 @@ func TestCrashReportsCommandOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := model.StoreCrashReport(ctx, store, report, time.Date(2026, 12, 7+i, 12, 0, 0, 0, time.UTC)); err != nil {
+		if _, err := model.StoreCrashReport(ctx, store, report, settings, time.Date(2026, 12, 7+i, 12, 0, 0, 0, time.UTC)); err != nil {
 			t.Fatal(err)
 		}
 	}

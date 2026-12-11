@@ -28,6 +28,7 @@ var (
 		"client.yml",
 		"coinbase.yml",
 		"helius.yml",
+		"idempotency.yml",
 		"jwt.yml",
 		"jwt-local-evaluator.pem",
 		"password.yml",

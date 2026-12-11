@@ -213,6 +213,11 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 		}
 	}()
 	var currentUserAuth string
+	// Read committed: a request that waited for another's lock of the email
+	// sign-in reads the budgets that one spent. A repeatable read transaction
+	// reads the snapshot of its first statement, taken before the wait, so two
+	// copies of one request sent together both passed a budget with room for
+	// one.
 	server.Tx(ctx, func(tx server.PgTx) {
 		refuse := func(err error) {
 			panic(emailChangeAbort{cause: err})
@@ -267,7 +272,7 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 		change := newSecuritySignInChange(ctx, SecuritySignInChangeRequested, SecuritySignInMethodEmail, maskEmailAddress(currentUserAuth))
 		change.NewIdentity = maskEmailAddress(newUserAuth)
 		watch.noticeInTx(ctx, tx, change)
-	})
+	}, server.TxReadCommitted)
 	request := newAccountCodeRequest(accountCodePurposeEmailChange, userId, emailChangeSlots, server.NowUtc().Add(settings.CodeTtl), map[string]string{
 		emailChangeNetworkIdField:    networkId.String(),
 		emailChangeCurrentEmailField: currentUserAuth,
@@ -305,6 +310,13 @@ func CancelEmailChange(ctx context.Context, userId server.Id, networkId server.I
 	if state := GetEmailChange(ctx, userId, networkId); state != nil {
 		removeAccountCodeRequest(ctx, accountCodePurposeEmailChange, userId, state.RequestId)
 	}
+}
+
+// Ends the change that start asked for, if it is still the one waiting: a
+// request that could not send its codes ends its own change, and never a
+// later request's that replaced it.
+func CancelStartedEmailChange(ctx context.Context, userId server.Id, start *EmailChangeStart) {
+	removeAccountCodeRequest(ctx, accountCodePurposeEmailChange, userId, start.RequestId)
 }
 
 // Confirms the waiting change with the code sent to the current address, the

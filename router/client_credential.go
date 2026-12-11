@@ -50,13 +50,18 @@ func (self *Route) Pattern() string {
 	return self.pattern
 }
 
-// Testing_WithHandler returns a copy of the route that serves handler behind
-// the route's gates, the client token gate, the lag.dev guest gate and the
-// intended network gate, in the order api.applyRouteAccess applies them, so a
-// test can observe what reaches it.
+// A copy of the route that serves handler behind the route's gates, in the
+// order Routes() applies them: the record of idempotency keys (Idempotent)
+// nearest the handler, then the client token gate, the lag.dev guest gate and
+// the intended network gate (api.applyRouteAccess). So a test observes what
+// reaches the handler, and a keyed request's repeats are answered by the
+// record as the route's are.
 func Testing_WithHandler(route *Route, handler http.HandlerFunc) *Route {
 	replaced := *route
 	replaced.handler = handler
+	if route.idempotency != nil {
+		replaced.handler = idempotencyGate(route.idempotency, route.id, replaced.handler)
+	}
 	if route.clientCredentialRefusal != nil {
 		replaced.handler = clientCredentialGate(route.clientCredentialRefusal, replaced.handler)
 	}

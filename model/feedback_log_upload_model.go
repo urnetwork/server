@@ -55,19 +55,31 @@ type CreateFeedbackLogUploadArgs struct {
 	ClientId    *server.Id
 	ContentType string
 	Now         time.Time
+	// the largest body an upload stores: an earlier attempt of the feedback
+	// that read more was refused for its size, which is final, and keeps the
+	// bucket. Zero retries only an attempt that has read nothing yet.
+	MaxByteCount int64
 }
 
 // CreateFeedbackLogUpload records the metadata row for one upload attempt.
-// `allowed` is false when the network already has an upload in the current
-// rate bucket, in which case no row is written.
+// `allowed` is false when another feedback's upload holds the network's
+// current rate bucket, in which case no row is written. An upload of the
+// feedback that holds the bucket is allowed under that row: the retry of an
+// upload that was cut off, or that is still running, does not lose to its
+// own bucket. Its attempts are bounded by what each must send, not by count.
+// An attempt refused for its size keeps the bucket (MaxByteCount). A feedback
+// whose upload finished is answered before this (FeedbackLogUploaded).
 func CreateFeedbackLogUpload(
 	ctx context.Context,
 	createFeedbackLogUpload CreateFeedbackLogUploadArgs,
 ) (feedbackLogUploadId server.Id, allowed bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		feedbackLogUploadId = server.NewId()
+		// a rerun starts over
+		allowed = false
 		rateBucket := createFeedbackLogUpload.Now.Unix() / int64(FeedbackLogUploadRatePeriod/time.Second)
-		tag, err := tx.Exec(
+		// the update changes nothing: it returns the row the feedback holds
+		// the bucket under, and no row for another feedback's
+		result, err := tx.Query(
 			ctx,
 			`
 				INSERT INTO feedback_log_upload
@@ -82,9 +94,14 @@ func CreateFeedbackLogUpload(
 					content_type
 				)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-				ON CONFLICT (network_id, rate_bucket) DO NOTHING
+				ON CONFLICT (network_id, rate_bucket) DO UPDATE
+				SET feedback_id = feedback_log_upload.feedback_id
+				WHERE
+					feedback_log_upload.feedback_id = EXCLUDED.feedback_id AND
+					feedback_log_upload.byte_count <= $9
+				RETURNING feedback_log_upload_id
 			`,
-			&feedbackLogUploadId,
+			server.NewId(),
 			&createFeedbackLogUpload.FeedbackId,
 			&createFeedbackLogUpload.NetworkId,
 			&createFeedbackLogUpload.UserId,
@@ -92,16 +109,43 @@ func CreateFeedbackLogUpload(
 			createFeedbackLogUpload.Now.UTC(),
 			rateBucket,
 			createFeedbackLogUpload.ContentType,
+			createFeedbackLogUpload.MaxByteCount,
 		)
-		server.Raise(err)
-		allowed = tag.RowsAffected() == 1
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&feedbackLogUploadId))
+				allowed = true
+			}
+		})
+	})
+	return
+}
+
+// FeedbackLogUploaded is whether an upload of the feedback's log file
+// finished. Its retry after a lost answer is then answered as done, and
+// neither uploads again nor spends the network's rate bucket.
+func FeedbackLogUploaded(ctx context.Context, networkId server.Id, feedbackId server.Id) (uploaded bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1 FROM feedback_log_upload
+					WHERE network_id = $1 AND feedback_id = $2 AND complete
+				)
+			`,
+			networkId,
+			feedbackId,
+		).Scan(&uploaded))
 	})
 	return
 }
 
 // FinishFeedbackLogUpload records how many bytes the upload body carried.
 // `complete` is false when the body was cut off by an error or exceeded the
-// upload size limit.
+// upload size limit. A finished row stays finished: two attempts of one
+// feedback can share a row (CreateFeedbackLogUpload), and the one that was
+// cut off may finish last.
 func FinishFeedbackLogUpload(
 	ctx context.Context,
 	feedbackLogUploadId server.Id,
@@ -113,7 +157,9 @@ func FinishFeedbackLogUpload(
 			ctx,
 			`
 				UPDATE feedback_log_upload
-				SET byte_count = $2, complete = $3
+				SET
+					byte_count = CASE WHEN complete THEN byte_count ELSE $2 END,
+					complete = complete OR $3
 				WHERE feedback_log_upload_id = $1
 			`,
 			&feedbackLogUploadId,
