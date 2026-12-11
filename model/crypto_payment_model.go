@@ -2899,6 +2899,25 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 				server.Raise(result.Scan(&signature))
 			}
 		})
+		// the USDC payments recorded about its reference (an underpayment of
+		// its quote, a memo-less payment whose note names it) lose their
+		// network too, as an old endpoint's do (unlinkSolanaPaymentIntentInTx)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE solana_unfulfilled_payment
+				SET network_id = NULL,
+					match_note = regexp_replace(match_note, $2, $3, 'gi')
+				WHERE (network_id IS NOT NULL OR match_note ~* $2)
+				  AND (
+					payment_reference = $1
+					OR strpos(match_note, 'intent ' || $1 || ' (network ') > 0
+				  )
+			`,
+			*row.solanaReference,
+			solanaMatchNoteNetworkPattern,
+			solanaMatchNoteNetworkUnlinked,
+		))
 	}
 	if row.balanceCodeId != nil {
 		// the email that carries the code, owed by a credit of a build before

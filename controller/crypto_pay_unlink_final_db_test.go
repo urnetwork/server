@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // A Monero plan whose client showed the refund code, credited at one
@@ -118,5 +119,43 @@ func TestCryptoPaymentIsUnlinkedOnceItsChainIsFinal(t *testing.T) {
 			connect.AssertEqual(t, day(receipt.FirstSeenAt), true)
 		}
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+	})
+}
+
+// A USDC invoice whose client showed the refund code, once credited and
+// final, is unlinked with the payments the webhook recorded about its
+// reference: an underpayment of its quote, recorded with the network, no
+// longer names it.
+func TestCryptoUnlinkForgetsAUsdcInvoicesRecordedPayments(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, taskSession := cryptoUnlinkTestRail(t, ctx)
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinkusdcshort")
+		usdc, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, usdc.Error, (*CryptoPaymentError)(nil))
+		intentId := server.RequireParseId(usdc.IntentId)
+		amountUsd := model.SolanaMicroToUsd(model.GetCryptoPaymentIntent(ctx, intentId).AmountAtomic)
+		webhookSession := session.Testing_CreateClientSession(ctx, nil)
+
+		// first too little, recorded with the network
+		_, err = HeliusWebhook([]*SolanaTransaction{solanaTestPayment(usdc.Memo, "sig-unlink-usdc-short", amountUsd/2)}, webhookSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM solana_unfulfilled_payment WHERE payment_reference = $1 AND network_id = $2`, usdc.Memo, networkId), 1)
+		// then in full: credited, and linked until final
+		webhook, err := HeliusWebhook([]*SolanaTransaction{solanaTestPayment(usdc.Memo, "sig-unlink-usdc-full", amountUsd)}, webhookSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intentId).CreditedAt != nil, true)
+
+		// final a minute after its credit: unlinked, and so is what the
+		// webhook recorded about it
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = credited_at - interval '3 minutes' WHERE intent_id = $1`, intentId)
+		result, err := RunCryptoPaymentUnlink(taskSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 1)
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM solana_unfulfilled_payment WHERE payment_reference = $1 AND network_id IS NOT NULL`, usdc.Memo), 0)
+		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM solana_unfulfilled_payment WHERE network_id = $1`, networkId), 0)
 	})
 }
