@@ -1179,6 +1179,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{oauthClientSecretMigrationContract()},
 		// the weekly pay-in sweep, versioned by its position
 		[]snMainnetMigrationContract{payinSweepMigrationContract()},
+		// the durable idempotency records, versioned by its position
+		[]snMainnetMigrationContract{httpIdempotencyMigrationContract()},
 	))
 })
 

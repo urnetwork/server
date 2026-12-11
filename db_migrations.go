@@ -12131,6 +12131,14 @@ var migrations = []any{
 	// running release never reads them. Apply before deploying the taskworker
 	// that reads and writes them; the nightly's migrate does.
 	newSqlMigration(payinSweepSchemaSql),
+
+	// Durable idempotency records (http_idempotency_schema.go,
+	// router/idempotency_store.go): one new empty table and its expiry index,
+	// created only when absent, under a five-second lock bound. Nothing
+	// existing is locked or rewritten, and the running release never reads
+	// it. Apply before deploying the api that writes it; the nightly's migrate
+	// does.
+	newSqlMigration(httpIdempotencySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

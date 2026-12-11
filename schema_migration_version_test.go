@@ -56,6 +56,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the fronts' post-quantum server keys", sql: platformAuthServerKeySchemaSql, version: PlatformAuthServerKeySchemaMigrationVersion},
 		{name: "confidential oauth clients' secret hash", sql: oauthClientSecretSchemaSql, version: OauthClientSecretSchemaMigrationVersion},
 		{name: "the weekly pay-in sweep", sql: payinSweepSchemaSql, version: PayinSweepSchemaMigrationVersion},
+		{name: "durable idempotency records", sql: httpIdempotencySchemaSql, version: HttpIdempotencySchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

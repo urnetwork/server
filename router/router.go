@@ -44,6 +44,9 @@ type Route struct {
 	// X-UR-Intended-Network-Id names another network than its credential's,
 	// before its handler runs
 	intendedNetworkRefused bool
+	// set by Idempotent: the record of the route's idempotency keys runs in
+	// front of its handler (idempotency.go)
+	idempotency *IdempotencyPolicy
 }
 
 func NewRoute(method string, pattern string, handler http.HandlerFunc) *Route {
