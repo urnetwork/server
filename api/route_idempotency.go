@@ -155,6 +155,174 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 		}
 	},
 	// end of group A
+
+	// group B: mints and secrets. Each mints a credential, a secret, a code or
+	// a session, or spends a quota a repeat must not spend again. Before the
+	// key a resend ran again: it minted another, moved again, or was refused,
+	// and the first answer, which nothing shows again, was lost. Redis, scoped
+	// to the caller where the route reads a credential and to the route where
+	// it reads none. A route-scoped answer that holds a credential is kept as
+	// briefly as DefaultCredentialIdempotencySettings keeps one. Each entry
+	// names its second effect: what a second operation of the same request,
+	// under another key or none, does. Each leaves the model's invariants
+	// intact (route_idempotency_group_b_model_db_test.go).
+
+	// a network API key, of which only the digest is stored: a lost answer
+	// left a live key nobody holds. A second operation mints a second key;
+	// both are live until removed.
+	"POST /account/api-key": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// the user's first seedphrase, shown once. A second operation is answered
+	// that a seedphrase exists, and makes none.
+	"POST /auth/generate-seedphrase": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a new seedphrase, shown once. A second operation replaces it again, so
+	// the phrase in the first answer stops signing in, and spends another of
+	// the day's five; one phrase is live at a time.
+	"POST /auth/regenerate-seedphrase": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a proxy's new WireGuard key pair, address and shared secret, shown once.
+	// A second operation is refused by the minute's limit, or past it makes
+	// another config and demotes the first; one config is current at a time.
+	"POST /network/proxy/wg-config": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a proxy's new unique exit. A second operation is refused by the
+	// minute's limit, or past it moves the proxy again and spends another of
+	// the day's rotations; the proxy holds one exit, whose egress no other
+	// unique-exit proxy of the network holds.
+	"POST /network/proxy/rotate-exit": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// the calling device's new unique exit, with the proxy's limits and second
+	// effect
+	"POST /network/client-exit/rotate": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a share code for one of the network's devices. A second operation mints
+	// a second code; both are live until a network adds one.
+	"POST /device/create-share-code": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// an adopt code and its secret, for anyone, without a limit. A second
+	// operation mints a second code and secret; both are live for their 15
+	// minutes.
+	"POST /device/create-adopt-code": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeRoute,
+			Settings: router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// mints the adopted device's client and token once for the code and
+	// secret in the body: a resend was answered "Invalid code.", and the
+	// minted client's token was lost. A second operation is answered
+	// "Invalid code." and mints nothing.
+	"POST /device/confirm-adopt": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:                  router.RedisIdempotencyStore(),
+			Scope:                  router.IdempotencyScopeRoute,
+			FingerprintInRecordKey: true,
+			Settings:               router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// a lag.dev guest network, client and token, against the caller's /24
+	// (/48) limit. A second operation makes a second guest, or is refused by
+	// the limit.
+	"POST /lag/session": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeRoute,
+			Settings: router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// a track and its signed tickets, against the client's and the caller's
+	// /24 (/48) limits. A second operation makes a second track, or is
+	// refused by a limit; a reissue of one track is refused once its dots
+	// reconnected.
+	"POST /lag/track": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a drift test and its token, against the network's limit. A second
+	// operation allocates a second test, or is refused by the limit.
+	"POST /lag/drift-test": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultIdempotencySettings(),
+		}
+	},
+	// a drift test's next run and its tickets, for the token in the body,
+	// against its runs and the caller's /24 (/48) limits. A second operation
+	// is answered busy while the run is under way, and starts the next run
+	// after it.
+	"POST /lag/drift-test/start": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:                  router.RedisIdempotencyStore(),
+			Scope:                  router.IdempotencyScopeRoute,
+			FingerprintInRecordKey: true,
+			Settings:               router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// an SSO, wallet or seedphrase sign-in mints a session per request
+	// against the network's session cap. A second operation mints a second
+	// session within the cap; a wallet's is refused, its challenge spent.
+	"POST /auth/login": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:                  router.RedisIdempotencyStore(),
+			Scope:                  router.IdempotencyScopeRoute,
+			FingerprintInRecordKey: true,
+			Settings:               router.DefaultCredentialIdempotencySettings(),
+		}
+	},
+	// probes the caller back and spends the client's, the address's and the
+	// account's activation budgets; its handler runs as long as its probe
+	// (route_idempotency_extender.go). A second operation probes again and
+	// spends each budget once more, or is refused by one, and stores the same
+	// extender and address again.
+	"POST /network/extender-activate": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.RedisIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: extenderActivateIdempotencySettings(),
+		}
+	},
+	// end of group B
 }
 
 // The public routes whose handler reads a credential when one is sent
@@ -188,6 +356,8 @@ var routeIdempotencySecretBodies = map[string]bool{
 	"POST /auth/code-login":          true,
 	"POST /device/confirm-adopt":     true,
 	"POST /oauth/token":              true,
+	// a drift test's token, and the run's signed tickets
+	"POST /lag/drift-test/start": true,
 }
 
 // A route's entry name in the tables: "METHOD pattern".

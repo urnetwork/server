@@ -31,42 +31,36 @@ type GenerateSeedphraseError struct {
 	Message string `json:"message"`
 }
 
+// The model checks the daily limit, replaces the phrase and records the
+// attempt in one transaction (model.RegenerateSeedphrase), so regenerations
+// sent together never both pass the limit.
 func RegenerateSeedphrase(
 	args RegenerateSeedphraseArgs,
 	session *session.ClientSession,
 ) (*RegenerateSeedphraseResult, error) {
-	hasSeedphrase, err := model.HasSeedphraseAuth(session.Ctx, session.ByJwt.UserId)
-	if err != nil {
-		return nil, err
-	}
-	if !hasSeedphrase {
+	seedphrase, err := model.RegenerateSeedphrase(
+		session.Ctx,
+		session.ByJwt.UserId,
+		model.AccountActionRegenerateSeedphraseDailyLimit,
+		model.AccountActionDailyWindow,
+	)
+	var limitErr *model.SeedphraseRegenerateLimitError
+	switch {
+	case errors.Is(err, model.ErrSeedphraseAuthNotFound):
 		return &RegenerateSeedphraseResult{
 			Error: &RegenerateSeedphraseError{
 				Message: "No seedphrase auth found.",
 			},
 		}, nil
-	}
-
-	if err := model.CheckAccountActionRateLimit(
-		session.Ctx,
-		session.ByJwt.UserId,
-		model.AccountActionRegenerateSeedphrase,
-		model.AccountActionRegenerateSeedphraseDailyLimit,
-		model.AccountActionDailyWindow,
-	); err != nil {
+	case errors.As(err, &limitErr):
 		return &RegenerateSeedphraseResult{
 			Error: &RegenerateSeedphraseError{
 				Message: err.Error(),
 			},
 		}, nil
-	}
-
-	seedphrase, err := model.RegenerateSeedphrase(session.Ctx, session.ByJwt.UserId)
-	if err != nil {
+	case err != nil:
 		return nil, err
 	}
-
-	model.RecordAccountActionAttempt(session.Ctx, session.ByJwt.UserId, model.AccountActionRegenerateSeedphrase)
 
 	return &RegenerateSeedphraseResult{
 		Seedphrase: seedphrase,

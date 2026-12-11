@@ -286,15 +286,21 @@ func CheckAccountActionRateLimit(
 // Call this only once the action it is guarding has actually succeeded.
 func RecordAccountActionAttempt(ctx context.Context, userId server.Id, action string) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-			VALUES ($1, $2, $3, $4)
-			`,
-			server.NewId(), userId, action, server.NowUtc(),
-		))
+		recordAccountActionAttemptInTx(ctx, tx, userId, action)
 	})
+}
+
+// Records one attempt of `action` by userId in tx, for an action that checks
+// its limit and records its attempt in its own transaction.
+func recordAccountActionAttemptInTx(ctx context.Context, tx server.PgTx, userId server.Id, action string) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
+		VALUES ($1, $2, $3, $4)
+		`,
+		server.NewId(), userId, action, server.NowUtc(),
+	))
 }
 
 // CheckAndRecordAccountActionRateLimit atomically checks and records an
