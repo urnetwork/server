@@ -105,7 +105,11 @@ type ProductUpdatesEmail struct {
 	ConsentAppVersion  string
 	ConsentLocale      string
 	ConsentSurface     string
-	ConsentIpCountry   string
+	// whether the opt-in's address was in a country that gets no marketing
+	// (onboarding.MailPolicy.NoMarketing): its confirmation is refused, and
+	// the evidence keeps the bit in place of the country (owner, 2026-12-10:
+	// "Rule outcomes only"). An unknown country is not one.
+	ConsentNoMarketing bool
 	ConfirmSentTime    *time.Time
 	ConfirmSendCount   int
 	ConfirmTime        *time.Time
@@ -124,14 +128,20 @@ func (self *ProductUpdatesEmail) Mailable() bool {
 	return self.EndTime == nil && self.ConfirmTime != nil
 }
 
+// The row's columns. consent_ip_country is read only for a row the release
+// before wrote, which keeps it with no consent_no_marketing; this release
+// writes none.
 const productUpdatesEmailColumns = `
 	consent_id, network_id, email, consent_time, consent_text_version,
-	consent_platform, consent_app_version, consent_locale, consent_surface, consent_ip_country,
+	consent_platform, consent_app_version, consent_locale, consent_surface,
+	consent_no_marketing, consent_ip_country,
 	confirm_sent_time, confirm_send_count, confirm_time, end_time, end_reason
 `
 
 func scanProductUpdatesEmail(result pgx.Rows) *ProductUpdatesEmail {
 	row := &ProductUpdatesEmail{}
+	var consentNoMarketing *bool
+	var legacyCountry string
 	server.Raise(result.Scan(
 		&row.ConsentId,
 		&row.NetworkId,
@@ -142,13 +152,20 @@ func scanProductUpdatesEmail(result pgx.Rows) *ProductUpdatesEmail {
 		&row.ConsentAppVersion,
 		&row.ConsentLocale,
 		&row.ConsentSurface,
-		&row.ConsentIpCountry,
+		&consentNoMarketing,
+		&legacyCountry,
 		&row.ConfirmSentTime,
 		&row.ConfirmSendCount,
 		&row.ConfirmTime,
 		&row.EndTime,
 		&row.EndReason,
 	))
+	if consentNoMarketing != nil {
+		row.ConsentNoMarketing = *consentNoMarketing
+	} else {
+		outcomes, _ := MailOutcomesForCountry(legacyCountry)
+		row.ConsentNoMarketing = Onboarding().MailPolicy().NoMarketing(outcomes)
+	}
 	return row
 }
 
@@ -311,7 +328,7 @@ func RecordProductUpdatesEmailConsentInTx(tx server.PgTx, ctx context.Context, r
 		`
 			INSERT INTO network_product_updates_email (
 				consent_id, network_id, email, consent_time, consent_text_version,
-				consent_platform, consent_app_version, consent_locale, consent_surface, consent_ip_country
+				consent_platform, consent_app_version, consent_locale, consent_surface, consent_no_marketing
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`,
@@ -324,7 +341,7 @@ func RecordProductUpdatesEmailConsentInTx(tx server.PgTx, ctx context.Context, r
 		row.ConsentAppVersion,
 		row.ConsentLocale,
 		row.ConsentSurface,
-		row.ConsentIpCountry,
+		row.ConsentNoMarketing,
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,

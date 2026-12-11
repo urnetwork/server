@@ -210,10 +210,11 @@ func TestRateLimitWindowCountsNonExcludedClient(t *testing.T) {
 		context.Background(),
 		client,
 		settings,
-		func(_ context.Context, key string, duration time.Duration) (int64, error) {
+		func(_ context.Context, key string, ttl time.Duration) (int64, error) {
 			seenKey = key
-			if duration != time.Minute {
-				t.Errorf("duration = %s, want %s", duration, time.Minute)
+			// the time left in the window: the counter expires at its end
+			if ttl <= 0 || time.Minute < ttl {
+				t.Errorf("ttl = %s, want the time left in a minute's window", ttl)
 			}
 			return 2, nil
 		},

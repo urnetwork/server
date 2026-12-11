@@ -7,9 +7,9 @@
 // contracts (subscription_zero_escrow.go). So:
 //   - A network contract is paid by the network both endpoints belong to, and a
 //     friends-and-family contract by the dialing network. Escrow admission
-//     applies in full: the Redis reservation, shrink-to-fit, the escrow
-//     priority, the test drain and per-client data caps of the paying client
-//     (the source), and the ordinary "Insufficient balance" refusal. There is
+//     applies in full: the Redis reservation, shrink-to-fit, the test drain
+//     and per-client data caps of the paying client (the source), and the
+//     ordinary "Insufficient balance" refusal. There is
 //     no separate limit for these contracts: the payer's one transfer balance
 //     funds every kind of contract.
 //   - They settle through the escrow path. The payer is debited for the bytes

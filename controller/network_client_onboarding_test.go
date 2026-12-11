@@ -131,13 +131,23 @@ func TestRecordAuthNetworkClientOnboardingPersistsOnceAfterCallerCancellation(t 
 		if contextRow == nil {
 			t.Fatal("client-context fixture disappeared")
 		}
-		if contextRow.TimeZone != "Etc/UTC" || contextRow.Locale != "en-US" || contextRow.Platform != "android" {
+		// the device's en-US is kept as the template locale it resolves to
+		// (owner decision 27, 2026-12-11)
+		if contextRow.Locale != "en" || contextRow.Platform != "android" {
 			t.Fatalf(
-				"canceled-parent client context = (%q, %q, %q), want (Etc/UTC, en-US, android)",
-				contextRow.TimeZone,
+				"canceled-parent client context = (%q, %q), want (en, android)",
 				contextRow.Locale,
 				contextRow.Platform,
 			)
+		}
+		// the row keeps no zone: the device's goes to the network's mail
+		// context, which reads a reported UTC as none (owner, 2026-12-10)
+		var keptZone string
+		server.Db(queryCtx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(queryCtx, `SELECT time_zone FROM network_onboarding WHERE network_id = $1`, contextNetworkId).Scan(&keptZone))
+		})
+		if keptZone != "" {
+			t.Fatalf("the onboarding row kept the zone %q", keptZone)
 		}
 	})
 }
@@ -193,7 +203,7 @@ func TestRecordDerivedAuthNetworkClientSkipsOnboarding(t *testing.T) {
 		})
 		recordAuthNetworkClientOnboarding(authClient, clientSession)
 		row := model.GetNetworkOnboarding(ctx, networkId)
-		if row == nil || row.TimeZone != "" || row.Locale != "" || row.Platform != "" {
+		if row == nil || row.Locale != "" || row.Platform != "" {
 			t.Error("derived client changed user-facing onboarding context")
 		}
 	})

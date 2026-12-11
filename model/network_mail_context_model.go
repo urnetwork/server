@@ -34,8 +34,9 @@ type NetworkMailContext struct {
 	// "" when none has
 	TimeZone     string     `json:"time_zone"`
 	TimeZoneTime *time.Time `json:"time_zone_time,omitempty"`
-	// the newest language list a client reported, most preferred first,
-	// normalized BCP 47 (onboarding.NormalizeLanguages)
+	// the newest language list a client reported, most preferred first, each
+	// language as the template locale it resolves to, never the reported tag
+	// (controller.mailTemplateLanguages; owner decision 27, 2026-12-11)
 	Languages     []string   `json:"languages"`
 	LanguagesTime *time.Time `json:"languages_time,omitempty"`
 	// the newest app build per platform and distribution, newest first
@@ -60,7 +61,8 @@ type NetworkMailClient struct {
 type NetworkMailContextReport struct {
 	// validated by the caller (controller.usableReportedTimeZone)
 	TimeZone string
-	// normalized by the caller, most preferred first
+	// the template locales the caller resolved the reported languages to,
+	// most preferred first
 	Languages []string
 	// nil when the request named no platform
 	Client *NetworkMailClient

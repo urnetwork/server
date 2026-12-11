@@ -504,13 +504,21 @@ func TestProductUpdatesEmailConfirmationRespectsSuppression(t *testing.T) {
 		requireSuppressed("a bounced network's address", consent(bouncedAddressSession, bounced))
 
 		// a consent from a country that gets no marketing (the request's
-		// address placed it in Iran)
+		// address placed it in Iran): the consent kept the bit, never the
+		// country
 		countryId, countrySession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-country")
 		countryRow := consent(countrySession, unique("country", countryId))
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_product_updates_email SET consent_ip_country = 'IR' WHERE consent_id = $1`, countryRow.ConsentId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_product_updates_email SET consent_no_marketing = true WHERE consent_id = $1`, countryRow.ConsentId))
 		})
 		requireSuppressed("a no-marketing country", countryRow)
+		// one the release before kept, with the country and no bit
+		legacyId, legacySession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-legacy-country")
+		legacyRow := consent(legacySession, unique("legacy-country", legacyId))
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_product_updates_email SET consent_no_marketing = NULL, consent_ip_country = 'IR' WHERE consent_id = $1`, legacyRow.ConsentId))
+		})
+		requireSuppressed("the release before's no-marketing country", legacyRow)
 
 		// the control: a consent no suppression touches gets its email
 		freeId, freeSession := testingOpenNetworkWithoutEmailLogin(t, ctx, "synthetic-product-updates-free")

@@ -27,8 +27,8 @@ func TestTrialMailReadsFindAStoreTrialWithoutAppEvent(t *testing.T) {
 				server.RaisePgResult(tx.Exec(
 					ctx,
 					`
-						INSERT INTO subscription_renewal (network_id, subscription_type, start_time, end_time, net_revenue_nano_cents, purchase_token, market, transaction_id, paid_end_time, price_tier, country)
-						VALUES ($1, 'supporter', $2, $3, $4, $5, $6, $7, $8, 'standard', 'US')
+						INSERT INTO subscription_renewal (network_id, subscription_type, start_time, end_time, net_revenue_nano_cents, purchase_token, market, transaction_id, paid_end_time, price_tier)
+						VALUES ($1, 'supporter', $2, $3, $4, $5, $6, $7, $8, 'standard')
 					`,
 					networkId, startTime, endTime, revenue, purchaseToken, market, transactionId, paidEnd,
 				))
@@ -74,7 +74,7 @@ func TestTrialMailReadsFindAStoreTrialWithoutAppEvent(t *testing.T) {
 		for _, trial := range ClassifyTrialWindows(rows) {
 			found[trial.NetworkId] = trial
 		}
-		if trial := found[apple]; trial == nil || trial.Store != OnboardingStoreApple || trial.PriceTier != "standard" || trial.Country != "US" {
+		if trial := found[apple]; trial == nil || trial.Store != OnboardingStoreApple || trial.PriceTier != "standard" {
 			t.Fatalf("the App Store trial without an app event is not found: %+v", trial)
 		}
 		if trial := found[play]; trial == nil || trial.Store != OnboardingStorePlay {

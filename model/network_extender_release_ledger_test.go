@@ -326,9 +326,11 @@ func TestExtenderReleaseConcurrentReplicasHoldTheCountryCap(t *testing.T) {
 				t.Fatalf("record released to %d identities in the country, want the cap of 2: %v", identitiesByKey[keyHex], identitiesByKey)
 			}
 		}
+		// each identity is counted once for each record it holds, in the
+		// country's count, which names no identity
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(ctx, `
-				SELECT COUNT(DISTINCT identity) FROM network_extender_release
+				SELECT COUNT(*) FROM network_extender_release_country
 				WHERE country_code = 'aa' GROUP BY extender_id
 			`)
 			server.WithPgResult(result, err, func() {
@@ -336,7 +338,7 @@ func TestExtenderReleaseConcurrentReplicasHoldTheCountryCap(t *testing.T) {
 					var count int
 					server.Raise(result.Scan(&count))
 					if count != 2 {
-						t.Fatalf("the ledger holds %d identities for a record in the country, want 2", count)
+						t.Fatalf("the ledger counts %d identities for a record in the country, want 2", count)
 					}
 				}
 			})

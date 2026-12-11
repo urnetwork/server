@@ -108,8 +108,8 @@ const (
 	// EventConnectDay is written by the client connection path once per
 	// network per UTC day with at least one connection: the durable
 	// connection history the rollup's connect_7d, retention_d7 and
-	// retention_d30 read (network_client_connection is pruned 8 h after
-	// disconnect and cannot back them).
+	// retention_d30 read (network_client_connection rows are deleted as
+	// their connections close and cannot back them).
 	EventConnectDay = "connect.day"
 	// EventFeedbackTapped is a one-tap answer from a campaign feedback email
 	// (ur.io/f/<token>?r=n | ?why=reason), recorded when the link resolves, so
@@ -159,8 +159,9 @@ var ReengagementFlowStepValues = []string{"r1", "r2", "r3", "n1", "f1", "w1", "t
 // ReengagementStreamValues are the streams.
 var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "winback", "trial"}
 
-// ReengagementCountrySourceValues are where an episode's country came from
-// (reengagement.CountrySources): the evidence kept with each episode.
+// ReengagementCountrySourceValues are where an episode's mail policy outcomes
+// came from (reengagement.CountrySources): the onboarding row's kept outcomes
+// or a purchase's country, the evidence kept with each episode.
 var ReengagementCountrySourceValues = []string{"onboarding", "app_store", "play", "stripe"}
 
 // Event platforms (the `platform` field of every client event).
@@ -478,9 +479,14 @@ var eventSpecs = func() map[string]*EventSpec {
 			"stream":     propEnum(true, ReengagementStreamValues...),
 			"experiment": propToken(false),
 			"arm":        propToken(false),
-			// the country the mail policy read (ISO alpha-2) and its source
-			"country":        &EventPropSpec{Kind: EventPropToken, MaxLen: 2},
-			"country_source": propEnum(false, ReengagementCountrySourceValues...),
+			// the mail policy's outcomes the episode opened with and their
+			// source, in place of the country (owner, 2026-12-10: "Rule
+			// outcomes only"); an episode opened before keeps the outcomes its
+			// country resolved to (server.ReplaceKeptMailCountries)
+			"no_marketing":    propBool(false),
+			"no_offer":        propBool(false),
+			"evidence_needed": propBool(false),
+			"country_source":  propEnum(false, ReengagementCountrySourceValues...),
 		}},
 		{Name: EventReengageEmailSent, ServerOnly: true, Owner: EventOwnerS2, Props: reengageEmailProps()},
 		{Name: EventReengageEmailDelivered, ServerOnly: true, Owner: EventOwnerS2, Props: reengageEmailProps()},

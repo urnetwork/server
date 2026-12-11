@@ -83,7 +83,7 @@ func withZeroEscrowRoutingCreators(
 // exhausted message but not its identity, and any other error are refused
 // without reading the valve. Escrow and free creation are both asked for a
 // 64 MiB ceiling of a 128 MiB request, and the controller signs what the
-// creator returns: its size and priority, never the trusted priority.
+// creator returns: its size.
 func TestNewContractFallsBackOnlyForExhaustedBalance(t *testing.T) {
 	defer Testing_SetMaxContractTransferByteCount(64 * model.Mib)()
 
@@ -117,14 +117,12 @@ func TestNewContractFallsBackOnlyForExhaustedBalance(t *testing.T) {
 				CompanionContractId: &originContractId,
 				ExpirationTime:      expirationTime,
 				TransferByteCount:   2 * model.Mib,
-				Priority:            model.PaidPriority,
 			}
 			freeResult := &model.TransferEscrow{
 				ContractId:          server.NewId(),
 				CompanionContractId: &originContractId,
 				ExpirationTime:      expirationTime,
 				TransferByteCount:   capSize,
-				Priority:            model.UnpaidPriority,
 				Balances:            []*model.TransferEscrowBalance{},
 			}
 			calls := &zeroEscrowRoutingCalls{}
@@ -133,7 +131,7 @@ func TestNewContractFallsBackOnlyForExhaustedBalance(t *testing.T) {
 			if companion {
 				provideMode = model.ProvideModeStream
 			}
-			contractId, count, priority, _, _, err := newContract(context.Background(), server.NewId(), server.NewId(), nil,
+			contractId, count, _, _, err := newContract(context.Background(), server.NewId(), server.NewId(), nil,
 				companion, !companion, 128*model.Mib, provideMode, false, 0, connect.DefaultContractManagerSettings())
 			restore()
 
@@ -162,8 +160,8 @@ func TestNewContractFallsBackOnlyForExhaustedBalance(t *testing.T) {
 			} else if len(calls.freeRequests) != 0 {
 				t.Errorf("%s: a payer escrow funded was given a free contract", name)
 			}
-			if contractId != want.ContractId || count != want.TransferByteCount || priority != want.Priority || priority == model.TrustedPriority {
-				t.Errorf("%s: contract %s signs %d bytes at priority %d, want %s %d %d", name, contractId, count, priority, want.ContractId, want.TransferByteCount, want.Priority)
+			if contractId != want.ContractId || count != want.TransferByteCount {
+				t.Errorf("%s: contract %s signs %d bytes, want %s %d", name, contractId, count, want.ContractId, want.TransferByteCount)
 			}
 		}
 	}

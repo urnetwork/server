@@ -42,7 +42,9 @@ func readSubnetLatencyDrainedBlock(ctx context.Context) (blockNumber int64, ok b
 // of some only (connect/transport.go: an H3 connection, or an H1 connection
 // below transport version 2, is never tested), so the newest connection alone
 // would miss a test the provider has. A connection closed since the block
-// began served the block; a closed connection's rows are kept 8 hours.
+// began served the block; a closed connection keeps no row (it is deleted
+// as it closes), so only a connection open now answers, and an earlier
+// release's closed rows until the reaper's next run.
 func readSubnetLatencyBlockRows(ctx context.Context, blockNumber int64) (rows []subnetLatencyBlockRow, returnErr error) {
 	rows = []subnetLatencyBlockRow{}
 	returnErr = server.HandleError1(func() error {

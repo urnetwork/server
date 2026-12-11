@@ -110,7 +110,6 @@ type networkEscrowState struct {
 	companion           bool
 	usageOriginIsSource *bool
 	transferByteCount   model.ByteCount
-	priority            int64
 	escrowCount         int
 	escrowByteCount     model.ByteCount
 	redisReserved       bool
@@ -131,7 +130,6 @@ func (self *twoPartyCloseFixture) networkEscrowState(t testing.TB, contractId se
 				companion_contract_id IS NOT NULL,
 				usage_origin_is_source,
 				transfer_byte_count,
-				priority,
 				(SELECT count(*) FROM transfer_escrow WHERE contract_id=$1),
 				(SELECT COALESCE(sum(balance_byte_count),0)::bigint FROM transfer_escrow WHERE contract_id=$1),
 				(SELECT COALESCE(bool_and(redis_reserved),false) FROM transfer_escrow WHERE contract_id=$1),
@@ -146,7 +144,6 @@ func (self *twoPartyCloseFixture) networkEscrowState(t testing.TB, contractId se
 			&state.companion,
 			&state.usageOriginIsSource,
 			&state.transferByteCount,
-			&state.priority,
 			&state.escrowCount,
 			&state.escrowByteCount,
 			&state.redisReserved,
@@ -161,8 +158,8 @@ func (self *twoPartyCloseFixture) networkEscrowState(t testing.TB, contractId se
 }
 
 // The contract reserved its whole signed size from payerNetworkId's balance
-// through Redis admission, at the escrow priority it was signed with.
-func requireNetworkEscrowFunded(t testing.TB, stage string, state networkEscrowState, payerNetworkId server.Id, transferByteCount model.ByteCount, signedPriority *uint32) {
+// through Redis admission.
+func requireNetworkEscrowFunded(t testing.TB, stage string, state networkEscrowState, payerNetworkId server.Id, transferByteCount model.ByteCount) {
 	t.Helper()
 	if state.payerNetworkId == nil || *state.payerNetworkId != payerNetworkId {
 		t.Fatalf("%s: payer is %v, want the network %s", stage, state.payerNetworkId, payerNetworkId)
@@ -170,9 +167,6 @@ func requireNetworkEscrowFunded(t testing.TB, stage string, state networkEscrowS
 	if state.escrowCount == 0 || !state.redisReserved || state.escrowByteCount != transferByteCount || state.transferByteCount != transferByteCount {
 		t.Fatalf("%s: escrow rows=%d redis=%t escrowed=%d contract=%d, want a Redis-reserved escrow of %d",
 			stage, state.escrowCount, state.redisReserved, state.escrowByteCount, state.transferByteCount, transferByteCount)
-	}
-	if signedPriority == nil || int64(*signedPriority) != state.priority || *signedPriority == model.TrustedPriority {
-		t.Fatalf("%s: signed priority %v, want the escrow priority %d", stage, signedPriority, state.priority)
 	}
 }
 
@@ -248,7 +242,7 @@ func TestNetworkContractEscrowsFromNetworkBalance(t *testing.T) {
 		}
 		contractId := networkEscrowContractId(t, signed)
 		state := f.networkEscrowState(t, contractId)
-		requireNetworkEscrowFunded(t, "network contract", state, f.windowNetworkId, MinContractTransferByteCount, signed.Priority)
+		requireNetworkEscrowFunded(t, "network contract", state, f.windowNetworkId, MinContractTransferByteCount)
 		if model.ByteCount(signed.TransferByteCount) != MinContractTransferByteCount {
 			t.Fatalf("signed %d bytes, want the escrowed %d", signed.TransferByteCount, MinContractTransferByteCount)
 		}
@@ -297,7 +291,7 @@ func TestNetworkContractShrinksToFitNetworkBalance(t *testing.T) {
 			t.Fatalf("signed %d bytes, want the %d the network's balance holds", signed.TransferByteCount, balanceByteCount)
 		}
 		requireNetworkEscrowFunded(t, "shrunk network contract", f.networkEscrowState(t, networkEscrowContractId(t, signed)),
-			f.windowNetworkId, balanceByteCount, signed.Priority)
+			f.windowNetworkId, balanceByteCount)
 	})
 }
 
@@ -419,7 +413,7 @@ func TestNormalizedNetworkCompanionEscrowsAndKeepsUsageOrigin(t *testing.T) {
 		if state.companion {
 			t.Fatal("same-network companion was not normalized to a network contract")
 		}
-		requireNetworkEscrowFunded(t, "normalized companion", state, f.windowNetworkId, MinContractTransferByteCount, signed.Priority)
+		requireNetworkEscrowFunded(t, "normalized companion", state, f.windowNetworkId, MinContractTransferByteCount)
 		if state.usageOriginIsSource == nil || *state.usageOriginIsSource {
 			t.Fatalf("normalized companion usage origin is source=%v, want its destination", state.usageOriginIsSource)
 		}
@@ -488,7 +482,7 @@ func TestFriendsAndFamilyContractEscrowsFromSenderBalance(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newNetworkEscrowFixture(t, false, 64*MinContractTransferByteCount)
-		contractId, transferByteCount, priority, _, _, err := newContract(f.ctx, f.windowId, f.providerId, nil, false, true,
+		contractId, transferByteCount, _, _, err := newContract(f.ctx, f.windowId, f.providerId, nil, false, true,
 			MinContractTransferByteCount, model.ProvideModeFriendsAndFamily, false, 0, f.settings)
 		if err != nil {
 			t.Fatalf("funded friends-and-family contract refused: %v", err)
@@ -496,7 +490,7 @@ func TestFriendsAndFamilyContractEscrowsFromSenderBalance(t *testing.T) {
 		if transferByteCount != MinContractTransferByteCount {
 			t.Fatalf("signed %d bytes, want %d", transferByteCount, MinContractTransferByteCount)
 		}
-		requireNetworkEscrowFunded(t, "friends-and-family contract", f.networkEscrowState(t, contractId), f.windowNetworkId, MinContractTransferByteCount, &priority)
+		requireNetworkEscrowFunded(t, "friends-and-family contract", f.networkEscrowState(t, contractId), f.windowNetworkId, MinContractTransferByteCount)
 
 		const byteCount = model.ByteCount(32 * 1024)
 		f.closeContract(t, f.windowId, contractId, byteCount, false, true)

@@ -1,15 +1,19 @@
 package proxy
 
-// WireGuard source NAT (threat model §9.4).
-//
-// A wg peer's tunnel address is allocated from a durable pool and written into
-// its config, so without the rewrite it is stable across sessions AND identical
-// at every provider in the peer's window -- which is exactly what lets
-// colluding providers tell that those flows belong to one client. These tests
-// pin the property that the peer's address never reaches a provider, and that
-// the return path is restored exactly.
+// A WireGuard peer's address through the device's tunnel nat (threat model
+// §9.4, proxy_device_tunnel_nat.go). A wg peer's tunnel address is allocated
+// from a durable pool and written into its config, so it is stable across
+// sessions and the same at every provider in the peer's window, which lets
+// colluding providers tell that those flows belong to one client. The device
+// maps the peer's address when the peer attaches; its multi client sends the
+// peer's packets from the mapping's entry and restores the peer's address on
+// each return (connect tunnel_nat.go, whose tests pin the rewrite). These
+// tests pin the device's part: when it maps, how long a mapping holds, what a
+// failed map does, and the return match. That the providers of a device
+// NewProxyDevice builds read only entries is proxy_device_tunnel_nat_test.go's.
 
 import (
+	"context"
 	"encoding/binary"
 	"net/netip"
 	"testing"
@@ -19,9 +23,9 @@ import (
 
 // natTestChecksum is the standard one's-complement sum. Kept local so this
 // package needs no packet library: the incremental-repair arithmetic is
-// connect's contract and is tested there against full recomputation; what this
-// file tests is the NAT policy, plus a verify-to-zero sanity check that is
-// independent of how the repair was computed.
+// connect's contract and is tested there against full recomputation; the
+// package's tests build packets with it and check them with a verify-to-zero
+// sum that is independent of how any repair was computed.
 func natTestChecksum(b []byte) uint16 {
 	var sum uint32
 	for i := 0; i+1 < len(b); i += 2 {
@@ -109,188 +113,152 @@ func packetDestination(packet []byte) netip.Addr {
 	return addr
 }
 
-// natTestDevice is a ProxyDevice with only the NAT state populated. The rewrite
-// helpers touch nothing else, so this avoids standing up a whole device to test
-// address substitution.
-func natTestDevice(t *testing.T, withNat bool, peer netip.Addr) *ProxyDevice {
+// wgTestDevice is a ProxyDevice with only the receive state the WireGuard
+// paths touch. It has no DeviceLocal, so a peer's attachment maps nothing.
+func wgTestDevice(t *testing.T) *ProxyDevice {
 	t.Helper()
-	device := &ProxyDevice{receiveMonitor: connect.NewMonitor()}
-	if withNat {
-		natAddr, ok := connect.TakeLocalIpv4Address()
-		if !ok {
-			t.Fatal("no local nat address available")
+	return &ProxyDevice{receiveMonitor: connect.NewMonitor()}
+}
+
+// The peer's address is held when the peer attaches, before the sender that
+// attached it sends, and stays held through a detach and a move until Close:
+// a late packet from the peer still leaves from an entry. Close releases it
+// for good, and a packet from it is dropped.
+func TestProxyDeviceMapsAnAttachingPeerUntilClose(t *testing.T) {
+	tunnelNat := connect.NewTunnelNat()
+	peer := netip.MustParseAddr("192.0.2.40")
+	movedPeer := netip.MustParseAddr("192.0.2.41")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	device := &ProxyDevice{
+		ctx:                          ctx,
+		cancel:                       cancel,
+		receiveMonitor:               connect.NewMonitor(),
+		mapTunnelNatAddressesForTest: tunnelNat.Map,
+	}
+	// held, and what leaves from it leaves from an entry
+	leaves := func(source netip.Addr, when string) {
+		t.Helper()
+		if !tunnelNat.Holds(source) {
+			t.Fatalf("%s: %s is not held", when, source)
 		}
-		device.natAddr = natAddr
-		t.Cleanup(func() { connect.ReturnLocalIpv4Address(natAddr) })
+		if entry, ok := wgTestLeavesFrom(t, tunnelNat, source); !ok || !connect.IsTunnelNatAddress(entry) {
+			t.Fatalf("%s: a packet from %s leaves from %s (sent %t), not an entry", when, source, entry, ok)
+		}
 	}
-	if peer.IsValid() {
-		device.natClientAddr = peer
-	}
-	return device
-}
+	receive := make(chan []byte, 1)
+	device.SetReceiveForAddress(peer, receive)
+	leaves(peer, "attached")
+	device.SetReceiveForAddress(peer, nil)
+	leaves(peer, "detached")
+	device.SetReceiveForAddress(peer, receive)
+	leaves(peer, "attached again")
+	device.SetReceiveForAddress(movedPeer, receive)
+	leaves(movedPeer, "moved")
+	leaves(peer, "moved off")
 
-// The property the whole change exists for.
-func TestWgNatReplacesThePeerAddressOnEgress(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
-
-	packet := buildWgTestPacket(t, peer.String(), "93.184.216.34", "to-the-provider")
-	if !device.natRewriteEgress(packet) {
-		t.Fatal("rewrite refused")
+	if err := device.Close(); err != nil {
+		t.Fatal(err)
 	}
-	if got := packetSource(packet); got == peer {
-		t.Fatal("the peer's tunnel address reached the provider")
+	for _, address := range []netip.Addr{peer, movedPeer} {
+		if tunnelNat.Holds(address) {
+			t.Errorf("%s is still held after close", address)
+		}
+		if entry, ok := wgTestLeavesFrom(t, tunnelNat, address); ok {
+			t.Errorf("a packet from %s left from %s after close", address, entry)
+		}
 	}
-	if got := packetSource(packet); got != device.natAddr {
-		t.Fatalf("source = %s, want the nat address %s", got, device.natAddr)
-	}
-	// the NAT address must come from the same pool the app path's tun uses
-	if !device.natAddr.IsValid() || !netip.MustParsePrefix("169.254.0.0/16").Contains(device.natAddr) {
-		t.Fatalf("nat address %s is outside the local pool", device.natAddr)
-	}
-	if got := packetDestination(packet); got.String() != "93.184.216.34" {
-		t.Fatalf("destination changed to %s", got)
-	}
-	assertWgChecksums(t, packet)
-}
-
-func TestWgNatRestoresThePeerAddressOnReturn(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
-
-	packet := buildWgTestPacket(t, "93.184.216.34", device.natAddr.String(), "from-the-provider")
-	if !device.natRewriteReturn(packet, peer) {
-		t.Fatal("return rewrite refused")
-	}
-	if got := packetDestination(packet); got != peer {
-		t.Fatalf("destination = %s, want the peer %s", got, peer)
-	}
-	assertWgChecksums(t, packet)
-}
-
-// Out and back must reproduce the peer's own bytes exactly, or the peer's TCP
-// stack sees a corrupted stream.
-func TestWgNatRoundTripIsExact(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
-
-	// what the peer would receive if nothing were rewritten
-	expected := buildWgTestPacket(t, "93.184.216.34", peer.String(), "round-trip")
-	// what the provider actually returns, addressed to the nat address
-	returned := buildWgTestPacket(t, "93.184.216.34", device.natAddr.String(), "round-trip")
-
-	if !device.natRewriteReturn(returned, peer) {
-		t.Fatal("return rewrite refused")
-	}
-	if string(returned) != string(expected) {
-		t.Fatal("restored packet differs from the one the peer would have received")
+	// the holds are released for good
+	device.SetReceiveForAddress(peer, make(chan []byte, 1))
+	if tunnelNat.Holds(peer) {
+		t.Errorf("an attach after close held %s", peer)
 	}
 }
 
-// Only the attached peer's own traffic is rewritten. A device also serving HTTP
-// or SOCKS carries packets with other sources on the same Tun, and touching
-// them would corrupt unrelated flows.
-func TestWgNatLeavesOtherSourcesAlone(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
-
-	packet := buildWgTestPacket(t, "10.99.99.99", "93.184.216.34", "not-the-peer")
-	original := append([]byte{}, packet...)
-	if !device.natRewriteEgress(packet) {
-		t.Fatal("rewrite refused")
+// Runs the first packet of a connection from source through the tunnel nat,
+// as the device's multi client does, and returns the source it leaves from,
+// or false when the nat drops it.
+func wgTestLeavesFrom(t *testing.T, tunnelNat *connect.TunnelNat, source netip.Addr) (netip.Addr, bool) {
+	t.Helper()
+	packet := buildWgTestPacket(t, source.String(), "203.0.113.84", "leaves")
+	tcp := packet[20:]
+	// a connection the nat has not seen opens with a syn
+	tcp[13] = 0x02
+	binary.BigEndian.PutUint16(tcp[16:18], 0)
+	binary.BigEndian.PutUint16(tcp[16:18], tcpPseudoChecksum(packet))
+	if !tunnelNat.Egress(packet) {
+		return netip.Addr{}, false
 	}
-	if string(packet) != string(original) {
-		t.Fatal("a packet from another source was rewritten")
+	return netip.AddrFrom4([4]byte(packet[12:16])), true
+}
+
+// A peer address the tunnel nat refuses to hold, such as one of its own
+// entries, cancels the device rather than letting the peer's packets leave
+// with its own address.
+func TestProxyDeviceCancelsWhenItsPeerCannotBeMapped(t *testing.T) {
+	tunnelNat := connect.NewTunnelNat()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// an entry of the tunnel nat's list, which it never holds as a local
+	// address
+	peer := netip.MustParseAddr("10.0.0.5")
+	sentPacketCount := 0
+	device := &ProxyDevice{
+		ctx:                          ctx,
+		cancel:                       cancel,
+		receiveMonitor:               connect.NewMonitor(),
+		mapTunnelNatAddressesForTest: tunnelNat.Map,
+		sendOwnedPacketForTest: func(packet []byte) bool {
+			sentPacketCount += 1
+			connect.MessagePoolReturn(packet)
+			return true
+		},
+		sendOwnedPacketsForTest: func(packets [][]byte) int {
+			sentPacketCount += len(packets)
+			for _, packet := range packets {
+				connect.MessagePoolReturn(packet)
+			}
+			return len(packets)
+		},
+	}
+	device.SetReceiveForAddress(peer, make(chan []byte, 1))
+	if tunnelNat.Holds(peer) {
+		t.Fatal("the tunnel nat holds an address of its own list")
+	}
+	if ctx.Err() == nil {
+		t.Error("the device runs on with its peer unmapped")
+	}
+	packet := buildWgTestPacket(t, peer.String(), "203.0.113.82", "unmapped")
+	device.Send(packet)
+	device.SendBorrowedBatch([][]byte{packet}, 0)
+	if sentPacketCount != 0 {
+		t.Fatalf("the device sent %d packets from its unmapped peer", sentPacketCount)
 	}
 }
 
-// HTTP and SOCKS attach no wg address, so the rewrite must not engage for them.
-func TestWgNatInertWithoutAnAttachedPeer(t *testing.T) {
-	device := natTestDevice(t, true, netip.Addr{})
-
-	packet := buildWgTestPacket(t, "10.55.12.34", "93.184.216.34", "http-or-socks")
-	original := append([]byte{}, packet...)
-	if !device.natRewriteEgress(packet) {
-		t.Fatal("rewrite refused")
-	}
-	if string(packet) != string(original) {
-		t.Fatal("rewrote a packet with no peer attached")
-	}
-}
-
-// Exhausting the pool disables the rewrite rather than dropping traffic: the
-// fallback is the pre-NAT behavior, not an outage.
-func TestWgNatWithoutAnAddressIsAPassThrough(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, false, peer)
-
-	packet := buildWgTestPacket(t, peer.String(), "93.184.216.34", "no-nat-address")
-	original := append([]byte{}, packet...)
-	if !device.natRewriteEgress(packet) {
-		t.Fatal("rewrite refused")
-	}
-	if string(packet) != string(original) {
-		t.Fatal("rewrote without a nat address")
-	}
-}
-
-// Return packets arrive addressed to the NAT address, so that is what the
-// partition must match on -- matching the peer's address would send every
-// return packet to the Tun instead of to WireGuard.
-func TestWgNatReturnIsMatchedOnTheNatAddress(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
-	device.receiveAddr = peer
-	device.receive = make(chan []byte, 1)
-
-	_, matchAddr, clientAddr, _ := device.receiveWithNotifyNat()
-	if matchAddr != device.natAddr {
-		t.Fatalf("match address = %s, want the nat address %s", matchAddr, device.natAddr)
-	}
-	if clientAddr != peer {
-		t.Fatalf("client address = %s, want the peer %s", clientAddr, peer)
-	}
-
-	returned := buildWgTestPacket(t, "93.184.216.34", device.natAddr.String(), "matched")
-	if !proxyPacketMatchesReceiveAddress(returned, matchAddr) {
-		t.Fatal("a return packet addressed to the nat address did not match")
-	}
-	// and the peer's own address must no longer match, since nothing is
-	// addressed to it on the wire any more
-	peerAddressed := buildWgTestPacket(t, "93.184.216.34", peer.String(), "stale")
-	if proxyPacketMatchesReceiveAddress(peerAddressed, matchAddr) {
-		t.Fatal("a packet addressed to the peer matched the nat address")
-	}
-}
-
-// Without a NAT address the device must keep its original behavior of matching
-// the peer's own address.
-func TestWgNatReturnFallsBackToThePeerAddress(t *testing.T) {
-	peer := natPeerAddr(t)
-	device := natTestDevice(t, false, peer)
-	device.receiveAddr = peer
-	device.receive = make(chan []byte, 1)
-
-	_, matchAddr, clientAddr, _ := device.receiveWithNotifyNat()
+// A return reaches the device restored to the peer's own address, so that is
+// the address the device matches the peer's returns on; a return to an entry
+// is not the peer's.
+func TestProxyDeviceReturnIsMatchedOnThePeerAddress(t *testing.T) {
+	peer := netip.MustParseAddr("192.0.2.43")
+	device := wgTestDevice(t)
+	device.SetReceiveForAddress(peer, make(chan []byte, 1))
+	_, matchAddr, _ := device.receiveWithNotify()
 	if matchAddr != peer {
-		t.Fatalf("match address = %s, want the peer %s", matchAddr, peer)
+		t.Fatalf("returns are matched on %s, want the peer's own %s", matchAddr, peer)
 	}
-	if clientAddr.IsValid() {
-		t.Fatal("a client address was reported with no nat address")
+	restored := buildWgTestPacket(t, "203.0.113.83", peer.String(), "restored")
+	if !proxyPacketMatchesReceiveAddress(restored, matchAddr) {
+		t.Fatal("a return to the peer's own address missed the peer")
 	}
-}
-
-// Two devices must not share a NAT address, or their peers would be
-// indistinguishable at the provider -- the property this replaces.
-func TestWgNatAddressesAreDistinctPerDevice(t *testing.T) {
-	peer := natPeerAddr(t)
-	seen := map[netip.Addr]bool{}
-	for range 16 {
-		device := natTestDevice(t, true, peer)
-		if seen[device.natAddr] {
-			t.Fatalf("nat address %s was handed out twice", device.natAddr)
+	for _, entry := range connect.TunnelNatAddresses() {
+		if !entry.Is4() {
+			continue
 		}
-		seen[device.natAddr] = true
+		unrestored := buildWgTestPacket(t, "203.0.113.83", entry.String(), "unrestored")
+		if proxyPacketMatchesReceiveAddress(unrestored, matchAddr) {
+			t.Fatalf("a return to the entry %s matched the peer", entry)
+		}
 	}
 }
 

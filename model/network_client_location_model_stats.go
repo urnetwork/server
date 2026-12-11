@@ -163,7 +163,6 @@ func topFindProviders2Candidates(
 type findProviders2SampleJob struct {
 	stats                   *stats.Stats
 	timeUnixMilli           uint64
-	callerCountryCode       string
 	rankMode                RankMode
 	forceMinimum            bool
 	forceCount              bool
@@ -448,8 +447,9 @@ func appendFindProviders2Sample(job *findProviders2SampleJob) {
 		chosen = append(chosen, job.stats.Anonymize(clientId))
 	}
 	job.stats.Append(findProviders2StatsStream, &sample.FindProviders2Sample{
+		// no caller country: a sample keeps no place of the caller (owner,
+		// 2026-12-10: a client that does not provide keeps no location)
 		TimeUnixMilli:           job.timeUnixMilli,
-		CallerCountryCode:       job.callerCountryCode,
 		RankMode:                job.rankMode,
 		ForceMinimum:            job.forceMinimum,
 		ForceCount:              job.forceCount,
@@ -480,7 +480,6 @@ func recordFindProviders2Sample(
 	findProviders2 *FindProviders2Args,
 	rankMode RankMode,
 	count int,
-	callerCountryCode string,
 	loadMillis float64,
 	clientScores map[server.Id]*ClientScore,
 	chosenClientIds []server.Id,
@@ -535,7 +534,6 @@ func recordFindProviders2Sample(
 	enqueueFindProviders2Sample(&findProviders2SampleJob{
 		stats:                   s,
 		timeUnixMilli:           uint64(server.NowUtc().UnixMilli()),
-		callerCountryCode:       callerCountryCode,
 		rankMode:                rankMode,
 		forceMinimum:            findProviders2.ForceMinimum,
 		forceCount:              findProviders2.ForceCount,

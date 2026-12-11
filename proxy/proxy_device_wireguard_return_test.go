@@ -25,8 +25,9 @@ import (
 // the ClientHello was cumulatively ACKed, but the later FIN was 5178/3875 bytes
 // beyond the next expected return byte. They are synthetic packet bytes, not a
 // TLS implementation or evidence about which hosted boundary lost those bytes.
-// Starting at the provider callback, pin the actual NAT, shared return ownership,
-// WgProxy read, encryption, loopback UDP receive and decryption boundaries.
+// Starting at the provider callback, pin the actual return demultiplexer,
+// shared return ownership, WgProxy read, encryption, loopback UDP receive and
+// decryption boundaries.
 func TestProxyDeviceWireGuardTLSReturnBulk(t *testing.T) {
 	for _, test := range []struct {
 		name       string
@@ -46,7 +47,7 @@ func TestProxyDeviceWireGuardTLSReturnBulk(t *testing.T) {
 					t.Errorf("pooled return ownership: taken=%d returned=%d", afterTaken-beforeTaken, afterReturned-beforeReturned)
 				}
 			}()
-			packets := wgReturnFlight(t, h.device.natAddr, test.payload, test.timestamps)
+			packets := wgReturnFlight(t, h.peer, test.payload, test.timestamps)
 			expected := wgReturnFlight(t, h.peer, test.payload, test.timestamps)
 			beforeOuter := h.bind.dataPackets.Load()
 			beforeLarge := h.bind.largePackets.Load()
@@ -76,7 +77,7 @@ func TestProxyDeviceWireGuardTLSReturnBulk(t *testing.T) {
 			if h.bind.receiveErrors.Load() != 0 || h.wg.RuntimeStats() != (wgproxy.WgRuntimeStats{}) {
 				t.Fatal("unloaded WireGuard path had a socket failure or receive refusal")
 			}
-			t.Logf("provider_callback=%d packets NAT_restored=%dB bulk_outer=%d client_payload=%dB FIN_gap=%dB exact=true", len(expected), test.payload, h.bind.largePackets.Load()-beforeLarge, payloadBytes, test.payload)
+			t.Logf("provider_callback=%d packets returned=%dB bulk_outer=%d client_payload=%dB FIN_gap=%dB exact=true", len(expected), test.payload, h.bind.largePackets.Load()-beforeLarge, payloadBytes, test.payload)
 		})
 	}
 }
@@ -88,7 +89,7 @@ func TestProxyDeviceWireGuardTLSReturnBatchBackpressure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
+	device := wgTestDevice(t)
 	device.ctx = ctx
 	receive := make(chan []byte, 1)
 	device.SetReceiveForAddress(peer, receive)
@@ -96,7 +97,7 @@ func TestProxyDeviceWireGuardTLSReturnBatchBackpressure(t *testing.T) {
 	reached := make(chan struct{})
 	var once sync.Once
 	device.receiveBackpressureForTest = func() { once.Do(func() { close(reached) }) }
-	packets := wgReturnFlight(t, device.natAddr, 5178, true)
+	packets := wgReturnFlight(t, peer, 5178, true)
 	want := wgReturnFlight(t, peer, 5178, true)
 	beforeTaken, beforeReturned, _ := connect.MessagePoolCounts()
 	for index, packet := range packets {
@@ -158,7 +159,7 @@ func newWgReturnHarness(t *testing.T) *wgReturnHarness {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
 	peer := natPeerAddr(t)
-	device := natTestDevice(t, true, peer)
+	device := wgTestDevice(t)
 	device.ctx, device.cancel = ctx, cancel
 	device.deviceState = newProxyDeviceReadinessTestSource(true)
 	provider := make(chan []byte, 1)
@@ -251,8 +252,8 @@ func newWgReturnHarness(t *testing.T) *wgReturnHarness {
 	}
 	select {
 	case packet := <-provider:
-		if packetSource(packet) != device.natAddr || !connect.RewriteIpv4Source(packet, peer) || !bytes.Equal(packet, primer) {
-			t.Fatal("primer did not establish the real WG/NAT attachment")
+		if !bytes.Equal(packet, primer) {
+			t.Fatal("primer did not establish the real WG attachment")
 		}
 	case <-serverDone:
 		t.Fatalf("WG listener failed: %v", serverErr)

@@ -568,6 +568,26 @@ func UseWalletAuthChallenge(
 	return &UseWalletAuthChallengeResult{Valid: true}, nil
 }
 
+// Removes the wallet challenge attempts made before minTime. An attempt is
+// counted only within WalletAuthChallengeAttemptLookback, and is removed once
+// past it (owner, 2026-12-10: a rate limit keeps an address hash no longer than
+// its window needs): the sweep (taskworker RemoveExpiredWalletAuthChallenges)
+// runs every lookback with minTime a lookback ago.
+func RemoveExpiredWalletAuthChallengeAttempts(ctx context.Context, minTime time.Time) (removedCount int64) {
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				DELETE FROM wallet_auth_challenge_attempt
+				WHERE attempt_time < $1
+			`,
+			minTime.UTC(),
+		))
+		removedCount = tag.RowsAffected()
+	})
+	return
+}
+
 func RemoveExpiredWalletAuthChallenges(ctx context.Context, minTime time.Time) {
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(

@@ -10,7 +10,10 @@ import "github.com/urnetwork/server"
 // most one live consent per network, the confirmation link finds its row by
 // the token's hash, and the network and address lookups have their indexes.
 // Follow the migration's position after merges instead of pinning a number.
-// The default expressions are the catalog's own text on PostgreSQL 18.
+// The default expressions are the catalog's own text on PostgreSQL 18. The
+// evidence keeps a no-marketing bit in place of consent_ip_country since the
+// mail policy outcomes migration (mailPolicyOutcomesMigrationContract, owner
+// 2026-12-10), which empties the country column; a later release drops it.
 var productUpdatesEmailMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(
 		server.ProductUpdatesEmailSchemaMigrationVersion(),

@@ -127,9 +127,10 @@ const networkClientOrphanConnectionLockSql = `SELECT owned.ctid::text
 // those values cannot change until this transaction ends. Repeating them here
 // lets a generic plan choose a client index instead of the bounded TID array.
 // Only the handler's independent lifecycle needs a fresh membership check.
-const networkClientOrphanConnectionRetireSql = `UPDATE network_client_connection c
- SET connected=false,disconnect_time=$1
- WHERE c.ctid=ANY($2::text[]::tid[])
+// The rows are deleted, as a disconnect deletes its row
+// (deleteClosedConnectionsInTx): no closed connection is kept.
+const networkClientOrphanConnectionRetireSql = `DELETE FROM network_client_connection c
+ WHERE c.ctid=ANY($1::text[]::tid[])
  AND NOT EXISTS(SELECT 1 FROM network_client_handler h WHERE h.handler_id=c.handler_id LIMIT 1 OFFSET 0)`
 
 // Expire the handlers that ended (see the file header), then discover orphans
@@ -228,7 +229,7 @@ func retireNetworkClientHandlerPageInTx(ctx context.Context, tx server.PgTx, cli
 	if len(ownedAddresses) == 0 {
 		return
 	}
-	server.RaisePgResult(tx.Exec(ctx, networkClientOrphanConnectionRetireSql, disconnectTime, ownedAddresses))
+	deleteClosedConnectionsInTx(ctx, tx, networkClientOrphanConnectionRetireSql, []any{ownedAddresses}, connectionIds)
 	providerWorkRetainSessionEventsInTx(ctx, tx, clientId)
 }
 

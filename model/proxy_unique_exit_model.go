@@ -52,6 +52,7 @@ import (
 	"math"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -483,6 +484,31 @@ func findProvidersUniqueExitCandidates(
 		return nil, err
 	}
 	return result.Providers, nil
+}
+
+// The specs a redraw that no caller asks reads (the sweeper's): a
+// best-available spec is drawn in the country of the exit it replaces, a
+// provider's place, which its assignment keeps. A device's best available is
+// kept as itself, never as its caller's country (owner, 2026-12-10: a client
+// that does not provide keeps no location), so this is the country a device's
+// exit was drawn in, and for a hosted proxy the US its best available reads.
+// An exit without a country, or a country without a location, leaves the
+// specs as they are.
+func uniqueExitSpecsInCountryOf(specs []*ProviderSpec, countryCode string, countryLocationIds map[string]server.Id) []*ProviderSpec {
+	countryLocationId, ok := countryLocationIds[strings.ToLower(strings.TrimSpace(countryCode))]
+	if !ok {
+		return specs
+	}
+	drawSpecs := make([]*ProviderSpec, 0, len(specs))
+	for _, spec := range specs {
+		if spec != nil && spec.BestAvailable {
+			locationId := countryLocationId
+			drawSpecs = append(drawSpecs, &ProviderSpec{LocationId: &locationId})
+			continue
+		}
+		drawSpecs = append(drawSpecs, spec)
+	}
+	return drawSpecs
 }
 
 // The specs a unique exit's draw reads: its location's, with best available
@@ -1103,6 +1129,11 @@ type proxyUniqueExitConfig struct {
 	NetworkId     server.Id
 	ReplaceMode   string
 	Specs         []*ProviderSpec
+	// a device's row that kept its caller's country, rewritten to best
+	// available placed by its exit's country until the device's next set
+	// (ReplaceKeptExitCountries): its specs are read as that country while
+	// the device asks (clientExitKeptSpecs)
+	SpecsInExitCountry bool
 	// the class every exit of the proxy must have, empty for any
 	ExitClass   string
 	State       string
@@ -1140,6 +1171,7 @@ func insertProxyUniqueExitInTx(
 			ON CONFLICT (proxy_client_id) DO UPDATE SET
 				replace_mode = EXCLUDED.replace_mode,
 				specs_json = EXCLUDED.specs_json,
+				specs_in_exit_country = false,
 				exit_class = EXCLUDED.exit_class,
 				state = EXCLUDED.state,
 				state_reason = '',
@@ -1169,6 +1201,7 @@ func loadProxyUniqueExitConfigs(ctx context.Context, proxyClientIds []server.Id)
 					network_id,
 					replace_mode,
 					specs_json,
+					specs_in_exit_country,
 					exit_class,
 					state,
 					state_reason,
@@ -1187,6 +1220,7 @@ func loadProxyUniqueExitConfigs(ctx context.Context, proxyClientIds []server.Id)
 					&config.NetworkId,
 					&config.ReplaceMode,
 					&specsJson,
+					&config.SpecsInExitCountry,
 					&config.ExitClass,
 					&config.State,
 					&config.StateReason,
@@ -1930,7 +1964,13 @@ func replaceProxyExit(
 		[]server.Id{current.ProviderClientId},
 		recentlyReleasedProviderIds(ctx, current.ProxyClientId, now.Add(-settings.ReleasedProviderExclusion))...,
 	)
-	candidates, err := drawUniqueExitCandidates(ctx, clientSession, current.NetworkId, config.Specs, exclude, config.ExitClass, settings, now, 8)
+	drawSpecs := config.Specs
+	if !rotate {
+		// the sweeper, which no caller asks: best available is redrawn in
+		// the country of the exit it replaces
+		drawSpecs = uniqueExitSpecsInCountryOf(config.Specs, current.CountryCode, countryCodeLocationIds())
+	}
+	candidates, err := drawUniqueExitCandidates(ctx, clientSession, current.NetworkId, drawSpecs, exclude, config.ExitClass, settings, now, 8)
 	if err != nil {
 		glog.Infof("[upe]draw for proxy %s: %s\n", current.ProxyClientId, err)
 	}

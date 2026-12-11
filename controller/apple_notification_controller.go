@@ -519,8 +519,8 @@ func appleNetworkExistsInTx(tx server.PgTx, ctx context.Context, networkId serve
 // tester's sandbox purchase is credited like any other, through the same
 // ledger gate. It records no revenue on the renewal or the balance, and posts
 // no sales notice. The balance's paid column is generated from its revenue,
-// so the sandbox balance is unpaid: its contracts carry unpaid priority and
-// payout planning counts its traffic as unpaid.
+// so the sandbox balance is unpaid: payout planning counts its traffic as
+// unpaid.
 func appleCreditSubscriptionTransactionInTx(
 	tx server.PgTx,
 	ctx context.Context,

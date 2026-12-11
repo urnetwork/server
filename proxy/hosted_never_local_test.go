@@ -19,12 +19,15 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// A TCP SYN from the tunnel to the destination, with both checksums computed.
-// The documentation addresses are public to the security policy and are never
+// A TCP SYN from the device's tun address to the destination, with both
+// checksums computed. The device's tunnel nat drops a source it does not hold
+// (connect tunnel_nat.go), so the SYN leaves from the address the device maps
+// for its platform tun (sdk DeviceLocal.TunnelLocalAddress). The
+// documentation addresses are public to the security policy and are never
 // sent to.
-func hostedNeverLocalTestSyn(t testing.TB, destination string, destinationPort uint16) []byte {
+func hostedNeverLocalTestSyn(t testing.TB, deviceLocal *sdk.DeviceLocal, destination string, destinationPort uint16) []byte {
 	t.Helper()
-	source := netip.MustParseAddr("10.0.0.20")
+	source := netip.MustParseAddr(deviceLocal.TunnelLocalAddress())
 	destinationAddr := netip.MustParseAddr(destination)
 	const headerSize = 20
 	const tcpSize = 20
@@ -105,9 +108,9 @@ func TestProxyDeviceKeepsAllowedSafetyDropBlocked(t *testing.T) {
 
 	// tcp/22, a privileged port the safety rules drop, and smtp's port 25
 	for i, syn := range [][]byte{
-		hostedNeverLocalTestSyn(t, "203.0.113.22", 22),
-		hostedNeverLocalTestSyn(t, "198.51.100.25", 25),
-		hostedNeverLocalTestSyn(t, "10.0.0.25", 25),
+		hostedNeverLocalTestSyn(t, deviceLocal, "203.0.113.22", 22),
+		hostedNeverLocalTestSyn(t, deviceLocal, "198.51.100.25", 25),
+		hostedNeverLocalTestSyn(t, deviceLocal, "10.0.0.25", 25),
 	} {
 		if deviceLocal.SendPacket(syn, int32(len(syn))) {
 			t.Fatalf("packet %d: the hosted device took it", i)

@@ -664,8 +664,7 @@ func giftEndingKey(year *model.GiftYearEnding) string {
 }
 
 // Why a gift-ending notice was kept back, besides the mail policy's own exits
-// (onboarding.ExitCountryNoMarketing, ExitCanadaConsent,
-// ExitConsentEvidence).
+// (onboarding.ExitCountryNoMarketing, ExitConsentEvidence).
 const (
 	// the admin login is a phone number, or the network has none
 	giftEndingRefusalNoEmail = "no_email"
@@ -675,7 +674,7 @@ const (
 	giftEndingRefusalSuppressed = "suppressed"
 	// a re-engagement or win-back episode is open
 	giftEndingRefusalEpisode = "reengagement_open"
-	// the country may not get an offer by email, or is unknown
+	// the kept outcomes allow no offer by email, or none are known
 	giftEndingRefusalNoOffer = "country_no_offer"
 )
 
@@ -684,14 +683,16 @@ const (
 // where the mail policy lets an offer go, read as the campaigns read it: an
 // email login (no SMS), product updates on and no marketing suppression, no
 // open re-engagement or win-back episode (so a purchase after this notice is
-// never counted as theirs), the policy's country and consent rules for its
-// purpose (onboarding.MailPolicy.Exit with onboarding.PurposeGiftEnding: the
-// countries that get no marketing mail, Canada's consent, the evidence
-// countries' consent evidence), and a country that may get an offer
-// (OfferAllowed; an unknown one may not). It is written in the reader's
-// language as the campaigns choose theirs (the first of the reader's languages
-// a gift language serves, else their country's, else English), with the date
-// in the reader's zone (else UTC).
+// never counted as theirs), the policy's rules for its purpose under the
+// outcomes the network kept (onboarding.MailPolicy.Exit with
+// onboarding.PurposeGiftEnding: no marketing mail where the outcomes say so,
+// consent evidence where they need it or are unknown), and outcomes that
+// allow an offer (OfferAllowed; unknown ones do not). It is written in the
+// reader's language as the campaigns choose theirs (the first of the reader's
+// languages a gift language serves, else the one their purchases' country
+// resolved to, which the purchase kept in place of the country, else
+// English), with the date in the zone the reader's device reported (else
+// UTC).
 func giftEndingNotice(ctx context.Context, year *model.GiftYearEnding, now time.Time) (template *GiftEndingTemplate, userAuth string, refusal string) {
 	networkId := year.NetworkId
 	_, userAuth, ok := model.GetNetworkAdminUserAuth(ctx, networkId)
@@ -708,19 +709,15 @@ func giftEndingNotice(ctx context.Context, year *model.GiftYearEnding, now time.
 	if episode := model.GetNetworkReengagement(ctx, networkId); episode != nil && !episode.Exited() {
 		return nil, "", giftEndingRefusalEpisode
 	}
-	mailContext, reader := reengagementContextReader(ctx, networkId, model.NetworkLastConnectDay(ctx, networkId))
-	_, createTime, _ := model.NetworkEnrollmentFacts(ctx, networkId)
+	mailContext, reader := reengagementContextReader(ctx, networkId)
 	policy := model.Onboarding().MailPolicy()
 	if exit := policy.Exit(onboarding.PurposeGiftEnding, onboarding.MailFacts{
-		Country:       mailContext.Country,
+		Outcomes:      mailContext.Outcomes,
 		ConsentSource: mail.Source,
-		CreatedAt:     createTime,
-		LastPaidEnd:   model.NetworkLastPaidEnd(ctx, networkId),
-		Now:           now,
 	}); exit != "" {
 		return nil, "", exit
 	}
-	if !policy.OfferAllowed(mailContext.Country) {
+	if !policy.OfferAllowed(mailContext.Outcomes) {
 		return nil, "", giftEndingRefusalNoOffer
 	}
 	language, _ := onboarding.ChooseTemplateLocale(reader.Languages, giftCardLanguages, model.Onboarding().EffectiveMailLanguageSettings())

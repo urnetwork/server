@@ -59,11 +59,10 @@ func TestNewContractGrantsFreeAndProPayersOneCeiling(t *testing.T) {
 				return &model.TransferEscrow{
 					ContractId:        grantedContractId,
 					TransferByteCount: contractTransferByteCount,
-					Priority:          model.UnpaidPriority,
 				}, nil
 			}
 
-			contractId, count, _, _, _, err := newContract(
+			contractId, count, _, _, err := newContract(
 				ctx,
 				server.NewId(),
 				server.NewId(),

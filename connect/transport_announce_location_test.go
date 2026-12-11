@@ -57,11 +57,16 @@ type locationAnnounceFixture struct {
 	announce        *ConnectionAnnounce
 }
 
-// Creates the device and its live handler; start announces it.
+// Creates the device, a provider, and its live handler; start announces it.
+// Only a provider's connection is located (owner, 2026-12-10), so the device
+// registers a Public key, as a provider does before it connects.
 func newLocationAnnounceFixture(ctx context.Context) *locationAnnounceFixture {
 	networkId := server.NewId()
 	clientId := server.NewId()
 	model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
+	model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{
+		model.ProvideModePublic: make([]byte, 32),
+	})
 	transportCtx, transportCancel := context.WithCancel(ctx)
 	fixture := &locationAnnounceFixture{
 		ctx:             ctx,

@@ -86,8 +86,8 @@ type NetworkFacts struct {
 	FirstEventAt map[string]time.Time
 	// ConnectionDays are the UTC days with at least one connection, in any
 	// order: the network's connect.day events (one per day, written by the
-	// client connection path). network_client_connection is pruned hours after
-	// disconnect and never backs this.
+	// client connection path). network_client_connection rows are deleted as
+	// their connections close and never back this.
 	ConnectionDays []time.Time
 	// FirstFeedbackAt is the earliest account feedback (the feedback screen).
 	FirstFeedbackAt *time.Time

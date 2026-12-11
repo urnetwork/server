@@ -131,6 +131,7 @@ func TestExtenderMigrationsApply(t *testing.T) {
 			"network_extender",
 			"network_extender_activation",
 			"network_extender_address",
+			"network_extender_block_country",
 			"network_extender_block_report",
 			"network_extender_latency",
 			"network_extender_measurement",
@@ -138,6 +139,7 @@ func TestExtenderMigrationsApply(t *testing.T) {
 			"network_extender_measurement_probe",
 			"network_extender_publish",
 			"network_extender_release",
+			"network_extender_release_country",
 			"network_extender_release_request",
 		}
 		if !slices.Equal(tables, wantTables) {
@@ -156,6 +158,10 @@ func TestExtenderMigrationsApply(t *testing.T) {
 			"network_extender_latency_extender_id_create_time",
 			"network_extender_publish_pkey",
 			"network_extender_publish_published_time_create_time",
+			"network_extender_release_country_count",
+			"network_extender_release_country_day",
+			"network_extender_block_country_count",
+			"network_extender_block_country_hour",
 		} {
 			if !slices.Contains(indexes, wantIndex) {
 				t.Fatalf("index %s is missing: %v", wantIndex, indexes)

@@ -163,7 +163,7 @@ func TestContractExpirationNullEscrowReuse(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET expiration_time=NULL, create_time=$2 WHERE contract_id=$1`, fresh.ContractId, server.NowUtc().Add(-time.Minute)))
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=$2 WHERE contract_id=$1`, explicit.ContractId, server.NowUtc().Add(-2*time.Hour)))
 		})
-		escrows := GetOpenTransferEscrowsOrderedByPriorityCreateTime(ctx, f.sourceId, f.destinationId, 100)
+		escrows := GetOpenTransferEscrowsOrderedByCreateTime(ctx, f.sourceId, f.destinationId, 100)
 		if len(escrows) != 2 || escrows[0].ContractId != explicit.ContractId || escrows[1].ContractId != fresh.ContractId {
 			t.Fatal("reuse did not exclude only the expired null reservation")
 		}

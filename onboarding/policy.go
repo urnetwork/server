@@ -2,17 +2,22 @@
 
 package onboarding
 
-// Who the campaign emails may go to, by country and by the evidence behind the
-// product-updates preference (mmm/onboarding/REVIEW.md finding 12,
-// mmm/reengagement/PLAN.md "Audiences" and RESEARCH.md §5), and which
-// countries the product-updates lists leave out. Pure: the controllers pass
-// the facts and the configured lists, so every rule has a unit test. The lists
-// are data in onboarding.yml `policy`, and these are only the defaults.
+// Who the campaign emails may go to, by the policy's outcomes for the
+// reader's country and by the evidence behind the product-updates preference
+// (mmm/onboarding/REVIEW.md finding 12, mmm/reengagement/PLAN.md "Audiences"
+// and RESEARCH.md §5), and which networks the product-updates lists leave out.
+// Pure: the controllers pass the facts and the configured lists, so every rule
+// has a unit test. The lists are data in onboarding.yml `policy`, and these
+// are only the defaults.
+//
+// A network keeps the policy's outcomes, never the country (owner,
+// 2026-12-10: "Rule outcomes only"): the lists are read once, at sign-up,
+// against the sign-up address's country (Outcomes), and every later mail
+// reads the outcomes kept then.
 
 import (
 	"slices"
 	"strings"
-	"time"
 )
 
 // How a network's product-updates preference came to be what it is
@@ -33,23 +38,24 @@ const (
 	ConsentSourceUnknown = ""
 )
 
-// What a mail is for: the rules differ by purpose (Canada's implied consent
-// covers a fresh sign-up but not a free account months later).
+// What a mail is for. The rules are the same for every purpose since Canada
+// joined the evidence countries (owner, 2026-12-10); the purpose is kept for
+// the callers and for a rule that may differ by it again.
 const (
 	PurposeOnboarding   = "onboarding"
 	PurposeReengagement = "reengagement"
 	PurposeWinback      = "winback"
 	// the offer to keep Pro when a gift year ends
-	// (controller/service_reminders_controller.go): past the sign-up, as a
-	// win-back is, so Canada needs an opt-in or a purchase of the network's own
+	// (controller/service_reminders_controller.go)
 	PurposeGiftEnding = "gift_ending"
 )
 
-// Policy exit reasons (recorded as campaign exits).
+// Policy exit reasons (recorded as campaign exits). A row an earlier release
+// exited may name canada_consent, Canada's implied-consent rule before Canada
+// joined the evidence countries.
 const (
 	ExitCountryNoMarketing = "country_no_marketing"
 	ExitConsentEvidence    = "consent_evidence"
-	ExitCanadaConsent      = "canada_consent"
 )
 
 // MailPolicy is the configured rule set.
@@ -62,7 +68,7 @@ type MailPolicy struct {
 	// countries that never get an offer (prices, discounts) by email
 	NoOfferCountries []string
 	// countries where mail needs evidence that the reader saw the opt-out at
-	// collection or chose to receive it (EU/EEA/UK soft opt-in)
+	// collection or chose to receive it (EU/EEA/UK soft opt-in, and Canada)
 	EvidenceCountries []string
 	// treat an unknown country as an evidence country (the strictest reading)
 	EvidenceWhenCountryUnknown bool
@@ -79,11 +85,13 @@ var (
 	// from the rest of Ukraine (or Russia), so no entry here covers them.
 	DefaultNoMarketingCountries = []string{"CN", "RU", "IR", "CU", "KP", "SY"}
 	DefaultNoOfferCountries     = []string{"IR", "CU", "KP", "SY"}
-	// the EU, the EEA, the United Kingdom and Switzerland
+	// the EU, the EEA, the United Kingdom, Switzerland, and Canada, whose
+	// implied-consent windows (CASL) the policy no longer reads (owner,
+	// 2026-12-10: Canada joins the consent-evidence group)
 	DefaultEvidenceCountries = []string{
 		"AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
 		"IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
-		"IS", "LI", "NO", "GB", "CH",
+		"IS", "LI", "NO", "GB", "CH", "CA",
 	}
 )
 
@@ -98,23 +106,40 @@ func DefaultMailPolicy() MailPolicy {
 	}
 }
 
-// Canada's implied consent (CASL s.10(9), 10(14)): an inquiry within 6 months,
-// a purchase within 2 years of the subscription's end.
-const (
-	CanadaInquiryWindow  = 183 * 24 * time.Hour
-	CanadaPurchaseWindow = 2 * 365 * 24 * time.Hour
-)
+// MailOutcomes are the policy's outcomes for a reader's country: what a
+// network keeps in place of the country (owner, 2026-12-10: "Rule outcomes
+// only"), read from the sign-up address's country once, at sign-up. A value
+// shared by many countries, never the country itself.
+type MailOutcomes struct {
+	// no marketing mail at all (NoMarketingCountries)
+	NoMarketing bool
+	// no offer by email (NoOfferCountries)
+	NoOffer bool
+	// mail needs evidence that the reader saw the opt-out or chose to receive
+	// it (EvidenceCountries)
+	EvidenceNeeded bool
+}
+
+// Outcomes are the policy's outcomes for a country, nil for an unknown one:
+// each rule reads nil as its strictest case (EvidenceWhenCountryUnknown, no
+// offer), and an unknown country is no no-marketing country.
+func (p MailPolicy) Outcomes(country string) *MailOutcomes {
+	country = normalizeCountry(country)
+	if country == "" {
+		return nil
+	}
+	return &MailOutcomes{
+		NoMarketing:    containsCountry(p.NoMarketingCountries, country),
+		NoOffer:        containsCountry(p.NoOfferCountries, country),
+		EvidenceNeeded: containsCountry(p.EvidenceCountries, country),
+	}
+}
 
 // MailFacts are the facts the policy reads for one network and send.
 type MailFacts struct {
-	// ISO 3166-1 alpha-2, "" when unknown
-	Country       string
+	// the outcomes the network keeps, nil when its country was unknown
+	Outcomes      *MailOutcomes
 	ConsentSource string
-	// when the network was created (the "inquiry")
-	CreatedAt time.Time
-	// the end of the network's latest paid subscription window, if any
-	LastPaidEnd *time.Time
-	Now         time.Time
 }
 
 func normalizeCountry(country string) string {
@@ -144,15 +169,17 @@ func HasConsentEvidence(source string) bool {
 	}
 }
 
-// NoMarketing reports whether the country gets no marketing mail at all: no
-// campaign mail (Exit) and no place on the product-updates lists. An unknown
-// country is not one of them.
-func (p MailPolicy) NoMarketing(country string) bool {
-	return containsCountry(p.NoMarketingCountries, normalizeCountry(country))
+// NoMarketing reports whether the outcomes keep the network from all
+// marketing mail: no campaign mail (Exit) and no place on the product-updates
+// lists. An unknown country (nil) is not one of them.
+func (p MailPolicy) NoMarketing(o *MailOutcomes) bool {
+	return o != nil && o.NoMarketing
 }
 
 // NoMarketingCountryCodes are the NoMarketingCountries the way a stored code
-// compares with them: trimmed, upper case, once each, blanks dropped.
+// compares with them: trimmed, upper case, once each, blanks dropped. The
+// product-updates queries read a row the release before wrote, which keeps a
+// country and no outcomes, by them.
 func (p MailPolicy) NoMarketingCountryCodes() []string {
 	codes := []string{}
 	for _, country := range p.NoMarketingCountries {
@@ -165,27 +192,12 @@ func (p MailPolicy) NoMarketingCountryCodes() []string {
 
 // Exit is the policy's exit reason for a campaign mail, or "" when it may go.
 // It does not look at the product-updates value itself (the campaigns check
-// that first).
+// that first). The rules are the same for every purpose.
 func (p MailPolicy) Exit(purpose string, f MailFacts) string {
-	country := normalizeCountry(f.Country)
-	if p.NoMarketing(country) {
+	if p.NoMarketing(f.Outcomes) {
 		return ExitCountryNoMarketing
 	}
-	if country == "CA" && purpose != PurposeOnboarding {
-		// past the sign-up: an explicit opt-in, or a purchase within two
-		// years of the subscription's end
-		if f.ConsentSource == ConsentSourceOptIn {
-			return ""
-		}
-		if f.LastPaidEnd != nil && f.Now.Sub(*f.LastPaidEnd) <= CanadaPurchaseWindow {
-			return ""
-		}
-		if purpose == PurposeReengagement && !f.CreatedAt.IsZero() && f.Now.Sub(f.CreatedAt) <= CanadaInquiryWindow {
-			return ""
-		}
-		return ExitCanadaConsent
-	}
-	needsEvidence := containsCountry(p.EvidenceCountries, country) || (country == "" && p.EvidenceWhenCountryUnknown)
+	needsEvidence := (f.Outcomes != nil && f.Outcomes.EvidenceNeeded) || (f.Outcomes == nil && p.EvidenceWhenCountryUnknown)
 	if needsEvidence && !HasConsentEvidence(f.ConsentSource) {
 		return ExitConsentEvidence
 	}
@@ -193,11 +205,7 @@ func (p MailPolicy) Exit(purpose string, f MailFacts) string {
 }
 
 // OfferAllowed reports whether a mail may carry an offer (a price or a
-// discount) to this country. An unknown country may not.
-func (p MailPolicy) OfferAllowed(country string) bool {
-	country = normalizeCountry(country)
-	if country == "" {
-		return false
-	}
-	return !containsCountry(p.NoOfferCountries, country)
+// discount) under the outcomes. An unknown country (nil) may not.
+func (p MailPolicy) OfferAllowed(o *MailOutcomes) bool {
+	return o != nil && !o.NoOffer
 }

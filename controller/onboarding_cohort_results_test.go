@@ -33,10 +33,12 @@ func TestBuildOnboardingResultsRowsByCohort(t *testing.T) {
 
 	cohort := []*model.NetworkOnboarding{}
 	facts := map[server.Id]*onboarding.NetworkFacts{}
+	// a sign-up keeps its country's outcomes and tier, never the country
 	add := func(n int, minuteStep time.Duration, platform string, locale string, country string, event string) {
+		outcomes, tier := model.MailOutcomesForCountry(country)
 		for i := 0; i < n; i++ {
 			at := cohortAt.Add(time.Duration(i) * minuteStep)
-			row := &model.NetworkOnboarding{NetworkId: server.NewId(), CreatedAt: at, Email: true, Platform: platform, Locale: locale, Country: country, Path: "b"}
+			row := &model.NetworkOnboarding{NetworkId: server.NewId(), CreatedAt: at, Email: true, Platform: platform, Locale: locale, Outcomes: outcomes, PriceTier: tier, Path: "b"}
 			cohort = append(cohort, row)
 			f := &onboarding.NetworkFacts{CohortAt: at, FirstEventAt: map[string]time.Time{}}
 			if event != "" {

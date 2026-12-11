@@ -12,11 +12,12 @@ import (
 )
 
 // The store purchase paths' onboarding bookkeeping: record the regional price
-// tier and the store's country on the subscription row and stamp the welcome
-// offer redeemed. Each helper runs after the store's own crediting, inside its
-// transaction where there is one, and never fails the credit. The country is a
-// network's country for the campaigns' mail policy when it has no onboarding
-// row (reengagement_context.go).
+// tier and what the store's country resolves to on the subscription row, never
+// the country (owner, 2026-12-10: "Rule outcomes only";
+// model.PurchaseOutcomes), and stamp the welcome offer redeemed. Each helper
+// runs after the store's own crediting, inside its transaction where there is
+// one, and never fails the credit. The outcomes decide the campaigns' mail
+// policy for a network with no onboarding row (reengagement_context.go).
 
 // Apple offerType claim values (App Store Server API JWSTransactionDecodedPayload).
 const (
@@ -26,9 +27,9 @@ const (
 	appleOfferTypeWinBack      = 4
 )
 
-// appleRecordOnboardingInTx: the tier and the country from the transaction's
-// storefront, and the offer when the purchase used an offer code (the one-time
-// or custom code the offer carries) or a promotional offer.
+// appleRecordOnboardingInTx: the tier and the country's outcomes from the
+// transaction's storefront, and the offer when the purchase used an offer
+// code (the one-time or custom code the offer carries) or a promotional offer.
 func appleRecordOnboardingInTx(tx server.PgTx, ctx context.Context, transaction *validatedAppleTransaction) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -55,8 +56,9 @@ func appleRecordOnboardingInTx(tx server.PgTx, ctx context.Context, transaction 
 	}
 }
 
-// playRecordOnboardingInTx: the tier and the country from the purchase's region
-// code, and the offer when a line item was bought under the welcome offer's tag.
+// playRecordOnboardingInTx: the tier and the country's outcomes from the
+// purchase's region code, and the offer when a line item was bought under the
+// welcome offer's tag.
 func playRecordOnboardingInTx(tx server.PgTx, clientSession *session.ClientSession, sub *PlaySubscription, renewal *model.SubscriptionRenewal) {
 	defer func() {
 		if r := recover(); r != nil {

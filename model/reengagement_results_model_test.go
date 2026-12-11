@@ -122,15 +122,33 @@ func TestListReengagementCohortEpisodes(t *testing.T) {
 		send := func(n int, name string, when string, platform string, experiment string, variant string, flowStep string) {
 			event(n, name, when, platform, experiment, variant, map[string]any{"step": "template", "flow_step": flowStep, "variant": "default"})
 		}
+		// the episode row keeps the tier its country resolved to, never the
+		// country; network 4's row is one the release before wrote, which
+		// kept the country and no tier, read by its country
+		tierOf := func(country string) string {
+			_, tier := MailOutcomesForCountry(country)
+			return tier
+		}
 		row := func(n int, stream string, startedAt string, country string) {
 			server.Tx(ctx, func(tx server.PgTx) {
+				if n == 4 {
+					server.RaisePgResult(tx.Exec(
+						ctx,
+						`INSERT INTO network_reengagement (network_id, stream, started_at, country) VALUES ($1, $2, $3, $4)`,
+						network(n),
+						stream,
+						at(startedAt),
+						country,
+					))
+					return
+				}
 				server.RaisePgResult(tx.Exec(
 					ctx,
-					`INSERT INTO network_reengagement (network_id, stream, started_at, country) VALUES ($1, $2, $3, $4)`,
+					`INSERT INTO network_reengagement (network_id, stream, started_at, price_tier) VALUES ($1, $2, $3, $4)`,
 					network(n),
 					stream,
 					at(startedAt),
-					country,
+					nullablePriceTier(tierOf(country)),
 				))
 			})
 		}
@@ -279,8 +297,8 @@ func TestListReengagementCohortEpisodes(t *testing.T) {
 				if !e.Facts.FirstStepAt.Equal(at(w.at)) {
 					t.Errorf("%s episode %d (network %d): first step at %s, want %s", day, i, w.n, e.Facts.FirstStepAt, w.at)
 				}
-				got := []any{e.NetworkId, e.Facts.Virtual, e.Experiment, e.Variant, e.Stream, e.FlowStep, e.Platform, e.Country, flags(e.Facts)}
-				expected := []any{network(w.n), w.virtual, w.experiment, w.variant, w.stream, w.flowStep, w.platform, w.country, w.flags}
+				got := []any{e.NetworkId, e.Facts.Virtual, e.Experiment, e.Variant, e.Stream, e.FlowStep, e.Platform, e.PriceTier, flags(e.Facts)}
+				expected := []any{network(w.n), w.virtual, w.experiment, w.variant, w.stream, w.flowStep, w.platform, tierOf(w.country), w.flags}
 				for j := range got {
 					if got[j] != expected[j] {
 						t.Errorf("%s episode %d (network %d): field %d = %v, want %v", day, i, w.n, j, got[j], expected[j])

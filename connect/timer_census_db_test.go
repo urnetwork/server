@@ -17,6 +17,7 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"runtime"
@@ -186,6 +187,10 @@ func TestConnectionTimerCensus(t *testing.T) {
 			networkId := server.NewId()
 			clientId := server.NewId()
 			model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
+			// a provider's connection, which arms every timer counted here:
+			// a connection of a client that does not provide holds no verify
+			// egress lease, so no refresh (owner, 2026-12-10)
+			model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{model.ProvideModePublic: bytes.Repeat([]byte{1}, 32)})
 			if !exchange.NominateLocalResidentWithContext(ctx, clientId, server.NewId(), nil) {
 				t.Fatal("the census resident's nomination was refused")
 			}
@@ -291,8 +296,9 @@ func TestConnectionTimerCensus(t *testing.T) {
 			if ownersTotal != 0 {
 				t.Fatalf("the converted owners hold %d runtime timers, want none", ownersTotal)
 			}
-			// rounds, test schedule, verify refresh, passive samples, lease
-			// horizon and rechecks, resident idle watch, refresh and stream
+			// rounds, test schedule, verify refresh (a provider's connection
+			// only), passive samples, lease horizon and rechecks, resident
+			// idle watch, refresh and stream
 			// authorizations, forward idle watch, and the resident's stream
 			// hop and network peer listener polls
 			if want := 12 * timerCensusConnectionCount; sweepRegistrations != want {

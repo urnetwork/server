@@ -61,10 +61,13 @@ const (
 
 // re-emit an online event for a continuously-online provider at least this
 // often, so its latest event never ages out of the audit retention window
-// (AuditEventExpiration, 180d) while it is still online. ComputeStats carries
+// (AuditProviderEventExpiration) while it is still online. ComputeStats carries
 // pre-window state in via the "older than lookback" union, which only works
 // while the provider's latest event is still in the table.
 const auditProviderReassertInterval = 30 * 24 * time.Hour
+
+// How long a provider's offline state row is kept (SweepProviderAuditEvents).
+const AuditProviderOfflineStateExpiration = 24 * time.Hour
 
 // providerAuditEvent is one pending audit_provider_event row.
 type providerAuditEvent struct {
@@ -349,15 +352,19 @@ func SweepProviderAuditEvents(ctx context.Context) (onlineCount int, offlineCoun
 		insertProviderAuditEventsInTx(ctx, tx, events)
 		upsertProviderAuditStatesInTx(ctx, tx, stateUpserts, true)
 
-		// housekeeping: drop offline state rows older than the audit retention
-		// (their events are reaped too, so the state carries no information)
+		// housekeeping: drop offline state rows after a day. The state is the
+		// latest per device, which the sweep alone reads: an online row is
+		// what a removal and the reassert need, and an offline row only keeps
+		// the place a provider that comes back is shown at until its
+		// connection is located (owner, 2026-12-10: the audit rows are cut to
+		// what the device lifecycle needs)
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 			DELETE FROM audit_provider_state
 			WHERE online = false AND event_time < $1
 			`,
-			now.Add(-AuditEventExpiration),
+			now.Add(-AuditProviderOfflineStateExpiration),
 		))
 	})
 	return
@@ -386,10 +393,11 @@ const auditDeviceSweepStatesSql = `
 // A derived client still online in audit_device_state from before goes
 // removed at the next sweep, like any device whose last connection is gone.
 //
-// Route note: this rides the audit table (180-day retention) because
-// network_client_connection rows are reaped 8 HOURS after disconnect
-// (RemoveDisconnectedNetworkClients), so the 90-day lookback can never be
-// computed from connection windows directly.
+// Route note: this rides the audit tables because network_client_connection
+// rows are deleted as their connections close (DisconnectNetworkClient), so
+// the 90-day lookback can never be computed from connection windows directly.
+// The daily counts are kept in audit_device_day, and the raw events only as
+// long as the rollup needs them (AuditDeviceEventRetention once partitioned).
 //
 // Resolution is the sweep cadence: a session that starts and ends entirely
 // between two sweeps (< ~15 min) is missed. Like the provider sweep, the

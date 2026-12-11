@@ -1185,6 +1185,24 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{httpIdempotencyMigrationContract()},
 		// one open purchase per account and item, versioned by its position
 		[]snMainnetMigrationContract{purchaseReuseMigrationContract()},
+		// what a client's row keeps of its connections, which are deleted as
+		// they close, versioned by its position
+		[]snMainnetMigrationContract{networkClientConnectFactsMigrationContract()},
+		// the address-keyed account action attempts by time, built online,
+		// versioned by its position
+		[]snMainnetMigrationContract{accountActionAddressIndexMigrationContract()},
+		// the mail policy's outcomes and the price tier in place of a reader's
+		// country and zone, versioned by its position
+		[]snMainnetMigrationContract{mailPolicyOutcomesMigrationContract()},
+		// the outcomes of a purchase's country in place of the country,
+		// versioned by its position
+		[]snMainnetMigrationContract{purchaseOutcomesMigrationContract()},
+		// a device's unique exit placed by its exit's country in place of its
+		// caller's, versioned by its position
+		[]snMainnetMigrationContract{uniqueExitPlaceMigrationContract()},
+		// the extender ledger's client rows without a country and its country
+		// counts without a client, versioned by its position
+		[]snMainnetMigrationContract{extenderLedgerSplitMigrationContract()},
 		// crypto payments unlinked at their credit, with a refund hash,
 		// versioned by its position
 		[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract()},

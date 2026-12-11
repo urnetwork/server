@@ -35,11 +35,14 @@ const Mib = ByteCount(1024 * 1024)
 const Gib = ByteCount(1024 * 1024 * 1024)
 const Tib = ByteCount(1024 * 1024 * 1024 * 1024)
 
-type Priority = uint32
-
-const UnpaidPriority = 0
-const PaidPriority = 100
-const TrustedPriority = 200
+// What a new contract row writes to transfer_contract.priority. The column
+// held the payer's paid status, for the old idea that paid traffic earned the
+// provider more and should be prioritized. That no longer holds (owner
+// decision, 2026-12-08), so no contract carries paid status and nothing reads
+// the column. Zero is no priority, where the column's default (100) would read
+// as paid. A post-deployment cleanup migration drops the column, with the
+// indexes that include it, once no running release writes it.
+const retiredContractPriority = 0
 
 // Closed contracts that remain safely unplanned after this long expire. Active
 // and ambiguous processor payments are protected independently of age.
@@ -1675,7 +1678,6 @@ type TransferEscrow struct {
 	ContractId          server.Id
 	CompanionContractId *server.Id
 	ExpirationTime      time.Time
-	Priority            Priority
 	TransferByteCount   ByteCount
 	Balances            []*TransferEscrowBalance
 }
@@ -2075,9 +2077,8 @@ func grantTransferEscrowByteCount(
 // hold balance locks through commit for positive-byte admission and read
 // reservations afterward in read committed, so a lock wait cannot authorize
 // already-reserved credit.
-// Zero-byte contracts read the anchor and priority of the grant that funds
-// first without taking financial locks; their client lifecycle fences precede
-// this read.
+// Zero-byte contracts read the grant that funds first, their anchor, without
+// taking financial locks; their client lifecycle fences precede this read.
 // A positive request larger than the available balance is granted for the
 // available balance when it is at least the shrink floor (see
 // grantTransferEscrowByteCount); the returned escrow's TransferByteCount is the
@@ -2186,7 +2187,7 @@ func createTransferEscrowInTx(
 
 	for _, transferBalance := range orderedTransferBalances {
 		// Active balances can be fully reserved by open contracts. They
-		// must not create empty rows, dilute priority, or refresh mirrors.
+		// must not create empty rows or refresh mirrors.
 		if 0 < contractTransferByteCount && transferBalance.balanceByteCount == 0 {
 			continue
 		}
@@ -2220,21 +2221,6 @@ func createTransferEscrowInTx(
 	// the contract row, escrow rows, mirror and returned escrow all carry the
 	// granted size, which may be smaller than the request (shrink to fit)
 	contractTransferByteCount = grantedTransferByteCount
-
-	// the priority is blended between 0 and 100 depending on escrows
-	var priority Priority
-	if 0 < len(balanceEscrows) {
-		for _, escrow := range balanceEscrows {
-			if escrow.paid {
-				priority += PaidPriority
-			} else {
-				priority += UnpaidPriority
-			}
-		}
-		priority /= Priority(len(balanceEscrows))
-	} else {
-		priority = UnpaidPriority
-	}
 
 	// Revision triggers serialize per balance. Keep multi-balance reservations
 	// in the same order as settlement and reconciliation revision updates.
@@ -2316,7 +2302,7 @@ func createTransferEscrowInTx(
 			contractTransferByteCount,
 			companionContractId,
 			payerNetworkId,
-			priority,
+			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
 			// a normalized same-network companion keeps its destination as
@@ -2366,7 +2352,6 @@ func createTransferEscrowInTx(
 		CompanionContractId: companionContractId,
 		ExpirationTime:      expirationTime,
 		TransferByteCount:   contractTransferByteCount,
-		Priority:            priority,
 		Balances:            balances,
 	}
 
@@ -3061,7 +3046,11 @@ func createCompanionTransferEscrow(
 // - with transfer escrow
 // - unexpired, so inside the contract id bound (unexpiredContractIdAge), which
 // each joined table repeats
-func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
+//
+// Create time alone orders them. The payer's paid status ordered them first,
+// for the old idea that paid traffic earned the provider more and should be
+// prioritized, which no longer holds.
+func GetOpenTransferEscrowsOrderedByCreateTime(
 	ctx context.Context,
 	sourceId server.Id,
 	destinationId server.Id,
@@ -3076,8 +3065,7 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
                 SELECT
 
                     transfer_contract.contract_id,
-                    transfer_contract.transfer_byte_count,
-                    transfer_contract.priority
+                    transfer_contract.transfer_byte_count
 
                 FROM transfer_contract
 
@@ -3106,7 +3094,7 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
                     transfer_contract.transfer_byte_count <= $3 AND
                     contract_close.contract_id IS NULL
 
-                ORDER BY transfer_contract.priority DESC, transfer_contract.create_time ASC
+                ORDER BY transfer_contract.create_time ASC
             `),
 			sourceId,
 			destinationId,
@@ -3116,11 +3104,9 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
 			for result.Next() {
 				var contractId server.Id
 				var transferByteCount ByteCount
-				var priority Priority
-				server.Raise(result.Scan(&contractId, &transferByteCount, &priority))
+				server.Raise(result.Scan(&contractId, &transferByteCount))
 				transferEscrow := &TransferEscrow{
 					ContractId:        contractId,
-					Priority:          priority,
 					TransferByteCount: transferByteCount,
 				}
 				transferEscrows = append(transferEscrows, transferEscrow)
@@ -3137,8 +3123,7 @@ func GetTransferEscrow(ctx context.Context, contractId server.Id) (transferEscro
 			ctx,
 			`
                 SELECT
-                    transfer_byte_count,
-                    priority
+                    transfer_byte_count
 
                 FROM transfer_contract
                 WHERE
@@ -3151,7 +3136,6 @@ func GetTransferEscrow(ctx context.Context, contractId server.Id) (transferEscro
 				transferEscrow = &TransferEscrow{}
 				server.Raise(result.Scan(
 					&transferEscrow.TransferByteCount,
-					&transferEscrow.Priority,
 				))
 			}
 		})

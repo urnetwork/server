@@ -15,6 +15,12 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// What a purchase in the country keeps in place of the country, as the
+// purchase paths record it (model.PurchaseOutcomes); nil for no country.
+func keptPurchase(country string) *model.PurchaseOutcomes {
+	return model.PurchaseOutcomesForCountry(country)
+}
+
 // A device's zone counts only when mail can be placed in it: a zone the time
 // package loads that is not UTC, which a server, an emulator or a hardened
 // browser reports for a reader whose own zone has a name.
@@ -31,14 +37,16 @@ func TestUsableReportedTimeZone(t *testing.T) {
 	}
 }
 
-// The zone: the device's first, even where the onboarding row has exited and
-// a purchase names another country; then the sign-up IP's, kept only where
-// no purchase names another country; then the country's, the purchase's
-// before the IP's; then the reader's last activity; then nothing.
+// The zone: the device's own setting first, even where the onboarding row has
+// exited and a purchase names another country; else the sign-up hour, the
+// time of day the network was created; then nothing. No country places a
+// zone, and no row keeps one (owner, 2026-12-10: "Rule outcomes only"):
+// before, the sign-up address's zone and a purchase's or the address's
+// country placed the reader.
 func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 	signUp := time.Date(2026, 11, 3, 1, 0, 0, 0, time.UTC)
 	exited := signUp.Add(time.Hour)
-	closedRow := &model.NetworkOnboarding{CreatedAt: signUp, ExitReason: onboarding.ExitHoldout, ExitedAt: &exited, Country: "DE", TimeZone: "Europe/Berlin"}
+	closedRow := &model.NetworkOnboarding{CreatedAt: signUp, ExitReason: onboarding.ExitHoldout, ExitedAt: &exited}
 	cases := []struct {
 		name     string
 		sources  mailReaderSources
@@ -47,40 +55,25 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 	}{
 		{
 			"the device's zone, though the onboarding row has exited",
-			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "America/Chicago"}, Onboarding: closedRow, AppStoreCountry: "JPN"},
+			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "America/Chicago"}, Onboarding: closedRow, AppStore: keptPurchase("JPN"), SignupAt: &signUp},
 			"America/Chicago", reengagement.ContextSourceClient,
 		},
 		{
-			"a device that reported UTC is no zone",
-			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "Etc/UTC"}, Onboarding: closedRow},
-			"Europe/Berlin", reengagement.ContextSourceOnboarding,
+			"a device that reported UTC is no zone: the sign-up hour",
+			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "Etc/UTC"}, Onboarding: closedRow, SignupAt: &signUp},
+			"", reengagement.ContextSourceSignup,
 		},
 		{
-			"the sign-up IP's zone where the purchase agrees",
-			mailReaderSources{Onboarding: closedRow, StripeCountry: "de"},
-			"Europe/Berlin", reengagement.ContextSourceOnboarding,
+			"a purchase's country places no zone",
+			mailReaderSources{Onboarding: closedRow, Play: keptPurchase("JP"), Stripe: keptPurchase("de"), SignupAt: &signUp},
+			"", reengagement.ContextSourceSignup,
 		},
 		{
-			"a purchase in another country outranks the IP",
-			mailReaderSources{Onboarding: closedRow, PlayCountry: "JP"},
-			"Asia/Tokyo", reengagement.ContextSourceCountry,
+			"the sign-up hour without an onboarding row",
+			mailReaderSources{AppStore: keptPurchase("USA"), SignupAt: &signUp},
+			"", reengagement.ContextSourceSignup,
 		},
-		{
-			"the IP's country without a zone",
-			mailReaderSources{Onboarding: &model.NetworkOnboarding{Country: "KR"}},
-			"Asia/Seoul", reengagement.ContextSourceCountry,
-		},
-		{
-			"a re-engagement row's country without an onboarding row",
-			mailReaderSources{IpCountry: "US"},
-			"America/New_York", reengagement.ContextSourceCountry,
-		},
-		{
-			"the last activity when nothing names a zone",
-			mailReaderSources{Onboarding: &model.NetworkOnboarding{CreatedAt: signUp}, ActivityAt: &signUp},
-			"", reengagement.ContextSourceActivity,
-		},
-		{"nothing", mailReaderSources{}, "", ""},
+		{"nothing", mailReaderSources{Play: keptPurchase("KR")}, "", ""},
 	}
 	for _, c := range cases {
 		r := resolveMailReader(c.sources, 10, 0)
@@ -88,25 +81,26 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 			t.Errorf("%s: %q from %q, want %q from %q", c.name, r.TimeZone, r.TimeZoneSource, c.timeZone, c.source)
 		}
 	}
-	// the country's zone keeps its narrowing
-	if r := resolveMailReader(mailReaderSources{IpCountry: "US"}, 10, 0); r.SendZone.OpenLater != 6*time.Hour {
-		t.Errorf("US zone %+v", r.SendZone)
+	// the sign-up hour's frame places a send at the sign-up's time of day,
+	// with the whole window, and writes its dates in UTC
+	r := resolveMailReader(mailReaderSources{SignupAt: &signUp, Play: keptPurchase("US")}, 10, 0)
+	if local := signUp.In(r.SendZone.Loc()); local.Hour() != 10 || local.Minute() != 0 || !r.SendZone.Frame {
+		t.Errorf("sign-up frame %+v places the sign-up at %s", r.SendZone, local)
 	}
-	// an activity frame places at the activity's time of day
-	if r := resolveMailReader(mailReaderSources{ActivityAt: &signUp}, 10, 0); signUp.In(r.SendZone.Loc()).Hour() != 10 || !r.SendZone.Frame {
-		t.Errorf("activity frame %+v", r.SendZone)
+	if r.SendZone.OpenLater != 0 || r.SendZone.CloseEarlier != 0 || r.SendZone.DisplayLocation() != time.UTC {
+		t.Errorf("sign-up frame %+v", r.SendZone)
 	}
 }
 
 // The languages: the device's list, the onboarding row's locale, the newest
-// client event's, in that order, then the country, the purchase's before the
-// IP's.
+// client event's, in that order, then the language a purchase's country
+// resolved to, which the purchase kept in place of the country.
 func TestResolveMailReaderLanguages(t *testing.T) {
 	r := resolveMailReader(mailReaderSources{
-		MailContext:   &model.NetworkMailContext{Languages: []string{"ca-ES", "es"}},
-		Onboarding:    &model.NetworkOnboarding{Locale: "en-US", Country: "DE"},
-		EventLocale:   "fr_FR",
-		StripeCountry: "MX",
+		MailContext: &model.NetworkMailContext{Languages: []string{"ca-ES", "es"}},
+		Onboarding:  &model.NetworkOnboarding{Locale: "en-US", Outcomes: &onboarding.MailOutcomes{EvidenceNeeded: true}, PriceTier: "standard"},
+		EventLocale: "fr_FR",
+		Stripe:      keptPurchase("MX"),
 	}, 10, 0)
 	tags := []string{}
 	for _, candidate := range r.Languages.Candidates {
@@ -115,8 +109,8 @@ func TestResolveMailReaderLanguages(t *testing.T) {
 	if want := []string{"ca-ES/client", "es/client", "en-US/onboarding", "fr-FR/client_event"}; !slices.Equal(tags, want) {
 		t.Errorf("candidates %v, want %v", tags, want)
 	}
-	if r.Languages.Country != "MX" || r.Languages.CountrySource != reengagement.ContextSourceCountry {
-		t.Errorf("country %q from %q", r.Languages.Country, r.Languages.CountrySource)
+	if r.Languages.CountryLanguage != "es-MX" || r.Languages.CountrySource != reengagement.ContextSourceCountry {
+		t.Errorf("country language %q from %q", r.Languages.CountryLanguage, r.Languages.CountrySource)
 	}
 	settings := onboarding.DefaultMailLanguageSettings()
 	if locale, source := onboarding.ChooseTemplateLocale(r.Languages, onboarding.EmailLocales, settings); locale != "es" || source != reengagement.ContextSourceClient {
@@ -124,78 +118,87 @@ func TestResolveMailReaderLanguages(t *testing.T) {
 	}
 }
 
-// Readers in Japan and Korea known only by country get Japanese and Korean;
-// a reader in Switzerland gets English. Until 2026-11-13 the resolver never
-// fell back to the country and every one of them got English.
+// Readers in Japan and Korea known only by a purchase's country get Japanese
+// and Korean; a reader in Switzerland gets English. Until 2026-11-13 the
+// resolver never fell back to the country and every one of them got English.
+// A purchase keeps the language its country resolves to, never the country,
+// and the sign-up address's country is not kept (owner, 2026-12-10), so a
+// sign-up row's outcomes choose no language.
 func TestCountryOnlyReadersGetTheirLanguage(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		sources reengagementContextSources
 		locale  string
 	}{
-		{"Japan by the sign-up IP", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Country: "JP"}}, "ja"},
-		{"Japan by the App Store", reengagementContextSources{AppStoreCountry: "JPN"}, "ja"},
-		{"Korea by the sign-up IP", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Country: "KR"}}, "ko"},
-		{"Korea by Play", reengagementContextSources{PlayCountry: "kr"}, "ko"},
+		{"Japan by the App Store", reengagementContextSources{AppStore: keptPurchase("JPN")}, "ja"},
+		{"Japan by a Stripe card", reengagementContextSources{Stripe: keptPurchase("jp")}, "ja"},
+		{"Korea by Play", reengagementContextSources{Play: keptPurchase("kr")}, "ko"},
 	} {
 		got := resolveReengagementContext(c.sources)
 		if got.Locale != c.locale || got.LocaleSource != reengagement.ContextSourceCountry {
 			t.Errorf("%s: %q from %q, want %q from the country", c.name, got.Locale, got.LocaleSource, c.locale)
 		}
 	}
-	got := resolveReengagementContext(reengagementContextSources{Onboarding: &model.NetworkOnboarding{Country: "CH"}})
+	got := resolveReengagementContext(reengagementContextSources{Stripe: keptPurchase("CH")})
 	if got.Locale != "" || got.LocaleSource != "" {
 		t.Errorf("Switzerland: %q from %q, want English", got.Locale, got.LocaleSource)
 	}
-	reader := resolveMailReader(mailReaderSources{Onboarding: &model.NetworkOnboarding{Country: "CH"}}, 10, 0)
+	reader := resolveMailReader(mailReaderSources{Stripe: keptPurchase("CH")}, 10, 0)
 	if locale, _ := onboarding.ChooseTemplateLocale(reader.Languages, onboarding.EmailLocales, onboarding.DefaultMailLanguageSettings()); locale != "en" {
 		t.Errorf("Switzerland reads %q", locale)
 	}
+	signupOnly := resolveReengagementContext(reengagementContextSources{Onboarding: &model.NetworkOnboarding{Outcomes: &onboarding.MailOutcomes{}, PriceTier: "standard"}})
+	if signupOnly.Locale != "" || signupOnly.LocaleSource != "" {
+		t.Errorf("a sign-up's outcomes chose %q from %q", signupOnly.Locale, signupOnly.LocaleSource)
+	}
 }
 
-// A US reader whose zone is unknown is mailed at 09:00-20:00 local in every
-// populated US zone on every step of an episode, all year: the scan's first
-// step (the scan runs at 02:30 UTC), the later steps on their days, and a step
-// the one-email-a-week rule defers to any minute. 18% of re-engagement mail
-// went at 10:00 UTC until 2026-11-13, 02:00-07:00 in the Americas.
-func TestReengagementSendsKeepAUsReaderInDaytime(t *testing.T) {
+// A reader whose devices reported no zone is mailed around the sign-up hour
+// on every step of an episode, all year: the scan's first step at the
+// sign-up's time of day, or inside the window around it once that has passed;
+// the later steps at the sign-up's time of day on their days; and a step the
+// one-email-a-week rule defers to any minute, inside that window. A purchase's
+// country places no zone (owner, 2026-12-10): before, a US purchase placed the
+// reader in the US's narrowed window.
+func TestReengagementSendsKeepTheSignUpHour(t *testing.T) {
 	s := reengagement.DefaultSchedule
-	zone := resolveMailReader(mailReaderSources{AppStoreCountry: "USA"}, s.SendHour, 0).SendZone
-	locations := []*time.Location{}
-	for _, name := range []string{"America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"} {
-		loc, err := time.LoadLocation(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		locations = append(locations, loc)
+	// a sign-up at 01:20 UTC: 20:20 the day before in New York
+	signUp := time.Date(2025, 6, 3, 1, 20, 0, 0, time.UTC)
+	reader := resolveMailReader(mailReaderSources{AppStore: keptPurchase("USA"), SignupAt: &signUp}, s.SendHour, 0)
+	if reader.TimeZoneSource != reengagement.ContextSourceSignup {
+		t.Fatalf("the zone came from %q", reader.TimeZoneSource)
 	}
-	check := func(what string, at time.Time) {
-		for _, loc := range locations {
-			local := at.In(loc)
-			if minutes := local.Hour()*60 + local.Minute(); minutes < 9*60 || 20*60 < minutes {
-				t.Fatalf("%s goes at %s, %s in %s", what, at, local.Format("15:04"), loc)
-			}
+	zone := reader.SendZone
+	w, err := onboarding.ParseSendWindow(s.SendWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inWindow := func(what string, at time.Time) {
+		local := at.In(zone.Loc())
+		minutes := local.Hour()*60 + local.Minute()
+		if minutes < w.StartHour*60+w.StartMinute || w.EndHour*60+w.EndMinute < minutes {
+			t.Fatalf("%s goes at %s, %s in the sign-up frame", what, at, local.Format("15:04"))
+		}
+	}
+	atSignUpHour := func(what string, at time.Time) {
+		if at.UTC().Hour() != signUp.Hour() || at.UTC().Minute() != signUp.Minute() {
+			t.Fatalf("%s goes at %s, not at the sign-up's %s", what, at, signUp.Format("15:04"))
 		}
 	}
 	for scan := time.Date(2026, 1, 1, 2, 30, 0, 0, time.UTC); scan.Year() == 2026; scan = scan.AddDate(0, 0, 1) {
-		check("R1", reengagement.SendAtZone(scan, 0, zone, s, scan))
-		check("R2", reengagement.SendAtZone(scan, s.R2AfterR1Days, zone, s, scan))
-		check("R3", reengagement.SendAtZone(scan, s.R3Day, zone, s, scan))
+		inWindow("R1", reengagement.SendAtZone(scan, 0, zone, s, scan))
+		atSignUpHour("R2", reengagement.SendAtZone(scan, s.R2AfterR1Days, zone, s, scan))
+		atSignUpHour("R3", reengagement.SendAtZone(scan, s.R3Day, zone, s, scan))
 		for minute := 0; minute < 24*60; minute += 37 {
 			due := scan.Add(time.Duration(minute) * time.Minute)
-			check("a deferred step", reengagement.SendAtZone(due, 0, zone, s, due))
+			inWindow("a deferred step", reengagement.SendAtZone(due, 0, zone, s, due))
 		}
-	}
-	// what the program did before: UTC's 10:00
-	before := reengagement.SendAt(time.Date(2026, 11, 18, 2, 30, 0, 0, time.UTC), 0, onboarding.LoadLocation(""), s, time.Date(2026, 11, 18, 2, 30, 0, 0, time.UTC))
-	if local := before.In(locations[0]); 9 <= local.Hour() {
-		t.Fatalf("the UTC placement reached New York at %s", local)
 	}
 }
 
-// An onboarding row whose zone and country are unknown keeps the sign-up's
-// own time of day: a sign-up at 01:00 UTC (20:00 in New York) gets its emails
-// at 01:00 UTC, not at 08:00 UTC (03:00 in New York) as the UTC clamp placed
+// An onboarding reader whose devices reported no zone keeps the sign-up's own
+// time of day: a sign-up at 01:00 UTC (20:00 in New York) gets its emails at
+// 01:00 UTC, not at 08:00 UTC (03:00 in New York) as the UTC clamp placed
 // them.
 func TestOnboardingUnknownZoneKeepsTheSignUpTimeOfDay(t *testing.T) {
 	signUp := time.Date(2026, 11, 3, 1, 0, 0, 0, time.UTC)
@@ -203,7 +206,7 @@ func TestOnboardingUnknownZoneKeepsTheSignUpTimeOfDay(t *testing.T) {
 	hour, minute := window.Middle()
 	zone := resolveMailReader(mailReaderSources{
 		Onboarding: &model.NetworkOnboarding{CreatedAt: signUp},
-		ActivityAt: &signUp,
+		SignupAt:   &signUp,
 	}, hour, minute).SendZone
 	for _, day := range []int{1, 3, 5} {
 		at := onboarding.SendAt(signUp, day, zone.Loc(), zone.Window(window))
@@ -294,7 +297,7 @@ func TestAuthClientKeepsTheDeviceContextAfterOnboardingExits(t *testing.T) {
 			t.Errorf("mail context %+v", mailContext)
 		}
 		// the exited row itself takes nothing, as before
-		if row := model.GetNetworkOnboarding(ctx, networkId); row.TimeZone != "" || row.Locale != "" {
+		if row := model.GetNetworkOnboarding(ctx, networkId); row.Locale != "" {
 			t.Errorf("the exited row changed: %+v", row)
 		}
 
@@ -306,7 +309,8 @@ func TestAuthClientKeepsTheDeviceContextAfterOnboardingExits(t *testing.T) {
 	})
 }
 
-// A sign-up keeps the zone and the whole language list it reported, before
+// A sign-up keeps the zone and the whole language list it reported, each
+// language as the template locale it resolves to (Catalan has none), before
 // the enrollment that places E1, so E1 goes at the sign-up's time of day in
 // that zone; a sign-in keeps its own for the network its token names.
 func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
@@ -322,7 +326,7 @@ func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
 
 		recordNetworkCreateMailContextPostPrimary(result, &model.NetworkCreateArgs{TimeZone: "Europe/Madrid"}, createSession)
 		mailContext := model.GetNetworkMailContext(ctx, networkId)
-		if mailContext == nil || mailContext.TimeZone != "Europe/Madrid" || !slices.Equal(mailContext.Languages, []string{"ca-ES", "es", "en"}) {
+		if mailContext == nil || mailContext.TimeZone != "Europe/Madrid" || !slices.Equal(mailContext.Languages, []string{"es", "en"}) {
 			t.Fatalf("sign-up mail context %+v", mailContext)
 		}
 		enrollNetworkCreateOnboardingPostPrimary(result, createSession)
@@ -345,7 +349,7 @@ func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
 		token := session.NewByJwt(networkId, userId, "synthetic-mail-context-signup", false, false).Testing_Sign()
 		recordSignInMailContext(signInSession, token, "Asia/Tokyo", []string{"ja-JP"})
 		mailContext = model.GetNetworkMailContext(ctx, networkId)
-		if mailContext.TimeZone != "Asia/Tokyo" || !slices.Equal(mailContext.Languages, []string{"ja-JP"}) {
+		if mailContext.TimeZone != "Asia/Tokyo" || !slices.Equal(mailContext.Languages, []string{"ja"}) {
 			t.Errorf("sign-in mail context %+v", mailContext)
 		}
 		otherId := server.NewId()
@@ -420,10 +424,11 @@ func TestOnboardingStepPlacesInTheDeviceZone(t *testing.T) {
 	})
 }
 
-// A re-engagement step for a US reader whose zone is unknown places the next
-// step in daytime across the US; one whose device reported a zone places it
-// in that zone at the program's hour. The step read the episode row's zone
-// alone, which was empty, and placed the reader at 10:00 UTC.
+// A re-engagement step for a reader whose devices reported no zone places
+// the next step at the sign-up hour, the time of day the network was created;
+// one whose device reported a zone places it in that zone at the program's
+// hour. The step read the episode row's zone alone, which was empty, and
+// placed the reader at 10:00 UTC; then a US purchase's country placed it.
 func TestReengagementStepPlacesInTheReadersDay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -436,14 +441,17 @@ func TestReengagementStepPlacesInTheReadersDay(t *testing.T) {
 		now := server.NowUtc()
 		s := model.Reengagement().ScheduleValue()
 
-		open := func(name string) server.Id {
+		open := func(name string, signUp time.Time) server.Id {
 			networkId := server.NewId()
 			userId := server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, name, userId)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, signUp))
+			})
 			lastConnect := now.Add(-31 * 24 * time.Hour)
 			row := &model.NetworkReengagement{
 				NetworkId: networkId, Stream: reengagement.StreamLapsed, StartedAt: now.Add(-time.Hour),
-				LastConnectAt: &lastConnect, Country: "US", NextStep: reengagement.StepR1, NextSendAt: &now,
+				LastConnectAt: &lastConnect, NextStep: reengagement.StepR1, NextSendAt: &now,
 			}
 			if !model.StartNetworkReengagement(ctx, row, now.Add(-time.Duration(s.CooldownDays)*24*time.Hour), now) {
 				t.Fatal("episode fixture")
@@ -462,24 +470,42 @@ func TestReengagementStepPlacesInTheReadersDay(t *testing.T) {
 			return result
 		}
 
-		unknownId := open("synthetic-mail-context-us")
-		at := *step(unknownId).NextSendAt
-		for _, name := range []string{"America/New_York", "America/Chicago", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"} {
-			loc, _ := time.LoadLocation(name)
-			if local := at.In(loc); local.Hour() < 9 || 20 < local.Hour() || (local.Hour() == 20 && 0 < local.Minute()) {
-				t.Errorf("R2 at %s, %s in %s", at, local.Format("15:04"), name)
-			}
+		// signed up 400 days ago, half a day from now's time of day, so the
+		// sign-up hour cannot be the program's hour in UTC by chance
+		signUp := now.Add(-400*24*time.Hour + 12*time.Hour).Truncate(time.Minute)
+		unknownId := open("synthetic-mail-context-signup-hour", signUp)
+		row := model.GetNetworkReengagement(ctx, unknownId)
+		reader := reengagementMailReader(ctx, row)
+		if reader.TimeZone != "" || reader.TimeZoneSource != reengagement.ContextSourceSignup {
+			t.Fatalf("the reader's zone %q from %q, want the sign-up hour", reader.TimeZone, reader.TimeZoneSource)
+		}
+		if local := signUp.In(reader.SendZone.Loc()); local.Hour() != s.SendHour || local.Minute() != 0 {
+			t.Fatalf("the frame places the sign-up at %s, not at the program's hour", local)
+		}
+		want := reengagement.SendAtZone(row.StartedAt, 0, onboarding.ActivitySendZone(signUp, s.SendHour, 0), s, server.NowUtc())
+		if got := *step(unknownId).NextSendAt; got.Sub(want) < -time.Minute || time.Minute < got.Sub(want) {
+			t.Errorf("R2 at %s, want %s at the sign-up hour", got, want)
 		}
 
-		deviceId := open("synthetic-mail-context-device")
+		deviceId := open("synthetic-mail-context-device", signUp)
 		if !model.RecordNetworkMailContext(ctx, deviceId, &model.NetworkMailContextReport{TimeZone: "Asia/Tokyo"}, now, onboarding.DefaultMailContextSettings()) {
 			t.Fatal("mail context fixture missing")
 		}
 		tokyo, _ := time.LoadLocation("Asia/Tokyo")
-		row := model.GetNetworkReengagement(ctx, deviceId)
-		want := reengagement.SendAt(row.StartedAt, 0, tokyo, s, server.NowUtc())
+		row = model.GetNetworkReengagement(ctx, deviceId)
+		want = reengagement.SendAt(row.StartedAt, 0, tokyo, s, server.NowUtc())
 		if got := *step(deviceId).NextSendAt; got.Sub(want) < -time.Minute || time.Minute < got.Sub(want) {
 			t.Errorf("R2 at %s, want %s in Tokyo", got, want)
 		}
 	})
+}
+
+// testingReportUtcMailZone records a device zone that keeps UTC all year
+// (Atlantic/Reykjavik; a device that reports UTC itself is read as no zone),
+// so a campaign test places its sends as in UTC: an onboarding row keeps no
+// zone (owner, 2026-12-10).
+func testingReportUtcMailZone(t testing.TB, ctx context.Context, networkId server.Id) {
+	if !model.RecordNetworkMailContext(ctx, networkId, &model.NetworkMailContextReport{TimeZone: "Atlantic/Reykjavik"}, server.NowUtc(), onboarding.DefaultMailContextSettings()) {
+		t.Fatal("the device zone was not recorded")
+	}
 }

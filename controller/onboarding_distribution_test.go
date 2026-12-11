@@ -61,7 +61,7 @@ func TestOnboardingRecordsTheAppsDistribution(t *testing.T) {
 		}
 		device := appSession(deviceNetworkId, macDirect)
 		defer device.Cancel()
-		RecordOnboardingClientContext(device, deviceNetworkId, "Etc/UTC", "en-US", macSpec)
+		RecordOnboardingClientContext(device, deviceNetworkId, "en-US", macSpec)
 		row = model.GetNetworkOnboarding(ctx, deviceNetworkId)
 		if row == nil || row.Platform != "macos" || row.Distribution != session.ClientDistributionMacDirect {
 			t.Fatalf("auth-client recorded %+v, want macos/mac_direct", row)
@@ -75,13 +75,13 @@ func TestOnboardingRecordsTheAppsDistribution(t *testing.T) {
 		}
 		older := appSession(olderNetworkId, `{"v":1,"device_type":"macos","app_version":"2026.11.10-1"}`)
 		defer older.Cancel()
-		RecordOnboardingClientContext(older, olderNetworkId, "", "", macSpec)
+		RecordOnboardingClientContext(older, olderNetworkId, "", macSpec)
 		if row = model.GetNetworkOnboarding(ctx, olderNetworkId); row == nil || row.Platform != "macos" || row.Distribution != "" {
 			t.Fatalf("the older app recorded %+v, want macos of unknown distribution", row)
 		}
 		updated := appSession(olderNetworkId, `{"v":1,"device_type":"macos","app_version":"2026.11.11-1","distribution":"app_store"}`)
 		defer updated.Cancel()
-		RecordOnboardingClientContext(updated, olderNetworkId, "", "", macSpec)
+		RecordOnboardingClientContext(updated, olderNetworkId, "", macSpec)
 		if row = model.GetNetworkOnboarding(ctx, olderNetworkId); row == nil || row.Platform != "macos" || row.Distribution != session.ClientDistributionAppStore {
 			t.Fatalf("the updated app recorded %+v, want macos/app_store", row)
 		}

@@ -375,9 +375,9 @@ func TestOnboardingRegistryFile(t *testing.T) {
 	// the policy, when the config sets it, keeps the default no-marketing pair
 	if c.Policy.NoMarketingCountries != nil {
 		p := c.MailPolicy()
-		connect.AssertEqual(t, "country_no_marketing", p.Exit("onboarding", onboarding.MailFacts{Country: "RU", Now: now}))
-		connect.AssertEqual(t, "country_no_marketing", p.Exit("onboarding", onboarding.MailFacts{Country: "CN", Now: now}))
-		connect.AssertEqual(t, false, p.OfferAllowed("IR"))
+		connect.AssertEqual(t, "country_no_marketing", p.Exit("onboarding", onboarding.MailFacts{Outcomes: p.Outcomes("RU")}))
+		connect.AssertEqual(t, "country_no_marketing", p.Exit("onboarding", onboarding.MailFacts{Outcomes: p.Outcomes("CN")}))
+		connect.AssertEqual(t, false, p.OfferAllowed(p.Outcomes("IR")))
 	}
 	// the templates block is step -> variant -> locale
 	if id, ok := c.Brevo.TemplateId("e1_connect", "default", "en"); ok {

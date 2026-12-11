@@ -51,6 +51,9 @@ func RemoveExpiredAuthCodes(
 	model.RemoveExpiredVerifyCodes(ctx, minTime)
 
 	attemptCount := model.RemoveExpiredAccountActionAttempts(ctx, now.Add(-model.AccountActionAttemptRetention))
+	// the budgets keyed by an address hash keep their attempts only for
+	// their window (owner, 2026-12-10)
+	attemptCount += model.RemoveExpiredAddressActionAttempts(ctx, now)
 	createAttemptCount := model.RemoveExpiredNetworkCreateAttempts(ctx, now.Add(-model.NetworkCreateAttemptRetention))
 	resetCount := model.RemoveExpiredUserAuthResets(ctx, now.Add(-model.UserAuthResetRetention))
 	deviceAddCount := model.RemoveExpiredDeviceAddHistory(ctx, now.Add(-model.DeviceAddHistoryRetention))

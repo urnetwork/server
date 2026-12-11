@@ -54,7 +54,7 @@ func TestProxyHostedSmtpAttemptBansTheNetwork(t *testing.T) {
 
 		before := hosted.GetPacketStats()
 		for _, destination := range []string{"198.51.100.25", "10.0.0.25", "127.0.0.1"} {
-			syn := hostedNeverLocalTestSyn(t, destination, 25)
+			syn := hostedNeverLocalTestSyn(t, hosted, destination, 25)
 			if hosted.SendPacket(syn, int32(len(syn))) {
 				t.Fatalf("the hosted device took smtp to %s", destination)
 			}
@@ -101,7 +101,7 @@ func TestProxyHostedSmtpAttemptBansTheNetwork(t *testing.T) {
 
 		// repeated attempts record nothing more
 		for range 3 {
-			syn := hostedNeverLocalTestSyn(t, "198.51.100.25", 25)
+			syn := hostedNeverLocalTestSyn(t, hosted, "198.51.100.25", 25)
 			if hosted.SendPacket(syn, int32(len(syn))) {
 				t.Fatal("the hosted device took smtp")
 			}
