@@ -3,6 +3,8 @@ package work
 import (
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -37,6 +39,9 @@ type RemoveOldExtenderLatenciesArgs struct {
 // What one sweep removed.
 type RemoveOldExtenderLatenciesResult struct {
 	RemovedCount int `json:"removed"`
+	// the session uses whose kept place this run removed
+	// (session.ReplaceKeptSessionUsePlacesAfterTheMigration)
+	ReplacedSessionUseCount int64 `json:"replaced_session_uses"`
 }
 
 // Schedules the next sweep one run timeout from now, once per chain.
@@ -53,7 +58,8 @@ func ScheduleRemoveOldExtenderLatencies(clientSession *session.ClientSession, tx
 
 // Removes the attestations older than the latency report's retention, and the
 // gated tier's release ledger rows past their tables' windows, and replaces
-// the ledger rows that keep a client's country.
+// the ledger rows that keep a client's country, and the places the session
+// uses kept in Redis.
 func RemoveOldExtenderLatencies(
 	_ *RemoveOldExtenderLatenciesArgs,
 	clientSession *session.ClientSession,
@@ -67,8 +73,17 @@ func RemoveOldExtenderLatencies(
 	// and its rows the release before kept with a client's country, replaced
 	// by the split's counts once that release may no longer run
 	model.ReplaceKeptExtenderCountriesAfterTheMigration(clientSession.Ctx)
+	// and, once, the places the release before kept with the session uses in
+	// Redis, a bounded slice each run until every master is done (owner
+	// decision 27, 2026-12-11). A failed slice is retried by the next run,
+	// from where it stopped, and fails nothing else here.
+	replacedSessionUseCount, err := session.ReplaceKeptSessionUsePlacesAfterTheMigration(clientSession.Ctx, session.DefaultSessionUsePlacesSettings())
+	if err != nil {
+		glog.Errorf("[extender]the places of the session uses were not all removed this run: %s\n", err)
+	}
 	return &RemoveOldExtenderLatenciesResult{
-		RemovedCount: removedCount,
+		RemovedCount:            removedCount,
+		ReplacedSessionUseCount: replacedSessionUseCount,
 	}, nil
 }
 

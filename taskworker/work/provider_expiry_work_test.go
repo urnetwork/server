@@ -1,6 +1,7 @@
 package work
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -149,6 +150,57 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 			if exists := providerExpiryTestExists(t, row.existsSql, row.id); exists != row.keep {
 				t.Fatalf("%s for a row %s old: kept=%t, want kept=%t", row.existsSql, row.age, exists, row.keep)
 			}
+		}
+	})
+}
+
+// The hourly sweep removes the places the release before kept with the
+// session uses in Redis, from 48 hours after the migrations, and only then
+// (owner decision 27, 2026-12-11).
+func TestRemoveOldExtenderLatenciesRemovesTheSessionUsePlaces(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		useKey := session.SessionKey(server.NewId(), "u:"+server.NewId().String())
+		oldUse := `{"unix_time":1765400000,"city":"Pune","region":"Maharashtra","country":"India","country_code":"in","device_type":"android","app_version":"1.2.3","distribution":""}`
+		server.Redis(ctx, func(r server.RedisClient) {
+			server.Raise(r.Set(ctx, useKey, oldUse, time.Hour).Err())
+		})
+		readUse := func() (use session.SessionLastUsed) {
+			t.Helper()
+			server.Redis(ctx, func(r server.RedisClient) {
+				value, err := r.Get(ctx, useKey).Result()
+				server.Raise(err)
+				server.Raise(json.Unmarshal([]byte(value), &use))
+			})
+			return
+		}
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+
+		// while the release before may run, the place stays
+		result, err := RemoveOldExtenderLatencies(&RemoveOldExtenderLatenciesArgs{}, clientSession)
+		if err != nil || result.ReplacedSessionUseCount != 0 {
+			t.Fatalf("within the window %+v, %v", result, err)
+		}
+		if use := readUse(); use.Country != "India" {
+			t.Fatalf("within the window the use became %+v", use)
+		}
+
+		var updated int64
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE migration_audit SET migration_time = LOCALTIMESTAMP - interval '49 hours' WHERE status = 'success' AND end_version_number = $1`, server.MailPolicyOutcomesSchemaVersion()))
+			updated = tag.RowsAffected()
+		})
+		if updated == 0 {
+			t.Fatal("the migration has no success row in migration_audit")
+		}
+		result, err = RemoveOldExtenderLatencies(&RemoveOldExtenderLatenciesArgs{}, clientSession)
+		if err != nil || result.ReplacedSessionUseCount != 1 {
+			t.Fatalf("after the window %+v, %v", result, err)
+		}
+		want := session.SessionLastUsed{UnixTime: 1765400000, DeviceType: "android", AppVersion: "1.2.3"}
+		if use := readUse(); use != want {
+			t.Fatalf("after the window the use is %+v, want %+v", use, want)
 		}
 	})
 }

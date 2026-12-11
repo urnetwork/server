@@ -960,13 +960,15 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // device's unique exit kept as what it is drawn from, with best available
 // placed by its exit's country (model.ReplaceKeptExitCountries), and the
 // countries the gated tier's ledger kept beside a client, with the split's
-// per-country counts (model.ReplaceKeptExtenderCountries). Run once after the
-// deploy that brings the outcomes, when no service of the release before
-// runs; the nightly onboarding results job does the same for the mail, the
-// purchases and the price tier evidence, and the hourly extender sweep for
-// the ledger, from two days after the migrations, and only this command
-// rewrites the exits. Idempotent, and safe to re-run any time once the
-// release before is gone.
+// per-country counts (model.ReplaceKeptExtenderCountries), and the city,
+// region and country the session uses kept in Redis, left empty
+// (session.ReplaceKeptSessionUsePlaces, a paced scan of every master). Run
+// once after the deploy that brings the outcomes, when no service of the
+// release before runs; the nightly onboarding results job does the same for
+// the mail, the purchases and the price tier evidence, and the hourly
+// extender sweep for the ledger and, once, the session uses, from two days
+// after the migrations, and only this command rewrites the exits.
+// Idempotent, and safe to re-run any time once the release before is gone.
 func dbReplaceKeptPlaces(opts docopt.Opts) {
 	ctx := context.Background()
 	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
@@ -984,6 +986,10 @@ func dbReplaceKeptPlaces(opts docopt.Opts) {
 	fmt.Printf("Replacing the countries the extender ledger kept beside a client ...\n")
 	releaseCount, reportCount := model.ReplaceKeptExtenderCountries(ctx)
 	fmt.Printf("Replaced %d release(s) and %d block report(s).\n", releaseCount, reportCount)
+	fmt.Printf("Removing the places the session uses kept in Redis ...\n")
+	replacedCount, err := session.ReplaceKeptSessionUsePlaces(ctx, session.DefaultSessionUsePlacesSettings())
+	fmt.Printf("Replaced the places of %d session use(s).\n", replacedCount)
+	server.Raise(err)
 }
 
 // dbKeyHistoryFloor prints the floor the key history guard and the retention's
