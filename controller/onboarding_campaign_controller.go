@@ -184,12 +184,16 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		Email:        hasEmail,
 		Platform:     platform,
 		Distribution: distribution,
-		Locale:       localeFromSession(clientSession),
+		// the template locale the browser's first language resolves to,
+		// never the tag (owner decision 27, 2026-12-11)
+		Locale: onboardingTemplateLocale(localeFromSession(clientSession), cfg.EffectiveMailLanguageSettings()),
 	}
+	// the mail policy's outcomes for the sign-up address's country and the
+	// tier it resolves to, read once here: the row keeps them, never the
+	// country or the address's zone (owner, 2026-12-10: "Rule outcomes only")
 	if ip, ok := clientIp(clientSession); ok {
 		if ipInfo, err := server.GetIpInfoFromString(ip); err == nil && ipInfo != nil {
-			row.TimeZone = ipInfo.Timezone
-			row.Country = model.NormalizeCountryCode(ipInfo.CountryCode)
+			row.Outcomes, row.PriceTier = model.MailOutcomesForCountry(ipInfo.CountryCode)
 		}
 	}
 	if a := onboardingEnrollmentAssignment(cfg, networkId, now); a != nil {
@@ -203,13 +207,13 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 	} else {
 		// E1 in the reader's zone as the mail chain resolves it now: a device
 		// may have reported one already (the device path, a sign-in before
-		// verification), else the sign-up IP's, the country's, or the
-		// sign-up's own time of day
+		// verification), else the sign-up hour, the network's creation's time
+		// of day
 		frameHour, frameMinute := onboardingFrameTime()
 		zone := resolveMailReader(mailReaderSources{
 			MailContext: model.GetNetworkMailContext(clientSession.Ctx, networkId),
 			Onboarding:  row,
-			ActivityAt:  &now,
+			SignupAt:    &createdAt,
 		}, frameHour, frameMinute).SendZone
 		day := onboardingSchedule().Day(onboarding.StepE1, onboarding.PathB)
 		at := onboarding.SendAt(now, day, zone.Loc(), zone.Window(onboardingSendWindow()))
@@ -313,39 +317,37 @@ func recordOnboardingSignupCohort(clientSession *session.ClientSession, networkI
 	}
 }
 
-// onboardingFrameTime is the local time an activity frame reads a sign-up
-// as: the middle of the send window, so the sends keep the sign-up's own
-// time of day, unclamped, and a late step goes within half a window of it.
+// onboardingFrameTime is the local time the sign-up hour's frame reads a
+// sign-up as: the middle of the send window, so the sends keep the sign-up's
+// own time of day, unclamped, and a late step goes within half a window of
+// it.
 func onboardingFrameTime() (hour int, minute int) {
 	return onboardingSendWindow().Middle()
 }
 
 // onboardingMailReader resolves a row's send zone and languages as of now
-// (controller/mail_context.go): the network's mail context, the row's own
-// zone, locale and country, the purchase countries and the newest client
-// event's locale where they can change it, and the sign-up as the activity an
-// unknown zone falls back to.
+// (controller/mail_context.go): the network's mail context, the row's
+// locale, the network's creation time as the sign-up hour an unreported zone
+// falls back to, and the purchase countries and the newest client event's
+// locale where they can change the language.
 func onboardingMailReader(ctx context.Context, row *model.NetworkOnboarding) mailReader {
-	createdAt := row.CreatedAt
 	hour, minute := onboardingFrameTime()
-	return resolveMailReader(loadMailReaderSources(ctx, row.NetworkId, row, "", &createdAt), hour, minute)
+	return resolveMailReader(loadMailReaderSources(ctx, row.NetworkId, row), hour, minute)
 }
 
 // RecordOnboardingClientContext stores what a device reports on auth-client:
-// its time zone, locale, and platform with its app's distribution. Cheap
-// updates, only while the sequence runs, never fail the caller.
-func RecordOnboardingClientContext(clientSession *session.ClientSession, networkId server.Id, timeZone string, locale string, deviceSpec string) {
+// its locale, as the template locale it resolves to (a locale no template
+// serves leaves the row's), and platform with its app's distribution. Its
+// zone is kept in the network's mail context (RecordNetworkMailContext),
+// never on the row. Cheap updates, only while the sequence runs, never fail
+// the caller.
+func RecordOnboardingClientContext(clientSession *session.ClientSession, networkId server.Id, locale string, deviceSpec string) {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]client context failed for network %s: %v\n", networkId, r)
 		}
 	}()
-	if tz := strings.TrimSpace(timeZone); tz != "" && len(tz) <= 64 {
-		if _, err := time.LoadLocation(tz); err == nil {
-			model.SetNetworkOnboardingTimeZone(clientSession.Ctx, networkId, tz)
-		}
-	}
-	if l := normalizeLocale(locale); l != "" {
+	if l := onboardingTemplateLocale(locale, model.Onboarding().EffectiveMailLanguageSettings()); l != "" {
 		model.SetNetworkOnboardingLocale(clientSession.Ctx, networkId, l)
 	}
 	if p, d := devicePlatform(clientSession, deviceSpec); p != "" {
@@ -705,7 +707,7 @@ func OnboardingCampaignStep(
 	var sentAt *time.Time
 	if decision.Action == onboarding.ActionSend {
 		if decision.IssueOffer {
-			tier := model.Pro().PriceTierForCountry(row.Country)
+			tier := model.KeptPriceTier(row.PriceTier)
 			issued, _, err := IssueOnboardingOfferByEmail(clientSession, row.NetworkId, tier.Name)
 			if err != nil {
 				model.RecordNetworkOnboardingSendFailure(ctx, row.NetworkId, "offer: "+err.Error())
@@ -790,8 +792,9 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	// feedback step) reads this one fact: the connection rows, connect.day and
 	// connect.first, as the send plan's connect_days counts them
 	_, connected := model.NetworkConnectDays(ctx, row.NetworkId, row.CreatedAt)
-	// who may be mailed (country, consent evidence) and whether the offer
-	// steps may go (REVIEW.md findings 2, 3, 9 and 12)
+	// who may be mailed (the outcomes the sign-up kept for its country,
+	// consent evidence) and whether the offer steps may go (REVIEW.md
+	// findings 2, 3, 9 and 12)
 	cfg := model.Onboarding()
 	policy := cfg.MailPolicy()
 	mail := model.GetNetworkMailState(ctx, row.NetworkId)
@@ -802,12 +805,10 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	offerByCountry := true
 	if cfg.Policy.ApplyToOnboarding {
 		policyExit = policy.Exit(onboarding.PurposeOnboarding, onboarding.MailFacts{
-			Country:       row.Country,
+			Outcomes:      row.Outcomes,
 			ConsentSource: mail.Source,
-			CreatedAt:     row.CreatedAt,
-			Now:           now,
 		})
-		offerByCountry = policy.OfferAllowed(row.Country)
+		offerByCountry = policy.OfferAllowed(row.Outcomes)
 	}
 	feedbackSubmitted := onboardingFeedbackAnswered(model.NetworkHasFeedback(ctx, row.NetworkId, row.CreatedAt), func(name string) bool {
 		return model.HasOnboardingEvent(ctx, row.NetworkId, name)
@@ -980,7 +981,7 @@ func buildOnboardingSendPlan(ctx context.Context, row *model.NetworkOnboarding, 
 		return nil, fmt.Errorf("mint landing token: %w", err)
 	}
 	loc := reader.SendZone.DisplayLocation()
-	tier := model.Pro().PriceTierForCountry(row.Country)
+	tier := model.KeptPriceTier(row.PriceTier)
 	regular := tier.YearlyUsd
 	offerPrice := cfg.OfferPriceUsd(regular)
 	var offerExpires *time.Time
@@ -1257,11 +1258,15 @@ type brevoContactUpsertArgs struct {
 var brevoContactAttributesEnsured sync.Once
 
 // brevoUpsertOnboardingContact creates or updates the Brevo contact with the
-// attributes the campaign's segments use. Creates the attributes once per
-// process (idempotent against the account).
+// attributes the campaign's segments use (brevoOnboardingContactAttributes).
+// Creates the attributes once per process (idempotent against the account).
+// No zone is sent: the row keeps none (owner, 2026-12-10), and a contact
+// created before keeps the CONTACT_TIMEZONE it was given then; LOCALE is the
+// template locale of the row's locale (owner decision 27, 2026-12-11), and a
+// contact not updated since keeps the LOCALE it was given then.
 func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.NetworkOnboarding) error {
 	brevoContactAttributesEnsured.Do(func() {
-		for _, name := range []string{"EXT_ID", "CONTACT_TIMEZONE", "PLATFORM", "LOCALE"} {
+		for _, name := range []string{"EXT_ID", "PLATFORM", "LOCALE"} {
 			status, _, err := server.HttpPostWithStatus[brevoContactResult](
 				ctx,
 				brevoApiUrl("contacts/attributes/normal/"+name),
@@ -1285,12 +1290,7 @@ func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.
 	args := &brevoContactUpsertArgs{
 		Email:         email,
 		UpdateEnabled: true,
-		Attributes: map[string]string{
-			"EXT_ID":           row.NetworkId.String(),
-			"CONTACT_TIMEZONE": row.TimeZone,
-			"PLATFORM":         row.Platform,
-			"LOCALE":           row.Locale,
-		},
+		Attributes:    brevoOnboardingContactAttributes(row),
 	}
 	status, r, err := server.HttpPostWithStatus[brevoContactResult](
 		ctx,

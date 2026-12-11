@@ -22,9 +22,10 @@ func TestOnboardingCampaignTaskRecoversCommittedSuccessorOnReplay(t *testing.T) 
 		model.Testing_CreateNetwork(ctx, networkId, "synthetic-campaign-replay", server.NewId())
 		now := server.NowUtc()
 		if !model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now,
-			Email: true, TimeZone: "UTC", NextStep: onboarding.StepE1, NextSendAt: &now}) {
+			Email: true, NextStep: onboarding.StepE1, NextSendAt: &now}) {
 			t.Fatal("campaign fixture missing")
 		}
+		testingReportUtcMailZone(t, ctx, networkId)
 		// The real E1 decision skips its nudge after a connection. No email
 		// renderer, transport or credential can be reached by this fixture.
 		server.Raise(model.AddOnboardingEvent(ctx, &model.OnboardingEvent{NetworkId: networkId, Name: model.EventConnectFirst, At: now}))

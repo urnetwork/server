@@ -348,7 +348,9 @@ func TestGiftEmailOptionalInterfaces(t *testing.T) {
 // A friend's email is due at 9:00 on the buyer's date in the buyer's zone, with
 // the zone's offset on that date: daylight saving time on either side of a
 // change, south of the equator, a half-hour zone. No date, a past time or an
-// unknown zone send now (or at 9:00 UTC).
+// unknown zone send now (or at 9:00 UTC). A date without a zone, its zone
+// cleared once the emails went out, reads as the first 9:00 on it anywhere:
+// never later than the zone's, and at most 26 hours earlier.
 func TestGiftFriendDeliverTime(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -370,15 +372,30 @@ func TestGiftFriendDeliverTime(t *testing.T) {
 		{"Asia/Kolkata", time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 25, 3, 30, 0, 0, time.UTC)},
 		{"Europe/Berlin", time.Date(2026, 3, 29, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 29, 7, 0, 0, 0, time.UTC)},
 		{"Pacific/Kiritimati", time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC)},
-		// unknown or empty zones read as UTC
+		// an unknown zone reads as UTC
 		{"Not/AZone", time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)},
-		{"", time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)},
+		// none: cleared once the emails went out, the first 9:00 on the date
+		// anywhere (UTC+14)
+		{"", time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC)},
 	}
 	for _, c := range cases {
 		sendOn := c.sendOn
 		order := &model.GiftOrder{SendOn: &sendOn, SendTimezone: c.zone, Delivery: model.GiftDeliveryThem}
 		if got := giftFriendDeliverTime(order, now); !got.Equal(c.want) || got.Location() != time.UTC {
 			t.Errorf("%s %s: deliver at %s, want %s", c.zone, c.sendOn.Format(time.DateOnly), got, c.want)
+		}
+	}
+	// a cleared zone reads no later than the zone did, so the order's status
+	// never says its friends' emails are still to go once they went
+	for _, c := range cases {
+		if c.zone == "" {
+			continue
+		}
+		sendOn := c.sendOn
+		zoned := giftFriendDeliverTime(&model.GiftOrder{SendOn: &sendOn, SendTimezone: c.zone, Delivery: model.GiftDeliveryThem}, now)
+		cleared := giftFriendDeliverTime(&model.GiftOrder{SendOn: &sendOn, Delivery: model.GiftDeliveryThem}, now)
+		if zoned.Before(cleared) || cleared.Add(26*time.Hour).Before(zoned) {
+			t.Errorf("%s %s: cleared at %s, the zone's at %s", c.zone, c.sendOn.Format(time.DateOnly), cleared, zoned)
 		}
 	}
 	// a coin's or Gamma's payment is never held: no date, or a past one,

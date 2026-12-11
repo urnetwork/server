@@ -154,9 +154,9 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 
 	open := func(stream string, candidate *model.ReengagementCandidate, firstStep string, lastConnect *time.Time) {
 		result.Candidates[stream]++
-		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId, lastConnect)
+		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId)
 		countReengagementContextSources(stream, mailContext)
-		if refusal := reengagementPolicyExit(ctx, candidate.NetworkId, stream, mailContext.Country, now); refusal != "" {
+		if refusal := reengagementPolicyExit(ctx, candidate.NetworkId, stream, mailContext.Outcomes); refusal != "" {
 			result.Refused[stream]++
 			reengagementEpisodesTotal.WithLabelValues(stream, "policy").Inc()
 			return
@@ -204,7 +204,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			if platform == "" {
 				platform = row.Platform
 			}
-			if len(reengagement.FixHighlights(cfg.ParsedHighlights(), platform, row.Country, row.FixReason, *row.FixReasonAt, now)) == 0 {
+			if len(reengagement.FixHighlights(cfg.ParsedHighlights(), platform, reengagementMailHighlightCountry, row.FixReason, *row.FixReasonAt, now)) == 0 {
 				continue
 			}
 			open(reengagement.StreamFix, &model.ReengagementCandidate{NetworkId: row.NetworkId, At: *row.FixReasonAt}, reengagement.StepF1, row.LastConnectAt)
@@ -261,18 +261,22 @@ func reengagementPurpose(stream string) string {
 	return onboarding.PurposeReengagement
 }
 
-// reengagementPolicyExit is the mail policy's verdict for the network now.
-func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream string, country string, now time.Time) string {
+// reengagementPolicyExit is the mail policy's verdict for the network now,
+// under the outcomes its context kept (nil when its country was unknown).
+func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream string, outcomes *onboarding.MailOutcomes) string {
 	mail := model.GetNetworkMailState(ctx, networkId)
-	_, createTime, _ := model.NetworkEnrollmentFacts(ctx, networkId)
 	return model.Onboarding().MailPolicy().Exit(reengagementPurpose(stream), onboarding.MailFacts{
-		Country:       country,
+		Outcomes:      outcomes,
 		ConsentSource: mail.Source,
-		CreatedAt:     createTime,
-		LastPaidEnd:   model.NetworkLastPaidEnd(ctx, networkId),
-		Now:           now,
 	})
 }
+
+// The country a mail's "what changed" items are matched with: none, since no
+// reader's country is kept (owner, 2026-12-10: "Rule outcomes only"). An item
+// that names countries is never mailed; the one configured (connection_region,
+// for CN) names a no-marketing country, whose networks get no campaign mail.
+// The apps match the same items with the device's own country.
+const reengagementMailHighlightCountry = ""
 
 // openReengagementEpisode starts the episode in the network's resolved mail
 // context and schedules its first step in the context's send zone.
@@ -287,8 +291,8 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		LastConnectAt: lastConnect,
 		Platform:      mailContext.Platform,
 		Locale:        mailContext.Locale,
-		TimeZone:      mailContext.TimeZone,
-		Country:       mailContext.Country,
+		Outcomes:      mailContext.Outcomes,
+		PriceTier:     mailContext.PriceTier,
 		NextStep:      firstStep,
 	}
 	// the program-wide holdout comes first (onboarding.yml's registry): a
@@ -313,11 +317,13 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		props["experiment"] = row.ExperimentId
 		props["arm"] = row.Variant
 	}
-	if mailContext.Country != "" {
-		// the country signal and its source, kept with the episode
-		// (PLAN.md "Compliance" 7)
-		props["country"] = mailContext.Country
-		props["country_source"] = mailContext.CountrySource
+	if mailContext.Outcomes != nil {
+		// the mail policy's outcomes and their source, kept with the episode
+		// (PLAN.md "Compliance" 7) in place of the country (owner, 2026-12-10)
+		props["no_marketing"] = mailContext.Outcomes.NoMarketing
+		props["no_offer"] = mailContext.Outcomes.NoOffer
+		props["evidence_needed"] = mailContext.Outcomes.EvidenceNeeded
+		props["country_source"] = mailContext.OutcomesSource
 	}
 	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -504,7 +510,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
-		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Country, now),
+		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Outcomes),
 		SentLastYear:   model.CountNetworkReengagementSendsSince(ctx, row.NetworkId, now.Add(-365*day)),
 		Reason:         row.Reason,
 	}
@@ -526,7 +532,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 	case reengagement.StreamLapsed:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(row.StartedAt))
 		if row.LastConnectAt != nil {
-			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, row.Country, *row.LastConnectAt, now)
+			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, reengagementMailHighlightCountry, *row.LastConnectAt, now)
 		}
 		// R3, the one-tap reconnect, goes once the release uploaded it
 		f.ReconnectTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateR3Reconnect, reengagement.VariantLapsed)
@@ -537,7 +543,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 			if platform == "" {
 				platform = row.Platform
 			}
-			f.Highlights = reengagement.FixHighlights(cfg.ParsedHighlights(), platform, row.Country, row.FixReason, *row.FixReasonAt, now)
+			f.Highlights = reengagement.FixHighlights(cfg.ParsedHighlights(), platform, reengagementMailHighlightCountry, row.FixReason, *row.FixReasonAt, now)
 		}
 	case reengagement.StreamWinback:
 		// the comeback offer (Google Play and Stripe, the offer arm); the App
@@ -917,11 +923,7 @@ func ReengagementNetworkStatus(ctx context.Context, networkId server.Id) *Reenga
 		Emails:      model.ListNetworkReengagementEmails(ctx, networkId),
 		MailContext: model.GetNetworkMailContext(ctx, networkId),
 	}
-	var lastConnect *time.Time
-	if status.Row != nil {
-		lastConnect = status.Row.LastConnectAt
-	}
-	status.Context = reengagementContext(ctx, networkId, lastConnect)
+	status.Context = reengagementContext(ctx, networkId)
 	if status.Row != nil {
 		facts := loadReengagementFacts(ctx, status.Row, server.NowUtc())
 		status.Facts = &facts

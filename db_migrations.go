@@ -10955,9 +10955,9 @@ var migrations = []any{
 	// open rows in client order.
 	connectionOpenClientIndexMigration,
 
-	// Open rows by address: IsIpConnectedToNetwork, the ipinfo answer of
-	// whether the caller's address has an open connection
-	// (client_address_hash = $1 AND connected).
+	// Open rows by address: IsIpNetworkExit (IsIpConnectedToNetwork when this
+	// was written), the ipinfo answer of whether the caller's address has an
+	// open connection (client_address_hash = $1 AND connected).
 	connectionOpenAddressIndexMigration,
 
 	// Closed rows by disconnect time: the reaper's oldest closed rows
@@ -12138,6 +12138,71 @@ var migrations = []any{
 	// no service reads or writes it. Apply before starting a continuous
 	// monitor watcher that runs pg-freeze; the nightly's migrate does.
 	newSqlMigration(monitorHeartbeatSchemaSql),
+
+	// What a client's row keeps of its connections, which are deleted as they
+	// close (network_client_connect_facts_schema.go, owner 2026-12-10): a
+	// device's latest price tier and whether a client ever connected, two
+	// nullable columns with no default on network_client, added only when
+	// absent under a two-second lock bound. No row is rewritten, and the
+	// running release, which names the columns it writes, leaves them NULL.
+	// Apply before deploying the connect, api, taskworker and monitor that
+	// write and read them.
+	networkClientConnectFactsSchemaMigration,
+
+	// The attempts of the account action budgets keyed by an address hash are
+	// removed once past their window (account_action_address_retention_schema.go,
+	// owner 2026-12-10). The sweep reads them by time through this partial
+	// index, built CONCURRENTLY; a rerun drops an interrupted build first. The
+	// running release neither reads nor needs it. Apply before deploying the
+	// taskworker that sweeps by it.
+	accountActionAddressIndexMigration,
+
+	// The mail programs keep the policy's outcomes for a reader's country and
+	// its price tier, never the country or a time zone
+	// (mail_policy_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable outcome columns under a two-second lock bound, fills
+	// them from the countries kept so far, and removes every time zone and
+	// every country but a no-marketing network's, in bounded batches. The
+	// running release names its columns and runs beside it. Apply before
+	// deploying the api and taskworker that write and read the outcomes; once
+	// deployed, `bringyourctl db replace-kept-places` removes the rest.
+	mailPolicyOutcomesMigration,
+
+	// A purchase keeps the outcomes its country resolves to (the price tier,
+	// the mail policy's outcomes and the mail language), never the country
+	// (purchase_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable columns to stripe_customer and subscription_renewal
+	// under a two-second lock bound; no row is rewritten. The running release
+	// names its columns and still reads and writes the countries, which the
+	// nightly onboarding results job fills the outcomes from and, two days
+	// after this migration, removes. Apply before deploying the api and
+	// taskworker that write and read the outcomes; once deployed, `bringyourctl
+	// db replace-kept-places` fills and removes at once.
+	purchaseOutcomesMigration,
+
+	// A device's unique exit keeps no place of its caller
+	// (unique_exit_place_schema.go, owner 2026-12-10: a client that does not
+	// provide keeps no location). Adds proxy_unique_exit.specs_in_exit_country
+	// in the catalog under a two-second lock bound; no row is rewritten, as
+	// the running release would move a rewritten row's exit. Apply before
+	// deploying the api and taskworker that read it; once deployed,
+	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
+	// country to best available, placed by their exits' country.
+	uniqueExitPlaceMigration,
+
+	// The gated tier's ledger keeps a client's rows without a country and a
+	// country's counts without a client (extender_ledger_split_schema.go, owner
+	// 2026-12-11). Adds network_extender_release.counted and
+	// network_extender_block_report.counted in the catalog and the new count
+	// tables network_extender_release_country and
+	// network_extender_block_country, under a two-second lock bound; no row is
+	// rewritten. The running release names its columns and still writes and
+	// counts the rows that keep a country, which the release after counts too
+	// and replaces, by the hourly extender sweep from two days after this
+	// migration. Apply before deploying the api and taskworker that write and
+	// count the split rows; once deployed, `bringyourctl db replace-kept-places`
+	// replaces at once.
+	extenderLedgerSplitMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

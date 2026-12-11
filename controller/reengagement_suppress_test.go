@@ -204,8 +204,10 @@ func TestSuppressNetworksMarketingAppliesInBatches(t *testing.T) {
 		// a "switched" answer a connection would lift, and a complaint
 		inFlight := create("synthetic-suppress-in-flight")
 		at := now.Add(time.Hour)
+		// a sign-up in Japan, which needs no consent evidence
+		japanOutcomes, japanTier := model.MailOutcomesForCountry("JP")
 		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
-			NetworkId: inFlight.networkId, CreatedAt: earlier, Email: true, Country: "JP",
+			NetworkId: inFlight.networkId, CreatedAt: earlier, Email: true, Outcomes: japanOutcomes, PriceTier: japanTier,
 			NextStep: onboarding.StepE2, NextSendAt: &at,
 		})
 		lapsed := create("synthetic-suppress-lapsed")

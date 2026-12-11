@@ -24,7 +24,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the monitor's write heartbeat table,
+// The real list: its last migrations are the non-provider data's six, 1039
+// to 1044: a client's connect facts (network_client_connect_facts_schema.go),
+// the address-keyed account action index
+// (account_action_address_retention_schema.go), and the outcomes kept in
+// place of countries and places by the mail programs
+// (mail_policy_outcomes_schema.go), purchases (purchase_outcomes_schema.go),
+// unique exits (unique_exit_place_schema.go) and the extender ledger
+// (extender_ledger_split_schema.go). Each adds only what the release after it
+// reads and writes, the running release naming its columns beside it, so it
+// takes no allowance. Before them come the monitor's write heartbeat table,
 // 1038 (monitor_heartbeat_schema.go), after the weekly pay-in sweep's tables,
 // 1037 (payin_sweep_schema.go), the confidential oauth clients' secret
 // column, 1036 (oauth_client_secret_schema.go), the fronts' server key table,
@@ -35,12 +44,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // sweep reads and writes its tables. No service reads the heartbeat table, but
 // it takes no allowance: the running release never reads it, so it is
 // migrated before the release that writes it, like the others. Binaries
-// require the full head 1038.
-// Pinned to this list: whoever appends migration 1039 updates this test, and
+// require the full head 1044.
+// Pinned to this list: whoever appends migration 1045 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1038 || required != 1038 {
-		t.Fatalf("%d migrations require head %d, want 1038 requiring 1038", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1044 || required != 1044 {
+		t.Fatalf("%d migrations require head %d, want 1044 requiring 1044", count, required)
 	}
 }
 

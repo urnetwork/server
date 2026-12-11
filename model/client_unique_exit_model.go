@@ -25,9 +25,16 @@ package model
 //     the egress probe's key;
 //   - replace modes auto and manual only: strict needs the hosted device's
 //     gate, which closes the proxy on an address it did not confirm;
-//   - best available is fixed when the exit is set: the caller's country
-//     where best-available discovery draws from it first, else the US, as
-//     a hosted proxy's best available is;
+//   - best available is kept as itself, never as the caller's country
+//     (owner, 2026-12-10: a client that does not provide keeps no
+//     location). A set and a rotate, which the device asks, draw it in the
+//     caller's own country where best-available discovery draws from it
+//     first, else the US, read from the live session; the sweeper, which no
+//     caller asks, redraws it in the country of the exit it replaces. A row
+//     the release before kept as its caller's country is rewritten after the
+//     deploy to best available placed by its exit's country, the country it
+//     kept, and the device reads, rotates and sets it as before until its
+//     next set rewrites it (ReplaceKeptExitCountries);
 //   - each new exit, a first one or a move to another location or exit
 //     class, counts toward the device's own limit
 //     (UniqueExitSettings.ClientExitSetMinInterval, ClientExitSetsPerDay), so
@@ -42,6 +49,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -103,7 +111,7 @@ type ClientExit struct {
 	StateReason string `json:"state_reason,omitempty"`
 	ReplaceMode string `json:"replace_mode"`
 	ExitClass   string `json:"exit_class,omitempty"`
-	// what the exit is drawn from, best available fixed to its country
+	// what the exit is drawn from; neither for best available
 	LocationId      *server.Id `json:"location_id,omitempty"`
 	LocationGroupId *server.Id `json:"location_group_id,omitempty"`
 	// how often the device reads its exit
@@ -161,11 +169,10 @@ func clientExitInactive() *ClientExitResult {
 	}
 }
 
-// clientExitSpecs is what a device's exit is drawn from: its location or
-// group, or for best available the country best-available discovery draws
-// the caller from first, else the US. A location that names no location is
-// a 400.
-func clientExitSpecs(ctx context.Context, args *ClientExitArgs, clientSession *session.ClientSession) ([]*ProviderSpec, error) {
+// clientExitSpecs is what a device's exit is drawn from, as it is kept: its
+// location or group, or best available as itself, never the caller's
+// country. A location that names no location is a 400.
+func clientExitSpecs(ctx context.Context, args *ClientExitArgs) ([]*ProviderSpec, error) {
 	switch {
 	case args.LocationId != nil:
 		if location, ok := GetLocations(ctx, []server.Id{*args.LocationId})[*args.LocationId]; !ok || location == nil {
@@ -177,6 +184,27 @@ func clientExitSpecs(ctx context.Context, args *ClientExitArgs, clientSession *s
 		locationGroupId := *args.LocationGroupId
 		return []*ProviderSpec{{LocationGroupId: &locationGroupId}}, nil
 	}
+	return []*ProviderSpec{{BestAvailable: true}}, nil
+}
+
+// Whether a device's specs are best available, as it is kept.
+func clientExitBestAvailable(specs []*ProviderSpec) bool {
+	return len(specs) == 1 &&
+		specs[0] != nil &&
+		specs[0].BestAvailable &&
+		specs[0].LocationId == nil &&
+		specs[0].LocationGroupId == nil &&
+		specs[0].ClientId == nil
+}
+
+// The specs a device's exit is drawn from while the device asks (a set, a
+// rotate): best available in the caller's own country where best-available
+// discovery draws from it first, else the US, read from the live session and
+// never kept. Every other spec is drawn as it is kept.
+func clientExitDrawSpecs(specs []*ProviderSpec, clientSession *session.ClientSession) []*ProviderSpec {
+	if !clientExitBestAvailable(specs) {
+		return specs
+	}
 	callerCountryCode := ""
 	if clientIp, _, err := clientSession.ParseClientIpPort(); err == nil {
 		if ipInfo, err := server.GetIpInfo(clientIp); err == nil {
@@ -184,20 +212,58 @@ func clientExitSpecs(ctx context.Context, args *ClientExitArgs, clientSession *s
 		}
 	}
 	bestAvailable := newFindProviders2BestAvailable(
-		[]*ProviderSpec{{BestAvailable: true}},
+		specs,
 		callerCountryCode,
 		countryCodeLocationIds(),
 		bestAvailableUsCountries,
 	)
 	if bestAvailable == nil {
 		// no US location: the draw reads best available as it is
-		return []*ProviderSpec{{BestAvailable: true}}, nil
+		return specs
 	}
-	specs := []*ProviderSpec{}
+	drawSpecs := []*ProviderSpec{}
 	for locationId := range bestAvailable.firstLocationIds(map[server.Id]bool{bestAvailable.usLocationId: true}) {
-		specs = append(specs, &ProviderSpec{LocationId: &locationId})
+		drawSpecs = append(drawSpecs, &ProviderSpec{LocationId: &locationId})
 	}
-	return specs, nil
+	return drawSpecs
+}
+
+// The specs a device's row is read as while the device asks (a set's
+// comparison, a rotate's draw): as kept, or for a row that kept its caller's
+// country and was rewritten to best available (SpecsInExitCountry), the
+// country of its live exit, which is the country it kept, until the device's
+// next set rewrites it. Without a live exit, or for an exit whose country has
+// no location, best available as kept.
+func clientExitKeptSpecs(config *proxyUniqueExitConfig, current *proxyExitAssignment) []*ProviderSpec {
+	if !config.SpecsInExitCountry || current == nil {
+		return config.Specs
+	}
+	return uniqueExitSpecsInCountryOf(config.Specs, current.CountryCode, countryCodeLocationIds())
+}
+
+// Whether a set keeps the device's exit. Best available keeps it while the
+// exit is in the country the set draws in now (drawSpecs), the exit's own
+// place, a provider's, so a device in another country gets a new exit there;
+// an exit whose country is not known is kept. A row kept before best
+// available was kept as itself holds the country it was drawn in as its
+// specs, and a rewritten one is read as that country (clientExitKeptSpecs).
+// Every other set keeps the exit for the same specs.
+func sameClientExitDraw(kept []*ProviderSpec, specs []*ProviderSpec, drawSpecs []*ProviderSpec, current *proxyExitAssignment) bool {
+	if !clientExitBestAvailable(specs) {
+		return sameClientExitSpecs(kept, specs)
+	}
+	if !clientExitBestAvailable(kept) {
+		return sameClientExitSpecs(kept, drawSpecs)
+	}
+	if clientExitBestAvailable(drawSpecs) {
+		// no US location: best available is drawn as itself
+		return true
+	}
+	exitCountryLocationId, ok := countryCodeLocationIds()[strings.ToLower(strings.TrimSpace(current.CountryCode))]
+	if !ok {
+		return true
+	}
+	return sameClientExitSpecs(drawSpecs, []*ProviderSpec{{LocationId: &exitCountryLocationId}})
 }
 
 // Whether two spec lists draw from the same place, as they are stored.
@@ -216,6 +282,7 @@ const clientExitSql = `
 		config.network_id,
 		config.replace_mode,
 		config.specs_json,
+		config.specs_in_exit_country,
 		config.exit_class,
 		config.state,
 		config.state_reason,
@@ -235,7 +302,9 @@ const clientExitSql = `
 
 // The device's exit as it reads it, or nil without one. One statement, which
 // the device's poll repeats every PollSeconds; the place's names come from the
-// process's location directory (clientExitPlace).
+// process's location directory (clientExitPlace). A row that kept its
+// caller's country reads as its exit's country, the country it kept, until
+// the device's next set rewrites it (clientExitKeptSpecs).
 func getClientExit(ctx context.Context, networkId server.Id, clientId server.Id) *ClientExit {
 	var exit *ClientExit
 	server.Db(ctx, func(conn server.PgConn) {
@@ -246,6 +315,7 @@ func getClientExit(ctx context.Context, networkId server.Id, clientId server.Id)
 			}
 			var configNetworkId server.Id
 			var specsJson string
+			var specsInExitCountry bool
 			var configState, configStateReason, assignmentState, failingReason string
 			var locationId *server.Id
 			read := &ClientExit{}
@@ -253,6 +323,7 @@ func getClientExit(ctx context.Context, networkId server.Id, clientId server.Id)
 				&configNetworkId,
 				&read.ReplaceMode,
 				&specsJson,
+				&specsInExitCountry,
 				&read.ExitClass,
 				&configState,
 				&configStateReason,
@@ -272,6 +343,11 @@ func getClientExit(ctx context.Context, networkId server.Id, clientId server.Id)
 			if err := json.Unmarshal([]byte(specsJson), &specs); err == nil && len(specs) == 1 {
 				read.LocationId = specs[0].LocationId
 				read.LocationGroupId = specs[0].LocationGroupId
+			}
+			if specsInExitCountry && read.LocationId == nil && read.LocationGroupId == nil {
+				if exitCountryLocationId, ok := countryCodeLocationIds()[strings.ToLower(strings.TrimSpace(read.CountryCode))]; ok {
+					read.LocationId = &exitCountryLocationId
+				}
 			}
 			if locationId != nil {
 				read.City, read.Region = clientExitPlace(ctx, *locationId)
@@ -348,10 +424,12 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 	if !uniqueExitProxyActive(ctx, clientId, networkId) {
 		return clientExitInactive(), nil
 	}
-	specs, err := clientExitSpecs(ctx, args, clientSession)
+	specs, err := clientExitSpecs(ctx, args)
 	if err != nil {
 		return nil, err
 	}
+	// best available is drawn where the caller is now, and kept as itself
+	drawSpecs := clientExitDrawSpecs(specs, clientSession)
 	settings := GetUniqueExitSettings()
 	now := uniqueExitRotateNow()
 
@@ -360,15 +438,21 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 	if config != nil && config.NetworkId == networkId {
 		current = loadLiveProxyExitAssignment(ctx, clientId)
 	}
-	if current != nil && sameClientExitSpecs(config.Specs, specs) && config.ExitClass == args.ExitClass {
-		if config.ReplaceMode != replaceMode {
-			// the same exit, held or moved by the new mode from its next failure
+	if current != nil && config.ExitClass == args.ExitClass && sameClientExitDraw(clientExitKeptSpecs(config, current), specs, drawSpecs, current) {
+		if config.ReplaceMode != replaceMode || config.SpecsInExitCountry || !sameClientExitSpecs(config.Specs, specs) {
+			// the same exit, held or moved by the new mode from its next
+			// failure, with its specs kept as this set gives them: a row kept
+			// before best available was kept as itself, or rewritten from
+			// it, is best available or the picked place now
+			specsJson, err := json.Marshal(specs)
+			server.Raise(err)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(
 					ctx,
-					`UPDATE proxy_unique_exit SET replace_mode = $2, update_time = $3 WHERE proxy_client_id = $1`,
+					`UPDATE proxy_unique_exit SET replace_mode = $2, specs_json = $3, specs_in_exit_country = false, update_time = $4 WHERE proxy_client_id = $1`,
 					clientId,
 					replaceMode,
+					string(specsJson),
 					now.UTC(),
 				))
 			})
@@ -410,7 +494,7 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 	if current != nil {
 		exclude = append(exclude, current.ProviderClientId)
 	}
-	candidates, err := drawUniqueExitCandidates(ctx, clientSession, networkId, specs, exclude, args.ExitClass, settings, now, 16)
+	candidates, err := drawUniqueExitCandidates(ctx, clientSession, networkId, drawSpecs, exclude, args.ExitClass, settings, now, 16)
 	if err != nil {
 		glog.Infof("[upe]draw for device %s: %s\n", clientId, err)
 	}
@@ -551,7 +635,11 @@ func RotateClientExit(args *ClientExitRotateArgs, clientSession *session.ClientS
 			reservation.release(ctx)
 		}
 	}()
-	next, removed := replaceProxyExit(ctx, clientSession, config, current, ProxyExitReasonRotate, true, settings, now)
+	// best available is drawn where the caller is now, never kept; a row
+	// that kept its caller's country, in its exit's
+	drawConfig := *config
+	drawConfig.Specs = clientExitDrawSpecs(clientExitKeptSpecs(config, current), clientSession)
+	next, removed := replaceProxyExit(ctx, clientSession, &drawConfig, current, ProxyExitReasonRotate, true, settings, now)
 	switch {
 	case removed:
 		return clientExitInactive(), nil

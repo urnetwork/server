@@ -98,12 +98,13 @@ func TestRetireNetworkClientHandlerConnectionDefersBehindAHeldEndpoint(t *testin
 		if GetNetworkClientConnectionStatus(ctx, connectionId).Connected {
 			t.Fatal("the retired row is still connected")
 		}
-		var recorded time.Time
+		// a retired connection keeps no row (owner, 2026-12-10)
+		var remaining int
 		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT disconnect_time FROM network_client_connection WHERE connection_id = $1`, connectionId).Scan(&recorded))
+			server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_client_connection WHERE connection_id = $1`, connectionId).Scan(&remaining))
 		})
-		if !recorded.Equal(disconnectTime) {
-			t.Fatalf("the retire recorded disconnect time %s, want the given %s", recorded, disconnectTime)
+		if remaining != 0 {
+			t.Fatalf("the retired connection kept its row")
 		}
 	})
 }

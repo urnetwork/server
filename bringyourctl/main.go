@@ -47,6 +47,7 @@ Usage:
     bringyourctl db backfill-contract-reap-time [--batch=<n>]
     bringyourctl db sweep-orphans [--slice=<n>]
     bringyourctl db scrub-client-addresses
+    bringyourctl db replace-kept-places
     bringyourctl db scrub-network-create-secrets [--after=<event_id>] [--through=<event_id>] [--batch=<n>] [--batch-pause=<duration>] [(--apply --expect=<digest>)]
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
@@ -540,6 +541,8 @@ func main() {
 			dbSweepOrphans(opts)
 		} else if scrubClientAddresses, _ := opts.Bool("scrub-client-addresses"); scrubClientAddresses {
 			dbScrubClientAddresses(opts)
+		} else if replaceKeptPlaces, _ := opts.Bool("replace-kept-places"); replaceKeptPlaces {
+			dbReplaceKeptPlaces(opts)
 		} else if scrubNetworkCreateSecrets, _ := opts.Bool("scrub-network-create-secrets"); scrubNetworkCreateSecrets {
 			os.Exit(dbScrubNetworkCreateSecretsCommand(opts))
 		} else if keyHistoryFloor, _ := opts.Bool("key-history-floor"); keyHistoryFloor {
@@ -947,6 +950,55 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 	fmt.Printf("Scrubbing raw client addresses from task and audit rows ...\n")
 	scrubbedTaskCount, scrubbedAuditCount := server.ScrubTaskAndAuditClientAddresses(context.Background())
 	fmt.Printf("Scrubbed %d task row(s) and %d audit blob(s).\n", scrubbedTaskCount, scrubbedAuditCount)
+}
+
+// dbReplaceKeptPlaces replaces the places the release before kept for a
+// client that does not provide (owner 2026-12-10: "Rule outcomes only") with
+// what they resolve to, including what the migrations kept for that release
+// while it ran: the countries and time zones the mail programs kept, with the
+// mail policy's outcomes and the price tier (server.ReplaceKeptMailCountries),
+// the countries the purchases kept, with their outcomes
+// (model.ReplaceKeptPurchaseCountries), the countries the purchases' price
+// tier evidence kept, with its tiers alone
+// (model.ReplaceKeptPriceTierEvidenceCountries), and the caller's country a
+// device's unique exit kept as what it is drawn from, with best available
+// placed by its exit's country (model.ReplaceKeptExitCountries), and the
+// countries the gated tier's ledger kept beside a client, with the split's
+// per-country counts (model.ReplaceKeptExtenderCountries), and the languages
+// the mail programs kept, each as the template locale it resolves to
+// (controller.ReplaceKeptMailLanguages), and the city, region and country the
+// session uses kept in Redis, left empty (session.ReplaceKeptSessionUsePlaces,
+// a paced scan of every master). Run once after the deploy that brings the
+// outcomes, when no service of the release before runs; the nightly
+// onboarding results job does the same for the mail, the purchases, the price
+// tier evidence and the languages, and the hourly extender sweep for the
+// ledger and, once, the session uses, from two days after the migrations (the
+// languages at once), and only this command rewrites the exits. Idempotent,
+// and safe to re-run any time once the release before is gone.
+func dbReplaceKeptPlaces(opts docopt.Opts) {
+	ctx := context.Background()
+	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
+	replacedCount := server.ReplaceKeptMailCountries(ctx, false)
+	fmt.Printf("Replaced %d row(s) and event(s).\n", replacedCount)
+	fmt.Printf("Replacing the kept purchase countries ...\n")
+	replacedCount = model.ReplaceKeptPurchaseCountries(ctx, false)
+	fmt.Printf("Replaced %d purchase(s).\n", replacedCount)
+	fmt.Printf("Removing the countries the purchases' price tier evidence kept ...\n")
+	replacedCount = model.ReplaceKeptPriceTierEvidenceCountries(ctx)
+	fmt.Printf("Replaced the evidence of %d purchase(s).\n", replacedCount)
+	fmt.Printf("Replacing the countries devices' unique exits kept ...\n")
+	replacedCount = model.ReplaceKeptExitCountries(ctx)
+	fmt.Printf("Replaced %d unique exit(s).\n", replacedCount)
+	fmt.Printf("Replacing the countries the extender ledger kept beside a client ...\n")
+	releaseCount, reportCount := model.ReplaceKeptExtenderCountries(ctx)
+	fmt.Printf("Replaced %d release(s) and %d block report(s).\n", releaseCount, reportCount)
+	fmt.Printf("Keeping only the template locales of the kept mail languages ...\n")
+	replacedCount = controller.ReplaceKeptMailLanguages(ctx)
+	fmt.Printf("Replaced %d language list(s) and locale(s).\n", replacedCount)
+	fmt.Printf("Removing the places the session uses kept in Redis ...\n")
+	replacedCount, err := session.ReplaceKeptSessionUsePlaces(ctx, session.DefaultSessionUsePlacesSettings())
+	fmt.Printf("Replaced the places of %d session use(s).\n", replacedCount)
+	server.Raise(err)
 }
 
 // dbKeyHistoryFloor prints the floor the key history guard and the retention's

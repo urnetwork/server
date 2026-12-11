@@ -6,15 +6,17 @@ package controller
 // payment sheet and Checkout) a client-sent regional country with
 // standard-country signals is charged standard, and every signal regional
 // is charged regional whatever country the client sends; each purchase keeps
-// its evidence; a Stripe trial's regional card does not make a subscription
+// its evidence, which names no country, not even the one the client sent; a
+// Stripe trial's regional card does not make a subscription
 // priced standard regional; and the store apps' plan display keeps their
-// storefront. The networks' sign-up countries are rows of network_onboarding;
-// their requests' addresses are placed per network. Needs the test database
-// and pro.yml.
+// storefront. The networks' sign-ups are rows of network_onboarding, which
+// keep the tier of their country and never the country; their requests'
+// addresses are placed per network. Needs the test database and pro.yml.
 
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,20 +47,29 @@ func installPriceTierDbAddresses(t testing.TB) priceTierDbAddresses {
 }
 
 // A signed-in network that signed up from country, and whose requests come
-// from it.
+// from it. Its sign-up row keeps the country's outcomes and tier, as
+// enrollment keeps them.
 func priceTierDbNetwork(t testing.TB, ctx context.Context, addresses priceTierDbAddresses, name string, country string) (server.Id, *session.ClientSession) {
 	networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, name)
+	outcomes, tier := model.MailOutcomesForCountry(country)
 	created := model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
 		NetworkId: networkId,
 		CreatedAt: server.NowUtc(),
-		Country:   country,
+		Outcomes:  outcomes,
+		PriceTier: tier,
 	})
 	connect.AssertEqual(t, created, true)
 	addresses[networkId] = country
 	return networkId, clientSession
 }
 
+// The evidence a row keeps, which names no country: not the one the client
+// claimed, nor any signal's.
 func priceTierDbEvidence(t testing.TB, value string) *PriceTierEvidence {
+	t.Helper()
+	if strings.Contains(value, "country") {
+		t.Fatalf("the price tier evidence keeps a country: %s", value)
+	}
 	evidence := &PriceTierEvidence{}
 	if err := json.Unmarshal([]byte(value), evidence); err != nil {
 		t.Fatalf("price tier evidence %q: %s", value, err)
@@ -66,15 +77,16 @@ func priceTierDbEvidence(t testing.TB, value string) *PriceTierEvidence {
 	return evidence
 }
 
-// The evidence of a network in country with a claim, as each row keeps it.
-func priceTierDbExpectedEvidence(tier string, claimedCountry string, country string) *PriceTierEvidence {
+// The evidence of a network with a claim, as each row keeps it: its address
+// and sign-up signals keep the tier their country resolves to, never the
+// country, and the claim is not kept.
+func priceTierDbExpectedEvidence(tier string) *PriceTierEvidence {
 	return &PriceTierEvidence{
-		Tier:           tier,
-		Source:         PriceTierSourceSignals,
-		ClaimedCountry: claimedCountry,
+		Tier:   tier,
+		Source: PriceTierSourceSignals,
 		Signals: []*PriceTierSignal{
-			priceTierTestSignal(PriceTierSignalIp, country, tier),
-			priceTierTestSignal(PriceTierSignalSignup, country, tier),
+			priceTierTestSignal(PriceTierSignalIp, tier),
+			priceTierTestSignal(PriceTierSignalSignup, tier),
 		},
 	}
 }
@@ -102,7 +114,7 @@ func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Amount, "40.000301")
 		intent := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(standard.IntentId))
 		connect.AssertEqual(t, intent.Tier, model.PriceTierStandard)
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard))
 
 		regional, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, StorefrontCountry: "US"}, regionalSession)
 		connect.AssertEqual(t, err, nil)
@@ -111,7 +123,7 @@ func TestCryptoPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, regional.PriceUsd, 4.0)
 		connect.AssertEqual(t, regional.Amount, "4.000302")
 		intent = model.GetCryptoPaymentIntent(ctx, server.RequireParseId(regional.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional))
 
 		quote, err := CryptoPaymentQuote(&CryptoPaymentQuoteArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, StorefrontCountry: "IN"}, standardSession)
 		connect.AssertEqual(t, err, nil)
@@ -157,7 +169,7 @@ func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Error, (*SolanaPaymentIntentError)(nil))
 		connect.AssertEqual(t, standard.Tier, model.PriceTierStandard)
 		connect.AssertEqual(t, standard.AmountUsd, 40.000401)
-		connect.AssertEqual(t, intentEvidence(standardReference), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, intentEvidence(standardReference), priceTierDbExpectedEvidence(model.PriceTierStandard))
 
 		regionalReference := cryptoNewSolanaReference()
 		regional, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: regionalReference, Plan: model.SolanaPlanYearly, StorefrontCountry: "US"}, regionalSession)
@@ -165,7 +177,7 @@ func TestSolanaPayPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, regional.Error, (*SolanaPaymentIntentError)(nil))
 		connect.AssertEqual(t, regional.Tier, priceTierTestRegional)
 		connect.AssertEqual(t, regional.AmountUsd, 4.000402)
-		connect.AssertEqual(t, intentEvidence(regionalReference), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, intentEvidence(regionalReference), priceTierDbExpectedEvidence(priceTierTestRegional))
 	})
 }
 
@@ -188,14 +200,14 @@ func TestGammaPlanPricedFromTheServerSignals(t *testing.T) {
 		connect.AssertEqual(t, standard.Tier, model.PriceTierStandard)
 		connect.AssertEqual(t, standard.AmountGamma, "40")
 		intent := model.GetGammaPaymentIntent(ctx, server.RequireParseId(standard.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard, "IN", "US"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(model.PriceTierStandard))
 
 		regional := gammaDbIntent(t, regionalSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly, StorefrontCountry: "US"})
 		connect.AssertEqual(t, regional.Error == nil, true)
 		connect.AssertEqual(t, regional.Tier, priceTierTestRegional)
 		connect.AssertEqual(t, regional.AmountGamma, "4")
 		intent = model.GetGammaPaymentIntent(ctx, server.RequireParseId(regional.IntentId))
-		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional, "US", "IN"))
+		connect.AssertEqual(t, priceTierDbEvidence(t, intent.PriceTierEvidenceJson), priceTierDbExpectedEvidence(priceTierTestRegional))
 
 		for _, c := range []struct {
 			clientSession *session.ClientSession
@@ -345,7 +357,14 @@ func TestStripeTrialCardJoinsTheSignalsItWasPricedFrom(t *testing.T) {
 		connect.AssertEqual(t, len(updates), 1)
 		connect.AssertEqual(t, updates[0], "sub_pricetier_standard metadata[price_tier_lock]="+regionalCard)
 		connect.AssertEqual(t, fake.metadata("sub_pricetier_standard")[stripeMetadataPriceTier], model.PriceTierStandard)
-		connect.AssertEqual(t, model.GetStripeCustomerBillingCountry(ctx, network.networkId), "IN")
+		// the customer keeps the tier the card's country resolves to, never
+		// the country (owner, 2026-12-10: "Rule outcomes only")
+		connect.AssertEqual(t, model.GetStripeCustomerBillingPriceTier(ctx, network.networkId), priceTierTestRegional)
+		var keptBillingCountries int
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM stripe_customer WHERE network_id = $1 AND billing_country IS NOT NULL`, network.networkId).Scan(&keptBillingCountries))
+		})
+		connect.AssertEqual(t, keptBillingCountries, 0)
 
 		// priced regional from every signal: a standard card moves it
 		trial("sub_pricetier_regional", priceTierTestRegional, `["ip:regional","signup:regional"]`, "pm_pricetier_regional_start")

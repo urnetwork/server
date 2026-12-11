@@ -268,8 +268,8 @@ func buildReengagementResultsRows(cohortDay time.Time, episodes []*model.Reengag
 			platform = reengagement.ResultsUnknown
 		}
 		tier := reengagement.ResultsUnknown
-		if e.Country != "" {
-			tier = model.Pro().PriceTierForCountry(e.Country).Name
+		if e.PriceTier != "" {
+			tier = e.PriceTier
 		}
 		r := &model.ReengagementResultsRow{
 			CohortDay:    cohortDay,

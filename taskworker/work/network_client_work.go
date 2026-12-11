@@ -80,7 +80,9 @@ func RemoveDisconnectedNetworkClients(
 	removeDisconnectedNetworkClients *RemoveDisconnectedNetworkClientsArgs,
 	clientSession *session.ClientSession,
 ) (*RemoveDisconnectedNetworkClientsResult, error) {
-	// connection rows are kept briefly for diagnostics; inactive clients are
+	// a connection's row is deleted as it closes (model.DisconnectNetworkClient,
+	// owner 2026-12-10), so no closed row is kept: this deletes, at its next
+	// run, every closed row a release before that left; inactive clients are
 	// reaped `NetworkClientReapAfterDeactivate` after deactivation, since
 	// provisioned child clients (e.g. proxy devices) cannot recover from a
 	// reaped client_id; abandoned top-level clients are marked inactive after
@@ -90,7 +92,7 @@ func RemoveDisconnectedNetworkClients(
 	// days" for three weeks after TopLevelClientIdleExpiration was tightened
 	// to 30 (2026-07-18), and that stale number was still being quoted as the
 	// retention answer. The constants carry their own rationale.
-	minConnectionTime := server.NowUtc().Add(-8 * time.Hour)
+	minConnectionTime := server.NowUtc()
 	minClientTime := server.NowUtc().Add(-model.NetworkClientReapAfterDeactivate)
 	minTopLevelAuthTime := server.NowUtc().Add(-model.TopLevelClientIdleExpiration)
 	model.RemoveDisconnectedNetworkClients(clientSession.Ctx, minConnectionTime, minClientTime, minTopLevelAuthTime)

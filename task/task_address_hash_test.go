@@ -21,10 +21,10 @@ func addressHashWork(
 	return &addressHashWorkResult{}, nil
 }
 
-// The task tables persist only the peppered address hash + port of the
-// scheduling session (server.ClientIpHash), never the raw ip:port. This
-// covers the write path, the read path, the session reconstruction, and the
-// legacy fallback for rows written before the migration.
+// The task tables keep no part of the scheduling session's address (owner,
+// 2026-12-10): no raw ip:port, and no peppered hash or port either. The task's
+// session has no address and never observes a use. A row an earlier release
+// wrote with the hash still reconstructs a session around it until it drains.
 func TestTaskClientAddressHash(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -42,7 +42,7 @@ func TestTaskClientAddressHash(t *testing.T) {
 			clientSession,
 		)
 
-		// the row itself: hash + port stored, raw address NOT stored
+		// the row itself: no address, hash or port
 		var storedAddress string
 		var storedHash []byte
 		var storedPort int
@@ -62,22 +62,50 @@ func TestTaskClientAddressHash(t *testing.T) {
 			})
 		})
 		assert.Equal(t, storedAddress, "")
-		assert.Equal(t, storedHash, expectedHash[:])
-		assert.Equal(t, storedPort, 5678)
+		assert.Equal(t, len(storedHash), 0)
+		assert.Equal(t, storedPort, 0)
 
-		// the read path and the reconstructed session: the hash round-trips,
-		// and the session carries no raw address
+		// the read path and the task's session: no address of any kind, and
+		// no use observed
 		task, ok := GetTasks(ctx, taskId)[taskId]
 		assert.Equal(t, ok, true)
 		assert.Equal(t, task.ClientAddress, "")
-		assert.Equal(t, task.ClientAddressHash, expectedHash[:])
-		assert.Equal(t, task.ClientAddressPort, 5678)
+		assert.Equal(t, len(task.ClientAddressHash), 0)
+		assert.Equal(t, task.ClientAddressPort, 0)
 
 		taskSession, err := task.ClientSession(ctx)
 		assert.Equal(t, err, nil)
 		defer taskSession.Cancel()
 		assert.Equal(t, taskSession.ClientAddress, "")
-		sessionHash, sessionPort, err := taskSession.ClientAddressHashPort()
+		if _, _, err := taskSession.ClientAddressHashPort(); err == nil {
+			t.Fatal("a task session reports an address hash")
+		}
+		if observation := taskSession.LastUsedObservation(server.NowUtc()); observation != nil {
+			t.Fatalf("a task session observes a use: %+v", observation)
+		}
+
+		// a row an earlier release wrote with the hash and port
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE pending_task
+					SET client_address_hash = $2,
+						client_address_port = 5678
+					WHERE task_id = $1
+				`,
+				taskId,
+				expectedHash[:],
+			))
+		})
+		task, ok = GetTasks(ctx, taskId)[taskId]
+		assert.Equal(t, ok, true)
+		assert.Equal(t, task.ClientAddressHash, expectedHash[:])
+		legacySession, err := task.ClientSession(ctx)
+		assert.Equal(t, err, nil)
+		defer legacySession.Cancel()
+		assert.Equal(t, legacySession.ClientAddress, "")
+		sessionHash, sessionPort, err := legacySession.ClientAddressHashPort()
 		assert.Equal(t, err, nil)
 		assert.Equal(t, sessionHash, expectedHash)
 		assert.Equal(t, sessionPort, 5678)

@@ -301,8 +301,8 @@ func PruneOnboardingEvents(ctx context.Context, now time.Time, limit int) (remov
 // The client connection path writes one connect.day event per (network, UTC
 // day) with at least one connection. This is the durable connection history
 // the rollup reads for connect_7d, retention_d7 and retention_d30:
-// network_client_connection rows are pruned 8 h after disconnect
-// (RemoveDisconnectedNetworkClients), so they cover days, not the 31-day
+// network_client_connection rows are deleted as their connections close
+// (DisconnectNetworkClient), so they cover live connections, not the 31-day
 // window the outcomes need. History starts at the deploy of this writer.
 //
 // Clients reconnect about twice an hour, each time to any of the fleet's

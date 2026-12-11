@@ -90,14 +90,15 @@ func ResolvePriceTier(clientSession *session.ClientSession, storefrontCountry st
 }
 
 // eventPriceTier is the tier a batch of client events is stamped with, an
-// analytics estimate read cheaply on every batch: the Stripe billing
-// country's, else the request address's, else the default tier. What a
-// purchase is charged is ResolvePurchasePriceTier's.
+// analytics estimate read cheaply on every batch: the one the Stripe card's
+// billing country resolved to, which the customer kept in place of the
+// country, else the request address's, else the default tier. What a purchase
+// is charged is ResolvePurchasePriceTier's.
 func eventPriceTier(clientSession *session.ClientSession) *model.ProPriceTier {
 	pro := model.Pro()
 	if clientSession.ByJwt != nil {
-		if code := model.NormalizeCountryCode(model.GetStripeCustomerBillingCountry(clientSession.Ctx, clientSession.ByJwt.NetworkId)); code != "" {
-			return pro.PriceTierForCountry(code)
+		if tierName := model.GetStripeCustomerBillingPriceTier(clientSession.Ctx, clientSession.ByJwt.NetworkId); tierName != "" {
+			return model.KeptPriceTier(tierName)
 		}
 	}
 	if code := clientCountryCode(clientSession); code != "" {
@@ -696,11 +697,11 @@ func WriteServerEvent(clientSession *session.ClientSession, networkId server.Id,
 
 // WriteServerEventWithContext is WriteServerEvent for callers that have no
 // client session (store notification handlers, the nightly rollup). The tier is
-// taken from the network's onboarding row when there is one.
+// the one the network's onboarding row kept when there is one.
 func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string) bool {
 	tier := ""
-	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.Country != "" {
-		tier = model.Pro().PriceTierForCountry(row.Country).Name
+	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.PriceTier != "" {
+		tier = row.PriceTier
 		if platform == "" {
 			platform = row.Platform
 		}

@@ -1,6 +1,7 @@
 package work
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -72,9 +73,15 @@ func TestRemoveExpiredProviderEgressLocationsRemovesEndedChecksAndReservations(t
 	})
 }
 
-// The extender latency sweep also removes the release ledger past the release
-// policy's 30-day client window and a day of margin, and keeps the rows inside
-// it.
+// The extender latency sweep also removes each release ledger table past the
+// window its reader counts it in, and keeps the rows inside it: a request (an
+// identity and its vantage) past the policy's request window, an hour; a
+// block report (a client) and a country's count of one past the blocked
+// state's report window, a day; and a release (an identity) and a country's
+// count of one past the 30-day client window and the day a count lasts to
+// (owner, 2026-12-10: a client key is kept only for its short window, like the
+// rate limits; 2026-12-11: a client's rows keep no country, and a country's
+// counts no client).
 func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -82,16 +89,36 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 		type ledgerRow struct {
 			existsSql string
 			id        server.Id
+			age       time.Duration
 			keep      bool
 		}
 		rows := []ledgerRow{}
 		for _, age := range []struct {
-			duration time.Duration
-			keep     bool
-		}{{40 * 24 * time.Hour, false}, {29 * 24 * time.Hour, true}} {
+			duration    time.Duration
+			keepRequest bool
+			keepReport  bool
+			keepRelease bool
+		}{
+			{30 * time.Minute, true, true, true},
+			{2 * time.Hour, false, true, true},
+			{23 * time.Hour, false, true, true},
+			{25 * time.Hour, false, false, true},
+			{29 * 24 * time.Hour, false, false, true},
+			{40 * 24 * time.Hour, false, false, false},
+		} {
 			at := now.Add(-age.duration)
 			requestId, releaseId, reportId := accountExpiryTestIdAt(at), accountExpiryTestIdAt(at), accountExpiryTestIdAt(at)
+			// a count's id is random, so only its time places it
+			releaseCountId, reportCountId := server.NewId(), server.NewId()
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
+					VALUES ($1, $2, 'us', $3)
+				`, releaseCountId, server.NewId(), at))
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
+					VALUES ($1, $2, 'us', $3)
+				`, reportCountId, server.NewId(), at))
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO network_extender_release_request (request_id, identity, vantage, request_time)
 					VALUES ($1, $2, 'test', $3)
@@ -106,9 +133,11 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 				`, reportId, server.NewId(), server.NewId(), at))
 			})
 			rows = append(rows,
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_request WHERE request_id = $1)`, requestId, age.keep},
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.keep},
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_report WHERE report_id = $1)`, reportId, age.keep},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_request WHERE request_id = $1)`, requestId, age.duration, age.keepRequest},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.duration, age.keepRelease},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_report WHERE report_id = $1)`, reportId, age.duration, age.keepReport},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_country WHERE count_id = $1)`, releaseCountId, age.duration, age.keepRelease},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_country WHERE count_id = $1)`, reportCountId, age.duration, age.keepReport},
 			)
 		}
 
@@ -119,8 +148,59 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 		}
 		for _, row := range rows {
 			if exists := providerExpiryTestExists(t, row.existsSql, row.id); exists != row.keep {
-				t.Fatalf("%s kept=%t, want kept=%t", row.existsSql, exists, row.keep)
+				t.Fatalf("%s for a row %s old: kept=%t, want kept=%t", row.existsSql, row.age, exists, row.keep)
 			}
+		}
+	})
+}
+
+// The hourly sweep removes the places the release before kept with the
+// session uses in Redis, from 48 hours after the migrations, and only then
+// (owner decision 27, 2026-12-11).
+func TestRemoveOldExtenderLatenciesRemovesTheSessionUsePlaces(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		useKey := session.SessionKey(server.NewId(), "u:"+server.NewId().String())
+		oldUse := `{"unix_time":1765400000,"city":"Pune","region":"Maharashtra","country":"India","country_code":"in","device_type":"android","app_version":"1.2.3","distribution":""}`
+		server.Redis(ctx, func(r server.RedisClient) {
+			server.Raise(r.Set(ctx, useKey, oldUse, time.Hour).Err())
+		})
+		readUse := func() (use session.SessionLastUsed) {
+			t.Helper()
+			server.Redis(ctx, func(r server.RedisClient) {
+				value, err := r.Get(ctx, useKey).Result()
+				server.Raise(err)
+				server.Raise(json.Unmarshal([]byte(value), &use))
+			})
+			return
+		}
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+
+		// while the release before may run, the place stays
+		result, err := RemoveOldExtenderLatencies(&RemoveOldExtenderLatenciesArgs{}, clientSession)
+		if err != nil || result.ReplacedSessionUseCount != 0 {
+			t.Fatalf("within the window %+v, %v", result, err)
+		}
+		if use := readUse(); use.Country != "India" {
+			t.Fatalf("within the window the use became %+v", use)
+		}
+
+		var updated int64
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE migration_audit SET migration_time = LOCALTIMESTAMP - interval '49 hours' WHERE status = 'success' AND end_version_number = $1`, server.MailPolicyOutcomesSchemaVersion()))
+			updated = tag.RowsAffected()
+		})
+		if updated == 0 {
+			t.Fatal("the migration has no success row in migration_audit")
+		}
+		result, err = RemoveOldExtenderLatencies(&RemoveOldExtenderLatenciesArgs{}, clientSession)
+		if err != nil || result.ReplacedSessionUseCount != 1 {
+			t.Fatalf("after the window %+v, %v", result, err)
+		}
+		want := session.SessionLastUsed{UnixTime: 1765400000, DeviceType: "android", AppVersion: "1.2.3"}
+		if use := readUse(); use != want {
+			t.Fatalf("after the window the use is %+v, want %+v", use, want)
 		}
 	})
 }

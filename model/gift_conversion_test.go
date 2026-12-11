@@ -104,11 +104,10 @@ func TestReengagementGiftIsNoConversion(t *testing.T) {
 }
 
 // The other places a purchase is counted leave a gift year out, while it still
-// marks when Pro stopped: the last paid end that CASL's purchase window reads,
-// the last paid window a win-back offer's store comes from, the win-back
-// candidates (a gift-only recipient is none; a payer whose gift year ended is
-// one, on the grace markets' timing), the onboarding results' first Pro, and
-// the email tracker's pro_started.
+// marks when Pro stopped: the last paid window a win-back offer's store comes
+// from, the win-back candidates (a gift-only recipient is none; a payer whose
+// gift year ended is one, on the grace markets' timing), the onboarding
+// results' first Pro, and the email tracker's pro_started.
 func TestGiftRedemptionIsNoPurchaseOfTheNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -125,12 +124,6 @@ func TestGiftRedemptionIsNoPurchaseOfTheNetwork(t *testing.T) {
 		addWinbackTestRenewal(t, ctx, paidThenGift, SubscriptionMarketStripe, stripeStart, stripeEnd, UsdToNanoCents(5), "synthetic-invoice-"+paidThenGift.String())
 		addWinbackTestRenewal(t, ctx, paidThenGift, SubscriptionMarketGift, stripeEnd, giftEnd, UsdToNanoCents(29.99), server.NewId().String())
 
-		if end := NetworkLastPaidEnd(ctx, giftOnly); end != nil {
-			t.Fatalf("a gift-only network's last paid end is %s", end)
-		}
-		if end := NetworkLastPaidEnd(ctx, paidThenGift); end == nil || !end.Equal(stripeEnd) {
-			t.Fatalf("the payer's last paid end is %v, want its card window's %s", end, stripeEnd)
-		}
 		if _, _, ok := NetworkLastPaidWindow(ctx, giftOnly); ok {
 			t.Fatal("a gift-only network has a paid window")
 		}
@@ -139,16 +132,6 @@ func TestGiftRedemptionIsNoPurchaseOfTheNetwork(t *testing.T) {
 		}
 		if end, ok := NetworkLastGiftWindowEnd(ctx, paidThenGift); !ok || !end.Equal(giftEnd) {
 			t.Fatalf("the payer's gift year ends %s %t, want %s", end, ok, giftEnd)
-		}
-
-		// CASL: a purchase within two years is implied consent; a gift is none
-		policy := onboarding.MailPolicy{}
-		created := now.Add(-3 * 365 * 24 * time.Hour)
-		if exit := policy.Exit(onboarding.PurposeReengagement, onboarding.MailFacts{Country: "CA", CreatedAt: created, LastPaidEnd: NetworkLastPaidEnd(ctx, giftOnly), Now: now}); exit != onboarding.ExitCanadaConsent {
-			t.Fatalf("a Canadian gift-only network may be mailed (%q)", exit)
-		}
-		if exit := policy.Exit(onboarding.PurposeReengagement, onboarding.MailFacts{Country: "CA", CreatedAt: created, LastPaidEnd: NetworkLastPaidEnd(ctx, paidThenGift), Now: now}); exit != "" {
-			t.Fatalf("a Canadian payer within two years of its purchase is refused (%q)", exit)
 		}
 
 		candidates := func(grace bool) map[server.Id]bool {

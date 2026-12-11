@@ -195,15 +195,18 @@ func TestStripeTrialFirstChargeFailureNotice(t *testing.T) {
 		now := server.NowUtc().Truncate(time.Second)
 		setStripeDunningTestClock(t, now)
 		trialEnd := now.Add(-time.Hour)
+		// the sign-up row keeps its country's outcomes and tier, never the
+		// country
 		trial := func(name string, email string, country string, locale string) (server.Id, *session.ClientSession, string) {
 			networkId, clientSession := newStripePaymentFailedTestNetwork(t, ctx, name, email)
+			outcomes, tier := model.MailOutcomesForCountry(country)
 			model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
 				NetworkId: networkId,
 				CreatedAt: now.Add(-20 * 24 * time.Hour),
 				Email:     true,
 				Locale:    locale,
-				Country:   country,
-				TimeZone:  "Europe/Berlin",
+				Outcomes:  outcomes,
+				PriceTier: tier,
 				ExitedAt:  &trialEnd,
 			})
 			subscriptionId := "sub_trial_" + name

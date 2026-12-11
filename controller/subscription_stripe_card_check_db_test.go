@@ -198,8 +198,9 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		connect.AssertEqual(t, ledgerRows, 0)
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), false)
 		connect.AssertEqual(t, stripeCardCheckRefusals(stripeCardCheckFlowPaymentSheet), refusalsBefore+1)
-		// the refused card's country is not recorded as the customer's
-		connect.AssertEqual(t, model.GetStripeCustomerBillingCountry(ctx, network.networkId), "")
+		// what the refused card's country resolves to is not recorded as the
+		// customer's
+		connect.AssertEqual(t, model.GetStripeCustomerBillingPriceTier(ctx, network.networkId), "")
 
 		// the report sees the card first: the same refusal, and the webhooks
 		// after it agree

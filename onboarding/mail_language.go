@@ -313,26 +313,30 @@ type LanguageCandidate struct {
 }
 
 // MailLanguages is what a send's language is chosen from: the reader's
-// languages, most trusted first, and the country to fall back to.
+// languages, most trusted first, and the language of a country to fall back
+// to.
 type MailLanguages struct {
 	Candidates []LanguageCandidate
-	// alpha-2, the store or billing country before the sign-up IP's; "" when
-	// unknown
-	Country       string
-	CountrySource string
+	// the email locale a purchase's country resolved to (CountryLanguage over
+	// EmailLocales), which the purchase kept in place of the country (owner,
+	// 2026-12-10: "Rule outcomes only"); "" when unknown or none
+	CountryLanguage string
+	CountrySource   string
 }
 
 // ChooseTemplateLocale is the locale a send to the reader is written in, of
 // the email's template locales, and the source that decided it: the first
-// candidate a locale serves (MatchTemplateLocale), else the country's
-// language (CountryLanguage, whose source is the country's), else English
-// with no source. "" when the email has no English template either.
+// candidate a locale serves (MatchTemplateLocale), else the template locale
+// that serves the country's language (whose source is the country's), else
+// English with no source. "" when the email has no English template either.
 func ChooseTemplateLocale(languages MailLanguages, templateLocales []string, settings *MailLanguageSettings) (locale string, source string) {
 	if locale, i := MatchTemplateLocale(languages.Candidates, templateLocales, settings); locale != "" {
 		return locale, languages.Candidates[i].Source
 	}
-	if locale, ok := CountryLanguage(languages.Country, templateLocales, settings); ok {
-		return locale, languages.CountrySource
+	if languages.CountryLanguage != "" {
+		if locale := newEmailLocaleMatcher(templateLocales).match(languages.CountryLanguage, settings); locale != "" {
+			return locale, languages.CountrySource
+		}
 	}
 	if slices.Contains(templateLocales, TemplateLocaleEnglish) {
 		return TemplateLocaleEnglish, ""

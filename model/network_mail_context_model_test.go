@@ -168,12 +168,12 @@ func TestTemplateIdForReader(t *testing.T) {
 		locale    string
 		source    string
 	}{
-		{"Japan by country", "lapsed", onboarding.MailLanguages{Country: "JP", CountrySource: "country"}, 11, "ja", "country"},
-		{"Korea by country", "lapsed", onboarding.MailLanguages{Country: "KR", CountrySource: "country"}, 12, "ko", "country"},
+		{"Japan by country", "lapsed", onboarding.MailLanguages{CountryLanguage: "ja", CountrySource: "country"}, 11, "ja", "country"},
+		{"Korea by country", "lapsed", onboarding.MailLanguages{CountryLanguage: "ko", CountrySource: "country"}, 12, "ko", "country"},
 		{"Taiwan reads Traditional", "lapsed", onboarding.MailLanguages{Candidates: []onboarding.LanguageCandidate{{Tag: "zh-TW", Source: "client"}}}, 13, "zh-HK", "client"},
 		{"Argentina reads es-419", "lapsed", onboarding.MailLanguages{Candidates: []onboarding.LanguageCandidate{{Tag: "es-AR", Source: "onboarding"}}}, 15, "es-419", "onboarding"},
 		{"an unuploaded locale is none", "lapsed", onboarding.MailLanguages{Candidates: []onboarding.LanguageCandidate{{Tag: "de-DE", Source: "client"}}}, 10, "en", ""},
-		{"the default variant", "other", onboarding.MailLanguages{Country: "JP", CountrySource: "country"}, 0, "", ""},
+		{"the default variant", "other", onboarding.MailLanguages{CountryLanguage: "ja", CountrySource: "country"}, 0, "", ""},
 	} {
 		id, locale, source, ok := c.TemplateIdForReader("r1_news", tc.variant, tc.languages, settings)
 		if tc.id == 0 {
