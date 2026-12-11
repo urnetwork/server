@@ -1462,6 +1462,19 @@ func stripeFetchCharge(ctx context.Context, chargeId string) (*StripeEventCharge
 	)
 }
 
+// stripeFetchDispute reads a dispute back from the API, with its status now:
+// the won-dispute pass reads each clawed-back dispute's close this way
+// (payment_reconcile_stripe_dispute_won.go). Read-only.
+func stripeFetchDispute(ctx context.Context, disputeId string) (*StripeEventDisputeObject, error) {
+	disputeUrl := fmt.Sprintf("%s/v1/disputes/%s", stripeApiBaseUrl, url.PathEscape(disputeId))
+	return server.HttpGetRequireStatusOk[*StripeEventDisputeObject](
+		ctx,
+		disputeUrl,
+		stripeAuthHeader,
+		server.ResponseJsonObject[*StripeEventDisputeObject],
+	)
+}
+
 // stripeCheckoutSessionIdForPaymentIntent is the checkout session a
 // single-charge purchase was paid through, "" when none is (a subscription's
 // invoice is not a session's).
@@ -1676,6 +1689,74 @@ func stripeHandleDisputeClosed(
 	if dispute.Status != stripeDisputeStatusWon {
 		return &StripeWebhookResult{}, nil
 	}
+	if _, err := stripeRestoreWonDisputeInConn(nil, clientSession, dispute, stripeDisputeWonWebhookAudit); err != nil {
+		return nil, err
+	}
+	return &StripeWebhookResult{}, nil
+}
+
+// Who found a won dispute's close: the source label of
+// urnetwork_payment_reconcile_dispute_won_total and the source detail of the
+// dispute_won event.
+const (
+	// charge.dispute.closed
+	stripeDisputeWonSourceWebhook = "webhook"
+	// the payment reconciliation's won-dispute pass, which read the close
+	// from Stripe because its webhook was missed
+	// (payment_reconcile_stripe_dispute_won.go)
+	stripeDisputeWonSourceReconcile = "reconcile"
+)
+
+// The path a won close was found on, and the audit its records join.
+type stripeDisputeWonAudit struct {
+	// stripeDisputeWonSourceWebhook or stripeDisputeWonSourceReconcile
+	source string
+	// the reconcile run the records join; zero for a fresh provenance id, as
+	// the webhook's records have
+	runId server.Id
+	// the details' leg of a gift order's fulfilment: "webhook", or the
+	// reconciler's leg
+	leg string
+}
+
+// The webhook's audit: a fresh provenance id per record.
+var stripeDisputeWonWebhookAudit = stripeDisputeWonAudit{
+	source: stripeDisputeWonSourceWebhook,
+	leg:    "webhook",
+}
+
+// What one won close did (stripeRestoreWonDisputeInConn).
+type stripeDisputeWonOutcome struct {
+	// the won close's ledger key (won/<dispute>) was new: this call processed
+	// the close. false when it was processed before.
+	handled bool
+	// what the dispute's clawback took came back, in part or whole
+	restored bool
+	// why nothing came back, when nothing did
+	reason string
+}
+
+// stripeRestoreWonDisputeInConn is charge.dispute.closed with the status won,
+// for the webhook (connOwner nil) and for the payment reconciliation's
+// won-dispute pass on the run's one session: it gives back what the dispute's
+// clawback took (stripeHandleDisputeClosed), once per dispute however many
+// times and on whichever path the close is found, gated by the won close's
+// ledger key. The audit names the path in the dispute_won event's details
+// (source) and in urnetwork_payment_reconcile_dispute_won_total. An error is
+// a failure a retry can change: a store read, or a write refused, which wrote
+// nothing.
+//
+// A data pack the dispute kept from its fulfilment is fulfilled only on the
+// webhook's path (stripeFulfillWonDisputeCheckout), which takes connections of
+// its own. The won-dispute pass reads only disputes whose clawback took the
+// checkout's codes, so its checkout was fulfilled.
+func stripeRestoreWonDisputeInConn(
+	connOwner server.PgConn,
+	clientSession *session.ClientSession,
+	dispute *StripeEventDisputeObject,
+	audit stripeDisputeWonAudit,
+) (*stripeDisputeWonOutcome, error) {
+	ctx := clientSession.Ctx
 	now := server.NowUtc()
 
 	// the store API reads, before the tx
@@ -1693,13 +1774,14 @@ func stripeHandleDisputeClosed(
 		}
 		// a gift order's won dispute restores exactly what the dispute voided
 		// (gift_refund_controller.go)
-		if giftOrderId := model.GetGiftOrderIdForStripeSession(ctx, checkoutSessionId); giftOrderId != nil {
-			return stripeHandleGiftDisputeClosed(dispute, charge.Id, *giftOrderId, clientSession)
+		if giftOrderId := model.GetGiftOrderIdForStripeSessionInConn(connOwner, ctx, checkoutSessionId); giftOrderId != nil {
+			return stripeHandleGiftDisputeClosedInConn(connOwner, dispute, charge.Id, *giftOrderId, clientSession, audit)
 		}
 	}
 	details := map[string]any{
 		"charge":     charge.Id,
 		"event_type": "charge.dispute.closed",
+		"source":     audit.source,
 	}
 	reason := ""
 	var credit *stripeInvoiceCredit
@@ -1748,10 +1830,12 @@ func stripeHandleDisputeClosed(
 	}
 	// the dispute id alone is the key of its clawback
 	ledgerId := model.StripeRefundLedgerDisputeWonPrefix + dispute.Id
-	server.Tx(ctx, func(tx server.PgTx) {
+	outcome := &stripeDisputeWonOutcome{}
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		handled = false
 		restored = nil
 		codesRestored = nil
+		outcome = &stripeDisputeWonOutcome{}
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -1824,8 +1908,12 @@ func stripeHandleDisputeClosed(
 		if attemptReason != "" {
 			eventDetails["reason"] = attemptReason
 		}
+		runId := audit.runId
+		if runId == (server.Id{}) {
+			runId = server.NewId()
+		}
 		if eventErr := model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
-			RunId:     server.NewId(),
+			RunId:     runId,
 			Store:     model.SubscriptionMarketStripe,
 			NetworkId: wonNetworkId,
 			Action:    model.PaymentReconcileActionDisputeWon,
@@ -1835,29 +1923,35 @@ func stripeHandleDisputeClosed(
 			// the event commits with the restore or neither does; Stripe retries
 			server.Raise(eventErr)
 		}
+		outcome.handled = true
+		outcome.restored = eventDetails["restored"] == true
+		outcome.reason = attemptReason
 	}, server.TxReadCommitted, server.OptNoRetry())
 
+	if handled {
+		countStripeDisputeWon(audit.source, outcome.restored)
+	}
 	if handled && codesRestored != nil {
 		// a restored balance may carry Pro (a data code's balance from before
 		// data codes stopped granting it)
 		for _, networkId := range codesRestored.NetworkIds {
-			model.UpdateProNetwork(ctx, networkId)
+			model.UpdateProNetworkInConn(connOwner, ctx, networkId)
 		}
 		glog.Infof(
-			"[sub]won dispute %s (charge %s): restored %d codes and %d balances (%d made again) of checkout %s\n",
-			dispute.Id, charge.Id, len(codesRestored.CodeIds), len(codesRestored.BalanceIds), len(codesRestored.RemadeBalanceIds), checkoutSessionId,
+			"[sub]won dispute %s (charge %s, found by the %s): restored %d codes and %d balances (%d made again) of checkout %s\n",
+			dispute.Id, charge.Id, audit.source, len(codesRestored.CodeIds), len(codesRestored.BalanceIds), len(codesRestored.RemadeBalanceIds), checkoutSessionId,
 		)
 	}
 	if handled && restored != nil {
 		// a balance retention removed has no row to reopen; the marker's own
 		// checks make this a no-op when the balance came back with the window
-		if _, err := model.RepairReconciledProEntitlement(ctx, model.SubscriptionMarketStripe, restored, server.NowUtc(), false); err != nil {
+		if _, err := model.RepairReconciledProEntitlementInConn(connOwner, ctx, model.SubscriptionMarketStripe, restored, server.NowUtc(), false); err != nil {
 			glog.Errorf("[sub]won dispute %s: could not repair the Pro marker: %v\n", dispute.Id, err)
 		}
-		model.UpdateProNetwork(ctx, restored.NetworkId)
-		glog.Infof("[sub]won dispute %s (charge %s): restored invoice %s\n", dispute.Id, charge.Id, charge.Invoice)
+		model.UpdateProNetworkInConn(connOwner, ctx, restored.NetworkId)
+		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): restored invoice %s\n", dispute.Id, charge.Id, audit.source, charge.Invoice)
 	}
-	if charge.Invoice == "" && reason == "" {
+	if charge.Invoice == "" && reason == "" && connOwner == nil {
 		// a data pack the dispute kept from its fulfilment (its funds were
 		// withdrawn first: stripeCheckoutFulfilmentWaiting) is fulfilled now.
 		// Every delivery tries, so a failure is answered non-2xx and the next
@@ -1867,7 +1961,7 @@ func stripeHandleDisputeClosed(
 			return nil, err
 		}
 	}
-	return &StripeWebhookResult{}, nil
+	return outcome, nil
 }
 
 // Fulfils a data pack checkout that a dispute kept from its fulfilment (the
@@ -1897,6 +1991,11 @@ func stripeFulfillWonDisputeCheckout(clientSession *session.ClientSession, sessi
 	glog.Infof("[sub]checkout %s of a won dispute, never fulfilled before: %s\n", sessionId, fulfilment)
 	return nil
 }
+
+// The reason of a dispute's disputed event when its won close was processed
+// before its funds were reported withdrawn: nothing was clawed back
+// (stripeHandleRefundInConn).
+const stripeDisputeReasonWonFirst = "dispute_won_first"
 
 // stripeHandleRefund is the ONE place a Stripe refund or dispute turns into a
 // clawback, gated by the stripe_refund ledger keyed on refundId (the refund
@@ -2024,7 +2123,20 @@ func stripeHandleRefundInConn(
 		}
 		handled = true
 
-		if invoiceId != "" {
+		if action == model.PaymentReconcileActionDisputed && model.StripeDisputeWonInTx(tx, ctx, refundId) {
+			// the dispute's won close was processed first: Stripe does not
+			// order its deliveries, an operator can resend an old event, and
+			// the reconcile's listing reads a dispute before it claws back. The
+			// money is ours and the dispute is over, so nothing is clawed back:
+			// nothing would give it back, since the won close is processed
+			details["reason"] = stripeDisputeReasonWonFirst
+			details["ended"] = false
+			if invoiceId != "" {
+				details["invoice"] = invoiceId
+			} else if stripeSessionId != "" {
+				details["checkout_session"] = stripeSessionId
+			}
+		} else if invoiceId != "" {
 			details["invoice"] = invoiceId
 			if ledgerNetworkId != nil && keepsPaidAmount {
 				details["ended"] = false

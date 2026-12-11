@@ -6,6 +6,7 @@ package model
 
 import (
 	"context"
+	"time"
 
 	"github.com/urnetwork/server"
 )
@@ -19,6 +20,99 @@ const StripeRefundReasonInvoiceNotCredited = "invoice_not_credited"
 // (controller stripeHandleDisputeClosed): the dispute id alone keys its
 // clawback.
 const StripeRefundLedgerDisputeWonPrefix = "won/"
+
+// The ledger key of a gift order's lost dispute is this prefix and the
+// dispute id (controller stripeHandleGiftDisputeClosed).
+const StripeRefundLedgerDisputeLostPrefix = "lost/"
+
+// A dispute whose clawback the stripe_refund ledger holds: its funds were
+// withdrawn and it took back what its charge bought (the ledger action
+// disputed: a subscription's window, a data pack's codes and balances, a gift
+// order's unredeemed codes).
+type StripeDisputeClawback struct {
+	DisputeId string
+	ChargeId  string
+	// when the clawback was processed
+	ProcessTime time.Time
+}
+
+// ListStripeDisputeClawbacksAwaitingCloseInConn lists the disputes whose
+// clawback the ledger holds, processed at or after since, whose close nothing
+// has recorded yet: no won close (the won/ key, which a won close writes once
+// whatever it restores), no gift order's lost close (the lost/ key), and no
+// dispute_closed record (a close that gives nothing back, which the payment
+// reconciliation's won-dispute pass records once). At most limit, the oldest
+// clawback first; more is true when others are left. The hourly reconciliation
+// reads each one's status from Stripe (controller
+// payment_reconcile_stripe_dispute_won.go). The ledger holds a row per refund
+// or dispute ever processed, so the read is small.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func ListStripeDisputeClawbacksAwaitingCloseInConn(connOwner server.PgConn,
+	ctx context.Context,
+	since time.Time,
+	limit int,
+) (clawbacks []*StripeDisputeClawback, more bool) {
+	if limit <= 0 {
+		return nil, false
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT ledger.refund_id, ledger.charge_id, ledger.process_time
+			FROM stripe_refund ledger
+			WHERE ledger.action = $1
+			  AND $2 <= ledger.process_time
+			  AND NOT EXISTS (
+				SELECT 1 FROM stripe_refund closed
+				WHERE closed.refund_id = $3 || ledger.refund_id
+				   OR closed.refund_id = $4 || ledger.refund_id
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM payment_reconciliation_event event
+				WHERE event.store = $5
+				  AND event.action = $6
+				  AND event.evidence = ledger.refund_id
+				  AND NOT event.dry_run
+				  AND $2 <= event.event_time
+			  )
+			ORDER BY ledger.process_time, ledger.refund_id
+			LIMIT $7
+			`,
+			PaymentReconcileActionDisputed,
+			since,
+			StripeRefundLedgerDisputeWonPrefix,
+			StripeRefundLedgerDisputeLostPrefix,
+			SubscriptionMarketStripe,
+			PaymentReconcileActionDisputeClosed,
+			limit+1,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				clawback := &StripeDisputeClawback{}
+				server.Raise(result.Scan(&clawback.DisputeId, &clawback.ChargeId, &clawback.ProcessTime))
+				clawbacks = append(clawbacks, clawback)
+			}
+		})
+	})
+	if limit < len(clawbacks) {
+		clawbacks = clawbacks[:limit]
+		more = true
+	}
+	return
+}
+
+// Whether the ledger holds the won close of the dispute (the won/ key), in the
+// caller's transaction: a won close was processed, whatever it restored.
+func StripeDisputeWonInTx(tx server.PgTx, ctx context.Context, disputeId string) (won bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM stripe_refund WHERE refund_id = $1)`,
+		StripeRefundLedgerDisputeWonPrefix+disputeId,
+	).Scan(&won))
+	return
+}
 
 // GetStripeRefundLedgerActionInConn is the outcome the ledger recorded for a
 // refund or dispute id (refunded, disputed, refund_unmatched, a gift

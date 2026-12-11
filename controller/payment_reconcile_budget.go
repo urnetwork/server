@@ -151,6 +151,18 @@ type PaymentReconcileSettings struct {
 	// ones already processed are in the ledger: 120 days, Stripe's longest
 	// dispute window.
 	StripeDisputeLookback time.Duration
+	// How long after its clawback the refund leg's won-dispute pass
+	// (payment_reconcile_stripe_dispute_won.go) keeps reading a clawed-back
+	// dispute that has not closed: a dispute is usually decided within about
+	// 75 days of its evidence, and one taken to pre-arbitration later. 180
+	// days. Non-positive reads none.
+	StripeDisputeWonLookback time.Duration
+	// The most clawed-back disputes the won-dispute pass reads in a run, each
+	// one store call (and a won one a few more, through the webhook's path),
+	// the oldest clawback first. A closed dispute is not read again, so only
+	// the disputes still open are read every run.
+	// 100. Non-positive reads none.
+	StripeDisputeWonMaxReads int
 	// The bounded retry of a paid Stripe invoice whose credit fails
 	// (stripeCreditErrorRetrySpent): each failure is an error that holds the
 	// store's watermark, so the next pass lists the invoice again, until it
@@ -205,6 +217,8 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		StoreRetryMaxDelay:          60 * time.Second,
 		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
+		StripeDisputeWonLookback:    180 * 24 * time.Hour,
+		StripeDisputeWonMaxReads:    100,
 		// about a day of hourly runs
 		StripeCreditErrorRetryRuns:     24,
 		StripeCreditErrorRetryLookback: 7 * 24 * time.Hour,
