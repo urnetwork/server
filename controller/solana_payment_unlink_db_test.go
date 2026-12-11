@@ -228,7 +228,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		connect.AssertEqual(t, renewal.transactionId != "", true)
 		connect.AssertEqual(t, renewal.startTime, oldRenewal.startTime)
 		connect.AssertEqual(t, renewal.endTime, oldRenewal.endTime)
-		connect.AssertEqual(t, renewal.netRevenue, model.UsdToNanoCents(oldAmountUsd))
+		connect.AssertEqual(t, renewal.netRevenue, solanaRevenueNanoCents(oldAmountUsd))
 		connect.AssertEqual(t, model.IsProNetwork(ctx, oldNetworkId), true)
 
 		// the payment credited 29 days ago keeps its link
@@ -361,7 +361,7 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		// no longer finds its name
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
-		connect.AssertEqual(t, balances[0].NetRevenue, model.UsdToNanoCents(quote.AmountUsd))
+		connect.AssertEqual(t, balances[0].NetRevenue, solanaRevenueNanoCents(quote.AmountUsd))
 		status, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)

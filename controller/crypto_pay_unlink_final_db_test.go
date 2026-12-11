@@ -229,3 +229,43 @@ func TestCryptoUnlinkLeavesOnlyDays(t *testing.T) {
 		connect.AssertEqual(t, count(`SELECT count(*) FROM transfer_balance_code WHERE balance_code_id = $1 AND create_time <> date_trunc('day', create_time)`, *balanceCodeId), 0)
 	})
 }
+
+// A plan and a data pack of the old Solana Pay endpoints record their
+// revenue in whole cents: the plan's price, never the payment's own amount
+// with its unique sub-cent suffix, which the unlinked intent and the chain
+// keep, so no equality of amounts joins the network's renewal or balance to
+// the payment.
+func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoUnlinkTestRail(t, ctx)
+		webhookSession := session.Testing_CreateClientSession(ctx, nil)
+		wholeCents := func(nanoCents model.NanoCents) bool { return nanoCents%10_000_000 == 0 }
+
+		planNetworkId, _, planSession := cryptoDbTestNetwork(t, ctx, "solanarevenueplan")
+		planReference := "SolanaRevenuePlanRef1111111111111111111111"
+		plan, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: planReference, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, planSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, plan.Error, (*SolanaPaymentIntentError)(nil))
+		_, err = HeliusWebhook([]*SolanaTransaction{solanaTestPayment(planReference, "sig-solana-revenue-plan", plan.AmountUsd)}, webhookSession)
+		connect.AssertEqual(t, err, nil)
+		renewal := cryptoDbRenewals(t, ctx, planNetworkId, model.SubscriptionMarketSolana)
+		connect.AssertEqual(t, renewal.count, 1)
+		connect.AssertEqual(t, wholeCents(renewal.netRevenue), true)
+		connect.AssertEqual(t, renewal.netRevenue != model.UsdToNanoCents(plan.AmountUsd), true)
+		connect.AssertEqual(t, model.UsdToNanoCents(plan.AmountUsd)-renewal.netRevenue < 10_000_000, true)
+
+		packNetworkId, _, _ := cryptoDbTestNetwork(t, ctx, "solanarevenuepack")
+		packReference := "SolanaRevenuePackRef1111111111111111111111"
+		pack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: "solanarevenuepack", Reference: packReference, ShowsRefundCode: true}, session.Testing_CreateClientSession(ctx, nil))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, pack.Error, (*PayDataCheckoutError)(nil))
+		_, err = HeliusWebhook([]*SolanaTransaction{solanaTestMemoPayment(packReference, "sig-solana-revenue-pack", pack.AmountUsd)}, webhookSession)
+		connect.AssertEqual(t, err, nil)
+		balances := model.GetActiveTransferBalances(ctx, packNetworkId)
+		connect.AssertEqual(t, len(balances), 1)
+		connect.AssertEqual(t, wholeCents(balances[0].NetRevenue), true)
+		connect.AssertEqual(t, balances[0].NetRevenue != model.UsdToNanoCents(pack.AmountUsd), true)
+	})
+}

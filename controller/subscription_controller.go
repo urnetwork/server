@@ -3509,6 +3509,21 @@ func solanaCreditPaymentIntentInConn(connOwner server.PgConn,
 	return credited, nil
 }
 
+// solanaRevenueNanoCents is the revenue a payment of the old Solana Pay
+// endpoints records for what it received: whole cents. The sub-cent suffix
+// that makes each quote unique (model.SolanaUniqueAmountMaxSuffixMicro) is a
+// way to match a payment, not revenue, and a renewal's or a data pack's
+// revenue that kept it would be the payment's own amount, which the unlinked
+// intent and the chain keep, so one equality would join the two again (F2 of
+// the second review). An exact payment's revenue is the plan's price, as
+// every exact payment of it is; an overpayment's cents stay revenue; a refund
+// (CryptoOperatorPlanRefund), which sends back what the revenue says was
+// received, is short of the payment by less than a cent.
+func solanaRevenueNanoCents(receivedUsd float64) model.NanoCents {
+	const cent = model.NanoCents(10_000_000)
+	return model.UsdToNanoCents(receivedUsd) / cent * cent
+}
+
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
 // the pro balance, then the sales notice of the new payment.
@@ -3521,7 +3536,7 @@ func solanaCreditPlanIntentInTx(
 	startTime time.Time,
 	endTime time.Time,
 ) (credited bool, returnErr error) {
-	netRevenue := model.UsdToNanoCents(tokenAmountReceivedUsd)
+	netRevenue := solanaRevenueNanoCents(tokenAmountReceivedUsd)
 
 	if err := model.LockPaymentNetworkInTx(
 		tx,

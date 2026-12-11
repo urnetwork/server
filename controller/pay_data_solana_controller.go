@@ -421,7 +421,8 @@ func solanaCreditDataPackInConn(connOwner server.PgConn,
 
 	networkId := *paymentSearchResult.NetworkId
 	now := server.NowUtc()
-	netRevenue := model.UsdToNanoCents(tokenAmountReceivedUsd)
+	// whole cents, without the quote's unique suffix (solanaRevenueNanoCents)
+	netRevenue := solanaRevenueNanoCents(tokenAmountReceivedUsd)
 
 	server.TxInConn(clientSession.Ctx, connOwner, func(tx server.PgTx) {
 		credited, returnErr = solanaCreditDataPackInTx(
