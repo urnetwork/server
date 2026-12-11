@@ -25,9 +25,13 @@ package model
 // pro.yml reaches only purchases recorded after it.
 //
 // The release before kept the country, and while it runs beside this one it
-// still writes it, with no outcomes. Such a row is read from its country until
-// ReplaceKeptPurchaseCountries fills it and removes the country, so it is
-// priced and mailed as before in the meantime.
+// still writes it, alone: on a row with no outcomes, or on one whose outcomes
+// this release wrote before. This release writes the outcomes and removes the
+// country in one statement, so a country beside outcomes is the later of the
+// two, and the latest country wins (owner decision 27, 2026-12-11): a row that
+// keeps a country is read from it, and ReplaceKeptPurchaseCountries replaces
+// the row's outcomes with the country's before it removes the country. So it
+// is priced and mailed as its latest purchase says in the meantime.
 
 import (
 	"context"
@@ -68,9 +72,10 @@ func PurchaseOutcomesForCountry(country string) *PurchaseOutcomes {
 	}
 }
 
-// The outcomes a purchase row's columns keep: nil unless its three outcome
-// columns are set, when the row is read from the country it kept
-// (legacyCountry, nil for none), which only the release before writes.
+// The outcomes a purchase row's columns keep: those of the country the row
+// still keeps (legacyCountry, nil for none), which only the release before
+// writes and so is the later of the two, when it resolves; otherwise its
+// outcome columns', nil unless its three outcome columns are set.
 func purchaseOutcomesFromColumns(
 	noMarketing *bool,
 	noOffer *bool,
@@ -79,6 +84,11 @@ func purchaseOutcomesFromColumns(
 	mailLanguage *string,
 	legacyCountry *string,
 ) *PurchaseOutcomes {
+	if legacyCountry != nil {
+		if outcomes := PurchaseOutcomesForCountry(*legacyCountry); outcomes != nil {
+			return outcomes
+		}
+	}
 	if outcomes := mailOutcomesFromColumns(noMarketing, noOffer, evidenceNeeded); outcomes != nil {
 		p := &PurchaseOutcomes{Outcomes: outcomes}
 		if priceTier != nil {
@@ -89,10 +99,31 @@ func purchaseOutcomesFromColumns(
 		}
 		return p
 	}
-	if legacyCountry != nil {
-		return PurchaseOutcomesForCountry(*legacyCountry)
-	}
 	return nil
+}
+
+// The price tier a purchase row's columns keep: that of the country the row
+// still keeps when it resolves, the later of the two
+// (purchaseOutcomesFromColumns), otherwise its own (priceTier, nil for none);
+// "" for none.
+func purchasePriceTierFromColumns(priceTier *string, legacyCountry *string) string {
+	if legacyCountry != nil {
+		if outcomes := PurchaseOutcomesForCountry(*legacyCountry); outcomes != nil {
+			return outcomes.PriceTier
+		}
+	}
+	if priceTier != nil {
+		return *priceTier
+	}
+	return ""
+}
+
+// Whether two nullable column values are the same, both NULL included.
+func purchaseColumnEqual[T comparable](a *T, b *T) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // The columns' values for kept outcomes: every one NULL for nil.
@@ -135,15 +166,6 @@ func NetworkStripeBillingOutcomes(ctx context.Context, networkId server.Id) (out
 		})
 	})
 	return
-}
-
-// The price tier a purchase in the country keeps, "" for a value that is no
-// country: the tier a row the release before wrote is read with.
-func purchasePriceTierForCountry(country string) string {
-	if outcomes := PurchaseOutcomesForCountry(country); outcomes != nil {
-		return outcomes.PriceTier
-	}
-	return ""
 }
 
 // GetStripeCustomerBillingPriceTier is the price tier the billing country of
@@ -205,13 +227,16 @@ func ReplaceKeptPurchaseCountriesAfterTheMigration(ctx context.Context) int64 {
 
 // ReplaceKeptPurchaseCountries replaces the countries the purchases kept with
 // the outcomes they resolve to: a Stripe customer and a subscription row that
-// keep a country take its outcomes where they have none, and, unless
-// keepCountries, lose the country. keepCountries is for a release before this
-// one, which reads the countries (the nightly run while that release may
-// still run). Idempotent and resumable: each table is read once in key order,
-// in bounded batches, under read committed so the live purchase paths' updates
-// interleave; a row with nothing to change is passed over. Returns how many
-// rows it changed.
+// keep a country take its outcomes, in place of any they have, since the
+// country is the later of the two (owner decision 27, 2026-12-11), as the live
+// purchase paths write them (a subscription row keeps the price tier its
+// purchase stamped), and, unless keepCountries, lose the country. A value that
+// is no country leaves the outcomes as they are. keepCountries is for a
+// release before this one, which reads the countries (the nightly run while
+// that release may still run). Idempotent and resumable: each table is read
+// once in key order, in bounded batches, under read committed so the live
+// purchase paths' updates interleave; a row with nothing to change is passed
+// over. Returns how many rows it changed.
 func ReplaceKeptPurchaseCountries(ctx context.Context, keepCountries bool) (replacedCount int64) {
 	replacedCount += replaceKeptStripeBillingCountries(ctx, keepCountries)
 	replacedCount += replaceKeptStoreCountries(ctx, keepCountries)
@@ -226,9 +251,13 @@ func replaceKeptStripeBillingCountries(ctx context.Context, keepCountries bool) 
 	lastCustomerId := ""
 	for {
 		type keptRow struct {
-			customerId  string
-			country     string
-			noMarketing *bool
+			customerId     string
+			country        string
+			noMarketing    *bool
+			noOffer        *bool
+			evidenceNeeded *bool
+			priceTier      *string
+			mailLanguage   *string
 		}
 		rows := []keptRow{}
 		changedCount := 0
@@ -240,7 +269,7 @@ func replaceKeptStripeBillingCountries(ctx context.Context, keepCountries bool) 
 			result, err := tx.Query(
 				ctx,
 				`
-					SELECT stripe_customer_id, billing_country, no_marketing
+					SELECT stripe_customer_id, billing_country, no_marketing, no_offer, evidence_needed, price_tier, mail_language
 					FROM stripe_customer
 					WHERE stripe_customer_id > $1 AND billing_country IS NOT NULL
 					ORDER BY stripe_customer_id
@@ -253,29 +282,53 @@ func replaceKeptStripeBillingCountries(ctx context.Context, keepCountries bool) 
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var row keptRow
-					server.Raise(result.Scan(&row.customerId, &row.country, &row.noMarketing))
+					server.Raise(result.Scan(
+						&row.customerId,
+						&row.country,
+						&row.noMarketing,
+						&row.noOffer,
+						&row.evidenceNeeded,
+						&row.priceTier,
+						&row.mailLanguage,
+					))
 					rows = append(rows, row)
 				}
 			})
 			server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 				for _, row := range rows {
-					var fill *PurchaseOutcomes
-					if row.noMarketing == nil {
-						fill = PurchaseOutcomesForCountry(row.country)
-					}
-					if fill == nil && keepCountries {
+					outcomes := PurchaseOutcomesForCountry(row.country)
+					if outcomes == nil {
+						// a value that is no country: the outcomes stay
+						if keepCountries {
+							continue
+						}
+						batch.Queue(
+							`UPDATE stripe_customer SET billing_country = NULL WHERE stripe_customer_id = $1`,
+							row.customerId,
+						)
+						changedCount += 1
 						continue
 					}
-					noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(fill)
+					// the country's outcomes, as SetStripeCustomerBillingCountry
+					// writes them
+					noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(outcomes)
+					if keepCountries &&
+						purchaseColumnEqual(row.noMarketing, noMarketing) &&
+						purchaseColumnEqual(row.noOffer, noOffer) &&
+						purchaseColumnEqual(row.evidenceNeeded, evidenceNeeded) &&
+						purchaseColumnEqual(row.priceTier, priceTier) &&
+						purchaseColumnEqual(row.mailLanguage, mailLanguage) {
+						continue
+					}
 					batch.Queue(
 						`
 							UPDATE stripe_customer
 							SET
-								no_marketing = COALESCE(no_marketing, $2),
-								no_offer = COALESCE(no_offer, $3),
-								evidence_needed = COALESCE(evidence_needed, $4),
-								price_tier = COALESCE(price_tier, $5),
-								mail_language = COALESCE(mail_language, $6),
+								no_marketing = $2,
+								no_offer = $3,
+								evidence_needed = $4,
+								price_tier = $5,
+								mail_language = $6,
 								billing_country = CASE WHEN $7::bool THEN billing_country ELSE NULL END
 							WHERE stripe_customer_id = $1
 						`,
@@ -310,6 +363,10 @@ func replaceKeptStoreCountries(ctx context.Context, keepCountries bool) (replace
 		market           string
 		country          string
 		noMarketing      *bool
+		noOffer          *bool
+		evidenceNeeded   *bool
+		priceTier        *string
+		mailLanguage     *string
 	}
 	var last *keptRow
 	for {
@@ -324,7 +381,7 @@ func replaceKeptStoreCountries(ctx context.Context, keepCountries bool) (replace
 				result, err = tx.Query(
 					ctx,
 					`
-						SELECT network_id, subscription_type, end_time, start_time, market, country, no_marketing
+						SELECT network_id, subscription_type, end_time, start_time, market, country, no_marketing, no_offer, evidence_needed, price_tier, mail_language
 						FROM subscription_renewal
 						WHERE country IS NOT NULL
 						ORDER BY network_id, subscription_type, end_time, start_time, market
@@ -337,7 +394,7 @@ func replaceKeptStoreCountries(ctx context.Context, keepCountries bool) (replace
 				result, err = tx.Query(
 					ctx,
 					`
-						SELECT network_id, subscription_type, end_time, start_time, market, country, no_marketing
+						SELECT network_id, subscription_type, end_time, start_time, market, country, no_marketing, no_offer, evidence_needed, price_tier, mail_language
 						FROM subscription_renewal
 						WHERE
 							(network_id, subscription_type, end_time, start_time, market) > ($1, $2, $3, $4, $5) AND
@@ -365,29 +422,63 @@ func replaceKeptStoreCountries(ctx context.Context, keepCountries bool) (replace
 						&row.market,
 						&row.country,
 						&row.noMarketing,
+						&row.noOffer,
+						&row.evidenceNeeded,
+						&row.priceTier,
+						&row.mailLanguage,
 					))
 					rows = append(rows, row)
 				}
 			})
 			server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 				for _, row := range rows {
-					var fill *PurchaseOutcomes
-					if row.noMarketing == nil {
-						fill = PurchaseOutcomesForCountry(row.country)
-					}
-					if fill == nil && keepCountries {
+					outcomes := PurchaseOutcomesForCountry(row.country)
+					if outcomes == nil {
+						// a value that is no country: the outcomes stay
+						if keepCountries {
+							continue
+						}
+						batch.Queue(
+							`
+								UPDATE subscription_renewal
+								SET country = NULL
+								WHERE
+									network_id = $1 AND
+									subscription_type = $2 AND
+									end_time = $3 AND
+									start_time = $4 AND
+									market = $5
+							`,
+							row.networkId,
+							row.subscriptionType,
+							row.endTime,
+							row.startTime,
+							row.market,
+						)
+						changedCount += 1
 						continue
 					}
-					noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(fill)
+					// the country's outcomes, as
+					// SetSubscriptionRenewalCountryByTransactionInTx writes
+					// them: the price tier its purchase stamped stays
+					noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(outcomes)
+					if keepCountries &&
+						purchaseColumnEqual(row.noMarketing, noMarketing) &&
+						purchaseColumnEqual(row.noOffer, noOffer) &&
+						purchaseColumnEqual(row.evidenceNeeded, evidenceNeeded) &&
+						(row.priceTier != nil || priceTier == nil) &&
+						purchaseColumnEqual(row.mailLanguage, mailLanguage) {
+						continue
+					}
 					batch.Queue(
 						`
 							UPDATE subscription_renewal
 							SET
-								no_marketing = COALESCE(no_marketing, $6),
-								no_offer = COALESCE(no_offer, $7),
-								evidence_needed = COALESCE(evidence_needed, $8),
+								no_marketing = $6,
+								no_offer = $7,
+								evidence_needed = $8,
 								price_tier = COALESCE(price_tier, $9),
-								mail_language = COALESCE(mail_language, $10),
+								mail_language = $10,
 								country = CASE WHEN $11::bool THEN country ELSE NULL END
 							WHERE
 								network_id = $1 AND

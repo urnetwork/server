@@ -24,13 +24,16 @@ type NetworkCountrySignals struct {
 	// resolved to, which the customer kept in place of the country
 	// (stripe_customer.price_tier, as GetStripeCustomerBillingPriceTier;
 	// owner, 2026-12-10: "Rule outcomes only"); "" when none was recorded. A
-	// row the release before wrote has its tier read from the country it kept.
+	// row that still keeps a country, which only the release before writes,
+	// has its tier read from that country, the later of the two (owner
+	// decision 27, 2026-12-11).
 	BillingPriceTier string
 	// the price tiers the countries of the network's latest App Store row and
 	// latest Google Play row that recorded one resolved to, which the rows kept
 	// in place of the countries (subscription_renewal.price_tier, as
 	// NetworkStoreOutcomes); a row whose tier is unknown is no signal. A row
-	// the release before wrote has its tier read from the country it kept.
+	// that still keeps a country, which only the release before writes, has
+	// its tier read from that country, the later of the two.
 	StorePriceTiers []string
 	// the price tiers the latest connections of the network's newest active
 	// devices qualified for, distinct and sorted: each device's row keeps the
@@ -79,9 +82,9 @@ func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDevic
 					(SELECT price_tier FROM network_onboarding WHERE network_id = $1),
 					(SELECT country FROM network_onboarding WHERE network_id = $1),
 					(SELECT CASE WHEN kept THEN price_tier END FROM billing),
-					(SELECT CASE WHEN kept THEN NULL ELSE billing_country END FROM billing),
+					(SELECT billing_country FROM billing),
 					ARRAY(SELECT CASE WHEN kept THEN COALESCE(price_tier, '') ELSE '' END::text FROM store ORDER BY market),
-					ARRAY(SELECT CASE WHEN kept THEN '' ELSE COALESCE(country, '') END::text FROM store ORDER BY market),
+					ARRAY(SELECT COALESCE(country, '')::text FROM store ORDER BY market),
 					ARRAY(
 						SELECT DISTINCT device.price_tier::text
 						FROM (
@@ -124,15 +127,13 @@ func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDevic
 				} else if signupLegacyCountry != nil {
 					_, signals.SignupPriceTier = MailOutcomesForCountry(*signupLegacyCountry)
 				}
-				if billingPriceTier != nil {
-					signals.BillingPriceTier = *billingPriceTier
-				} else if billingLegacyCountry != nil {
-					signals.BillingPriceTier = purchasePriceTierForCountry(*billingLegacyCountry)
-				}
+				signals.BillingPriceTier = purchasePriceTierFromColumns(billingPriceTier, billingLegacyCountry)
 				for index, priceTier := range storePriceTiers {
-					if priceTier == "" && index < len(storeLegacyCountries) {
-						priceTier = purchasePriceTierForCountry(storeLegacyCountries[index])
+					var legacyCountry *string
+					if index < len(storeLegacyCountries) {
+						legacyCountry = &storeLegacyCountries[index]
 					}
+					priceTier = purchasePriceTierFromColumns(&priceTier, legacyCountry)
 					if priceTier != "" {
 						signals.StorePriceTiers = append(signals.StorePriceTiers, priceTier)
 					}
