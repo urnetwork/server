@@ -153,6 +153,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveGoneStClientKeyHistory), schedule: work.ScheduleRemoveGoneStClientKeyHistory},
 		{target: task.NewTaskTarget(work.RemoveExpiredSessionState), schedule: work.ScheduleRemoveExpiredSessionState},
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
+		// the durable idempotency records, wherever the api writes them
+		{target: task.NewTaskTarget(work.RemoveExpiredHttpIdempotencyRecords), schedule: work.ScheduleRemoveExpiredHttpIdempotencyRecords},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
 		{target: task.NewTaskTarget(model.RemoveNetworkClientsTask)},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},

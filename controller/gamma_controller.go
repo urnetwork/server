@@ -22,6 +22,7 @@ package controller
 // spender, and the customer's coldkey can move its gamma away at any time).
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -530,8 +532,49 @@ func gammaOtherProRenews(clientSession *session.ClientSession) bool {
 	return stripeNetworkHasBillingSubscription(clientSession)
 }
 
-// CreateGammaPaymentIntent answers POST /pay/gamma/intent.
+// CreateGammaPaymentIntent answers POST /pay/gamma/intent. A purchase's
+// answer is recorded in the transaction that writes it (gammaPurchaseStart.issue),
+// and a refusal is recorded in a transaction of its own before it is
+// answered, both only while the request still holds its key: a copy that
+// stalled past its claim's time while the client's repeat took the key over
+// and bought rolls back and fails with errGammaIdempotencyTakenOver instead of
+// answering a refusal its client would take as the operation's answer, though
+// the purchase was made (owner decision, 2026-12-11). A request without a key
+// records nothing.
 func CreateGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession *session.ClientSession) (*GammaPaymentIntentResult, error) {
+	result, err := createGammaPaymentIntent(args, clientSession)
+	if err != nil || result == nil || result.Error == nil {
+		return result, err
+	}
+	if _, keyed := router.IdempotencyProviderKey(clientSession.Ctx); !keyed {
+		return result, nil
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	var recordErr error
+	server.HandleError(func() {
+		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+			if !router.IdempotencyRecordInTx(clientSession.Ctx, tx, http.StatusOK, body) {
+				server.Raise(errGammaIdempotencyTakenOver)
+			}
+		})
+	}, func(err error) {
+		recordErr = err
+	})
+	if recordErr != nil {
+		if errors.Is(recordErr, errGammaIdempotencyTakenOver) {
+			if glog.V(1) {
+				glog.Infof("[gamma]a refusal was not answered: another copy of its request took its key over\n")
+			}
+		}
+		return nil, recordErr
+	}
+	return result, nil
+}
+
+func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession *session.ClientSession) (*GammaPaymentIntentResult, error) {
 	view, refusal := gammaPurchaseView(clientSession)
 	if refusal != nil {
 		return refusal, nil
@@ -640,10 +683,26 @@ func CreateGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	if refusal != nil {
 		return refusal, nil
 	}
-	return start.issue(clientSession, nil), nil
+	// the purchase's result is this route's whole answer, recorded with the
+	// purchase (the route's RecordsInTransaction)
+	return start.issue(clientSession, nil, true)
 }
 
 const gammaInvalidColdkeyMessage = "The coldkey is not an SS58 address."
+
+// The refusal of a keyed request whose key an earlier run used for another
+// purchase (gammaPurchaseStart.issue).
+const gammaKeyReusedMessage = "This request's idempotency key was used for another purchase. Start a new purchase with a new key."
+
+// The reference of the purchase a keyed request records: a digest of the
+// request's provider key (providerIdempotencyKey), which every run of the
+// request derives alike. References are unique
+// (gamma_payment_intent_reference), so a run again finds the purchase its
+// first run recorded rather than recording a second one.
+func gammaKeyedReference(providerKey string) []byte {
+	digest := sha256.Sum256([]byte("urnetwork gamma purchase reference v1:" + providerKey))
+	return digest[:]
+}
 
 // gammaColdkeyArg is a request's coldkey, trimmed: "" for none, and ok = false
 // for one that is not an SS58 address.
@@ -700,7 +759,10 @@ type gammaPurchaseStart struct {
 	purchase *gammaPurchase
 	hotkey   *model.GammaDepositHotkey
 	open     *model.GammaPaymentIntent
-	now      time.Time
+	// the open purchase of the same item that is not handed out again, since
+	// another plan was paid after it was made; nil for none
+	passedOver *model.GammaPaymentIntent
+	now        time.Time
 }
 
 // gammaStartPurchase applies the checks every purchase intent shares, after
@@ -734,6 +796,7 @@ func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, p
 	}
 
 	var open *model.GammaPaymentIntent
+	var passedOver *model.GammaPaymentIntent
 	if purchase.delivery == model.CryptoDeliveryAccount {
 		open = model.GetOpenGammaPaymentIntentForReuse(ctx, networkId, hotkey.Hotkey, purchase.item, purchase.delivery, now)
 	}
@@ -753,15 +816,16 @@ func gammaStartPurchase(clientSession *session.ClientSession, view *gammaView, p
 		if paidSince {
 			// another plan was paid after the open one was made, so that one
 			// is never charged: this is a new purchase
-			open = nil
+			passedOver, open = open, nil
 		}
 	}
 	start := &gammaPurchaseStart{
-		view:     view,
-		purchase: purchase,
-		hotkey:   hotkey,
-		open:     open,
-		now:      now,
+		view:       view,
+		purchase:   purchase,
+		hotkey:     hotkey,
+		open:       open,
+		passedOver: passedOver,
+		now:        now,
 	}
 	if open != nil {
 		return start, nil
@@ -783,23 +847,106 @@ type gammaIssueStep func(tx server.PgTx, intent *model.GammaPaymentIntent) (refu
 // The step's writes must not outlive an intent that was not recorded.
 var errGammaIntentNotRecorded = errors.New("the intent was not recorded: its network is gone")
 
+// Runs in a purchase's recording transaction, before its insert; nil but in
+// tests, which hold a copy there (gamma_purchase_reuse_race_db_test.go).
+var gammaIssueBeforeInsert func()
+
+// Runs once a purchase's recording transaction committed its new intent,
+// before the answer goes back; nil but in tests, which hold a copy there, as a
+// crash after the commit leaves it (money_idempotency_route_db_test.go).
+var gammaIssueAfterCommit func()
+
+// The failure of a keyed request whose key's record another copy of the
+// request took over while it ran (router.IdempotencyRecordInTx): the copy
+// rolls its purchase back, and the copy that holds the key answers. A server
+// error, 503, which the client asks again with its key; a contention refusal,
+// which server.HandleError counts rather than reports.
+var errGammaIdempotencyTakenOver = server.NewContentionError(fmt.Sprintf("%d Another copy of this request holds its idempotency key. Retry shortly with the same key.", http.StatusServiceUnavailable))
+
 // issue hands the purchase out: the open one again, with a new status token,
 // or a new intent, recorded in one ReadCommitted transaction with what step,
 // when set, writes (gammaIssueStep). The step's refusal is answered as it is.
 // start_failed when no intent could be recorded (the network is gone, or the
 // step failed).
+//
+// A purchase for the account holds its purchase's reuse slot while it is open
+// (purchase_reuse_schema.go): one open intent per network, hotkey and item,
+// which the biller charges once. In the recording transaction it looks for
+// the open purchase again, frees the slot from a holder that is no longer
+// handed out, and inserts; another copy of the purchase that looked at the
+// same time (a resend while this copy ran, or a copy sent together with it)
+// makes one of the two inserts conflict on the slot, after the other
+// committed, and that copy hands the other's intent out.
+//
+// A keyed request's purchase has a reference derived from the request's key
+// (gammaKeyedReference). A run of the request again under its key, after its
+// first run committed and its record was lost, hands out the intent its first
+// run recorded, paid or not; with a step (a gift order, written before this),
+// the second insert conflicts and the run is refused, rolling the step back.
+// Nothing is recorded twice either way.
+//
+// With answerInTx the result is the request's whole answer (POST
+// /pay/gamma/intent), and a keyed request records it in the transaction that
+// writes the purchase (router.IdempotencyRecordInTx; the route's
+// RecordsInTransaction): a new intent, or the status token of an intent
+// handed out again, commits with its answer or not at all. A copy that ends
+// after that commit, before its answer is recorded otherwise (its process
+// crashed), leaves the answer for its repeats. Before, they were answered
+// outcome unknown for the record's day, and the user's next try, a new
+// operation, bought a code again. A copy whose claim another copy took over
+// once the claim's time ended rolls back and fails with
+// errGammaIdempotencyTakenOver. A step's route (a gift order) answers more
+// than the result, after this, and records nothing here.
 func (self *gammaPurchaseStart) issue(
 	clientSession *session.ClientSession,
 	step gammaIssueStep,
-) *GammaPaymentIntentResult {
+	answerInTx bool,
+) (*GammaPaymentIntentResult, error) {
 	ctx := clientSession.Ctx
-	if self.open != nil {
+	// records result as the request's answer in tx, or rolls tx back with
+	// errGammaIdempotencyTakenOver; nothing for a request without a key's
+	// claim (router.IdempotencyRecordInTx) or without answerInTx
+	recordAnswer := func(tx server.PgTx, result *GammaPaymentIntentResult) {
+		if !answerInTx {
+			return
+		}
+		body, err := json.Marshal(result)
+		server.Raise(err)
+		if !router.IdempotencyRecordInTx(ctx, tx, http.StatusOK, body) {
+			server.Raise(errGammaIdempotencyTakenOver)
+		}
+	}
+	// the open intent again, with a new status token that commits with the
+	// answer, which is read first: the transaction holds a connection, and the
+	// token is not part of what the answer reads
+	handOut := func(open *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
 		token, tokenHash := cryptoNewStatusToken()
-		model.AddGammaPaymentIntentStatusToken(ctx, self.open.IntentId, tokenHash)
-		return gammaIntentResult(clientSession, self.view, self.open, self.hotkey, token, self.now)
+		result := gammaIntentResult(clientSession, self.view, open, self.hotkey, token, self.now)
+		var handOutErr error
+		server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				model.AddGammaPaymentIntentStatusTokenInTx(tx, ctx, open.IntentId, tokenHash)
+				recordAnswer(tx, result)
+			})
+		}, func(err error) {
+			handOutErr = err
+		})
+		if handOutErr != nil {
+			return nil, handOutErr
+		}
+		return result, nil
+	}
+	if self.open != nil {
+		return handOut(self.open)
 	}
 
 	purchase := self.purchase
+	reference := gammaNewReference()
+	keyedReference := false
+	if key := providerIdempotencyKey(ctx, "gamma-purchase"); key != "" {
+		reference = gammaKeyedReference(key)
+		keyedReference = true
+	}
 	ttl := self.view.settings.IntentTtl
 	if 0 < purchase.maxTtl && purchase.maxTtl < ttl {
 		ttl = purchase.maxTtl
@@ -811,7 +958,7 @@ func (self *gammaPurchaseStart) issue(
 		NetworkId:                clientSession.ByJwt.NetworkId,
 		Hotkey:                   self.hotkey.Hotkey,
 		Purpose:                  model.GammaPurposePurchase,
-		Reference:                gammaNewReference(),
+		Reference:                reference,
 		Delivery:                 purchase.delivery,
 		Item:                     purchase.item,
 		Tier:                     purchase.tier,
@@ -823,13 +970,50 @@ func (self *gammaPurchaseStart) issue(
 		CreateTime:               self.now,
 		ExpiresAt:                self.now.Add(ttl),
 	}
+	// the open purchase passed over since another plan was paid after it is
+	// never handed out again (gammaStartPurchase)
+	var madeAfter *time.Time
+	if self.passedOver != nil {
+		madeAfter = &self.passedOver.CreateTime
+	}
+	intent.Reusable = purchase.delivery == model.CryptoDeliveryAccount
+	// the new intent's answer, read before its transaction, which holds a
+	// connection: what it reads (the deposit, and a plan's holds, which leave
+	// the intent itself out) is not what the transaction writes
+	result := gammaIntentResult(clientSession, self.view, intent, self.hotkey, token, self.now)
 	created := false
+	var open *model.GammaPaymentIntent
 	var refusal *GammaPaymentIntentResult
 	var createErr error
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			created = false
+			open = nil
 			refusal = nil
+			// an earlier run of this request recorded it: handed out again, but
+			// only for the same purchase, since a key sent again with another
+			// request after its record was lost names the earlier one
+			byReference := func() {
+				open = model.GetGammaPurchaseByReferenceInTx(tx, ctx, intent.NetworkId, reference)
+				if open != nil && (open.Item != intent.Item || open.Delivery != intent.Delivery) {
+					open = nil
+					refusal = gammaIntentError(PurchaseErrorCodeInvalidRequest, gammaKeyReusedMessage)
+				}
+			}
+			if keyedReference && step == nil {
+				if byReference(); open != nil || refusal != nil {
+					return
+				}
+			}
+			if intent.Reusable {
+				// another copy of the purchase may have recorded it since this
+				// one looked
+				open = model.GetOpenGammaPaymentIntentForReuseInTx(tx, ctx, intent.NetworkId, intent.Hotkey, intent.Item, intent.Delivery, self.now, madeAfter)
+				if open != nil {
+					return
+				}
+				model.ReleaseStaleGammaPurchaseReuseInTx(tx, ctx, intent.NetworkId, intent.Hotkey, intent.Item, intent.Delivery, self.now, madeAfter)
+			}
 			if step != nil {
 				stepRefusal, err := step(tx, intent)
 				server.Raise(err)
@@ -839,18 +1023,44 @@ func (self *gammaPurchaseStart) issue(
 					return
 				}
 			}
+			if gammaIssueBeforeInsert != nil {
+				gammaIssueBeforeInsert()
+			}
 			created = model.CreateGammaPaymentIntentInTx(tx, ctx, intent)
-			if !created && step != nil {
+			if created {
+				recordAnswer(tx, result)
+				return
+			}
+			if step != nil {
 				server.Raise(errGammaIntentNotRecorded)
+			}
+			if keyedReference {
+				// another run of this request recorded it first
+				byReference()
+			}
+			if open == nil && intent.Reusable {
+				// another copy of the purchase took its slot; the insert
+				// waited for that copy to commit, so its intent is seen now
+				open = model.GetOpenGammaPaymentIntentForReuseInTx(tx, ctx, intent.NetworkId, intent.Hotkey, intent.Item, intent.Delivery, self.now, madeAfter)
 			}
 		}, server.TxReadCommitted)
 	}, func(err error) {
 		created = false
+		open = nil
 		refusal = nil
 		createErr = err
 	})
+	if errors.Is(createErr, errGammaIdempotencyTakenOver) {
+		if glog.V(1) {
+			glog.Infof("[gamma]a %s intent was rolled back: another copy of its request took its key over\n", intent.Item)
+		}
+		return nil, createErr
+	}
+	if open != nil {
+		return handOut(open)
+	}
 	if refusal != nil {
-		return refusal
+		return refusal, nil
 	}
 	if !created {
 		if createErr != nil {
@@ -858,11 +1068,14 @@ func (self *gammaPurchaseStart) issue(
 		} else {
 			glog.Errorf("[gamma]could not record a %s intent: its network is gone\n", intent.Item)
 		}
-		return gammaIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+		return gammaIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
+	}
+	if gammaIssueAfterCommit != nil {
+		gammaIssueAfterCommit()
 	}
 	gammaIntentsCreated.WithLabelValues(model.GammaPurposePurchase).Inc()
 	glog.Infof("[gamma]intent %s: %s, delivery %s, hotkey %s\n", intent.IntentId, intent.Item, intent.Delivery, self.hotkey.Hotkey)
-	return gammaIntentResult(clientSession, self.view, intent, self.hotkey, token, self.now)
+	return result, nil
 }
 
 func gammaMintUnavailableMessage(reason string) string {

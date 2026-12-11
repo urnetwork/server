@@ -125,10 +125,15 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		writeJson(w, http.StatusOK, response)
 
 	case "refresh_token":
+		// the network an exact resend must come from to be answered with
+		// the rotation's answer (refresh_replay.go); unknown on an error,
+		// which answers no resend
+		clientAddress, _ := session.ResolveClientAddress(r)
 		response, err := Refresh(r.Context(), &RefreshArgs{
-			RefreshToken: r.PostFormValue("refresh_token"),
-			ClientId:     clientId,
-			Scopes:       ParseScope(r.PostFormValue("scope")),
+			RefreshToken:  r.PostFormValue("refresh_token"),
+			ClientId:      clientId,
+			Scopes:        ParseScope(r.PostFormValue("scope")),
+			ClientAddress: clientAddress,
 		})
 		if err != nil {
 			writeGrantError(w, err)

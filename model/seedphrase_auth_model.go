@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"strings"
+	"time"
 
 	bip39 "github.com/tyler-smith/go-bip39"
 
@@ -121,7 +122,29 @@ func LoginWithSeedphrase(
 	return &SeedphraseLoginResult{ByJwt: signed}, nil
 }
 
-func RegenerateSeedphrase(ctx context.Context, userId server.Id) (string, error) {
+// The user has no seedphrase sign-in to regenerate.
+var ErrSeedphraseAuthNotFound = errors.New("no seedphrase auth for user")
+
+// A regeneration refused by its limit: the seedphrase is unchanged, and no
+// attempt was recorded. The message is the refusal the user reads.
+type SeedphraseRegenerateLimitError struct {
+	Window time.Duration
+}
+
+func (self *SeedphraseRegenerateLimitError) Error() string {
+	return maxAccountActionAttemptsError(AccountActionRegenerateSeedphrase, self.Window).Error()
+}
+
+// Replaces the user's seedphrase, within `limit` regenerations
+// (AccountActionRegenerateSeedphrase) in the trailing `window`. One
+// transaction locks the user's seedphrase first, then checks the limit,
+// replaces the phrase and records the attempt, so regenerations sent together
+// are counted one after another: a second, under another idempotency key or
+// none, spends an attempt of its own or is refused, and never passes a check
+// the first spends. A replacement that does not commit records no attempt.
+// Returns ErrSeedphraseAuthNotFound when the user has no seedphrase, and
+// *SeedphraseRegenerateLimitError when the limit is spent.
+func RegenerateSeedphrase(ctx context.Context, userId server.Id, limit int, window time.Duration) (string, error) {
 	entropy, err := bip39.NewEntropy(256)
 	if err != nil {
 		return "", err
@@ -136,9 +159,31 @@ func RegenerateSeedphrase(ctx context.Context, userId server.Id) (string, error)
 	salt := createSeedphraseSalt()
 	hash := computeSeedphraseHash([]byte(normalized), salt)
 
+	found := false
+	limited := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		found = false
+		limited = false
+		// a regeneration sent beside this one waits here, and counts the
+		// attempt this one records
+		result, err := tx.Query(
+			ctx,
+			`SELECT 1 FROM network_user_auth_seedphrase WHERE user_id = $1 FOR UPDATE`,
+			userId,
+		)
+		server.WithPgResult(result, err, func() {
+			found = result.Next()
+		})
+		if !found {
+			return
+		}
+		if limit <= countRecentAccountActionAttempts(ctx, tx, userId, AccountActionRegenerateSeedphrase, window) {
+			limited = true
+			return
+		}
 		watch := watchSignInMethodsInTx(ctx, tx, userId)
-		tag := server.RaisePgResult(tx.Exec(
+		server.RaisePgResult(tx.Exec(
 			ctx,
 			`UPDATE network_user_auth_seedphrase
 			 SET seedphrase_lookup = $2, seedphrase_hash = $3, seedphrase_salt = $4
@@ -146,10 +191,15 @@ func RegenerateSeedphrase(ctx context.Context, userId server.Id) (string, error)
 			userId, lookup, hash, salt,
 		))
 		// the old seedphrase no longer signs in: a sign-in method replaced
-		if tag.RowsAffected() == 1 {
-			watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInReplaced, SecuritySignInMethodSeedphrase, ""))
-		}
+		watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInReplaced, SecuritySignInMethodSeedphrase, ""))
+		recordAccountActionAttemptInTx(ctx, tx, userId, AccountActionRegenerateSeedphrase)
 	})
+	if !found {
+		return "", ErrSeedphraseAuthNotFound
+	}
+	if limited {
+		return "", &SeedphraseRegenerateLimitError{Window: window}
+	}
 
 	return newSeedphrase, nil
 }

@@ -980,22 +980,11 @@ func cryptoStartIntent(
 	}
 
 	now := server.NowUtc()
-	if request.reuse && request.networkId != nil {
+	if reuse := cryptoIntentReuse(request, now); reuse != nil {
 		// per delivery: the buy-data page never gets a token for the signed-in
 		// account's own invoice, and the reverse (mmm/ZCASH-CONTRACT.md §3.13.5)
-		if open := model.GetOpenCryptoPaymentIntentForReuse(ctx, *request.networkId, asset, request.item, request.delivery, now); open != nil {
-			token, tokenHash := cryptoNewStatusToken()
-			if err := model.AddCryptoPaymentIntentStatusToken(ctx, open.IntentId, tokenHash); err != nil {
-				glog.Errorf("[cryptopay]could not hand out invoice %s again: %s\n", open.IntentId, err)
-				return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
-			}
-			// the open invoice keeps the choice it was made with: its refund
-			// code when its client showed it, else none, whatever this
-			// caller shows
-			if glog.V(1) {
-				glog.Infof("[cryptopay]reused open invoice %s (%s, %s)\n", open.IntentId, asset, request.item)
-			}
-			return cryptoIntentResult(ctx, config, open, token, request.networkName, now)
+		if open := model.GetOpenCryptoPaymentIntentForReuse(ctx, reuse.NetworkId, reuse.Asset, reuse.Item, reuse.Delivery, now); open != nil {
+			return cryptoHandOutOpenIntent(ctx, config, open, request, now)
 		}
 	}
 
@@ -1061,7 +1050,12 @@ func cryptoStartIntent(
 		ExpiresAt:                now.Add(cryptoAssetQuoteTtl(config, asset)),
 		CreateTime:               now,
 	}
-	err := cryptoCreateIntentWithAddress(ctx, intent)
+	open, err := cryptoCreateIntentWithAddress(ctx, intent, cryptoIntentReuse(request, now))
+	if open != nil {
+		// another copy of this purchase inserted its invoice since this one
+		// looked
+		return cryptoHandOutOpenIntent(ctx, config, open, request, now)
+	}
 	if errors.Is(err, model.ErrCryptoAddressPoolEmpty) {
 		cryptoPayRefusalReports.report("pool/"+asset, func() {
 			glog.Errorf("[cryptopay]the %s address pool is empty\n", asset)
@@ -1093,9 +1087,48 @@ func cryptoNewRefundSecret(showsRefundCode bool) []byte {
 	return model.NewCryptoRefundSecret()
 }
 
-// The invoice insert with its pool address. Replaceable only by tests.
-var cryptoCreateIntentWithAddress = func(ctx context.Context, intent *model.CryptoPaymentIntent) error {
-	return model.CreateCryptoPaymentIntentWithAddress(ctx, intent, true)
+// The invoice insert with its pool address, or the open invoice of the
+// purchase (reuse, nil for none) that another copy of it inserted since this
+// one looked. Replaceable only by tests.
+var cryptoCreateIntentWithAddress = func(ctx context.Context, intent *model.CryptoPaymentIntent, reuse *model.CryptoPaymentIntentReuse) (*model.CryptoPaymentIntent, error) {
+	return model.CreateCryptoPaymentIntentWithAddressOrReuse(ctx, intent, true, reuse)
+}
+
+// The purchase whose open invoice is handed out again rather than a second
+// one, or nil: an account's or a named network's delivery
+// (GetOpenCryptoPaymentIntentForReuse). A code is a new invoice each time.
+func cryptoIntentReuse(request *cryptoIntentRequest, now time.Time) *model.CryptoPaymentIntentReuse {
+	if !request.reuse || request.networkId == nil {
+		return nil
+	}
+	return &model.CryptoPaymentIntentReuse{
+		NetworkId: *request.networkId,
+		Asset:     request.asset,
+		Item:      request.item,
+		Delivery:  request.delivery,
+		Now:       now,
+	}
+}
+
+// Hands an open invoice of the purchase out again, with a new status token.
+// The invoice keeps the choice it was made with: its refund code when its
+// client showed it (shows_refund_code), else none, whatever this caller shows.
+func cryptoHandOutOpenIntent(
+	ctx context.Context,
+	config *CryptoPayConfig,
+	open *model.CryptoPaymentIntent,
+	request *cryptoIntentRequest,
+	now time.Time,
+) *CryptoPaymentIntentResult {
+	token, tokenHash := cryptoNewStatusToken()
+	if err := model.AddCryptoPaymentIntentStatusToken(ctx, open.IntentId, tokenHash); err != nil {
+		glog.Errorf("[cryptopay]could not hand out invoice %s again: %s\n", open.IntentId, err)
+		return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+	}
+	if glog.V(1) {
+		glog.Infof("[cryptopay]reused open invoice %s (%s, %s)\n", open.IntentId, open.Asset, open.Item)
+	}
+	return cryptoIntentResult(ctx, config, open, token, request.networkName, now)
 }
 
 // cryptoStartUsdcIntent is the USDC adapter: a Solana Pay intent (one merchant
@@ -1132,7 +1165,13 @@ func cryptoStartUsdcIntent(
 		ExpiresAt:                now.Add(cryptoAssetQuoteTtl(config, asset)),
 		CreateTime:               now,
 	}
-	if err := cryptoCreateLinkedSolanaIntent(ctx, intent, request.priceUsd); err != nil {
+	open, err := cryptoCreateLinkedSolanaIntent(ctx, intent, request.priceUsd, cryptoIntentReuse(request, now))
+	if open != nil {
+		// another copy of this purchase inserted its invoice since this one
+		// looked
+		return cryptoHandOutOpenIntent(ctx, config, open, request, now)
+	}
+	if err != nil {
 		glog.Errorf("[cryptopay]could not create a USDC invoice: %s\n", err)
 		cryptoPayQuoteResults.WithLabelValues(asset, cryptoQuoteRefusedSolanaFail).Inc()
 		return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
@@ -1143,9 +1182,11 @@ func cryptoStartUsdcIntent(
 	return cryptoIntentResult(ctx, config, intent, token, request.networkName, now)
 }
 
-// The linked USDC insert. Replaceable only by tests.
-var cryptoCreateLinkedSolanaIntent = func(ctx context.Context, intent *model.CryptoPaymentIntent, priceUsd float64) error {
-	return model.CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, priceUsd, solanaPickAmountSuffixMicro)
+// The linked USDC insert, or the open invoice of the purchase (reuse, nil
+// for none) that another copy of it inserted since this one looked.
+// Replaceable only by tests.
+var cryptoCreateLinkedSolanaIntent = func(ctx context.Context, intent *model.CryptoPaymentIntent, priceUsd float64, reuse *model.CryptoPaymentIntentReuse) (*model.CryptoPaymentIntent, error) {
+	return model.CreateLinkedSolanaCryptoPaymentIntentOrReuse(ctx, intent, priceUsd, solanaPickAmountSuffixMicro, reuse)
 }
 
 // cryptoIntentResult is the invoice as the client sees it, with its current

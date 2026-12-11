@@ -463,7 +463,12 @@ func giftCheckout(
 	}
 
 	stripe.Key = apiToken
-	checkoutSession, err := stripecheckout.New(giftStripeSessionParams(order, uiMode))
+	params := giftStripeSessionParams(order, uiMode)
+	// a keyed request's run again under its key never makes a second payable
+	// session: Stripe answers the key with the first one, or refuses it for
+	// the second run's other order (provider_idempotency.go)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
+	checkoutSession, err := stripecheckout.New(params)
 	if err != nil {
 		glog.Errorf("[gift]could not create the stripe checkout session of gift order %s: %s\n", order.GiftOrderId, err)
 		return giftCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil

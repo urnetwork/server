@@ -57,6 +57,8 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "confidential oauth clients' secret hash", sql: oauthClientSecretSchemaSql, version: OauthClientSecretSchemaMigrationVersion},
 		{name: "the weekly pay-in sweep", sql: payinSweepSchemaSql, version: PayinSweepSchemaMigrationVersion},
 		{name: "monitor write heartbeat", sql: monitorHeartbeatSchemaSql, version: MonitorHeartbeatSchemaMigrationVersion},
+		{name: "durable idempotency records", sql: httpIdempotencySchemaSql, version: HttpIdempotencySchemaMigrationVersion},
+		{name: "one open purchase per account and item", sql: purchaseReuseSchemaSql, version: PurchaseReuseSchemaMigrationVersion},
 		{name: "crypto payments unlinked at their credit", sql: cryptoPaymentRefundSchemaSql, version: CryptoPaymentRefundSchemaMigrationVersion},
 	} {
 		registered := 0

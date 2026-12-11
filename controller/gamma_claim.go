@@ -26,7 +26,12 @@ package controller
 // assigned (its spends are our own charges), Gamma unavailable, or a chain
 // read that fails claims nothing. One hotkey's claims are serialized in the
 // database, so the same gamma is never claimed twice, and a claim answered
-// twice credits once.
+// twice credits once. A signed challenge claims once for each plan (data is
+// the plan ""): the claim's reference names the challenge and the plan
+// (gammaClaimReference), and a claim sent again, after its answer was lost,
+// is answered with the claim it made. Before, a plan claim sent again within
+// the challenge's 15 minutes bought a second plan period with the hotkey's
+// gamma.
 
 import (
 	"crypto/sha256"
@@ -121,6 +126,20 @@ func gammaParseClaimMessage(message string) (*gammaClaimChallenge, bool) {
 		return nil, false
 	}
 	return challenge, true
+}
+
+// The reference of the claim a signed challenge makes for a plan ("" for
+// data): a digest of the two. References are unique
+// (gamma_payment_intent_reference), so one challenge makes one claim of each
+// plan, and a copy of a claim finds the claim its first copy made.
+func gammaClaimReference(message string, plan string) []byte {
+	digest := sha256.New()
+	for _, part := range []string{"urnetwork gamma claim reference v1", message, plan} {
+		digest.Write([]byte(strconv.Itoa(len(part))))
+		digest.Write([]byte{':'})
+		digest.Write([]byte(part))
+	}
+	return digest.Sum(nil)
 }
 
 // gammaClaimSignCommand is how to sign the challenge with btcli 11.3.5 or
@@ -343,6 +362,35 @@ func GammaClaim(args *GammaClaimArgs, clientSession *session.ClientSession) (*Ga
 	}
 
 	plan := strings.TrimSpace(args.Plan)
+	reference := gammaClaimReference(args.Message, plan)
+	// the claim this challenge made for this plan, answered again with a new
+	// status token and what is claimable now; first, since the checks below
+	// may now refuse because of that claim (the gamma it took, the plan it
+	// bought)
+	answerAgain := func(claimed *model.GammaPaymentIntent) (*GammaClaimResult, error) {
+		read, err := gammaReadClaimable(clientSession, settings, address, publicKey)
+		if err != nil {
+			glog.Warningf("[gamma]claim for %s: the chain read failed: %s\n", address, err)
+			return refuse(gammaClaimError(PurchaseErrorCodeAssetUnavailable, gammaUnavailableMessage))
+		}
+		token, tokenHash := cryptoNewStatusToken()
+		model.AddGammaPaymentIntentStatusToken(ctx, claimed.IntentId, tokenHash)
+		dataBytes, _ := model.ParseGammaClaimDataItem(claimed.Item)
+		return &GammaClaimResult{
+			IntentId:       claimed.IntentId.String(),
+			StatusToken:    token,
+			Hotkey:         address,
+			Plan:           plan,
+			AmountGamma:    gammaFormatUnits(claimed.PriceUsdNanoCents),
+			DataBytes:      dataBytes,
+			RemainingGamma: gammaFormatUnits(max(read.claimable, 0)),
+			Status:         gammaStatusResult(clientSession, view, claimed, now),
+		}, nil
+	}
+	if claimed := model.GetGammaClaimByReference(ctx, networkId, reference); claimed != nil {
+		return answerAgain(claimed)
+	}
+
 	tierName := ""
 	var planPrice int64
 	switch plan {
@@ -398,7 +446,7 @@ func GammaClaim(args *GammaClaimArgs, clientSession *session.ClientSession) (*Ga
 		NetworkId:                networkId,
 		Hotkey:                   address,
 		Purpose:                  model.GammaPurposeClaim,
-		Reference:                gammaNewReference(),
+		Reference:                reference,
 		Delivery:                 model.CryptoDeliveryAccount,
 		Item:                     item,
 		Tier:                     tierName,
@@ -409,11 +457,16 @@ func GammaClaim(args *GammaClaimArgs, clientSession *session.ClientSession) (*Ga
 	}
 	created := false
 	claimable := read.claimable
+	var claimed *model.GammaPaymentIntent
 	if err := server.HandleError(func() {
-		created, claimable = model.CreateGammaClaim(ctx, intent, read.spend, now)
+		created, claimable, claimed = model.CreateGammaClaim(ctx, intent, read.spend, now)
 	}); err != nil {
 		glog.Errorf("[gamma]claim for %s was not recorded: %v\n", address, err)
 		return refuse(gammaClaimError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage))
+	}
+	if claimed != nil {
+		// another copy of this claim made it while this one read the chain
+		return answerAgain(claimed)
 	}
 	if !created {
 		if claimable <= 0 {

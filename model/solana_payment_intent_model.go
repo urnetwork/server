@@ -1196,29 +1196,74 @@ func CreateLinkedSolanaCryptoPaymentIntent(
 	priceUsd float64,
 	pickSuffixMicro func() int64,
 ) (returnErr error) {
-	if intent.SolanaReference == nil {
-		return errors.New("a linked USDC invoice needs a Solana reference")
-	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		returnErr = nil
-		amountUsd, err := CreateSolanaPaymentIntentWithUniqueAmountInTx(
-			tx,
-			ctx,
-			*intent.SolanaReference,
-			intent.NetworkId,
-			priceUsd,
-			intent.Item,
-			intent.ExpiresAt,
-			pickSuffixMicro,
-		)
-		if err != nil {
-			returnErr = err
-			return
-		}
-		intent.AmountAtomic = SolanaUsdToMicro(amountUsd)
-		CreateCryptoPaymentIntentInTx(tx, ctx, intent)
-	})
+	_, returnErr = CreateLinkedSolanaCryptoPaymentIntentOrReuse(ctx, intent, priceUsd, pickSuffixMicro, nil)
 	return
+}
+
+// CreateLinkedSolanaCryptoPaymentIntent for a purchase that hands out its open
+// invoice again (reuse; nil for none). Its invoice holds the purchase's reuse
+// slot (purchase_reuse_schema.go), and the look for the open invoice is
+// repeated in the insert's transaction, then read committed: of two copies of
+// one purchase that both looked before either inserted, one insert conflicts
+// on the slot, and that copy gets the other's invoice (open), rolling back its
+// Solana intent and the amount it reserved
+// (CreateCryptoPaymentIntentWithAddressOrReuse).
+func CreateLinkedSolanaCryptoPaymentIntentOrReuse(
+	ctx context.Context,
+	intent *CryptoPaymentIntent,
+	priceUsd float64,
+	pickSuffixMicro func() int64,
+	reuse *CryptoPaymentIntentReuse,
+) (open *CryptoPaymentIntent, returnErr error) {
+	if intent.SolanaReference == nil {
+		return nil, errors.New("a linked USDC invoice needs a Solana reference")
+	}
+	intent.Reusable = reuse != nil
+	options := []any{}
+	if reuse != nil {
+		// a look after the conflict sees the invoice that took the slot
+		options = append(options, server.TxReadCommitted)
+	}
+	var opened *CryptoPaymentIntent
+	open, err := recordCryptoPurchaseOrReuse(ctx, reuse, func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			opened = nil
+			returnErr = nil
+			if reuse != nil {
+				if opened = openOrReleaseCryptoPurchaseReuseInTx(tx, ctx, reuse); opened != nil {
+					return
+				}
+			}
+			amountUsd, err := CreateSolanaPaymentIntentWithUniqueAmountInTx(
+				tx,
+				ctx,
+				*intent.SolanaReference,
+				intent.NetworkId,
+				priceUsd,
+				intent.Item,
+				intent.ExpiresAt,
+				pickSuffixMicro,
+			)
+			if err != nil {
+				returnErr = err
+				return
+			}
+			intent.AmountAtomic = SolanaUsdToMicro(amountUsd)
+			if reuse != nil && cryptoPurchaseReuseBeforeInsert != nil {
+				cryptoPurchaseReuseBeforeInsert()
+			}
+			if !CreateCryptoPaymentIntentInTx(tx, ctx, intent) {
+				server.Raise(errCryptoPurchaseReuseTaken)
+			}
+		}, options...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if open != nil {
+		return open, nil
+	}
+	return opened, returnErr
 }
 
 // ListSolanaPaymentIntentsByAmountMicro returns every intent, open or consumed,

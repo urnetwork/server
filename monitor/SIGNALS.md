@@ -20249,6 +20249,51 @@ controller regressions distinguish missing mode, missing secret, missing
 companion origin, healthy signed allocation and insufficient credit while
 checking unchanged wire results and reservations.
 
+`urnetwork_connect_contract_create_requests_total{result}` counts the
+CreateContract requests that carry a request id (`CreateContract.request_id`,
+controller/connect_contract_create_request.go) by what the id's Redis record
+did. A client keeps one id per contract need, for the transport's resends and
+its retries after no answer, and the platform creates once per id. Its ten
+initialized cells are:
+
+- `claimed`: the request held the id and created under it.
+- `repeat`: answered with the contract the id created, signed again; nothing
+  was escrowed or written. It completes as `contract_reply` in
+  `urnetwork_contract_creation_completed_total`, though it created nothing. A
+  repeat whose destination no longer provides the contract's mode is refused
+  `NoPermission`, as a new request would be, and is also counted as that
+  rejection.
+- `in_progress`: another copy still held the id when the 2-second wait ended,
+  or the record became unavailable during the wait. It was answered with a
+  result that has neither contract nor error, which asks again with the same
+  id, and created nothing.
+- `conflict`: the id named other request content and was refused `Invalid`.
+- `unrecorded`: the record was off, unreadable or unavailable at the claim,
+  so the request created without one, as before the id.
+- `malformed`: an id that is not 16 bytes; created without a record.
+- `recorded` and `record_failed`: the write of a created contract's record.
+- `released` and `release_failed`: a claim given back without a contract.
+
+`in_progress` and `conflict` answers are not rejections:
+`urnetwork_connect_contract_rejections_total` counts neither under any cause.
+Their calls still complete as `protocol_reject` in
+`urnetwork_contract_creation_completed_total`, the outcome of an answer
+without a contract, so that outcome includes these two cells and the
+rejection total does not.
+
+Read it against its own cells. `repeat` against `claimed` is the share of
+contract requests that would have escrowed a second contract before the id.
+`unrecorded` and `record_failed` should stay near zero: each lets a later copy
+of its id create a second contract, as before the id, because the record
+fails open. `release_failed` should too: it holds an id that created nothing
+until its 20-second claim ends, and its repeats are answered in progress until
+then. A sustained rise in any of them points at the Redis record rather than
+at contract creation. `in_progress` rises when resends arrive while creations
+run past the wait; it creates nothing. `conflict` above zero is a client that
+reused an id for other content. Clients from before the id send none and are
+not counted. No id enters a label. An executable without the collector is
+unavailable, not zero.
+
 A data-only URL probe also exposes an owner-local write-admission witness.
 `local_transport_admission` means a real writer is pending or refused its local
 route handoff and no application frame has ever been admitted by that tunnel.
@@ -28399,6 +28444,7 @@ Tier-1 (warn):
 | arindb-decision-reads-not-ok | Grafana rule on every process's decision reads; monitor §2.9d | `sum(rate(urnetwork_arindb_decision_reads_total{outcome!="ok"}[10m])) / sum(rate(urnetwork_arindb_decision_reads_total[10m]))` | > 0.05 for 15m |
 | arindb-supply-gain / arindb-supply-churn | Grafana rules on the published canary decision; monitor §2.9d | `max by (bucket)` of `urnetwork_stats_arindb_gain_ratio` and `urnetwork_stats_arindb_churn_ratio`, with at least 20 paired providers of old supply | > 0.10 gain or > 0.20 churn for 30m |
 | arindb-warming-serves-latest | Grafana rule on the published canary decision; monitor §2.9d | `max(urnetwork_stats_arindb_decision_flags{flag="warming_serves_latest"})` | > 0 for 30m |
+| http-idempotency-store-failing / http-idempotency-store-unavailable / http-idempotency-in-progress-high / http-idempotency-key-misuse / http-idempotency-answer-not-retained / http-idempotency-outcome-unknown / http-idempotency-unobservable | Mimir router counter | §25.6 `urnetwork_http_idempotency_requests_total` by route, store and result over every exported route, implemented by `http-idempotency`; lines proposed 2026-12-10 for the owner | store failures ≥ 1% of a route's requests that ran and ≥ 5 in 15 min, 2 probes; any 503 unavailable in 15 min, immediate; in_progress ≥ 2% of claims and ≥ 10 in 15 min, 2 probes; key_reused + invalid_key ≥ 10 in 1 h, 2 probes; any not_retained in 1 h, immediate; any outcome_unknown in 1 h, immediate; missing, partial, stale or unknown counts, 2 probes; one alert per class, naming the worst routes |
 
 ### Fixed emitted-class crosswalk
 
@@ -49235,6 +49281,176 @@ authentication, fixed-location selection, H1 and H3 customer contracts and
 a second independent external observer remain the open §25.5 work in
 Factury #170. A ready trace proves receipt of that response on a sampled
 hosted path. A missing publication reports a coverage problem.
+
+### 25.6 API idempotency keys — resent posts that run twice, wait, are refused or lose their outcome
+
+Probe: `http-idempotency`
+
+The owner's direction (2026-12-10): "If our posts are not idempotent, the fix
+should be to make them idempotent on the server side." A POST route that opts
+in (`router.Idempotent`, listed in `routeIdempotencyByRoute` in
+`api/route_idempotency.go`) runs a keyed request at most once per caller and
+key while its record lives, and answers every repeat of the key with the
+first answer. A client sends the key in `Idempotency-Key` or
+`X-UR-Idempotency-Key`; a request without a key runs as before. The record
+lives in the route's store: Redis for a message, a code or a mint (a request
+runs without its record when Redis is unavailable), Postgres for money (a
+request is refused 503 then). Before the key, a resend of
+`/network/auth-client` minted a second client, a resend of `/auth/verify-send`
+mailed a second code that voided the first, and a resend of
+`/subscription/redeem-balance-code` answered that the code it had just
+redeemed was unknown. Those three routes opt in first; each group of the
+rollout adds more, so nothing here names a route set. The design every keyed
+route follows is connect/CODESTYLE.md, "Idempotent API requests".
+
+The router counts each keyed request by what its record did:
+`urnetwork_http_idempotency_requests_total{store,route,result}`. `route` is
+the Route id, the same value as the `route` label of
+`urnetwork_http_requests_total` (§25.3), and `store` is `redis` or `pg`, one
+per route. Each keyed request counts one of:
+
+| result | the client gets | meaning |
+|---|---|---|
+| `claimed` | the handler's answer | ran under the key |
+| `replayed` | the key's recorded answer, with `Idempotent-Replayed: true` | a repeat after the first copy answered |
+| `in_progress` | 409 `idempotency_in_progress` with Retry-After | another copy held the key past PendingWaitTimeout (2 s), or its record is one this release cannot read |
+| `key_reused` | 422 `idempotency_key_reused` | the key named another request |
+| `unrecorded` | the handler's answer | Redis unavailable at the claim, or the server pepper or an API key's lookup unavailable: ran without a working record |
+| `unavailable` | 503 `idempotency_unavailable` | the same on Postgres: ran nothing |
+| `invalid_key` | 400 `idempotency_key_invalid` | a key too short, too long, or two different keys |
+| `uncredentialed` | the handler's refusal | a credential that did not verify, left to the handler |
+| `outcome_unknown` | 409 `idempotency_outcome_unknown`, no Retry-After | Postgres only: the key's claim ended past ClaimTimeout without an answer, so its holder may have committed; ran nothing, and never runs under the key |
+
+A request that holds a claim then counts exactly one of four ends:
+`recorded` or `record_failed` (the write of its final answer), or `released` or
+`release_failed` (its claim given back without a final answer: a 5xx, 401, 429
+or panic); a process that dies counts none. Every `claimed` request holds one,
+and so does a request whose claim write failed, since the write may have
+landed: an `unrecorded` one runs and records under it, and an `unavailable` or
+`in_progress` one gives it back. `not_retained` counts beside
+`recorded` when the answer was kept without its body (over
+MaxAnswerBodyByteCount, 64 KiB). Every process that serves an opted-in route
+creates each result's series at zero when the route opts in, so a rate over
+any window is defined from the start. The api service exports it, and so may
+the proxy for a hosted device's in-process calls, on the same route label; the
+pusher adds job, env, service, block, host and instance. Requests without a
+key are not counted.
+
+Every 5 minutes one instant Mimir read through a services host's loopback
+Mimir evaluates, across all processes, each route's counts by store and
+result over the last 15 minutes and the last hour, and the time of each
+route's newest raw sample. The read names no route: the routes are whatever
+the processes export, so a route that opts in is watched from its first push.
+
+Proposed alerts, all WARN. Every line is a proposal for the owner and a field
+of `HttpIdempotencySignalSettings`. Each class raises at most one alert for
+the environment, however many routes cross its line: the alert counts the
+routes over the line and names the three worst with their numbers, so one
+store outage is one alert, not one per route.
+
+| Class | Window | Line, on any route | Sustain | Why |
+|---|---|---|---|---|
+| `http-idempotency-store-failing` | 15 min | `unrecorded` + `record_failed` + `release_failed` ≥ 1% of `claimed` + `unrecorded`, and ≥ 5 | 2 | A request ran without a working record. Its resend runs again (a second client, a second code), or its key stays held until ClaimTimeout and resends get 409; past it a Redis key runs again and a Postgres key answers `outcome_unknown`. `record_failed` also counts a handler that outlived ClaimTimeout and lost its claim to another copy, and `release_failed` a Postgres claim write given back while Postgres is down. Healthy is near zero: each store call is bounded by StoreTimeout (1 s Redis, 5 s Postgres). |
+| `http-idempotency-store-unavailable` | 15 min | `unavailable` ≥ 1 | 1 | Each one is a customer's money request refused 503 because Postgres was unavailable to the record. Healthy is zero. |
+| `http-idempotency-in-progress-high` | 15 min | `in_progress` ≥ 2% of `claimed`, and ≥ 10 | 2 | Resends find their first copy still running after the 2 s wait: handlers that outlive PendingWaitTimeout, or claims held by a process that died (until ClaimTimeout: 1 min Redis, 2 min Postgres) or whose release failed. Healthy is a small share. |
+| `http-idempotency-key-misuse` | 1 h | `key_reused` + `invalid_key` ≥ 10 | 2 | A client reuses one key for two operations, changes a request it retries, or sends a malformed key. It is a client bug, and the request ran nothing. Healthy is zero. |
+| `http-idempotency-answer-not-retained` | 1 h | `not_retained` ≥ 1 | 1 | A route's final answer outgrew MaxAnswerBodyByteCount: its resends get 409 `idempotency_answer_not_retained` and never the answer. Healthy is zero. |
+| `http-idempotency-outcome-unknown` | 1 h | `outcome_unknown` ≥ 1 | 1 | A money request's claim outlived ClaimTimeout (2 min) without an answer: its process died or was killed while the handler ran, its record write failed, or the handler ran longer. Its holder may have committed, so until the record ends (24 h) every repeat of the key is answered 409 `idempotency_outcome_unknown` and runs nothing; the clients end the operation as failed with its outcome unknown. A route that records in its transaction (RecordsInTransaction) takes such a claim over and never answers this. Healthy is zero. |
+| `http-idempotency-unobservable` | — | no series; a route without one valid count per result in either window; a route whose newest sample is over 2 minutes old; a duplicate, unknown, unlabeled or invalid series; over 256 routes | 2 | Missing evidence is not a measured zero. A positive that a route's own complete counts prove still raises beside it, and nothing clears while it lasts. A result the router counts and the probe does not know (`unknown_result`) reads every route so: the probe ships with, or before, the router that counts it. |
+
+Not alerted: `replayed` is the record answering resends as designed; its
+share of `claimed` (healthy: small) shows answers lost on the way back.
+`uncredentialed` is the handler's own refusal. Claims with none of their four
+ends in a window, beyond those in flight, are holders whose process died
+(approximate while a store fails: a failed claim write counts an end too).
+
+Every tunable is a field of `HttpIdempotencySignalSettings`: the windows, the
+lines, the three named routes, the 256-route bound, the 2-minute freshness and
+the query's bounds. Synthetic controls cover a healthy fleet with a route no
+set names, each line's edges on Redis and Postgres routes, one alert naming
+the worst of several routes, thresholds read from the settings, a partial
+read that clears nothing, each unobservable reason, and a route that exports
+the router's own results, which the probe must read whole (its results are
+the router's, read from the router's registry).
+
+PromQL to run by hand (Grafana Explore on Mimir). Each line's query is also
+the Grafana rule form of that line; no Grafana rule is provisioned (§25's
+delivery note).
+
+```promql
+# every route's counts by result over 15 minutes
+sum by (route, store, result) (increase(urnetwork_http_idempotency_requests_total{env="main"}[15m]))
+
+# store failures, as a share of the requests that ran (line 0.01, at least 5)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"unrecorded|record_failed|release_failed"}[15m]))
+  / sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"claimed|unrecorded"}[15m]))
+
+# 503s because the store was unavailable (line: any)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result="unavailable"}[15m])) > 0
+
+# repeats answered in progress, as a share of claims (line 0.02, at least 10)
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="in_progress"}[15m]))
+  / sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="claimed"}[15m]))
+
+# misused keys over the hour (line 10)
+sum by (route, result) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"key_reused|invalid_key"}[1h]))
+
+# answers recorded without their body (line: any)
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="not_retained"}[1h])) > 0
+
+# repeats answered that their outcome is unknown (line: any)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result="outcome_unknown"}[1h])) > 0
+
+# seconds since each route's newest sample (line 120)
+time() - max by (route, store) (timestamp(urnetwork_http_idempotency_requests_total{env="main"}))
+
+# claims with no end, beyond those in flight: holders whose process died
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="claimed"}[15m]))
+  - sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"recorded|record_failed|released|release_failed"}[15m]))
+
+# the keyed share of each route's requests: the client rollout's progress
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"claimed|replayed|in_progress|key_reused|unrecorded|unavailable|invalid_key|uncredentialed|outcome_unknown"}[1h]))
+  / sum by (route) (increase(urnetwork_http_requests_total{env="main"}[1h]))
+
+# which processes: the pusher's labels
+sum by (service, host, block, route, result) (increase(urnetwork_http_idempotency_requests_total{env="main",result!~"claimed|recorded"}[15m])) > 0
+```
+
+False-positive qualifiers: a store-failing burst during a Redis failover is
+real (keyed requests ran without their record) and clears one window after
+the store answers. A deploy that stops processes without drain leaves their
+claims for one ClaimTimeout, so resends see 409s; the in-progress line needs
+a share, not a burst. One third-party client can hold `key_reused` over its
+floor alone; the alert names the routes, not the client, and one that repeats
+a key whose outcome is unknown counts each repeat. A route taken out of
+`routeIdempotencyByRoute` or renamed reads stale until its old series leave
+the 15-minute window, so one unobservable WARN can follow such a deploy.
+
+False-negative qualifiers: requests without a key are not counted, so a
+client that drops its key runs every resend again unseen here (the keyed
+share above shows it). A keyed request refused before the claim (413, an
+unreadable body) or whose caller left during the claim counts nothing. A
+handler that commits and then answers a server error gives its claim back
+(`released`), so a retry runs again and nothing here tells it from an
+ordinary 5xx; connect/CODESTYLE.md forbids that answer, and a money handler's
+own deduplication guards the window. `increase` extrapolates from the
+samples, so counts near a line are approximate.
+
+ACTION: the class names the boundary. Store failures and refusals: the store
+of the named routes (Redis §1.4, §3.5b, §26.7; Postgres §2.11a, §26.1,
+§26.3); the API logs each store error as `[h][idempotency]` at glog -v 1, the
+record recovers when the store answers, and nothing is replayed by hand. In
+progress: the named routes' handler duration (§25.3) and API restarts (§8.2,
+§13). Key misuse: the client release or third-party client that changed its
+keys. Not retained: raise the route's MaxAnswerBodyByteCount in
+`api/route_idempotency.go`, or take the route out. Outcome unknown: what ended
+the holders (API restarts or kills shortly before, `record_failed` on the same
+routes, a handler slower than ClaimTimeout), and the callers' effects in the
+window (their redeemed codes and balance) before support tells a customer to
+try again. Land the probe with the API build that exports the counter: before
+it the read is `no_series`; and with, or before, a router that counts a result
+it does not know: until then the read is `unknown_result`.
+VERIFY: a complete read inside every line for two cadences.
 
 ## 26. Backlog and storm signals — from the 2026-10-26 incidents
 

@@ -358,7 +358,7 @@ then its `local` directory, then its `all` directory. The exact local full-suite
 boundary is:
 
 - vault: `auth.yml`, `brevo.yml`, `circle.yml`, `client.yml`, `coinbase.yml`,
-  `helius.yml`, `jwt.yml`, `jwt-local-evaluator.pem`,
+  `helius.yml`, `idempotency.yml`, `jwt.yml`, `jwt-local-evaluator.pem`,
   `password.yml`, `pg.yml`, `proxy.yml`, `redis.yml`, `services.yml`, `st.yml`,
   `stripe.yml`, `wireguard.yml`, and `x402.yml`, plus `tls` certificate/key
   pairs for `ur.network`, `bringyour.com`, `main-connect.ur.network`, and

@@ -63,12 +63,20 @@ func WalletCircleInit(
 	if blockchain == "" {
 		blockchain = circleConfig()["blockchain"].(string)
 	}
+	// a keyed request's initialization carries a key derived from the
+	// request's, so Circle answers a run of it again (its record lost) with
+	// the first challenge (provider_idempotency.go). Without a key, a new one
+	// per call, as before: it deduplicates nothing.
+	idempotencyKey := providerIdempotencyUuid(clientSession.Ctx, "initialize")
+	if idempotencyKey == "" {
+		idempotencyKey = server.NewId().String()
+	}
 	return circleUserPost(
 		clientSession.Ctx,
 		&client.core,
 		"https://api.circle.com/v1/w3s/user/initialize",
 		map[string]any{
-			"idempotencyKey": server.NewId(),
+			"idempotencyKey": idempotencyKey,
 			"accountType":    "SCA",
 			"blockchains": []string{
 				blockchain,

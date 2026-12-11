@@ -162,6 +162,14 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 	server.Tx(ctx, func(tx server.PgTx) {
 		recipients = nil
 		returnErr = nil
+		// the account's code sends one after another, each counting the codes
+		// the one before it recorded: two copies of one request sent together
+		// used to count the day's codes before either recorded one, and both
+		// passed a budget with room for one
+		lockAccountActionBudgetsInTx(ctx, tx, accountActionBudgetLockKeys([]AccountActionBudget{{
+			Id:     userId,
+			Action: AccountActionWalletDisconnectCodeSend,
+		}}))
 		if !networkAdminInTx(ctx, tx, userId, networkId) {
 			returnErr = ErrStWalletDisconnectOwnerOnly
 			return
@@ -184,7 +192,7 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 			}
 			return
 		}
-	})
+	}, server.TxReadCommitted)
 	if returnErr != nil {
 		return nil, returnErr
 	}

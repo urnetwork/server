@@ -1181,6 +1181,10 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{payinSweepMigrationContract()},
 		// the pg-freeze write heartbeat's row, versioned by its position
 		[]snMainnetMigrationContract{monitorHeartbeatMigrationContract()},
+		// the durable idempotency records, versioned by its position
+		[]snMainnetMigrationContract{httpIdempotencyMigrationContract()},
+		// one open purchase per account and item, versioned by its position
+		[]snMainnetMigrationContract{purchaseReuseMigrationContract()},
 		// crypto payments unlinked at their credit, with a refund hash,
 		// versioned by its position
 		[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract()},

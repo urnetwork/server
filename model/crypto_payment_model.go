@@ -194,13 +194,17 @@ type CryptoPaymentIntent struct {
 	CreditFailureCount int
 	UnlinkedAt         *time.Time
 	// the refund secret, kept only while the invoice is not credited: its
-	// buyer's refund code (FormatCryptoRefundCode). nil for an invoice made before
-	// refund codes, and once credited
+	// buyer's refund code (FormatCryptoRefundCode). nil for an invoice made
+	// without shows_refund_code (or before refund codes), and once credited
 	RefundSecret []byte
 	// the refund hash the credit keeps in the secret's place
 	// (CryptoRefundHash); nil before the credit, and for an invoice made
-	// before refund codes
+	// without shows_refund_code (or before refund codes)
 	RefundHash []byte
+	// an invoice for an account or a named network holds its purchase's reuse
+	// slot while it is open (purchase_reuse_schema.go): written on insert,
+	// never read back
+	Reusable bool
 }
 
 // MatchesStatusToken reports whether the hash of a presented status token is
@@ -311,18 +315,29 @@ func nullIfEmptyString(value string) *string {
 	return &value
 }
 
+// A reuse slot's column (purchase_reuse_schema.go): true, or null for none.
+func nullIfFalse(value bool) *bool {
+	if !value {
+		return nil
+	}
+	return &value
+}
+
 // CreateCryptoPaymentIntentInTx inserts the invoice and its first quote. For
 // xmr and zec the caller has already allocated the address in the same
 // transaction (AllocateCryptoPaymentAddressInTx), so the address and the
-// invoice commit together or not at all.
-func CreateCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *CryptoPaymentIntent) {
+// invoice commit together or not at all. A reusable invoice whose purchase's
+// slot another open invoice holds (purchase_reuse_schema.go) inserts nothing:
+// created = false, after the holder's transaction committed. Any other
+// conflict raises.
+func CreateCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *CryptoPaymentIntent) (created bool) {
 	if intent.CreateTime.IsZero() {
 		intent.CreateTime = server.NowUtc()
 	}
 	if intent.ExtraStatusTokenHashes == nil {
 		intent.ExtraStatusTokenHashes = [][]byte{}
 	}
-	server.RaisePgResult(tx.Exec(
+	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			INSERT INTO crypto_payment_intent (
@@ -348,9 +363,13 @@ func CreateCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *
 				expires_at,
 				create_time,
 				price_tier_evidence,
-				refund_secret
+				refund_secret,
+				reusable
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22::jsonb, $23)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20, $21, $22::jsonb, $23, $24)
+			ON CONFLICT (network_id, asset, item, delivery)
+				WHERE reusable AND credited_at IS NULL AND voided_at IS NULL
+				DO NOTHING
 		`,
 		intent.IntentId,
 		intent.StatusTokenHash,
@@ -375,8 +394,13 @@ func CreateCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *
 		intent.CreateTime,
 		nullIfEmptyString(intent.PriceTierEvidenceJson),
 		intent.RefundSecret,
+		nullIfFalse(intent.Reusable),
 	))
+	if tag.RowsAffected() != 1 {
+		return false
+	}
 	addCryptoPaymentQuoteInTx(tx, ctx, intent.IntentId, intent.QuotedAt, intent.AmountAtomic, intent.RateUsd, intent.RateSourcesJson, intent.ExpiresAt)
+	return true
 }
 
 func addCryptoPaymentQuoteInTx(
@@ -411,21 +435,137 @@ func addCryptoPaymentQuoteInTx(
 // an invoice id reserved for it (a Coinbase deposit address, named with the
 // id it will serve) gives the invoice that id.
 func CreateCryptoPaymentIntentWithAddress(ctx context.Context, intent *CryptoPaymentIntent, allocateAddress bool) (returnErr error) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		returnErr = nil
-		if allocateAddress {
-			address, addressIndex, intentId, ok := AllocateCryptoPaymentAddressInTx(tx, ctx, intent.Asset, intent.IntentId, server.NowUtc())
-			if !ok {
-				returnErr = ErrCryptoAddressPoolEmpty
-				return
-			}
-			intent.IntentId = intentId
-			intent.Address = address
-			intent.AddressIndex = &addressIndex
-		}
-		CreateCryptoPaymentIntentInTx(tx, ctx, intent)
-	}, server.TxReadCommitted)
+	_, returnErr = CreateCryptoPaymentIntentWithAddressOrReuse(ctx, intent, allocateAddress, nil)
 	return
+}
+
+// A purchase that hands out its open invoice again rather than a second one
+// (GetOpenCryptoPaymentIntentForReuse): the network, coin, item and delivery
+// it is found by, at now.
+type CryptoPaymentIntentReuse struct {
+	NetworkId server.Id
+	Asset     string
+	Item      string
+	Delivery  string
+	Now       time.Time
+}
+
+// The reusable insert found its purchase's slot taken by another copy of the
+// purchase, which committed since this one looked: the transaction is rolled
+// back, with what it allocated, and that copy's invoice handed out.
+var errCryptoPurchaseReuseTaken = errors.New("the purchase's open invoice was recorded by another copy")
+
+// Runs in a reusable invoice's recording transaction, before its insert; nil
+// but in tests, which hold a copy there (purchase_reuse_db_test.go).
+var cryptoPurchaseReuseBeforeInsert func()
+
+// The purchase's open invoice in tx (read committed), else its reuse slot
+// freed from a holder that is no longer handed out: expired by reuse.Now, or
+// held for review. A holder still handed out keeps the slot, so a purchase
+// recorded by another copy since this one looked makes this one's reusable
+// insert conflict (crypto_payment_intent_reusable).
+func openOrReleaseCryptoPurchaseReuseInTx(tx server.PgTx, ctx context.Context, reuse *CryptoPaymentIntentReuse) *CryptoPaymentIntent {
+	if open := getOpenCryptoPaymentIntentForReuse(ctx, tx, reuse.NetworkId, reuse.Asset, reuse.Item, reuse.Delivery, reuse.Now); open != nil {
+		return open
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE crypto_payment_intent
+			SET reusable = NULL
+			WHERE network_id = $1 AND asset = $2 AND item = $3 AND delivery = $4
+			  AND reusable AND credited_at IS NULL AND voided_at IS NULL
+			  AND (
+				expires_at <= $5
+				OR EXISTS (
+					SELECT 1 FROM crypto_payment_receipt receipt
+					WHERE receipt.intent_id = crypto_payment_intent.intent_id
+					  AND receipt.state = 'review'
+				)
+			  )
+		`,
+		reuse.NetworkId,
+		reuse.Asset,
+		reuse.Item,
+		reuse.Delivery,
+		reuse.Now,
+	))
+	return nil
+}
+
+// Runs record, the transaction that inserts a reusable invoice of the
+// purchase (reuse). When another copy of the purchase took the slot first,
+// record raises errCryptoPurchaseReuseTaken, which rolls it back, and this
+// returns that copy's invoice; an error when it is no longer open (paid or
+// voided since). Any other raise passes on.
+func recordCryptoPurchaseOrReuse(ctx context.Context, reuse *CryptoPaymentIntentReuse, record func()) (open *CryptoPaymentIntent, returnErr error) {
+	taken := false
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if err, ok := r.(error); ok && errors.Is(err, errCryptoPurchaseReuseTaken) {
+					taken = true
+					return
+				}
+				panic(r)
+			}
+		}()
+		record()
+	}()
+	if !taken {
+		return nil, nil
+	}
+	open = GetOpenCryptoPaymentIntentForReuse(ctx, reuse.NetworkId, reuse.Asset, reuse.Item, reuse.Delivery, reuse.Now)
+	if open == nil {
+		return nil, errCryptoPurchaseReuseTaken
+	}
+	return open, nil
+}
+
+// CreateCryptoPaymentIntentWithAddress for a purchase that hands out its open
+// invoice again (reuse; nil for none). Its invoice holds the purchase's reuse
+// slot (purchase_reuse_schema.go), and the look for the open invoice is
+// repeated in the insert's transaction: of two copies of one purchase that
+// both looked before either inserted (a resend while the first copy runs, or
+// two copies sent together), one insert conflicts on the slot, and that copy
+// gets the other's invoice (open), rolling back the address it drew.
+func CreateCryptoPaymentIntentWithAddressOrReuse(ctx context.Context, intent *CryptoPaymentIntent, allocateAddress bool, reuse *CryptoPaymentIntentReuse) (open *CryptoPaymentIntent, returnErr error) {
+	intent.Reusable = reuse != nil
+	var opened *CryptoPaymentIntent
+	open, err := recordCryptoPurchaseOrReuse(ctx, reuse, func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			opened = nil
+			returnErr = nil
+			if reuse != nil {
+				if opened = openOrReleaseCryptoPurchaseReuseInTx(tx, ctx, reuse); opened != nil {
+					return
+				}
+			}
+			if allocateAddress {
+				address, addressIndex, intentId, ok := AllocateCryptoPaymentAddressInTx(tx, ctx, intent.Asset, intent.IntentId, server.NowUtc())
+				if !ok {
+					returnErr = ErrCryptoAddressPoolEmpty
+					return
+				}
+				intent.IntentId = intentId
+				intent.Address = address
+				intent.AddressIndex = &addressIndex
+			}
+			if reuse != nil && cryptoPurchaseReuseBeforeInsert != nil {
+				cryptoPurchaseReuseBeforeInsert()
+			}
+			if !CreateCryptoPaymentIntentInTx(tx, ctx, intent) {
+				server.Raise(errCryptoPurchaseReuseTaken)
+			}
+		}, server.TxReadCommitted)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if open != nil {
+		return open, nil
+	}
+	return opened, returnErr
 }
 
 // GetCryptoPaymentIntent reads one invoice, or nil.
@@ -605,37 +745,50 @@ func GetOpenCryptoPaymentIntentForReuse(
 	now time.Time,
 ) (intent *CryptoPaymentIntent) {
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT `+cryptoPaymentIntentColumns+`
-				FROM crypto_payment_intent
-				WHERE network_id = $1
-				  AND asset = $2
-				  AND item = $3
-				  AND delivery = $5
-				  AND credited_at IS NULL
-				  AND $4 < expires_at
-				  AND voided_at IS NULL
-				  AND NOT EXISTS (
-					SELECT 1 FROM crypto_payment_receipt receipt
-					WHERE receipt.intent_id = crypto_payment_intent.intent_id
-					  AND receipt.state = 'review'
-				  )
-				ORDER BY create_time DESC
-				LIMIT 1
-			`,
-			networkId,
-			asset,
-			item,
-			now,
-			delivery,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				intent = scanCryptoPaymentIntent(result)
-			}
-		})
+		intent = getOpenCryptoPaymentIntentForReuse(ctx, conn, networkId, asset, item, delivery, now)
+	})
+	return
+}
+
+func getOpenCryptoPaymentIntentForReuse(
+	ctx context.Context,
+	query server.PgCanQuery,
+	networkId server.Id,
+	asset string,
+	item string,
+	delivery string,
+	now time.Time,
+) (intent *CryptoPaymentIntent) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT `+cryptoPaymentIntentColumns+`
+			FROM crypto_payment_intent
+			WHERE network_id = $1
+			  AND asset = $2
+			  AND item = $3
+			  AND delivery = $5
+			  AND credited_at IS NULL
+			  AND $4 < expires_at
+			  AND voided_at IS NULL
+			  AND NOT EXISTS (
+				SELECT 1 FROM crypto_payment_receipt receipt
+				WHERE receipt.intent_id = crypto_payment_intent.intent_id
+				  AND receipt.state = 'review'
+			  )
+			ORDER BY create_time DESC
+			LIMIT 1
+		`,
+		networkId,
+		asset,
+		item,
+		now,
+		delivery,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			intent = scanCryptoPaymentIntent(result)
+		}
 	})
 	return
 }

@@ -288,18 +288,31 @@ type RefreshArgs struct {
 	// optional narrowing, per rfc 6749: a refresh may request a subset of the
 	// originally granted scope, never a superset
 	Scopes []string
+	// the request's client address (ip:port, session.ResolveClientAddress):
+	// an exact resend from the same network is answered with the rotation's
+	// answer (refresh_replay.go). Empty when unknown, which nothing matches.
+	ClientAddress string
 }
 
-// Exchanges a refresh token for tokens, rotating the refresh token.
+// Exchanges a refresh token for tokens, rotating the refresh token. An exact
+// resend of a refresh whose answer was lost is answered with that answer
+// instead of revoking the grant (refresh_replay.go).
 func Refresh(ctx context.Context, args *RefreshArgs) (*TokenResponse, error) {
+	replay := newRefreshReplay(ctx, args)
 	// the narrowing is applied and validated inside the rotation, so a
 	// rejected scope does not consume the token
-	grant, nextRefreshToken, err := RotateRefreshToken(
+	grant, nextRefreshToken, err := rotateRefreshToken(
 		ctx,
 		args.RefreshToken,
 		args.ClientId,
 		args.Scopes,
+		func(familyId server.Id, rotateTime time.Time) bool {
+			return replay.find(ctx, familyId, rotateTime)
+		},
 	)
+	if errors.Is(err, errRefreshTokenReplayed) {
+		return replay.replayedResponse(), nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
 	}
@@ -319,6 +332,7 @@ func Refresh(ctx context.Context, args *RefreshArgs) (*TokenResponse, error) {
 	}
 
 	response.RefreshToken = nextRefreshToken
+	replay.keep(ctx, grant.FamilyId, response)
 	return response, nil
 }
 
