@@ -641,7 +641,8 @@ func TestProductUpdatesKeepNoMarketingCountriesOffTheLists(t *testing.T) {
 		networkId, userId := server.NewId(), server.NewId()
 		email := model.Testing_CreateNetwork(ctx, networkId, "synthetic-country-mirror", userId)
 		model.AccountPreferencesSetForNetwork(ctx, networkId, true)
-		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: server.NowUtc(), Email: true, Country: "IR"})
+		iranOutcomes, iranTier := model.MailOutcomesForCountry("IR")
+		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: server.NowUtc(), Email: true, Outcomes: iranOutcomes, PriceTier: iranTier})
 		previousNetworks, previousUpdates := newNetworksListId, productUpdatesListId
 		newNetworksListId, productUpdatesListId = func() int { return 101 }, func() int { return 102 }
 		defer func() { newNetworksListId, productUpdatesListId = previousNetworks, previousUpdates }()
@@ -690,7 +691,8 @@ func TestMirrorNoMarketingCountryNetworksQueuesPacedSyncs(t *testing.T) {
 			networkId, userId := server.NewId(), server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, "synthetic-backfill-"+strings.ToLower(country), userId)
 			model.AccountPreferencesSetForNetwork(ctx, networkId, true)
-			model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now, Email: true, Country: country})
+			outcomes, tier := model.MailOutcomesForCountry(country)
+			model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now, Email: true, Outcomes: outcomes, PriceTier: tier})
 			userIds[country], networkIds[country] = userId, networkId
 		}
 		// the slots in network id order

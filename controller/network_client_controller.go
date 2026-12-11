@@ -99,12 +99,11 @@ func recordAuthNetworkClientOnboarding(
 		// the device path of campaign enrollment: a network without an email
 		// login enters on its first device (one row lookup per auth-client)
 		EnrollNetworkOnboarding(postSession, networkId, "", true)
-		// the device's zone, locale and platform place and render the
-		// onboarding campaign's emails
+		// the device's locale and platform render the onboarding campaign's
+		// emails (its zone, kept above, places them)
 		RecordOnboardingClientContext(
 			postSession,
 			networkId,
-			authClient.TimeZone,
 			authClient.Locale,
 			authClient.DeviceSpec,
 		)

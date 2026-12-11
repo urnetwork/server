@@ -12149,6 +12149,17 @@ var migrations = []any{
 	// running release neither reads nor needs it. Apply before deploying the
 	// taskworker that sweeps by it.
 	accountActionAddressIndexMigration,
+
+	// The mail programs keep the policy's outcomes for a reader's country and
+	// its price tier, never the country or a time zone
+	// (mail_policy_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable outcome columns under a two-second lock bound, fills
+	// them from the countries kept so far, and removes every time zone and
+	// every country but a no-marketing network's, in bounded batches. The
+	// running release names its columns and runs beside it. Apply before
+	// deploying the api and taskworker that write and read the outcomes; once
+	// deployed, `bringyourctl db replace-mail-countries` removes the rest.
+	mailPolicyOutcomesMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

@@ -1185,6 +1185,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the address-keyed account action attempts by time, built online,
 		// versioned by its position
 		[]snMainnetMigrationContract{accountActionAddressIndexMigrationContract()},
+		// the mail policy's outcomes and the price tier in place of a reader's
+		// country and zone, versioned by its position
+		[]snMainnetMigrationContract{mailPolicyOutcomesMigrationContract()},
 	))
 })
 

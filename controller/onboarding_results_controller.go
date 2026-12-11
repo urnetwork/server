@@ -178,16 +178,19 @@ type OnboardingResultsRollupArgs struct {
 }
 
 type OnboardingResultsRollupResult struct {
-	From             time.Time `json:"from"`
-	To               time.Time `json:"to"`
-	CohortNetworks   int       `json:"cohort_networks"`
-	Rows             int       `json:"rows"`
-	RetentionEvents  int       `json:"retention_events"`
-	TrialBackstops   int       `json:"trial_backstops"`
-	GuardrailPauses  int       `json:"guardrail_pauses"`
-	PrunedEvents     int64     `json:"pruned_events"`
-	DurationSeconds  float64   `json:"duration_seconds"`
-	ExperimentsFound int       `json:"experiments_found"`
+	From            time.Time `json:"from"`
+	To              time.Time `json:"to"`
+	CohortNetworks  int       `json:"cohort_networks"`
+	Rows            int       `json:"rows"`
+	RetentionEvents int       `json:"retention_events"`
+	TrialBackstops  int       `json:"trial_backstops"`
+	GuardrailPauses int       `json:"guardrail_pauses"`
+	PrunedEvents    int64     `json:"pruned_events"`
+	// the rows and events whose kept country or zone was replaced
+	// (server.ReplaceKeptMailCountries)
+	ReplacedMailCountries int64   `json:"replaced_mail_countries"`
+	DurationSeconds       float64 `json:"duration_seconds"`
+	ExperimentsFound      int     `json:"experiments_found"`
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
@@ -256,6 +259,13 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 		return nil, fmt.Errorf("rollup window is empty: from %s after to %s", from.Format("2006-01-02"), to.Format("2006-01-02"))
 	}
 	result = &OnboardingResultsRollupResult{From: from, To: to}
+
+	// 0. the countries and zones the mail programs kept before they kept the
+	// policy's outcomes, and what a release before this one wrote since, are
+	// replaced by their outcomes and tier (owner, 2026-12-10: "Rule outcomes
+	// only"), before the cohort reads them; a no-marketing network's country
+	// goes once the release before is gone
+	result.ReplacedMailCountries = server.ReplaceKeptMailCountriesAfterTheMigration(ctx)
 
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
@@ -332,10 +342,8 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 			glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
 			return
 		}
-		tier := ""
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
-		}
+		// the tier the sign-up kept, "" when its country was unknown
+		tier := row.PriceTier
 		batch = append(batch, &model.OnboardingEvent{
 			NetworkId:  row.NetworkId,
 			Name:       name,
@@ -464,7 +472,7 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 			CreatedAt:     row.CreatedAt,
 			Platform:      row.Platform,
 			Locale:        row.Locale,
-			Country:       row.Country,
+			PriceTier:     row.PriceTier,
 			RequestCohort: request,
 		}
 	}
@@ -505,8 +513,8 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 			platform = resultsUnknown
 		}
 		tier := resultsUnknown
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
+		if row.PriceTier != "" {
+			tier = row.PriceTier
 		}
 		path := row.Path
 		if path == "" {

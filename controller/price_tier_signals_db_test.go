@@ -8,9 +8,9 @@ package controller
 // is charged regional whatever country the client sends; each purchase keeps
 // its evidence; a Stripe trial's regional card does not make a subscription
 // priced standard regional; and the store apps' plan display keeps their
-// storefront. The networks' sign-up countries are rows of network_onboarding;
-// their requests' addresses are placed per network. Needs the test database
-// and pro.yml.
+// storefront. The networks' sign-ups are rows of network_onboarding, which
+// keep the tier of their country and never the country; their requests'
+// addresses are placed per network. Needs the test database and pro.yml.
 
 import (
 	"context"
@@ -45,13 +45,16 @@ func installPriceTierDbAddresses(t testing.TB) priceTierDbAddresses {
 }
 
 // A signed-in network that signed up from country, and whose requests come
-// from it.
+// from it. Its sign-up row keeps the country's outcomes and tier, as
+// enrollment keeps them.
 func priceTierDbNetwork(t testing.TB, ctx context.Context, addresses priceTierDbAddresses, name string, country string) (server.Id, *session.ClientSession) {
 	networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, name)
+	outcomes, tier := model.MailOutcomesForCountry(country)
 	created := model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
 		NetworkId: networkId,
 		CreatedAt: server.NowUtc(),
-		Country:   country,
+		Outcomes:  outcomes,
+		PriceTier: tier,
 	})
 	connect.AssertEqual(t, created, true)
 	addresses[networkId] = country

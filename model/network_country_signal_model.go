@@ -14,11 +14,13 @@ import (
 
 // NetworkCountrySignals are a network's countries by where the server got
 // them, each upper-case alpha-2 as stored, "" or empty for none, and the price
-// tiers its devices' connections qualified for.
+// tiers its sign-up and its devices' connections qualified for.
 type NetworkCountrySignals struct {
-	// the country of the address the account signed up from
-	// (network_onboarding.country)
-	Signup string
+	// the price tier the address the account signed up from qualified for
+	// (network_onboarding.price_tier), never its country (owner, 2026-12-10:
+	// "Rule outcomes only"); "" when its country was unknown. A row the
+	// release before wrote has its tier read from the country it kept.
+	SignupPriceTier string
 	// the Stripe customer's billing country (stripe_customer.billing_country,
 	// as GetStripeCustomerBillingCountry)
 	Billing string
@@ -50,6 +52,7 @@ func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDevic
 			ctx,
 			`
 				SELECT
+					(SELECT price_tier FROM network_onboarding WHERE network_id = $1),
 					(SELECT country FROM network_onboarding WHERE network_id = $1),
 					(SELECT billing_country FROM stripe_customer WHERE network_id = $1),
 					ARRAY(
@@ -79,13 +82,16 @@ func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDevic
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				var signup *string
+				var signupPriceTier *string
+				var signupLegacyCountry *string
 				var billing *string
 				var stores []string
 				var priceTiers []string
-				server.Raise(result.Scan(&signup, &billing, &stores, &priceTiers))
-				if signup != nil {
-					signals.Signup = NormalizeCountryCode(*signup)
+				server.Raise(result.Scan(&signupPriceTier, &signupLegacyCountry, &billing, &stores, &priceTiers))
+				if signupPriceTier != nil {
+					signals.SignupPriceTier = *signupPriceTier
+				} else if signupLegacyCountry != nil {
+					_, signals.SignupPriceTier = MailOutcomesForCountry(*signupLegacyCountry)
 				}
 				if billing != nil {
 					signals.Billing = NormalizeCountryCode(*billing)

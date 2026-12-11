@@ -648,11 +648,10 @@ func SyncProductUpdatesForUser(
 		userId = clientSession.ByJwt.UserId
 	}
 
-	productUpdates, marketingSuppressed, country, userEmails := model.GetProductUpdateUserEmailsForUser(
+	productUpdates, marketingSuppressed, noMarketingCountry, userEmails := model.GetProductUpdateUserEmailsForUser(
 		clientSession.Ctx,
 		userId,
 	)
-	noMarketingCountry := model.Onboarding().MailPolicy().NoMarketing(country)
 	// the network's confirmed product-updates address, for a network with no
 	// email login (product_updates_email_controller.go), follows the same rule
 	if networkId, ok := model.GetAdminNetworkId(clientSession.Ctx, userId); ok {
@@ -755,10 +754,11 @@ func scheduleSyncProductUpdatesForNetworkInTx(tx server.PgTx, ctx context.Contex
 
 // MirrorNetworkMarketingSuppressions queues the product-updates sync for the
 // admin of every network whose marketing is suppressed, for the suppressions
-// recorded before the mirror existed, and of every network whose sign-up
-// country gets no marketing, for the countries added to the mail policy's
-// no_marketing_countries after their networks joined the lists (bringyourctl
-// reengagement mirror-suppressions). The syncs are paced
+// recorded before the mirror existed, and of every network whose sign-up kept
+// the no-marketing outcome, so none is left on the lists (bringyourctl
+// reengagement mirror-suppressions). A sign-up keeps its outcomes, not its
+// country (owner, 2026-12-10), so a country added to the mail policy's
+// no_marketing_countries later reaches only the sign-ups after it. The syncs are paced
 // (ProductUpdatesMirrorSettings). Safe to repeat: queued syncs coalesce per
 // user, and the sync of a mirrored network changes nothing. Returns how many
 // networks it queued, by kind.

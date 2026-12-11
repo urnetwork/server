@@ -19,8 +19,8 @@ package controller
 //     the network's removal deletes it with its Brevo contact.
 //
 // The mail policy reads the opt-in as consent evidence everywhere it asks
-// for one (onboarding.ConsentSourceOptIn): the EU, EEA, UK and Swiss sends,
-// an unknown country, and Canada past the sign-up.
+// for one (onboarding.ConsentSourceOptIn): the EU, EEA, UK, Swiss and
+// Canadian sends, and an unknown country's.
 
 import (
 	"context"
@@ -116,11 +116,14 @@ func accountPreferences(clientSession *session.ClientSession) *model.AccountPref
 }
 
 // productUpdatesConsentFromArgs is the consent row a change records, or the
-// refusal (productUpdatesEmailError*) of its address or consent.
+// refusal (productUpdatesEmailError*) of its address or consent. noMarketing
+// is whether the request's address was in a country that gets no marketing
+// (productUpdatesAddressNoMarketing), the bit the consent keeps in place of
+// the country.
 func productUpdatesConsentFromArgs(
 	args *model.AccountPreferencesSetArgs,
 	networkId server.Id,
-	ipCountry string,
+	noMarketing bool,
 	now time.Time,
 ) (*model.ProductUpdatesEmail, string) {
 	if problem := model.ProductUpdatesEmailProblem(args.ProductUpdatesEmail); problem != "" {
@@ -144,8 +147,17 @@ func productUpdatesConsentFromArgs(
 		ConsentAppVersion:  truncateConsentField(consent.AppVersion, 64),
 		ConsentLocale:      truncateConsentField(consent.Locale, 32),
 		ConsentSurface:     surface,
-		ConsentIpCountry:   truncateConsentField(strings.ToUpper(ipCountry), 2),
+		ConsentNoMarketing: noMarketing,
 	}, ""
+}
+
+// productUpdatesAddressNoMarketing reports whether the request's address is in
+// a country the mail policy keeps every campaign from: read now, kept as a bit,
+// the country not kept (owner, 2026-12-10: "Rule outcomes only"). An unknown
+// country is not one.
+func productUpdatesAddressNoMarketing(clientSession *session.ClientSession) bool {
+	policy := model.Onboarding().MailPolicy()
+	return policy.NoMarketing(policy.Outcomes(clientCountryCode(clientSession)))
 }
 
 // truncateConsentField keeps a client-sent field within its column, on a
@@ -251,7 +263,7 @@ func setProductUpdatesEmail(
 	networkId := clientSession.ByJwt.NetworkId
 	result := &model.AccountPreferencesSetResult{}
 
-	consent, refusal := productUpdatesConsentFromArgs(preferencesSet, networkId, clientCountryCode(clientSession), now)
+	consent, refusal := productUpdatesConsentFromArgs(preferencesSet, networkId, productUpdatesAddressNoMarketing(clientSession), now)
 	if refusal != "" {
 		result.Error = &model.AccountPreferencesSetError{Code: refusal}
 		result.Preferences = accountPreferences(clientSession)
@@ -473,8 +485,9 @@ const (
 //     "switched" answer or an operator's suppression);
 //   - the address is one a suppressed network mails, its login or an address
 //     it gave for product updates (model.ProductUpdatesEmailAddressSuppressed);
-//   - the consent's request came from a country the mail policy keeps every
-//     campaign from (no_marketing_countries), which would never mail it.
+//   - the consent's request came from an address in a country the mail
+//     policy keeps every campaign from (no_marketing_countries), which would
+//     never mail it: the bit the consent kept (ConsentNoMarketing).
 //
 // The consent stays on file, unconfirmed, so nothing is ever mailed to it.
 func productUpdatesConfirmationSuppression(ctx context.Context, row *model.ProductUpdatesEmail) string {
@@ -484,7 +497,7 @@ func productUpdatesConfirmationSuppression(ctx context.Context, row *model.Produ
 	if model.ProductUpdatesEmailAddressSuppressed(ctx, row.Email) {
 		return productUpdatesConfirmationSuppressedAddress
 	}
-	if model.Onboarding().MailPolicy().NoMarketing(row.ConsentIpCountry) {
+	if row.ConsentNoMarketing {
 		return productUpdatesConfirmationNoMarketingCountry
 	}
 	return ""
@@ -644,16 +657,16 @@ func RemoveProductUpdatesEmailFromListsPost(
 // syncProductUpdatesEmail makes Brevo's product-updates list match the
 // network's product-updates address: on it while the address is confirmed and
 // live and the network's product updates are on, its marketing is not
-// suppressed and its country gets marketing (the sign-up country the caller
-// read, and the country the consent came from: a network with no email login
-// often has no sign-up country); off it otherwise. An address that never
-// confirmed was never added.
+// suppressed and no kept outcome keeps it from marketing (the sign-up's, which
+// the caller read, and the consent's: a network with no email login often has
+// no sign-up country); off it otherwise. An address that never confirmed was
+// never added.
 func syncProductUpdatesEmail(clientSession *session.ClientSession, networkId server.Id, mailable bool) error {
 	row := model.GetLatestProductUpdatesEmail(clientSession.Ctx, networkId)
 	if row == nil || row.ConfirmTime == nil {
 		return nil
 	}
-	if model.Onboarding().MailPolicy().NoMarketing(row.ConsentIpCountry) {
+	if row.ConsentNoMarketing {
 		mailable = false
 	}
 	if mailable && row.Mailable() {

@@ -63,7 +63,7 @@ func TestPurchasePriceTierIgnoresTheClaimedCountry(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
 
-	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{Signup: "US"})
+	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{SignupPriceTier: model.PriceTierStandard})
 	tier := ResolvePurchasePriceTier(clientSession, "IN")
 	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
 	connect.AssertEqual(t, tier.Tier.YearlyUsd, 40.0)
@@ -80,7 +80,7 @@ func TestPurchasePriceTierIgnoresTheClaimedCountry(t *testing.T) {
 	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
 	connect.AssertEqual(t, tier.Evidence.ClaimedCountry, "IN")
 
-	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{Signup: "IN"})
+	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{SignupPriceTier: priceTierTestRegional})
 	tier = ResolvePurchasePriceTier(clientSession, "US")
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Tier.YearlyUsd, 4.0)
@@ -95,7 +95,7 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 
 	regional := func() *model.NetworkCountrySignals {
 		return &model.NetworkCountrySignals{
-			Signup:               "IN",
+			SignupPriceTier:      priceTierTestRegional,
 			ConnectionPriceTiers: []string{priceTierTestRegional},
 			Billing:              "IN",
 			Stores:               []string{"", "IN"},
@@ -120,7 +120,7 @@ func TestPurchasePriceTierRegionalOnlyWhenEverySignalAgrees(t *testing.T) {
 		standard  func(countries *model.NetworkCountrySignals)
 	}{
 		{name: "ip", ipCountry: "US", standard: func(countries *model.NetworkCountrySignals) {}},
-		{name: "signup", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) { countries.Signup = "DE" }},
+		{name: "signup", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) { countries.SignupPriceTier = model.PriceTierStandard }},
 		{name: "connection", ipCountry: "IN", standard: func(countries *model.NetworkCountrySignals) {
 			countries.ConnectionPriceTiers = append(countries.ConnectionPriceTiers, model.PriceTierStandard)
 		}},
@@ -156,7 +156,7 @@ func TestPurchasePriceTierWithoutASignalIsTheDefault(t *testing.T) {
 	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
 	connect.AssertEqual(t, tier.Source, PriceTierSourceDefault)
 
-	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{Signup: "BR", ConnectionPriceTiers: []string{""}})
+	priceTierTestSignals(t, "EU", &model.NetworkCountrySignals{SignupPriceTier: priceTierTestRegional, ConnectionPriceTiers: []string{""}})
 	tier = ResolvePurchasePriceTier(clientSession, "")
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Result().Estimate, false)
@@ -174,7 +174,7 @@ func TestPurchasePriceTierEvidenceKeepsNoAddressCountry(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
 
-	priceTierTestSignals(t, "BR", &model.NetworkCountrySignals{Signup: "IN", Billing: "AR", Stores: []string{"MX"}})
+	priceTierTestSignals(t, "BR", &model.NetworkCountrySignals{SignupPriceTier: priceTierTestRegional, Billing: "AR", Stores: []string{"MX"}})
 	tier := ResolvePurchasePriceTier(clientSession, "")
 	connect.AssertEqual(t, tier.Tier.Name, priceTierTestRegional)
 	connect.AssertEqual(t, tier.Source, PriceTierSourceSignals)
@@ -192,7 +192,7 @@ func TestPurchasePriceTierEvidenceKeepsNoAddressCountry(t *testing.T) {
 	})
 
 	// a standard address beside regional signals still prices standard
-	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{Signup: "IN", Billing: "AR"})
+	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{SignupPriceTier: priceTierTestRegional, Billing: "AR"})
 	tier = ResolvePurchasePriceTier(clientSession, "")
 	connect.AssertEqual(t, tier.Tier.Name, model.PriceTierStandard)
 	connect.AssertEqual(t, tier.Evidence.Signals, []*PriceTierSignal{
@@ -229,7 +229,7 @@ func TestPurchasePriceTierWithoutANetworkReadsTheAddressOnly(t *testing.T) {
 func TestPriceTierDisplayKeepsTheStorefront(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
-	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{Signup: "US"})
+	priceTierTestSignals(t, "US", &model.NetworkCountrySignals{SignupPriceTier: model.PriceTierStandard})
 
 	storefront := ResolvePriceTier(clientSession, "IND")
 	connect.AssertEqual(t, storefront.Tier.Name, priceTierTestRegional)
@@ -251,7 +251,7 @@ func TestPriceTierDisplayKeepsTheStorefront(t *testing.T) {
 func TestPriceTierEvidenceForTheRowAndForStripe(t *testing.T) {
 	priceTierTestTiers(t)
 	clientSession := solanaTestPaymentSession(server.NewId())
-	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{Signup: "IN", ConnectionPriceTiers: []string{priceTierTestRegional}})
+	priceTierTestSignals(t, "IN", &model.NetworkCountrySignals{SignupPriceTier: priceTierTestRegional, ConnectionPriceTiers: []string{priceTierTestRegional}})
 	tier := ResolvePurchasePriceTier(clientSession, "PK")
 
 	connect.AssertEqual(t, tier.Evidence.rowJson(), `{"tier":"regional","source":"signals","claimed_country":"PK","signals":[`+
@@ -262,7 +262,7 @@ func TestPriceTierEvidenceForTheRowAndForStripe(t *testing.T) {
 	connect.AssertEqual(t, (*PriceTierEvidence)(nil).rowJson(), "")
 
 	every := &model.NetworkCountrySignals{
-		Signup:               "US",
+		SignupPriceTier:      model.PriceTierStandard,
 		ConnectionPriceTiers: []string{priceTierTestRegional, model.PriceTierStandard},
 		Billing:              "GB",
 		Stores:               []string{"DE", "IN"},

@@ -696,11 +696,11 @@ func WriteServerEvent(clientSession *session.ClientSession, networkId server.Id,
 
 // WriteServerEventWithContext is WriteServerEvent for callers that have no
 // client session (store notification handlers, the nightly rollup). The tier is
-// taken from the network's onboarding row when there is one.
+// the one the network's onboarding row kept when there is one.
 func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string) bool {
 	tier := ""
-	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.Country != "" {
-		tier = model.Pro().PriceTierForCountry(row.Country).Name
+	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.PriceTier != "" {
+		tier = row.PriceTier
 		if platform == "" {
 			platform = row.Platform
 		}

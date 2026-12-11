@@ -1,9 +1,10 @@
 package model
 
-// GetNetworkCountrySignals against the database: a network's sign-up,
-// billing and store countries, and the price tiers the latest connections of
-// its newest active devices qualified for, each once, in one read. Needs the
-// test database (server.DefaultTestEnv).
+// GetNetworkCountrySignals against the database: the price tier a network's
+// sign-up kept (never its country), its billing and store countries, and the
+// price tiers the latest connections of its newest active devices qualified
+// for, each once, in one read. Needs the test database
+// (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -32,10 +33,12 @@ func TestGetNetworkCountrySignals(t *testing.T) {
 			ConnectionPriceTiers: []string{},
 		})
 
+		indiaOutcomes, indiaTier := MailOutcomesForCountry("IN")
 		connect.AssertEqual(t, CreateNetworkOnboarding(ctx, &NetworkOnboarding{
 			NetworkId: networkId,
 			CreatedAt: server.NowUtc(),
-			Country:   "IN",
+			Outcomes:  indiaOutcomes,
+			PriceTier: indiaTier,
 		}), true)
 		connect.AssertEqual(t, CreateStripeCustomerForNetwork(ctx, networkId, "cus_countrysignals"), nil)
 		connect.AssertEqual(t, SetStripeCustomerBillingCountry(ctx, "cus_countrysignals", "br"), true)
@@ -86,7 +89,7 @@ func TestGetNetworkCountrySignals(t *testing.T) {
 		exec(`UPDATE network_client SET active = false WHERE client_id = $1`, inactive)
 
 		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 32), &NetworkCountrySignals{
-			Signup:               "IN",
+			SignupPriceTier:      indiaTier,
 			Billing:              "BR",
 			Stores:               []string{"DE", "PH"},
 			ConnectionPriceTiers: []string{"regional", "standard"},
@@ -103,5 +106,12 @@ func TestGetNetworkCountrySignals(t *testing.T) {
 		// a device's next connect overwrites its tier: only its latest counts
 		exec(`UPDATE network_client SET price_tier = 'standard' WHERE client_id = $1`, parent)
 		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, networkId, 2).ConnectionPriceTiers, []string{"standard"})
+
+		// a sign-up row the release before wrote keeps the country and no
+		// tier: its signal is the tier of the country, until the country is
+		// replaced
+		legacyNetworkId := server.NewId()
+		exec(`INSERT INTO network_onboarding (network_id, created_at, email, country) VALUES ($1, $2, true, 'IN')`, legacyNetworkId, server.NowUtc())
+		connect.AssertEqual(t, GetNetworkCountrySignals(ctx, legacyNetworkId, 32).SignupPriceTier, indiaTier)
 	})
 }

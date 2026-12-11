@@ -103,11 +103,12 @@ func TestOnboardingCampaignSweepReschedulesLostSteps(t *testing.T) {
 			model.Testing_CreateNetwork(ctx, networkId, "synthetic-sweep-"+name+"-"+networkId.String(), server.NewId())
 			due := now.Add(-dueAgo)
 			if !model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
-				NetworkId: networkId, CreatedAt: now.Add(-createdAgo), Email: true, TimeZone: "UTC",
+				NetworkId: networkId, CreatedAt: now.Add(-createdAgo), Email: true,
 				NextStep: step, NextSendAt: &due,
 			}) {
 				tb.Fatal("fixture row not created", name)
 			}
+			testingReportUtcMailZone(tb, ctx, networkId)
 			return networkId
 		}
 		recentE1 := create("recent-e1", 2*24*time.Hour, onboarding.StepE1, 24*time.Hour)
