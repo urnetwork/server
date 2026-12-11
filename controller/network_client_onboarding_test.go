@@ -131,9 +131,11 @@ func TestRecordAuthNetworkClientOnboardingPersistsOnceAfterCallerCancellation(t 
 		if contextRow == nil {
 			t.Fatal("client-context fixture disappeared")
 		}
-		if contextRow.Locale != "en-US" || contextRow.Platform != "android" {
+		// the device's en-US is kept as the template locale it resolves to
+		// (owner decision 27, 2026-12-11)
+		if contextRow.Locale != "en" || contextRow.Platform != "android" {
 			t.Fatalf(
-				"canceled-parent client context = (%q, %q), want (en-US, android)",
+				"canceled-parent client context = (%q, %q), want (en, android)",
 				contextRow.Locale,
 				contextRow.Platform,
 			)

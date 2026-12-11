@@ -309,7 +309,8 @@ func TestAuthClientKeepsTheDeviceContextAfterOnboardingExits(t *testing.T) {
 	})
 }
 
-// A sign-up keeps the zone and the whole language list it reported, before
+// A sign-up keeps the zone and the whole language list it reported, each
+// language as the template locale it resolves to (Catalan has none), before
 // the enrollment that places E1, so E1 goes at the sign-up's time of day in
 // that zone; a sign-in keeps its own for the network its token names.
 func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
@@ -325,7 +326,7 @@ func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
 
 		recordNetworkCreateMailContextPostPrimary(result, &model.NetworkCreateArgs{TimeZone: "Europe/Madrid"}, createSession)
 		mailContext := model.GetNetworkMailContext(ctx, networkId)
-		if mailContext == nil || mailContext.TimeZone != "Europe/Madrid" || !slices.Equal(mailContext.Languages, []string{"ca-ES", "es", "en"}) {
+		if mailContext == nil || mailContext.TimeZone != "Europe/Madrid" || !slices.Equal(mailContext.Languages, []string{"es", "en"}) {
 			t.Fatalf("sign-up mail context %+v", mailContext)
 		}
 		enrollNetworkCreateOnboardingPostPrimary(result, createSession)
@@ -348,7 +349,7 @@ func TestSignUpAndSignInKeepTheMailContext(t *testing.T) {
 		token := session.NewByJwt(networkId, userId, "synthetic-mail-context-signup", false, false).Testing_Sign()
 		recordSignInMailContext(signInSession, token, "Asia/Tokyo", []string{"ja-JP"})
 		mailContext = model.GetNetworkMailContext(ctx, networkId)
-		if mailContext.TimeZone != "Asia/Tokyo" || !slices.Equal(mailContext.Languages, []string{"ja-JP"}) {
+		if mailContext.TimeZone != "Asia/Tokyo" || !slices.Equal(mailContext.Languages, []string{"ja"}) {
 			t.Errorf("sign-in mail context %+v", mailContext)
 		}
 		otherId := server.NewId()

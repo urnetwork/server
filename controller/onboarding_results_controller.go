@@ -194,9 +194,12 @@ type OnboardingResultsRollupResult struct {
 	ReplacedPurchaseCountries int64 `json:"replaced_purchase_countries"`
 	// the purchases whose price tier evidence lost the countries it kept
 	// (model.ReplaceKeptPriceTierEvidenceCountries)
-	ReplacedPriceTierEvidence int64   `json:"replaced_price_tier_evidence"`
-	DurationSeconds           float64 `json:"duration_seconds"`
-	ExperimentsFound          int     `json:"experiments_found"`
+	ReplacedPriceTierEvidence int64 `json:"replaced_price_tier_evidence"`
+	// the language lists and locales that kept more than their template
+	// locales (ReplaceKeptMailLanguages)
+	ReplacedMailLanguages int64   `json:"replaced_mail_languages"`
+	DurationSeconds       float64 `json:"duration_seconds"`
+	ExperimentsFound      int     `json:"experiments_found"`
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
@@ -280,6 +283,10 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	// the release before, which writes them, is gone; the tiers stay (owner
 	// decision 25, 2026-12-11)
 	result.ReplacedPriceTierEvidence = model.ReplaceKeptPriceTierEvidenceCountriesAfterTheMigration(ctx)
+	// and the languages the mail programs kept, each only as the template
+	// locale it resolves to (owner decision 27, 2026-12-11), before the
+	// cohort reads the rows' locales
+	result.ReplacedMailLanguages = ReplaceKeptMailLanguages(ctx)
 
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))

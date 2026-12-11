@@ -34,7 +34,10 @@ type NetworkOnboarding struct {
 	// Mac from the direct-download Mac. "" when unknown, as for a browser
 	// sign-up and every app from before the apps reported it.
 	Distribution string
-	Locale       string
+	// the template locale the sign-up's first browser language, or a
+	// device's locale, resolved to, "" for none; never the reported tag
+	// (controller.onboardingTemplateLocale; owner decision 27, 2026-12-11)
+	Locale string
 	// The mail policy's outcomes for the sign-up address's country, read once
 	// at sign-up, and the price tier that country resolved to then: what the
 	// row keeps in place of the country and the zone (owner, 2026-12-10:

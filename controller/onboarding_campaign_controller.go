@@ -184,7 +184,9 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		Email:        hasEmail,
 		Platform:     platform,
 		Distribution: distribution,
-		Locale:       localeFromSession(clientSession),
+		// the template locale the browser's first language resolves to,
+		// never the tag (owner decision 27, 2026-12-11)
+		Locale: onboardingTemplateLocale(localeFromSession(clientSession), cfg.EffectiveMailLanguageSettings()),
 	}
 	// the mail policy's outcomes for the sign-up address's country and the
 	// tier it resolves to, read once here: the row keeps them, never the
@@ -334,16 +336,18 @@ func onboardingMailReader(ctx context.Context, row *model.NetworkOnboarding) mai
 }
 
 // RecordOnboardingClientContext stores what a device reports on auth-client:
-// its locale, and platform with its app's distribution. Its zone is kept in
-// the network's mail context (RecordNetworkMailContext), never on the row.
-// Cheap updates, only while the sequence runs, never fail the caller.
+// its locale, as the template locale it resolves to (a locale no template
+// serves leaves the row's), and platform with its app's distribution. Its
+// zone is kept in the network's mail context (RecordNetworkMailContext),
+// never on the row. Cheap updates, only while the sequence runs, never fail
+// the caller.
 func RecordOnboardingClientContext(clientSession *session.ClientSession, networkId server.Id, locale string, deviceSpec string) {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]client context failed for network %s: %v\n", networkId, r)
 		}
 	}()
-	if l := normalizeLocale(locale); l != "" {
+	if l := onboardingTemplateLocale(locale, model.Onboarding().EffectiveMailLanguageSettings()); l != "" {
 		model.SetNetworkOnboardingLocale(clientSession.Ctx, networkId, l)
 	}
 	if p, d := devicePlatform(clientSession, deviceSpec); p != "" {
@@ -1254,10 +1258,12 @@ type brevoContactUpsertArgs struct {
 var brevoContactAttributesEnsured sync.Once
 
 // brevoUpsertOnboardingContact creates or updates the Brevo contact with the
-// attributes the campaign's segments use. Creates the attributes once per
-// process (idempotent against the account). No zone is sent: the row keeps
-// none (owner, 2026-12-10), and a contact created before keeps the
-// CONTACT_TIMEZONE it was given then.
+// attributes the campaign's segments use (brevoOnboardingContactAttributes).
+// Creates the attributes once per process (idempotent against the account).
+// No zone is sent: the row keeps none (owner, 2026-12-10), and a contact
+// created before keeps the CONTACT_TIMEZONE it was given then; LOCALE is the
+// template locale of the row's locale (owner decision 27, 2026-12-11), and a
+// contact not updated since keeps the LOCALE it was given then.
 func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.NetworkOnboarding) error {
 	brevoContactAttributesEnsured.Do(func() {
 		for _, name := range []string{"EXT_ID", "PLATFORM", "LOCALE"} {
@@ -1284,11 +1290,7 @@ func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.
 	args := &brevoContactUpsertArgs{
 		Email:         email,
 		UpdateEnabled: true,
-		Attributes: map[string]string{
-			"EXT_ID":   row.NetworkId.String(),
-			"PLATFORM": row.Platform,
-			"LOCALE":   row.Locale,
-		},
+		Attributes:    brevoOnboardingContactAttributes(row),
 	}
 	status, r, err := server.HttpPostWithStatus[brevoContactResult](
 		ctx,

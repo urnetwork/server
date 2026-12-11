@@ -14,8 +14,10 @@ package controller
 // Writing: every auth-client, sign-up and sign-in records what it reports in
 // the network's durable mail context (model.NetworkMailContext), whatever the
 // onboarding state: the device's zone, its ordered language list (the
-// client's list or locale, then a browser's whole Accept-Language), and the
-// app build it names. Only the latest values are kept.
+// client's list or locale, then a browser's whole Accept-Language), each
+// language only as the template locale it resolves to
+// (mail_template_locale.go), and the app build it names. Only the latest
+// values are kept.
 //
 // Reading, at send time (resolveMailReader), each step only when the one
 // before gave nothing usable:
@@ -104,9 +106,10 @@ func mailReportClient(clientSession *session.ClientSession, deviceSpec string) *
 }
 
 // RecordNetworkMailContext keeps what a request reported for the network:
-// its zone (usableReportedTimeZone), its languages (mailReportLanguages) and
-// the app build it names. Called by auth-client, sign-up and sign-in, after
-// the network's own write committed. Never fails the caller.
+// its zone (usableReportedTimeZone), its languages (mailReportLanguages) as
+// the template locales they resolve to (mailTemplateLanguages), and the app
+// build it names. Called by auth-client, sign-up and sign-in, after the
+// network's own write committed. Never fails the caller.
 func RecordNetworkMailContext(
 	clientSession *session.ClientSession,
 	networkId server.Id,
@@ -125,9 +128,12 @@ func RecordNetworkMailContext(
 	}
 	settings := onboarding.DefaultMailContextSettings()
 	report := &model.NetworkMailContextReport{
-		TimeZone:  usableReportedTimeZone(timeZone),
-		Languages: mailReportLanguages(clientSession, locales, locale, settings),
-		Client:    mailReportClient(clientSession, deviceSpec),
+		TimeZone: usableReportedTimeZone(timeZone),
+		Languages: mailTemplateLanguages(
+			mailReportLanguages(clientSession, locales, locale, settings),
+			model.Onboarding().EffectiveMailLanguageSettings(),
+		),
+		Client: mailReportClient(clientSession, deviceSpec),
 	}
 	model.RecordNetworkMailContext(clientSession.Ctx, networkId, report, server.NowUtc(), settings)
 }
