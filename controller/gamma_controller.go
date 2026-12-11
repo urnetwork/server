@@ -532,8 +532,49 @@ func gammaOtherProRenews(clientSession *session.ClientSession) bool {
 	return stripeNetworkHasBillingSubscription(clientSession)
 }
 
-// CreateGammaPaymentIntent answers POST /pay/gamma/intent.
+// CreateGammaPaymentIntent answers POST /pay/gamma/intent. A purchase's
+// answer is recorded in the transaction that writes it (gammaPurchaseStart.issue),
+// and a refusal is recorded in a transaction of its own before it is
+// answered, both only while the request still holds its key: a copy that
+// stalled past its claim's time while the client's repeat took the key over
+// and bought rolls back and fails with errGammaIdempotencyTakenOver instead of
+// answering a refusal its client would take as the operation's answer, though
+// the purchase was made (owner decision, 2026-12-11). A request without a key
+// records nothing.
 func CreateGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession *session.ClientSession) (*GammaPaymentIntentResult, error) {
+	result, err := createGammaPaymentIntent(args, clientSession)
+	if err != nil || result == nil || result.Error == nil {
+		return result, err
+	}
+	if _, keyed := router.IdempotencyProviderKey(clientSession.Ctx); !keyed {
+		return result, nil
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		return nil, err
+	}
+	var recordErr error
+	server.HandleError(func() {
+		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+			if !router.IdempotencyRecordInTx(clientSession.Ctx, tx, http.StatusOK, body) {
+				server.Raise(errGammaIdempotencyTakenOver)
+			}
+		})
+	}, func(err error) {
+		recordErr = err
+	})
+	if recordErr != nil {
+		if errors.Is(recordErr, errGammaIdempotencyTakenOver) {
+			if glog.V(1) {
+				glog.Infof("[gamma]a refusal was not answered: another copy of its request took its key over\n")
+			}
+		}
+		return nil, recordErr
+	}
+	return result, nil
+}
+
+func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession *session.ClientSession) (*GammaPaymentIntentResult, error) {
 	view, refusal := gammaPurchaseView(clientSession)
 	if refusal != nil {
 		return refusal, nil
