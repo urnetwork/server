@@ -1015,6 +1015,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.CryptoPaymentUnlink,
 			work.CryptoPaymentUnlinkPost,
 		),
+		task.NewTaskTargetWithPost(
+			work.CryptoPaymentUnlinkFinal,
+			work.CryptoPaymentUnlinkFinalPost,
+		),
 		// Pay with Gamma (controller/gamma_biller.go)
 		task.NewTaskTargetWithPost(
 			work.GammaBiller,
