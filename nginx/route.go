@@ -161,7 +161,9 @@ type RouteRateLimit struct {
 	// a lower value is raised to it.
 	IdentityBurst int `json:"identity_burst,omitempty"`
 	// Optional: how many times one address's limits a verified request's
-	// address ceiling is, at least 1 with the identity limit on
+	// address ceiling is, at least 1 with the identity limit on. The ceiling
+	// also sizes the front's own zone of the api's key lookups, GET /key/...,
+	// which carry no credential (limit.go).
 	IdentityAddressFactor int `json:"identity_address_factor,omitempty"`
 }
 

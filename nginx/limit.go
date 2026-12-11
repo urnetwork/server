@@ -72,6 +72,19 @@ package nginx
 // can't take the room of the others; the address as a whole is still bounded
 // by its ceiling.
 //
+// The api's public key lookups, GET /key/<client id> and its /history, carry
+// no credential: a client fetches both for every peer it opens a contract
+// with, about 32 at a post-quantum start, so a carrier's NAT address that
+// charged them to its shared zone admitted only a few starts at once. Where
+// the identity limit is on, the front gives them a route zone of its own,
+// with no route file entry (newLimitKeyLookupZone): per address, a bucket at
+// the ceiling's rate and burst and a cap of requests in flight at the
+// ceiling's net_connections, apart from the shared zone's and from the
+// address's cap, which other requests may fill. So the phones behind one
+// address can each look up their peers, and one address, a scraper's, is
+// held to the ceiling a verified address is held to. Where the identity limit
+// is off, they are charged to the shared zone, as before.
+//
 // State is bounded: idle state is swept once its buckets refill, and at
 // LimitSettings.MaxAddressStates the least recently used idle address state
 // makes room; identity state is bounded the same way by MaxIdentityStates.
@@ -174,18 +187,26 @@ func (self *limitInterface) identityEnabled() bool {
 }
 
 // A route zone: an exact path of one service whose request bucket replaces
-// the shared one there (route_rate_limits). Read-only once built; its
+// the shared one there (route_rate_limits), or the front's own zone of the
+// api's key lookups (newLimitKeyLookupZone). Read-only once built; its
 // address is its identity.
 type limitRouteZone struct {
 	serviceName string
-	// service-relative, as the route file writes it
+	// service-relative, as the route file writes it; for the key lookup
+	// zone, the prefix it matches
 	path string
 	// nginx's name for the zone (limitRouteZoneName), the refusal counter's
 	// zone label for the requests it charges
 	name string
-	// always positive: nginx refuses a zero rate
+	// always positive: nginx refuses a zero rate. Unused by the key lookup
+	// zone, which the interface's ceiling sizes.
 	milliRequestsPerSecond float64
 	burst                  int
+	// the key lookup zone: charged only where the identity limit is on, at
+	// the interface's ceiling, its rate, burst and net_connections, with its
+	// own count of requests in flight per address in place of the address's
+	// cap
+	keyLookup bool
 }
 
 // The route zone of one route file rule.
@@ -197,6 +218,40 @@ func newLimitRouteZone(serviceName string, routeRateLimit *RouteRateLimitRule) *
 		milliRequestsPerSecond: limitMilliRequestsPerSecond(routeRateLimit.RequestsPerMinute),
 		burst:                  routeRateLimit.Burst,
 	}
+}
+
+// The prefix of the api's public key lookups, GET /key/<client id> and GET
+// /key/<client id>/history (api/api.go), the api's only routes under it.
+const limitKeyLookupPrefix = "/key/"
+
+// The front's own route zone of the api service's key lookups (the file
+// header), with no route file entry: its label is route_<service>_key.
+func newLimitKeyLookupZone(serviceName string) *limitRouteZone {
+	return &limitRouteZone{
+		serviceName: serviceName,
+		path:        limitKeyLookupPrefix,
+		name:        limitRouteZoneName(serviceName, strings.TrimSuffix(limitKeyLookupPrefix, "/")),
+		keyLookup:   true,
+	}
+}
+
+// The rate and burst of the zone's bucket on an interface: its own, or the
+// interface's ceiling's for the key lookup zone.
+func (self *limitRouteZone) bucketLimits(limitInterface *limitInterface) (milliRequestsPerSecond float64, burst int) {
+	if self.keyLookup {
+		return limitInterface.ceilingMilliRequestsPerSecond, limitInterface.ceilingBurst
+	}
+	return self.milliRequestsPerSecond, self.burst
+}
+
+// The zone a request of a location with routeZone is charged to on the
+// interface: routeZone, or nil, the shared zone, for the key lookup zone
+// where the identity limit is off.
+func (self *limitInterface) chargedRouteZone(routeZone *limitRouteZone) *limitRouteZone {
+	if routeZone != nil && routeZone.keyLookup && !self.identityEnabled() {
+		return nil
+	}
+	return routeZone
 }
 
 // The zone label of a refusal under the interface's shared request zone,
@@ -631,6 +686,8 @@ type limitAddrState struct {
 	requestCount int
 	// requests in flight with an identity, under the ceiling's cap
 	identityRequestCount int
+	// requests in flight to the key lookup zone, under its own cap
+	keyLookupRequestCount int
 	// QUIC connections, by class
 	quicConnectionCounts [limitQuicClassCount]int
 }
@@ -649,7 +706,7 @@ func (self *limitAddrState) stateNode() *limitStateNode {
 
 // See limitState.
 func (self *limitAddrState) idleWithLock() bool {
-	if self.requestCount != 0 || self.identityRequestCount != 0 {
+	if self.requestCount != 0 || self.identityRequestCount != 0 || self.keyLookupRequestCount != 0 {
 		return false
 	}
 	for _, quicConnectionCount := range self.quicConnectionCounts {
@@ -669,7 +726,8 @@ func (self *limitAddrState) fullWithLock(nowMs int64) bool {
 		return false
 	}
 	for routeZone, routeBucket := range self.routeBuckets {
-		if routeBucket.remainingWithLock(routeZone.milliRequestsPerSecond, nowMs) > 0 {
+		milliRequestsPerSecond, _ := routeZone.bucketLimits(self.limitInterface)
+		if routeBucket.remainingWithLock(milliRequestsPerSecond, nowMs) > 0 {
 			return false
 		}
 	}
@@ -813,19 +871,23 @@ func (self *frontLimits) identityStateCount() int {
 // identity limit is charged to the identity limit instead (the file
 // header). A route zone's request is charged here by its address alone,
 // whatever identity is passed; one its address's cap refuses may still be
-// held under its identity (acquireRouteOverflow). An admitted request's
-// release must be called when the request ends; it is safe to call more
-// than once. A refused request gets a nil release, and wait, the time until
-// the refused bucket would admit it, or zero for a refusal of a cap or of
-// the state.
+// held under its identity (acquireRouteOverflow). The key lookup zone's is
+// held to its own cap instead, and where the identity limit is off it is
+// charged to the shared zone (limitInterface.chargedRouteZone). An admitted
+// request's release must be called when the request ends; it is safe to
+// call more than once. A refused request gets a nil release, and wait, the
+// time until the refused bucket would admit it, or zero for a refusal of a
+// cap or of the state.
 func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr netip.Addr, routeZone *limitRouteZone, identity LimitIdentity) (release func(), outcome limitOutcome, wait time.Duration) {
 	addr = normalizeLimitAddr(addr)
 	if limitInterface.excluded(addr) {
 		return func() {}, limitOutcomeAdmitted, 0
 	}
+	routeZone = limitInterface.chargedRouteZone(routeZone)
 	if routeZone != nil || !limitInterface.identityEnabled() {
 		identity = LimitIdentity{}
 	}
+	keyLookup := routeZone != nil && routeZone.keyLookup
 
 	var addrState *limitAddrState
 	var identityState *limitIdentityState
@@ -863,8 +925,9 @@ func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr net
 				}
 				addrState.routeBuckets[routeZone] = routeBucket
 			}
-			if !routeBucket.takeWithLock(routeZone.milliRequestsPerSecond, routeZone.burst, nowMs) {
-				wait = routeBucket.waitWithLock(routeZone.milliRequestsPerSecond, routeZone.burst, nowMs)
+			milliRequestsPerSecond, burst := routeZone.bucketLimits(limitInterface)
+			if !routeBucket.takeWithLock(milliRequestsPerSecond, burst, nowMs) {
+				wait = routeBucket.waitWithLock(milliRequestsPerSecond, burst, nowMs)
 				return limitOutcomeRouteRefused
 			}
 		} else if !addrState.sharedBucket.takeWithLock(limitInterface.milliRequestsPerSecond, limitInterface.burst, nowMs) {
@@ -872,6 +935,16 @@ func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr net
 			return limitOutcomeRequestRefused
 		}
 
+		if keyLookup {
+			// its own cap, the ceiling's, which the address's other requests
+			// in flight never fill
+			if 0 < limitInterface.ceilingNetConnections && limitInterface.ceilingNetConnections <= addrState.keyLookupRequestCount {
+				return limitOutcomeConcurrencyRefused
+			}
+			addrState.keyLookupRequestCount += 1
+			self.addrStates.removeIdleWithLock(addrState)
+			return limitOutcomeAdmitted
+		}
 		if 0 < limitInterface.netConnections && limitInterface.netConnections <= addrState.requestCount {
 			return limitOutcomeConcurrencyRefused
 		}
@@ -895,8 +968,12 @@ func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr net
 		releaseOnce.Do(func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
-			addrState.requestCount -= 1
-			if addrState.requestCount < 0 {
+			if keyLookup {
+				addrState.keyLookupRequestCount -= 1
+			} else {
+				addrState.requestCount -= 1
+			}
+			if addrState.requestCount < 0 || addrState.keyLookupRequestCount < 0 {
 				panic("lbalt: limit request count became negative")
 			}
 			now := self.now()
