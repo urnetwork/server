@@ -11,10 +11,12 @@
 //     live assignment keeps (a provider's place), until the device's next set
 //     rewrites the row. A device row that kept a single country its live
 //     exit is in becomes best available with this set, so the device reads,
-//     rotates and sets as it did; a device row without a live exit becomes
-//     best available alone, as nothing reads it before the next set. A
-//     device that picked the country is rewritten alike and is served the
-//     same, as the rows cannot be told apart.
+//     rotates and sets as it did, and so does one whose live exit is in
+//     another country, placed by that country, so no row keeps a caller's
+//     country (owner decision 25, 2026-12-11); a device row without a live
+//     exit becomes best available alone, as nothing reads it before the next
+//     set. A device that picked the country is rewritten alike, as the rows
+//     cannot be told apart, and is served its exit's country.
 //
 // The column is NOT NULL with a constant default, so PostgreSQL adds it in the
 // catalog without rewriting the table, under a two-second lock bound, safe to

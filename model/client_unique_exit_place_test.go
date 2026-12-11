@@ -5,8 +5,9 @@ package model
 // provide keeps no location), is rewritten after the deploy to best available
 // placed by its exit's country (ReplaceKeptExitCountries): the row keeps no
 // country, and the device reads its exit, rotates it and sets it against the
-// kept country as before, until its next set rewrites the row. Needs the test
-// database (server.DefaultTestEnv).
+// kept country as before, until its next set rewrites the row; a row whose
+// exit is in another country is placed by the exit's (owner decision 25,
+// 2026-12-11). Needs the test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -94,25 +95,93 @@ func TestKeptExitCountryIsReplacedAndServedFromTheExit(t *testing.T) {
 	})
 }
 
-// Only a device's row that kept a single country is rewritten: a hosted
-// proxy's pick, a device's city and a device's best available are left as
-// they are, a row whose live exit is in another country is left too, and a
-// row without a live exit becomes best available alone.
-func TestKeptExitCountryRewriteLeavesOtherRows(t *testing.T) {
+// A device's row that kept a country its live exit is not in is placed by
+// the exit's country too, so no row keeps a caller's country (owner decision
+// 25, 2026-12-11): the device reads its exit in the exit's country, rotates
+// there rather than in the kept country or its caller's, and a set of that
+// country keeps the exit. A device that picked the kept country is served
+// alike, as the rows cannot be told apart: accepted.
+func TestKeptExitCountryElsewhereIsPlacedByItsExit(t *testing.T) {
 	server.UseIpOverrideForTest(t, netip.MustParseAddr(bestAvailableExitTestDeCaller), server.IpInfo{Country: "Germany", CountryCode: "de"})
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer server.Config.PushSimpleResource(ProviderEgressSitesResourceName, []byte(bestAvailableTestQualityprobeYml))()
 		de, us := bestAvailableExitTestCountries(t, ctx)
+		var providers []*testExitProvider
+		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
+		draws := &bestAvailableExitTestDraws{}
+		defer Testing_SetUniqueExitCandidateSource(draws.source(func() []*testExitProvider { return providers }))()
+		now := server.NowUtc().Truncate(time.Minute).Add(time.Minute)
+		defer Testing_SetUniqueExitRotateNow(func() time.Time { return now })()
+		providers = bestAvailableExitTestProviders(ctx, "us", "198.51.100.90", "198.51.100.91", "198.51.100.92", "198.51.100.93")
+		networkId, _ := testUniqueExitProNetwork(ctx)
+		clientId, deviceSession := testClientExitDevice(ctx, networkId)
+		deviceSession.ClientAddress = bestAvailableExitTestDeCaller + ":443"
+		unitedStates := []*ProviderSpec{{LocationId: &us}}
+		bestAvailable := []*ProviderSpec{{BestAvailable: true}}
+
+		// the row the release before kept for a caller in Germany, with its
+		// exit in the US
+		set, err := SetClientExit(&ClientExitArgs{LocationId: &us}, deviceSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, set.Error == nil, true)
+		connect.AssertEqual(t, set.Exit.CountryCode, "us")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE proxy_unique_exit SET specs_json = $2 WHERE proxy_client_id = $1`, clientId, `[{"location_id":"`+de.String()+`"}]`))
+		})
+
+		connect.AssertEqual(t, ReplaceKeptExitCountries(ctx), int64(1))
+		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, clientId), bestAvailable)
+		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, clientId), true)
+		// once is enough
+		connect.AssertEqual(t, ReplaceKeptExitCountries(ctx), int64(0))
+
+		// the device reads its exit as it was, placed in the US
+		read, err := GetClientExit(deviceSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, read.Exit.ExitId, set.Exit.ExitId)
+		connect.AssertEqual(t, read.Exit.LocationId != nil && *read.Exit.LocationId == us, true)
+
+		// a rotate from Germany draws in the US
+		rotated, err := RotateClientExit(&ClientExitRotateArgs{}, deviceSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, rotated.Error == nil, true)
+		connect.AssertEqual(t, rotated.Exit.ExitId != set.Exit.ExitId, true)
+		connect.AssertEqual(t, draws.last(t), unitedStates)
+		connect.AssertEqual(t, rotated.Exit.LocationId != nil && *rotated.Exit.LocationId == us, true)
+		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, clientId), bestAvailable)
+		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, clientId), true)
+
+		// a set of the US keeps the exit, and the row keeps the pick from now
+		// on
+		now = now.Add(time.Second)
+		picked, err := SetClientExit(&ClientExitArgs{LocationId: &us}, deviceSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, picked.Error == nil, true)
+		connect.AssertEqual(t, picked.Exit.ExitId, rotated.Exit.ExitId)
+		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, clientId), unitedStates)
+		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, clientId), false)
+	})
+}
+
+// Only a device's row that kept a single country is rewritten: a hosted
+// proxy's pick, a device's city and a device's best available are left as
+// they are, a row whose live exit's assignment names no country is left too,
+// as its exit cannot place it, and a row without a live exit becomes best
+// available alone.
+func TestKeptExitCountryRewriteLeavesOtherRows(t *testing.T) {
+	server.UseIpOverrideForTest(t, netip.MustParseAddr(bestAvailableExitTestDeCaller), server.IpInfo{Country: "Germany", CountryCode: "de"})
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer server.Config.PushSimpleResource(ProviderEgressSitesResourceName, []byte(bestAvailableTestQualityprobeYml))()
+		de, _ := bestAvailableExitTestCountries(t, ctx)
 		hamburg := &Location{LocationType: LocationTypeCity, City: "Hamburg", Region: "Hamburg", Country: "Germany", CountryCode: "de"}
 		CreateLocation(ctx, hamburg)
 		var providers []*testExitProvider
 		defer testUniqueExitEnv(t, func() []*testExitProvider { return providers })()
 		now := server.NowUtc().Truncate(time.Minute).Add(time.Minute)
 		defer Testing_SetUniqueExitRotateNow(func() time.Time { return now })()
-		germanProviders := bestAvailableExitTestProviders(ctx, "de", "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.83", "198.51.100.84")
-		usProviders := bestAvailableExitTestProviders(ctx, "us", "198.51.100.85", "198.51.100.86")
-		providers = germanProviders
+		providers = bestAvailableExitTestProviders(ctx, "de", "198.51.100.80", "198.51.100.81", "198.51.100.82", "198.51.100.83", "198.51.100.84")
 		networkId, _ := testUniqueExitProNetwork(ctx)
 		germany := []*ProviderSpec{{LocationId: &de}}
 		bestAvailable := []*ProviderSpec{{BestAvailable: true}}
@@ -139,10 +208,10 @@ func TestKeptExitCountryRewriteLeavesOtherRows(t *testing.T) {
 		// a hosted proxy's pick of Germany, with its exit there
 		hosted := device(&ClientExitArgs{LocationId: &de})
 		exec(`INSERT INTO proxy_device_config (proxy_id, client_id, instance_id, config_json) VALUES ($1, $2, $3, '{}')`, server.NewId(), hosted, server.NewId())
-		// a row that kept Germany with its exit in the US
-		providers = usProviders
-		elsewhere := device(&ClientExitArgs{LocationId: &us})
-		exec(`UPDATE proxy_unique_exit SET specs_json = $2 WHERE proxy_client_id = $1`, elsewhere, `[{"location_id":"`+de.String()+`"}]`)
+		// a row that kept Germany whose live exit's assignment names no
+		// country
+		nowhere := device(&ClientExitArgs{LocationId: &de})
+		exec(`UPDATE proxy_exit_assignment SET country_code = '' WHERE proxy_client_id = $1 AND state IN ('pending', 'active', 'replacing')`, nowhere)
 
 		connect.AssertEqual(t, ReplaceKeptExitCountries(ctx), int64(1))
 		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, released), bestAvailable)
@@ -152,7 +221,7 @@ func TestKeptExitCountryRewriteLeavesOtherRows(t *testing.T) {
 		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, best), false)
 		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, hosted), germany)
 		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, hosted), false)
-		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, elsewhere), germany)
-		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, elsewhere), false)
+		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, nowhere), germany)
+		connect.AssertEqual(t, keptExitCountryTestMarked(t, ctx, nowhere), false)
 	})
 }

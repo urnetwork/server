@@ -9,7 +9,10 @@ package model
 // rewrite makes every such row best available, placed by its exit's country
 // (proxy_unique_exit.specs_in_exit_country), which the device reads, rotates
 // in and sets against as it did the kept country until its next set rewrites
-// the row (client_unique_exit_model.go clientExitKeptSpecs).
+// the row (client_unique_exit_model.go clientExitKeptSpecs). A row whose
+// live exit is in another country than the kept one is placed by its exit's
+// country too, so no row keeps a caller's country (owner decision 25,
+// 2026-12-11): a device that picked the kept country keeps its exit's.
 //
 // It reads and writes the rows with SQL of its own, so it does not depend on
 // how the api reads them.
@@ -29,14 +32,15 @@ const replaceKeptExitCountriesBatchSize = 1000
 
 // ReplaceKeptExitCountries rewrites every device's unique-exit row that kept a
 // single country as what its exit is drawn from to best available: a row
-// whose live exit is in that country is placed by its exit's country; a row
-// without a live exit, which nothing reads before the device's next set, is
-// best available alone. A device that picked the country is rewritten alike
-// and served the same, as the rows cannot be told apart. A row whose live
-// exit is in another country, or whose country has no location, is left as
-// it is and counted in the log: none is expected, as an exit is drawn in its
-// row's country. A hosted proxy's row is the customer's pick, never a
-// caller's, and is left as it is.
+// with a live exit is placed by its exit's country, the kept country or
+// another; a row without a live exit, which nothing reads before the device's
+// next set, is best available alone. A device that picked the country is
+// rewritten alike, as the rows cannot be told apart, and is served its
+// exit's country: the kept one, or for an exit elsewhere the exit's (owner
+// decision 25, 2026-12-11: accepted), whose rows the log counts. A row whose
+// live exit's assignment names no country with a location is left as it is
+// and counted in the log: it cannot be placed by its exit. A hosted proxy's
+// row is the customer's pick, never a caller's, and is left as it is.
 //
 // Run after the deploy, when no service of the release before runs: that
 // release reads best available as its caller's country or the US, so it would
@@ -45,12 +49,15 @@ const replaceKeptExitCountriesBatchSize = 1000
 // batches, and each is rewritten only if it still keeps what was read.
 // Returns how many rows it rewrote.
 func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
+	countryLocationIds := countryCodeLocationIds()
 	countryCodes := map[server.Id]string{}
-	for countryCode, locationId := range countryCodeLocationIds() {
+	for countryCode, locationId := range countryLocationIds {
 		countryCodes[locationId] = countryCode
 	}
 	bestAvailableJson, err := json.Marshal([]*ProviderSpec{{BestAvailable: true}})
 	server.Raise(err)
+	// the rows placed by an exit in another country than the kept one
+	elsewhereCount := int64(0)
 	leftCount := 0
 	lastClientId := server.Id{}
 	for {
@@ -99,11 +106,13 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 		lastClientId = rows[len(rows)-1].clientId
 
 		batchCount := int64(0)
+		batchElsewhereCount := int64(0)
 		batchLeftCount := 0
 		server.Tx(ctx, func(tx server.PgTx) {
 			// the tx is retried on transient errors: count only the attempt
 			// that commits
 			batchCount = 0
+			batchElsewhereCount = 0
 			batchLeftCount = 0
 			for _, row := range rows {
 				specs := []*ProviderSpec{}
@@ -119,6 +128,11 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 					// a region or a city, which best available never kept
 					continue
 				}
+				exitCountryCode := ""
+				if row.exitCountryCode != nil {
+					exitCountryCode = strings.ToLower(strings.TrimSpace(*row.exitCountryCode))
+				}
+				_, exitPlaced := countryLocationIds[exitCountryCode]
 				switch {
 				case row.exitCountryCode == nil:
 					tag := server.RaisePgResult(tx.Exec(
@@ -142,7 +156,9 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 						string(bestAvailableJson),
 					))
 					batchCount += tag.RowsAffected()
-				case strings.ToLower(strings.TrimSpace(*row.exitCountryCode)) == countryCode:
+				case exitPlaced:
+					// the kept country, or another the exit is in (owner
+					// decision 25, 2026-12-11)
 					tag := server.RaisePgResult(tx.Exec(
 						ctx,
 						`
@@ -165,19 +181,25 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 						row.clientId,
 						row.specsJson,
 						string(bestAvailableJson),
-						countryCode,
+						exitCountryCode,
 					))
 					batchCount += tag.RowsAffected()
+					if exitCountryCode != countryCode {
+						batchElsewhereCount += tag.RowsAffected()
+					}
 				default:
+					// an exit whose assignment names no country with a
+					// location, which cannot place the row
 					batchLeftCount += 1
 				}
 			}
 		}, server.TxReadCommitted)
 		replacedCount += batchCount
+		elsewhereCount += batchElsewhereCount
 		leftCount += batchLeftCount
 	}
 	if 0 < replacedCount || 0 < leftCount {
-		glog.Infof("[upe]replaced the kept countries of %d device exits; left %d whose exit is in another country\n", replacedCount, leftCount)
+		glog.Infof("[upe]replaced the kept countries of %d device exits, %d of them placed by an exit in another country than the kept one; left %d whose exit has no country with a location\n", replacedCount, elsewhereCount, leftCount)
 	}
 	return
 }
