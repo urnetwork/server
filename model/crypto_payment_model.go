@@ -2824,7 +2824,11 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 		CryptoPaymentPurchaseEventId(row.intentId),
 		keys.CodePurchaseEventId(),
 	))
-	unlinkCryptoGiftOrderInTx(tx, ctx, row.intentId, keys, credited)
+	// an order paid by an invoice whose refund code was shown is unlinked at
+	// its credit, when its cards are owed to its buyer's address; any other
+	// paid order is unlinked 30 days after its credit, its cards long sent,
+	// and forgets the address as before refund codes
+	unlinkCryptoGiftOrderInTx(tx, ctx, row.intentId, keys, credited && row.refundSecret != nil)
 	// the events name the invoice, one of its receipts' transactions, or a
 	// USDC invoice's reference and signature (a USDC invoice has no receipts)
 	evidence := []string{row.intentId.String()}
@@ -3117,12 +3121,13 @@ func cryptoGiftInvoiceHeldSql(alias string) string {
 // purchase event base, so it still finds its codes (GetGiftOrderCodes); like
 // an invoice's data code, they lose their purchase record and email. The
 // codes are matched by their exact purchase event ids, the unique key.
-// Nothing for an invoice no gift order names. A credited invoice's order
-// keeps its buyer's address: its cards are owed to it from the credit on. A
-// Gamma intent's order is unlinked the same way, to a random base
+// Nothing for an invoice no gift order names. keepBuyerEmail: the order keeps
+// its buyer's address, its cards owed to it from the credit on (an invoice
+// unlinked at its credit); else it is blanked unless a friend's email is still
+// owed. A Gamma intent's order is unlinked the same way, to a random base
 // (unlinkGiftOrderPaymentInTx, UnlinkGammaGiftOrders).
-func unlinkCryptoGiftOrderInTx(tx server.PgTx, ctx context.Context, intentId server.Id, keys *CryptoUnlinkKeys, credited bool) {
-	unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderCryptoLink, intentId, keys.GiftPurchaseEventBase(), !credited)
+func unlinkCryptoGiftOrderInTx(tx server.PgTx, ctx context.Context, intentId server.Id, keys *CryptoUnlinkKeys, keepBuyerEmail bool) {
+	unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderCryptoLink, intentId, keys.GiftPurchaseEventBase(), !keepBuyerEmail)
 }
 
 // CryptoUnlinkedSolTransactionPrefix starts the transaction id the 30-day

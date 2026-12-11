@@ -222,17 +222,16 @@ func giftCryptoTestVoided(ctx context.Context, giftOrderId server.Id) []bool {
 	return voided
 }
 
-// The credit forgets a paid gift order's invoice everywhere, in its own
-// transaction: the order loses the invoice's id and takes a fresh purchase
-// event base, and its codes move under it and lose their purchase record and
-// email. The order still finds its codes, and they still redeem. Nothing else
-// of the order ties it to the invoice: its times and its codes' made times
-// become their day (a void code stays void; its listing, checks and redeem
-// windows read the same), and it loses its referrer (its codes keep theirs).
-// Its buyer's email, which its cards are owed to, stays until the delivery or
-// the gift retention blanks it, once no friend's email is still owed. An order
-// never paid loses the invoice's id, and its buyer's email, 30 days after it
-// was made. A late payment to an unlinked gift invoice has nowhere to go.
+// The 30-day retention unlink forgets a paid gift order's invoice everywhere:
+// the order loses the invoice's id and takes a fresh purchase event base, and
+// its codes move under it and lose their purchase record and email. The order
+// still finds its codes, and they still redeem. Nothing else of the order ties
+// it to the invoice: its times and its codes' made and voided times become
+// their day (a void code stays void; its listing, checks and redeem windows
+// read the same), it loses its referrer (its codes keep theirs), and its
+// buyer's email is blanked, unless a friend's email is still owed, whose
+// reply-to it is, until none is. An order never paid loses the invoice's id
+// too. A late payment to an unlinked gift invoice has nowhere to go.
 func TestGiftCryptoOrderUnlink(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -265,13 +264,11 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 		pendingIntent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, nil, giftCryptoItem, float64(unitPriceCents)/100, 922)
 		connect.AssertEqual(t, model.SetGiftOrderCryptoIntentId(ctx, pending.GiftOrderId, pendingIntent.IntentId), nil)
 
-		// unlinked at their credits; the open invoice stays linked within its
-		// 30 days
+		// within the window, nothing is unlinked
 		result, err := RunCryptoPaymentUnlink(taskSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Unlinked, 0)
-		connect.AssertEqual(t, model.GetGiftOrderIdForCryptoIntent(ctx, paid.intent.IntentId), (*server.Id)(nil))
-		connect.AssertEqual(t, *model.GetGiftOrderIdForCryptoIntent(ctx, pendingIntent.IntentId), pending.GiftOrderId)
+		connect.AssertEqual(t, *model.GetGiftOrderIdForCryptoIntent(ctx, paid.intent.IntentId), paid.order.GiftOrderId)
 
 		// the paid order's third code was voided, to the microsecond; what
 		// reads its codes, as it reads them before the unlink
@@ -287,10 +284,13 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 		}
 		connect.AssertEqual(t, checkedBefore[2].Status, model.GiftCodeStatusVoided)
 
+		for _, intentId := range []server.Id{paid.intent.IntentId, owing.intent.IntentId} {
+			cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, server.NowUtc().Add(-721*time.Hour))
+		}
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = $2 WHERE intent_id = $1`, pendingIntent.IntentId, server.NowUtc().Add(-721*time.Hour))
 		result, err = RunCryptoPaymentUnlink(taskSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.Unlinked, 1)
+		connect.AssertEqual(t, result.Unlinked, 3)
 
 		// the invoice is forgotten by the order...
 		unlinkedIntent := model.GetCryptoPaymentIntent(ctx, paid.intent.IntentId)
@@ -325,7 +325,7 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 			connect.AssertEqual(t, code.Voided, n == 2)
 		}
 
-		// the codes were made at their day's start, at the credit: a void code
+		// the codes were made and voided at their day's start: a void code
 		// stays void, and their redeem windows stay as they were
 		dayOf := func(at time.Time) time.Time {
 			return time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, at.Location())
@@ -337,7 +337,12 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 			connect.AssertEqual(t, after.createTime, dayOf(before.createTime))
 			connect.AssertEqual(t, after.startTime, before.startTime)
 			connect.AssertEqual(t, after.endTime, before.endTime)
-			connect.AssertEqual(t, after.cancelTime != nil, before.cancelTime != nil)
+			if before.cancelTime == nil {
+				connect.AssertEqual(t, after.cancelTime, (*time.Time)(nil))
+			} else {
+				connect.AssertEqual(t, after.cancelTime != nil, true)
+				connect.AssertEqual(t, *after.cancelTime, dayOf(*before.cancelTime))
+			}
 		}
 		connect.AssertEqual(t, timesAfter[paidCodes[2].BalanceCodeId].cancelTime != nil, true)
 		// nothing that reads them changed: the order's listing, and each code's
@@ -368,11 +373,7 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 			).Scan(&referredCodes))
 		})
 		connect.AssertEqual(t, referredCodes, 3)
-		// the paid order keeps its buyer's address, which its cards are owed
-		// to, until the gift retention blanks it; the unpaid order's is gone
-		connect.AssertEqual(t, order.BuyerEmail, "buyer@synthetic.example")
-		connect.AssertEqual(t, model.ClearUnlinkedGiftOrderBuyerEmail(ctx, paid.order.GiftOrderId), true)
-		connect.AssertEqual(t, model.GetGiftOrder(ctx, paid.order.GiftOrderId).BuyerEmail, "")
+		connect.AssertEqual(t, order.BuyerEmail, "")
 		connect.AssertEqual(t, model.GetGiftOrder(ctx, pending.GiftOrderId).BuyerEmail, "")
 		// the order whose friends' emails are owed keeps its buyer's address,
 		// their reply-to, until they went out
@@ -420,9 +421,7 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 	})
 }
 
-// A credited payment that leaves the chain, credited by a build before the
-// unlink at the credit and still linked to its order (a credit since then
-// stands, as TestCryptoReconcileLegs shows): the reconcile's orphan leg voids
+// A credited payment that leaves the chain: the reconcile's orphan leg voids
 // the order's unredeemed codes, ends its redeemed codes' years (two of them,
 // in one transaction), and takes the credit back; the order stays paid. A
 // friend's email that comes due while its code is void is withdrawn. When the
@@ -448,10 +447,8 @@ func TestGiftCryptoOrphanAndRecredit(t *testing.T) {
 		// left the chain. The kept one sends each friend their card on a date
 		sendOn := giftDeliveryTestDate(40)
 		friendDue := giftDeliveryTestChicagoMorning(t, sendOn)
-		restoreUnlink := cryptoTestOlderBuildCredits(t)
 		kept := giftCryptoTestPay(t, ctx, taskSession, giftCryptoTestOrderOf(4, model.GiftDeliveryThem, sendOn), 911, "tx-gift-orphan-kept", 12)
 		refunded := giftCryptoTestPaidOrder(t, ctx, taskSession, 2, 912, "tx-gift-orphan-refunded", 12)
-		restoreUnlink()
 		for _, paid := range []*giftCryptoTestOrder{kept, refunded} {
 			model.MarkCryptoPaymentReceiptsFinalInConn(nil, ctx, model.CryptoAssetXmr, []model.CryptoPaymentReceiptKey{paid.receipt.Key()}, server.NowUtc())
 		}
@@ -512,12 +509,9 @@ func TestGiftCryptoOrphanAndRecredit(t *testing.T) {
 		credited, err := CryptoOperatorCredit(taskSession, kept.intent.IntentId, false)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
-		// and unlinked at this credit: the order forgets the invoice
 		recredited := model.GetCryptoPaymentIntent(ctx, kept.intent.IntentId)
 		connect.AssertEqual(t, recredited.CreditedAt != nil, true)
-		connect.AssertEqual(t, recredited.UnlinkedAt != nil, true)
-		connect.AssertEqual(t, recredited.BalanceCodeId, (*server.Id)(nil))
-		connect.AssertEqual(t, model.GetGiftOrderIdForCryptoIntent(ctx, kept.intent.IntentId), (*server.Id)(nil))
+		connect.AssertEqual(t, *recredited.BalanceCodeId, keptCodes[0].BalanceCodeId)
 		connect.AssertEqual(t, model.GetGiftOrder(ctx, kept.order.GiftOrderId).Status, model.GiftOrderStatusPaid)
 		connect.AssertEqual(t, giftCryptoTestVoided(ctx, kept.order.GiftOrderId), []bool{false, false, false, false})
 		for _, friendNetworkId := range friendNetworkIds {
