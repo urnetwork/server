@@ -409,7 +409,7 @@ func TestMigrationsSignalReportsMissingNewPublishedArtifacts(t *testing.T) {
 func TestMigrationsSignalDoesNotRequireFutureLeaderboardArtifactsAtVersion606(t *testing.T) {
 	head := server.MigrationCount()
 	row := syntheticMigrationArtifactRow(606)
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if 606 < artifact.requiredVersion {
 			row[artifact.rowColumn] = "f"
 		}
@@ -445,7 +445,7 @@ func TestMigrationsSignalReportsMissingPublishedArtifacts614ThroughHead(t *testi
 		t.Fatalf("test requires migration head 654 or newer, got %d", head)
 	}
 	tested := 0
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion < 614 || head < artifact.requiredVersion {
 			continue
 		}
@@ -482,7 +482,7 @@ func TestMigrationsSignalReportsMissingPublishedArtifacts614ThroughHead(t *testi
 
 func TestMigrationArtifactCatalogCoversEveryVersion614ThroughHead(t *testing.T) {
 	byVersion := map[int][]migrationArtifact{}
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		byVersion[artifact.requiredVersion] = append(byVersion[artifact.requiredVersion], artifact)
 	}
 	for version := 614; version <= server.MigrationCount(); version++ {
@@ -642,7 +642,7 @@ func TestMigrationArtifactCatalogPinsRecentSchemaShapes(t *testing.T) {
 func TestMigrationsSignalActivationArtifactsRespectPublishedVersion(t *testing.T) {
 	for _, version := range []int{681, 682, 683} {
 		row := syntheticMigrationArtifactRow(version)
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if version < artifact.requiredVersion {
 				row[artifact.rowColumn] = "f"
 			}
@@ -811,7 +811,7 @@ func TestMigrationsSignalPreservesBehindGateAtCoherentVersion627(t *testing.T) {
 	}
 	const dbVersion = 627
 	row := syntheticMigrationArtifactRow(dbVersion)
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if dbVersion < artifact.requiredVersion ||
 			(artifact.removedVersion != 0 && artifact.removedVersion <= dbVersion) {
 			row[artifact.rowColumn] = "f"
@@ -854,7 +854,7 @@ func TestMigrationsSignalRankingCompatibilityArtifactLifetime(t *testing.T) {
 		{version: 678, missing: true},
 	} {
 		row := syntheticMigrationArtifactRow(test.version)
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if artifact.requiredVersion == 677 && test.version >= 678 ||
 				artifact.requiredVersion == 678 && (test.version < 678 || test.missing) {
 				row[artifact.rowColumn] = "f"
@@ -996,7 +996,7 @@ func TestMigrationsSignalRejectsLookalikePlainOrderedIndexes(t *testing.T) {
 	}
 	for _, contract := range contracts {
 		var artifact migrationArtifact
-		for _, published := range migrationArtifacts {
+		for _, published := range migrationArtifacts() {
 			if published.requiredVersion == contract.version {
 				artifact = published
 				break
@@ -1065,7 +1065,7 @@ func TestMigrationsSignalRejectsLookalikePlainOrderedIndexes(t *testing.T) {
 
 func syntheticMigrationArtifactRow(head int) Row {
 	maxColumn := 0
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if maxColumn < artifact.rowColumn {
 			maxColumn = artifact.rowColumn
 		}
@@ -1081,7 +1081,7 @@ func syntheticMigrationArtifactRow(head int) Row {
 func syntheticMigrationMissingArtifactRow(t *testing.T, head int, name string) Row {
 	t.Helper()
 	row := syntheticMigrationArtifactRow(head)
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.name == name {
 			row[artifact.rowColumn] = "f"
 			return row
@@ -1328,7 +1328,7 @@ func syntheticMigrationPartialIndexAdmitted(ctx context.Context, conn server.PgC
 
 func syntheticMigrationPartialIndexArtifact(t *testing.T, version int) migrationArtifact {
 	t.Helper()
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion == version {
 			return artifact
 		}

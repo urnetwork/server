@@ -22,7 +22,7 @@ func TestMigrationsRuntimeBlobBodyChangesOnlyCapability(t *testing.T) {
 		t.Fatal("runtime-blob monitor body changed more than the exact capability guard")
 	}
 	contract := migrationCurrentSuffixTestContract(t, 851)
-	if contract.artifact.rowColumn != 262 || contract.query != competitionMigration851ArtifactQuery {
+	if contract.artifact.rowColumn != 262 || contract.query != competitionMigration851ArtifactQuery() {
 		t.Fatal("runtime-blob guard lost its ordered artifact and emitted query")
 	}
 }

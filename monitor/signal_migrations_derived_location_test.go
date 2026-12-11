@@ -25,7 +25,7 @@ func TestMigrationDerivedLocationContractsAreComplete(t *testing.T) {
 	}
 	for _, want := range migrationDerivedLocationArtifacts {
 		count := 0
-		for _, actual := range migrationArtifacts {
+		for _, actual := range migrationArtifacts() {
 			if actual.requiredVersion == want.requiredVersion {
 				count++
 				if actual != want {

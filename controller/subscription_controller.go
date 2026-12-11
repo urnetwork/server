@@ -13,7 +13,6 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -860,40 +859,6 @@ func RedeemBalanceCode(
 	)
 }
 
-// https://developers.google.com/android-publisher/authorization
-func playAuth(ctx context.Context) (string, error) {
-	form := url.Values{}
-	form.Add("grant_type", "refresh_token")
-	form.Add("client_id", playClientId())
-	form.Add("client_secret", playClientSecret())
-	form.Add("refresh_token", playRefreshToken())
-
-	result, err := server.HttpPostForm(
-		ctx,
-		"https://accounts.google.com/o/oauth2/token",
-		form,
-		server.NoCustomHeaders,
-		server.ResponseJsonObject[map[string]any],
-	)
-	if err != nil {
-		return "", err
-	}
-
-	tokenType := result["token_type"]
-	accessToken := result["access_token"]
-
-	if tokenType == "Bearer" {
-		return fmt.Sprintf("Bearer %s", accessToken), nil
-	}
-	return "", errors.New("Could not auth.")
-}
-
-func playAuthHeader(ctx context.Context, header http.Header) {
-	if auth, err := playAuth(ctx); err == nil {
-		header.Add("Authorization", auth)
-	}
-}
-
 type PlayRtdnMessage struct {
 	Version                  string                        `json:"version"`
 	PackageName              string                        `json:"packageName"`
@@ -995,14 +960,7 @@ func playAcknowledgeSubscription(
 		rtdnMessage.SubscriptionNotification.SubscriptionId,
 		rtdnMessage.SubscriptionNotification.PurchaseToken,
 	)
-	_, err := server.HttpPostRawRequireStatusOk(
-		ctx,
-		url,
-		[]byte{},
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-	)
+	_, err := playApiPost(ctx, url, []byte{}, playApiRawBody)
 	if err != nil {
 		glog.Errorf(
 			"[sub]play acknowledge failed for token %s: %s\n",
@@ -1168,7 +1126,6 @@ const playRtdnNotificationTypeRevoked = 12
 var playPublisherApiBaseUrl = "https://androidpublisher.googleapis.com"
 var playPackageNameFunc = playPackageName
 var playSkusFunc = func() map[string]*Sku { return playSkus() }
-var playAuthHeaderFunc = playAuthHeader
 
 // The onboarding trial outcome writers the webhook calls. Replaceable only by
 // the hermetic Play webhook tests, which record the outcome instead of reading
@@ -1240,20 +1197,7 @@ func playWebhook(
 		// https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2#SubscriptionPurchaseV2
 		// https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptions/acknowledge
 		if rtdnMessage.SubscriptionNotification != nil {
-			url := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				rtdnMessage.PackageName,
-				rtdnMessage.SubscriptionNotification.PurchaseToken,
-			)
-			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-				clientSession.Ctx,
-				url,
-				func(header http.Header) {
-					playAuthHeaderFunc(clientSession.Ctx, header)
-				},
-				server.ResponseJsonObject[*PlaySubscription],
-			)
+			sub, err := playGetSubscription(clientSession.Ctx, rtdnMessage.PackageName, rtdnMessage.SubscriptionNotification.PurchaseToken)
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok {
 					switch v.StatusCode {
@@ -1681,20 +1625,7 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 	clientSession *session.ClientSession,
 ) (*PlaySubscriptionRenewalResult, error) {
 
-	url := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		playSubscriptionRenewal.PackageName,
-		playSubscriptionRenewal.PurchaseToken,
-	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		clientSession.Ctx,
-		url,
-		func(header http.Header) {
-			playAuthHeaderFunc(clientSession.Ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	sub, err := playGetSubscription(clientSession.Ctx, playSubscriptionRenewal.PackageName, playSubscriptionRenewal.PurchaseToken)
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok {
 			switch v.StatusCode {

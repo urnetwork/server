@@ -850,16 +850,16 @@ func TestPlayLookupSubscriptionStateLinksTheSubscription(t *testing.T) {
 	}))
 	previousBaseUrl := playPublisherApiBaseUrl
 	previousPackageName := playPackageNameFunc
-	previousAuthHeader := playAuthHeaderFunc
+	previousAuthorization := playAuthorizationFunc
 	previousHasCredentials := playReconcileHasCredentials
 	playPublisherApiBaseUrl = testServer.URL
 	playPackageNameFunc = func() string { return "com.example.app" }
-	playAuthHeaderFunc = func(ctx context.Context, header http.Header) {}
+	playAuthorizationFunc = func(ctx context.Context) (string, error) { return "Bearer test-token", nil }
 	playReconcileHasCredentials = func() bool { return true }
 	t.Cleanup(func() {
 		playPublisherApiBaseUrl = previousBaseUrl
 		playPackageNameFunc = previousPackageName
-		playAuthHeaderFunc = previousAuthHeader
+		playAuthorizationFunc = previousAuthorization
 		playReconcileHasCredentials = previousHasCredentials
 		testServer.Close()
 	})

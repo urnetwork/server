@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
@@ -278,20 +277,7 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 			return errors.New("active Google Play renewal has no purchase token")
 		}
 
-		subUrl := fmt.Sprintf(
-			"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-			playPublisherApiBaseUrl,
-			url.PathEscape(playPackageNameFunc()),
-			url.PathEscape(purchaseToken),
-		)
-		sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
+		sub, err := playGetSubscription(ctx, playPackageNameFunc(), purchaseToken)
 		if err != nil {
 			var statusErr *server.HttpStatusError
 			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusGone {
@@ -304,20 +290,15 @@ func playCancelDeletionSubscriptions(ctx context.Context, purchaseTokens []strin
 			continue
 		}
 
-		_, err = server.HttpPostRequireStatusOk[[]byte](
+		_, err = playApiPost(
 			ctx,
-			subUrl+":cancel",
+			playSubscriptionUrl(playPackageNameFunc(), purchaseToken)+":cancel",
 			&playCancelSubscriptionRequest{
 				CancellationContext: &playCancellationContext{
 					CancellationType: playCancellationTypeDeveloperStopPayments,
 				},
 			},
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			func(response *http.Response, responseBodyBytes []byte) ([]byte, error) {
-				return responseBodyBytes, nil
-			},
+			playApiRawBody,
 		)
 		if err != nil {
 			return fmt.Errorf("cancel Google Play subscription: %w", err)

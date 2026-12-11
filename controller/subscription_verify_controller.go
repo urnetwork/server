@@ -24,7 +24,6 @@ package controller
 
 import (
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -158,20 +157,7 @@ func VerifyPlayPurchase(
 		return nil, err
 	}
 
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		packageName,
-		purchaseToken,
-	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		clientSession.Ctx,
-		subUrl,
-		func(header http.Header) {
-			playAuthHeaderFunc(clientSession.Ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	sub, err := playGetSubscription(clientSession.Ctx, packageName, purchaseToken)
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok {
 			switch v.StatusCode {

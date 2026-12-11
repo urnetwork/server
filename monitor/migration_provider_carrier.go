@@ -10,7 +10,9 @@ import "github.com/urnetwork/server"
 // the partial index of its mobile rows, built concurrently and so present
 // only once valid and ready. The default expressions are the catalog's own
 // text on PostgreSQL 18.
-var providerCarrierMigrationContracts = providerCarrierMigrationContractsFor(server.ProviderCarrierMigrationVersion())
+var providerCarrierMigrationContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
+	return providerCarrierMigrationContractsFor(server.ProviderCarrierMigrationVersion())
+})
 
 func providerCarrierMigrationContractsFor(v server.ProviderCarrierMigrationVersions) []snMainnetMigrationContract {
 	return []snMainnetMigrationContract{
