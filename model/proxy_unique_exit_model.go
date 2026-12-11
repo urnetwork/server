@@ -1129,6 +1129,11 @@ type proxyUniqueExitConfig struct {
 	NetworkId     server.Id
 	ReplaceMode   string
 	Specs         []*ProviderSpec
+	// a device's row that kept its caller's country, rewritten to best
+	// available placed by its exit's country until the device's next set
+	// (ReplaceKeptExitCountries): its specs are read as that country while
+	// the device asks (clientExitKeptSpecs)
+	SpecsInExitCountry bool
 	// the class every exit of the proxy must have, empty for any
 	ExitClass   string
 	State       string
@@ -1166,6 +1171,7 @@ func insertProxyUniqueExitInTx(
 			ON CONFLICT (proxy_client_id) DO UPDATE SET
 				replace_mode = EXCLUDED.replace_mode,
 				specs_json = EXCLUDED.specs_json,
+				specs_in_exit_country = false,
 				exit_class = EXCLUDED.exit_class,
 				state = EXCLUDED.state,
 				state_reason = '',
@@ -1195,6 +1201,7 @@ func loadProxyUniqueExitConfigs(ctx context.Context, proxyClientIds []server.Id)
 					network_id,
 					replace_mode,
 					specs_json,
+					specs_in_exit_country,
 					exit_class,
 					state,
 					state_reason,
@@ -1213,6 +1220,7 @@ func loadProxyUniqueExitConfigs(ctx context.Context, proxyClientIds []server.Id)
 					&config.NetworkId,
 					&config.ReplaceMode,
 					&specsJson,
+					&config.SpecsInExitCountry,
 					&config.ExitClass,
 					&config.State,
 					&config.StateReason,

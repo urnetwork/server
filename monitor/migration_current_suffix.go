@@ -1191,6 +1191,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the outcomes of a purchase's country in place of the country,
 		// versioned by its position
 		[]snMainnetMigrationContract{purchaseOutcomesMigrationContract()},
+		// a device's unique exit placed by its exit's country in place of its
+		// caller's, versioned by its position
+		[]snMainnetMigrationContract{uniqueExitPlaceMigrationContract()},
 	))
 })
 

@@ -953,11 +953,15 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // what they resolve to, including what the migrations kept for that release
 // while it ran: the countries and time zones the mail programs kept, with the
 // mail policy's outcomes and the price tier (server.ReplaceKeptMailCountries),
-// and the countries the purchases kept, with their outcomes
-// (model.ReplaceKeptPurchaseCountries). Run once after the deploy that brings
-// the outcomes, when no service of the release before runs; the nightly
-// onboarding results job does the same from two days after the migrations.
-// Idempotent, and safe to re-run any time once the release before is gone.
+// the countries the purchases kept, with their outcomes
+// (model.ReplaceKeptPurchaseCountries), and the caller's country a device's
+// unique exit kept as what it is drawn from, with best available placed by
+// its exit's country (model.ReplaceKeptExitCountries). Run once after the
+// deploy that brings the outcomes, when no service of the release before
+// runs; the nightly onboarding results job does the same for the mail and
+// the purchases from two days after the migrations, and only this command
+// rewrites the exits. Idempotent, and safe to re-run any time once the
+// release before is gone.
 func dbReplaceKeptPlaces(opts docopt.Opts) {
 	ctx := context.Background()
 	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
@@ -966,6 +970,9 @@ func dbReplaceKeptPlaces(opts docopt.Opts) {
 	fmt.Printf("Replacing the kept purchase countries ...\n")
 	replacedCount = model.ReplaceKeptPurchaseCountries(ctx, false)
 	fmt.Printf("Replaced %d purchase(s).\n", replacedCount)
+	fmt.Printf("Replacing the countries devices' unique exits kept ...\n")
+	replacedCount = model.ReplaceKeptExitCountries(ctx)
+	fmt.Printf("Replaced %d unique exit(s).\n", replacedCount)
 }
 
 // dbKeyHistoryFloor prints the floor the key history guard and the retention's

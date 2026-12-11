@@ -12172,6 +12172,16 @@ var migrations = []any{
 	// taskworker that write and read the outcomes; once deployed, `bringyourctl
 	// db replace-kept-places` fills and removes at once.
 	purchaseOutcomesMigration,
+
+	// A device's unique exit keeps no place of its caller
+	// (unique_exit_place_schema.go, owner 2026-12-10: a client that does not
+	// provide keeps no location). Adds proxy_unique_exit.specs_in_exit_country
+	// in the catalog under a two-second lock bound; no row is rewritten, as
+	// the running release would move a rewritten row's exit. Apply before
+	// deploying the api and taskworker that read it; once deployed,
+	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
+	// country to best available, placed by their exits' country.
+	uniqueExitPlaceMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App
