@@ -3290,10 +3290,9 @@ func cryptoGiftInvoiceHeldSql(alias string) string {
 // codes are matched by their exact purchase event ids, the unique key.
 // Nothing for an invoice no gift order names. keepBuyerEmail: the order keeps
 // its buyer's address, its cards owed to it from the credit on (an invoice
-// unlinked once final with its refund code shown); else it is blanked unless a
-// friend's email is still
-// owed. A Gamma intent's order is unlinked the same way, to a random base
-// (unlinkGiftOrderPaymentInTx, UnlinkGammaGiftOrders).
+// unlinked once final with its refund code shown); else it is blanked unless
+// a friend's email is still owed. A Gamma intent's order is unlinked the same
+// way, to a random base (unlinkGiftOrderPaymentInTx, UnlinkGammaGiftOrders).
 func unlinkCryptoGiftOrderInTx(tx server.PgTx, ctx context.Context, intentId server.Id, keys *CryptoUnlinkKeys, keepBuyerEmail bool) {
 	unlinkGiftOrderPaymentInTx(tx, ctx, giftOrderCryptoLink, intentId, keys.GiftPurchaseEventBase(), !keepBuyerEmail)
 }

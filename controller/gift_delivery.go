@@ -182,6 +182,31 @@ func GiftRenderCardsPost(
 	return nil
 }
 
+// A paid order is owed its buyer's cards email by the print's post
+// (GiftRenderCardsPost), with its own copy of the buyer's address, this soon
+// after its payment, or never: past it, an order with no such email in the
+// outbox had it removed (a week after it was added) or has a print that
+// keeps failing, which an operator handles.
+const giftBuyerCardsOwedWithin = 7 * 24 * time.Hour
+
+// Whether a paid order's buyer is not owed their cards email yet: paid in the
+// last giftBuyerCardsOwedWithin (a time the unlink keeps only as its day, so
+// at least six days), and no email to its buyer in the outbox. Until the
+// print's post owes it, the order's own address is the only one its cards can
+// go to, so the gift retention leaves it (F8 of the second review: an order
+// whose payment was held past 30 days, then credited and unlinked once final,
+// could lose it before its cards were printed).
+func giftOrderBuyerCardsUnowed(ctx context.Context, giftOrderId server.Id, now time.Time) bool {
+	order := model.GetGiftOrder(ctx, giftOrderId)
+	if order == nil || order.Status != model.GiftOrderStatusPaid || order.PaidTime == nil {
+		return false
+	}
+	if order.PaidTime.Before(now.Add(-giftBuyerCardsOwedWithin)) {
+		return false
+	}
+	return model.GetAccountMessageByKey(ctx, giftCardsBuyerTemplateName, giftBuyerEmailKey(giftOrderId)) == nil
+}
+
 // Owes the buyer's email now and, for delivery "them", each friend's at its
 // time. Each key is the order's, so owing them again adds nothing.
 func addGiftOrderEmailsInTx(ctx context.Context, tx server.PgTx, order *model.GiftOrder, now time.Time) {
@@ -830,13 +855,18 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 	// the friends' reply-to: the delivery forgets it after the last friend's
 	// email, and this covers one it missed. First, while the order's cards are
 	// still stored: an order of delivery "them" without them reads as one
-	// whose emails are still owed. Only orders made before the cutoff, as
+	// whose emails are still owed, and an order paid in the last week whose
+	// buyer's cards email is not owed yet keeps the address it will be owed
+	// to (giftOrderBuyerCardsUnowed). Only orders made before the cutoff, as
 	// every unlinked one was: an order is made before its invoice or intent is
 	// linked to it.
 	var afterOrderId *server.Id
 	for running() {
 		giftOrderIds := listUnlinkedGiftOrderBuyerEmails(ctx, cutoff, afterOrderId, giftRetentionBatchSize)
 		for _, giftOrderId := range giftOrderIds {
+			if giftOrderBuyerCardsUnowed(ctx, giftOrderId, now) {
+				continue
+			}
 			if model.ClearUnlinkedGiftOrderBuyerEmail(ctx, giftOrderId) {
 				result.UnlinkedBuyerEmailClearedCount += 1
 			}
@@ -940,13 +970,10 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 }
 
 // The crypto and Gamma orders unlinked from their payment (a crypto invoice
-// once final, or 30 days on, a Gamma intent 30 days on) that may still hold
-// their buyer's address: rail crypto with no invoice, or rail gamma with no
-// intent, made before `cutoff`, by id after `afterOrderId`. A paid order is
-// listed only once its cards were printed a day ago or more, when its emails,
-// the buyer's cards included, were owed: an order paid late and unlinked
-// before its cards were printed keeps the address they are owed to (F8 of
-// the second review).
+// once final with its refund code shown, else 30 days on; a Gamma intent 30
+// days on) that may still hold their buyer's address: rail crypto with no
+// invoice, or rail gamma with no intent, made before `cutoff`, by id after
+// `afterOrderId`.
 //
 // TODO(part 1): this listing belongs in model/gift_order_model.go too.
 func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, afterOrderId *server.Id, limit int) (giftOrderIds []server.Id) {
@@ -967,16 +994,7 @@ func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, aft
 					) AND
 					buyer_email <> '' AND
 					create_time < $2 AND
-					gift_order_id > $3 AND
-					NOT (
-						status = $6 AND
-						NOT EXISTS (
-							SELECT 1 FROM gift_order_pdf
-							WHERE gift_order_pdf.gift_order_id = gift_order.gift_order_id
-							  AND gift_order_pdf.part = $7
-							  AND gift_order_pdf.create_time < $8
-						)
-					)
+					gift_order_id > $3
 				ORDER BY gift_order_id
 				LIMIT $4
 			`,
@@ -985,9 +1003,6 @@ func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, aft
 			afterId,
 			limit,
 			model.GiftRailGamma,
-			model.GiftOrderStatusPaid,
-			model.GiftOrderPdfPartAll,
-			server.NowUtc().Add(-24*time.Hour),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

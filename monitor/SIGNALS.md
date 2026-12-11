@@ -22692,7 +22692,7 @@ here, per coin, with first-seen ages:
   USDC) credits it at any age and delivers the order's cards; past 30 days
   the order has lost its note, signature and friends' addresses to the gift
   retention, so the buyer gets every card, and keeps the buyer's address
-  until a day after its cards are printed. Once it is credited, it is
+  until the print owes the buyer's cards email. Once it is credited, it is
   unlinked from the order as a network invoice is: once final with the
   refund code shown, else 30 days after the credit; once its coins are
   returned instead, record it with `bringyourctl crypto return` (void the

@@ -148,8 +148,9 @@ func unlinkGiftOrderPaymentInTx(tx server.PgTx, ctx context.Context, link *giftO
 // theirs, which the referral credit at redemption reads); and, when
 // clearBuyerEmail, its buyer's email is blanked unless a friend's email is
 // still owed, whose reply-to it is (ClearUnlinkedGiftOrderBuyerEmail blanks it
-// once none is). An order a coin's credit has just paid keeps it: its cards
-// are owed to it, and the delivery and the gift retention blank it after.
+// once none is). An order a coin's payment has just paid, unlinked once final,
+// keeps it: its cards are owed to it, and the delivery and the gift retention
+// blank it after.
 func unlinkGiftOrderFactsInTx(tx server.PgTx, ctx context.Context, giftOrderId server.Id, clearBuyerEmail bool) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
