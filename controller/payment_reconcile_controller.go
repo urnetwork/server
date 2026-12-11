@@ -2921,22 +2921,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		paymentReconcilePurchaseFault(store, purchaseToken)
 	}
 
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		packageName,
-		purchaseToken,
-	)
 	// a transient failure is sent once more (payment_reconcile_retry.go)
 	sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
-		return server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
+		return playGetSubscription(ctx, packageName, purchaseToken)
 	})
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
@@ -3177,22 +3164,9 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 				return false
 			}
 
-			subUrl := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				packageName,
-				plan.PurchaseToken,
-			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			sub, err := paymentReconcileStoreCall(run, store, func() (*PlaySubscription, error) {
-				return server.HttpGetRequireStatusOk[*PlaySubscription](
-					ctx,
-					subUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*PlaySubscription],
-				)
+				return playGetSubscription(ctx, packageName, plan.PurchaseToken)
 			})
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
