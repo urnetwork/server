@@ -712,6 +712,16 @@ func networkCreateWithSeedphraseSettings(
 			}, nil
 		}
 
+		// the source's budgets, shared with seed-phrase and password sign-ups:
+		// 5 accounts per address bucket per day, and its /24 or /48 network's
+		// (CheckWalletNetworkCreateRateLimit). The auth attempt limit above
+		// does not hold a wallet sign-up: a created account clears its
+		// history. Checked once the challenge is proven, so a signature
+		// mistake spends no budget.
+		if err := CheckWalletNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+			return nil, err
+		}
+
 		networkCreateResult, err := networkCreateWalletAuth(
 			clientSession.Ctx,
 			&networkCreate,
