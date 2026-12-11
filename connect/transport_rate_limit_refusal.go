@@ -87,14 +87,15 @@ func noteConnectRateLimitRefusal(transport string, limitErr *server.ConnectionRa
 // Retry-After, the whole seconds until the refused budget frees, at least 1 and
 // at most the longest wait a client follows (connect.PlatformRetryAfterMaxTimeout).
 //
-// Clients since 2026.11.20 take a 429 with Retry-After as terminal for the dial:
-// they negotiate no fresh WebSocket and try no other route, and the transport
-// waits at least the Retry-After before its next dial, on top of its own
-// backoff (connect transport_retry_after.go). A 503 is none of that to them:
-// they negotiate a fresh WebSocket at once, mark the route failed and try the
-// next, and ignore its Retry-After. So both limits answer 429, as the front's
-// own limits of an address do. A client from before then reads either as a
-// failed dial and backs off on its own.
+// Clients from connect f2af49d1 (2026-11-20; first released in 2026.11.22)
+// take a 429 with Retry-After as terminal for the dial: they negotiate no fresh
+// WebSocket and try no other route, and the transport waits at least the
+// Retry-After before its next dial, on top of its own backoff (connect
+// transport_retry_after.go). A 503 is none of that to them: they negotiate a
+// fresh WebSocket at once, mark the route failed and try the next, and ignore
+// its Retry-After. So both limits answer 429, as the front's own limits of an
+// address do. An older client reads either as a failed dial and backs off on
+// its own.
 func writeConnectH1RateLimitRefusal(w http.ResponseWriter, limitErr *server.ConnectionRateLimitError) {
 	w.Header().Set("Retry-After", strconv.Itoa(connectRetryAfterSeconds(limitErr.RetryAfter)))
 	http.Error(w, limitErr.Message, http.StatusTooManyRequests)
