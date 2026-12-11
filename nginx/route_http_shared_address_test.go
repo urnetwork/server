@@ -5,8 +5,9 @@ package nginx
 // identity limit at 120 a minute and a burst of 60, the address ceiling 20
 // addresses; /connect/control's zone 12000 a minute and a burst of 6000):
 // many phones behind one carrier address starting post-quantum sessions at
-// once, a client hogging /connect/control behind a shared address, and a
-// device's own start on its credential.
+// once, a client hogging /connect/control behind a shared address, a
+// device's own start on its credential, and a scraper of the key lookups,
+// which the front's own zone charges at the address ceiling.
 
 import (
 	"fmt"
@@ -168,12 +169,19 @@ func testRefusedCount(codes []int) int {
 //     registration cohort, a second or more: 240 registrations in flight
 //     from the one address;
 //   - a second into that hold, each window client's two contracts, also on
-//     /connect/control.
+//     /connect/control, and its peer's key lookups, GET /key/<peer> and
+//     /key/<peer>/history, which carry no credential: 480 from the address.
 //
 // Before, every /connect/control request of the address shared its 50 in
 // flight, with no identity, so past the 50th registration every registration
 // and contract was refused with 429. Now each window client's past that cap
 // are held under its own identity, under the address's ceiling of 1000.
+//
+// Before the front's key lookup zone, every key lookup of the address was
+// charged to its shared zone, a burst of 150, and held under its 50 in flight,
+// which the held registrations filled, so every lookup was refused. Now they
+// have the zone's own bucket and cap, the address ceiling's: a burst of 3000
+// and 1000 in flight.
 func TestRouteHttpPostQuantumStartsOfFifteenPhonesBehindOneAddressAreNotRefused(t *testing.T) {
 	routeTable := loadTestRouteTable(t)
 	setTestMainIdentityRateLimit(t, routeTable, "eth1")
@@ -214,6 +222,12 @@ func TestRouteHttpPostQuantumStartsOfFifteenPhonesBehindOneAddressAreNotRefused(
 	serve := func(r *http.Request) {
 		codes = append(codes, serveTestRequest(https, r).Code)
 	}
+	keyLookupCodes := []int{}
+	lookUpKey := func(target string) {
+		port += 1
+		r := newTestAuthorizedRequest(fmt.Sprintf("%s:%d", carrierAddr, port), "GET", "api.service.example", target, "")
+		keyLookupCodes = append(keyLookupCodes, serveTestRequest(https, r).Code)
+	}
 
 	for phone := range phoneCount {
 		transports.send(newRequest("GET", "connect.service.example", "/", deviceId(phone)))
@@ -242,6 +256,10 @@ func TestRouteHttpPostQuantumStartsOfFifteenPhonesBehindOneAddressAreNotRefused(
 			for range 2 {
 				serve(newRequest("POST", "api.service.example", "/connect/control", windowClientId(phone, windowClient)))
 			}
+			// the window's provider, whose key the client checks
+			peer := fmt.Sprintf("%016x%016x", 1000+phone, windowClient)
+			lookUpKey("/key/" + peer)
+			lookUpKey("/key/" + peer + "/history")
 		}
 	}
 	registrationCodes := registrations.finish()
@@ -256,6 +274,9 @@ func TestRouteHttpPostQuantumStartsOfFifteenPhonesBehindOneAddressAreNotRefused(
 	}
 	if refused := testRefusedCount(codes); refused != 0 {
 		t.Errorf("%d of %d api calls and contracts refused, want none", refused, len(codes))
+	}
+	if refused := testRefusedCount(keyLookupCodes); refused != 0 {
+		t.Errorf("%d of %d key lookups refused, want none", refused, len(keyLookupCodes))
 	}
 	if series := testLimitRefusalSeries(t, testFront.metrics); len(series) != 0 {
 		t.Errorf("refusals %v, want none", series)
@@ -423,4 +444,92 @@ func TestRouteHttpIdentityBurstAdmitsADeviceStart(t *testing.T) {
 type httpTestAnswer struct {
 	code       int
 	retryAfter string
+}
+
+// A scraper of the key lookups from one address, at ten times the rate the
+// key lookup zone admits, the address ceiling's 9000 a minute (150 a
+// second), for ten seconds: the zone admits its burst and then its rate, and
+// refuses the rest with 429 and Retry-After 1, counted as route refusals in
+// the zone. Its lookups spend nothing of the address's shared zone, so a
+// request of the address outside the zone is still admitted.
+func TestRouteHttpKeyLookupScraperIsHeldToTheAddressCeiling(t *testing.T) {
+	routeTable := loadTestRouteTable(t)
+	setTestMainIdentityRateLimit(t, routeTable, "eth1")
+	testFront := newTestFront(t, routeTable, testFrontSettings())
+	https := testFront.front.HttpsHandler("eth1")
+
+	const scraperAddr = "198.51.100.40"
+	port := 20000
+	newRequest := func(method string, target string) *http.Request {
+		port += 1
+		return newTestAuthorizedRequest(fmt.Sprintf("%s:%d", scraperAddr, port), method, "api.service.example", target, "")
+	}
+
+	// 1500 a second, 150 every 100 ms, for 10 s
+	admittedCount := 0
+	refusedCount := 0
+	for step := range 100 {
+		for i := range 150 {
+			target := fmt.Sprintf("/key/%016x%016x", step, i)
+			if i%2 == 1 {
+				target += "/history"
+			}
+			response := serveTestRequest(https, newRequest("GET", target))
+			switch response.Code {
+			case http.StatusOK:
+				admittedCount += 1
+			case http.StatusTooManyRequests:
+				refusedCount += 1
+				if retryAfter := response.Header().Get("Retry-After"); retryAfter != "1" {
+					t.Fatalf("a refused lookup's Retry-After = %q, want 1", retryAfter)
+				}
+			default:
+				t.Fatalf("a lookup = %d, want 200 or 429", response.Code)
+			}
+		}
+		testFront.clock.advance(100 * time.Millisecond)
+	}
+	// the burst's 3001 tokens, then 15 for each of the 99 steps after the first
+	if admittedCount < 3000+1485 || 3001+1500 < admittedCount {
+		t.Errorf("%d of 15000 lookups admitted, want the zone's burst and 150 a second, about 4486", admittedCount)
+	}
+	if refusedCount != 15000-admittedCount {
+		t.Errorf("%d refused, want the other %d", refusedCount, 15000-admittedCount)
+	}
+	wantSeries := map[[3]string]float64{
+		{"route", "route_api_key", "api"}: float64(refusedCount),
+	}
+	if series := testLimitRefusalSeries(t, testFront.metrics); !maps.Equal(series, wantSeries) {
+		t.Errorf("refusals %v, want %v", series, wantSeries)
+	}
+	if response := serveTestRequest(https, newRequest("POST", "/network/find-providers2")); response.Code != http.StatusOK {
+		t.Errorf("the address's request outside the zone = %d, want its shared zone untouched", response.Code)
+	}
+}
+
+// With the identity limit off on an interface, a key lookup is charged to
+// the address's shared zone and held under its cap, as before the key lookup
+// zone: its burst of 150 and then 429.
+func TestRouteHttpKeyLookupsWithoutTheIdentityLimitAreChargedAsBefore(t *testing.T) {
+	routeTable := loadTestRouteTable(t)
+	setTestIdentityRateLimit(t, routeTable, "eth1", 450, 150, 50, 0, 0, 0)
+	testFront := newTestFront(t, routeTable, testFrontSettings())
+	https := testFront.front.HttpsHandler("eth1")
+
+	for i := range 151 {
+		r := newTestAuthorizedRequest(fmt.Sprintf("198.51.100.41:%d", 20000+i), "GET", "api.service.example", fmt.Sprintf("/key/%032x", i), "")
+		if response := serveTestRequest(https, r); response.Code != http.StatusOK {
+			t.Fatalf("lookup %d = %d, want admitted within the shared zone's burst", i+1, response.Code)
+		}
+	}
+	r := newTestAuthorizedRequest("198.51.100.41:30000", "GET", "api.service.example", "/key/00/history", "")
+	if response := serveTestRequest(https, r); response.Code != http.StatusTooManyRequests {
+		t.Fatalf("lookup 152 = %d, want 429 from the shared zone", response.Code)
+	}
+	wantSeries := map[[3]string]float64{
+		{"request", "default", "api"}: 1,
+	}
+	if series := testLimitRefusalSeries(t, testFront.metrics); !maps.Equal(series, wantSeries) {
+		t.Errorf("refusals %v, want %v", series, wantSeries)
+	}
 }

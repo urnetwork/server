@@ -388,6 +388,12 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 		pathExactRoutes[route.path] = route
 	}
 
+	// the api's key lookups, in the front's own zone (newLimitKeyLookupZone)
+	var keyLookupZone *limitRouteZone
+	if routeService.class == NameClassApi {
+		keyLookupZone = newLimitKeyLookupZone(service.Name)
+	}
+
 	for _, routePrefix := range service.RoutePrefixes {
 		if service.Status == routeServiceStatusStandard {
 			server.addExact(&routeHttpLocation{
@@ -428,6 +434,21 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 			serviceHeaders:   true,
 			inProcess:        inProcess,
 		})
+		if keyLookupZone != nil {
+			// the prefix location above, but for its zone: the same upstream
+			// target, body and headers
+			server.addPrefix(&routeHttpLocation{
+				kind:             routeHttpLocationProxy,
+				match:            routePrefix + limitKeyLookupPrefix,
+				service:          routeService,
+				stripPrefix:      routePrefix,
+				streamed:         service.Streamable,
+				nestedStreamable: routeService.streamablePathsRegexp != nil,
+				serviceHeaders:   true,
+				routeZone:        keyLookupZone,
+				inProcess:        inProcess,
+			})
+		}
 	}
 	return server
 }
@@ -671,11 +692,11 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 	if !(routes.lbNames[host] && routes.limitExemptLbPaths[strings.ToLower(request.uri.path)]) {
 		var routeZone *limitRouteZone
 		if location != nil {
-			routeZone = location.routeZone
+			routeZone = self.frontInterface.limits.chargedRouteZone(location.routeZone)
 		}
 		identity := self.identify(r, location)
 		release, outcome, wait := self.front.limits.acquireRequest(self.frontInterface.limits, request.clientAddrPort.Addr(), routeZone, identity)
-		if outcome == limitOutcomeConcurrencyRefused && routeZone != nil {
+		if outcome == limitOutcomeConcurrencyRefused && routeZone != nil && !routeZone.keyLookup {
 			// a route zone's request past its address's cap: one whose
 			// credential verifies is held under its identity instead, so the
 			// clients behind a shared address each keep theirs in flight. Only
