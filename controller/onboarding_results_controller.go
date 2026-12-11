@@ -188,9 +188,12 @@ type OnboardingResultsRollupResult struct {
 	PrunedEvents    int64     `json:"pruned_events"`
 	// the rows and events whose kept country or zone was replaced
 	// (server.ReplaceKeptMailCountries)
-	ReplacedMailCountries int64   `json:"replaced_mail_countries"`
-	DurationSeconds       float64 `json:"duration_seconds"`
-	ExperimentsFound      int     `json:"experiments_found"`
+	ReplacedMailCountries int64 `json:"replaced_mail_countries"`
+	// the purchases whose kept country was replaced
+	// (model.ReplaceKeptPurchaseCountries)
+	ReplacedPurchaseCountries int64   `json:"replaced_purchase_countries"`
+	DurationSeconds           float64 `json:"duration_seconds"`
+	ExperimentsFound          int     `json:"experiments_found"`
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
@@ -266,6 +269,10 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	// only"), before the cohort reads them; a no-marketing network's country
 	// goes once the release before is gone
 	result.ReplacedMailCountries = server.ReplaceKeptMailCountriesAfterTheMigration(ctx)
+	// the countries the purchases kept, alike: filled with their outcomes,
+	// and removed once the release before, which prices and mails from them,
+	// is gone
+	result.ReplacedPurchaseCountries = model.ReplaceKeptPurchaseCountriesAfterTheMigration(ctx)
 
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))

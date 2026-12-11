@@ -25,7 +25,7 @@
 // the same replacement (ReplaceKeptMailCountriesAfterTheMigration), which also
 // replaces what the release before writes until it is gone, and from two days
 // after the migration, when the deploy is done, removes the no-marketing
-// countries too; `bringyourctl db replace-mail-countries` removes them at once
+// countries too; `bringyourctl db replace-kept-places` removes them at once
 // after the deploy.
 //
 // A later release, once no service of a release before this one runs, drops
@@ -189,24 +189,33 @@ func mailCountryPriceTier(code string) string {
 // The most rows one batch of ReplaceKeptMailCountries reads.
 const replaceKeptMailCountriesBatchSize = 1000
 
-// How long after the migration a no-marketing network's country is kept for
-// the release before, which reads it to keep the network off marketing mail:
-// the deploy that brings the outcomes is done within it.
-const mailPolicyOutcomesReleaseBeforeWindow = 48 * time.Hour
+// How long after a migration what the release before reads is kept for it
+// (ReleaseBeforeMayRun): the deploy that brings the migration's release is
+// done within it. A no-marketing network's country is kept so long, which
+// that release reads to keep the network off marketing mail.
+const ReleaseBeforeWindow = 48 * time.Hour
 
 // ReplaceKeptMailCountriesAfterTheMigration is the nightly replacement: it
 // keeps a no-marketing network's country while the release before may still
-// run, within mailPolicyOutcomesReleaseBeforeWindow of the migration, and
-// removes it after. Returns how many rows and events it changed.
+// run, within ReleaseBeforeWindow of the migration, and removes it after.
+// Returns how many rows and events it changed.
 func ReplaceKeptMailCountriesAfterTheMigration(ctx context.Context) int64 {
-	return ReplaceKeptMailCountries(ctx, mailPolicyOutcomesMigratedWithin(ctx, mailPolicyOutcomesReleaseBeforeWindow))
+	return ReplaceKeptMailCountries(ctx, ReleaseBeforeMayRun(ctx, MailPolicyOutcomesSchemaVersion()))
 }
 
-// Whether the migration completed within the window, by its success row in
-// migration_audit, read in the database's own clock. A database whose audit
-// has no such row (its position moved in a later merge, long after) did not.
-func mailPolicyOutcomesMigratedWithin(ctx context.Context, window time.Duration) (within bool) {
-	version := MailPolicyOutcomesSchemaVersion()
+// ReleaseBeforeMayRun reports whether a service of the release before the
+// one that brought the migration to `version` may still run: the migration
+// completed within ReleaseBeforeWindow. What that release reads is kept while
+// it may, and replaced after.
+func ReleaseBeforeMayRun(ctx context.Context, version int) bool {
+	return migrationCompletedWithin(ctx, version, ReleaseBeforeWindow)
+}
+
+// Whether the migration to `version` completed within the window, by its
+// success row in migration_audit, read in the database's own clock. A binary
+// without the migration (version 0), or a database whose audit has no such
+// row (its position moved in a later merge, long after), did not.
+func migrationCompletedWithin(ctx context.Context, version int, window time.Duration) (within bool) {
 	if version == 0 {
 		return false
 	}

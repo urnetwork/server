@@ -11,8 +11,9 @@ package controller
 // and the tier of the sign-up address's country, never the country (owner,
 // 2026-12-10: "Rule outcomes only"). A network older than the onboarding
 // program (signed up before 2026-09-15), or whose sign-up country was
-// unknown, has none, and its outcomes and tier are read from its purchases'
-// country, its platform from its own clients' reports
+// unknown, has none, and its outcomes and tier are those its purchases kept
+// in place of their country (model.PurchaseOutcomes), its platform from its
+// own clients' reports
 // (reengagement/context.go). The time zone and the locale follow the chain of
 // controller/mail_context.go, which reads first what the network's apps and
 // browsers last reported. Never an IP lookup: without a source a part stays
@@ -55,12 +56,12 @@ type ReengagementContext struct {
 type reengagementContextSources struct {
 	// nil for a network that never entered the onboarding program
 	Onboarding *model.NetworkOnboarding
-	// the countries of the network's latest App Store and Google Play
-	// subscription rows and of its Stripe card, as recorded (alpha-2, or the
-	// App Store's alpha-3); normalized here
-	AppStoreCountry string
-	PlayCountry     string
-	StripeCountry   string
+	// what the countries of the network's latest App Store and Google Play
+	// subscription rows and of its Stripe card resolved to, which the
+	// purchases kept in place of the countries; nil for none or not read
+	AppStore *model.PurchaseOutcomes
+	Play     *model.PurchaseOutcomes
+	Stripe   *model.PurchaseOutcomes
 	// what the network's clients last reported; nil when not read
 	Client *model.NetworkClientContext
 	// what the network's apps and browsers last reported on auth-client,
@@ -78,12 +79,12 @@ type reengagementContextSources struct {
 // mailReaderSources are the mail chain's view of the sources.
 func (self *reengagementContextSources) mailReaderSources() mailReaderSources {
 	s := mailReaderSources{
-		MailContext:     self.MailContext,
-		Onboarding:      self.Onboarding,
-		AppStoreCountry: self.AppStoreCountry,
-		PlayCountry:     self.PlayCountry,
-		StripeCountry:   self.StripeCountry,
-		SignupAt:        self.SignupAt,
+		MailContext: self.MailContext,
+		Onboarding:  self.Onboarding,
+		AppStore:    self.AppStore,
+		Play:        self.Play,
+		Stripe:      self.Stripe,
+		SignupAt:    self.SignupAt,
 	}
 	if self.Client != nil {
 		s.EventLocale = self.Client.EventLocale
@@ -107,13 +108,12 @@ func (self *reengagementContextSources) sendHour() int {
 
 // resolveReengagementContext takes each part from its first source with a
 // usable value. The outcomes and the tier: the onboarding row's, then those
-// of the App Store storefront, the Google Play region or the Stripe card's
-// billing country, in that order. The platform: the onboarding row's, then
-// the newer of the newest client event's and the one the newest client's
-// device spec names. The time zone and the locale: the mail chain
+// the App Store storefront, the Google Play region or the Stripe card's
+// billing country resolved to, in that order. The platform: the onboarding
+// row's, then the newer of the newest client event's and the one the newest
+// client's device spec names. The time zone and the locale: the mail chain
 // (resolveMailReader), the locale as the email locale it picks among the
-// shipped ones. Countries are normalized to alpha-2; a value that does not
-// normalize is no value.
+// shipped ones.
 func resolveReengagementContext(s reengagementContextSources) ReengagementContext {
 	c, _ := resolveReengagementContextReader(s)
 	return c
@@ -133,15 +133,15 @@ func resolveReengagementContextReader(s reengagementContextSources) (Reengagemen
 	}
 	if c.Outcomes == nil {
 		for _, candidate := range []struct {
-			country string
-			source  string
+			purchase *model.PurchaseOutcomes
+			source   string
 		}{
-			{s.AppStoreCountry, reengagement.ContextSourceAppStore},
-			{s.PlayCountry, reengagement.ContextSourcePlay},
-			{s.StripeCountry, reengagement.ContextSourceStripe},
+			{s.AppStore, reengagement.ContextSourceAppStore},
+			{s.Play, reengagement.ContextSourcePlay},
+			{s.Stripe, reengagement.ContextSourceStripe},
 		} {
-			if country := model.CountryCodeFromStorefront(candidate.country); country != "" {
-				c.Outcomes, c.PriceTier = model.MailOutcomesForCountry(country)
+			if candidate.purchase != nil && candidate.purchase.Outcomes != nil {
+				c.Outcomes, c.PriceTier = candidate.purchase.Outcomes, candidate.purchase.PriceTier
 				c.OutcomesSource = candidate.source
 				break
 			}
@@ -190,7 +190,7 @@ func newestClientPlatform(client *model.NetworkClientContext) (platform string, 
 
 // reengagementContext resolves the network's context, reading only what can
 // change it: the onboarding row and the mail context always; the network's
-// creation time when no device reported a zone; the purchase countries when
+// creation time when no device reported a zone; the purchases' outcomes when
 // the row kept no outcomes or the mail chain could fall back to them; the
 // clients' reports when the platform is unknown or no reported language has
 // a template.
@@ -214,10 +214,10 @@ func reengagementContextReader(ctx context.Context, networkId server.Id) (Reenga
 		sources.SignupAt = networkSignupAt(ctx, networkId)
 	}
 	c := resolveReengagementContext(sources)
-	if c.Outcomes == nil || mailReaderNeedsPurchaseCountries(sources.mailReaderSources(), languageSettings) {
-		sources.AppStoreCountry, sources.PlayCountry = model.NetworkStoreCountries(ctx, networkId)
-		if sources.AppStoreCountry == "" && sources.PlayCountry == "" {
-			sources.StripeCountry = model.NetworkStripeBillingCountry(ctx, networkId)
+	if c.Outcomes == nil || mailReaderNeedsPurchaseOutcomes(sources.mailReaderSources(), languageSettings) {
+		sources.AppStore, sources.Play = model.NetworkStoreOutcomes(ctx, networkId)
+		if sources.AppStore == nil && sources.Play == nil {
+			sources.Stripe = model.NetworkStripeBillingOutcomes(ctx, networkId)
 		}
 	}
 	if c.Platform == "" || !mailReaderServesALanguage(sources.mailReaderSources(), languageSettings) {

@@ -689,7 +689,8 @@ const (
 // consent evidence where they need it or are unknown), and outcomes that
 // allow an offer (OfferAllowed; unknown ones do not). It is written in the
 // reader's language as the campaigns choose theirs (the first of the reader's
-// languages a gift language serves, else their purchases' country's, else
+// languages a gift language serves, else the one their purchases' country
+// resolved to, which the purchase kept in place of the country, else
 // English), with the date in the zone the reader's device reported (else
 // UTC).
 func giftEndingNotice(ctx context.Context, year *model.GiftYearEnding, now time.Time) (template *GiftEndingTemplate, userAuth string, refusal string) {

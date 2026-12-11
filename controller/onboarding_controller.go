@@ -90,14 +90,15 @@ func ResolvePriceTier(clientSession *session.ClientSession, storefrontCountry st
 }
 
 // eventPriceTier is the tier a batch of client events is stamped with, an
-// analytics estimate read cheaply on every batch: the Stripe billing
-// country's, else the request address's, else the default tier. What a
-// purchase is charged is ResolvePurchasePriceTier's.
+// analytics estimate read cheaply on every batch: the one the Stripe card's
+// billing country resolved to, which the customer kept in place of the
+// country, else the request address's, else the default tier. What a purchase
+// is charged is ResolvePurchasePriceTier's.
 func eventPriceTier(clientSession *session.ClientSession) *model.ProPriceTier {
 	pro := model.Pro()
 	if clientSession.ByJwt != nil {
-		if code := model.NormalizeCountryCode(model.GetStripeCustomerBillingCountry(clientSession.Ctx, clientSession.ByJwt.NetworkId)); code != "" {
-			return pro.PriceTierForCountry(code)
+		if tierName := model.GetStripeCustomerBillingPriceTier(clientSession.Ctx, clientSession.ByJwt.NetworkId); tierName != "" {
+			return model.KeptPriceTier(tierName)
 		}
 	}
 	if code := clientCountryCode(clientSession); code != "" {

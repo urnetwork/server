@@ -771,29 +771,6 @@ func NetworkLastPaidWindow(ctx context.Context, networkId server.Id) (end time.T
 	return
 }
 
-// NetworkStripeBillingCountry is the billing country of the network's Stripe
-// customer, or "".
-func NetworkStripeBillingCountry(ctx context.Context, networkId server.Id) (country string) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT COALESCE(billing_country, '') FROM stripe_customer
-				WHERE network_id = $1 AND COALESCE(billing_country, '') <> ''
-				ORDER BY create_time DESC
-				LIMIT 1
-			`,
-			networkId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&country))
-			}
-		})
-	})
-	return strings.ToUpper(strings.TrimSpace(country))
-}
-
 // NetworkClientContext is what a network's own clients last reported about
 // themselves, read when its onboarding row is missing or lacks a part: the
 // platform and the locale of its newest client events (POST /client/events,

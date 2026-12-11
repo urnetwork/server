@@ -15,6 +15,12 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// What a purchase in the country keeps in place of the country, as the
+// purchase paths record it (model.PurchaseOutcomes); nil for no country.
+func keptPurchase(country string) *model.PurchaseOutcomes {
+	return model.PurchaseOutcomesForCountry(country)
+}
+
 // A device's zone counts only when mail can be placed in it: a zone the time
 // package loads that is not UTC, which a server, an emulator or a hardened
 // browser reports for a reader whose own zone has a name.
@@ -49,7 +55,7 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 	}{
 		{
 			"the device's zone, though the onboarding row has exited",
-			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "America/Chicago"}, Onboarding: closedRow, AppStoreCountry: "JPN", SignupAt: &signUp},
+			mailReaderSources{MailContext: &model.NetworkMailContext{TimeZone: "America/Chicago"}, Onboarding: closedRow, AppStore: keptPurchase("JPN"), SignupAt: &signUp},
 			"America/Chicago", reengagement.ContextSourceClient,
 		},
 		{
@@ -59,15 +65,15 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 		},
 		{
 			"a purchase's country places no zone",
-			mailReaderSources{Onboarding: closedRow, PlayCountry: "JP", StripeCountry: "de", SignupAt: &signUp},
+			mailReaderSources{Onboarding: closedRow, Play: keptPurchase("JP"), Stripe: keptPurchase("de"), SignupAt: &signUp},
 			"", reengagement.ContextSourceSignup,
 		},
 		{
 			"the sign-up hour without an onboarding row",
-			mailReaderSources{AppStoreCountry: "USA", SignupAt: &signUp},
+			mailReaderSources{AppStore: keptPurchase("USA"), SignupAt: &signUp},
 			"", reengagement.ContextSourceSignup,
 		},
-		{"nothing", mailReaderSources{PlayCountry: "KR"}, "", ""},
+		{"nothing", mailReaderSources{Play: keptPurchase("KR")}, "", ""},
 	}
 	for _, c := range cases {
 		r := resolveMailReader(c.sources, 10, 0)
@@ -77,7 +83,7 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 	}
 	// the sign-up hour's frame places a send at the sign-up's time of day,
 	// with the whole window, and writes its dates in UTC
-	r := resolveMailReader(mailReaderSources{SignupAt: &signUp, PlayCountry: "US"}, 10, 0)
+	r := resolveMailReader(mailReaderSources{SignupAt: &signUp, Play: keptPurchase("US")}, 10, 0)
 	if local := signUp.In(r.SendZone.Loc()); local.Hour() != 10 || local.Minute() != 0 || !r.SendZone.Frame {
 		t.Errorf("sign-up frame %+v places the sign-up at %s", r.SendZone, local)
 	}
@@ -87,13 +93,14 @@ func TestResolveMailReaderTimeZoneChain(t *testing.T) {
 }
 
 // The languages: the device's list, the onboarding row's locale, the newest
-// client event's, in that order, then a purchase's country.
+// client event's, in that order, then the language a purchase's country
+// resolved to, which the purchase kept in place of the country.
 func TestResolveMailReaderLanguages(t *testing.T) {
 	r := resolveMailReader(mailReaderSources{
-		MailContext:   &model.NetworkMailContext{Languages: []string{"ca-ES", "es"}},
-		Onboarding:    &model.NetworkOnboarding{Locale: "en-US", Outcomes: &onboarding.MailOutcomes{EvidenceNeeded: true}, PriceTier: "standard"},
-		EventLocale:   "fr_FR",
-		StripeCountry: "MX",
+		MailContext: &model.NetworkMailContext{Languages: []string{"ca-ES", "es"}},
+		Onboarding:  &model.NetworkOnboarding{Locale: "en-US", Outcomes: &onboarding.MailOutcomes{EvidenceNeeded: true}, PriceTier: "standard"},
+		EventLocale: "fr_FR",
+		Stripe:      keptPurchase("MX"),
 	}, 10, 0)
 	tags := []string{}
 	for _, candidate := range r.Languages.Candidates {
@@ -102,8 +109,8 @@ func TestResolveMailReaderLanguages(t *testing.T) {
 	if want := []string{"ca-ES/client", "es/client", "en-US/onboarding", "fr-FR/client_event"}; !slices.Equal(tags, want) {
 		t.Errorf("candidates %v, want %v", tags, want)
 	}
-	if r.Languages.Country != "MX" || r.Languages.CountrySource != reengagement.ContextSourceCountry {
-		t.Errorf("country %q from %q", r.Languages.Country, r.Languages.CountrySource)
+	if r.Languages.CountryLanguage != "es-MX" || r.Languages.CountrySource != reengagement.ContextSourceCountry {
+		t.Errorf("country language %q from %q", r.Languages.CountryLanguage, r.Languages.CountrySource)
 	}
 	settings := onboarding.DefaultMailLanguageSettings()
 	if locale, source := onboarding.ChooseTemplateLocale(r.Languages, onboarding.EmailLocales, settings); locale != "es" || source != reengagement.ContextSourceClient {
@@ -114,28 +121,29 @@ func TestResolveMailReaderLanguages(t *testing.T) {
 // Readers in Japan and Korea known only by a purchase's country get Japanese
 // and Korean; a reader in Switzerland gets English. Until 2026-11-13 the
 // resolver never fell back to the country and every one of them got English.
-// The sign-up address's country is not kept (owner, 2026-12-10), so a sign-up
-// row's outcomes choose no language.
+// A purchase keeps the language its country resolves to, never the country,
+// and the sign-up address's country is not kept (owner, 2026-12-10), so a
+// sign-up row's outcomes choose no language.
 func TestCountryOnlyReadersGetTheirLanguage(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		sources reengagementContextSources
 		locale  string
 	}{
-		{"Japan by the App Store", reengagementContextSources{AppStoreCountry: "JPN"}, "ja"},
-		{"Japan by a Stripe card", reengagementContextSources{StripeCountry: "jp"}, "ja"},
-		{"Korea by Play", reengagementContextSources{PlayCountry: "kr"}, "ko"},
+		{"Japan by the App Store", reengagementContextSources{AppStore: keptPurchase("JPN")}, "ja"},
+		{"Japan by a Stripe card", reengagementContextSources{Stripe: keptPurchase("jp")}, "ja"},
+		{"Korea by Play", reengagementContextSources{Play: keptPurchase("kr")}, "ko"},
 	} {
 		got := resolveReengagementContext(c.sources)
 		if got.Locale != c.locale || got.LocaleSource != reengagement.ContextSourceCountry {
 			t.Errorf("%s: %q from %q, want %q from the country", c.name, got.Locale, got.LocaleSource, c.locale)
 		}
 	}
-	got := resolveReengagementContext(reengagementContextSources{StripeCountry: "CH"})
+	got := resolveReengagementContext(reengagementContextSources{Stripe: keptPurchase("CH")})
 	if got.Locale != "" || got.LocaleSource != "" {
 		t.Errorf("Switzerland: %q from %q, want English", got.Locale, got.LocaleSource)
 	}
-	reader := resolveMailReader(mailReaderSources{StripeCountry: "CH"}, 10, 0)
+	reader := resolveMailReader(mailReaderSources{Stripe: keptPurchase("CH")}, 10, 0)
 	if locale, _ := onboarding.ChooseTemplateLocale(reader.Languages, onboarding.EmailLocales, onboarding.DefaultMailLanguageSettings()); locale != "en" {
 		t.Errorf("Switzerland reads %q", locale)
 	}
@@ -156,7 +164,7 @@ func TestReengagementSendsKeepTheSignUpHour(t *testing.T) {
 	s := reengagement.DefaultSchedule
 	// a sign-up at 01:20 UTC: 20:20 the day before in New York
 	signUp := time.Date(2025, 6, 3, 1, 20, 0, 0, time.UTC)
-	reader := resolveMailReader(mailReaderSources{AppStoreCountry: "USA", SignupAt: &signUp}, s.SendHour, 0)
+	reader := resolveMailReader(mailReaderSources{AppStore: keptPurchase("USA"), SignupAt: &signUp}, s.SendHour, 0)
 	if reader.TimeZoneSource != reengagement.ContextSourceSignup {
 		t.Fatalf("the zone came from %q", reader.TimeZoneSource)
 	}

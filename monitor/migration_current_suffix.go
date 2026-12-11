@@ -1188,6 +1188,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the mail policy's outcomes and the price tier in place of a reader's
 		// country and zone, versioned by its position
 		[]snMainnetMigrationContract{mailPolicyOutcomesMigrationContract()},
+		// the outcomes of a purchase's country in place of the country,
+		// versioned by its position
+		[]snMainnetMigrationContract{purchaseOutcomesMigrationContract()},
 	))
 })
 

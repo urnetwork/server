@@ -67,11 +67,11 @@ func TestResolveReengagementContextOnboardingRowFirst(t *testing.T) {
 	// purchases in other countries change no part: not the outcomes, and
 	// not the zone, which no country places
 	c = resolveReengagementContext(reengagementContextSources{
-		Onboarding:      row,
-		AppStoreCountry: "USA",
-		PlayCountry:     "BR",
-		StripeCountry:   "CA",
-		Client:          client,
+		Onboarding: row,
+		AppStore:   keptPurchase("USA"),
+		Play:       keptPurchase("BR"),
+		Stripe:     keptPurchase("CA"),
+		Client:     client,
 	})
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("a purchase in another country: context = %s, want %s", reengagementContextString(c), reengagementContextString(want))
@@ -98,10 +98,11 @@ func TestResolveReengagementContextOnboardingRowFirst(t *testing.T) {
 	}
 }
 
-// The outcomes and the tier: the onboarding row's kept outcomes, else those of
+// The outcomes and the tier: the onboarding row's kept outcomes, else those
 // the App Store storefront, else the Play region, else the Stripe card's
-// country, normalized to alpha-2; a value that is no country is no value.
-// Only the outcomes and the tier are kept, never the country.
+// country resolved to, which each purchase kept in place of its country; a
+// value that is no country keeps nothing. Only the outcomes and the tier are
+// kept, never the country.
 func TestResolveReengagementContextOutcomesOrder(t *testing.T) {
 	japan, japanTier := reengagementTestOutcomes(t, "JP")
 	cases := []struct {
@@ -110,14 +111,14 @@ func TestResolveReengagementContextOutcomesOrder(t *testing.T) {
 		country string
 		source  string
 	}{
-		{"the App Store first", reengagementContextSources{AppStoreCountry: "USA", PlayCountry: "BR", StripeCountry: "CA"}, "US", reengagement.ContextSourceAppStore},
-		{"an alpha-3 storefront in any case", reengagementContextSources{AppStoreCountry: "deu"}, "DE", reengagement.ContextSourceAppStore},
-		{"Play next", reengagementContextSources{PlayCountry: "br", StripeCountry: "CA"}, "BR", reengagement.ContextSourcePlay},
-		{"the Stripe card last", reengagementContextSources{StripeCountry: " ca "}, "CA", reengagement.ContextSourceStripe},
-		{"values that are no country fall through", reengagementContextSources{AppStoreCountry: "ZZZ", PlayCountry: "B1", StripeCountry: "MX"}, "MX", reengagement.ContextSourceStripe},
-		{"the onboarding row's outcomes win", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Outcomes: japan, PriceTier: japanTier}, AppStoreCountry: "USA"}, "JP", reengagement.ContextSourceOnboarding},
-		{"a row without outcomes falls through", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Locale: "en"}, PlayCountry: "IN"}, "IN", reengagement.ContextSourcePlay},
-		{"a row whose sign-up country was unknown falls through", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Platform: "ios"}, StripeCountry: "GB"}, "GB", reengagement.ContextSourceStripe},
+		{"the App Store first", reengagementContextSources{AppStore: keptPurchase("USA"), Play: keptPurchase("BR"), Stripe: keptPurchase("CA")}, "US", reengagement.ContextSourceAppStore},
+		{"an alpha-3 storefront in any case", reengagementContextSources{AppStore: keptPurchase("deu")}, "DE", reengagement.ContextSourceAppStore},
+		{"Play next", reengagementContextSources{Play: keptPurchase("br"), Stripe: keptPurchase("CA")}, "BR", reengagement.ContextSourcePlay},
+		{"the Stripe card last", reengagementContextSources{Stripe: keptPurchase(" ca ")}, "CA", reengagement.ContextSourceStripe},
+		{"values that are no country fall through", reengagementContextSources{AppStore: keptPurchase("ZZZ"), Play: keptPurchase("B1"), Stripe: keptPurchase("MX")}, "MX", reengagement.ContextSourceStripe},
+		{"the onboarding row's outcomes win", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Outcomes: japan, PriceTier: japanTier}, AppStore: keptPurchase("USA")}, "JP", reengagement.ContextSourceOnboarding},
+		{"a row without outcomes falls through", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Locale: "en"}, Play: keptPurchase("IN")}, "IN", reengagement.ContextSourcePlay},
+		{"a row whose sign-up country was unknown falls through", reengagementContextSources{Onboarding: &model.NetworkOnboarding{Platform: "ios"}, Stripe: keptPurchase("GB")}, "GB", reengagement.ContextSourceStripe},
 		{"no source", reengagementContextSources{}, "", ""},
 	}
 	for _, c := range cases {
@@ -134,13 +135,13 @@ func TestResolveReengagementContextOutcomesOrder(t *testing.T) {
 
 	// Canada's card asks for consent evidence; a no-marketing storefront is
 	// no marketing; a country of neither group is neither
-	if got := resolveReengagementContext(reengagementContextSources{StripeCountry: "CA"}); got.Outcomes == nil || !got.Outcomes.EvidenceNeeded || got.Outcomes.NoMarketing {
+	if got := resolveReengagementContext(reengagementContextSources{Stripe: keptPurchase("CA")}); got.Outcomes == nil || !got.Outcomes.EvidenceNeeded || got.Outcomes.NoMarketing {
 		t.Errorf("a Canadian card: %s", reengagementContextString(got))
 	}
-	if got := resolveReengagementContext(reengagementContextSources{AppStoreCountry: "IRN"}); got.Outcomes == nil || !got.Outcomes.NoMarketing {
+	if got := resolveReengagementContext(reengagementContextSources{AppStore: keptPurchase("IRN")}); got.Outcomes == nil || !got.Outcomes.NoMarketing {
 		t.Errorf("an Iranian storefront: %s", reengagementContextString(got))
 	}
-	if got := resolveReengagementContext(reengagementContextSources{PlayCountry: "US"}); got.Outcomes == nil || *got.Outcomes != (onboarding.MailOutcomes{}) {
+	if got := resolveReengagementContext(reengagementContextSources{Play: keptPurchase("US")}); got.Outcomes == nil || *got.Outcomes != (onboarding.MailOutcomes{}) {
 		t.Errorf("a US region: %s", reengagementContextString(got))
 	}
 }
@@ -424,8 +425,8 @@ func TestReengagementContextFromStoredSources(t *testing.T) {
 		addApple(storesId, "stores-3", now.Add(-30*day), "")
 		addPlay(storesId, storesSession, "stores-play", now.Add(-5*day), "BR")
 		addStripe(storesId, storesSession, "ca")
-		if appStore, play := model.NetworkStoreCountries(ctx, storesId); appStore != "US" || play != "BR" {
-			t.Errorf("store countries %q, %q", appStore, play)
+		if appStore, play := model.NetworkStoreOutcomes(ctx, storesId); !reflect.DeepEqual(appStore, keptPurchase("US")) || !reflect.DeepEqual(play, keptPurchase("BR")) {
+			t.Errorf("store outcomes %+v, %+v", appStore, play)
 		}
 		// the purchase country writes the mail, and places none of it
 		unitedStates, unitedStatesTier := outcomesOf("US")
@@ -542,6 +543,42 @@ func TestReengagementContextFromStoredSources(t *testing.T) {
 			Platform:       "android", PlatformSource: onb,
 			Outcomes: germany, PriceTier: germanyTier, OutcomesSource: onb,
 		})
+
+		// the purchase paths keep no country: only what it resolves to
+		keptPurchaseCountries := func() (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT (SELECT count(*) FROM subscription_renewal WHERE country IS NOT NULL) + (SELECT count(*) FROM stripe_customer WHERE billing_country IS NOT NULL)`,
+				).Scan(&count))
+			})
+			return
+		}
+		if kept := keptPurchaseCountries(); kept != 0 {
+			t.Errorf("%d purchases keep a country", kept)
+		}
+		// a purchase the release before recorded keeps its country and no
+		// outcomes: it is read from the country until the replacement fills
+		// its outcomes and removes the country, and reads the same after
+		legacyPurchaseId, legacyPurchaseSession := newNetwork("legacypurchase")
+		addPlay(legacyPurchaseId, legacyPurchaseSession, "legacy-play", now.Add(-20*day), "")
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE subscription_renewal SET country = 'JP' WHERE network_id = $1`, legacyPurchaseId))
+		})
+		japan, japanTier := outcomesOf("JP")
+		legacyPurchase := ReengagementContext{
+			Locale: "ja", LocaleSource: country,
+			TimeZoneSource: signup,
+			Outcomes:       japan, PriceTier: japanTier, OutcomesSource: reengagement.ContextSourcePlay,
+		}
+		expect("a purchase the release before recorded", legacyPurchaseId, legacyPurchase)
+		if replaced := model.ReplaceKeptPurchaseCountries(ctx, false); replaced != 1 {
+			t.Errorf("replaced %d purchase countries, want 1", replaced)
+		}
+		expect("a purchase the release before recorded, replaced", legacyPurchaseId, legacyPurchase)
+		if kept := keptPurchaseCountries(); kept != 0 {
+			t.Errorf("%d purchases keep a country after the replacement", kept)
+		}
 
 		// the mail policy: a pre-program network without consent evidence may
 		// be mailed once a purchase names a country outside the evidence

@@ -21,10 +21,12 @@ package controller
 //     tier (one not connected since the tier was kept, or whose latest
 //     address had no country) is no signal, as a device the connect servers
 //     could not place was before;
-//   - billing: the Stripe customer's billing country, from its card
-//     (stripe_customer);
-//   - store: where the App Store and Google Play sold the network's
-//     subscriptions (subscription_renewal.country).
+//   - billing: the price tier the billing country of the Stripe customer's
+//     card resolved to, which the customer kept in place of the country
+//     (stripe_customer.price_tier; owner, 2026-12-10: "Rule outcomes only");
+//   - store: the price tiers of where the App Store and Google Play sold the
+//     network's subscriptions, which the rows kept in place of the countries
+//     (subscription_renewal.price_tier).
 //
 // A signal of another tier, or no signal at all, prices the default tier
 // (standard). The stores keep pricing by their own storefront: the plan
@@ -33,10 +35,9 @@ package controller
 //
 // Each purchase keeps what priced it (PriceTierEvidence): a crypto invoice, a
 // Gamma intent and an old Solana Pay intent on its row
-// (price_tier_evidence), a Stripe subscription in its metadata without the
-// countries, which stay on our servers. A Stripe trial's card adds its
-// billing signal to the subscription's before the trial ends
-// (stripeFinalizedPriceTier).
+// (price_tier_evidence), a Stripe subscription in its metadata. Each signal
+// is a tier, never a country. A Stripe trial's card adds its billing signal
+// to the subscription's before the trial ends (stripeFinalizedPriceTier).
 
 import (
 	"context"
@@ -62,10 +63,10 @@ const (
 	// qualified for; it carries no country
 	PriceTierSignalConnection = "connection"
 	// the Stripe customer's billing country: the card's billing address,
-	// else its issuing country
+	// else its issuing country, as the tier it resolves to, never the country
 	PriceTierSignalBilling = "billing"
 	// where the App Store or Google Play sold one of the network's
-	// subscriptions
+	// subscriptions, as the tier it resolves to, never the country
 	PriceTierSignalStore = "store"
 	// the tier a Stripe subscription started before it kept its evidence was
 	// priced at, which its trial's card is judged with
@@ -76,10 +77,10 @@ const (
 type PriceTierSignal struct {
 	// one of the PriceTierSignal* values
 	Kind string `json:"kind"`
-	// upper-case ISO 3166-1 alpha-2; "" for a signal read from an address
-	// (ip, signup, connection), which is a tier only: a purchase keeps no
-	// country of an address (owner, 2026-12-10: a client that does not
-	// provide keeps no location)
+	// "" for every signal, which is a tier only: a purchase keeps no country
+	// (owner, 2026-12-10: a client that does not provide keeps no location,
+	// and "Rule outcomes only"). Evidence kept before 2026-12-11 names the
+	// upper-case ISO 3166-1 alpha-2 country of a billing or store signal.
 	Country string `json:"country,omitempty"`
 	// the tier the country resolved to when the purchase was priced, or for a
 	// connection signal the tier its connections qualified for
@@ -136,16 +137,16 @@ func ResolvePurchasePriceTier(clientSession *session.ClientSession, claimedCount
 	evidence := &PriceTierEvidence{
 		ClaimedCountry: model.CountryCodeFromStorefront(claimedCountry),
 	}
-	evidence.addAddressSignal(PriceTierSignalIp, priceTierClientCountryFunc(clientSession))
+	evidence.addCountrySignal(PriceTierSignalIp, priceTierClientCountryFunc(clientSession))
 	if clientSession.ByJwt != nil {
 		countries := priceTierNetworkCountriesFunc(clientSession.Ctx, clientSession.ByJwt.NetworkId, priceTierSignalSettingsFunc())
 		evidence.addTierSignal(PriceTierSignalSignup, countries.SignupPriceTier)
 		for _, tierName := range countries.ConnectionPriceTiers {
 			evidence.addTierSignal(PriceTierSignalConnection, tierName)
 		}
-		evidence.addSignal(PriceTierSignalBilling, countries.Billing)
-		for _, country := range countries.Stores {
-			evidence.addSignal(PriceTierSignalStore, country)
+		evidence.addTierSignal(PriceTierSignalBilling, countries.BillingPriceTier)
+		for _, tierName := range countries.StorePriceTiers {
+			evidence.addTierSignal(PriceTierSignalStore, tierName)
 		}
 	}
 	tier, source := decidePriceTier(evidence.Signals)
@@ -158,31 +159,12 @@ func ResolvePurchasePriceTier(clientSession *session.ClientSession, claimedCount
 	}
 }
 
-// addSignal records the country as a signal of the kind, with its tier. A
-// value that is not a country (model.IsCountryCode) is no signal, and a
-// signal is kept once.
-func (self *PriceTierEvidence) addSignal(kind string, country string) {
-	code := model.CountryCodeFromStorefront(country)
-	if !model.IsCountryCode(code) {
-		return
-	}
-	for _, signal := range self.Signals {
-		if signal.Kind == kind && signal.Country == code {
-			return
-		}
-	}
-	self.Signals = append(self.Signals, &PriceTierSignal{
-		Kind:    kind,
-		Country: code,
-		Tier:    model.Pro().PriceTierForCountry(code).Name,
-	})
-}
-
-// addAddressSignal records the tier an address's country resolves to as a
-// signal of the kind, with no country: the request's address. A value that
-// is not a country is no signal. The tier alone decides (decidePriceTier), so
-// the price is the same as with the country.
-func (self *PriceTierEvidence) addAddressSignal(kind string, country string) {
+// addCountrySignal records the tier a country resolves to as a signal of the
+// kind, with no country: the request's address's, or the billing country of a
+// Stripe card as Stripe names it. A value that is not a country
+// (model.IsCountryCode) is no signal. The tier alone decides
+// (decidePriceTier), so the price is the same as with the country.
+func (self *PriceTierEvidence) addCountrySignal(kind string, country string) {
 	code := model.CountryCodeFromStorefront(country)
 	if !model.IsCountryCode(code) {
 		return
@@ -191,10 +173,12 @@ func (self *PriceTierEvidence) addAddressSignal(kind string, country string) {
 }
 
 // addTierSignal records a tier as a signal of the kind, with no country: a
-// signal read from an address, such as a connection signal, whose tier the
-// connect servers resolved from the connection's address, or the sign-up
-// signal, whose tier the sign-up kept (network_onboarding.price_tier). An
-// empty tier is no signal, and a signal is kept once.
+// connection signal, whose tier the connect servers resolved from the
+// connection's address, the sign-up signal, whose tier the sign-up kept
+// (network_onboarding.price_tier), or a billing or store signal, whose tier
+// the purchase kept (stripe_customer.price_tier,
+// subscription_renewal.price_tier). An empty tier is no signal, and a signal
+// is kept once.
 // A tier pro.yml no longer names is a signal all the same, which only a
 // signal of the same name agrees with, so it never prices a cheaper tier by
 // itself (decidePriceTier).
@@ -254,7 +238,7 @@ const stripeMetadataValueMaxLength = 500
 
 // What a Stripe subscription keeps of its price tier's evidence: the tier,
 // the source and each signal as kind:tier, once each. The claimed country
-// and the signals' countries stay on our servers.
+// stays on our servers.
 type stripePriceTierEvidence struct {
 	Tier    string   `json:"tier"`
 	Source  string   `json:"source"`
@@ -295,8 +279,9 @@ func (self *stripePriceTierEvidence) metadataValue() string {
 
 // stripeFinalizedPriceTier is the tier a Stripe subscription in its trial
 // moves to once its card's billing country is known: the card's billing
-// signal replaces the one the subscription was priced with and joins its
-// other signals, which must agree as at the purchase. A subscription started
+// signal, the tier the country resolves to, replaces the one the subscription
+// was priced with and joins its other signals, which must agree as at the
+// purchase. A subscription started
 // before it kept its evidence has the tier it was priced at as its one signal
 // (checkout). The evidence to keep with a move comes back with it.
 func stripeFinalizedPriceTier(metadata map[string]string, billingCountry string) (*model.ProPriceTier, *stripePriceTierEvidence) {
@@ -313,7 +298,7 @@ func stripeFinalizedPriceTier(metadata map[string]string, billingCountry string)
 	} else if tierName := metadata[stripeMetadataPriceTier]; tierName != "" {
 		evidence.Signals = append(evidence.Signals, &PriceTierSignal{Kind: PriceTierSignalCheckout, Tier: tierName})
 	}
-	evidence.addSignal(PriceTierSignalBilling, billingCountry)
+	evidence.addCountrySignal(PriceTierSignalBilling, billingCountry)
 	tier, source := decidePriceTier(evidence.Signals)
 	evidence.Tier = tier.Name
 	evidence.Source = source

@@ -12158,8 +12158,20 @@ var migrations = []any{
 	// every country but a no-marketing network's, in bounded batches. The
 	// running release names its columns and runs beside it. Apply before
 	// deploying the api and taskworker that write and read the outcomes; once
-	// deployed, `bringyourctl db replace-mail-countries` removes the rest.
+	// deployed, `bringyourctl db replace-kept-places` removes the rest.
 	mailPolicyOutcomesMigration,
+
+	// A purchase keeps the outcomes its country resolves to (the price tier,
+	// the mail policy's outcomes and the mail language), never the country
+	// (purchase_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable columns to stripe_customer and subscription_renewal
+	// under a two-second lock bound; no row is rewritten. The running release
+	// names its columns and still reads and writes the countries, which the
+	// nightly onboarding results job fills the outcomes from and, two days
+	// after this migration, removes. Apply before deploying the api and
+	// taskworker that write and read the outcomes; once deployed, `bringyourctl
+	// db replace-kept-places` fills and removes at once.
+	purchaseOutcomesMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

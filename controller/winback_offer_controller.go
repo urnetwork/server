@@ -133,15 +133,15 @@ func winbackOfferFacts(ctx context.Context, row *model.NetworkReengagement, now 
 
 // winbackStripeChargeableForNetwork reports whether Stripe charges the
 // offer's first month at every tier the network may be priced on at checkout:
-// its Stripe billing country's and the one its episode kept (priceTier, the
+// the one its Stripe card's billing country resolved to, which the customer
+// kept in place of the country, and the one its episode kept (priceTier, the
 // sign-up's or a purchase's; none known: the default tier's). Checkout prices
 // the purchase again and applies the code only when Stripe charges it there
 // too (stripeWinbackOfferForPurchase).
 func winbackStripeChargeableForNetwork(ctx context.Context, networkId server.Id, priceTier string, percentOff int) bool {
-	pro := model.Pro()
 	tiers := []*model.ProPriceTier{}
-	if code := model.NormalizeCountryCode(model.GetStripeCustomerBillingCountry(ctx, networkId)); code != "" {
-		tiers = append(tiers, pro.PriceTierForCountry(code))
+	if billingPriceTier := model.GetStripeCustomerBillingPriceTier(ctx, networkId); billingPriceTier != "" {
+		tiers = append(tiers, model.KeptPriceTier(billingPriceTier))
 	}
 	if priceTier != "" || len(tiers) == 0 {
 		tiers = append(tiers, model.KeptPriceTier(priceTier))

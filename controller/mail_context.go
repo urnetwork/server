@@ -26,11 +26,12 @@ package controller
 //     zone is kept for a reader: not the sign-up address's, not a country's.
 //   - the language: the reader's own list, the onboarding row's locale and
 //     the newest client event's, each matched in order against the email's
-//     template locales; then the language of the store or billing country
-//     under a strict rule (onboarding.CountryLanguage); then English.
+//     template locales; then the language a purchase's country resolved to
+//     under a strict rule (onboarding.CountryLanguage), which the purchase
+//     kept in place of the country (model.PurchaseOutcomes); then English.
 //
-// Nothing here makes an IP lookup, and no address's country is kept for it
-// (owner, 2026-12-10: "Rule outcomes only").
+// Nothing here makes an IP lookup, and no country is kept for it (owner,
+// 2026-12-10: "Rule outcomes only").
 
 import (
 	"context"
@@ -156,12 +157,12 @@ type mailReaderSources struct {
 	// the onboarding row, for its locale; nil for a network that never
 	// entered the program
 	Onboarding *model.NetworkOnboarding
-	// the countries of the network's purchases, as recorded (normalized
-	// here): the latest App Store storefront and Play region, the Stripe
-	// card's billing country
-	AppStoreCountry string
-	PlayCountry     string
-	StripeCountry   string
+	// what the countries of the network's purchases resolved to, which the
+	// purchases kept in place of the countries: the latest App Store row's,
+	// the latest Play row's, the Stripe card's; nil for none or not read
+	AppStore *model.PurchaseOutcomes
+	Play     *model.PurchaseOutcomes
+	Stripe   *model.PurchaseOutcomes
 	// the newest client event's locale; "" when none or not read
 	EventLocale string
 	// when the network was created, whose time of day is the sign-up hour a
@@ -180,13 +181,14 @@ type mailReader struct {
 	Languages      onboarding.MailLanguages
 }
 
-// purchaseCountry is the first of the purchase countries that is a country:
-// the App Store storefront, the Play region, the Stripe card's country. A
+// purchaseLanguage is the mail language the first purchase that kept a
+// country's outcomes kept: the App Store row's, the Play row's, the Stripe
+// card's; "" when none did, or its country resolved to no language. A
 // reader's language falls back to it.
-func (self *mailReaderSources) purchaseCountry() string {
-	for _, country := range []string{self.AppStoreCountry, self.PlayCountry, self.StripeCountry} {
-		if country := model.CountryCodeFromStorefront(country); country != "" {
-			return country
+func (self *mailReaderSources) purchaseLanguage() string {
+	for _, purchase := range []*model.PurchaseOutcomes{self.AppStore, self.Play, self.Stripe} {
+		if purchase != nil {
+			return purchase.MailLanguage
 		}
 	}
 	return ""
@@ -199,7 +201,7 @@ func (self *mailReaderSources) purchaseCountry() string {
 // send goes at the sign-up hour.
 func resolveMailReader(s mailReaderSources, frameHour int, frameMinute int) mailReader {
 	r := mailReader{}
-	country := s.purchaseCountry()
+	countryLanguage := s.purchaseLanguage()
 
 	zoneSet := false
 	if s.MailContext != nil {
@@ -228,18 +230,18 @@ func resolveMailReader(s mailReaderSources, frameHour int, frameMinute int) mail
 	if locale := normalizeLocale(s.EventLocale); locale != "" {
 		candidates = append(candidates, onboarding.LanguageCandidate{Tag: locale, Source: reengagement.ContextSourceClientEvent})
 	}
-	r.Languages = onboarding.MailLanguages{Candidates: candidates, Country: country}
-	if country != "" {
+	r.Languages = onboarding.MailLanguages{Candidates: candidates, CountryLanguage: countryLanguage}
+	if countryLanguage != "" {
 		r.Languages.CountrySource = reengagement.ContextSourceCountry
 	}
 	return r
 }
 
-// mailReaderNeedsPurchaseCountries reports whether the purchase countries
+// mailReaderNeedsPurchaseOutcomes reports whether the purchases' outcomes
 // could change the resolution: no language the reader reported has a
-// template, so the language may fall back to their country's. The zone never
-// reads them.
-func mailReaderNeedsPurchaseCountries(s mailReaderSources, settings *onboarding.MailLanguageSettings) bool {
+// template, so the language may fall back to the one a purchase's country
+// resolved to. The zone never reads them.
+func mailReaderNeedsPurchaseOutcomes(s mailReaderSources, settings *onboarding.MailLanguageSettings) bool {
 	return !mailReaderServesALanguage(s, settings)
 }
 
@@ -267,7 +269,7 @@ func mailReaderServesALanguage(s mailReaderSources, settings *onboarding.MailLan
 
 // loadMailReaderSources reads a network's sources: its mail context, and
 // only where they could change the resolution, the network's creation time,
-// its purchase countries and its newest client event's locale. onb is the
+// its purchases' outcomes and its newest client event's locale. onb is the
 // onboarding row the caller read (nil without one).
 func loadMailReaderSources(ctx context.Context, networkId server.Id, onb *model.NetworkOnboarding) mailReaderSources {
 	settings := model.Onboarding().EffectiveMailLanguageSettings()
@@ -278,10 +280,10 @@ func loadMailReaderSources(ctx context.Context, networkId server.Id, onb *model.
 	if mailReaderNeedsSignupAt(s) {
 		s.SignupAt = networkSignupAt(ctx, networkId)
 	}
-	if mailReaderNeedsPurchaseCountries(s, settings) {
-		s.AppStoreCountry, s.PlayCountry = model.NetworkStoreCountries(ctx, networkId)
-		if s.AppStoreCountry == "" && s.PlayCountry == "" {
-			s.StripeCountry = model.NetworkStripeBillingCountry(ctx, networkId)
+	if mailReaderNeedsPurchaseOutcomes(s, settings) {
+		s.AppStore, s.Play = model.NetworkStoreOutcomes(ctx, networkId)
+		if s.AppStore == nil && s.Play == nil {
+			s.Stripe = model.NetworkStripeBillingOutcomes(ctx, networkId)
 		}
 	}
 	if !mailReaderServesALanguage(s, settings) {

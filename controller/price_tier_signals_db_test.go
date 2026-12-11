@@ -350,7 +350,14 @@ func TestStripeTrialCardJoinsTheSignalsItWasPricedFrom(t *testing.T) {
 		connect.AssertEqual(t, len(updates), 1)
 		connect.AssertEqual(t, updates[0], "sub_pricetier_standard metadata[price_tier_lock]="+regionalCard)
 		connect.AssertEqual(t, fake.metadata("sub_pricetier_standard")[stripeMetadataPriceTier], model.PriceTierStandard)
-		connect.AssertEqual(t, model.GetStripeCustomerBillingCountry(ctx, network.networkId), "IN")
+		// the customer keeps the tier the card's country resolves to, never
+		// the country (owner, 2026-12-10: "Rule outcomes only")
+		connect.AssertEqual(t, model.GetStripeCustomerBillingPriceTier(ctx, network.networkId), priceTierTestRegional)
+		var keptBillingCountries int
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM stripe_customer WHERE network_id = $1 AND billing_country IS NOT NULL`, network.networkId).Scan(&keptBillingCountries))
+		})
+		connect.AssertEqual(t, keptBillingCountries, 0)
 
 		// priced regional from every signal: a standard card moves it
 		trial("sub_pricetier_regional", priceTierTestRegional, `["ip:regional","signup:regional"]`, "pm_pricetier_regional_start")

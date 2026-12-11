@@ -12,21 +12,26 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// NetworkCountrySignals are a network's countries by where the server got
-// them, each upper-case alpha-2 as stored, "" or empty for none, and the price
-// tiers its sign-up and its devices' connections qualified for.
+// NetworkCountrySignals are the price tiers a network's countries resolved to,
+// by where the server got them, never a country: "" or empty for none.
 type NetworkCountrySignals struct {
 	// the price tier the address the account signed up from qualified for
 	// (network_onboarding.price_tier), never its country (owner, 2026-12-10:
 	// "Rule outcomes only"); "" when its country was unknown. A row the
 	// release before wrote has its tier read from the country it kept.
 	SignupPriceTier string
-	// the Stripe customer's billing country (stripe_customer.billing_country,
-	// as GetStripeCustomerBillingCountry)
-	Billing string
-	// the countries of the network's latest App Store row and latest Google
-	// Play row that carry one (as NetworkStoreCountries)
-	Stores []string
+	// the price tier the billing country of the Stripe customer's card
+	// resolved to, which the customer kept in place of the country
+	// (stripe_customer.price_tier, as GetStripeCustomerBillingPriceTier;
+	// owner, 2026-12-10: "Rule outcomes only"); "" when none was recorded. A
+	// row the release before wrote has its tier read from the country it kept.
+	BillingPriceTier string
+	// the price tiers the countries of the network's latest App Store row and
+	// latest Google Play row that recorded one resolved to, which the rows kept
+	// in place of the countries (subscription_renewal.price_tier, as
+	// NetworkStoreOutcomes); a row whose tier is unknown is no signal. A row
+	// the release before wrote has its tier read from the country it kept.
+	StorePriceTiers []string
 	// the price tiers the latest connections of the network's newest active
 	// devices qualified for, distinct and sorted: each device's row keeps the
 	// name of the tier its latest connection's address resolved to as it
@@ -44,23 +49,39 @@ type NetworkCountrySignals struct {
 // non-positive reads none.
 func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDeviceCount int) *NetworkCountrySignals {
 	signals := &NetworkCountrySignals{
-		Stores:               []string{},
+		StorePriceTiers:      []string{},
 		ConnectionPriceTiers: []string{},
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
+				WITH store AS (
+					SELECT DISTINCT ON (market)
+						market,
+						no_marketing IS NOT NULL AS kept,
+						price_tier,
+						country
+					FROM subscription_renewal
+					WHERE network_id = $1 AND market = ANY($2::text[]) AND (no_marketing IS NOT NULL OR country IS NOT NULL)
+					ORDER BY market, start_time DESC, end_time DESC
+				), billing AS (
+					SELECT
+						no_marketing IS NOT NULL AS kept,
+						price_tier,
+						billing_country
+					FROM stripe_customer
+					WHERE network_id = $1 AND (no_marketing IS NOT NULL OR COALESCE(billing_country, '') <> '')
+					ORDER BY create_time DESC
+					LIMIT 1
+				)
 				SELECT
 					(SELECT price_tier FROM network_onboarding WHERE network_id = $1),
 					(SELECT country FROM network_onboarding WHERE network_id = $1),
-					(SELECT billing_country FROM stripe_customer WHERE network_id = $1),
-					ARRAY(
-						SELECT DISTINCT ON (market) country::text
-						FROM subscription_renewal
-						WHERE network_id = $1 AND market = ANY($2::text[]) AND country IS NOT NULL
-						ORDER BY market, start_time DESC, end_time DESC
-					),
+					(SELECT CASE WHEN kept THEN price_tier END FROM billing),
+					(SELECT CASE WHEN kept THEN NULL ELSE billing_country END FROM billing),
+					ARRAY(SELECT CASE WHEN kept THEN COALESCE(price_tier, '') ELSE '' END::text FROM store ORDER BY market),
+					ARRAY(SELECT CASE WHEN kept THEN '' ELSE COALESCE(country, '') END::text FROM store ORDER BY market),
 					ARRAY(
 						SELECT DISTINCT device.price_tier::text
 						FROM (
@@ -84,21 +105,36 @@ func GetNetworkCountrySignals(ctx context.Context, networkId server.Id, maxDevic
 			if result.Next() {
 				var signupPriceTier *string
 				var signupLegacyCountry *string
-				var billing *string
-				var stores []string
+				var billingPriceTier *string
+				var billingLegacyCountry *string
+				var storePriceTiers []string
+				var storeLegacyCountries []string
 				var priceTiers []string
-				server.Raise(result.Scan(&signupPriceTier, &signupLegacyCountry, &billing, &stores, &priceTiers))
+				server.Raise(result.Scan(
+					&signupPriceTier,
+					&signupLegacyCountry,
+					&billingPriceTier,
+					&billingLegacyCountry,
+					&storePriceTiers,
+					&storeLegacyCountries,
+					&priceTiers,
+				))
 				if signupPriceTier != nil {
 					signals.SignupPriceTier = *signupPriceTier
 				} else if signupLegacyCountry != nil {
 					_, signals.SignupPriceTier = MailOutcomesForCountry(*signupLegacyCountry)
 				}
-				if billing != nil {
-					signals.Billing = NormalizeCountryCode(*billing)
+				if billingPriceTier != nil {
+					signals.BillingPriceTier = *billingPriceTier
+				} else if billingLegacyCountry != nil {
+					signals.BillingPriceTier = purchasePriceTierForCountry(*billingLegacyCountry)
 				}
-				for _, country := range stores {
-					if code := CountryCodeFromStorefront(country); code != "" {
-						signals.Stores = append(signals.Stores, code)
+				for index, priceTier := range storePriceTiers {
+					if priceTier == "" && index < len(storeLegacyCountries) {
+						priceTier = purchasePriceTierForCountry(storeLegacyCountries[index])
+					}
+					if priceTier != "" {
+						signals.StorePriceTiers = append(signals.StorePriceTiers, priceTier)
 					}
 				}
 				for _, priceTier := range priceTiers {

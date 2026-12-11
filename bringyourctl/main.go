@@ -47,7 +47,7 @@ Usage:
     bringyourctl db backfill-contract-reap-time [--batch=<n>]
     bringyourctl db sweep-orphans [--slice=<n>]
     bringyourctl db scrub-client-addresses
-    bringyourctl db replace-mail-countries
+    bringyourctl db replace-kept-places
     bringyourctl db scrub-network-create-secrets [--after=<event_id>] [--through=<event_id>] [--batch=<n>] [--batch-pause=<duration>] [(--apply --expect=<digest>)]
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
@@ -539,8 +539,8 @@ func main() {
 			dbSweepOrphans(opts)
 		} else if scrubClientAddresses, _ := opts.Bool("scrub-client-addresses"); scrubClientAddresses {
 			dbScrubClientAddresses(opts)
-		} else if replaceMailCountries, _ := opts.Bool("replace-mail-countries"); replaceMailCountries {
-			dbReplaceMailCountries(opts)
+		} else if replaceKeptPlaces, _ := opts.Bool("replace-kept-places"); replaceKeptPlaces {
+			dbReplaceKeptPlaces(opts)
 		} else if scrubNetworkCreateSecrets, _ := opts.Bool("scrub-network-create-secrets"); scrubNetworkCreateSecrets {
 			os.Exit(dbScrubNetworkCreateSecretsCommand(opts))
 		} else if keyHistoryFloor, _ := opts.Bool("key-history-floor"); keyHistoryFloor {
@@ -948,18 +948,24 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 	fmt.Printf("Scrubbed %d task row(s) and %d audit blob(s).\n", scrubbedTaskCount, scrubbedAuditCount)
 }
 
-// dbReplaceMailCountries replaces the countries and time zones the mail
-// programs kept with the mail policy's outcomes and the price tier
-// (server.ReplaceKeptMailCountries; owner 2026-12-10: "Rule outcomes only"),
-// the no-marketing countries the migration kept for the release before
-// included. Run once after the deploy that brings the outcomes, when no
-// service of the release before runs; the nightly onboarding results job
-// removes them too from two days after the migration. Idempotent, and safe to
-// re-run any time once the release before is gone.
-func dbReplaceMailCountries(opts docopt.Opts) {
+// dbReplaceKeptPlaces replaces the places the release before kept for a
+// client that does not provide (owner 2026-12-10: "Rule outcomes only") with
+// what they resolve to, including what the migrations kept for that release
+// while it ran: the countries and time zones the mail programs kept, with the
+// mail policy's outcomes and the price tier (server.ReplaceKeptMailCountries),
+// and the countries the purchases kept, with their outcomes
+// (model.ReplaceKeptPurchaseCountries). Run once after the deploy that brings
+// the outcomes, when no service of the release before runs; the nightly
+// onboarding results job does the same from two days after the migrations.
+// Idempotent, and safe to re-run any time once the release before is gone.
+func dbReplaceKeptPlaces(opts docopt.Opts) {
+	ctx := context.Background()
 	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
-	replacedCount := server.ReplaceKeptMailCountries(context.Background(), false)
+	replacedCount := server.ReplaceKeptMailCountries(ctx, false)
 	fmt.Printf("Replaced %d row(s) and event(s).\n", replacedCount)
+	fmt.Printf("Replacing the kept purchase countries ...\n")
+	replacedCount = model.ReplaceKeptPurchaseCountries(ctx, false)
+	fmt.Printf("Replaced %d purchase(s).\n", replacedCount)
 }
 
 // dbKeyHistoryFloor prints the floor the key history guard and the retention's
