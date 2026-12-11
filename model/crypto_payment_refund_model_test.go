@@ -105,3 +105,44 @@ func TestCryptoRefundKeysNeedTheSecret(t *testing.T) {
 		}
 	})
 }
+
+// An empty refund secret is no secret: its keys are the payment's old
+// pointers, keyed by its id, never an HMAC of nothing that no code could
+// derive; it has no code and no hash; and the keys keep their own copy of a
+// secret, so a caller that reuses its slice moves nothing.
+func TestCryptoRefundEmptySecretIsNoSecret(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		intentId := server.NewId()
+		empty := CryptoInvoiceUnlinkKeys(intentId, []byte{})
+		legacy := CryptoInvoiceUnlinkKeys(intentId, nil)
+		if empty.Refundable() {
+			t.Fatal("keys of an empty secret are refundable")
+		}
+		if empty.RenewalTransactionId(CryptoAssetXmr) != legacy.RenewalTransactionId(CryptoAssetXmr) ||
+			empty.CodePurchaseEventId() != legacy.CodePurchaseEventId() ||
+			empty.GiftPurchaseEventBase() != legacy.GiftPurchaseEventBase() ||
+			empty.BalancePurchaseToken() != legacy.BalancePurchaseToken() {
+			t.Fatal("an empty secret derived other ids than the old pointers")
+		}
+		emptySolana := SolanaPaymentUnlinkKeys("SyntheticReference", []byte{})
+		legacySolana := SolanaPaymentUnlinkKeys("SyntheticReference", nil)
+		if emptySolana.Refundable() ||
+			emptySolana.SolanaRenewalTransactionId() != legacySolana.SolanaRenewalTransactionId() ||
+			emptySolana.SolanaDataPackPurchaseToken() != legacySolana.SolanaDataPackPurchaseToken() {
+			t.Fatal("an old endpoint's empty secret derived other ids than its old pointers")
+		}
+		if FormatCryptoRefundCode([]byte{}) != "" || CryptoRefundHash([]byte{}) != nil {
+			t.Fatal("an empty secret has a code or a hash")
+		}
+
+		secret := NewCryptoRefundSecret()
+		keys := CryptoInvoiceUnlinkKeys(intentId, secret)
+		before := keys.RenewalTransactionId(CryptoAssetXmr)
+		for i := range secret {
+			secret[i] = 0
+		}
+		if keys.RenewalTransactionId(CryptoAssetXmr) != before {
+			t.Fatal("the keys follow their caller's slice")
+		}
+	})
+}
