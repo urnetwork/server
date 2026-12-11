@@ -229,10 +229,10 @@ func TestRateLimitWindowCountsNonExcludedClient(t *testing.T) {
 	}
 }
 
-// Connect used to increment both Redis counters before checking its exclusion
-// flag. Running this outside a test environment is deliberate: any Redis touch
-// would require configuration and fail, while the correct early return is
-// entirely local and supplies the required no-op release callback.
+// Admission used to increment both Redis counters before checking its
+// exclusion flag. Running this outside a test environment is deliberate: any
+// Redis touch would require configuration and fail, while the correct early
+// return is entirely local and supplies the required no-op release callback.
 func TestExcludedConnectionRateLimitDoesNotTouchRedis(t *testing.T) {
 	rateLimit := newConnectionRateLimit(
 		context.Background(),
@@ -240,7 +240,7 @@ func TestExcludedConnectionRateLimitDoesNotTouchRedis(t *testing.T) {
 		NewId(),
 		DefaultConnectionRateLimitSettings(),
 	)
-	err, disconnect := rateLimit.Connect()
+	err, disconnect := rateLimit.Admit()
 	if err != nil {
 		t.Fatal(err)
 	}

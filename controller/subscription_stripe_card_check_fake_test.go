@@ -70,6 +70,14 @@ type stripeCardCheckFake struct {
 	// payment intent creates by idempotency key: the status and body of the
 	// first answer, replayed as Stripe does
 	idempotentIntents map[string]stripeCardCheckFakeAnswer
+	// how many payment intent cancels to come are answered a 500 (Stripe
+	// failing the request), whatever the intent
+	intentCancelFailures int
+	// payment intent cancels by idempotency key: the status and body of the
+	// first answer, replayed as Stripe does, a server error included
+	idempotentCancels map[string]stripeCardCheckFakeAnswer
+	// the idempotency key of each payment intent cancel, in order, "" for none
+	intentCancelKeys []string
 	// a card's answers in turn, by payment method id, one per authorization
 	// Stripe processes, the last repeated; ahead of authorizationAnswers
 	authorizationAnswerSequences map[string][]string
@@ -109,6 +117,7 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 		authorizationAnswers: map[string]string{},
 		paymentIntents:       map[string]map[string]any{},
 		idempotentIntents:    map[string]stripeCardCheckFakeAnswer{},
+		idempotentCancels:    map[string]stripeCardCheckFakeAnswer{},
 
 		authorizationAnswerSequences: map[string][]string{},
 		inFlightIntentKeys:           map[string]bool{},
@@ -419,6 +428,21 @@ func (self *stripeCardCheckFake) authorizations() (forms []string, released []st
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.authorizationForms), slices.Clone(self.releasedIntents)
+}
+
+// The next count payment intent cancels are answered a 500, as when Stripe
+// fails the request.
+func (self *stripeCardCheckFake) failIntentCancels(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.intentCancelFailures = count
+}
+
+// The idempotency key of each payment intent cancel so far, "" for none.
+func (self *stripeCardCheckFake) cancelKeys() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.intentCancelKeys)
 }
 
 // How many requests matched "METHOD /path" with the path's prefix.
@@ -816,25 +840,43 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 		self.serveAuthorization(w, r)
 
 	case r.Method == http.MethodPost && stripeCardCheckFakeIntentCancelPath.MatchString(r.URL.Path):
-		id := stripeCardCheckFakeIntentCancelPath.FindStringSubmatch(r.URL.Path)[1]
-		intent, ok := self.paymentIntents[id]
-		if !ok {
-			notFound()
+		// a cancel under a key seen before is answered the key's first answer,
+		// replayed as Stripe does, a server error included
+		idempotencyKey := r.Header.Get("Idempotency-Key")
+		self.intentCancelKeys = append(self.intentCancelKeys, idempotencyKey)
+		if replay, ok := self.idempotentCancels[idempotencyKey]; ok && idempotencyKey != "" {
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(replay.status)
+			json.NewEncoder(w).Encode(replay.body)
 			return
 		}
-		if intent["status"] != "requires_capture" {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+		reply := func(status int, body map[string]any) {
+			if idempotencyKey != "" {
+				self.idempotentCancels[idempotencyKey] = stripeCardCheckFakeAnswer{status: status, body: body}
+			}
+			w.WriteHeader(status)
+			json.NewEncoder(w).Encode(body)
+		}
+		id := stripeCardCheckFakeIntentCancelPath.FindStringSubmatch(r.URL.Path)[1]
+		intent, ok := self.paymentIntents[id]
+		switch {
+		case 0 < self.intentCancelFailures:
+			self.intentCancelFailures -= 1
+			reply(http.StatusInternalServerError, map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic failure"}})
+		case !ok:
+			notFound()
+		case intent["status"] != "requires_capture":
+			reply(http.StatusBadRequest, map[string]any{"error": map[string]any{
 				"type":    "invalid_request_error",
 				"code":    "payment_intent_unexpected_state",
 				"message": "You cannot cancel this PaymentIntent because it has a status of " + fmt.Sprint(intent["status"]) + ".",
 			}})
-			return
+		default:
+			intent["status"] = "canceled"
+			intent["cancellation_reason"] = r.PostForm.Get("cancellation_reason")
+			self.releasedIntents = append(self.releasedIntents, id)
+			reply(http.StatusOK, maps.Clone(intent))
 		}
-		intent["status"] = "canceled"
-		intent["cancellation_reason"] = r.PostForm.Get("cancellation_reason")
-		self.releasedIntents = append(self.releasedIntents, id)
-		answer(intent)
 
 	case r.Method == http.MethodPost && stripeCardCheckFakeDetachPath.MatchString(r.URL.Path):
 		id := stripeCardCheckFakeDetachPath.FindStringSubmatch(r.URL.Path)[1]

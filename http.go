@@ -114,6 +114,32 @@ func HttpPostWithStatus[R any](
 	headerCallback HeaderCallback,
 	responseCallback ResponseCallback[R],
 ) (*Status, R, error) {
+	return httpPostWithStatus(ctx, DefaultHttpClient(), url, requestBody, headerCallback, responseCallback)
+}
+
+// HttpPost sent through client. A caller that keeps one client keeps its
+// connections and reuses them across calls, where HttpPost makes a new client,
+// and so new connections, for every call.
+func HttpPostWithClient[R any](
+	ctx context.Context,
+	client *http.Client,
+	url string,
+	requestBody any,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (r R, err error) {
+	_, r, err = httpPostWithStatus(ctx, client, url, requestBody, headerCallback, responseCallback)
+	return
+}
+
+func httpPostWithStatus[R any](
+	ctx context.Context,
+	client *http.Client,
+	url string,
+	requestBody any,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (*Status, R, error) {
 	var empty R
 
 	requestBodyBytes, err := json.Marshal(requestBody)
@@ -134,8 +160,6 @@ func HttpPostWithStatus[R any](
 	header := request.Header
 	header.Add("Content-Type", "application/json")
 	headerCallback(header)
-
-	client := DefaultHttpClient()
 
 	response, err := client.Do(request)
 	if err != nil {
@@ -250,6 +274,30 @@ func HttpGetWithStatus[R any](
 	headerCallback HeaderCallback,
 	responseCallback ResponseCallback[R],
 ) (*Status, R, error) {
+	return httpGetWithStatus(ctx, DefaultHttpClient(), url, headerCallback, responseCallback)
+}
+
+// HttpGet sent through client. A caller that keeps one client keeps its
+// connections and reuses them across calls, where HttpGet makes a new client,
+// and so new connections, for every call.
+func HttpGetWithClient[R any](
+	ctx context.Context,
+	client *http.Client,
+	url string,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (r R, err error) {
+	_, r, err = httpGetWithStatus(ctx, client, url, headerCallback, responseCallback)
+	return
+}
+
+func httpGetWithStatus[R any](
+	ctx context.Context,
+	client *http.Client,
+	url string,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (*Status, R, error) {
 	var empty R
 
 	request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -259,8 +307,6 @@ func HttpGetWithStatus[R any](
 
 	header := request.Header
 	headerCallback(header)
-
-	client := DefaultHttpClient()
 
 	response, err := client.Do(request)
 	if err != nil {

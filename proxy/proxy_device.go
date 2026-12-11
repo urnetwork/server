@@ -1866,18 +1866,20 @@ func newProxyDeviceLocalSettings(
 	// (owner, 2026-11-13: "hosted proxies should use main window as the
 	// limited window, so that dualproto and dualstack requirements are not
 	// applied on the main window for hosted proxies, and there is no need for
-	// a separate limited window"). They take the providers that carry udp
-	// first (dualproto), and tcp providers only as overflow, where the
-	// dualproto ones cannot fill the window, so the window is never short (the
-	// owner, 2026-12-07: a socks proxy selects devices that support udp by
-	// default). A SOCKS or WireGuard client's udp races only the exits that
-	// carry it: with every provider in one pool by rank alone (protocol any), a
-	// window could hold only tcp exits, and the first udp flow failed before a
-	// dualproto exit was swapped in. Apps and iOS, which share the low-memory
+	// a separate limited window"). They take every provider in one pool by
+	// rank alone (protocol any), so a tcp flow races the best ranked
+	// providers whatever they carry (FP2-PROTOCOL.md D14.2). The window a udp
+	// flow asks first (quality in auto) keeps one provider that carries udp
+	// from its first fill on (connect udpLeadWindow), so a SOCKS or WireGuard
+	// client's first udp flow has an exit (the owner, 2026-12-07: a socks
+	// proxy selects devices that support udp by default). Asking for
+	// dualproto instead (D14.1) took from tcp flows the tcp-only providers,
+	// about four in ten of the candidates rank alone gives hosted windows, and
+	// slowed hosted connection setup. Apps and iOS, which share the low-memory
 	// profile, keep connect's dualstack and dualproto windows.
 	deviceLocalSettings.NormalWindowSelectors = &connect.ProviderSelectors{
 		Ip:       connect.ProviderIpCapabilityIpv4,
-		Protocol: connect.ProviderProtocolCapabilityDualproto,
+		Protocol: connect.ProviderProtocolCapabilityAny,
 	}
 	deviceLocalSettings.DisableLimitedWindow = true
 	// a free device's windows hold FreeQualityWindowSize and

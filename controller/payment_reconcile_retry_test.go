@@ -319,9 +319,10 @@ func TestPaymentReconcileStoreCallRetryEndsWithTheRun(t *testing.T) {
 	}
 }
 
-// What counts as transient: every 5xx of any store, and the App Store's
-// documented retryable codes; never a 4xx otherwise, a transport error, or an
-// error that is not a store's answer.
+// What counts as transient: every 5xx of any store, the App Store's
+// documented retryable codes, and a Play 401 (the token it was sent with was
+// refused and dropped); never a 4xx otherwise, or an error that is not a
+// store's answer. Transport errors: TestPaymentReconcileRetryableTransportErrors.
 func TestPaymentReconcileRetryableErrors(t *testing.T) {
 	statusErr := func(status int, body string) error {
 		return &server.HttpStatusError{StatusCode: status, Status: http.StatusText(status), ResponseBody: body}
@@ -343,6 +344,8 @@ func TestPaymentReconcileRetryableErrors(t *testing.T) {
 		{store: model.SubscriptionMarketGoogle, err: statusErr(404, `{"errorCode":4040006}`), retryable: false},
 		{store: model.SubscriptionMarketGoogle, err: statusErr(410, ""), retryable: false},
 		{store: model.SubscriptionMarketGoogle, err: statusErr(429, ""), retryable: false},
+		{store: model.SubscriptionMarketGoogle, err: statusErr(401, `{"error":{"code":401}}`), retryable: true},
+		{store: model.SubscriptionMarketStripe, err: statusErr(401, ""), retryable: false},
 		{store: model.SubscriptionMarketStripe, err: errors.New("dial tcp: lookup api.stripe.com: i/o timeout"), retryable: false},
 		{store: model.SubscriptionMarketApple, err: errors.New("the App Store answered the notification history with no page"), retryable: false},
 	} {
