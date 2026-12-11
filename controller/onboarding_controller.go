@@ -420,9 +420,11 @@ const (
 
 type ClientEvent struct {
 	// the client's id of this occurrence of the event (a uuid), the same in
-	// every send of it, so a resent event is stored once. Missing, or one that
-	// does not parse, and the server names the event as before ids, and a
-	// resend of it is stored again.
+	// every send of it, so a resent event is stored once: the server stores it
+	// under an id derived from the caller's network and client and this one
+	// (clientEventStoredId). Missing, or one that does not parse, and the
+	// server names the event as before ids, and a resend of it is stored
+	// again.
 	EventId string `json:"event_id,omitempty"`
 	Name    string `json:"name"`
 	// At is the client's event time (RFC 3339); missing = now
@@ -514,6 +516,9 @@ func ClientEventsSend(
 			continue
 		}
 		event.NetworkId = networkId
+		if event.EventId != (server.Id{}) {
+			event.EventId = clientEventStoredId(networkId, clientSession.ByJwt.ClientId, event.Name, event.EventId)
+		}
 		event.ReceivedAt = now
 		event.Tier = tier.Name
 		event.Path = path
@@ -558,6 +563,29 @@ func ClientEventsSend(
 		applyReengagementAnswer(clientSession.Ctx, networkId, reason, now)
 	}
 	return result, nil
+}
+
+// The id an event the client named is stored under: derived from the caller's
+// network and client and the client's id of the event
+// (model.OnboardingEventIdFor), as a click's events are from its click id, so
+// a client's resend of the event is stored once, and an id that another
+// network or another client of the network sent names another event (owner
+// decision, 2026-12-11). Before, the client's id was the stored id: an event
+// under an id another network had stored was dropped as a resend. The client's
+// id leads the stored id with its own time (an Id's leading milliseconds),
+// which every send of the event carries, so stored ids still sort by when the
+// client made the event.
+func clientEventStoredId(networkId server.Id, clientId *server.Id, name string, clientEventId server.Id) server.Id {
+	client := ""
+	if clientId != nil {
+		client = clientId.String()
+	}
+	clientEventMillis := binary.BigEndian.Uint64(append([]byte{0, 0}, clientEventId[0:6]...))
+	return model.OnboardingEventIdFor(
+		time.UnixMilli(int64(clientEventMillis)),
+		name,
+		"client-event\x00"+networkId.String()+"\x00"+client+"\x00"+clientEventId.String(),
+	)
 }
 
 // normalizeClientEvent validates one client event against the schema and returns

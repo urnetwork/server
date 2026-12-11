@@ -429,10 +429,12 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	// group D is idempotent through a natural key, kept by the model, and takes
 	// no key here. Each route's second operation (a new id, or none) is
 	// declared with it:
-	//   - POST /client/events: each event by the event_id it carries
-	//     (ON CONFLICT (event_id) DO NOTHING). A second event is stored; a
-	//     network has one connect.first and one welcome offer decision per
-	//     surface however many batches carry them (model.AddOnboardingEventsOnce).
+	//   - POST /client/events: each event by the event_id it carries, within
+	//     the caller's network and client: it is stored under an id derived
+	//     from the three (controller.clientEventStoredId; ON CONFLICT
+	//     (event_id) DO NOTHING). A second event is stored; a network has one
+	//     connect.first and one welcome offer decision per surface however many
+	//     batches carry them (model.AddOnboardingEventsOnce).
 	//   - POST /onboarding/click: each event of a click by the click_id it
 	//     carries. A second click writes its events again; the welcome offer's
 	//     App Store code is drawn once per network.
