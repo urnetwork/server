@@ -81,12 +81,14 @@ func waitConnectH1LifecycleFinished(t testing.TB, finished <-chan struct{}) {
 	}
 }
 
-func TestConnectH1LifecycleRateLimitEmpty200IsNotAdmission(t *testing.T) {
+// A refusal of the rate limit is a 429 with Retry-After, counted as a rate
+// limit result at the HTTP stage and never as an admission. It used to return
+// with no answer, which reached the client as an empty 200.
+func TestConnectH1LifecycleRateLimitRefusalIsNotAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		handler := upgradeNilHandler()
 		defer handler.Close()
 		handler.settings.ConnectionRateLimitSettings.BurstConnectionCount = 0
-		handler.settings.ConnectionRateLimitSettings.BurstConnectionDelay = 0
 		front, finished := connectH1LifecycleFront(t, handler)
 		rejected := map[string]string{"carrier": "websocket", "stage": "http", "result": "rate_limit"}
 		accepted := map[string]string{"carrier": "websocket", "stage": "authenticated", "result": "accepted"}
@@ -97,20 +99,23 @@ func TestConnectH1LifecycleRateLimitEmpty200IsNotAdmission(t *testing.T) {
 			conn.Close()
 			t.Fatal("rate-limited request opened a WebSocket")
 		}
-		if err == nil || response == nil || response.StatusCode != http.StatusOK {
-			t.Fatalf("legacy pre-upgrade rejection: status=%v error=%v", response, err)
+		if err == nil || response == nil || response.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("rate-limit refusal: status=%v error=%v", response, err)
 		}
-		body, err := io.ReadAll(response.Body)
+		if retryAfter := response.Header.Get("Retry-After"); retryAfter == "" {
+			t.Fatal("rate-limit refusal without Retry-After")
+		}
+		_, err = io.ReadAll(response.Body)
 		response.Body.Close()
-		if err != nil || len(body) != 0 {
-			t.Fatalf("legacy rate-limit return changed: bytes=%d error=%v", len(body), err)
+		if err != nil {
+			t.Fatalf("rate-limit refusal body: %v", err)
 		}
 		waitConnectH1LifecycleFinished(t, finished)
 		if got := connectH1LifecycleMetric(t, "urnetwork_connect_h1_handshake_results_total", rejected) - beforeRejected; got != 1 {
 			t.Fatalf("rate-limit rejection counter=%v want=1", got)
 		}
 		if connectH1LifecycleMetric(t, "urnetwork_connect_h1_handshake_results_total", accepted) != beforeAccepted {
-			t.Fatal("empty HTTP200 counted as authenticated admission")
+			t.Fatal("rate-limit refusal counted as authenticated admission")
 		}
 	})
 }
