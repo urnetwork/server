@@ -8,6 +8,10 @@ package nginx
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/mlkem"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"io"
 	"net"
@@ -17,6 +21,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"golang.org/x/crypto/cryptobyte"
 )
 
 // A served SNI gets its own certificate, and ALPN by class: http/1.1 for
@@ -239,8 +244,12 @@ func TestTlsConfigRefusesATls12ClientOfferingOnlyCbcSuites(t *testing.T) {
 	}
 }
 
-// Key exchange uses only X25519MLKEM768 and nginx's X25519, P-256 and P-384,
-// the hybrid first. Go's default groups would admit P-521.
+// Key exchange uses only X25519MLKEM768 and nginx's X25519, P-256 and P-384.
+// Go's own client gets the hybrid, and a client of one pinned group gets it
+// with no retry. Go's default groups would admit P-521 and the other ML-KEM
+// hybrids. Go's client lists its groups in Go's order, whatever order its
+// config gives, so the order among the pinned groups is tested with raw
+// ClientHellos (TestTlsConfigPrefersTheHybridThenAClientShareThenP384).
 func TestTlsConfigUsesOnlyThePinnedGroups(t *testing.T) {
 	vault := newTestTlsVault(t)
 	newClientConfig := func(curveIds ...tls.CurveID) *tls.Config {
@@ -250,39 +259,318 @@ func TestTlsConfigUsesOnlyThePinnedGroups(t *testing.T) {
 			CurvePreferences: curveIds,
 		}
 	}
-	p521ClientConfig := newClientConfig(tls.CurveP521)
+	unpinnedCurveIds := []tls.CurveID{tls.CurveP521, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
 
 	tlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
 	listener := listenTestTls(t, tlsConfig)
-	if state, err := listener.exchange(t, p521ClientConfig); err == nil {
-		t.Fatalf("a P-521-only client negotiated %s", state.CurveID)
+	for _, curveId := range unpinnedCurveIds {
+		if state, err := listener.exchange(t, newClientConfig(curveId)); err == nil {
+			t.Fatalf("a %s-only client negotiated %s", curveId, state.CurveID)
+		}
 	}
 	cases := []struct {
 		clientConfig *tls.Config
 		wantCurveId  tls.CurveID
 	}{
-		// Go's own client offers the hybrid, which the front prefers
+		// Go's defaults: every default group, with shares for the hybrid and
+		// P-384 (go1.27.5 and later)
 		{clientConfig: newClientConfig(), wantCurveId: tls.X25519MLKEM768},
 		{clientConfig: newClientConfig(tls.X25519), wantCurveId: tls.X25519},
 		{clientConfig: newClientConfig(tls.CurveP256), wantCurveId: tls.CurveP256},
 		{clientConfig: newClientConfig(tls.CurveP384), wantCurveId: tls.CurveP384},
-		{clientConfig: newClientConfig(tls.CurveP384, tls.X25519), wantCurveId: tls.X25519},
 	}
 	for _, c := range cases {
 		state, err := listener.exchange(t, c.clientConfig)
 		if err != nil {
 			t.Fatalf("client offering %v: %v", c.clientConfig.CurvePreferences, err)
 		}
-		if state.CurveID != c.wantCurveId {
-			t.Errorf("client offering %v negotiated %s, want %s", c.clientConfig.CurvePreferences, state.CurveID, c.wantCurveId)
+		if state.CurveID != c.wantCurveId || state.HelloRetryRequest {
+			t.Errorf("client offering %v negotiated %s (retried %t), want %s with no retry", c.clientConfig.CurvePreferences, state.CurveID, state.HelloRetryRequest, c.wantCurveId)
 		}
 	}
 
 	unpinnedSettings := DefaultTlsSettings()
 	unpinnedSettings.CurvePreferences = nil
 	unpinnedTlsConfig, _ := vault.newTlsConfigs(t, unpinnedSettings)
-	if _, err := listenTestTls(t, unpinnedTlsConfig).exchange(t, p521ClientConfig); err != nil {
-		t.Fatalf("Go's default groups refused the P-521 client too, so the test shows nothing: %v", err)
+	unpinnedListener := listenTestTls(t, unpinnedTlsConfig)
+	for _, curveId := range unpinnedCurveIds {
+		if _, err := unpinnedListener.exchange(t, newClientConfig(curveId)); err != nil {
+			t.Fatalf("Go's default groups refused the %s client too, so the test shows nothing: %v", curveId, err)
+		}
+	}
+}
+
+// The group the front picks for real clients' offers, sent as raw TLS 1.3
+// ClientHellos so that each offer's group order and key shares are exact:
+//   - a client that offers the hybrid gets it, after a retry if it sent no
+//     hybrid share;
+//   - otherwise a client's share for a pinned group settles it with no retry,
+//     the most common non-hybrid client sending X25519's;
+//   - where the front's own order decides, among several shares or by a
+//     retry, P-384 comes ahead of X25519, and X25519 ahead of P-256.
+//
+// The last is Go 1.28's demotion of the 256-bit curves, backported to go1.27.5
+// (doc/godebug.md, tlsdemote256ecc; golang/go#83640). Go's client lists P-384
+// first since then, so a Go client offering P-384 and X25519 got P-384 by its
+// own share, which a test of nginx's X25519-first order read as a change of the
+// front. The front keeps the demotion: under GODEBUG=tlsdemote256ecc=0, or a Go
+// before 1.27.5, the offers where its order decides get X25519 and fail here.
+func TestTlsConfigPrefersTheHybridThenAClientShareThenP384(t *testing.T) {
+	vault := newTestTlsVault(t)
+	tlsConfig, _ := vault.newTlsConfigs(t, DefaultTlsSettings())
+	listener := listenTestTls(t, tlsConfig)
+
+	keyShare := func(curveId tls.CurveID) []byte {
+		newEcdhKeyShare := func(curve ecdh.Curve) []byte {
+			privateKey, err := curve.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return privateKey.PublicKey().Bytes()
+		}
+		switch curveId {
+		case tls.X25519:
+			return newEcdhKeyShare(ecdh.X25519())
+		case tls.CurveP256:
+			return newEcdhKeyShare(ecdh.P256())
+		case tls.CurveP384:
+			return newEcdhKeyShare(ecdh.P384())
+		case tls.X25519MLKEM768:
+			decapsulationKey, err := mlkem.GenerateKey768()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// the ML-KEM encapsulation key first (draft-ietf-tls-ecdhe-mlkem)
+			return append(decapsulationKey.EncapsulationKey().Bytes(), newEcdhKeyShare(ecdh.X25519())...)
+		default:
+			t.Fatalf("no key share for %s", curveId)
+			return nil
+		}
+	}
+	// a TLS 1.3 ClientHello record, as a browser sends it, offering
+	// groupCurveIds in order with a share for each of shareCurveIds
+	newClientHello := func(groupCurveIds []tls.CurveID, shareCurveIds []tls.CurveID) []byte {
+		random := make([]byte, 32)
+		rand.Read(random)
+		sessionId := make([]byte, 32)
+		rand.Read(sessionId)
+		var hello cryptobyte.Builder
+		// handshake
+		hello.AddUint8(22)
+		hello.AddUint16(tls.VersionTLS10)
+		hello.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+			// client_hello
+			b.AddUint8(1)
+			b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
+				b.AddUint16(tls.VersionTLS12)
+				b.AddBytes(random)
+				b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) {
+					b.AddBytes(sessionId)
+				})
+				b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+					b.AddUint16(tls.TLS_AES_128_GCM_SHA256)
+					b.AddUint16(tls.TLS_AES_256_GCM_SHA384)
+					b.AddUint16(tls.TLS_CHACHA20_POLY1305_SHA256)
+				})
+				// the null compression method
+				b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) {
+					b.AddUint8(0)
+				})
+				b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+					// server_name
+					b.AddUint16(0)
+					b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+						b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+							// host_name
+							b.AddUint8(0)
+							b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+								b.AddBytes([]byte("test-api.service.example"))
+							})
+						})
+					})
+					// supported_groups
+					b.AddUint16(10)
+					b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+						b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+							for _, curveId := range groupCurveIds {
+								b.AddUint16(uint16(curveId))
+							}
+						})
+					})
+					// signature_algorithms
+					b.AddUint16(13)
+					b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+						b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+							for _, signatureScheme := range []tls.SignatureScheme{
+								tls.ECDSAWithP256AndSHA256,
+								tls.ECDSAWithP384AndSHA384,
+								tls.PSSWithSHA256,
+								tls.PSSWithSHA384,
+								tls.Ed25519,
+							} {
+								b.AddUint16(uint16(signatureScheme))
+							}
+						})
+					})
+					// supported_versions
+					b.AddUint16(43)
+					b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+						b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) {
+							b.AddUint16(tls.VersionTLS13)
+						})
+					})
+					// key_share, which may be empty to ask for a retry
+					b.AddUint16(51)
+					b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+						b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+							for _, curveId := range shareCurveIds {
+								b.AddUint16(uint16(curveId))
+								b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
+									b.AddBytes(keyShare(curveId))
+								})
+							}
+						})
+					})
+				})
+			})
+		})
+		record, err := hello.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	// RFC 8446 4.1.3: a HelloRetryRequest is a ServerHello with this random
+	helloRetryRequestRandom := sha256.Sum256([]byte("HelloRetryRequest"))
+	// the group of the front's first answer: the ServerHello's share, or the
+	// group a HelloRetryRequest asks for
+	exchangeClientHello := func(clientHello []byte) (curveId tls.CurveID, helloRetryRequest bool) {
+		serverDone := make(chan struct{})
+		go func() {
+			defer close(serverDone)
+			listener.tcpListener.SetDeadline(time.Now().Add(testTlsExchangeTimeout))
+			conn, err := listener.tlsListener.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(testTlsExchangeTimeout))
+			// ends when the client closes after the first answer
+			conn.(*tls.Conn).Handshake()
+		}()
+		defer func() {
+			<-serverDone
+		}()
+
+		conn, err := net.DialTimeout("tcp", listener.tcpListener.Addr().String(), testTlsExchangeTimeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(testTlsExchangeTimeout))
+		if _, err := conn.Write(clientHello); err != nil {
+			t.Fatal(err)
+		}
+		header := make([]byte, 5)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			t.Fatal(err)
+		}
+		body := make([]byte, int(header[3])<<8|int(header[4]))
+		if _, err := io.ReadFull(conn, body); err != nil {
+			t.Fatal(err)
+		}
+		// handshake, not an alert
+		if header[0] != 22 {
+			t.Fatalf("the front answered with record type %d, %x", header[0], body)
+		}
+		record := cryptobyte.String(body)
+		var messageType uint8
+		var serverHello cryptobyte.String
+		var legacyVersion uint16
+		var random []byte
+		var sessionIdEcho cryptobyte.String
+		var cipherSuite uint16
+		var compressionMethod uint8
+		var extensions cryptobyte.String
+		if !record.ReadUint8(&messageType) || messageType != 2 || !record.ReadUint24LengthPrefixed(&serverHello) ||
+			!serverHello.ReadUint16(&legacyVersion) || !serverHello.ReadBytes(&random, 32) ||
+			!serverHello.ReadUint8LengthPrefixed(&sessionIdEcho) || !serverHello.ReadUint16(&cipherSuite) ||
+			!serverHello.ReadUint8(&compressionMethod) || !serverHello.ReadUint16LengthPrefixed(&extensions) {
+			t.Fatalf("the front's first answer is no ServerHello: %x", body)
+		}
+		for !extensions.Empty() {
+			var extensionType uint16
+			var extension cryptobyte.String
+			if !extensions.ReadUint16(&extensionType) || !extensions.ReadUint16LengthPrefixed(&extension) {
+				t.Fatalf("malformed ServerHello extensions: %x", body)
+			}
+			// key_share, whose group comes first in a share and in a retry
+			var group uint16
+			if extensionType == 51 && extension.ReadUint16(&group) {
+				return tls.CurveID(group), bytes.Equal(random, helloRetryRequestRandom[:])
+			}
+		}
+		t.Fatalf("the front's ServerHello has no key share: %x", body)
+		return 0, false
+	}
+
+	cases := []struct {
+		description           string
+		groupCurveIds         []tls.CurveID
+		shareCurveIds         []tls.CurveID
+		wantCurveId           tls.CurveID
+		wantHelloRetryRequest bool
+	}{
+		{
+			description:   "a browser: the hybrid and X25519 shared",
+			groupCurveIds: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},
+			shareCurveIds: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			wantCurveId:   tls.X25519MLKEM768,
+		},
+		{
+			description:           "the hybrid offered with only an X25519 share",
+			groupCurveIds:         []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},
+			shareCurveIds:         []tls.CurveID{tls.X25519},
+			wantCurveId:           tls.X25519MLKEM768,
+			wantHelloRetryRequest: true,
+		},
+		{
+			description: "OpenSSL 3.0 to 3.4: no hybrid, an X25519 share",
+			// with x448, which Go lacks
+			groupCurveIds: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveID(30), tls.CurveP521, tls.CurveP384},
+			shareCurveIds: []tls.CurveID{tls.X25519},
+			wantCurveId:   tls.X25519,
+		},
+		{
+			description:   "no hybrid, X25519 and P-256 shared",
+			groupCurveIds: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
+			shareCurveIds: []tls.CurveID{tls.X25519, tls.CurveP256},
+			wantCurveId:   tls.X25519,
+		},
+		{
+			description:   "no hybrid, X25519 and P-384 shared",
+			groupCurveIds: []tls.CurveID{tls.X25519, tls.CurveP384},
+			shareCurveIds: []tls.CurveID{tls.X25519, tls.CurveP384},
+			wantCurveId:   tls.CurveP384,
+		},
+		{
+			description:           "no share: the front's order",
+			groupCurveIds:         []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
+			wantCurveId:           tls.CurveP384,
+			wantHelloRetryRequest: true,
+		},
+		{
+			description:           "no share, no P-384: the front's order",
+			groupCurveIds:         []tls.CurveID{tls.CurveP256, tls.X25519},
+			wantCurveId:           tls.X25519,
+			wantHelloRetryRequest: true,
+		},
+	}
+	for _, c := range cases {
+		curveId, helloRetryRequest := exchangeClientHello(newClientHello(c.groupCurveIds, c.shareCurveIds))
+		if curveId != c.wantCurveId || helloRetryRequest != c.wantHelloRetryRequest {
+			t.Errorf("%s: the front picked %s (retry %t), want %s (retry %t)", c.description, curveId, helloRetryRequest, c.wantCurveId, c.wantHelloRetryRequest)
+		}
 	}
 }
 
