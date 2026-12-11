@@ -12139,6 +12139,13 @@ var migrations = []any{
 	// it. Apply before deploying the api that writes it; the nightly's migrate
 	// does.
 	newSqlMigration(httpIdempotencySchemaSql),
+	// One open purchase per account and item (purchase_reuse_schema.go): a
+	// nullable column on the Gamma intents and on the crypto invoices, and a
+	// unique partial index on each that no row matches yet, created only when
+	// absent under a five-second lock bound. Nothing is rewritten, and the
+	// running release neither reads nor writes the column. Apply before
+	// deploying the api that sets it; the nightly's migrate does.
+	newSqlMigration(purchaseReuseSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

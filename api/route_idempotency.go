@@ -323,6 +323,113 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 		}
 	},
 	// end of group B
+
+	// group C: money (moneyIdempotencyPolicy). Each names what it makes, and
+	// what a second operation makes: the user trying again after an outcome it
+	// never learned, with a new key, or copies sent without a key. The model
+	// keeps every invariant either way (controller/money_idempotency_route_db_test.go).
+
+	// a Gamma purchase, which the biller charges to the account's deposit.
+	// Second operation: a plan or data pack for the account is handed its open
+	// purchase again (one per item, gamma_payment_intent_reusable); a code is
+	// a second purchase, charged only when the deposit also covers it. The
+	// answer commits with the purchase (gammaPurchaseStart.issue): a copy that
+	// ends after its commit leaves its answer, and one that ended before it
+	// committed nothing, so a repeat takes its claim over once it ends
+	"POST /pay/gamma/intent": func() *router.IdempotencyPolicy {
+		policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
+		policy.RecordsInTransaction = true
+		return policy
+	},
+	// claims a payer hotkey's direct payments, as data or a plan period.
+	// Second operation: one signed challenge claims once for each plan, and
+	// the claim it made answers it again; a new challenge claims what is left
+	"POST /pay/gamma/claim": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a gift order paid from the account's Gamma deposit. Second operation: a
+	// second order, which voids the first order's unpaid intent, so the
+	// deposit pays one
+	"POST /pay/gift/gamma-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// two Stripe subscriptions, each with its first invoice's payment intent,
+	// and an ephemeral key. Second operation: another incomplete pair; the
+	// app confirms the one it shows, and Stripe expires the rest unpaid
+	"POST /stripe/payment-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a payable Stripe Checkout Session. Second operation: another open
+	// session; one paid session is one purchase, and an unpaid one expires
+	"POST /stripe/create-checkout-session": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a Stripe subscription for the payment sheet. Second operation: a new
+	// subscription, and the first, still pending, is canceled: one sheet to pay
+	"POST /subscription/stripe/payment-sheet": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a data pack's Checkout Session; reads no credential. Second operation:
+	// another open session; each paid session is one code
+	"POST /pay/data/checkout": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	// a gift order and its Checkout Session; an optional bearer names the
+	// referring network. Second operation: a second order and session; each
+	// paid session is one order
+	"POST /pay/gift/checkout": moneyIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	// a Circle user token and the challenge that sets up the user's wallet.
+	// Second operation: another token and challenge for the same Circle user,
+	// whose one wallet the challenge the app completes sets up
+	"POST /wallet/circle-init": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a crypto invoice for the caller's network. Second operation: the open
+	// invoice of the purchase handed out again (crypto_payment_intent_reusable)
+	"POST /pay/crypto/intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// a crypto invoice for a named network or a code; reads no credential.
+	// Second operation: a named network's open invoice again; a code is a
+	// second invoice and pool address, and an unpaid one expires
+	"POST /pay/data/crypto-intent": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	// a gift order and its crypto invoice; an optional bearer names the
+	// referring network. Second operation: a second order and invoice; each
+	// paid invoice is one order
+	"POST /pay/gift/crypto-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	// re-prices an invoice, named by its status token; reads no credential.
+	// Second operation: the same invoice re-priced again
+	"POST /pay/crypto/requote": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	// a Solana Pay intent and its unique amount. Second operation: the
+	// client's reference is the intent's key, so the same reference is
+	// refused and makes nothing
+	"POST /solana/payment-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// the same for a data pack, without signing in; reads no credential
+	"POST /pay/data/solana-intent": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	// a payment id. Second operation: another payment id, within the
+	// network's five an hour
+	"POST /subscription/create-payment-id": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// verify a store or card purchase and credit it. Second operation: the
+	// purchase token, transaction or invoice credits once, and a repeat is
+	// answered already_credited
+	"POST /subscription/verify-play-purchase":     moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /subscription/verify-apple-transaction": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /subscription/verify-stripe-checkout":   moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// settles an x402 payment and grants it; the payment headers are part of
+	// the request. Second operation: a signed authorization settles once, so
+	// the same payment grants nothing more
+	"POST /x402/purchase": func() *router.IdempotencyPolicy {
+		policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
+		policy.FingerprintHeaders = router.X402FingerprintHeaders()
+		return policy
+	},
+	// queues the network's one TAO transfer to its fleet deployment. Second
+	// operation: refused, and queues nothing
+	"POST /sn/fleet/top-up": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// queues a claim of the coldkey's relay payout now. Second operation:
+	// answered as requested, and queues nothing
+	"POST /sn/claim-relay/claim-now": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	// end of group C
+}
+
+// The policy of a money route: records in Postgres, refused with 503 when
+// Postgres is unavailable, and kept a day, as long as Stripe keeps the
+// provider keys a handler derives from its request's
+// (router.IdempotencyProviderKey). The scope follows the route's credential
+// (routeIdempotencyPolicyErrors): a route that reads none is scoped by the
+// route, a route whose credential is optional by the caller or the route.
+func moneyIdempotencyPolicy(scope router.IdempotencyScope) func() *router.IdempotencyPolicy {
+	return func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.PgIdempotencyStore(),
+			Scope:    scope,
+			Settings: router.DefaultDurableIdempotencySettings(),
+		}
+	}
 }
 
 // The public routes whose handler reads a credential when one is sent
