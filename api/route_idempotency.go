@@ -119,12 +119,14 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	},
 	// mints a bearer auth code; an answer lost leaves a live code nobody
 	// holds, counted against the network's 500 active codes. A second
-	// operation mints a second code, within the 500.
+	// operation mints a second code, within the 500. The answer is a
+	// credential, so it is kept as briefly as the credential settings keep
+	// one (owner decision, 2026-12-11).
 	"POST /auth/code-create": func() *router.IdempotencyPolicy {
 		return &router.IdempotencyPolicy{
 			Store:    router.RedisIdempotencyStore(),
 			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
+			Settings: router.DefaultCredentialIdempotencySettings(),
 		}
 	},
 	// stores a sales lead and posts it to the sales Slack channel. A second
@@ -161,8 +163,11 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	// key a resend ran again: it minted another, moved again, or was refused,
 	// and the first answer, which nothing shows again, was lost. Redis, scoped
 	// to the caller where the route reads a credential and to the route where
-	// it reads none. A route-scoped answer that holds a credential is kept as
-	// briefly as DefaultCredentialIdempotencySettings keeps one. Each entry
+	// it reads none; Postgres for a mint whose run again destroys the secret
+	// the first answer handed out (owner decision, 2026-12-11). A
+	// route-scoped answer that holds a credential, and an answer in Postgres,
+	// is kept as briefly as DefaultCredentialIdempotencySettings keeps one.
+	// Each entry
 	// names its second effect: what a second operation of the same request,
 	// under another key or none, does. Each leaves the model's invariants
 	// intact (route_idempotency_group_b_model_db_test.go).
@@ -188,22 +193,26 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	},
 	// a new seedphrase, shown once. A second operation replaces it again, so
 	// the phrase in the first answer stops signing in, and spends another of
-	// the day's five; one phrase is live at a time.
+	// the day's five; one phrase is live at a time. In Postgres: a record
+	// Redis lost in a failover, or a Redis outage, let a repeat of the key run
+	// again and destroy the phrase its first answer handed out.
 	"POST /auth/regenerate-seedphrase": func() *router.IdempotencyPolicy {
 		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
+			Store:    router.PgIdempotencyStore(),
 			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
+			Settings: router.DefaultDurableCredentialIdempotencySettings(),
 		}
 	},
 	// a proxy's new WireGuard key pair, address and shared secret, shown once.
 	// A second operation is refused by the minute's limit, or past it makes
 	// another config and demotes the first; one config is current at a time.
+	// In Postgres, as regenerate-seedphrase: a repeat that ran again lost the
+	// config the first answer handed out.
 	"POST /network/proxy/wg-config": func() *router.IdempotencyPolicy {
 		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
+			Store:    router.PgIdempotencyStore(),
 			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
+			Settings: router.DefaultDurableCredentialIdempotencySettings(),
 		}
 	},
 	// a proxy's new unique exit. A second operation is refused by the
