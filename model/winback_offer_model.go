@@ -413,9 +413,9 @@ func NetworkHasPaidSupporterPeriod(ctx context.Context, networkId server.Id) (pa
 						SELECT 1
 						FROM subscription_renewal refunded
 						JOIN payment_reconciliation_event marker ON
-							marker.evidence = refunded.transaction_id AND
-							marker.store = ANY($6::text[]) AND
+							marker.store = refunded.market AND
 							marker.action = $8 AND
+							marker.evidence = refunded.transaction_id AND
 							NOT marker.dry_run
 						WHERE refunded.network_id = $1
 					)
