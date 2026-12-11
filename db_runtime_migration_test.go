@@ -24,23 +24,25 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the monitor's write heartbeat table,
-// 1038 (monitor_heartbeat_schema.go), after the weekly pay-in sweep's tables,
-// 1037 (payin_sweep_schema.go), the confidential oauth clients' secret
-// column, 1036 (oauth_client_secret_schema.go), the fronts' server key table,
-// 1035 (platform_auth_schema.go), and the one-click unsubscribe table, 1034
-// (email_unsubscribe_schema.go). Every mint reads the bans
+// The real list: its last migration is the crypto payment refund columns,
+// 1039 (crypto_payment_refund_schema.go), after the monitor's write heartbeat
+// table, 1038 (monitor_heartbeat_schema.go), the weekly pay-in sweep's
+// tables, 1037 (payin_sweep_schema.go), the confidential oauth clients'
+// secret column, 1036 (oauth_client_secret_schema.go), the fronts' server key
+// table, 1035 (platform_auth_schema.go), and the one-click unsubscribe table,
+// 1034 (email_unsubscribe_schema.go). Every mint reads the bans
 // (session.RegisterAndSignInTx refuses a banned network's), every send of a
-// stream a recipient can stop reads the unsubscribes, and the taskworker's
-// sweep reads and writes its tables. No service reads the heartbeat table, but
-// it takes no allowance: the running release never reads it, so it is
-// migrated before the release that writes it, like the others. Binaries
-// require the full head 1038.
-// Pinned to this list: whoever appends migration 1039 updates this test, and
+// stream a recipient can stop reads the unsubscribes, the taskworker's sweep
+// reads and writes its tables, and every crypto invoice and Solana Pay intent
+// the api makes, and every credit, reads and writes the refund columns. No
+// service reads the heartbeat table, but it takes no allowance: the running
+// release never reads it, so it is migrated before the release that writes
+// it, like the others. Binaries require the full head 1039.
+// Pinned to this list: whoever appends migration 1040 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1038 || required != 1038 {
-		t.Fatalf("%d migrations require head %d, want 1038 requiring 1038", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1039 || required != 1039 {
+		t.Fatalf("%d migrations require head %d, want 1039 requiring 1039", count, required)
 	}
 }
 
