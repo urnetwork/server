@@ -12,11 +12,11 @@ package controller
 //	x402 (Pro and data)                     settle-transaction lock and grant re-check
 //	Solana Pay (Pro and data)               solana_payment_intent one-shot
 //	crypto invoices (every rail coin)       crypto_payment_intent one-shot
+//	Pay with Gamma (Pro and data)           gamma_payment_intent credited mark
 //
-// A crypto payment's notice (Solana Pay, crypto invoices) names no network:
+// A crypto payment's notice (Solana Pay, crypto invoices) holds no network:
 // the payment is unlinked from the account it paid for at its credit (owner,
 // 2026-12-10), and the channel keeps every notice.
-//	Pay with Gamma (Pro and data)           gamma_payment_intent credited mark
 //
 // The webhooks, the client reports, the scheduled renewals and the payment
 // reconciler all credit through these gates, so each payment is posted once
