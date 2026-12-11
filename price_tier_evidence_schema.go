@@ -2,8 +2,10 @@ package server
 
 // What decided the price tier of each purchase the server prices itself
 // (controller/price_tier_signals.go): the tier, whether country signals
-// decided it, the country the client claimed, and each signal's country and
-// tier, as json. The crypto invoices (USDC on Solana Pay among them), the
+// decided it, and each signal's tier, as json; until 2026-12-11 also the
+// country the client claimed and each signal's country, which
+// model.ReplaceKeptPriceTierEvidenceCountries removes after the deploy
+// (owner decision 25). The crypto invoices (USDC on Solana Pay among them), the
 // Gamma intents and the plans bought through the old Solana Pay endpoint
 // keep it on their row; a Stripe subscription keeps it in its metadata,
 // without the countries. One nullable jsonb column on each of the three

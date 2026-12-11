@@ -36,8 +36,12 @@ package controller
 // Each purchase keeps what priced it (PriceTierEvidence): a crypto invoice, a
 // Gamma intent and an old Solana Pay intent on its row
 // (price_tier_evidence), a Stripe subscription in its metadata. Each signal
-// is a tier, never a country. A Stripe trial's card adds its billing signal
-// to the subscription's before the trial ends (stripeFinalizedPriceTier).
+// is a tier, never a country, and the country the client claimed is kept
+// nowhere (owner decision 25, 2026-12-11): no reader needs it, nor its tier.
+// The countries the rows kept before are removed after the deploy
+// (model.ReplaceKeptPriceTierEvidenceCountries). A Stripe trial's card adds
+// its billing signal to the subscription's before the trial ends
+// (stripeFinalizedPriceTier).
 
 import (
 	"context"
@@ -73,29 +77,25 @@ const (
 	PriceTierSignalCheckout = "checkout"
 )
 
-// PriceTierSignal is one signal a price tier was decided from.
+// PriceTierSignal is one signal a price tier was decided from: a tier only,
+// never a country (owner, 2026-12-10: a client that does not provide keeps no
+// location, and "Rule outcomes only").
 type PriceTierSignal struct {
 	// one of the PriceTierSignal* values
 	Kind string `json:"kind"`
-	// "" for every signal, which is a tier only: a purchase keeps no country
-	// (owner, 2026-12-10: a client that does not provide keeps no location,
-	// and "Rule outcomes only"). Evidence kept before 2026-12-11 names the
-	// upper-case ISO 3166-1 alpha-2 country of a billing or store signal.
-	Country string `json:"country,omitempty"`
 	// the tier the country resolved to when the purchase was priced, or for a
 	// connection signal the tier its connections qualified for
 	Tier string `json:"tier"`
 }
 
 // PriceTierEvidence is what decided a purchase's price tier, kept with the
-// purchase so its price can be audited.
+// purchase so its price can be audited. It keeps no country: not the one the
+// client sent (storefront_country), which never prices a purchase (owner
+// decision 25, 2026-12-11), nor any signal's.
 type PriceTierEvidence struct {
 	Tier string `json:"tier"`
 	// signals when there was a signal, default when there was none
 	Source string `json:"source"`
-	// the country the client sent (storefront_country), "" for none: kept to
-	// audit with, never priced from
-	ClaimedCountry string `json:"claimed_country,omitempty"`
 	// each signal once, in the order they were read
 	Signals []*PriceTierSignal `json:"signals,omitempty"`
 }
@@ -132,11 +132,10 @@ var priceTierNetworkCountriesFunc = func(ctx context.Context, networkId server.I
 
 // ResolvePurchasePriceTier is the tier a purchase on a rail without a store
 // is priced at, with its evidence. claimedCountry is the country the client
-// sent: kept in the evidence, never priced from.
+// sent, which the rails' requests still carry: never priced from, and kept
+// nowhere, not even in the evidence (owner decision 25, 2026-12-11).
 func ResolvePurchasePriceTier(clientSession *session.ClientSession, claimedCountry string) *ResolvedPriceTier {
-	evidence := &PriceTierEvidence{
-		ClaimedCountry: model.CountryCodeFromStorefront(claimedCountry),
-	}
+	evidence := &PriceTierEvidence{}
 	evidence.addCountrySignal(PriceTierSignalIp, priceTierClientCountryFunc(clientSession))
 	if clientSession.ByJwt != nil {
 		countries := priceTierNetworkCountriesFunc(clientSession.Ctx, clientSession.ByJwt.NetworkId, priceTierSignalSettingsFunc())
@@ -187,7 +186,7 @@ func (self *PriceTierEvidence) addTierSignal(kind string, tierName string) {
 		return
 	}
 	for _, signal := range self.Signals {
-		if signal.Kind == kind && signal.Country == "" && signal.Tier == tierName {
+		if signal.Kind == kind && signal.Tier == tierName {
 			return
 		}
 	}
@@ -237,8 +236,7 @@ func (self *PriceTierEvidence) rowJson() string {
 const stripeMetadataValueMaxLength = 500
 
 // What a Stripe subscription keeps of its price tier's evidence: the tier,
-// the source and each signal as kind:tier, once each. The claimed country
-// stays on our servers.
+// the source and each signal as kind:tier, once each.
 type stripePriceTierEvidence struct {
 	Tier    string   `json:"tier"`
 	Source  string   `json:"source"`

@@ -954,16 +954,19 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // while it ran: the countries and time zones the mail programs kept, with the
 // mail policy's outcomes and the price tier (server.ReplaceKeptMailCountries),
 // the countries the purchases kept, with their outcomes
-// (model.ReplaceKeptPurchaseCountries), and the caller's country a device's
-// unique exit kept as what it is drawn from, with best available placed by
-// its exit's country (model.ReplaceKeptExitCountries), and the countries the
-// gated tier's ledger kept beside a client, with the split's per-country
-// counts (model.ReplaceKeptExtenderCountries). Run once after the deploy that
-// brings the outcomes, when no service of the release before runs; the
-// nightly onboarding results job does the same for the mail and the
-// purchases, and the hourly extender sweep for the ledger, from two days
-// after the migrations, and only this command rewrites the exits.
-// Idempotent, and safe to re-run any time once the release before is gone.
+// (model.ReplaceKeptPurchaseCountries), the countries the purchases' price
+// tier evidence kept, with its tiers alone
+// (model.ReplaceKeptPriceTierEvidenceCountries), and the caller's country a
+// device's unique exit kept as what it is drawn from, with best available
+// placed by its exit's country (model.ReplaceKeptExitCountries), and the
+// countries the gated tier's ledger kept beside a client, with the split's
+// per-country counts (model.ReplaceKeptExtenderCountries). Run once after the
+// deploy that brings the outcomes, when no service of the release before
+// runs; the nightly onboarding results job does the same for the mail, the
+// purchases and the price tier evidence, and the hourly extender sweep for
+// the ledger, from two days after the migrations, and only this command
+// rewrites the exits. Idempotent, and safe to re-run any time once the
+// release before is gone.
 func dbReplaceKeptPlaces(opts docopt.Opts) {
 	ctx := context.Background()
 	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
@@ -972,6 +975,9 @@ func dbReplaceKeptPlaces(opts docopt.Opts) {
 	fmt.Printf("Replacing the kept purchase countries ...\n")
 	replacedCount = model.ReplaceKeptPurchaseCountries(ctx, false)
 	fmt.Printf("Replaced %d purchase(s).\n", replacedCount)
+	fmt.Printf("Removing the countries the purchases' price tier evidence kept ...\n")
+	replacedCount = model.ReplaceKeptPriceTierEvidenceCountries(ctx)
+	fmt.Printf("Replaced the evidence of %d purchase(s).\n", replacedCount)
 	fmt.Printf("Replacing the countries devices' unique exits kept ...\n")
 	replacedCount = model.ReplaceKeptExitCountries(ctx)
 	fmt.Printf("Replaced %d unique exit(s).\n", replacedCount)

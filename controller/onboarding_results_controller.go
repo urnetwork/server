@@ -191,7 +191,10 @@ type OnboardingResultsRollupResult struct {
 	ReplacedMailCountries int64 `json:"replaced_mail_countries"`
 	// the purchases whose kept country was replaced
 	// (model.ReplaceKeptPurchaseCountries)
-	ReplacedPurchaseCountries int64   `json:"replaced_purchase_countries"`
+	ReplacedPurchaseCountries int64 `json:"replaced_purchase_countries"`
+	// the purchases whose price tier evidence lost the countries it kept
+	// (model.ReplaceKeptPriceTierEvidenceCountries)
+	ReplacedPriceTierEvidence int64   `json:"replaced_price_tier_evidence"`
 	DurationSeconds           float64 `json:"duration_seconds"`
 	ExperimentsFound          int     `json:"experiments_found"`
 }
@@ -273,6 +276,10 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	// and removed once the release before, which prices and mails from them,
 	// is gone
 	result.ReplacedPurchaseCountries = model.ReplaceKeptPurchaseCountriesAfterTheMigration(ctx)
+	// and the countries the purchases' price tier evidence kept, removed once
+	// the release before, which writes them, is gone; the tiers stay (owner
+	// decision 25, 2026-12-11)
+	result.ReplacedPriceTierEvidence = model.ReplaceKeptPriceTierEvidenceCountriesAfterTheMigration(ctx)
 
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
