@@ -151,9 +151,37 @@ func TestStripeAuthorizeTrialCardOneHoldPerCard(t *testing.T) {
 		t.Fatalf("authorizations %v, released %v: want one hold, released once", forms, released)
 	}
 	if got := fake.requestCount("POST /v1/payment_intents"); got != 6 {
-		// three creates (two replayed) and three cancels (two refused as
-		// released before)
+		// three creates (two replayed) and three cancels (the two later ones
+		// find the hold released)
 		t.Fatalf("payment intent requests = %d, want 6", got)
+	}
+}
+
+// A release Stripe fails (a 500) is asked once more, under its own
+// idempotency key, since Stripe replays a key's first answer, a server error
+// included: the hold is released. Before, the failure was only logged, and
+// the US$1 stayed held on the card until the authorization lapsed at the
+// bank, days later.
+func TestStripeAuthorizeTrialCardReleaseRetriesAFailedCancel(t *testing.T) {
+	fake := newStripeCardCheckFake(t)
+	sub := stripeCardAuthorizationTrial(t, fake, "flaky", map[string]string{"plan": "yearly"}, "pass")
+	fake.failIntentCancels(1)
+	settings := defaultStripeTrialCardAuthorizationSettings()
+	settings.RetryDelay = 0
+
+	if got := stripeAuthorizeTrialCard(sub, sub.DefaultPaymentMethod, settings); got.Result != stripeCardAuthorizationPassed {
+		t.Fatalf("result = %+v, want passed", got)
+	}
+	forms, released := fake.authorizations()
+	if len(forms) != 1 {
+		t.Fatalf("authorizations = %v, want one hold", forms)
+	}
+	if !slices.Equal(released, []string{"pi_pm_flaky_1"}) {
+		t.Fatalf("released = %v, want the hold released after the failed cancel", released)
+	}
+	keys := fake.cancelKeys()
+	if len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
+		t.Fatalf("cancel idempotency keys = %q, want the failed cancel and its retry, each under its own key", keys)
 	}
 }
 
