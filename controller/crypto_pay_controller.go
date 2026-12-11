@@ -118,7 +118,7 @@ type CryptoTerm struct {
 	// the coin the term was paid with: usdc_solana | sol | xmr | zec | tao |
 	// btc | eth. USDC and native SOL share the solana market; this tells
 	// them apart for the whole term, though its payment is unlinked from the
-	// renewal at its credit
+	// renewal once final
 	Asset string `json:"asset"`
 	// when the paid term ends and the grace begins; apps show the renewal
 	// notice from here until GraceEndTime, never before
@@ -139,7 +139,8 @@ type CreateCryptoPaymentIntentArgs struct {
 	// true from a client that shows the invoice's refund code to its buyer
 	// (owner decision 30, 2026-12-11): only then does the invoice get a refund
 	// code (refund_code), and only then is its payment unlinked from the
-	// account at its credit. Absent or false, the invoice has none, and its
+	// account, once final (decision 31). Absent or false, the invoice has none,
+	// and its
 	// payment stays linked until the 30-day unlink, as before refund codes,
 	// so an operator refunds it by its id
 	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
@@ -1708,8 +1709,8 @@ var cryptoHeldReviewReasons = []string{
 // made, which forgot the network (RunCryptoPaymentUnlink), and a gift
 // order's, whose order the unlink forgot in the same way. A code invoice still
 // delivers: its buyer reads the code with the status token. A credited
-// invoice never asks, whenever it was unlinked (at its credit, or 30 days
-// on): a later payment to it is extra. A gift order's invoice that received a payment before its unlink was
+// invoice never asks, whenever it was unlinked (once final, or 30 days on): a
+// later payment to it is extra. A gift order's invoice that received a payment before its unlink was
 // due is kept linked until the payment is resolved
 // (model.UnlinkCryptoPaymentIntents), so it reaches this only with a payment
 // first seen after the unlink.

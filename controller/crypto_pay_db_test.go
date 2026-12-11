@@ -944,11 +944,10 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 }
 
 // The hourly reconcile's Monero leg: a review cleared by a top-up is
-// credited; a credited transaction that left the chain keeps its credit, as
-// every unlinked credit does (its invoice, whose client showed the refund
-// code, was unlinked from what it bought at its credit, so the reconcile ends
-// nothing), and is recorded once for an operator, its receipt orphaned; a
-// ledger the daemon disagrees with is an error.
+// credited; a credited transaction that left the chain before its invoice was
+// unlinked ends its grant and is held for review, whether or not its client
+// showed the refund code (owner decision 31: the link is kept until the
+// payment is final); a ledger the daemon disagrees with is an error.
 func TestCryptoReconcileLegs(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -974,7 +973,8 @@ func TestCryptoReconcileLegs(t *testing.T) {
 		wallet.mine("tx-short-b", 998)
 
 		// a credited plan whose transaction the daemon no longer has, bought
-		// by a client that showed its refund code, so its credit unlinked it
+		// by a client that showed its refund code: not unlinked yet, so the
+		// reconcile still finds what it bought (owner decision 31)
 		plan := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 502)
 		cryptoTestShowRefundCode(t, ctx, plan)
 		planReceipt := cryptoDbReceipt(t, ctx, plan, "tx-gone", plan.AmountAtomic, 12)
@@ -1005,40 +1005,45 @@ func TestCryptoReconcileLegs(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		storeResult := result.StoreResults[model.SubscriptionMarketMonero]
 		connect.AssertEqual(t, storeResult.Credited, 1)
-		connect.AssertEqual(t, storeResult.Ended, 0)
+		connect.AssertEqual(t, storeResult.Ended, 1)
 		connect.AssertEqual(t, storeResult.Errors, 1)
 
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, short.IntentId).CreditedAt != nil, true)
-		// the credit stands: nothing the server holds finds what it bought
-		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
 		for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, plan.IntentId) {
-			connect.AssertEqual(t, receipt.State, model.CryptoReceiptStateOrphaned)
+			connect.AssertEqual(t, receipt.State, model.CryptoReceiptStateReview)
+			connect.AssertEqual(t, receipt.ReviewReason, model.CryptoReviewReasonOrphaned)
 		}
+		// the buyer's status says so
 		planIntent := model.GetCryptoPaymentIntent(ctx, plan.IntentId)
-		connect.AssertEqual(t, planIntent.CreditedAt != nil, true)
 		view := cryptoEvaluateIntent(planIntent, model.GetCryptoPaymentReceiptsForIntent(ctx, plan.IntentId), cryptoIntentPolicyFor(cryptoPayConfigFunc(), model.CryptoAssetXmr), server.NowUtc())
-		connect.AssertEqual(t, view.Status, CryptoPaymentStatusPaid)
+		connect.AssertEqual(t, view.Status, CryptoPaymentStatusReview)
+		connect.AssertEqual(t, view.ReviewReason, model.CryptoReviewReasonOrphaned)
 
-		// the credited event and the orphan's disposition name no network
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketMonero, model.PaymentReconcileActionCredited), 1)
-		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketMonero, model.PaymentReconcileActionEnded), 0)
-		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketMonero, model.PaymentReconcileActionError), 2)
-		for _, event := range events {
-			connect.AssertEqual(t, event.NetworkId, (*server.Id)(nil))
-		}
+		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketMonero, model.PaymentReconcileActionEnded), 1)
+		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketMonero, model.PaymentReconcileActionError), 1)
 
-		// once: a later run records it no more, and an operator cannot credit
-		// it again
-		result, err = RunPaymentReconciliationWithOptions(
-			reconcileTestSession(t, ctx),
-			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketMonero}},
-		)
+		// the credit was taken back with its grant: the invoice is open again,
+		// held for review, and an operator who sees the payment on the chain
+		// grants it again through the one credit (mmm/ZCASH-CONTRACT.md §3.13.2)
+		connect.AssertEqual(t, planIntent.CreditedAt, (*time.Time)(nil))
+		connect.AssertEqual(t, planIntent.BalanceId, (*server.Id)(nil))
+		credited, err = CryptoOperatorCredit(clientSession, plan.IntentId, false)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, countReconcileEvents(model.GetPaymentReconciliationEvents(ctx, result.RunId), model.SubscriptionMarketMonero, model.PaymentReconcileActionEnded), 0)
+		connect.AssertEqual(t, credited, true)
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+		regranted := model.GetCryptoPaymentIntent(ctx, plan.IntentId)
+		connect.AssertEqual(t, regranted.CreditedAt != nil, true)
+		connect.AssertEqual(t, *regranted.CreditedUsdNanoCents, plan.PriceUsdNanoCents)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketMonero).count, 2)
+		for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, plan.IntentId) {
+			connect.AssertEqual(t, receipt.State, model.CryptoReceiptStateCredited)
+		}
+		// once
 		_, err = CryptoOperatorCredit(clientSession, plan.IntentId, false)
 		connect.AssertEqual(t, err != nil, true)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 	})
 }
 

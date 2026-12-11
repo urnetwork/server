@@ -283,7 +283,8 @@ func cryptoUnlinkTestRail(t testing.TB, ctx context.Context) (*fakeCryptoWallet,
 }
 
 // The payments of one test, made through the api by clients that show the
-// refund code (shows_refund_code) and credited: an xmr plan
+// refund code (shows_refund_code), credited, and not final yet, so still
+// linked (cryptoUnlinkTestFinal makes them final): an xmr plan
 // for a signed-in network, an xmr data pack for a named network, an xmr data
 // code (bought with an email, redeemed into a fourth network), a USDC plan
 // through the Helius webhook, a plan and a data pack of the old Solana Pay
@@ -361,9 +362,9 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	payments.codeStatusToken = code.StatusToken
 	payments.codeRefundCode = code.RefundCode
 
-	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlinkcredit-"+name+"-plan", 991)
-	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, pack.IntentId, "tx-unlinkcredit-"+name+"-pack", 992)
-	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, code.IntentId, "tx-unlinkcredit-"+name+"-code", 993)
+	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlinkcredit-"+name+"-plan", 995)
+	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, pack.IntentId, "tx-unlinkcredit-"+name+"-pack", 996)
+	cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, code.IntentId, "tx-unlinkcredit-"+name+"-code", 997)
 
 	// a USDC plan through the Helius webhook
 	usdcNetworkId, usdcEmail, usdcSession := cryptoDbTestNetwork(t, ctx, name+"usdc")
@@ -446,6 +447,21 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	return payments
 }
 
+// Makes every payment of a test final and runs the unlink job, which unlinks
+// those whose clients showed the refund code (owner decision 31): each
+// credited receipt reaches its coin's final depth, and each USDC payment,
+// a USDC invoice's or an old endpoint's, is a few minutes past its credit.
+func cryptoUnlinkTestFinal(t testing.TB, ctx context.Context, taskSession *session.ClientSession) *CryptoPaymentUnlinkResult {
+	t.Helper()
+	cryptoDbExec(ctx, `UPDATE crypto_payment_receipt SET final_at = now() WHERE state = 'credited' AND final_at IS NULL`)
+	cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = credited_at - interval '3 minutes' WHERE asset = $1 AND credited_at IS NOT NULL AND unlinked_at IS NULL`, model.CryptoAssetUsdcSolana)
+	cryptoDbExec(ctx, `UPDATE subscription_renewal SET start_time = start_time - interval '3 minutes' WHERE market = $1`, model.SubscriptionMarketSolana)
+	cryptoDbExec(ctx, `UPDATE transfer_balance SET start_time = start_time - interval '3 minutes' WHERE purchase_token LIKE 'solana_data_pack/%'`)
+	result, err := RunCryptoPaymentUnlink(taskSession)
+	connect.AssertEqual(t, err, nil)
+	return result
+}
+
 // Redeems the data code bought with xmr into a new network, read with its
 // invoice's status token, and adds the network to the accounts.
 func (self *cryptoUnlinkTestPayments) redeemCode(t testing.TB, ctx context.Context, name string) {
@@ -476,8 +492,17 @@ func TestCryptoCreditLeavesNoLinkToTheAccount(t *testing.T) {
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
 		payments := cryptoUnlinkTestPay(t, ctx, wallet, taskSession, "unlinkcredit")
 
+		// credited, but not final: still linked, so a payment that left the
+		// chain now would lose what it bought
+		connect.AssertEqual(t, *model.GetCryptoPaymentIntent(ctx, payments.planIntentId).NetworkId, payments.planNetworkId)
+		connect.AssertEqual(t, len(cryptoUnlinkTestLinks(t, ctx, payments.values)) != 0, true)
+		// final: unlinked
+		final := cryptoUnlinkTestFinal(t, ctx, taskSession)
+		connect.AssertEqual(t, final.Unlinked, 5)
+		connect.AssertEqual(t, final.SolanaUnlinked, 2)
+
 		// a paid invoice's status no longer shows its refund code: the
-		// server forgot it at the credit
+		// server forgot it at the unlink
 		paid, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: payments.planIntentId.String(), StatusToken: payments.planStatusToken}, session.Testing_CreateClientSession(ctx, nil))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, paid.Status, CryptoPaymentStatusPaid)
@@ -566,6 +591,7 @@ func TestCryptoRefundClaimWithTheRefundCode(t *testing.T) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
 		payments := cryptoUnlinkTestPay(t, ctx, wallet, taskSession, "unlinkrefund")
+		cryptoUnlinkTestFinal(t, ctx, taskSession)
 		operatorSession := session.Testing_CreateClientSession(ctx, nil)
 
 		// the invoice id no longer finds what it bought: its refund needs its
@@ -725,28 +751,20 @@ func cryptoUnlinkTestReadTotals(t testing.TB, ctx context.Context, now time.Time
 	return totals
 }
 
-// The unlink job clears the links an older build left at its credit (the
-// links of the 30 days the unlink used to wait, and those an older api or
-// taskworker writes while a deploy rolls), and no accounting total moves: the
-// credited and received amounts by coin and day, the old endpoints' payments
-// by day, the renewals' and balances' revenue, the pay-in sweep's week, and
-// the subscription metrics' revenue, accounts and data packs. A credit with
-// the unlink at the credit adds exactly its own amounts.
+// The unlink of payments whose clients showed the refund code, once they are
+// final (owner decision 31), moves no accounting total: the credited and
+// received amounts by coin and day, the old endpoints' payments by day, the
+// renewals' and balances' revenue, the pay-in sweep's week, and the
+// subscription metrics' revenue, accounts and data packs. Until final the
+// job leaves them linked. A plan credited and unlinked in one scan adds
+// exactly its own amounts.
 func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
 
-		// credited as a build before the unlink at the credit did: linked
-		previousCryptoUnlink := cryptoCreditUnlinkInTx
-		previousSolanaUnlink := solanaCreditUnlinkInTx
-		cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return false }
-		solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) bool { return false }
-		defer func() {
-			cryptoCreditUnlinkInTx = previousCryptoUnlink
-			solanaCreditUnlinkInTx = previousSolanaUnlink
-		}()
+		// credited and not final yet: linked
 		linked := cryptoUnlinkTestPay(t, ctx, wallet, taskSession, "unlinktotals")
 		connect.AssertEqual(t, *model.GetCryptoPaymentIntent(ctx, linked.planIntentId).NetworkId, linked.planNetworkId)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, linked.oldPlanReference).NetworkId, linked.oldPlanNetworkId)
@@ -754,18 +772,22 @@ func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
 		// and the pack's note as an older build owed it, keyed by its invoice
 		cryptoDbExec(ctx, `DELETE FROM account_message_outbox WHERE network_id = $1`, linked.packNetworkId)
 		cryptoUnlinkTestOldNote(t, ctx, linked.packNetworkId, "crypto_data_pack/"+linked.packIntentId.String())
-		cryptoCreditUnlinkInTx = previousCryptoUnlink
-		solanaCreditUnlinkInTx = previousSolanaUnlink
 
 		now := server.NowUtc()
 		before := cryptoUnlinkTestReadTotals(t, ctx, now)
 		connect.AssertEqual(t, len(before.Invoices) != 0, true)
 		connect.AssertEqual(t, len(before.SolanaPayments) != 0, true)
 
+		// not final: the job leaves them linked
 		result, err := RunCryptoPaymentUnlink(taskSession)
 		connect.AssertEqual(t, err, nil)
-		// the plan, the pack, the code, the USDC plan and the gift order's
-		// invoice; the old endpoints' plan and pack
+		connect.AssertEqual(t, result.Unlinked, 0)
+		connect.AssertEqual(t, result.SolanaUnlinked, 0)
+		connect.AssertEqual(t, cryptoUnlinkTestReadTotals(t, ctx, now), before)
+
+		// final: the plan, the pack, the code, the USDC plan and the gift
+		// order's invoice; the old endpoints' plan and pack
+		result = cryptoUnlinkTestFinal(t, ctx, taskSession)
 		connect.AssertEqual(t, result.Unlinked, 5)
 		connect.AssertEqual(t, result.SolanaUnlinked, 2)
 
@@ -803,13 +825,13 @@ func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
 		})
 		before = cryptoUnlinkTestReadTotals(t, ctx, now)
 
-		// a plan credited with the unlink at the credit adds exactly its own
-		// amounts, under its coin and day
+		// a plan paid deep enough to be final at once, credited and unlinked
+		// in one scan, adds exactly its own amounts, under its coin and day
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinktotalsnew")
 		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
-		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlinktotals-new", 995)
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlinktotals-new", 990)
 		intent := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(plan.IntentId))
 		connect.AssertEqual(t, intent.NetworkId, (*server.Id)(nil))
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
@@ -892,19 +914,4 @@ func cryptoTestShowRefundCode(t testing.TB, ctx context.Context, intent *model.C
 	cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET refund_secret = $2 WHERE intent_id = $1`, intent.IntentId, secret)
 	intent.RefundSecret = secret
 	return secret
-}
-
-// cryptoTestOlderBuildCredits credits, until the returned func runs (or the
-// test ends), as a build before the unlink at the credit did: the invoice stays
-// linked to its network or gift order, which the unlink job clears. For the
-// tests of what still reads such a link: the reconcile's orphan leg, the
-// refund of an invoice made before refund codes.
-func cryptoTestOlderBuildCredits(t testing.TB) func() {
-	previous := cryptoCreditUnlinkInTx
-	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return false }
-	restore := func() {
-		cryptoCreditUnlinkInTx = previous
-	}
-	t.Cleanup(restore)
-	return restore
 }

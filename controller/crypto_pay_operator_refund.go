@@ -483,7 +483,7 @@ func cryptoRefundCodeTargetInTx(tx server.PgTx, ctx context.Context, refundCode 
 
 // A payment that keeps a refund hash was unlinked from what it bought at its
 // credit: only its refund code finds that.
-var errCryptoRefundNeedsCode = errors.New("the payment was unlinked from what it bought at its credit, and only its refund code finds that: ask the buyer for it and refund with --refund-code")
+var errCryptoRefundNeedsCode = errors.New("the payment was unlinked from what it bought with its refund code shown, and only that code finds it: ask the buyer for it and refund with --refund-code")
 
 // The invoice and what it bought, and the destination, checked before what
 // the invoice bought, as the refund has always checked it. keys find what an

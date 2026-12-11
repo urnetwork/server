@@ -74,15 +74,18 @@ type CryptoPaymentScanResult struct {
 	Asset string `json:"asset"`
 	// false: the coin's wallet daemon is not configured (or its vault file
 	// is unreadable), and the chain backs off before it tries again
-	Configured    bool   `json:"configured"`
-	Error         string `json:"error,omitempty"`
-	WalletHeight  uint64 `json:"wallet_height"`
-	Receipts      int    `json:"receipts"`
-	NewReceipts   int    `json:"new_receipts"`
-	Credited      int    `json:"credited"`
-	Reviewed      int    `json:"reviewed"`
-	Orphaned      int    `json:"orphaned"`
-	MarkedFinal   int64  `json:"marked_final"`
+	Configured   bool   `json:"configured"`
+	Error        string `json:"error,omitempty"`
+	WalletHeight uint64 `json:"wallet_height"`
+	Receipts     int    `json:"receipts"`
+	NewReceipts  int    `json:"new_receipts"`
+	Credited     int    `json:"credited"`
+	Reviewed     int    `json:"reviewed"`
+	Orphaned     int    `json:"orphaned"`
+	MarkedFinal  int64  `json:"marked_final"`
+	// credited invoices whose clients showed the refund code, unlinked once
+	// their payments reached the coin's final depth in this scan
+	Unlinked      int    `json:"unlinked"`
 	ScanInterval  int64  `json:"scan_interval_seconds"`
 	OpenInvoices  int    `json:"open_invoices"`
 	MinHeight     uint64 `json:"min_height"`
@@ -453,6 +456,16 @@ func cryptoScan(
 	}
 
 	result.MarkedFinal = model.MarkCryptoPaymentReceiptsFinalInConn(nil, ctx, asset, finalKeys, now)
+	// a payment whose client showed the refund code is unlinked as soon as it
+	// is final: until then one that leaves the chain still loses what it
+	// bought (owner decision 31, 2026-12-11; model.CryptoPaymentFinality)
+	for range cryptoUnlinkMaxBatches {
+		unlinked := model.UnlinkFinalCryptoPaymentIntents(ctx, asset, cryptoUnlinkBatchSize, now)
+		result.Unlinked += unlinked
+		if unlinked < cryptoUnlinkBatchSize {
+			break
+		}
+	}
 
 	// a block reader's kept chain is written with the cursor, only now that
 	// the scan is complete
@@ -759,7 +772,7 @@ func cryptoRegisterAddresses(ctx context.Context, asset string, registrar crypto
 	cryptoPayWebhookRegistrations.WithLabelValues(asset, "registered").Add(float64(len(addresses)))
 }
 
-// ----- the unlink job (decision 9; at the credit since 2026-12-10, code shown) -----
+// ----- the unlink job (decision 9; once final with the code shown, decision 31) -----
 
 // One unlink batch.
 const cryptoUnlinkBatchSize = 500
@@ -777,16 +790,18 @@ type CryptoPaymentUnlinkResult struct {
 }
 
 // RunCryptoPaymentUnlink is the unlink job (owner, 2026-12-10: a crypto
-// payment stops being linked to the account it paid for as soon as it is
-// credited, when its client showed the buyer its refund code; owner decision
-// 30, 2026-12-11). The credit itself unlinks such a payment, in its own
-// transaction (model.UnlinkCreditedCryptoPaymentIntentInTx,
-// model.UnlinkCreditedSolanaPaymentIntentInTx); this job clears the rest:
-//   - every credited invoice still linked, and every paid intent of the old
-//     Solana Pay endpoints (POST /solana/payment-intent, POST
-//     /pay/data/solana-intent) still linked, that has a refund secret: one an
-//     older api or taskworker credited while a deploy rolled, on the run
-//     after. Each is unlinked as the credit unlinks one;
+// payment stops being linked to the account it paid for, when its client
+// showed the buyer its refund code; decision 31, 2026-12-11: credit as fast
+// as now, keep the link until the chain is final, then unlink). The scanner
+// unlinks a coin's invoices in the scan their payments reach the coin's final
+// depth (model.UnlinkFinalCryptoPaymentIntents); this job clears the rest:
+//   - every credited invoice still linked that has a refund secret and is
+//     final (model.CryptoPaymentFinality): one the scanner's pass missed (an
+//     older build's credit during a deploy, a receipt the reconcile marked
+//     final), and a USDC invoice, final a minute after its credit;
+//   - every paid intent of the old Solana Pay endpoints (POST
+//     /solana/payment-intent, POST /pay/data/solana-intent) still linked that
+//     has a refund secret, final a minute after its credit;
 //   - every credited invoice and paid intent still linked that has none,
 //     unlink_after (30 days) after its credit: its client did not show a
 //     refund code (shows_refund_code), or it was made before refund codes, so

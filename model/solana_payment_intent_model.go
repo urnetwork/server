@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -81,6 +80,10 @@ type PaymentIntentSearchResult struct {
 	// before these were recorded: the webhook then falls back to the old behavior.
 	ExpectedAmountUsd float64 `json:"expected_amount_usd"`
 	SubscriptionPlan  string  `json:"subscription_plan"`
+	// its client showed the buyer the refund code (shows_refund_code): the
+	// intent has a refund secret, and its credit's sales notice names no
+	// network
+	ShowsRefundCode bool `json:"-"`
 }
 
 func SearchPaymentIntents(
@@ -103,7 +106,7 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 		result, err := tx.Query(
 			session.Ctx,
 			`
-			SELECT payment_reference, network_id, expected_amount_usd, subscription_plan
+			SELECT payment_reference, network_id, expected_amount_usd, subscription_plan, refund_secret IS NOT NULL
 		    FROM solana_payment_intent
 		    WHERE tx_signature IS NULL
 		      AND payment_reference = ANY($1)
@@ -119,6 +122,7 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 					&paymentIntent.NetworkId,
 					&paymentIntent.ExpectedAmountUsd,
 					&paymentIntent.SubscriptionPlan,
+					&paymentIntent.ShowsRefundCode,
 				))
 			}
 		})
@@ -1304,6 +1308,7 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 				intent.created_at,
 				intent.expires_at,
 				intent.tx_signature,
+				intent.refund_secret,
 				CASE
 					WHEN invoice.intent_id IS NULL THEN ''
 					WHEN invoice.credited_at IS NOT NULL THEN $3::text
@@ -1350,6 +1355,7 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 					&intent.CreatedAt,
 					&intent.ExpiresAt,
 					&intent.TxSignature,
+					&intent.RefundSecret,
 					&intent.InvoiceHold,
 				))
 				if networkId != nil {
@@ -1395,6 +1401,7 @@ func ListSolanaPaymentIntentsQuotingPriceMicroInConn(
 				intent.created_at,
 				intent.expires_at,
 				intent.tx_signature,
+				intent.refund_secret,
 				CASE
 					WHEN invoice.intent_id IS NULL THEN ''
 					WHEN invoice.credited_at IS NOT NULL THEN $5::text
@@ -1445,6 +1452,7 @@ func ListSolanaPaymentIntentsQuotingPriceMicroInConn(
 					&intent.CreatedAt,
 					&intent.ExpiresAt,
 					&intent.TxSignature,
+					&intent.RefundSecret,
 					&intent.InvoiceHold,
 				))
 				if networkId != nil {
@@ -1461,11 +1469,12 @@ func ListSolanaPaymentIntentsQuotingPriceMicroInConn(
 //
 // The payments of POST /solana/payment-intent (a plan for the signed-in
 // network) and POST /pay/data/solana-intent (a data pack for a named network)
-// are unlinked from the network they paid for at their credit, in the
-// credit's transaction (UnlinkCreditedSolanaPaymentIntentInTx), as a crypto
-// invoice is (crypto_payment_refund_model.go). An intent linked from a crypto
-// invoice (USDC through the invoice flow) is the invoice's to unlink, and
-// these never touch it.
+// whose clients showed the refund code are unlinked from the network they
+// paid for once final, a minute after their credit, as a crypto invoice is
+// (crypto_payment_refund_model.go; UnlinkSolanaPaymentIntents); any other
+// 30 days after its credit, as before refund codes. An intent linked from a
+// crypto invoice (USDC through the invoice flow) is the invoice's to unlink,
+// and these never touch it.
 
 // solanaMatchNoteNetworkPattern finds a network id in an unfulfilled
 // payment's match note: the memo-less match describes a candidate intent as
@@ -1502,61 +1511,16 @@ type solanaUnlinkRow struct {
 	refundSecret []byte
 }
 
-// UnlinkCreditedSolanaPaymentIntentInTx is the unlink of a payment of the old
-// endpoints at its credit, in the credit's own transaction, once what the
-// credit granted is written (controller solanaCreditPlanIntentInTx,
-// solanaCreditDataPackInTx): no committed state ever links the credited
-// payment to its network. The steps are unlinkSolanaPaymentIntentInTx's. The
-// credit's one-shot holds the intent's row lock already.
-//
-// Only an intent whose client showed its refund code is unlinked here: one
-// with a refund secret (shows_refund_code; owner decision 30, 2026-12-11).
-// Any other stays linked, as before refund codes, until the unlink job's
-// 30-day unlink, and an operator refunds it by its reference. unlinked is
-// false for such an intent.
-func UnlinkCreditedSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, reference string) (unlinked bool) {
-	var row *solanaUnlinkRow
-	result, err := tx.Query(
-		ctx,
-		`
-			SELECT payment_reference, network_id, tx_signature, refund_secret
-			FROM solana_payment_intent
-			WHERE payment_reference = $1
-			  AND tx_signature IS NOT NULL
-			  AND network_id IS NOT NULL
-			FOR UPDATE
-		`,
-		reference,
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			row = &solanaUnlinkRow{}
-			server.Raise(result.Scan(&row.reference, &row.networkId, &row.signature, &row.refundSecret))
-		}
-	})
-	if row == nil {
-		// the credit's own transaction consumed it: this cannot happen, and a
-		// credit that cannot unlink must not commit
-		server.Raise(fmt.Errorf("solana intent %s is not consumed in its credit's transaction", reference))
-	}
-	if row.refundSecret == nil {
-		// its buyer has no refund code: it stays linked, as before them
-		return false
-	}
-	unlinkSolanaPaymentIntentInTx(tx, ctx, row)
-	return true
-}
-
 // UnlinkSolanaPaymentIntents is the unlink job's pass over the old endpoints'
-// payments, every paid intent still linked to its network:
-//   - one with a refund secret, whatever its credit's time. The credit
-//     unlinks such an intent in its own transaction
-//     (UnlinkCreditedSolanaPaymentIntentInTx), so this one was credited by an
-//     older api or taskworker during a deploy;
+// payments, every paid intent still linked to its network, by its credit's
+// time (the renewal's start for a plan, the balance's for a data pack):
+//   - one with a refund secret (its client showed the refund code), once the
+//     payment is final, a minute after its credit (CryptoPaymentFinality;
+//     owner decision 31, 2026-12-11): until then a payment that leaves the
+//     chain still loses what it bought;
 //   - one with none, credited before cutoff (unlink_after, 30 days, before
-//     now; the renewal's start, or the intent's creation for a data pack):
-//     its client did not show a refund code (shows_refund_code), or it was
-//     made before refund codes, and it stays linked for those 30 days, as
+//     now): its client did not show a refund code (shows_refund_code), or it
+//     was made before refund codes, and it stays linked for those 30 days, as
 //     before them.
 //
 // After the batch, every Solana event older than cutoff loses its network,
@@ -1578,6 +1542,12 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 					  AND renewal.market = $3
 					  AND renewal.transaction_id IN (intent.payment_reference, intent.tx_signature)
 				) credit ON true
+				LEFT JOIN LATERAL (
+					SELECT min(balance.start_time) AS start_time
+					FROM transfer_balance balance
+					WHERE balance.network_id = intent.network_id
+					  AND balance.purchase_token = $5 || intent.payment_reference
+				) pack ON true
 				WHERE intent.tx_signature IS NOT NULL
 				  AND intent.network_id IS NOT NULL
 				  AND NOT EXISTS (
@@ -1585,7 +1555,7 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 					WHERE invoice.solana_reference = intent.payment_reference
 				  )
 				  AND (
-					intent.refund_secret IS NOT NULL
+					(intent.refund_secret IS NOT NULL AND COALESCE(credit.start_time, pack.start_time, intent.created_at) < $4)
 					OR COALESCE(credit.start_time, intent.created_at) < $1
 				  )
 				ORDER BY COALESCE(credit.start_time, intent.created_at), intent.payment_reference
@@ -1595,6 +1565,8 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			cutoff,
 			limit,
 			SubscriptionMarketSolana,
+			cryptoSolanaFinalBefore(server.NowUtc()),
+			solanaDataPackPurchasePrefix,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1696,8 +1668,8 @@ func unlinkSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *sol
 		}
 	})
 	for _, balanceId := range balanceIds {
-		// the note that the data is on the network, owed by a credit before
-		// the unlink at the credit, named the reference in its key
+		// the note that the data is on the network, owed by a credit of a
+		// build before refund codes, named the reference in its key
 		rekeyAccountMessageInTx(
 			tx,
 			ctx,

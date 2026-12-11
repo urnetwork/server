@@ -18,8 +18,8 @@ package model
 //     returned reason, with a returned event. Neither counts as uncredited nor
 //     alerts again.
 //
-// The unlink pointer. The unlinks (at the credit, and the unlink job's for the
-// links an older build left; crypto_payment_refund_model.go) give what a
+// The unlink pointer. The unlinks (once final with the refund code shown, or
+// 30 days on; crypto_payment_refund_model.go) give what a
 // payment bought a new id in place of the payment's own: a plan's renewal a new
 // transaction id, a data code a new purchase event, a gift order's codes a new
 // purchase event base, a data pack's balance a purchase token. That id is an

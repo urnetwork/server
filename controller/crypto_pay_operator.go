@@ -286,7 +286,7 @@ func CryptoOperatorRefund(clientSession *session.ClientSession, intentId server.
 }
 
 // CryptoOperatorRefundByCode is CryptoOperatorRefund of the payment a refund
-// code names: the only way to what a payment unlinked at its credit bought
+// code names: the only way to what a payment unlinked with its code shown bought
 // (model/crypto_payment_refund_model.go).
 func CryptoOperatorRefundByCode(clientSession *session.ClientSession, refundCode string, payoutAddress string) (*CryptoOperatorRefundResult, error) {
 	return cryptoOperatorRefund(clientSession, CryptoRefundTarget{RefundCode: refundCode}, payoutAddress)

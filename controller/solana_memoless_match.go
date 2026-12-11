@@ -360,6 +360,7 @@ func solanaDecideMemolessPayment(
 			PaymentReference:  intent.PaymentReference,
 			ExpectedAmountUsd: intent.ExpectedAmountUsd,
 			SubscriptionPlan:  intent.SubscriptionPlan,
+			ShowsRefundCode:   intent.RefundSecret != nil,
 		},
 		tokenAmountUsd: transfer.tokenAmountUsd,
 	}

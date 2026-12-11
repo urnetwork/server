@@ -546,7 +546,7 @@ func (self *GiftCardFriendTemplate) LoadAccountMessage(ctx context.Context) erro
 }
 
 // Once the friend's email is sent or given up, an order unlinked from its
-// crypto invoice (at the credit, or 30 days on) or its Gamma intent (30 days
+// crypto invoice (once final, or 30 days on) or its Gamma intent (30 days
 // on) forgets its buyer's address, kept as the friends' reply-to, when no
 // friend's email still needs it (accountMessageFinisher;
 // model.ClearUnlinkedGiftOrderBuyerEmail does nothing for any other order),

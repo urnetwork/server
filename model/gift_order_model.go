@@ -104,7 +104,7 @@ type GiftOrder struct {
 	Rail           string
 	// set while pending (SetGiftOrderStripeSessionId, SetGiftOrderCryptoIntentId,
 	// SetGiftOrderGammaIntentIdInTx); a coin's invoice is unset again by the
-	// unlink at its credit when its refund code was shown, else 30 days after
+	// unlink once final when its refund code was shown, else 30 days after
 	// its credit, or 30 days on when never credited (an invoice that received
 	// a payment it was not credited for is kept until the payment is
 	// resolved), and a Gamma intent by the 30-day unlink

@@ -21,14 +21,17 @@ package controller
 //     (item gift_pro_year): the order's codes and its delivery
 //     (gift_crypto_controller.go)
 //  6. the receipts that made up the payment move to credited
-//  7. the unlink (model.UnlinkCreditedCryptoPaymentIntentInTx): the invoice
-//     forgets the network, the gift order and the email it was for, what it
-//     bought takes ids only its refund code derives, and the invoice keeps
-//     the code's keyed hash in place of its secret (owner, 2026-12-10: a
-//     crypto payment stops being linked to the account it paid for as soon as
-//     it is credited). The credit and its unlink commit together or not at
-//     all, so no committed state links a credited payment
-//  8. after commit, the Pro cache is refreshed
+//  7. after commit, the Pro cache is refreshed
+//
+// The invoice stays linked until its payment is final (owner decision 31,
+// 2026-12-11: credit as fast as now, keep the link until the chain is final,
+// then unlink), so a payment that leaves the chain before then still loses
+// what it bought. Once final, an invoice whose client showed the refund code
+// is unlinked (model.UnlinkFinalCryptoPaymentIntents, run by the scanner and
+// the unlink job): it forgets the network, the gift order and the email it
+// was for, what it bought takes ids only its refund code derives, and it
+// keeps the code's keyed hash in place of its secret. Any other is unlinked
+// 30 days after its credit, as before refund codes.
 //
 // A scanner run racing a reconcile credit of the same invoice credits once:
 // the one-shot is the gate, exactly as for the Solana intents.
@@ -118,7 +121,7 @@ func cryptoCreditIntentInConn(
 	}
 	if intent.Delivery != model.CryptoDeliveryCode && intent.NetworkId == nil {
 		if intent.CreditedAt != nil {
-			// credited, and unlinked since (at its credit, or 30 days on): a
+			// credited, and unlinked since (once final, or 30 days on): a
 			// credit after the fact makes nothing, as its one-shot would
 			return false, nil
 		}
@@ -292,24 +295,18 @@ func cryptoCreditIntentInTx(
 
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, balanceId, balanceCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
-	// unlinked at the credit, in its transaction, when its client showed the
-	// refund code; else linked until the 30-day unlink, as before refund codes
-	unlinked := cryptoCreditUnlinkInTx(tx, ctx, intent.IntentId, now)
+	// the invoice stays linked until its payment is final, so one that leaves
+	// the chain before then still loses what it bought (owner decision 31,
+	// 2026-12-11); then the scanner or the unlink job unlinks it when its
+	// client showed the refund code (model.UnlinkFinalCryptoPaymentIntents),
+	// else 30 days on, as before refund codes.
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return cryptoSalesNotice(intent, credit, plan, byteCount, unlinked)
+		return cryptoSalesNotice(intent, credit, plan, byteCount, intent.RefundSecret != nil)
 	})
 	return true, nil
 }
-
-// The unlink in the credit's transaction
-// (model.UnlinkCreditedCryptoPaymentIntentInTx), true when it unlinked the
-// invoice: one whose client showed its refund code. Replaceable only by tests,
-// which leave it out to credit as a build before it did: the link a credit of
-// an older api or taskworker leaves during a deploy, which the unlink job
-// clears (RunCryptoPaymentUnlink).
-var cryptoCreditUnlinkInTx = model.UnlinkCreditedCryptoPaymentIntentInTx
 
 // cryptoClaimIntentInTx wins an invoice's one-shot for this credit, and for
 // USDC the linked Solana intent's own in the same transaction (with an

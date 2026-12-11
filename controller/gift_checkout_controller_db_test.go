@@ -453,9 +453,9 @@ func TestGiftCardOrderLifecycle(t *testing.T) {
 // A coin order: its invoice is priced at the order's total and capped by
 // gift.crypto_max_invoice_usd (20 gifts, $479.80, over the data rail's $100);
 // the payment's credit makes the order's codes once and, the page having shown
-// the invoice's refund code, unlinks the order from the invoice, its codes
-// under a base only that code derives, and never shows a code in the
-// invoice's status; a credit after the fact makes nothing; and an operator's
+// the invoice's refund code, the payment once final unlinks the order from the
+// invoice, its codes under a base only that code derives; the invoice's status
+// never shows a code; a credit after the fact makes nothing; and an operator's
 // refund of an order whose page did not show the code voids every code and
 // marks the order refunded.
 func TestGiftCryptoOrderLifecycle(t *testing.T) {
@@ -518,16 +518,17 @@ func TestGiftCryptoOrderLifecycle(t *testing.T) {
 		connect.AssertEqual(t, order.ReferrerNetworkId == nil, true)
 		connect.AssertEqual(t, *model.GetGiftOrderIdForCryptoIntent(ctx, intentId), giftOrderId)
 
-		// paid on the chain, credited by the scanner
+		// paid on the chain 24 blocks deep, Zcash's final depth: credited by
+		// the scanner, and unlinked in the same scan (owner decision 31)
 		intent := model.GetCryptoPaymentIntent(ctx, intentId)
 		connect.AssertEqual(t, intent.Item, giftCryptoItem)
 		connect.AssertEqual(t, intent.Email, "")
 		wallet.pay("tx-gift", uint64(*intent.AddressIndex), uint64(intent.AmountAtomic))
-		wallet.mine("tx-gift", 991)
+		wallet.mine("tx-gift", 977)
 		_, err = RunCryptoPaymentScan(taskSession, model.CryptoAssetZec)
 		connect.AssertEqual(t, err, nil)
 
-		// unlinked at the credit: the order forgets the invoice, and its codes
+		// unlinked once final: the order forgets the invoice, and its codes
 		// move to a base only the invoice's refund code derives
 		order = model.GetGiftOrder(ctx, giftOrderId)
 		connect.AssertEqual(t, order.Status, model.GiftOrderStatusPaid)

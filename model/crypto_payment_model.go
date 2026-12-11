@@ -151,7 +151,7 @@ type CryptoPaymentIntent struct {
 	ExtraStatusTokenHashes [][]byte
 	Asset                  string
 	Delivery               string
-	// nil for code delivery, and once unlinked: at the credit when its client
+	// nil for code delivery, and once unlinked: once final when its client
 	// showed the refund code, else 30 days after the credit, or 30 days after
 	// it was made when never credited
 	NetworkId *server.Id
@@ -2513,7 +2513,7 @@ func CryptoPaymentPurchaseEventId(intentId server.Id) string {
 	return cryptoPaymentPurchaseEventPrefix + intentId.String()
 }
 
-// ----- the unlink (decision 9; at the credit since 2026-12-10, code shown) -----
+// ----- the unlink (decision 9; once final with the code shown, decision 31) -----
 
 // CryptoPaymentUnlinkResult is what one unlink pass did.
 type CryptoPaymentUnlinkResult struct {
@@ -2564,51 +2564,144 @@ func scanCryptoUnlinkRow(result pgx.Rows) *cryptoUnlinkRow {
 	return row
 }
 
-// UnlinkCreditedCryptoPaymentIntentInTx is the unlink of an invoice at its
-// credit, in the credit's own transaction, once what the credit granted is
-// written (controller crypto_pay_credit.go, gift_crypto_controller.go): the
-// invoice stops being linked to the network, the gift order or the email it
-// was for in the transaction that credits it, so no committed state ever
-// links a credited payment (owner, 2026-12-10). The steps are
-// unlinkCryptoPaymentIntentInTx's. The credit's one-shot holds the invoice's
-// row lock already.
-//
-// Only an invoice whose client showed its refund code is unlinked here: one
-// with a refund secret (shows_refund_code; owner decision 30, 2026-12-11).
-// Any other stays linked, as before refund codes, until the unlink job's
-// 30-day unlink, and an operator refunds it by its id. unlinked is false
-// for such an invoice.
-func UnlinkCreditedCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, intentId server.Id, now time.Time) (unlinked bool) {
-	var row *cryptoUnlinkRow
-	result, err := tx.Query(
-		ctx,
-		`SELECT `+cryptoUnlinkRowColumns+` FROM crypto_payment_intent WHERE intent_id = $1 AND credited_at IS NOT NULL FOR UPDATE`,
-		intentId,
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			row = scanCryptoUnlinkRow(result)
+// CryptoChainFinality is when a payment on one chain can no longer leave it:
+// the chain's own finality rule, the depth the rail counts it at, and about
+// how long that takes.
+type CryptoChainFinality struct {
+	// the confirmations, as the scanner counts them, at which a receipt is
+	// final (crypto_pay.yml's final_confirmations defaults to this)
+	Confirmations int64
+	// about how long the depth takes after the payment's block; for USDC on
+	// Solana, whose credits the rail counts no depth of, the time after its
+	// credit at which it is final
+	About time.Duration
+	// the rule, and where it is from
+	Rule string
+}
+
+// CryptoPaymentFinality is, per chain, when a credited payment is final
+// (owner decision 31, 2026-12-11: credit as fast as now, keep the link until
+// the chain is final, then unlink). Until then a payment that leaves the
+// chain still loses what it bought, as it did before refund codes: the
+// reconcile follows the link to end it. Once final, a payment whose client
+// showed the refund code is unlinked (UnlinkFinalCryptoPaymentIntents,
+// UnlinkCryptoPaymentIntents, UnlinkSolanaPaymentIntents).
+var CryptoPaymentFinality = map[string]CryptoChainFinality{
+	CryptoAssetXmr: {
+		Confirmations: 10,
+		About:         20 * time.Minute,
+		Rule:          "Monero: an output is spendable 10 blocks deep (CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE, monero src/cryptonote_config.h), 2-minute blocks",
+	},
+	CryptoAssetZec: {
+		Confirmations: 24,
+		About:         30 * time.Minute,
+		Rule:          "Zcash: proof of work with no finality gadget; the rail's final depth, 24 blocks of 75 s (72 of 25 s from NU7, final_confirmations_after_nu7; mmm/ZCASH-CONTRACT.md)",
+	},
+	CryptoAssetBtc: {
+		Confirmations: 6,
+		About:         time.Hour,
+		Rule:          "Bitcoin: 6 blocks, the depth of the whitepaper's attacker analysis (Nakamoto 2008, section 11); its deposits are held at Coinbase",
+	},
+	CryptoAssetEth: {
+		Confirmations: 1,
+		About:         13 * time.Minute,
+		Rule:          "Ethereum: the finalized checkpoint, two epochs of 32 12-second slots (Casper FFG; the JSON-RPC finalized block tag), which the scanner reads, so a credit is final",
+	},
+	CryptoAssetSol: {
+		Confirmations: 1,
+		About:         13 * time.Second,
+		Rule:          "Solana: the finalized commitment, a block a supermajority rooted with 31 blocks on top, about 32 slots of 400 ms, which the scanner reads, so a credit is final",
+	},
+	CryptoAssetTao: {
+		Confirmations: 1,
+		About:         time.Minute,
+		Rule:          "Bittensor: GRANDPA finality of its Substrate chain (the finalized head), which the scanner reads, so a credit is final",
+	},
+	CryptoAssetUsdcSolana: {
+		Confirmations: 1,
+		About:         time.Minute,
+		Rule:          "USDC on Solana: Helius delivers a transfer at the confirmed commitment, finalized about 13 s (32 slots) later; final one minute after its credit",
+	},
+}
+
+// The time after its credit at which a USDC payment, a USDC invoice's or one
+// of the old Solana Pay endpoints', is final.
+func cryptoSolanaFinalBefore(now time.Time) time.Time {
+	return now.Add(-CryptoPaymentFinality[CryptoAssetUsdcSolana].About)
+}
+
+// cryptoIntentFinalSql is whether the credited invoice of alias is final: a
+// USDC invoice, which has no receipts, once its credit is older than
+// finalBefore (a parameter placeholder); any other once each of its credited
+// receipts is final, stamped by the scanner or the reconcile at its coin's
+// depth (CryptoPaymentFinality).
+func cryptoIntentFinalSql(alias string, finalBefore string) string {
+	return `(CASE WHEN ` + alias + `.asset = '` + CryptoAssetUsdcSolana + `'
+		THEN ` + alias + `.credited_at < ` + finalBefore + `
+		ELSE EXISTS (
+			SELECT 1 FROM crypto_payment_receipt final_receipt
+			WHERE final_receipt.intent_id = ` + alias + `.intent_id
+			  AND final_receipt.state = '` + CryptoReceiptStateCredited + `'
+		) AND NOT EXISTS (
+			SELECT 1 FROM crypto_payment_receipt open_receipt
+			WHERE open_receipt.intent_id = ` + alias + `.intent_id
+			  AND open_receipt.state = '` + CryptoReceiptStateCredited + `'
+			  AND open_receipt.final_at IS NULL
+		)
+	END)`
+}
+
+// UnlinkFinalCryptoPaymentIntents unlinks, in one transaction, a coin's
+// credited invoices still linked whose clients showed their refund codes
+// (they keep their refund secrets) and that are final
+// (cryptoIntentFinalSql): the credit keeps the link until then (owner
+// decision 31, 2026-12-11). The scanner runs it once it has marked its
+// receipts final, so an invoice is unlinked in the scan its payment reaches
+// its depth; the unlink job (UnlinkCryptoPaymentIntents) takes any it missed,
+// and USDC's. The steps are unlinkCryptoPaymentIntentInTx's. At most limit
+// invoices, oldest credit first.
+func UnlinkFinalCryptoPaymentIntents(ctx context.Context, asset string, limit int, now time.Time) (unlinked int) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		unlinked = 0
+		rows := []*cryptoUnlinkRow{}
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT `+cryptoUnlinkRowColumns+`
+				FROM crypto_payment_intent intent
+				WHERE intent.asset = $1
+				  AND intent.credited_at IS NOT NULL
+				  AND intent.unlinked_at IS NULL
+				  AND intent.refund_secret IS NOT NULL
+				  AND `+cryptoIntentFinalSql("intent", "$2")+`
+				ORDER BY intent.credited_at
+				LIMIT $3
+				FOR UPDATE OF intent SKIP LOCKED
+			`,
+			asset,
+			cryptoSolanaFinalBefore(now),
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				rows = append(rows, scanCryptoUnlinkRow(result))
+			}
+		})
+		for _, row := range rows {
+			unlinkCryptoPaymentIntentInTx(tx, ctx, row, now)
+			unlinked += 1
 		}
-	})
-	if row == nil {
-		// the credit's own transaction credited it: this cannot happen, and a
-		// credit that cannot unlink must not commit
-		server.Raise(fmt.Errorf("invoice %s is not credited in its credit's transaction", intentId))
-	}
-	if row.refundSecret == nil {
-		// its buyer has no refund code: it stays linked, as before them
-		return false
-	}
-	unlinkCryptoPaymentIntentInTx(tx, ctx, row, now)
-	return true
+	}, server.TxReadCommitted)
+	return
 }
 
 // UnlinkCryptoPaymentIntents is the unlink job's pass over the invoices
 // (decision 9, mmm/ZCASH-CONTRACT.md §3.13.6), one transaction a batch:
-//   - every credited invoice still linked that has a refund secret, whatever
-//     its credit's time. The credit unlinks such an invoice in its own
-//     transaction (UnlinkCreditedCryptoPaymentIntentInTx), so this one was
-//     credited by an older api or taskworker during a deploy;
+//   - every credited invoice still linked that has a refund secret (its
+//     client showed the refund code) and is final (cryptoIntentFinalSql;
+//     owner decision 31): one the scanner's pass missed
+//     (UnlinkFinalCryptoPaymentIntents), and USDC's, final a minute after its
+//     credit;
 //   - every credited invoice still linked that has none, credited before
 //     cutoff (unlink_after, 30 days, before now): its client did not show a
 //     refund code (shows_refund_code), or it was made before refund codes,
@@ -2638,9 +2731,12 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 				FROM crypto_payment_intent
 				WHERE intent_id IN (
 					(
-						SELECT intent_id FROM crypto_payment_intent
+						SELECT intent_id FROM crypto_payment_intent intent
 						WHERE credited_at IS NOT NULL AND unlinked_at IS NULL
-						  AND (refund_secret IS NOT NULL OR credited_at < $1)
+						  AND (
+							(refund_secret IS NOT NULL AND `+cryptoIntentFinalSql("intent", "$3")+`)
+							OR (refund_secret IS NULL AND credited_at < $1)
+						  )
 						ORDER BY credited_at
 						LIMIT $2
 					)
@@ -2659,6 +2755,7 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			`,
 			cutoff,
 			limit,
+			cryptoSolanaFinalBefore(now),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -2773,8 +2870,8 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 			*row.balanceId,
 			keys.BalancePurchaseToken(),
 		))
-		// the note that the data is on the network, owed by a credit before
-		// the unlink at the credit, named the invoice in its key
+		// the note that the data is on the network, owed by a credit of a
+		// build before refund codes, named the invoice in its key
 		rekeyAccountMessageInTx(
 			tx,
 			ctx,
@@ -2804,8 +2901,8 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 		})
 	}
 	if row.balanceCodeId != nil {
-		// the email that carries the code, owed by a credit before the unlink
-		// at the credit, named the invoice in its key
+		// the email that carries the code, owed by a credit of a build before
+		// refund codes, named the invoice in its key
 		rekeyAccountMessageInTx(
 			tx,
 			ctx,
@@ -3062,9 +3159,9 @@ func rekeyAccountMessageInTx(tx server.PgTx, ctx context.Context, templateName s
 //
 // The hold ends with the payment's resolution, and the unlink then takes the
 // invoice at its first run past its due time:
-//   - credited: at its credit, in the credit's transaction, when its refund
-//     code was shown (UnlinkCreditedCryptoPaymentIntentInTx), else
-//     unlink_after past the credit, as before refund codes;
+//   - credited: once final when its refund code was shown
+//     (UnlinkFinalCryptoPaymentIntents), else unlink_after past the credit,
+//     as before refund codes;
 //   - voided (`bringyourctl crypto void`: the payment is given up): by the
 //     never-credited rule, unlink_after past the invoice's creation, which an
 //     invoice the hold kept is already past, so at the next run;
@@ -3123,7 +3220,8 @@ func cryptoGiftInvoiceHeldSql(alias string) string {
 // codes are matched by their exact purchase event ids, the unique key.
 // Nothing for an invoice no gift order names. keepBuyerEmail: the order keeps
 // its buyer's address, its cards owed to it from the credit on (an invoice
-// unlinked at its credit); else it is blanked unless a friend's email is still
+// unlinked once final with its refund code shown); else it is blanked unless a
+// friend's email is still
 // owed. A Gamma intent's order is unlinked the same way, to a random base
 // (unlinkGiftOrderPaymentInTx, UnlinkGammaGiftOrders).
 func unlinkCryptoGiftOrderInTx(tx server.PgTx, ctx context.Context, intentId server.Id, keys *CryptoUnlinkKeys, keepBuyerEmail bool) {

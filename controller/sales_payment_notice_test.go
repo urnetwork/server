@@ -492,19 +492,19 @@ func TestX402GrantPostsOncePerSettleTransaction(t *testing.T) {
 // already credited, finds the intent consumed and posts nothing.
 func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	notices := captureSalesNotices(t)
-	salesNoticeTestSkipUnlink(t)
 	networkId := server.NewId()
 	tx := newSalesLedgerTx(networkId)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
-	yearly := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-yearly", ExpectedAmountUsd: 40.000123, SubscriptionPlan: model.SolanaPlanYearly}
+	// bought by clients that showed the refund code
+	yearly := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-yearly", ExpectedAmountUsd: 40.000123, SubscriptionPlan: model.SolanaPlanYearly, ShowsRefundCode: true}
 	for range 3 {
 		_, err := solanaCreditPlanIntentInTx(tx, clientSession, yearly, "sig-1", 40.000123, start, start.Add(395*24*time.Hour))
 		connect.AssertEqual(t, err, nil)
 	}
 
-	data := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-data", ExpectedAmountUsd: 95.000017, SubscriptionPlan: StripeItemData1Tib}
+	data := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-data", ExpectedAmountUsd: 95.000017, SubscriptionPlan: StripeItemData1Tib, ShowsRefundCode: true}
 	for range 2 {
 		_, err := solanaCreditDataPackInTx(tx, clientSession, data, "sig-2", 95.000017, networkId, model.Tib, start, 365*24*time.Hour, model.UsdToNanoCents(95))
 		connect.AssertEqual(t, err, nil)
@@ -513,8 +513,9 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "solana_intent/ref-yearly")
-	// a crypto payment's notice holds no network: it is unlinked at its
-	// credit. Like every notice, it names none, and it is no data code
+	// the notice of a payment whose client showed the refund code holds no
+	// network: it is unlinked once final. Like every notice, it names none,
+	// and it is no data code
 	connect.AssertEqual(t, got[0].NetworkId == nil, true)
 	connect.AssertEqual(t, got[0].Unlinked, true)
 	connect.AssertEqual(t, got[1].NetworkId == nil, true)
@@ -523,33 +524,18 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("1 TiB data (one-time)", "95.000017 USDC", "USDC on Solana (Solana Pay)"))
 }
 
-// The credits these hermetic tests run on a fake transaction post their
-// notices as for payments whose clients showed the refund code, which their
-// credits unlink; the unlink itself is the database tests'
-// (crypto_pay_unlink_credit_db_test.go).
-func salesNoticeTestSkipUnlink(t *testing.T) {
-	previousCrypto := cryptoCreditUnlinkInTx
-	previousSolana := solanaCreditUnlinkInTx
-	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return true }
-	solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) bool { return true }
-	t.Cleanup(func() {
-		cryptoCreditUnlinkInTx = previousCrypto
-		solanaCreditUnlinkInTx = previousSolana
-	})
-}
-
 // ----- crypto invoices -----
 
 // The scanner, the reconciler and an operator credit an invoice through its
 // one-shot: the first posts, the rest post nothing.
 func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	notices := captureSalesNotices(t)
-	salesNoticeTestSkipUnlink(t)
 	networkId := server.NewId()
 	tx := newSalesLedgerTx(networkId)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
+	// bought by a client that showed the refund code
 	yearly := &model.CryptoPaymentIntent{
 		IntentId:          server.NewId(),
 		Asset:             model.CryptoAssetXmr,
@@ -558,6 +544,7 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 		Item:              model.SolanaPlanYearly,
 		PriceUsdNanoCents: model.UsdToNanoCents(40),
 		AmountAtomic:      123_456_789_000,
+		RefundSecret:      model.NewCryptoRefundSecret(),
 	}
 	credit := &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}
 	for range 3 {

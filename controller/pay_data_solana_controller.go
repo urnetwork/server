@@ -66,7 +66,7 @@ type PayDataSolanaIntentArgs struct {
 	Reference string `json:"reference"`
 	// true from a client that shows the payment's refund code to its buyer
 	// (refund_code): only then does the intent get one, and only then is the
-	// payment unlinked from the network at its credit. Absent or false, it
+	// payment unlinked from the network, once final. Absent or false, it
 	// stays linked until the 30-day unlink, as before refund codes, and an
 	// operator refunds it by its reference
 	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
@@ -500,16 +500,16 @@ func solanaCreditDataPackInTx(
 	model.AddTransferBalanceInTx(clientSession.Ctx, tx, transferBalance)
 	// keyed by the balance the network holds, never by the reference
 	addDataAppliedNoteInTx(clientSession.Ctx, tx, networkId, byteCount, model.CryptoDataAppliedNoteKey(transferBalance.BalanceId))
-	// unlinked at the credit, in its transaction, when its client showed the
-	// refund code: the balance's purchase token becomes an id only the
-	// buyer's refund code derives, and the intent forgets the network (owner,
-	// 2026-12-10). Else it stays linked until the 30-day unlink, as before
-	// refund codes
-	unlinked := solanaCreditUnlinkInTx(tx, clientSession.Ctx, paymentSearchResult.PaymentReference)
+	// the intent stays linked until the payment is final (owner decision 31,
+	// 2026-12-11); then, when its client showed the refund code, the unlink
+	// job gives the balance's purchase token an id only the buyer's refund
+	// code derives and the intent forgets the network
+	// (model.UnlinkSolanaPaymentIntents), else 30 days on, as before refund
+	// codes.
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount, unlinked)
+		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount, paymentSearchResult.ShowsRefundCode)
 	})
 	return true, nil
 }

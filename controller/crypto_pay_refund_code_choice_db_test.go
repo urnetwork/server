@@ -72,9 +72,9 @@ func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.RefundCode, shown.RefundCode)
 
-		// credited: the status shows it no more, and the invoice keeps its
-		// hash
-		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, shown.IntentId, "tx-refund-choice-shown", 994)
+		// credited, and final at once: the status shows it no more, and the
+		// invoice, unlinked, keeps its hash
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, shown.IntentId, "tx-refund-choice-shown", 990)
 		status, err = CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: shown.IntentId, StatusToken: shown.StatusToken}, shownSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, CryptoPaymentStatusPaid)
@@ -95,10 +95,10 @@ func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 	})
 }
 
-// A credit of an account's invoice that lost to one that credited and
-// unlinked it, reading the invoice after that credit, makes nothing and
-// reports no failure, as its one-shot would: the invoice no longer names a
-// network, which an invoice never credited would be refused for.
+// A credit of an account's invoice that lost to one that credited it, reading
+// the invoice after its unlink, makes nothing and reports no failure, as its
+// one-shot would: the invoice no longer names a network, which an invoice
+// never credited would be refused for.
 func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -108,7 +108,8 @@ func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
 		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
-		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-refund-choice-lost", 996)
+		// deep enough to be final at once: credited and unlinked in one scan
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-refund-choice-lost", 989)
 
 		credited := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(plan.IntentId))
 		connect.AssertEqual(t, credited.NetworkId, (*server.Id)(nil))
@@ -119,10 +120,11 @@ func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
 	})
 }
 
-// The email that carries a data code, owed by a credit before refund codes
-// under a key that named the invoice ("crypto_code/<invoice>/<code>"), moves
-// to the code's own key when the unlink job unlinks the invoice, so the
-// outbox no longer names the invoice; the email is still owed once.
+// The email that carries a data code, owed by a credit of a build before
+// refund codes under a key that named the invoice
+// ("crypto_code/<invoice>/<code>"), moves to the code's own key when the
+// unlink job unlinks the invoice once final, so the outbox no longer names
+// the invoice; the email is still owed once.
 func TestCryptoUnlinkRekeysTheCodeEmail(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -140,17 +142,17 @@ func TestCryptoUnlinkRekeysTheCodeEmail(t *testing.T) {
 		connect.AssertEqual(t, code.Error, (*CryptoPaymentError)(nil))
 		intentId := server.RequireParseId(code.IntentId)
 
-		// credited by an older build, which left the invoice linked and keyed
-		// its code's email by the invoice
-		restore := cryptoTestOlderBuildCredits(t)
+		// credited, not final yet, and its code's email keyed by the invoice
+		// as a build before refund codes keyed it
 		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, code.IntentId, "tx-refund-choice-code", 997)
-		restore()
 		balanceCodeId := *model.GetCryptoPaymentIntent(ctx, intentId).BalanceCodeId
 		newKey := model.AccountMessageKey(model.SubscriptionTransferBalanceCodeTemplateName, model.CryptoCodeEmailKey(balanceCodeId))
 		oldKey := model.AccountMessageKey(model.SubscriptionTransferBalanceCodeTemplateName, fmt.Sprintf("crypto_code/%s/%s", intentId, balanceCodeId))
 		cryptoDbExec(ctx, `UPDATE account_message_outbox SET message_key = $2 WHERE message_key = $1`, newKey, oldKey)
 		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM account_message_outbox WHERE message_key = $1`, oldKey), 1)
 
+		// final, and unlinked by the job
+		cryptoDbExec(ctx, `UPDATE crypto_payment_receipt SET final_at = now() WHERE intent_id = $1`, intentId)
 		result, err := RunCryptoPaymentUnlink(taskSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Unlinked, 1)

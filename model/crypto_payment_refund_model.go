@@ -1,35 +1,40 @@
 package model
 
-// Unlinked at the credit (owner, 2026-12-10), as clients update (owner
-// decision 30, 2026-12-11): a crypto payment whose client shows its buyer the
-// refund code stops being linked to the account it paid for as soon as it is
-// credited, and only a refund hash is kept, a value the buyer presents to
-// claim a refund that names no account. Every coin of the crypto rail and the
-// USDC of the old Solana Pay endpoints. A client says that it shows the code
-// with shows_refund_code, on the call that makes the invoice or intent; only
-// a UI that displays the code may set it.
+// Unlinked once credited and final (owner, 2026-12-10; decision 30,
+// 2026-12-11: as clients update; decision 31: once final): a crypto payment
+// whose client shows its buyer the refund code stops being linked to the
+// account it paid for once it is credited and its chain is final
+// (CryptoPaymentFinality), and only a refund hash is kept, a value the buyer
+// presents to claim a refund that names no account. Every coin of the crypto
+// rail and the USDC of the old Solana Pay endpoints. A client says that it
+// shows the code with shows_refund_code, on the call that makes the invoice
+// or intent; only a UI that displays the code may set it. The credit itself
+// is as fast as before, and until the payment is final it stays linked, so a
+// payment that leaves the chain still loses what it bought.
 //
 // The refund code. A crypto invoice, and a Solana Pay intent of the old
 // endpoints, made with shows_refund_code gets a refund secret when it is
 // made: 20 random bytes, which the buyer receives as its refund code
-// (FormatCryptoRefundCode) with the invoice, in the intent's answer and,
-// while the payment is open, its status. The row keeps the secret only while
-// the payment is open; nothing grants anything before the credit, so there is
-// nothing a refund could find. An invoice keeps the choice it was made with:
-// a requote, a status, or the reuse of an open invoice neither makes a
-// secret nor drops one.
+// (FormatCryptoRefundCode: "REFUND-" and the 32 base32 characters of the
+// secret in groups of four) with the invoice, in the intent's answer and,
+// while the payment is open, its status. The row keeps the secret until the
+// unlink; nothing grants anything before the credit, so there is nothing a
+// refund could find. An invoice keeps the choice it was made with: a
+// requote, a status, or the reuse of an open invoice neither makes a secret
+// nor drops one.
 //
-// At the credit, in the credit's own transaction, the unlink
-// (unlinkCryptoPaymentIntentInTx, unlinkSolanaPaymentIntentInTx) gives each
-// thing the payment bought, a plan's renewal, a data pack's balance, a data
-// code, a gift order's codes, an id derived from the secret
-// (cryptoRefundPointer, an HMAC-SHA256 under the server's pepper), keeps the
-// refund hash (CryptoRefundHash, another HMAC of the secret) on the payment,
-// and forgets the secret. From then on the server holds no value that ties
-// the payment, its address or its transaction to what it bought: the pepper
-// alone derives neither the pointers nor the hash. The buyer's refund code
-// derives both, so `bringyourctl crypto refund --refund-code` finds the
-// payment by its hash and what it bought by its pointers, and nothing else.
+// Once final, the unlink (unlinkCryptoPaymentIntentInTx,
+// unlinkSolanaPaymentIntentInTx) gives each thing the payment bought, a
+// plan's renewal, a data pack's balance, a data code, a gift order's codes,
+// an id derived from the secret (cryptoRefundPointer, an HMAC-SHA256 under the
+// server's pepper), keeps the refund hash (CryptoRefundHash, another HMAC of
+// the secret) on the payment, and forgets the secret. From then on the server
+// holds no value that ties the payment, its address or its transaction to
+// what it bought: the pepper alone derives neither the pointers nor the hash.
+// The buyer's refund code derives both, so `bringyourctl crypto refund
+// --refund-code` finds the payment by its hash and what it bought by its
+// pointers, and nothing else; before the unlink it finds the payment by its
+// secret.
 //
 // A payment with no secret, one whose client did not show the code (an older
 // client), or made before refund codes, stays linked as before them: the

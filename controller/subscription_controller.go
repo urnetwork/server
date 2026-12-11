@@ -3509,14 +3509,6 @@ func solanaCreditPaymentIntentInConn(connOwner server.PgConn,
 	return credited, nil
 }
 
-// The unlink in an old endpoint's credit's transaction
-// (model.UnlinkCreditedSolanaPaymentIntentInTx), true when it unlinked the
-// intent: one whose client showed its refund code. Replaceable only by tests,
-// which leave it out to credit as a build before it did: the link a credit of
-// an older api or taskworker leaves during a deploy, which the unlink job
-// clears (RunCryptoPaymentUnlink).
-var solanaCreditUnlinkInTx = model.UnlinkCreditedSolanaPaymentIntentInTx
-
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
 // the pro balance, then the sales notice of the new payment.
@@ -3596,16 +3588,16 @@ func solanaCreditPlanIntentInTx(
 	// the regional tier and the welcome offer, in the credit's transaction
 	// and before its unlink, which takes the reference off the renewal
 	solanaRecordOnboardingInTx(tx, clientSession.Ctx, paymentSearchResult, startTime)
-	// unlinked at the credit, in its transaction, when its client showed the
-	// refund code: the renewal takes an id only the buyer's refund code
-	// derives, and the intent forgets the network (owner, 2026-12-10). Else
-	// it stays linked until the 30-day unlink, as before refund codes
-	unlinked := solanaCreditUnlinkInTx(tx, clientSession.Ctx, paymentSearchResult.PaymentReference)
+	// the intent stays linked until the payment is final (owner decision 31,
+	// 2026-12-11); then, when its client showed the refund code, the unlink
+	// job gives the renewal an id only the buyer's refund code derives and the
+	// intent forgets the network (model.UnlinkSolanaPaymentIntents), else 30
+	// days on, as before refund codes
 
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, 0, unlinked)
+		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, 0, paymentSearchResult.ShowsRefundCode)
 	})
 
 	return true, nil
@@ -3660,7 +3652,7 @@ type SolanaPaymentIntentArgs struct {
 	StorefrontCountry string `json:"storefront_country,omitempty"`
 	// true from a client that shows the payment's refund code to its buyer
 	// (refund_code): only then does the intent get one, and only then is the
-	// payment unlinked from the network at its credit. Absent or false, it
+	// payment unlinked from the network, once final. Absent or false, it
 	// stays linked until the 30-day unlink, as before refund codes, and an
 	// operator refunds it by its reference. Added after the other fields;
 	// older clients leave it out

@@ -343,8 +343,8 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 // granted anew. The verify leg used to take the credit back, and a credit
 // again granted the year a second time. An invoice whose client did not show
 // the refund code, still linked and refunded by its id, has its receipt held
-// for review; one whose client showed it, unlinked at its credit and refunded
-// by its code, has its receipt marked orphaned, and the reconcile records the
+// for review; one whose client showed it, unlinked once final and refunded by
+// its code, has its receipt marked orphaned, and the reconcile records the
 // transaction once for an operator.
 func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 	skipWithoutProYml(t)
@@ -381,8 +381,10 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 			})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, credited, true)
-			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).UnlinkedAt == nil, linked)
 			model.MarkCryptoPaymentReceiptsFinalInConn(nil, ctx, model.CryptoAssetXmr, []model.CryptoPaymentReceiptKey{receipt.Key()}, server.NowUtc())
+			// final: unlinked when its client showed the refund code
+			model.UnlinkFinalCryptoPaymentIntents(ctx, model.CryptoAssetXmr, 100, server.NowUtc())
+			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).UnlinkedAt == nil, linked)
 
 			if linked {
 				_, err = CryptoOperatorRefund(clientSession, intent.IntentId, cryptoRefundTestPayout)

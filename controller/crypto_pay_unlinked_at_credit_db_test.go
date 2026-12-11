@@ -2,13 +2,15 @@ package controller
 
 // Database-backed tests of what a client's choice to show the refund code
 // does to a crypto payment (owner decision 30, 2026-12-11: unlink as clients
-// update; model crypto_payment_refund_model.go). A payment made with
-// shows_refund_code gets a refund code and is unlinked from the account it
-// paid for at its credit: a plan's invoice, a gift order paid in coins, a plan
-// of the old Solana Pay endpoints, and the Solana reconcile leg, which leaves
-// such a credit standing. A payment made without stays linked as before
-// refund codes, is refunded by its id or reference, and is unlinked 30 days
-// after its credit.
+// update; decision 31: once final; model crypto_payment_refund_model.go). A
+// payment made with shows_refund_code gets a refund code and is unlinked from
+// the account it paid for once it is credited and final: a plan's invoice and
+// a gift order paid in coins deep enough to be final in the scan that credits
+// them, and a plan of the old Solana Pay endpoints a minute after its credit;
+// until then the Solana reconcile leg ends a credit that left the chain, and
+// after it leaves the credit standing. A payment made without stays linked as
+// before refund codes, is refunded by its id or reference, and is unlinked 30
+// days after its credit.
 //
 // They make their payments through the api with arguments read from JSON,
 // and use only what the rail had before refund codes, so they run against a
@@ -100,11 +102,11 @@ func cryptoUnlinkedAtCreditTestSolana(t testing.TB) {
 }
 
 // A plan's invoice made by a client that shows its refund code answers that
-// code, and the moment its credit commits it names neither the network it
-// paid for nor its buyer, and nothing the network holds names the invoice;
-// the plan and its Pro stay. Fails before refund codes: the flag is dropped,
-// and the invoice stays linked.
-func TestCryptoInvoiceShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) {
+// code, and paid deep enough to be final in the scan that credits it, it then
+// names neither the network it paid for nor its buyer, and nothing the
+// network holds names the invoice; the plan and its Pro stay. Fails before
+// refund codes: the flag is dropped, and the invoice stays linked.
+func TestCryptoInvoiceShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -218,10 +220,10 @@ func TestCryptoInvoiceWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
 }
 
 // A gift order paid in coins on a page that shows the refund code forgets
-// its invoice at the invoice's credit: the order no longer names it and no
-// code carries the invoice's id, while the order keeps its codes. Fails
-// before refund codes.
-func TestGiftCryptoOrderShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) {
+// its invoice once the payment is credited and final: the order no longer
+// names it and no code carries the invoice's id, while the order keeps its
+// codes. Fails before refund codes.
+func TestGiftCryptoOrderShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkedAtCreditTestRail(t, ctx)
@@ -243,7 +245,7 @@ func TestGiftCryptoOrderShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) 
 		connect.AssertEqual(t, strings.HasPrefix(cryptoUnlinkedAtCreditTestField(t, invoice, "refund_code"), "REFUND-"), true)
 		giftOrderId := server.RequireParseId(invoice.OrderId)
 		intentId := server.RequireParseId(invoice.IntentId)
-		cryptoUnlinkedAtCreditTestPay(t, ctx, wallet, taskSession, intentId, "tx-gift-shows-code", 993)
+		cryptoUnlinkedAtCreditTestPay(t, ctx, wallet, taskSession, intentId, "tx-gift-shows-code", 990)
 
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intentId).UnlinkedAt != nil, true)
 		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(
@@ -261,10 +263,11 @@ func TestGiftCryptoOrderShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) 
 }
 
 // A plan of the old Solana Pay endpoints bought by a client that shows the
-// refund code is unlinked at its Helius credit: its intent no longer names
-// the network, and the renewal no longer carries the payment's reference; the
-// plan and its Pro stay. Fails before refund codes.
-func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) {
+// refund code stays linked at its Helius credit until it is final, and then
+// the unlink job unlinks it: its intent no longer names the network, and the
+// renewal no longer carries the payment's reference; the plan and its Pro
+// stay. Fails before refund codes.
+func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -286,7 +289,19 @@ func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedAtItsCredit(t *testing.T) {
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
+		taskSession := session.Testing_CreateClientSession(ctx, nil)
 
+		// credited and not final yet: linked, and the unlink job leaves it
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+		_, err = RunCryptoPaymentUnlink(taskSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference).NetworkId, networkId)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).transactionId, reference)
+
+		// final, minutes after its credit: unlinked by the job
+		cryptoDbExec(ctx, `UPDATE subscription_renewal SET start_time = start_time - interval '3 minutes' WHERE network_id = $1 AND market = $2`, networkId, model.SubscriptionMarketSolana)
+		_, err = RunCryptoPaymentUnlink(taskSession)
+		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana)
 		connect.AssertEqual(t, renewal.count, 1)
@@ -344,44 +359,48 @@ func TestSolanaPayPlanWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
 	})
 }
 
-// A Solana Pay plan unlinked at its credit (its client showed the refund
-// code) is not re-verified by the Solana reconcile leg, which finds a
-// payment's renewal only through the link: past the finality grace, with its
-// signature unknown to the chain, its credit stands, as every unlinked credit
-// does. Nothing is examined or ended.
-func TestPaymentReconcileSolanaLeavesAnUnlinkedCreditStanding(t *testing.T) {
+// A Solana Pay plan of a client that showed the refund code, past the
+// reconcile's finality grace but not yet unlinked by the unlink job, is still
+// linked: when its signature is unknown to the chain, the Solana reconcile leg
+// ends it, and its network loses Pro, as before refund codes (owner decision
+// 31, 2026-12-11). Passes before refund codes too.
+func TestPaymentReconcileSolanaEndsAVanishedCreditBeforeItsUnlink(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		cryptoUnlinkedAtCreditTestSolana(t)
 
-		networkId, _, userSession := cryptoDbTestNetwork(t, ctx, "reconcilesolanaunlinked")
-		reference := "ReconcileSolanaUnlinkedRef11111111111111"
-		quote, err := CreateSolanaPaymentIntent(
-			cryptoUnlinkedAtCreditTestArgs[SolanaPaymentIntentArgs](t, `{"reference": "`+reference+`", "plan": "yearly", "shows_refund_code": true}`),
-			userSession,
+		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanalinked", "ReconcileSolanaLinkedRef1111111111111111", "sig-reconcile-solana-linked")
+		result, err := RunPaymentReconciliationWithOptions(
+			reconcileTestSession(t, ctx),
+			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketSolana}},
 		)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, quote.Error, (*SolanaPaymentIntentError)(nil))
-		webhook, err := HeliusWebhook(
-			[]*SolanaTransaction{solanaTestPayment(reference, "sig-reconcile-solana-unlinked", quote.AmountUsd)},
-			session.Testing_CreateClientSession(ctx, nil),
-		)
+		connect.AssertEqual(t, result.Ended, 1)
+		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
+		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
+		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketSolana, model.PaymentReconcileActionEnded), 1)
+	})
+}
+
+// A Solana Pay plan of a client that showed the refund code, final and
+// unlinked by the unlink job, is not re-verified by the Solana reconcile leg,
+// which finds a payment's renewal only through the link: with its signature
+// unknown to the chain, its credit stands, as every unlinked credit does.
+// Nothing is examined or ended. Fails before refund codes, where the plan
+// stays linked and is ended.
+func TestPaymentReconcileSolanaLeavesAFinalUnlinkedCreditStanding(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		cryptoUnlinkedAtCreditTestSolana(t)
+
+		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanaunlinked", "ReconcileSolanaUnlinkedRef11111111111111", "sig-reconcile-solana-unlinked")
+		_, err := RunCryptoPaymentUnlink(session.Testing_CreateClientSession(ctx, nil))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
-		// past the finality grace, where a linked credit is re-verified
-		cryptoDbExec(
-			ctx,
-			`UPDATE subscription_renewal SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND market = $2`,
-			networkId,
-			model.SubscriptionMarketSolana,
-		)
-		cryptoDbExec(
-			ctx,
-			`UPDATE transfer_balance SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND pro`,
-			networkId,
-		)
+		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, "ReconcileSolanaUnlinkedRef11111111111111").NetworkId, server.Id{})
 
 		result, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),
@@ -395,4 +414,37 @@ func TestPaymentReconcileSolanaLeavesAnUnlinkedCreditStanding(t *testing.T) {
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketSolana, model.PaymentReconcileActionEnded), 0)
 	})
+}
+
+// A yearly plan of the old Solana Pay endpoints, made by a client that shows
+// the refund code and credited by Helius two hours ago, past the reconcile's
+// finality grace; its network.
+func cryptoUnlinkedAtCreditTestSolanaPlan(t testing.TB, ctx context.Context, name string, reference string, signature string) server.Id {
+	t.Helper()
+	networkId, _, userSession := cryptoDbTestNetwork(t, ctx, name)
+	quote, err := CreateSolanaPaymentIntent(
+		cryptoUnlinkedAtCreditTestArgs[SolanaPaymentIntentArgs](t, `{"reference": "`+reference+`", "plan": "yearly", "shows_refund_code": true}`),
+		userSession,
+	)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, quote.Error, (*SolanaPaymentIntentError)(nil))
+	webhook, err := HeliusWebhook(
+		[]*SolanaTransaction{solanaTestPayment(reference, signature, quote.AmountUsd)},
+		session.Testing_CreateClientSession(ctx, nil),
+	)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
+	connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
+	cryptoDbExec(
+		ctx,
+		`UPDATE subscription_renewal SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND market = $2`,
+		networkId,
+		model.SubscriptionMarketSolana,
+	)
+	cryptoDbExec(
+		ctx,
+		`UPDATE transfer_balance SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND pro`,
+		networkId,
+	)
+	return networkId
 }

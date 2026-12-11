@@ -169,10 +169,10 @@ func RedeemBalanceCodeInTx(
 		redeemBalanceCodeResult = balanceCodeRedeemedRefusal()
 		return
 	}
-	// a data code bought with a coin: an invoice unlinked at its credit kept
-	// it for its buyer to read, and now that a network holds it, the invoice
-	// forgets it (crypto_payment_refund_model.go). One still linked keeps it
-	// until its 30-day unlink, as before refund codes
+	// a data code bought with a coin: an unlinked invoice kept it for its
+	// buyer to read, and now that a network holds it, the invoice forgets it
+	// (crypto_payment_refund_model.go). One still linked keeps it until its
+	// unlink, as before refund codes
 	ForgetRedeemedCryptoBalanceCodeInTx(tx, ctx, balanceCode.BalanceCodeId)
 
 	// pro = false: a data code is DATA ONLY. It carries revenue (so `paid` is
