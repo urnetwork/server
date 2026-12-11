@@ -24,10 +24,13 @@ Conventions:
 - `status_token` is the invoice's bearer secret. Keep it in memory, device storage, request bodies and URL fragments;
   never in a query string or a log. The server stores only its SHA-256.
 - `refund_code` is the invoice's other secret: the value its buyer presents to claim a refund once it is paid, which
-  names no account (`REFUND-XXXX-XXXX-...`, 32 base32 characters in groups of four). Show it with the invoice and keep
-  it with the receipt, as the status token is kept. The credit unlinks the payment from the account it paid for and
-  keeps only the code's keyed hash, so after the credit the server cannot show the code again (The unlink at the
-  credit, below).
+  names no account (`REFUND-` and 32 base32 characters, A to Z and 2 to 7, in eight groups of four:
+  `REFUND-K7Q4-M2XD-3PLF-Z6WN-5RTB-2HJV-YC4A-QE5G`). Only a client that shows it to its buyer asks for one, with
+  `shows_refund_code: true` on the call that starts the invoice; the invoice then answers it, and its status repeats
+  it while the invoice is open. Show it with the invoice and keep it with the receipt, as the status token is kept,
+  and never email it. Once the payment is credited and final, the server unlinks it from the account it paid for and
+  keeps only the code's keyed hash, so it cannot show the code again (The unlink once final, below). Without the flag
+  an invoice has no code, and its payment stays linked for 30 days, as before refund codes.
 
 ## The coins
 
@@ -158,7 +161,7 @@ applied before a taskworker that scans Bitcoin is deployed.
   `term_end_time` = `grace_end_time` − 30 days. Show the renewal notice while `term_end_time <= now <
   grace_end_time`, never before. `asset` is the coin the term was paid with (`usdc_solana`, `sol`, `xmr`, `zec`,
   `tao`, `btc`, `eth`): native SOL credits under `solana`, as USDC does, and `asset` tells them apart for the whole
-  term, though the payment is unlinked from the renewal at its credit.
+  term, though the payment is unlinked from the renewal once final.
 
   `crypto_unavailable_assets` (above) is its final name and shape: an array of `CryptoPaymentAsset`, each with
   `available: false` and its `unavailable_reason`, left out when empty.
@@ -168,8 +171,8 @@ applied before a taskworker that scans Bitcoin is deployed.
 - `store` takes the new markets `bittensor`, `bitcoin` and `ethereum`; a SOL year's store is `solana`, as USDC's.
 - `crypto_asset`: a one-time crypto year's coin (`usdc_solana`, `sol`, `xmr`, `zec`, `tao`, `btc`, `eth`), left out
   for the other stores. Manage subscription names the coin from it ("Paid with SOL", not "USDC on Solana"). It is
-  read from the renewal: a SOL year's transaction id is its invoice's unlink pointer with the `sol/` prefix, which
-  the credit writes, so the coin outlives the link.
+  read from the renewal: a SOL year's transaction id is its invoice's id while linked, and once unlinked its unlink
+  pointer with the `sol/` prefix, so the coin outlives the link.
 
 ## POST /pay/crypto/quote
 
@@ -215,6 +218,7 @@ Bearer auth (any client token of the network). Request `CreateCryptoPaymentInten
 | `plan` | string, optional | `yearly` or `yearly_onboarding` |
 | `item_id` | string, optional | `data_1tib` or `data_10tib` |
 | `storefront_country` | string, optional | the store's storefront country (price tier) |
+| `shows_refund_code` | boolean, optional | `true` only from a client that shows its buyer the refund code: the invoice gets one, answered as `refund_code`, and its payment is unlinked once final (The unlink once final). Absent or `false`: no code, and the payment stays linked for 30 days, as before refund codes |
 
 Exactly one of `plan` and `item_id`. Delivery is `account`: the plan or the data lands on the caller's network.
 Refusals, in the order they are checked:
@@ -264,7 +268,7 @@ Response `CryptoPaymentIntentResult`:
 |---|---|---|
 | `intent_id` | string (uuid) | for TAO, Bitcoin, ETH and SOL also the name of the invoice's Coinbase deposit address |
 | `status_token` | string | 32 random bytes, base64url without padding (43 characters) |
-| `refund_code` | string | the buyer's refund code (`REFUND-` and 20 random bytes in base32, in groups of four): the value presented to claim a refund once the invoice is paid. The same for every caller of a reused invoice. `""` only for an invoice made before refund codes and handed out again by an older server |
+| `refund_code` | string | the buyer's refund code (`REFUND-` and 20 random bytes in base32, in groups of four): the value presented to claim a refund once the invoice is paid. Only for an invoice made with `shows_refund_code`, and the same for every caller of a reused one; left out for any other invoice. Never kept in the call's idempotency record: a repeat of the call answers without it, and the invoice's status shows it while the invoice is open |
 | `asset`, `plan`, `item_id` | string | `plan` is `""` for a data pack, `item_id` is `""` for a plan |
 | `delivery` | string | `account`, `network` or `code` |
 | `network_name` | string | the named network (delivery `network`), else `""` |
@@ -317,6 +321,7 @@ No auth. Limited per client address (10 a minute). Request `CreateDataCryptoPaym
 | `network_name` | string, optional | set: delivery `network`; empty: delivery `code` |
 | `email` | string, optional | delivery `code`: where the code is also emailed once paid |
 | `plan` | string, optional | never accepted here: a plan is `invalid_request` (the field exists only so that refusal is explicit) |
+| `shows_refund_code` | boolean, optional | as for `/pay/crypto/intent` |
 
 Refusals: as for `/pay/crypto/intent` without the plan rules, plus `invalid_email` (an email that does not look
 like one) and `network_not_found` (no network has that name). Delivery `network` reuses an open invoice for the
@@ -373,7 +378,7 @@ Response `CryptoPaymentStatusResult`:
 | `confirmation_grace_seconds` | integer | as the invoice's: 10800 for Bitcoin, left out for every other coin |
 | `credited_at` | string (time) or `null` | |
 | `balance_code` | string | delivery `code`, once paid: the code to redeem, until it is redeemed or 30 days pass; else `""` |
-| `refund_code` | string | the invoice's refund code while it is open (an open invoice made before refund codes gets one at its first status); left out once credited or voided: the credit keeps only its keyed hash |
+| `refund_code` | string | the invoice's refund code while it is open, for an invoice made with `shows_refund_code`; left out for any other invoice, and once credited or voided: the server keeps only its keyed hash once the payment is final |
 | `error` | `CryptoPaymentError` | `quote_expired` with `expired`; `underpaid` with `review`/`underpaid` and `review`/`late_underpaid`; else left out |
 
 `status`:
@@ -400,7 +405,10 @@ confirmation grace after `expires_at` (above).
 ## POST /pay/crypto/requote
 
 No auth; the token is the credential. Limited per client address (10 a minute; `rate_limited`). Request
-`CryptoPaymentStatusArgs`. Response `CryptoPaymentIntentResult`, carrying the caller's own `status_token`.
+`CryptoPaymentRequoteArgs`: `CryptoPaymentStatusArgs` and `shows_refund_code`, which a client that shows the code
+sends as it did to start the invoice, and which changes nothing: the invoice keeps the choice it was made with.
+Response `CryptoPaymentIntentResult`, carrying the caller's own `status_token`, and the invoice's `refund_code` when
+it has one.
 
 - Allowed only while nothing was received (`pending` or `expired`) and the invoice is not closed; otherwise
   `invalid_request`. An unknown invoice or token is `invalid_request`.
@@ -437,9 +445,9 @@ ETH's availability does not depend on the webhook.
 ## Unchanged
 
 `/solana/payment-intent`, `/solana/payment-transaction`, `/pay/data/solana-intent` and `/pay/data/solana-status`
-keep their shapes and behavior, but for one field: `/solana/payment-intent` and `/pay/data/solana-intent` answer the
-payment's `refund_code` too (older clients ignore it), and their payments are unlinked at their credit as an
-invoice's are. `/solana/payment-intent` now has the per-network limit (10 a minute, `rate_limited`),
+keep their shapes and behavior, but for one field each way: `/solana/payment-intent` and `/pay/data/solana-intent`
+take `shows_refund_code`, and with it answer the payment's `refund_code` and unlink the payment once final as an
+invoice's is; without it (every older client) the payment stays linked for 30 days, as before. `/solana/payment-intent` now has the per-network limit (10 a minute, `rate_limited`),
 shared with `/pay/crypto/intent`. `/pay/data/solana-status` answers `unknown` for a reference of a USDC invoice made
 through `/pay/crypto/intent` or `/pay/data/crypto-intent`: such a reference is on the chain, and must not name the
 network it paid for. Those invoices are read through `/pay/crypto/status`.
@@ -567,10 +575,11 @@ customer asks for one. Each is a dry run that prints a digest, then a commit of 
   order's unredeemed codes), and each renewal window and data balance it covers is marked refunded, so the
   subscriptions dashboard's revenue and data-pack fulfilment stop counting it. `refunded_at` is the invoice's
   one-shot, and a refunded invoice is never credited again (nor uncredited by a payment that then seems to leave the
-  chain). It is the only way to what a payment unlinked at its credit bought: nothing the server keeps derives it.
-- `bringyourctl crypto refund --intent=<id>` and `--reference=<reference>` refund a payment made before refund codes
-  the same way, linked or unlinked, through its old pointer keyed by its id or reference. A payment that keeps a
-  refund hash is refused there: its refund needs its code.
+  chain). It is the only way to what a payment unlinked with its code bought: nothing the server keeps derives it.
+- `bringyourctl crypto refund --intent=<id>` and `--reference=<reference>` refund a payment made without a refund
+  code (before refund codes, or by a client that does not show it) the same way, linked or unlinked, through its old
+  pointer keyed by its id or reference. A payment that keeps a refund hash is refused there: its refund needs its
+  code.
 - `bringyourctl crypto return` records coins sent back for a payment that bought nothing: a receipt held for review
   (any reason but `orphaned`) or ignored moves to the receipt state `returned`, an unfulfilled USDC payment to the
   reason `returned`, with the outgoing transaction. Neither counts as uncredited, alerts, holds a gift invoice from
@@ -583,12 +592,34 @@ The monitor's payment failures signal (SIGNALS.md §2.22) pages on `crypto-sanct
 minutes, including a paused TAO reader) and warns on `crypto-payment-held` (`transfer_shape`, `amount_unmatched`).
 The dashboard "urnetwork / crypto payments" charts every `urnetwork_crypto_pay_*` metric.
 
-### The unlink at the credit
+### The unlink once final
 
-A crypto payment stops being linked to the account it paid for as soon as it is credited (owner, 2026-12-10), for
-every coin and for the old Solana Pay endpoints, and only a refund hash is kept. The credit unlinks its invoice in
-its own transaction, after what it granted is written (`model.UnlinkCreditedCryptoPaymentIntentInTx`,
-`model.UnlinkCreditedSolanaPaymentIntentInTx`), so no committed state links a credited payment:
+A crypto payment whose client shows its buyer the refund code stops being linked to the account it paid for once it is
+credited and its chain is final (owner, 2026-12-10; decision 30, 2026-12-11: as clients update; decision 31: once
+final), for every coin and for the old Solana Pay endpoints, and only a refund hash is kept. The client says it shows
+the code with `shows_refund_code: true` on the call that starts the invoice or intent (`/pay/crypto/intent`,
+`/pay/data/crypto-intent`, `/pay/gift/crypto-intent`, `/solana/payment-intent`, `/pay/data/solana-intent`; a
+`/pay/crypto/requote` takes it too, and changes nothing: an invoice keeps the choice it was made with, as does an
+open invoice handed out again, and a status never makes a code). Only a UI that displays the code may set it.
+
+The credit is as fast as before, and keeps the link: until the payment is final, one that leaves the chain still loses
+what it bought, as it did before refund codes, since the reconcile follows the link to end its grant and take the
+credit back. Final is each chain's finality rule, `model.CryptoPaymentFinality`, to which `final_confirmations`
+defaults:
+
+| coin | final at | about | rule |
+|---|---|---|---|
+| `xmr` | 10 blocks | 20 minutes | an output is spendable 10 blocks deep (`CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE`) |
+| `zec` | 24 blocks (72 from NU7) | 30 minutes | proof of work with no finality gadget; the rail's final depth |
+| `btc` | 6 blocks | an hour | the whitepaper's attacker analysis; deposits are held at Coinbase |
+| `eth` | the finalized checkpoint | 13 minutes | Casper FFG, two epochs; the scanner reads the `finalized` tag, so a credit is final |
+| `sol` | the finalized commitment | 13 seconds | 32 slots rooted by a supermajority; the scanner reads it, so a credit is final |
+| `tao` | the finalized head | seconds | GRANDPA finality; the scanner reads it, so a credit is final |
+| `usdc_solana`, Solana Pay | a minute after the credit | | Helius delivers at the confirmed commitment, finalized about 13 seconds later |
+
+The scanner unlinks a coin's invoices in the scan that marks their receipts final
+(`model.UnlinkFinalCryptoPaymentIntents`); the unlink job takes any it missed, and the USDC and Solana Pay payments.
+The unlink:
 
 - the invoice forgets its network, email and grant handles (but a data code's while it is not redeemed: no account
   holds it yet, and its buyer reads it with the status token; the redemption drops it in its own transaction), and
@@ -602,11 +633,21 @@ its own transaction, after what it granted is written (`model.UnlinkCreditedCryp
   no value that ties the payment, its address or its transactions to what it bought: the pepper derives neither the
   pointers nor the hash without the buyer's code;
 - the messages the credit owes are keyed by what the network holds (the balance, the code), never by the payment;
-  the reconcile's audit rows of the crypto stores name no network; the sales channel's notice names no network.
+  the reconcile's audit rows of the crypto stores name no network, and their times become days; the sales channel's
+  notice names no network, and holds none for a payment whose client showed the code;
+- every time written later on a row that names it is a day: a receipt's update, state, confirmation and final mark, a
+  data code's made time (its redeem window stays), and the final quote's rate answers lose the times they were
+  fetched at; a USDC invoice's recorded payments (an underpayment of its quote, a memo-less payment whose note names
+  it) lose their network, as an old endpoint's do;
+- the idempotency record of the calls that start an invoice or an intent, and of a requote, keeps their answers
+  without `refund_code`: a client whose first answer was lost reads the code from the invoice's status, which shows
+  it while the invoice is open.
 
 Kept for accounting, with no account link: the coin, the amount quoted and received, the USD value it was credited at,
 the price and tier, the rate sources, the transaction ids and addresses (the scanner still knows every address an
-invoice was given), and the day. Every accounting window (the pay-in sweep's weeks, the dashboards' days) is
+invoice was given), and the day. A payment of the old Solana Pay endpoints records its revenue in whole cents, without
+the sub-cent suffix that makes its quote unique, so its renewal's or balance's revenue is the plan's price, never the
+payment's own amount; an overpayment's cents stay revenue, and can still be matched against the chain. Every accounting window (the pay-in sweep's weeks, the dashboards' days) is
 day-aligned, so the days lose nothing. Someone with database access could still correlate an amount and a day with
 a subscription record; the launch notes say so. The transaction ids and block heights, which the reconcile and the
 ledger check need, carry the chain's own times, and a credit lands within the scanner's delay of its payment reaching
@@ -623,27 +664,30 @@ What still ties a credited payment to a person, and for how long:
   refunded payment is tied again to what it bought, by its buyer's own claim;
 - backups and the write-ahead log keep the rows as they were before the credit, for their own retention.
 
-A credited payment that later leaves the chain keeps its credit, as every Bitcoin credit already does: nothing the
-server holds finds what it bought. The reconcile records it once for an operator and marks its receipt orphaned.
-The Solana reconcile leg re-verifies only a Solana Pay payment still linked (one an older build credited, until the
-unlink job runs): it finds what a payment bought only through the link.
+A payment that leaves the chain once it is final, which its chain's rule says does not happen, keeps its credit:
+nothing the server holds finds what an unlinked payment bought. The reconcile records it once for an operator and
+marks its receipt orphaned. The Solana reconcile leg re-verifies only a Solana Pay payment still linked: it finds
+what a payment bought only through the link.
 
-An invoice or Solana Pay intent made before refund codes (by a build before them, or an older api during the deploy)
-has no secret: an open one gets one at its next status, and one credited without is unlinked with the old pointers,
-keyed by its id or reference, which the server derives and its refund by `--intent` or `--reference` uses.
+An invoice or Solana Pay intent made without `shows_refund_code`, by an older client or before refund codes (an
+invoice still open at the deploy included), has no secret and gets none later: it stays linked as before refund codes,
+is unlinked 30 days after its credit with the old pointers keyed by its id or reference, which the server derives, and
+is refunded by `--intent` or `--reference`, linked or not.
 
-The unlink job (`CryptoPaymentUnlink`, hourly, and a minute after a taskworker starts) clears the links older than
-their credit: every credited invoice and paid Solana Pay intent still linked, whatever its age (the 30 days the
-unlink used to wait, on its first run, and a credit by an older api or taskworker during a deploy, on the next);
-every invoice never credited, 30 days after it was made (until then a late payment still credits the account it was
-for; a gift order's invoice holding a payment stays linked until the payment is resolved, owner 2026-11-16); the
-code of every data code invoice redeemed, or credited 30 days ago; and the network of every unfulfilled Solana
-payment, and of every crypto store's event, older than 30 days.
+The unlink job (`CryptoPaymentUnlinkFinal`, under the RunOnce key `crypto_payment_unlink_final`, which an older
+build does not know, hourly and a minute after a taskworker starts; a pending `crypto_payment_unlink` task of an
+older build hands the job over) unlinks: every credited invoice and paid Solana Pay intent with a refund secret once
+final (one the scanner missed, one an older api or taskworker credited during a deploy, and every USDC and Solana Pay
+payment); every one without, 30 days after its credit; every invoice never credited, 30 days after it was made (until
+then a late payment still credits the account it was for; a gift order's invoice holding a payment stays linked until
+the payment is resolved, owner 2026-11-16; and a credit that read such an invoice before its unlink is refused); the
+code of every unlinked data code invoice redeemed, or credited 30 days ago; and the network of every unfulfilled
+Solana payment, and of every crypto store's event, older than 30 days.
 
 ### Database
 
 The reserved invoice id of a Coinbase address lives in `crypto_payment_address.intent_id` (migration 853), which a
-free row did not use, and a SOL renewal's coin in its transaction id. The unlink at the credit adds
+free row did not use, and a SOL renewal's coin in its transaction id. The unlink once final adds
 `crypto_payment_refund_schema.go`: `refund_secret` and `refund_hash` on `crypto_payment_intent` and
 `solana_payment_intent` (nullable, no default, no rewrite), a unique partial index on each `refund_hash`, and a
 partial index on `crypto_payment_intent.balance_code_id`. Apply it before the api and taskworker that use it.
