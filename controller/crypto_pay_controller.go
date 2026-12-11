@@ -27,11 +27,11 @@ package controller
 // (model/crypto_payment_refund_model.go). Only an invoice made with
 // shows_refund_code, by a client that shows the code to its buyer, has one.
 // The invoice hands it out with its status token, and the status repeats it
-// while the invoice is open. Its credit unlinks the invoice from the account
-// it paid for and keeps only the refund code's keyed hash, so from then on
-// the server cannot show it again: the app and the page keep it with the
-// receipt. An invoice without one stays linked until the 30-day unlink, as
-// before refund codes.
+// while the invoice is open. Once the payment is credited and final the
+// invoice is unlinked from the account it paid for and keeps only the refund
+// code's keyed hash, so the server cannot show it again (the status stops at
+// the credit): the app and the page keep it with the receipt. An invoice
+// without one stays linked until the 30-day unlink, as before refund codes.
 
 import (
 	"context"

@@ -861,8 +861,8 @@ type SolanaPaymentIntent struct {
 	ExpiresAt         *time.Time
 	// set once the intent was consumed by an on-chain payment
 	TxSignature *string
-	// the refund secret while the intent is open, and the refund hash its
-	// credit keeps in its place (crypto_payment_refund_model.go); both nil
+	// the refund secret until the intent is unlinked, and the refund hash the
+	// unlink keeps in its place (crypto_payment_refund_model.go); both nil
 	// for an intent whose client did not show a refund code
 	// (shows_refund_code) or made before refund codes, and for a USDC
 	// invoice's, whose invoice holds them

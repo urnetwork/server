@@ -3374,8 +3374,8 @@ func solanaDecidePaymentMatching(
 		}, pastMemoGrace)
 		switch decision.action {
 		case solanaPaymentActionCredit:
-			// never the network beside the payment: its credit unlinks the
-			// two
+			// never the network beside the payment: a log line would
+			// outlive the unlink
 			glog.Infof(
 				"HeliusWebhook: transaction %s has no reference; matched intent %s by its unique amount %.6f USDC\n",
 				transaction.Signature,
@@ -3693,11 +3693,12 @@ type SolanaPaymentIntentResult struct {
 	Recipient    string `json:"recipient,omitempty"`
 	SplTokenMint string `json:"spl_token_mint,omitempty"`
 	// the payment's refund code, the value its buyer presents to claim a
-	// refund once it is paid, which names no account: the credit unlinks the
-	// payment from the network and keeps only the code's keyed hash
-	// (model/crypto_payment_refund_model.go), so the server cannot show it
-	// again. Only for an intent made with shows_refund_code; left out for any
-	// other. Added after the other fields; older clients ignore it
+	// refund once it is paid, which names no account: once the payment is
+	// credited and final the server unlinks it from the network and keeps only
+	// the code's keyed hash (model/crypto_payment_refund_model.go), so it
+	// cannot show the code again. Only for an intent made with
+	// shows_refund_code; left out for any other. Added after the other fields;
+	// older clients ignore it
 	RefundCode string `json:"refund_code,omitempty"`
 }
 

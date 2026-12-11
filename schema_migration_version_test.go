@@ -59,7 +59,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "monitor write heartbeat", sql: monitorHeartbeatSchemaSql, version: MonitorHeartbeatSchemaMigrationVersion},
 		{name: "durable idempotency records", sql: httpIdempotencySchemaSql, version: HttpIdempotencySchemaMigrationVersion},
 		{name: "one open purchase per account and item", sql: purchaseReuseSchemaSql, version: PurchaseReuseSchemaMigrationVersion},
-		{name: "crypto payments unlinked at their credit", sql: cryptoPaymentRefundSchemaSql, version: CryptoPaymentRefundSchemaMigrationVersion},
+		{name: "crypto payments unlinked with a refund hash", sql: cryptoPaymentRefundSchemaSql, version: CryptoPaymentRefundSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

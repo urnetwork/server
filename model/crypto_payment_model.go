@@ -1631,8 +1631,8 @@ func ListCryptoPaymentReceiptsByStateInConn(
 // the reconciler re-checks against the wallet: those stamped final since
 // finalSince, and those credited before staleBefore that never reached final
 // depth (a credited transaction that left the chain stops being reported, so
-// it would never be stamped final). A receipt of an invoice unlinked at its
-// credit (its refund code was shown) carries the day as its update time, so
+// it would never be stamped final). A receipt of an invoice unlinked once
+// final (its refund code was shown) carries the day as its update time, so
 // it is due at once: an early check of a receipt the wallet still shows
 // changes nothing.
 func ListCryptoPaymentReceiptsToVerifyInConn(

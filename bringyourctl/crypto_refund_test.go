@@ -283,7 +283,7 @@ func TestRunCryptoRefundOutput(t *testing.T) {
 		return byCode, nil
 	})
 	if exit != 0 || ranWith.RefundCode != refundCode || ranWith.IntentId != nil ||
-		!strings.Contains(codeOut.String(), "  unlinked at its credit: what it bought is found by its refund code\n") ||
+		!strings.Contains(codeOut.String(), "  unlinked once final: what it bought is found by its refund code\n") ||
 		!strings.HasSuffix(codeOut.String(), "bringyourctl crypto refund --refund-code="+refundCode+" --address="+byCode.PayoutAddress+" --commit --expect="+byCode.Digest+"\n") {
 		t.Fatal("by refund code", exit, codeOut.String(), codeErr.String())
 	}

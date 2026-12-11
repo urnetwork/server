@@ -2,8 +2,8 @@
 // owner decision 3, 2026-12-10: "Add them"): records the owner's refund of a
 // crypto purchase and ends what it bought that still runs: a payment by the
 // refund code its buyer presents (--refund-code), which is the only way to
-// what a payment unlinked at its credit bought, or, for a payment with no
-// refund code (its client did not show one, or it was made before them), a
+// what a payment unlinked with its refund code bought, or, for a payment with
+// no refund code (its client did not show one, or it was made before them), a
 // crypto invoice (--intent) or a payment of the old Solana Pay endpoints
 // (--reference). It records the refund whether what the payment bought still
 // runs or is over already. The coins are the owner's to send by hand; a
@@ -215,7 +215,7 @@ func cryptoRefundText(plan *controller.CryptoRefundPlan, commit bool) string {
 	}
 	switch {
 	case plan.PastUnlink && plan.Target.RefundCode != "":
-		fmt.Fprintf(b, "  unlinked at its credit: what it bought is found by its refund code\n")
+		fmt.Fprintf(b, "  unlinked once final: what it bought is found by its refund code\n")
 	case plan.PastUnlink:
 		fmt.Fprintf(b, "  unlinked: what it bought is found by its unlink pointer\n")
 	case plan.NetworkId != nil:

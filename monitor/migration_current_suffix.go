@@ -1203,7 +1203,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the extender ledger's client rows without a country and its country
 		// counts without a client, versioned by its position
 		[]snMainnetMigrationContract{extenderLedgerSplitMigrationContract()},
-		// crypto payments unlinked at their credit, with a refund hash,
+		// crypto payments unlinked with a refund hash,
 		// versioned by its position
 		[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract()},
 	))

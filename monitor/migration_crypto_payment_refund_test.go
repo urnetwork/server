@@ -1,4 +1,4 @@
-// The migration of crypto payments unlinked at their credit is one catalog
+// The migration of crypto payments unlinked with a refund hash is one catalog
 // contract; the faults below belong only to rolled-back disposable schemas.
 package monitor
 

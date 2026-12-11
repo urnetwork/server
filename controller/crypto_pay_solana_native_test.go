@@ -599,7 +599,8 @@ func TestSolanaChainLegCreditsALostDelivery(t *testing.T) {
 	connect.AssertEqual(t, test.events[0].Store, model.SubscriptionMarketSolana)
 	connect.AssertEqual(t, test.events[0].Action, model.PaymentReconcileActionCredited)
 	connect.AssertEqual(t, test.events[0].Evidence, solanaFixtureUsdcSignature)
-	// a crypto store's event names no network: the credit unlinks the payment
+	// a crypto store's event names no network, whatever the payment: the
+	// invoice keeps the link while it lasts
 	connect.AssertEqual(t, test.events[0].NetworkId, (*server.Id)(nil))
 	connect.AssertEqual(t, test.events[0].Details["leg"], "chain")
 	// the native transfer of the same address's history pays no USDC intent:

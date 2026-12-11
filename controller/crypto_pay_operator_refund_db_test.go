@@ -370,7 +370,7 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 			intent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, index)
 			var refundCode string
 			if !linked {
-				// its client showed the refund code, so its credit unlinks it
+				// its client showed the refund code, so it is unlinked once final
 				refundCode = model.FormatCryptoRefundCode(cryptoTestShowRefundCode(t, ctx, intent))
 			}
 			receipt := cryptoDbReceipt(t, ctx, intent, txId, intent.AmountAtomic, 12)

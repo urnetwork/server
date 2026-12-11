@@ -101,8 +101,8 @@ func solanaRecordOnboardingInConn(connOwner server.PgConn, clientSession *sessio
 // transaction and before its unlink, the tier recovered from the quoted price
 // (an intent carries a price, not a tier) on the renewal the credit wrote,
 // and the welcome offer's redemption when the plan was the welcome offer.
-// Never the network beside the payment in the log: the credit unlinks the
-// two.
+// Never the network beside the payment in the log: a log line would outlive
+// the unlink.
 func solanaRecordOnboardingInTx(tx server.PgTx, ctx context.Context, paymentSearchResult *model.PaymentIntentSearchResult, now time.Time) {
 	if paymentSearchResult == nil || paymentSearchResult.NetworkId == nil {
 		return

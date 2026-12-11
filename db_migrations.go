@@ -12218,7 +12218,7 @@ var migrations = []any{
 	// replaces at once.
 	extenderLedgerSplitMigration,
 
-	// Crypto payments unlinked at their credit, with a refund hash
+	// Crypto payments unlinked with a refund hash
 	// (crypto_payment_refund_schema.go, model/crypto_payment_refund_model.go;
 	// owner, 2026-12-10): four nullable columns with no default on
 	// crypto_payment_intent and solana_payment_intent, added only when

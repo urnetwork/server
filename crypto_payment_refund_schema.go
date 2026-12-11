@@ -1,11 +1,12 @@
 package server
 
-// Crypto payments unlinked at their credit, with a refund hash
-// (model/crypto_payment_refund_model.go; owner, 2026-12-10):
+// Crypto payments unlinked with a refund hash
+// (model/crypto_payment_refund_model.go; owner, 2026-12-10, and decisions 30
+// and 31, 2026-12-11):
 //   - crypto_payment_intent and solana_payment_intent each gain refund_secret,
 //     the secret behind the refund code the buyer receives with the invoice,
-//     kept only while the payment is open, and refund_hash, the keyed hash of
-//     it that the credit keeps in its place. A unique partial index on each
+//     kept until the payment is unlinked, and refund_hash, the keyed hash of
+//     it that the unlink keeps in its place. A unique partial index on each
 //     refund_hash finds the payment a refund code names;
 //   - crypto_payment_intent gains a partial index on balance_code_id, which
 //     now holds only the code of a data code invoice whose code is not
