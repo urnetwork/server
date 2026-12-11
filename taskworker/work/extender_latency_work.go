@@ -52,7 +52,8 @@ func ScheduleRemoveOldExtenderLatencies(clientSession *session.ClientSession, tx
 }
 
 // Removes the attestations older than the latency report's retention, and the
-// gated tier's release ledger rows past their tables' windows.
+// gated tier's release ledger rows past their tables' windows, and replaces
+// the ledger rows that keep a client's country.
 func RemoveOldExtenderLatencies(
 	_ *RemoveOldExtenderLatenciesArgs,
 	clientSession *session.ClientSession,
@@ -63,6 +64,9 @@ func RemoveOldExtenderLatencies(
 	// the gated tier's release ledger, each table past the window its reader
 	// counts it in; its deleted rows are counted by table
 	model.RemoveExpiredNetworkExtenderReleases(clientSession.Ctx, now)
+	// and its rows the release before kept with a client's country, replaced
+	// by the split's counts once that release may no longer run
+	model.ReplaceKeptExtenderCountriesAfterTheMigration(clientSession.Ctx)
 	return &RemoveOldExtenderLatenciesResult{
 		RemovedCount: removedCount,
 	}, nil

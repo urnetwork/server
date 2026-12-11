@@ -1194,6 +1194,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// a device's unique exit placed by its exit's country in place of its
 		// caller's, versioned by its position
 		[]snMainnetMigrationContract{uniqueExitPlaceMigrationContract()},
+		// the extender ledger's client rows without a country and its country
+		// counts without a client, versioned by its position
+		[]snMainnetMigrationContract{extenderLedgerSplitMigrationContract()},
 	))
 })
 

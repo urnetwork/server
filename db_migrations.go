@@ -12182,6 +12182,20 @@ var migrations = []any{
 	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
 	// country to best available, placed by their exits' country.
 	uniqueExitPlaceMigration,
+
+	// The gated tier's ledger keeps a client's rows without a country and a
+	// country's counts without a client (extender_ledger_split_schema.go, owner
+	// 2026-12-11). Adds network_extender_release.counted and
+	// network_extender_block_report.counted in the catalog and the new count
+	// tables network_extender_release_country and
+	// network_extender_block_country, under a two-second lock bound; no row is
+	// rewritten. The running release names its columns and still writes and
+	// counts the rows that keep a country, which the release after counts too
+	// and replaces, by the hourly extender sweep from two days after this
+	// migration. Apply before deploying the api and taskworker that write and
+	// count the split rows; once deployed, `bringyourctl db replace-kept-places`
+	// replaces at once.
+	extenderLedgerSplitMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App
