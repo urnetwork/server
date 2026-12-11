@@ -939,10 +939,14 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 	return result, nil
 }
 
-// The crypto and Gamma orders unlinked from their payment (a crypto invoice at
-// its credit, a Gamma intent 30 days on) that may still hold their buyer's
-// address: rail crypto with no invoice, or rail gamma with no intent, made
-// before `cutoff`, by id after `afterOrderId`.
+// The crypto and Gamma orders unlinked from their payment (a crypto invoice
+// once final, or 30 days on, a Gamma intent 30 days on) that may still hold
+// their buyer's address: rail crypto with no invoice, or rail gamma with no
+// intent, made before `cutoff`, by id after `afterOrderId`. A paid order is
+// listed only once its cards were printed a day ago or more, when its emails,
+// the buyer's cards included, were owed: an order paid late and unlinked
+// before its cards were printed keeps the address they are owed to (F8 of
+// the second review).
 //
 // TODO(part 1): this listing belongs in model/gift_order_model.go too.
 func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, afterOrderId *server.Id, limit int) (giftOrderIds []server.Id) {
@@ -963,7 +967,16 @@ func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, aft
 					) AND
 					buyer_email <> '' AND
 					create_time < $2 AND
-					gift_order_id > $3
+					gift_order_id > $3 AND
+					NOT (
+						status = $6 AND
+						NOT EXISTS (
+							SELECT 1 FROM gift_order_pdf
+							WHERE gift_order_pdf.gift_order_id = gift_order.gift_order_id
+							  AND gift_order_pdf.part = $7
+							  AND gift_order_pdf.create_time < $8
+						)
+					)
 				ORDER BY gift_order_id
 				LIMIT $4
 			`,
@@ -972,6 +985,9 @@ func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, aft
 			afterId,
 			limit,
 			model.GiftRailGamma,
+			model.GiftOrderStatusPaid,
+			model.GiftOrderPdfPartAll,
+			server.NowUtc().Add(-24*time.Hour),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

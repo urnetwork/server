@@ -327,3 +327,41 @@ func TestCryptoWatchKeepsAnUnlinkedCreditedInvoice(t *testing.T) {
 		connect.AssertEqual(t, found, true)
 	})
 }
+
+// The gift retention leaves the buyer's address of a paid order unlinked from
+// its invoice until its cards were printed a day ago or more, when its
+// emails, the buyer's cards included, were owed: an order paid late (its
+// payment held past 30 days, then credited) and unlinked once final keeps the
+// address its cards are owed to.
+func TestGiftRetentionKeepsAPaidOrdersAddressUntilItsCardsAreOwed(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		giftPurchaseTestConfig(t)
+		order := giftCryptoTestOrderOf(2, model.GiftDeliveryMe, time.Time{})
+		connect.AssertEqual(t, model.CreateGiftOrder(ctx, order), nil)
+		// made 35 days ago, paid now and unlinked from its invoice
+		cryptoDbExec(
+			ctx,
+			`UPDATE gift_order SET status = $2, crypto_intent_id = NULL, create_time = $3 WHERE gift_order_id = $1`,
+			order.GiftOrderId,
+			model.GiftOrderStatusPaid,
+			server.NowUtc().Add(-35*24*time.Hour),
+		)
+		listed := func() bool {
+			for _, giftOrderId := range listUnlinkedGiftOrderBuyerEmails(ctx, server.NowUtc().Add(-30*24*time.Hour), nil, 100) {
+				if giftOrderId == order.GiftOrderId {
+					return true
+				}
+			}
+			return false
+		}
+		// not printed: its cards are not owed yet
+		connect.AssertEqual(t, listed(), false)
+		// printed now: its emails are owed by the print's post
+		connect.AssertEqual(t, model.PutGiftOrderPdf(ctx, order.GiftOrderId, model.GiftOrderPdfPartAll, []byte("%PDF-synthetic")), nil)
+		connect.AssertEqual(t, listed(), false)
+		// a day on, the retention may blank it
+		cryptoDbExec(ctx, `UPDATE gift_order_pdf SET create_time = $2 WHERE gift_order_id = $1`, order.GiftOrderId, server.NowUtc().Add(-48*time.Hour))
+		connect.AssertEqual(t, listed(), true)
+	})
+}
