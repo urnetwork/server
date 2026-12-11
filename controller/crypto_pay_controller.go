@@ -163,13 +163,20 @@ type CreateDataCryptoPaymentIntentArgs struct {
 	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
-// CryptoPaymentStatusArgs is POST /pay/crypto/status and /pay/crypto/requote.
+// CryptoPaymentStatusArgs is POST /pay/crypto/status.
 type CryptoPaymentStatusArgs struct {
 	IntentId    string `json:"intent_id"`
 	StatusToken string `json:"status_token"`
-	// taken by /pay/crypto/requote from a client that sends it with every
-	// call, and changes nothing: an invoice keeps the choice it was made with
-	// (CreateCryptoPaymentIntentArgs.ShowsRefundCode). The status ignores it
+}
+
+// CryptoPaymentRequoteArgs is POST /pay/crypto/requote: the invoice, by its
+// status token.
+type CryptoPaymentRequoteArgs struct {
+	IntentId    string `json:"intent_id"`
+	StatusToken string `json:"status_token"`
+	// sent by a client that shows the refund code, as with every call that
+	// starts an invoice, and changes nothing here: an invoice keeps the choice
+	// it was made with (CreateCryptoPaymentIntentArgs.ShowsRefundCode)
 	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
@@ -1490,7 +1497,7 @@ func cryptoStatusResult(
 // expiry for the same address (the old quote stays in the history); USDC's
 // amount is already in dollars, so only its expiry moves.
 func CryptoPaymentRequote(
-	args *CryptoPaymentStatusArgs,
+	args *CryptoPaymentRequoteArgs,
 	clientSession *session.ClientSession,
 ) (*CryptoPaymentIntentResult, error) {
 	if !payDataCheckoutLimiter.allow(clientSession) {

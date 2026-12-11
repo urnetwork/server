@@ -343,7 +343,7 @@ func TestCryptoBitcoinScannerCreditsAPaymentMinedInTheGrace(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, CryptoPaymentStatusPending)
 		connect.AssertEqual(t, status.Error, (*CryptoPaymentError)(nil))
-		refused, err := CryptoPaymentRequote(args, clientSession)
+		refused, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: args.IntentId, StatusToken: args.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		if refused.Error == nil {
 			t.Fatalf("an invoice in its grace was re-quoted")
@@ -359,7 +359,7 @@ func TestCryptoBitcoinScannerCreditsAPaymentMinedInTheGrace(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, CryptoPaymentStatusExpired)
 		connect.AssertEqual(t, status.Error.Code, PurchaseErrorCodeQuoteExpired)
-		requoted, err := CryptoPaymentRequote(args, clientSession)
+		requoted, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: args.IntentId, StatusToken: args.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.Address, waiting.Address)

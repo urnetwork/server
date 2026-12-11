@@ -510,7 +510,7 @@ func TestCryptoScannerEndToEnd(t *testing.T) {
 			cryptoRateSourceKraken:    {model.CryptoAssetXmr: 600},
 			cryptoRateSourceCoingecko: {model.CryptoAssetXmr: 600},
 		})
-		requoted, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
+		requoted, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.Address, result.Address)
@@ -535,7 +535,7 @@ func TestCryptoScannerEndToEnd(t *testing.T) {
 		connect.AssertEqual(t, status.Confirmations, 0)
 		connect.AssertEqual(t, status.Received, requoted.Amount)
 		// nothing can be re-quoted under a payment
-		refused, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
+		refused, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Code, PurchaseErrorCodeInvalidRequest)
 
@@ -1211,7 +1211,7 @@ func TestCryptoScanWhileSwitchedOff(t *testing.T) {
 		refused, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData10Tib}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Code, PurchaseErrorCodeAssetUnavailable)
-		requote, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: plan.IntentId, StatusToken: plan.StatusToken}, clientSession)
+		requote, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: plan.IntentId, StatusToken: plan.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requote.Error.Code, PurchaseErrorCodeAssetUnavailable)
 
@@ -1690,7 +1690,7 @@ func TestCryptoLaggingCoinIsNeitherOfferedNorQuoted(t *testing.T) {
 		refused(CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}, clientSession))
 		refused(CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData10Tib, NetworkName: "cryptolagging"}, pageSession))
 		refused(CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}, pageSession))
-		refused(CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession))
+		refused(CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession))
 		// the invoice handed out before still reads as it was
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
@@ -1702,7 +1702,7 @@ func TestCryptoLaggingCoinIsNeitherOfferedNorQuoted(t *testing.T) {
 		listed, err = CryptoPaymentAssets(pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, cryptoTestAssetNames(listed.Assets), []string{model.CryptoAssetUsdcSolana, model.CryptoAssetXmr})
-		requoted, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
+		requoted, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.Address, open.Address)
