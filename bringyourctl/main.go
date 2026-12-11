@@ -960,9 +960,9 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // the countries the purchases kept, with their outcomes
 // (model.ReplaceKeptPurchaseCountries), the countries the purchases' price
 // tier evidence kept, with its tiers alone
-// (model.ReplaceKeptPriceTierEvidenceCountries), and the caller's country a
-// device's unique exit kept as what it is drawn from, with best available
-// placed by its exit's country (model.ReplaceKeptExitCountries), and the
+// (model.ReplaceKeptPriceTierEvidenceCountries), and the country a device's
+// unique exit kept as what it is drawn from, with best available unless its
+// live exit is in that country (model.ReplaceKeptExitCountries), and the
 // countries the gated tier's ledger kept beside a client, with the split's
 // per-country counts (model.ReplaceKeptExtenderCountries), and the languages
 // the mail programs kept, each as the template locale it resolves to

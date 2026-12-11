@@ -12201,7 +12201,8 @@ var migrations = []any{
 	// the running release would move a rewritten row's exit. Apply before
 	// deploying the api and taskworker that read it; once deployed,
 	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
-	// country to best available, placed by their exits' country.
+	// country their live exit is not in to best available, and leaves those
+	// whose exit is in it.
 	uniqueExitPlaceMigration,
 
 	// The gated tier's ledger keeps a client's rows without a country and a
