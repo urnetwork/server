@@ -34,6 +34,9 @@ func writeSubscriberFactsForScores(ctx context.Context, scores []*ClientScore) {
 	if len(scores) == 0 {
 		return
 	}
+	// the network_client row every provider has, which the payout diversity
+	// rule reads its party from
+	testingInsertNetworkClients(ctx, scores)
 	ids := make([]server.Id, 0, len(scores))
 	for _, score := range scores {
 		ids = append(ids, score.ClientId)

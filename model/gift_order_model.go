@@ -115,7 +115,10 @@ type GiftOrder struct {
 	Recipients []string
 	// the buyer's local date (a time at 00:00 UTC on that date), sent at 9:00
 	// in SendTimezone; nil sends right after payment
-	SendOn       *time.Time
+	SendOn *time.Time
+	// the buyer's zone; "" for a browser that reported none (a date needs
+	// one), once the order's emails went out (ClearSentGiftOrderTimezone),
+	// and once its personal data is removed (RemoveGiftOrderPersonalData)
 	SendTimezone string
 	Message      string
 	Signature    string
@@ -1214,8 +1217,9 @@ func GetGiftOrderPdf(ctx context.Context, giftOrderId server.Id, part string) (p
 }
 
 // RemoveGiftOrderPersonalData is an order's retention (§10.6): its PDFs are
-// deleted and its message, signature and recipient emails blanked. The codes
-// and the buyer's email, which is every code's purchase email, stay.
+// deleted and its message, signature, buyer's zone and recipient emails
+// blanked. The codes and the buyer's email, which is every code's purchase
+// email, stay.
 func RemoveGiftOrderPersonalData(ctx context.Context, giftOrderId server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -1225,7 +1229,7 @@ func RemoveGiftOrderPersonalData(ctx context.Context, giftOrderId server.Id) {
 		))
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`UPDATE gift_order SET message = '', signature = '' WHERE gift_order_id = $1`,
+			`UPDATE gift_order SET message = '', signature = '', send_timezone = '' WHERE gift_order_id = $1`,
 			giftOrderId,
 		))
 		server.RaisePgResult(tx.Exec(
@@ -1234,6 +1238,54 @@ func RemoveGiftOrderPersonalData(ctx context.Context, giftOrderId server.Id) {
 			giftOrderId,
 		))
 	})
+}
+
+// The account message template of the buyer's gift email (the controller's
+// gift_cards_buyer).
+const giftCardsBuyerTemplateName = "gift_cards_buyer"
+
+// ClearSentGiftOrderTimezone blanks the buyer's zone of a paid order once its
+// emails went out (owner decision 27, 2026-12-11): the zone only placed the
+// friends' 9:00 on the buyer's date. The caller checks that each of the
+// order's emails was owed and went out (the controller's
+// giftOrderLastEmailTime); the zone stays while one of them is still owed in
+// the outbox, and while a restoration may still owe one again: while one of
+// the order's codes is voided, or its year ended, by a refund, a dispute or
+// an orphaned payment (gift_code_void), as a restoration owes a withdrawn
+// friend's email again by when it was due. cleared is true when it blanked
+// the zone.
+func ClearSentGiftOrderTimezone(ctx context.Context, giftOrderId server.Id) (cleared bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE gift_order
+				SET send_timezone = ''
+				WHERE
+					gift_order_id = $1 AND
+					status = $2 AND
+					send_timezone <> '' AND
+					NOT EXISTS (
+						SELECT 1 FROM gift_code_void
+						WHERE gift_code_void.gift_order_id = gift_order.gift_order_id
+					) AND
+					NOT EXISTS (
+						SELECT 1 FROM account_message_outbox message
+						WHERE
+							message.deliver_time IS NOT NULL AND
+							message.sent_time IS NULL AND
+							message.abandon_time IS NULL AND
+							message.template_name = ANY($3) AND
+							message.template_json ->> 'gift_order_id' = $1::text
+					)
+			`,
+			giftOrderId,
+			GiftOrderStatusPaid,
+			[]string{giftCardsBuyerTemplateName, giftCardFriendTemplateName},
+		))
+		cleared = tag.RowsAffected() == 1
+	})
+	return
 }
 
 // RemoveGiftOrderBuyerEmail blanks the buyer's address of an order that was

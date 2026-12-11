@@ -204,13 +204,11 @@ func TestCreateTransferEscrowReadsOnlyCurrentGrants(t *testing.T) {
 				t.Errorf("bytes=%d ownership discovery queries=%d rows=%d, want %d queries and %d current rows", byteCount, query.discoveryQueries, query.discoveryRows, wantDiscoveries, wantDiscoveryRows)
 			}
 			want := map[server.Id]ByteCount{firstId: 0}
-			wantPriority := Priority(PaidPriority)
 			if byteCount != 0 {
 				want[firstId], want[secondId] = 1024, 512
-				wantPriority = (PaidPriority + UnpaidPriority) / 2
 			}
-			if len(escrow.Balances) != len(want) || escrow.Priority != wantPriority || escrow.TransferByteCount != byteCount {
-				t.Fatalf("bytes=%d changed allocation count, priority or reserved bytes", byteCount)
+			if len(escrow.Balances) != len(want) || escrow.TransferByteCount != byteCount {
+				t.Fatalf("bytes=%d changed allocation count or reserved bytes", byteCount)
 			}
 			for _, balance := range escrow.Balances {
 				if expected, ok := want[balance.BalanceId]; !ok || balance.BalanceByteCount != expected {
@@ -266,7 +264,7 @@ func TestCreateTransferEscrowGrantWindowKeepsExactBoundaries(t *testing.T) {
 			escrow, _, err := createTransferEscrowInTx(ctx, query, clients.payerNetworkId, clients.payerId,
 				clients.providerNetworkId, clients.providerId, clients.payerNetworkId, 0, nil)
 			server.Raise(err)
-			if query.grantQueries != 1 || query.grantRows != 1 || len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != earliestId || escrow.Priority != PaidPriority {
+			if query.grantQueries != 1 || query.grantRows != 1 || len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != earliestId {
 				t.Fatal("allocation changed the inclusive-start/exclusive-end boundary or earliest zero-byte anchor")
 			}
 

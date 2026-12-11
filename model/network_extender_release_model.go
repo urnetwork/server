@@ -226,9 +226,23 @@ func SetNetworkExtenderCanaryChannel(
 }
 
 // The release ledger over the database (R3), one per request: the policy's
-// counts of requests per identity and vantage and of distinct identities per
-// record and country. Replicas serialize admission on identity, vantage and
-// country locks. Counts and writes share one READ COMMITTED transaction.
+// counts of requests per identity and vantage and of identities per record
+// and country. Replicas serialize admission on identity, vantage and country
+// locks. Counts and writes share one READ COMMITTED transaction.
+//
+// A release keeps no country beside its identity, and a country's count keeps
+// no identity (owner, 2026-12-11): network_extender_release keeps the
+// identity, the record, the epoch and the time of each release, for the
+// epoch's disclosures and for whether an identity already holds a record, and
+// network_extender_release_country keeps one row for each identity counted
+// for a record, with the record, the country and the day, under a random id.
+// An identity is counted for a record once in the client window
+// (NetworkExtenderReleaseClientWindow), in the country of the release that
+// first gives it the record there: a device counted in one country that asks
+// from another within the window is not counted there again, and is given the
+// record it holds whatever that country's count (ClientCount). Rows the
+// release before kept with their country count as they did until they are
+// replaced (ReplaceKeptExtenderCountries).
 type NetworkExtenderReleaseLedger struct {
 	ctx         context.Context
 	extenderIds map[string]server.Id
@@ -341,56 +355,114 @@ func (self *networkExtenderReleaseTx) RecordRequest(identity []byte, vantage str
 	))
 }
 
+// Whether identity $1 holds record $2 in the window that starts at $3: a
+// release that counted it, counted to the end of its day as its country's
+// count is, or a release the release before kept with its country, which that
+// release counted.
+const networkExtenderReleaseHeldSql = `
+	SELECT 1
+	FROM network_extender_release
+	WHERE
+		identity = $1 AND
+		extender_id = $2 AND (
+			(counted AND date_trunc('day', $3::timestamp) <= release_time) OR
+			(country_code != '' AND $3 <= release_time)
+		)
+`
+
 // Country reservations are read while every competing replica is excluded.
+// An identity that holds the record in the window is no new client of it,
+// wherever it asks from, and none is counted against it. For any other the
+// count is the identities the record is counted for in the country, each
+// once, in the country it was first given the record from in the window, and
+// the identities the release before kept with the country. A day's count
+// lasts to the day's end, so a release counts for the whole window, and up
+// to a day more.
 func (self *networkExtenderReleaseTx) ClientCount(keyHex string, countryCode string, identity []byte, since time.Time) int {
 	extenderId, ok := self.extenderIds[strings.ToLower(keyHex)]
 	if !ok {
 		panic("release ledger is missing an extender key")
 	}
+	held := false
 	count := 0
-	result, err := self.tx.Query(
+	server.Raise(self.tx.QueryRow(
 		self.ctx,
 		`
-			SELECT COUNT(DISTINCT identity)
-			FROM network_extender_release
-			WHERE
-				extender_id = $1 AND
-				country_code = $2 AND
-				identity != $3 AND
-				$4 <= release_time
+			SELECT
+				EXISTS (`+networkExtenderReleaseHeldSql+`),
+				(
+					SELECT COUNT(*)
+					FROM network_extender_release_country
+					WHERE
+						extender_id = $2 AND
+						country_code = $4 AND
+						date_trunc('day', $3::timestamp) <= release_day
+				) + (
+					SELECT COUNT(DISTINCT identity)
+					FROM network_extender_release
+					WHERE
+						extender_id = $2 AND
+						country_code = $4 AND
+						country_code != '' AND
+						identity != $1 AND
+						$3 <= release_time
+				)
 			`,
-		extenderId,
-		countryCode,
 		identity,
+		extenderId,
 		since.UTC(),
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			server.Raise(result.Scan(&count))
-		}
-	})
+		countryCode,
+	).Scan(&held, &count))
+	if held {
+		return 0
+	}
 	return count
 }
 
 // A disclosed record is reserved before any replica may inspect the budget.
+// The release keeps the identity and no country. An identity that does not
+// hold the record in the window is counted for it by this release, in its
+// country: the release is marked counted, and the country's count gains a
+// row of the record, the country and the day, under a random id, which names
+// no identity.
 func (self *networkExtenderReleaseTx) RecordRelease(identity []byte, keyHex string, countryCode string, epoch uint64, now time.Time) {
 	extenderId, ok := self.extenderIds[strings.ToLower(keyHex)]
 	if !ok {
 		panic("release ledger is missing an extender key")
 	}
+	held := false
+	server.Raise(self.tx.QueryRow(
+		self.ctx,
+		`SELECT EXISTS (`+networkExtenderReleaseHeldSql+`)`,
+		identity,
+		extenderId,
+		now.Add(-NetworkExtenderReleaseClientWindow).UTC(),
+	).Scan(&held))
 	server.RaisePgResult(self.tx.Exec(
 		self.ctx,
 		`
-			INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time, counted)
+			VALUES ($1, $2, $3, '', $4, $5, $6)
 			`,
 		server.NewId(),
 		extenderId,
 		identity,
-		countryCode,
 		int64(epoch),
 		now.UTC(),
+		!held,
 	))
+	if !held {
+		server.RaisePgResult(self.tx.Exec(
+			self.ctx,
+			`
+				INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
+				VALUES (gen_random_uuid(), $1, $2, date_trunc('day', $3::timestamp))
+				`,
+			extenderId,
+			countryCode,
+			now.UTC(),
+		))
+	}
 }
 
 // A client of `networkId`, as the operator's table knows it, for a test that makes
@@ -429,6 +501,16 @@ var Testing_NetworkExtenderBlockReportBarrier func()
 // The probe rows are read under a share lock held until the report commits.
 // A failed probe that commits first refuses the report; one that commits
 // after waits for it, and its discount then sees the report and sets it aside.
+//
+// A report keeps no country beside its client, and a country's count keeps no
+// client (owner, 2026-12-11): network_extender_block_report keeps the client,
+// the record and the time of each report, for the report window's dedup of a
+// network's reports, and network_extender_block_country keeps one row for
+// each network counted for a record, with the record, the country and the
+// hour, under a random id. A network is counted for a record once in the
+// report window, in the country of its first report there, by the
+// operator's own row for the report's client (network_client); a report
+// whose client that table does not hold is kept and counts for nothing.
 func RecordNetworkExtenderBlockReport(
 	ctx context.Context,
 	extenderId server.Id,
@@ -436,7 +518,9 @@ func RecordNetworkExtenderBlockReport(
 	countryCode string,
 	reportTime time.Time,
 ) (recorded bool) {
-	probeWindow := connect.DefaultExtenderBlockedStateSettings().ProbeWindow
+	settings := connect.DefaultExtenderBlockedStateSettings()
+	probeWindow := settings.ProbeWindow
+	countryCode = strings.ToLower(strings.TrimSpace(countryCode))
 	server.Tx(ctx, func(tx server.PgTx) {
 		recorded = false
 		activeAddressCount := 0
@@ -471,21 +555,100 @@ func RecordNetworkExtenderBlockReport(
 		if Testing_NetworkExtenderBlockReportBarrier != nil {
 			Testing_NetworkExtenderBlockReportBarrier()
 		}
+		counted := false
+		var networkId server.Id
+		networkKnown := false
+		result, err = tx.Query(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&networkId))
+				networkKnown = true
+			}
+		})
+		if networkKnown {
+			// a network's reports of the record serialize, so its first in the
+			// window is the one that counts it
+			lockSum := sha256.Sum256([]byte("extender-block-report\x00" + extenderId.String() + "\x00" + networkId.String()))
+			server.RaisePgResult(tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(binary.BigEndian.Uint64(lockSum[:8]))))
+			held := false
+			server.Raise(tx.QueryRow(
+				ctx,
+				`SELECT EXISTS (`+networkExtenderBlockReportHeldSql+`)`,
+				extenderId,
+				networkId,
+				reportTime.Add(-settings.ReportWindow).UTC(),
+			).Scan(&held))
+			counted = !held
+		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-			INSERT INTO network_extender_block_report (report_id, extender_id, client_id, country_code, report_time)
-			VALUES ($1, $2, $3, $4, $5)
+			INSERT INTO network_extender_block_report (report_id, extender_id, client_id, country_code, report_time, counted)
+			VALUES ($1, $2, $3, '', $4, $5)
 			`,
 			server.NewId(),
 			extenderId,
 			clientId,
-			strings.ToLower(strings.TrimSpace(countryCode)),
 			reportTime.UTC(),
+			counted,
 		))
+		if counted {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
+				VALUES (gen_random_uuid(), $1, $2, date_trunc('hour', $3::timestamp))
+				`,
+				extenderId,
+				countryCode,
+				reportTime.UTC(),
+			))
+		}
 		recorded = true
 	}, server.TxReadCommitted)
 	return
+}
+
+// Whether network $2 reported record $1 in the window that starts at $3: a
+// report that counted it, counted from the start of its hour as its country's
+// count is, or a report the release before kept with its country, which that
+// release counted.
+const networkExtenderBlockReportHeldSql = `
+	SELECT 1
+	FROM network_extender_block_report
+	INNER JOIN network_client ON network_client.client_id = network_extender_block_report.client_id
+	WHERE
+		network_extender_block_report.extender_id = $1 AND
+		network_client.network_id = $2 AND (
+			(network_extender_block_report.counted AND $3 <= date_trunc('hour', network_extender_block_report.report_time)) OR
+			(network_extender_block_report.country_code != '' AND $3 <= network_extender_block_report.report_time)
+		)
+`
+
+// The networks that reported a record in country $2 since $3, the record
+// named by `extenderIdSql`: the networks counted there, each in the country
+// of its first report of the record in the window, from the start of its
+// hour, and the networks the release before kept with the country.
+func networkExtenderBlockReportCountSql(extenderIdSql string) string {
+	return `(
+		(
+			SELECT COUNT(*)
+			FROM network_extender_block_country
+			WHERE
+				network_extender_block_country.extender_id = ` + extenderIdSql + ` AND
+				network_extender_block_country.country_code = $2 AND
+				$3 <= network_extender_block_country.report_hour
+		) + (
+			SELECT COUNT(DISTINCT network_client.network_id)
+			FROM network_extender_block_report
+			INNER JOIN network_client ON network_client.client_id = network_extender_block_report.client_id
+			WHERE
+				network_extender_block_report.extender_id = ` + extenderIdSql + ` AND
+				network_extender_block_report.country_code = $2 AND
+				network_extender_block_report.country_code != '' AND
+				$3 <= network_extender_block_report.report_time
+		)
+	)`
 }
 
 // Sets aside the block reports against an extender made at or before
@@ -498,6 +661,12 @@ func RecordNetworkExtenderBlockReport(
 // was said before the probe saw the outage. The probe task calls it after the
 // failed result commits, at the time it does so, so every report that result
 // did not refuse is already visible here. Returns how many were set aside.
+//
+// A country's count keeps the hour, not the report, so the counts of every
+// hour up to the failure's go with them. A report recorded after the failure
+// in the failure's hour, which only a later success lets in, loses its count
+// with them: it is kept uncounted, and its network is counted again by its
+// next report, which errs toward no block.
 func DiscountNetworkExtenderBlockReports(
 	ctx context.Context,
 	extenderId server.Id,
@@ -515,6 +684,25 @@ func DiscountNetworkExtenderBlockReports(
 		)
 		server.Raise(err)
 		discountedCount = tag.RowsAffected()
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			DELETE FROM network_extender_block_country
+			WHERE extender_id = $1 AND report_hour <= $2
+			`,
+			extenderId,
+			failureTime.UTC(),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			UPDATE network_extender_block_report
+			SET counted = false
+			WHERE extender_id = $1 AND counted AND date_trunc('hour', report_time) <= $2
+			`,
+			extenderId,
+			failureTime.UTC(),
+		))
 	}, server.TxReadCommitted)
 	return
 }
@@ -531,8 +719,14 @@ func DiscountNetworkExtenderBlockReports(
 // A network counts once however many of its clients report, so one account's
 // devices behind one firewall cannot block a record for a whole country. The
 // network is network_client's row for the client id of the report's verified
-// token, never anything the request says. A report whose client has since been
-// reaped has no network and counts for nothing, which errs toward no block.
+// token, never anything the request says, read when the report is recorded
+// (RecordNetworkExtenderBlockReport): a report whose client the table did not
+// hold counts for nothing. A country's count keeps no client, so a network
+// counted for a record in one country is not counted again in another within
+// the report window, and a report whose client is reaped after it counts
+// still counts until the window passes. A count lasts the window from the
+// start of its hour, up to an hour less than its report, which errs toward
+// no block.
 func NetworkExtenderBlockedInCountry(
 	ctx context.Context,
 	extenderId server.Id,
@@ -548,15 +742,7 @@ func NetworkExtenderBlockedInCountry(
 			ctx,
 			`
 			SELECT
-				(
-					SELECT COUNT(DISTINCT network_client.network_id)
-					FROM network_extender_block_report
-					INNER JOIN network_client ON network_client.client_id = network_extender_block_report.client_id
-					WHERE
-						network_extender_block_report.extender_id = $1 AND
-						network_extender_block_report.country_code = $2 AND
-						$3 <= network_extender_block_report.report_time
-				),
+				`+networkExtenderBlockReportCountSql("$1")+`,
 				(
 					SELECT COUNT(*)
 					FROM network_extender_address
@@ -654,15 +840,7 @@ func (self *NetworkExtenderBlockedSource) BlockedKeys(keyHexes []string, country
 		result, err := conn.Query(self.ctx, `
 			SELECT candidate.extender_id
 			FROM unnest($1::uuid[]) AS candidate(extender_id)
-			WHERE (
-				SELECT COUNT(DISTINCT network_client.network_id)
-				FROM network_extender_block_report
-				INNER JOIN network_client ON network_client.client_id = network_extender_block_report.client_id
-				WHERE
-					network_extender_block_report.extender_id = candidate.extender_id AND
-					network_extender_block_report.country_code = $2 AND
-					$4 <= network_extender_block_report.report_time
-			) >= $3 AND EXISTS (
+			WHERE `+networkExtenderBlockReportCountSql("candidate.extender_id")+` >= $4 AND EXISTS (
 				SELECT 1 FROM network_extender_address
 				WHERE extender_id = candidate.extender_id AND active
 			) AND NOT EXISTS (
@@ -673,8 +851,8 @@ func (self *NetworkExtenderBlockedSource) BlockedKeys(keyHexes []string, country
 					last_probe_success_time < $5
 				)
 			)
-		`, extenderIds, strings.ToLower(strings.TrimSpace(countryCode)), self.settings.ReportThreshold,
-			now.Add(-self.settings.ReportWindow).UTC(), now.Add(-self.settings.ProbeWindow).UTC())
+		`, extenderIds, strings.ToLower(strings.TrimSpace(countryCode)), now.Add(-self.settings.ReportWindow).UTC(),
+			self.settings.ReportThreshold, now.Add(-self.settings.ProbeWindow).UTC())
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var id server.Id
@@ -686,27 +864,65 @@ func (self *NetworkExtenderBlockedSource) BlockedKeys(keyHexes []string, country
 	return blocked
 }
 
-// The policy reads releases over its client window
-// (connect.ExtenderReleaseClientWindow, 30 days, R3) and requests and block
-// reports over shorter ones, so a day past it no reader counts a row.
-const NetworkExtenderReleaseRetention = connect.ExtenderReleaseClientWindow + 24*time.Hour
+// Each table of the ledger is kept as long as its reader counts it, and no
+// longer: a row that names a client (an identity, with its vantage, or a
+// client) is kept only for the window it is counted in, like the rate limits
+// (owner, 2026-12-10), and a country's count, which names none, as long. The
+// sweep that cuts them runs hourly (taskworker RemoveOldExtenderLatencies), so
+// a row is gone at most an hour past its cut.
+
+// A release, and a country's count of one, is counted to the end of its day
+// over the client window, so a day past the window no reader counts it. A
+// release keeps its identity and no country: the epoch's disclosures are read
+// by identity (IssuedKeyHexes), and so is whether an identity holds a record
+// (ClientCount); a country's count keeps no identity.
+const NetworkExtenderReleaseRetention = NetworkExtenderReleaseClientWindow + 24*time.Hour
+
+// Past a window's end a row is kept this much longer, for the clocks of the
+// api that counts it and the worker that cuts it.
+const networkExtenderLedgerRetentionMargin = time.Minute
+
+// A request (an identity and its vantage, an asn or an address prefix) is
+// counted over the request window (connect.ExtenderReleaseRequestWindow, an
+// hour), and kept no longer.
+const NetworkExtenderReleaseRequestRetention = connect.ExtenderReleaseRequestWindow + networkExtenderLedgerRetentionMargin
+
+// A block report (a client, and no country) and a country's count of one (the
+// country, and no client) are counted over the blocked state's report window
+// (connect.DefaultExtenderBlockedStateSettings, a day, which the release's
+// blocked source reads with), a count from the start of its hour, and kept no
+// longer.
+func NetworkExtenderBlockReportRetention() time.Duration {
+	return connect.DefaultExtenderBlockedStateSettings().ReportWindow + networkExtenderLedgerRetentionMargin
+}
 
 // Each ledger row is keyed by a time-ordered id (server.NewId), so its expired
 // rows are a range of the primary key; the request table has no index that
-// leads with its time.
-var networkExtenderReleaseRetentions = []*timeOrderedRetention{
-	newTimeOrderedRetention(RetentionTableNetworkExtenderReleaseRequest, "request_id", "request_time"),
-	newTimeOrderedRetention(RetentionTableNetworkExtenderRelease, "release_id", "release_time"),
-	newTimeOrderedRetention(RetentionTableNetworkExtenderBlockReport, "report_id", "report_time"),
-}
+// leads with its time. A country's count is keyed by a random id, which tells
+// nothing of when it was written, so its rows are cut along its time's index.
+var (
+	networkExtenderReleaseRequestRetention = newTimeOrderedRetention(RetentionTableNetworkExtenderReleaseRequest, "request_id", "request_time")
+	networkExtenderReleaseRowRetention     = newTimeOrderedRetention(RetentionTableNetworkExtenderRelease, "release_id", "release_time")
+	networkExtenderBlockReportRowRetention = newTimeOrderedRetention(RetentionTableNetworkExtenderBlockReport, "report_id", "report_time")
+	networkExtenderReleaseCountryRetention = newIndexedRetention(RetentionTableNetworkExtenderReleaseCountry, "count_id", "release_day")
+	networkExtenderBlockCountryRetention   = newIndexedRetention(RetentionTableNetworkExtenderBlockCountry, "count_id", "report_hour")
+)
 
-// Drops the release, request and report rows older than `minTime`, which the
-// extender latency sweep runs past the longest window the policy reads (the
-// client window, R3): oldest first, in bounded batches, each table for at most
-// retentionRunBudget.
-func RemoveExpiredNetworkExtenderReleases(ctx context.Context, minTime time.Time) (removedCount int64) {
-	for _, retention := range networkExtenderReleaseRetentions {
-		count, _ := retention.RemoveBefore(ctx, minTime, retentionBatchSize, time.Now().Add(retentionRunBudget))
+// Drops the request, release, report and count rows past their tables'
+// retentions from `now`, which the extender latency sweep runs hourly: oldest
+// first, in bounded batches, each table for at most retentionRunBudget.
+func RemoveExpiredNetworkExtenderReleases(ctx context.Context, now time.Time) (removedCount int64) {
+	for _, cut := range []struct {
+		removeBefore func(ctx context.Context, minTime time.Time, batchSize int, deadline time.Time) (int64, bool)
+		keep         time.Duration
+	}{
+		{networkExtenderReleaseRequestRetention.RemoveBefore, NetworkExtenderReleaseRequestRetention},
+		{networkExtenderReleaseRowRetention.RemoveBefore, NetworkExtenderReleaseRetention},
+		{networkExtenderReleaseCountryRetention.RemoveBefore, NetworkExtenderReleaseRetention},
+		{networkExtenderBlockReportRowRetention.RemoveBefore, NetworkExtenderBlockReportRetention()},
+		{networkExtenderBlockCountryRetention.RemoveBefore, NetworkExtenderBlockReportRetention()},
+	} {
+		count, _ := cut.removeBefore(ctx, now.Add(-cut.keep), retentionBatchSize, time.Now().Add(retentionRunBudget))
 		removedCount += count
 	}
 	return

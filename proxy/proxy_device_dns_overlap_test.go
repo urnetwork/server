@@ -33,14 +33,14 @@ import (
 // a real DNS socket is blocked when an unrelated, valid ICMP3/3 arrives in the
 // same provider callback as a real HTTP response for the private Tun. The
 // provider reply is controlled; no host DNS, sockets, services or sleeps are
-// used. Passing proves local NAT/demux/socket behavior, not hosted delivery.
+// used. Passing proves local demux/socket behavior, not hosted delivery.
 func TestProxyDeviceWireGuardDNSWithConcurrentTunReturn(t *testing.T) {
 	for _, name := range []string{"retired DNS socket", "previous WireGuard stack", "wrong resolver", "matched refusal", "no DNS answer"} {
 		t.Run(name, func(t *testing.T) {
 			var retainedDevice *ProxyDevice
 			var previousQuery []byte
 			if name == "previous WireGuard stack" {
-				retainedDevice = natTestDevice(t, true, natPeerAddr(t))
+				retainedDevice = wgTestDevice(t)
 				previousQuery = proxyDNSRetiredStackQuery(t, retainedDevice)
 			}
 			h := newProxyDNSHarnessForDevice(t, retainedDevice, "read blocked")
@@ -87,11 +87,11 @@ func TestProxyDeviceWireGuardDNSWithConcurrentTunReturn(t *testing.T) {
 			case <-h.ctx.Done():
 				t.Fatal("HTTP response did not reach the controlled provider boundary")
 			}
-			if packetDestination(httpReturn) == h.device.natAddr {
+			if packetDestination(httpReturn) == natPeerAddr(t) {
 				t.Fatal("private Tun and WireGuard unexpectedly share a return address")
 			}
 			returned := h.deliverBatch([][]byte{wgNatUDPTeardown(quote), httpReturn}, 1)[0]
-			// Observe the real post-NAT packet, not only the synthetic input:
+			// Observe the real delivered packet, not only the synthetic input:
 			// local envelope, 56-byte ICMP3/3, valid UDP quotation/checksums,
 			// and an exact tuple comparison against the still-active socket.
 			local, localErr := gate.endpoint.GetLocalAddress()
@@ -148,11 +148,11 @@ func TestProxyDeviceWireGuardDNSWithConcurrentTunReturn(t *testing.T) {
 	}
 }
 
-// Produce real DNS egress through the same ProxyDevice/NAT, then close and
+// Produce real DNS egress through the same ProxyDevice, then close and
 // join the entire old netstack before the fresh peer stack is constructed.
 // Connect's fake-time reaper control separately exercises the real 120-second
-// expiration/builder; here its delayed quotation traverses the real NAT,
-// return demultiplexer and new gVisor socket alongside HTTP.
+// expiration/builder; here its delayed quotation traverses the real return
+// demultiplexer and new gVisor socket alongside HTTP.
 func proxyDNSRetiredStackQuery(t *testing.T, device *ProxyDevice) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

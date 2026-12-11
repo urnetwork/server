@@ -59,10 +59,12 @@ const modernTestUnionReaderConfig = "egress_index:\n  native_reader_enabled: fal
 
 // Publishes one location's scores through the export's encoder and fan-out,
 // both pools and both modes, as UpdateClientScores writes a target, with the
-// hard-exclusion set ready.
+// hard-exclusion set ready and each provider's network_client row, which the
+// payout diversity rule reads its party from.
 func modernTestPublishLocation(t testing.TB, location server.Id, scores []*ClientScore) {
 	t.Helper()
 	ctx := t.Context()
+	testingInsertNetworkClients(ctx, scores)
 	clientScores := map[server.Id]*ClientScore{}
 	for _, score := range scores {
 		clientScores[score.ClientId] = score

@@ -114,7 +114,6 @@ type zeroEscrowContractState struct {
 	payerNetworkId      *server.Id
 	companionContractId *server.Id
 	usageOriginIsSource *bool
-	priority            model.Priority
 	transferByteCount   model.ByteCount
 	outcome             *string
 	escrowCount         int
@@ -137,7 +136,6 @@ func readZeroEscrowContractState(t testing.TB, ctx context.Context, contractId s
 					payer_network_id,
 					companion_contract_id,
 					usage_origin_is_source,
-					priority,
 					transfer_byte_count,
 					outcome::text,
 					(SELECT count(*) FROM transfer_escrow WHERE contract_id = $1),
@@ -157,7 +155,6 @@ func readZeroEscrowContractState(t testing.TB, ctx context.Context, contractId s
 					&state.payerNetworkId,
 					&state.companionContractId,
 					&state.usageOriginIsSource,
-					&state.priority,
 					&state.transferByteCount,
 					&state.outcome,
 					&state.escrowCount,
@@ -348,17 +345,13 @@ func TestValveOpenGivesExhaustedPayerFreeContract(t *testing.T) {
 		if stored.TransferByteCount != uint64(zeroEscrowSignedSize(requested)) {
 			t.Fatalf("signed %d bytes, want the requested %d", stored.TransferByteCount, zeroEscrowSignedSize(requested))
 		}
-		// no grant: the unpaid priority escrow gives a payer with no grant
-		if stored.Priority == nil || *stored.Priority != model.UnpaidPriority {
-			t.Fatalf("signed priority %v, want unpaid %d", stored.Priority, model.UnpaidPriority)
-		}
 		requireZeroEscrowFree(t, ctx, contractId)
 		state := readZeroEscrowContractState(t, ctx, contractId)
 		if state.companionContractId != nil || state.usageOriginIsSource == nil || !*state.usageOriginIsSource {
 			t.Fatal("a public contract lost its source usage origin")
 		}
-		if state.transferByteCount != zeroEscrowSignedSize(requested) || state.priority != model.UnpaidPriority {
-			t.Fatalf("stored %d bytes at priority %d, want the signed contract", state.transferByteCount, state.priority)
+		if state.transferByteCount != zeroEscrowSignedSize(requested) {
+			t.Fatalf("stored %d bytes, want the signed contract", state.transferByteCount)
 		}
 		if balances := zeroEscrowNetworkBalances(ctx, f.userNetworkId); len(balances) != 0 {
 			t.Fatalf("free creation wrote payer balances %v", balances)
@@ -544,10 +537,6 @@ func TestValveOpenGivesExhaustedCompanionPayerFreeContract(t *testing.T) {
 		if companion.TransferByteCount != uint64(zeroEscrowSignedSize(requested)) {
 			t.Fatalf("signed %d bytes, want the requested %d", companion.TransferByteCount, zeroEscrowSignedSize(requested))
 		}
-		// the payer's only grant is unpaid
-		if companion.Priority == nil || *companion.Priority != model.UnpaidPriority {
-			t.Fatalf("signed priority %v, want the payer's unpaid %d", companion.Priority, model.UnpaidPriority)
-		}
 		requireZeroEscrowFree(t, ctx, companionId)
 		state := readZeroEscrowContractState(t, ctx, companionId)
 		if state.companionContractId == nil || *state.companionContractId != originId {
@@ -700,7 +689,7 @@ func TestValveDeductsProberShardBeforeFreeData(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, peerNetworkId, "zero-escrow-shard-peer-"+peerNetworkId.String(), server.NewId())
 		model.Testing_CreateDevice(ctx, peerNetworkId, server.NewId(), peerId, "synthetic shard peer", "synthetic")
 		create := func() (server.Id, error) {
-			contractId, _, _, _, _, err := newContract(ctx, owner.ClientId, peerId, nil, false, true, model.Mib,
+			contractId, _, _, _, err := newContract(ctx, owner.ClientId, peerId, nil, false, true, model.Mib,
 				model.ProvideModePublic, false, 0, connect.DefaultContractManagerSettings())
 			return contractId, err
 		}

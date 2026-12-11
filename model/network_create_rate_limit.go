@@ -54,7 +54,8 @@ func maxNetworkCreateAttemptsError(retryAfterSeconds int) error {
 // spend its source network's budget.
 //
 // An email or phone sign-up with a password spends the same budgets
-// (CheckPasswordNetworkCreateRateLimit).
+// (CheckPasswordNetworkCreateRateLimit), and so does a wallet sign-up
+// (CheckWalletNetworkCreateRateLimit).
 func CheckNetworkCreateRateLimit(
 	ctx context.Context,
 	session *session.ClientSession,
@@ -83,10 +84,34 @@ func CheckPasswordNetworkCreateRateLimit(
 	return checkNetworkCreateRateLimit(ctx, session, server.NowUtc(), DefaultNetworkCreateSourceLimitSettings(), networkCreateSignupPassword)
 }
 
+// CheckWalletNetworkCreateRateLimit checks a wallet sign-up against the
+// budgets of its source, as CheckNetworkCreateRateLimit checks a seed-phrase
+// sign-up, and records it in each. Must be called BEFORE the network is
+// actually created, and after the wallet's challenge is proven, so that a
+// signature mistake spends no budget.
+//
+// A wallet sign-up needs only a new key pair to sign its challenge, so, as for
+// a seed-phrase sign-up, the caller's address is all it says about who makes
+// it. Wallet sign-ups met only the auth attempt limit, whose history a
+// successful sign-up clears, so a sign-up farm made free accounts through them
+// without limit, with a new wallet each. The budgets are the seed-phrase
+// sign-up's, shared with it and with password sign-ups: a source's sign-ups of
+// every kind count together in its address budget and its source network
+// budget. An excluded infrastructure address and a tests.yml acceptance source
+// are admitted, as for a seed-phrase sign-up. A wallet sign-up is not counted
+// in the seed-phrase sign-up metrics.
+func CheckWalletNetworkCreateRateLimit(
+	ctx context.Context,
+	session *session.ClientSession,
+) error {
+	return checkNetworkCreateRateLimit(ctx, session, server.NowUtc(), DefaultNetworkCreateSourceLimitSettings(), networkCreateSignupWallet)
+}
+
 // The kinds of sign-up the source budgets count, as their log lines name them.
 const (
 	networkCreateSignupSeedphrase = "seed-phrase"
 	networkCreateSignupPassword   = "password"
+	networkCreateSignupWallet     = "wallet"
 )
 
 // CheckNetworkCreateRateLimit with the source network budget's clock and
@@ -201,8 +226,11 @@ func checkNetworkCreateRateLimit(
 	return nil
 }
 
-// Attempts are kept twice the window that counts them (NetworkCreateDailyWindow).
-const NetworkCreateAttemptRetention = 2 * NetworkCreateDailyWindow
+// Attempts are kept as long as the window that counts them
+// (NetworkCreateDailyWindow), which reads none older (owner, 2026-12-10: a rate
+// limit keeps an address hash no longer than its window needs). The hourly
+// sweep removes them, so an attempt is kept at most 25 hours; it was 49.
+const NetworkCreateAttemptRetention = NetworkCreateDailyWindow
 
 var networkCreateAttemptRetention = newTimeOrderedRetention(
 	RetentionTableNetworkCreateAttempt,

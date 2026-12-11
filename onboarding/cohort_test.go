@@ -40,28 +40,29 @@ func TestSignupCohortFromTheRequest(t *testing.T) {
 }
 
 // A burst is BurstThreshold or more email sign-ups in one UTC hour with the
-// same platform, language and country: every one of them is likely bot, the
-// first included. Other hours, signatures and sign-ups without an email don't
-// count toward it.
+// same platform, language and price tier: every one of them is likely bot,
+// the first included. Other hours, signatures and sign-ups without an email
+// don't count toward it.
 func TestSignatureBursts(t *testing.T) {
 	settings := DefaultSignupCohortSettings()
 	hour := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	signups := []CohortSignup{}
-	burst := func(n int, at time.Time, platform string, locale string, country string, email bool) {
+	burst := func(n int, at time.Time, platform string, locale string, priceTier string, email bool) {
 		for i := 0; i < n; i++ {
-			signups = append(signups, CohortSignup{Email: email, CreatedAt: at.Add(time.Duration(i) * time.Minute), Platform: platform, Locale: locale, Country: country})
+			signups = append(signups, CohortSignup{Email: email, CreatedAt: at.Add(time.Duration(i) * time.Minute), Platform: platform, Locale: locale, PriceTier: priceTier})
 		}
 	}
-	burst(settings.BurstThreshold, hour, PlatformWeb, "", "JP", true)  // 0..9: a burst
-	burst(settings.BurstThreshold-1, hour, "ios", "", "US", true)      // under the threshold
-	burst(5, hour, "android", "zh-CN", "US", true)                     // half in this hour
-	burst(5, hour.Add(time.Hour), "android", "zh-CN", "US", true)      // half in the next
-	burst(settings.BurstThreshold+5, hour, "android", "", "KR", false) // no email: not counted
+	burst(settings.BurstThreshold, hour, PlatformWeb, "", "standard", true)  // 0..9: a burst
+	burst(settings.BurstThreshold-1, hour, "ios", "", "standard", true)      // under the threshold
+	burst(settings.BurstThreshold-1, hour, "ios", "", "regional", true)      // another tier: not with them
+	burst(5, hour, "android", "zh-CN", "regional", true)                     // half in this hour
+	burst(5, hour.Add(time.Hour), "android", "zh-CN", "regional", true)      // half in the next
+	burst(settings.BurstThreshold+5, hour, "android", "", "standard", false) // no email: not counted
 	bursts := SignatureBursts(signups, settings)
 	for i, s := range signups {
 		want := i < settings.BurstThreshold
 		if bursts[i] != want {
-			t.Errorf("sign-up %d (%s %q %s email=%t at %s): burst %t, want %t", i, s.Platform, s.Locale, s.Country, s.Email, s.CreatedAt.Format(time.Kitchen), bursts[i], want)
+			t.Errorf("sign-up %d (%s %q %s email=%t at %s): burst %t, want %t", i, s.Platform, s.Locale, s.PriceTier, s.Email, s.CreatedAt.Format(time.Kitchen), bursts[i], want)
 		}
 	}
 }

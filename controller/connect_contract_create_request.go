@@ -193,7 +193,6 @@ const (
 type contractCreated struct {
 	contractId        server.Id
 	transferByteCount model.ByteCount
-	priority          model.Priority
 	streamId          *server.Id
 	expirationTime    time.Time
 	provideMode       model.ProvideMode
@@ -292,7 +291,8 @@ func beginContractCreateRecord(
 			facts := value[contractCreateRecordHeaderLength:]
 			recordCreated.contractId = server.Id(facts[0:16])
 			recordCreated.transferByteCount = model.ByteCount(binary.BigEndian.Uint64(facts[16:24]))
-			recordCreated.priority = binary.BigEndian.Uint32(facts[24:28])
+			// facts[24:28] held the contract's priority: zero since contracts
+			// carry no paid status (transfer.proto, StoredContract field 6)
 			recordCreated.expirationTime = time.UnixMilli(int64(binary.BigEndian.Uint64(facts[28:36]))).UTC()
 			recordCreated.provideMode = model.ProvideMode(int64(binary.BigEndian.Uint64(facts[36:44])))
 			if facts[44] == 1 {
@@ -395,7 +395,9 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	value = append(value, self.fingerprint[:]...)
 	value = append(value, created.contractId.Bytes()...)
 	value = binary.BigEndian.AppendUint64(value, uint64(created.transferByteCount))
-	value = binary.BigEndian.AppendUint32(value, created.priority)
+	// where the contract's priority was, kept zero so layout version 1 reads
+	// as before
+	value = binary.BigEndian.AppendUint32(value, 0)
 	value = binary.BigEndian.AppendUint64(value, uint64(created.expirationTime.UnixMilli()))
 	value = binary.BigEndian.AppendUint64(value, uint64(int64(created.provideMode)))
 	if created.streamId != nil {

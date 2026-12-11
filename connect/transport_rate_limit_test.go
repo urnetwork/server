@@ -18,7 +18,8 @@ import (
 // Admit/disconnect paths: under the limits connections are admitted, over the
 // burst and total limits they are refused at once with the wait until the
 // refused budget frees, and both counters carry ttls. A refused connection
-// gives back both its places, and an admitted one only its place in the total.
+// gives back both its places, and an admitted one only its place in the total,
+// whose counter the release of the address's last connection deletes.
 // Pins the per-ip key formats (`{connect_<ipHashHex>}burst_<window>` and
 // `{connect_<ipHashHex>}total_<handlerId>`, sharing one per-ip hash tag so
 // the connect tx pipeline stays single-slot). The test redis is standalone,
@@ -48,6 +49,7 @@ func TestConnectionRateLimit(t *testing.T) {
 		}
 		window := server.NowUtc().Unix() / windowSeconds
 		windowEnd := time.Unix((window+1)*windowSeconds, 0)
+		windowComputedAt := server.NowUtc()
 
 		handlerId := server.NewId()
 		clientIp := "203.0.113.7"
@@ -119,27 +121,39 @@ func TestConnectionRateLimit(t *testing.T) {
 		connect.AssertEqual(t, int64(3), burstCount)
 		connect.AssertEqual(t, int64(3), totalCount)
 		server.Redis(ctx, func(r server.RedisClient) {
-			burstTtl := r.TTL(ctx, burstKey).Val()
+			// the burst counter expires at the end of the minute it counts,
+			// never a whole window past its last admission (owner, 2026-12-10)
+			burstTtl := r.PTTL(ctx, burstKey).Val()
 			connect.AssertEqual(t, true, 0 < burstTtl && burstTtl <= settings.BurstDuration)
+			connect.AssertEqual(t, true, burstTtl <= windowEnd.Sub(windowComputedAt)+time.Second)
 			totalTtl := r.TTL(ctx, totalKey).Val()
 			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
 		})
 
 		// an admitted connection's disconnect gives back its place in the total,
-		// and its place in the burst stays spent
-		for _, disconnect := range disconnects {
+		// and its place in the burst stays spent. While a connection is counted
+		// the total keeps its ttl, and the release of the last one deletes it:
+		// the address hash in its name is kept only while the address has a
+		// connection (owner, 2026-12-10)
+		for _, disconnect := range disconnects[:len(disconnects)-1] {
 			disconnect()
 		}
 		burstCount, totalCount = counts()
 		connect.AssertEqual(t, int64(3), burstCount)
-		connect.AssertEqual(t, int64(0), totalCount)
+		connect.AssertEqual(t, int64(1), totalCount)
 		server.Redis(ctx, func(r server.RedisClient) {
 			totalTtl := r.TTL(ctx, totalKey).Val()
 			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
 		})
+		disconnects[len(disconnects)-1]()
+		server.Redis(ctx, func(r server.RedisClient) {
+			connect.AssertEqual(t, int64(0), r.Exists(ctx, totalKey).Val())
+		})
+		connect.AssertEqual(t, 24*time.Hour, DefaultConnectionRateLimitSettings().TotalExpiration)
+		connect.AssertEqual(t, 60*time.Second, DefaultConnectionRateLimitSettings().BurstDuration)
 
-		// a disconnect whose decr recreates an expired total key must not
-		// leave it without a ttl
+		// a disconnect whose decr recreates an expired total key leaves no
+		// key behind
 		settings.BurstConnectionCount = 100
 		err, disconnect = newRateLimit().Admit()
 		connect.AssertEqual(t, nil, err)
@@ -148,15 +162,11 @@ func TestConnectionRateLimit(t *testing.T) {
 		})
 		disconnect()
 		server.Redis(ctx, func(r server.RedisClient) {
-			totalCount, err := r.Get(ctx, totalKey).Int64()
-			connect.AssertEqual(t, nil, err)
-			connect.AssertEqual(t, int64(-1), totalCount)
-			totalTtl := r.TTL(ctx, totalKey).Val()
-			connect.AssertEqual(t, true, 0 < totalTtl && totalTtl <= settings.TotalExpiration)
+			connect.AssertEqual(t, int64(0), r.Exists(ctx, totalKey).Val())
 		})
 
-		// nor may a refusal's disconnect whose decr recreates an expired burst
-		// key
+		// a refusal's disconnect whose decr recreates an expired burst key gives
+		// it a ttl, no longer than the rest of its window
 		settings.BurstConnectionCount = 0
 		err, disconnect = newRateLimit().Admit()
 		connect.AssertEqual(t, true, errors.As(err, &limitErr))
@@ -170,6 +180,7 @@ func TestConnectionRateLimit(t *testing.T) {
 			connect.AssertEqual(t, int64(-1), burstCount)
 			burstTtl := r.TTL(ctx, burstKey).Val()
 			connect.AssertEqual(t, true, 0 < burstTtl && burstTtl <= settings.BurstDuration)
+			connect.AssertEqual(t, true, burstTtl <= time.Until(windowEnd)+time.Second)
 		})
 	})
 }

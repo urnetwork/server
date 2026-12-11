@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/session"
 )
 
@@ -155,15 +156,21 @@ func TestStripeDunningTrialFirstChargeEmailsTheInvoiceAddress(t *testing.T) {
 		setStripeDunningTestClock(t, now)
 		trialEnd := now.Add(-time.Hour)
 		networkId, clientSession := newStripeDunningSeedphraseTestNetwork(t, ctx, "dunningtrialinvoiceemail")
+		// a sign-up in Germany: the row keeps its outcomes and tier, the
+		// device reported the zone
+		germanyOutcomes, germanyTier := model.MailOutcomesForCountry("DE")
 		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
 			NetworkId: networkId,
 			CreatedAt: now.Add(-20 * 24 * time.Hour),
 			Email:     false,
 			Locale:    "de-DE",
-			Country:   "DE",
-			TimeZone:  "Europe/Berlin",
+			Outcomes:  germanyOutcomes,
+			PriceTier: germanyTier,
 			ExitedAt:  &trialEnd,
 		})
+		if !model.RecordNetworkMailContext(ctx, networkId, &model.NetworkMailContextReport{TimeZone: "Europe/Berlin"}, now, onboarding.DefaultMailContextSettings()) {
+			t.Fatal("the device zone was not recorded")
+		}
 		env.setSubscription("sub_synthetic_trial_invoice_email", "cus_synthetic_trial_invoice_email", &networkId, "past_due")
 		env.stateLock.Lock()
 		env.subscriptions["sub_synthetic_trial_invoice_email"]["trial_end"] = trialEnd.Unix()
@@ -186,7 +193,7 @@ func TestStripeDunningTrialFirstChargeEmailsTheInvoiceAddress(t *testing.T) {
 			t.Fatal(err)
 		}
 		locale, timeZone, _ := trialMailReader(ctx, networkId)
-		if locale != "de" || notice.Lang != locale || notice.TimeZone != timeZone || !notice.Crypto ||
+		if locale != "de" || timeZone != "Europe/Berlin" || notice.Lang != locale || notice.TimeZone != timeZone || !notice.Crypto ||
 			!notice.TrialEndTime.Equal(trialEnd) || notice.AmountDue != 2999 || notice.HostedInvoiceUrl == "" {
 			t.Fatalf("the trial's notice must be written for the network's reader (%q, %q): %+v", locale, timeZone, notice)
 		}

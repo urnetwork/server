@@ -53,8 +53,9 @@ func TestProductUpdatesEmailProblemMatchesTheSdk(t *testing.T) {
 }
 
 // Turning the tick on with an address records the consent evidence: the
-// exact text version, the platform, version, language, surface, and the
-// country of the request's address.
+// exact text version, the platform, version, language, surface, and whether
+// the request's address was in a country that gets no marketing, never the
+// country (owner, 2026-12-10: "Rule outcomes only").
 func TestProductUpdatesConsentRecordsTheEvidence(t *testing.T) {
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	networkId := server.NewId()
@@ -68,7 +69,7 @@ func TestProductUpdatesConsentRecordsTheEvidence(t *testing.T) {
 			Locale:      "de-DE",
 			Surface:     "prompt",
 		},
-	}, networkId, "de", now)
+	}, networkId, false, now)
 	if refusal != "" {
 		t.Fatalf("refused: %s", refusal)
 	}
@@ -77,7 +78,7 @@ func TestProductUpdatesConsentRecordsTheEvidence(t *testing.T) {
 	}
 	if consent.ConsentTextVersion != "product_updates_email_1" || consent.ConsentPlatform != "ios" ||
 		consent.ConsentAppVersion != "2026.11.30" || consent.ConsentLocale != "de-DE" ||
-		consent.ConsentSurface != "prompt" || consent.ConsentIpCountry != "DE" {
+		consent.ConsentSurface != "prompt" || consent.ConsentNoMarketing {
 		t.Fatalf("evidence %+v", consent)
 	}
 	if consent.ConfirmTime != nil || consent.EndTime != nil || consent.Mailable() {
@@ -96,8 +97,8 @@ func TestProductUpdatesConsentRecordsTheEvidence(t *testing.T) {
 			Locale:      strings.Repeat("l", 50),
 			Surface:     "elsewhere",
 		},
-	}, networkId, "", now)
-	if consent.ConsentSurface != "settings" || len(consent.ConsentPlatform) != 16 || len(consent.ConsentAppVersion) != 64 || len(consent.ConsentLocale) != 32 || consent.ConsentIpCountry != "" {
+	}, networkId, true, now)
+	if consent.ConsentSurface != "settings" || len(consent.ConsentPlatform) != 16 || len(consent.ConsentAppVersion) != 64 || len(consent.ConsentLocale) != 32 || !consent.ConsentNoMarketing {
 		t.Fatalf("bounded evidence %+v", consent)
 	}
 }
@@ -116,7 +117,7 @@ func TestProductUpdatesConsentRefusals(t *testing.T) {
 		{&model.AccountPreferencesSetArgs{ProductUpdates: true, ProductUpdatesEmail: "a@b.co", Consent: &model.ProductUpdatesConsent{}}, "consent_required"},
 		{&model.AccountPreferencesSetArgs{ProductUpdates: true, ProductUpdatesEmail: "a@b.co", Consent: &model.ProductUpdatesConsent{TextVersion: "Not A Version"}}, "consent_required"},
 	} {
-		if row, refusal := productUpdatesConsentFromArgs(c.args, server.NewId(), "US", now); refusal != c.refusal || row != nil {
+		if row, refusal := productUpdatesConsentFromArgs(c.args, server.NewId(), false, now); refusal != c.refusal || row != nil {
 			t.Errorf("%+v: %q %+v, want %q", c.args, refusal, row, c.refusal)
 		}
 	}

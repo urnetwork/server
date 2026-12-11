@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"strings"
 	"time"
@@ -98,12 +99,11 @@ func recordAuthNetworkClientOnboarding(
 		// the device path of campaign enrollment: a network without an email
 		// login enters on its first device (one row lookup per auth-client)
 		EnrollNetworkOnboarding(postSession, networkId, "", true)
-		// the device's zone, locale and platform place and render the
-		// onboarding campaign's emails
+		// the device's locale and platform render the onboarding campaign's
+		// emails (its zone, kept above, places them)
 		RecordOnboardingClientContext(
 			postSession,
 			networkId,
-			authClient.TimeZone,
 			authClient.Locale,
 			authClient.DeviceSpec,
 		)
@@ -206,10 +206,11 @@ func ConnectNetworkClient(
 // Keys a test-only replacement for the connection location writer.
 type connectionLocationWriterKey struct{}
 
-// Returns a context whose ConnectNetworkClientWithIpFamily calls writer in
-// place of SetConnectionLocation, for the first attempt and every retry, with
-// the connection's context, id and ip. Production contexts never carry one,
-// and a context without one costs one lookup per connection. Tests only.
+// Returns a context whose ConnectNetworkClientWithOptions and
+// RecordConnectionAddress call writer in place of SetConnectionLocation, for
+// the first attempt and every retry, with the connection's context, id and ip.
+// Production contexts never carry one, and a context without one costs one
+// lookup per connection. Tests only.
 func Testing_WithConnectionLocationWriter(
 	ctx context.Context,
 	writer func(ctx context.Context, connectionId server.Id, clientIp string) error,
@@ -219,7 +220,8 @@ func Testing_WithConnectionLocationWriter(
 
 // ConnectNetworkClientWithIpFamily is ConnectNetworkClient with the address
 // family the transport declared it intends to prove (0, 4 or 6; see
-// model.ConnectionProvenIpFamily).
+// model.ConnectionProvenIpFamily). It records and locates the connection as a
+// provider's; a transport connects through ConnectNetworkClientWithOptions.
 func ConnectNetworkClientWithIpFamily(
 	ctx context.Context,
 	clientId server.Id,
@@ -229,12 +231,78 @@ func ConnectNetworkClientWithIpFamily(
 	ipFamilyIntent int,
 	authenticatedNetworkIds ...server.Id,
 ) (connectionId server.Id, clientAddressHash [32]byte, err error) {
+	return ConnectNetworkClientWithOptions(
+		ctx,
+		clientId,
+		clientAddress,
+		handlerId,
+		retryLocationTimeout,
+		&model.ConnectNetworkClientOptions{
+			IpFamilyIntent:          ipFamilyIntent,
+			Providing:               true,
+			AuthenticatedNetworkIds: authenticatedNetworkIds,
+		},
+	)
+}
+
+// ConnectNetworkClientWithOptions records a connection
+// (model.ConnectNetworkClientWithOptions) and, for a client that provides as
+// it connects, locates it. A client that does not provide is not located: the
+// server keeps no address data for it (owner, 2026-12-10), and
+// RecordConnectionAddress locates its connection once it provides.
+// clientAddressHash is for the caller to hold in memory.
+func ConnectNetworkClientWithOptions(
+	ctx context.Context,
+	clientId server.Id,
+	clientAddress string,
+	handlerId server.Id,
+	retryLocationTimeout time.Duration,
+	options *model.ConnectNetworkClientOptions,
+) (connectionId server.Id, clientAddressHash [32]byte, err error) {
 	var clientIp string
-	connectionId, clientIp, _, clientAddressHash, err = model.ConnectNetworkClientWithIpFamily(ctx, clientId, clientAddress, handlerId, ipFamilyIntent, authenticatedNetworkIds...)
+	connectionId, clientIp, clientAddressHash, err = model.ConnectNetworkClientWithOptions(ctx, clientId, clientAddress, handlerId, options)
 	if err != nil {
 		return
 	}
+	if options.Providing {
+		locateConnection(ctx, connectionId, clientIp, retryLocationTimeout)
+	}
+	return
+}
 
+// RecordConnectionAddress records the address facts of a live connection whose
+// client began providing, from the address its transport holds in memory
+// (model.RecordConnectionAddress), then locates it, as a connection that
+// provides as it connects is located, so the new provider is found without
+// reconnecting. recorded is false for a row no longer connected, which is
+// neither recorded nor located. model.ClearConnectionAddress is the reverse.
+func RecordConnectionAddress(
+	ctx context.Context,
+	connectionId server.Id,
+	clientAddress string,
+	ipFamilyIntent int,
+	retryLocationTimeout time.Duration,
+) (recorded bool, err error) {
+	recorded, err = model.RecordConnectionAddress(ctx, connectionId, clientAddress, ipFamilyIntent)
+	if err != nil || !recorded {
+		return
+	}
+	// model.RecordConnectionAddress split the address
+	clientIp, _, _ := server.SplitClientAddress(clientAddress)
+	locateConnection(ctx, connectionId, clientIp, retryLocationTimeout)
+	return
+}
+
+// Locates a connection whose row records its address, retrying in the
+// background each retryLocationTimeout until the location is stored, the
+// context ends, or the row no longer records an address
+// (model.ErrConnectionAddressNotRecorded: its client stopped providing).
+func locateConnection(
+	ctx context.Context,
+	connectionId server.Id,
+	clientIp string,
+	retryLocationTimeout time.Duration,
+) {
 	setLocation := SetConnectionLocation
 	if writer, ok := ctx.Value(connectionLocationWriterKey{}).(func(context.Context, server.Id, string) error); ok {
 		setLocation = writer
@@ -254,7 +322,7 @@ func ConnectNetworkClientWithIpFamily(
 			return err
 		},
 	)
-	if locationErr != nil && 0 < retryLocationTimeout {
+	if locationErr != nil && !errors.Is(locationErr, model.ErrConnectionAddressNotRecorded) && 0 < retryLocationTimeout {
 		// keep the client ip in memory and do not persist to task, etc
 		// the retry remains active as long as the context (which should be the connection context)
 		go server.HandleError(func() {
@@ -266,14 +334,12 @@ func ConnectNetworkClientWithIpFamily(
 				}
 
 				locationErr := setLocation(ctx, connectionId, clientIp)
-				if locationErr == nil {
+				if locationErr == nil || errors.Is(locationErr, model.ErrConnectionAddressNotRecorded) {
 					return
 				}
 			}
 		})
 	}
-
-	return
 }
 
 // FIXME store the result in a db by client address hash
@@ -340,10 +406,10 @@ func SetConnectionLocation(
 	// probe making a provider *less* locatable than it was.
 	// GetFreshProviderEgressLocationForConnection is
 	// a single query joining network_client_connection to
-	// provider_egress_location: this runs for every connection (provider or
-	// not) on the connect-announce path and inside a retry loop, so it must
-	// not cost the two round trips (client lookup, then egress lookup) the
-	// naive version would.
+	// provider_egress_location: this runs for every provider's connection on
+	// the connect-announce path and inside a retry loop, so it must not cost
+	// the two round trips (client lookup, then egress lookup) the naive
+	// version would.
 	//
 	// The lookup is non-fatal by construction. model.Db raises non-transient,
 	// non-connection postgres errors as a panic (see isTransientError /
@@ -478,6 +544,10 @@ func SetConnectionLocation(
 		if setErr == nil {
 			connectionLocationScores = scores
 			return nil
+		}
+		if errors.Is(setErr, model.ErrConnectionAddressNotRecorded) {
+			// the client stopped providing: no path may locate it
+			return setErr
 		}
 		// fall through to the mmdb path on a storage error
 		glog.Infof("[ncc][%s]could not set probed egress location. err = %s\n", connectionId, setErr)

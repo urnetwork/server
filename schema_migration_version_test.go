@@ -59,6 +59,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "monitor write heartbeat", sql: monitorHeartbeatSchemaSql, version: MonitorHeartbeatSchemaMigrationVersion},
 		{name: "durable idempotency records", sql: httpIdempotencySchemaSql, version: HttpIdempotencySchemaMigrationVersion},
 		{name: "one open purchase per account and item", sql: purchaseReuseSchemaSql, version: PurchaseReuseSchemaMigrationVersion},
+		{name: "the OpenVPN profiles of hosted proxies", sql: proxyClientOpenVpnProfileSchemaSql, version: ProxyClientOpenVpnProfileMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

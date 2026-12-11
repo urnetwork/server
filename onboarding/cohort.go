@@ -103,26 +103,29 @@ type CohortSignup struct {
 	CreatedAt time.Time
 	Platform  string
 	Locale    string
-	Country   string
+	// the price tier the sign-up kept for its address's country, "" when
+	// unknown: the sign-up keeps no country (owner, 2026-12-10: "Rule
+	// outcomes only"), so a burst's key reads the tier in its place
+	PriceTier string
 	// the request's label (SignupCohort), "" when none was recorded
 	RequestCohort string
 }
 
 // signatureHour is a burst's key: the sign-up's UTC hour, platform, language
-// and country.
+// and price tier.
 type signatureHour struct {
-	hour     time.Time
-	platform string
-	locale   string
-	country  string
+	hour      time.Time
+	platform  string
+	locale    string
+	priceTier string
 }
 
 func signatureOf(s CohortSignup) signatureHour {
 	return signatureHour{
-		hour:     s.CreatedAt.UTC().Truncate(time.Hour),
-		platform: s.Platform,
-		locale:   s.Locale,
-		country:  s.Country,
+		hour:      s.CreatedAt.UTC().Truncate(time.Hour),
+		platform:  s.Platform,
+		locale:    s.Locale,
+		priceTier: s.PriceTier,
 	}
 }
 

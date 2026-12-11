@@ -106,7 +106,7 @@ func unexpiredContractReads(t testing.TB, ids unexpiredContractReadIds) []unexpi
 		{name: "legacy zero escrow plain origin", template: legacyZeroEscrowPlainOriginSql, args: existsArgs},
 		{name: "zero escrow chained origin", template: zeroEscrowChainedOriginSql, args: zeroChainedArgs},
 		{name: "legacy zero escrow chained origin", template: legacyZeroEscrowChainedOriginSql, args: zeroChainedArgs},
-		{name: "open transfer escrows", template: modelFunctionStatementTemplate(t, "GetOpenTransferEscrowsOrderedByPriorityCreateTime"),
+		{name: "open transfer escrows", template: modelFunctionStatementTemplate(t, "GetOpenTransferEscrowsOrderedByCreateTime"),
 			args: []any{ids.sourceId, ids.destinationId, ByteCount(1024)}},
 		{name: "removed client open contracts", template: removedClientOpenContractsSql, args: []any{ids.sourceId, clientRemovedOpenContractLimit}},
 	}

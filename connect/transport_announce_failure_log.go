@@ -30,6 +30,7 @@ const (
 	liveFailureOperationSyncRead          = "sync_read"
 	liveFailureOperationMeasurementWrite  = connectionWorkerOperationMeasurementWrite
 	liveFailureOperationVerifyEgressLease = connectionWorkerOperationVerifyEgressLease
+	liveFailureOperationConnectionAddress = connectionWorkerOperationConnectionAddress
 )
 
 // between unconditional lines

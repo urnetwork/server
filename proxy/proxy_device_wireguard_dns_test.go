@@ -17,9 +17,10 @@ import (
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
-// Join the existing encrypted return and resolver/NAT controls. A real DNS
-// query traverses client TUN, WireGuard UDP, owned provider submission, return
-// NAT, WireGuard UDP and the original DNS socket. Only the provider is scripted.
+// Join the existing encrypted return and resolver controls. A real DNS query
+// traverses client TUN, WireGuard UDP, owned provider submission, the return
+// demultiplexer, WireGuard UDP and the original DNS socket. Only the provider
+// is scripted.
 // Read barriers select the ordering; no hosted service or scheduler sleep does.
 func TestProxyDeviceWireGuardEncryptedDNSExchange(t *testing.T) {
 	for _, test := range []struct {
@@ -91,9 +92,9 @@ func TestProxyDeviceWireGuardEncryptedDNSExchange(t *testing.T) {
 			case <-h.ctx.Done():
 				t.Fatal("encrypted DNS query did not reach provider submission")
 			}
-			if len(query) < 40 || query[9] != 17 || packetSource(query) != h.device.natAddr ||
+			if len(query) < 40 || query[9] != 17 || packetSource(query) != h.peer ||
 				packetDestination(query).String() != "1.1.1.1" || binary.BigEndian.Uint16(query[22:24]) != 53 {
-				t.Fatal("provider did not receive the NAT-owned UDP53 query")
+				t.Fatal("provider did not receive the peer's UDP53 query")
 			}
 			answer := proxyDNSAnswer(t, query, false) // also validates the real A query
 			var gate proxyDNSReadGate
@@ -104,7 +105,7 @@ func TestProxyDeviceWireGuardEncryptedDNSExchange(t *testing.T) {
 			}
 			local, localErr := gate.endpoint.GetLocalAddress()
 			if localErr != nil || local.Addr != tcpip.AddrFromSlice(h.peer.AsSlice()) || local.Port != binary.BigEndian.Uint16(query[20:22]) {
-				t.Fatal("provider query lost the originating socket's port or source NAT")
+				t.Fatal("provider query lost the originating socket's address or port")
 			}
 			if test.answer {
 				// Observe endpoint admission independently of resolver completion.

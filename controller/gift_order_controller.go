@@ -64,8 +64,10 @@ type GiftOrderStatusResult struct {
 	SendOn string `json:"send_on,omitempty"`
 	// when the friend emails go out (or went out), RFC 3339: the buyer's date
 	// at 09:00 their time, else right after payment, and for an order paid by
-	// card never before two hours after it (GiftFriendsSendAt); null when no
-	// friend is emailed: delivery me, not paid yet, or refunded
+	// card never before two hours after it (GiftFriendsSendAt); once they
+	// went out the buyer's zone is gone, and a date reads as its first 09:00
+	// anywhere, never after they went; null when no friend is emailed:
+	// delivery me, not paid yet, or refunded
 	FriendsSendAt *time.Time `json:"friends_send_at"`
 	// the buyer's address with the local part hidden: b•••@example.com
 	EmailMasked string `json:"email_masked"`

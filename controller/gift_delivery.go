@@ -15,22 +15,31 @@ package controller
 // email reads its order, codes and card when it is sent, so a PDF never sits in
 // the outbox and an order refunded before its date sends nothing more.
 //
-// Every day the retention removes the PDFs, the note, the signature and the
-// friends' addresses (model.RemoveGiftOrderPersonalData) of each order whose
-// last email went out 30 days ago or more (one refunded before any email was
-// owed, 30 days after its refund), of each order still unpaid 30 days after it
-// was made, and of each refunded before it was paid, 30 days after its refund.
-// The codes and the buyer's address stay, so a late coin payment can still be
-// fulfilled and handled by hand: its codes are made, its buyer gets every card,
-// and no friend is emailed. A coin payment that arrived within the 30 days and
-// is still held keeps its invoice linked to the order until it is resolved
-// (model.UnlinkCryptoPaymentIntents), so the scan or `bringyourctl crypto
-// credit` credits it in that way. An unpaid card order also loses its buyer's
-// address (model.RemoveGiftOrderBuyerEmail), as a Stripe session cannot be
-// paid late, and so does an order of any rail refunded before it was paid:
-// nothing needs it after that. An order paid with Gamma forgets its intent 30
-// days on, as a coin's order forgets its invoice (model.UnlinkGammaGiftOrders),
-// and then its buyer's address once no friend's email needs it.
+// Every day the retention removes the PDFs, the note, the signature, the
+// buyer's zone and the friends' addresses (model.RemoveGiftOrderPersonalData)
+// of each order whose last email went out 30 days ago or more (one refunded
+// before any email was owed, 30 days after its refund), of each order still
+// unpaid 30 days after it was made, and of each refunded before it was paid, 30
+// days after its refund. The codes and the buyer's address stay, so a late coin
+// payment can still be fulfilled and handled by hand: its codes are made, its
+// buyer gets every card, and no friend is emailed. A coin payment that arrived
+// within the 30 days and is still held keeps its invoice linked to the order
+// until it is resolved (model.UnlinkCryptoPaymentIntents), so the scan or
+// `bringyourctl crypto credit` credits it in that way. An unpaid card order
+// also loses its buyer's address (model.RemoveGiftOrderBuyerEmail), as a Stripe
+// session cannot be paid late, and so does an order of any rail refunded before
+// it was paid: nothing needs it after that. An order paid with Gamma forgets
+// its intent 30 days on, as a coin's order forgets its invoice
+// (model.UnlinkGammaGiftOrders), and then its buyer's address once no friend's
+// email needs it.
+//
+// The buyer's zone only places the friends' 9:00 on the buyer's date, so a
+// paid order loses it once its emails went out (owner decision 27,
+// 2026-12-11): when the last of them is sent or given up, and from the daily
+// retention for any order that hook missed or that went out before it
+// (clearSentGiftOrderTimezone). An order with a date and no zone reads its
+// friends' time as the first 9:00 on that date anywhere
+// (giftOrderScheduledTime).
 
 import (
 	"context"
@@ -220,10 +229,11 @@ const GiftFriendsCardHold = 2 * time.Hour
 // send-on date in the buyer's zone, or the payment for an order without a
 // date or whose date had passed by then; never before the payment, and for an
 // order paid by card (rail stripe) never before GiftFriendsCardHold after it.
-// nil when the order emails no friend: delivery "me", no friend's address
-// left, or not paid (pending, or refunded). The delivery owes the emails at
-// this time, POST /pay/gift/order answers it (friends_send_at), and the
-// buyer's email says it.
+// Once they went out the zone is gone, and the date's 9:00 is its first
+// anywhere (giftOrderScheduledTime). nil when the order emails no friend:
+// delivery "me", no friend's address left, or not paid (pending, or
+// refunded). The delivery owes the emails at this time, POST /pay/gift/order
+// answers it (friends_send_at), and the buyer's email says it.
 func GiftFriendsSendAt(order *model.GiftOrder) *time.Time {
 	if order == nil || order.Status != model.GiftOrderStatusPaid || order.PaidTime == nil {
 		return nil
@@ -237,20 +247,45 @@ func GiftFriendsSendAt(order *model.GiftOrder) *time.Time {
 
 // When the friends' emails of the order, paid at paidTime, are due, by
 // GiftFriendsSendAt's rule whatever the order's state: the later of its
-// scheduled time (9:00 on its send-on date in the buyer's zone, at the zone's
-// offset that day) and the payment, plus the card hold when it was paid by
-// card. A coin's or Gamma's payment is never held.
+// scheduled time (giftOrderScheduledTime) and the payment, plus the card hold
+// when it was paid by card. A coin's or Gamma's payment is never held.
 func giftFriendDeliverTime(order *model.GiftOrder, paidTime time.Time) time.Time {
 	earliest := paidTime.UTC()
 	if order.Rail == model.GiftRailStripe {
 		earliest = earliest.Add(GiftFriendsCardHold)
 	}
 	if order.SendOn != nil {
-		if scheduled := model.GiftOrderDeliverTime(*order.SendOn, order.SendTimezone); earliest.Before(scheduled) {
+		if scheduled := giftOrderScheduledTime(order); earliest.Before(scheduled) {
 			return scheduled
 		}
 	}
 	return earliest
+}
+
+// The zone whose day starts first, UTC+14, and how much later a time of day
+// comes in the zone whose day starts last, UTC-12.
+var giftFirstZone = time.FixedZone("UTC+14", 14*60*60)
+
+const giftZoneSpread = 26 * time.Hour
+
+// The friends' time on the order's send date: 9:00 in the buyer's zone, at
+// the zone's offset that day. A date needs a zone at checkout, so an order
+// with a date and no zone is one whose zone was cleared once its emails went
+// out (clearSentGiftOrderTimezone): its time reads as the first 9:00 on the
+// date anywhere, never after they went out, so the order's status says they
+// went. It is at most giftZoneSpread earlier than it was.
+func giftOrderScheduledTime(order *model.GiftOrder) time.Time {
+	if giftOrderTimezoneCleared(order) {
+		date := order.SendOn.UTC()
+		return time.Date(date.Year(), date.Month(), date.Day(), model.GiftOrderDeliverHour, 0, 0, 0, giftFirstZone).UTC()
+	}
+	return model.GiftOrderDeliverTime(*order.SendOn, order.SendTimezone)
+}
+
+// Whether the order's zone was cleared once its emails went out: it has a
+// send date and no zone (giftOrderScheduledTime).
+func giftOrderTimezoneCleared(order *model.GiftOrder) bool {
+	return order.SendOn != nil && strings.TrimSpace(order.SendTimezone) == ""
 }
 
 // One code as an email lists it.
@@ -426,7 +461,7 @@ func (self *GiftCardsBuyerTemplate) Lead() string {
 		return giftCardTextCount(language, "buyer.them_now", self.count())
 	}
 	location := model.GiftOrderLocation(self.order.SendTimezone)
-	if self.order.SendOn != nil && sendAt.Equal(model.GiftOrderDeliverTime(*self.order.SendOn, self.order.SendTimezone)) {
+	if self.order.SendOn != nil && sendAt.Equal(giftOrderScheduledTime(self.order)) {
 		return giftCardTextCount(language, "buyer.them_on", self.count(), "date", giftCardDate(language, sendAt.In(location)))
 	}
 	return giftCardTextCount(language, "buyer.them_hold", self.count(), "time", giftCardTime(language, sendAt.In(location)))
@@ -514,9 +549,51 @@ func (self *GiftCardFriendTemplate) LoadAccountMessage(ctx context.Context) erro
 // or Gamma intent the 30-day unlink has passed forgets its buyer's address,
 // kept as the friends' reply-to, when no friend's email still needs it
 // (accountMessageFinisher; model.ClearUnlinkedGiftOrderBuyerEmail does
-// nothing for any other order). The daily retention covers a missed one.
+// nothing for any other order), and an order whose emails all went out
+// forgets the buyer's zone (giftOrderEmailFinished). The daily retention
+// covers a missed one.
 func (self *GiftCardFriendTemplate) AccountMessageFinished(ctx context.Context) {
 	model.ClearUnlinkedGiftOrderBuyerEmail(ctx, self.GiftOrderId)
+	giftOrderEmailFinished(ctx, self.GiftOrderId)
+}
+
+// Once the buyer's email is sent or given up, an order whose emails all went
+// out forgets the buyer's zone (accountMessageFinisher;
+// giftOrderEmailFinished): delivery "me", whose only email it is, or one
+// whose friends' emails went out before it. The daily retention covers a
+// missed one.
+func (self *GiftCardsBuyerTemplate) AccountMessageFinished(ctx context.Context) {
+	giftOrderEmailFinished(ctx, self.GiftOrderId)
+}
+
+// Clears the zone of a finished email's order once its emails all went out
+// (clearSentGiftOrderTimezone): they were owed together, so none is still to
+// be owed. Not while the release before may still run, which reads a
+// cleared zone as UTC; the daily retention clears what this leaves then.
+func giftOrderEmailFinished(ctx context.Context, giftOrderId server.Id) {
+	if server.ReleaseBeforeMayRun(ctx, server.MailPolicyOutcomesSchemaVersion()) {
+		return
+	}
+	clearSentGiftOrderTimezone(ctx, giftOrderId, time.Time{})
+}
+
+// Clears the buyer's zone of a paid order whose emails all went out, each
+// sent or given up as the retention reads them (giftOrderLastEmailTime;
+// model.ClearSentGiftOrderTimezone, which keeps it while one is owed or may
+// be owed again). A non-zero `now` is the daily retention's, which also
+// needs the last of them by then: an order printed an instant ago, its
+// emails about to be owed, reads like one whose outbox rows were removed.
+// Returns whether it cleared the zone.
+func clearSentGiftOrderTimezone(ctx context.Context, giftOrderId server.Id, now time.Time) bool {
+	order := model.GetGiftOrder(ctx, giftOrderId)
+	if order == nil || order.Status != model.GiftOrderStatusPaid || order.SendTimezone == "" {
+		return false
+	}
+	lastEmailTime, finished := giftOrderLastEmailTime(ctx, order)
+	if !finished || (!now.IsZero() && now.Before(lastEmailTime)) {
+		return false
+	}
+	return model.ClearSentGiftOrderTimezone(ctx, giftOrderId)
 }
 
 // Tells the operator a friend's card expired before its email went out: an
@@ -691,13 +768,17 @@ type GiftRetentionResult struct {
 	// Gamma orders the 30-day unlink passed in this run: each forgot its Pay
 	// with Gamma intent (model.UnlinkGammaGiftOrders)
 	GammaUnlinkedCount int `json:"gamma_unlinked_count"`
+	// paid orders whose emails all went out that forgot the buyer's zone
+	// (clearSentGiftOrderTimezone)
+	ClearedTimezoneCount int `json:"cleared_timezone_count"`
 }
 
 // Unlinks every Gamma order from its intent 30 days on, as a coin's order is
 // unlinked from its invoice; removes the personal data of every order whose
 // last email went out 30 days ago or more, and of every order never paid, 30
-// days after it was made or refunded; and the buyer's address of a crypto or
-// Gamma order the unlink passed once no friend's email needs it.
+// days after it was made or refunded; the buyer's address of a crypto or
+// Gamma order the unlink passed once no friend's email needs it; and the
+// buyer's zone of every paid order whose emails all went out.
 func GiftRetention(
 	args *GiftRetentionArgs,
 	clientSession *session.ClientSession,
@@ -824,13 +905,35 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 		after = candidates[len(candidates)-1]
 	}
 
-	if 0 < result.RemovedCount || 0 < result.UnpaidRemovedCount || 0 < result.UnlinkedBuyerEmailClearedCount || 0 < result.GammaUnlinkedCount {
+	// paid orders whose emails all went out keep no zone: the hook of the
+	// last to finish clears it (giftOrderEmailFinished), and this clears what
+	// the hooks missed and each order sent before them. Last, so the removal
+	// above reads the zones it still can. Not while the release before may
+	// still run, which reads a cleared zone as UTC.
+	if running() && !server.ReleaseBeforeMayRun(ctx, server.MailPolicyOutcomesSchemaVersion()) {
+		after = nil
+		for running() {
+			candidates := listSentGiftOrderTimezones(ctx, now, after, giftRetentionBatchSize)
+			for _, candidate := range candidates {
+				if clearSentGiftOrderTimezone(ctx, candidate.giftOrderId, now) {
+					result.ClearedTimezoneCount += 1
+				}
+			}
+			if len(candidates) < giftRetentionBatchSize {
+				break
+			}
+			after = candidates[len(candidates)-1]
+		}
+	}
+
+	if 0 < result.RemovedCount || 0 < result.UnpaidRemovedCount || 0 < result.UnlinkedBuyerEmailClearedCount || 0 < result.GammaUnlinkedCount || 0 < result.ClearedTimezoneCount {
 		glog.Infof(
-			"[gift]retention unlinked %d gift orders from their Gamma intents, and removed the cards and personal data of %d gift orders, the personal data of %d never paid, and the buyer's address of %d unlinked\n",
+			"[gift]retention unlinked %d gift orders from their Gamma intents, and removed the cards and personal data of %d gift orders, the personal data of %d never paid, the buyer's address of %d unlinked, and the buyer's zone of %d sent\n",
 			result.GammaUnlinkedCount,
 			result.RemovedCount,
 			result.UnpaidRemovedCount,
 			result.UnlinkedBuyerEmailClearedCount,
+			result.ClearedTimezoneCount,
 		)
 	}
 	return result, nil
@@ -887,11 +990,11 @@ type giftRetentionCursor struct {
 	giftOrderId server.Id
 }
 
-// The paid orders that still hold a PDF, a note, a signature or a friend's
-// address, paid before `cutoff`, with no PDF stored since and no friend's date
-// after it, in pages after `after`. An order paid, printed or sent to friends
-// later cannot have sent its last email before the cutoff, so these are the
-// only orders that can be due.
+// The paid orders that still hold a PDF, a note, a signature, the buyer's zone
+// or a friend's address, paid before `cutoff`, with no PDF stored since and
+// no friend's date after it, in pages after `after`. An order paid, printed
+// or sent to friends later cannot have sent its last email before the cutoff,
+// so these are the only orders that can be due.
 //
 // TODO(part 1): this listing belongs in model/gift_order_model.go beside
 // RemoveGiftOrderPersonalData.
@@ -928,6 +1031,7 @@ func listGiftOrdersForRetention(ctx context.Context, cutoff time.Time, after *gi
 					(
 						gift_order.message <> '' OR
 						gift_order.signature <> '' OR
+						gift_order.send_timezone <> '' OR
 						EXISTS (
 							SELECT 1
 							FROM gift_order_pdf
@@ -964,9 +1068,9 @@ func listGiftOrdersForRetention(ctx context.Context, cutoff time.Time, after *gi
 
 // The orders never paid that still hold personal data, in pages after
 // `after`: pending ones made before `cutoff`, and ones a refund ended (before
-// payment) before it. Personal data is a note, a signature or a friend's
-// address, and for a pending card order or a refunded one its buyer's address
-// too. A never-paid order has no card.
+// payment) before it. Personal data is a note, a signature, the buyer's zone
+// or a friend's address, and for a pending card order or a refunded one its
+// buyer's address too. A never-paid order has no card.
 //
 // TODO(part 1): this listing belongs in model/gift_order_model.go too.
 func listUnpaidGiftOrdersForRetention(ctx context.Context, cutoff time.Time, after *giftRetentionCursor, limit int) (candidates []*giftRetentionCursor) {
@@ -994,6 +1098,7 @@ func listUnpaidGiftOrdersForRetention(ctx context.Context, cutoff time.Time, aft
 					(
 						gift_order.message <> '' OR
 						gift_order.signature <> '' OR
+						gift_order.send_timezone <> '' OR
 						(gift_order.status = $1 AND gift_order.rail = $6 AND gift_order.buyer_email <> '') OR
 						(gift_order.status = $2 AND gift_order.buyer_email <> '') OR
 						EXISTS (
@@ -1026,10 +1131,55 @@ func listUnpaidGiftOrdersForRetention(ctx context.Context, cutoff time.Time, aft
 	return
 }
 
+// The paid orders that still hold the buyer's zone and whose emails may all
+// have gone out by `now`: none with a friends' date after it (a date's first
+// 9:00 is five hours before it starts in UTC), in pages after `after`.
+func listSentGiftOrderTimezones(ctx context.Context, now time.Time, after *giftRetentionCursor, limit int) (candidates []*giftRetentionCursor) {
+	afterTime := time.Time{}
+	afterId := server.Id{}
+	if after != nil {
+		afterTime = after.orderTime
+		afterId = after.giftOrderId
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT
+					gift_order.paid_time,
+					gift_order.gift_order_id
+				FROM gift_order
+				WHERE
+					gift_order.status = $1 AND
+					gift_order.paid_time IS NOT NULL AND
+					gift_order.send_timezone <> '' AND
+					(gift_order.send_on IS NULL OR gift_order.send_on < $2) AND
+					(gift_order.paid_time, gift_order.gift_order_id) > ($3, $4)
+				ORDER BY gift_order.paid_time, gift_order.gift_order_id
+				LIMIT $5
+			`,
+			model.GiftOrderStatusPaid,
+			now.Add(24*time.Hour),
+			afterTime,
+			afterId,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				candidate := &giftRetentionCursor{}
+				server.Raise(result.Scan(&candidate.orderTime, &candidate.giftOrderId))
+				candidates = append(candidates, candidate)
+			}
+		})
+	})
+	return
+}
+
 // When the order's last email went out, and whether every one did. An email
 // still due, or being retried, is not finished. One whose outbox row is gone
-// finished by giftRetentionEmailFinishBound after it was due. An order that was
-// never printed sent nothing, and is not finished either.
+// finished by giftRetentionEmailFinishBound after it was due, for an order
+// whose zone was cleared after the latest it could have been due. An order
+// that was never printed sent nothing, and is not finished either.
 func giftOrderLastEmailTime(ctx context.Context, order *model.GiftOrder) (lastEmailTime time.Time, finished bool) {
 	if order.PaidTime == nil {
 		return time.Time{}, false
@@ -1046,6 +1196,10 @@ func giftOrderLastEmailTime(ctx context.Context, order *model.GiftOrder) (lastEm
 	}}
 	if order.Delivery == model.GiftDeliveryThem {
 		friendDueTime := giftFriendDeliverTime(order, *order.PaidTime)
+		if giftOrderTimezoneCleared(order) {
+			// the zone is gone: the latest the friends' 9:00 could have been
+			friendDueTime = friendDueTime.Add(giftZoneSpread)
+		}
 		for recipientIndex := range order.Quantity {
 			emails = append(emails, owedEmail{
 				templateName: giftCardFriendTemplateName,

@@ -56,6 +56,7 @@ func startReconcileAnnounceForTest(ctx context.Context, handlerId server.Id, rec
 		locationAnnounceClientAddress,
 		0,
 		"",
+		false,
 		handlerId,
 		reconcile,
 		0,
@@ -106,8 +107,9 @@ func refuseDisconnectsForTest(ctx context.Context, clientId server.Id) {
 				RAISE EXCEPTION 'test: the database refused this disconnect';
 			END
 			$refuse$;
-			CREATE TRIGGER test_refuse_disconnect BEFORE UPDATE ON network_client_connection
-				FOR EACH ROW WHEN (OLD.connected AND NOT NEW.connected AND OLD.client_id = '%s'::uuid)
+			-- a disconnect deletes the row (owner, 2026-12-10)
+			CREATE TRIGGER test_refuse_disconnect BEFORE DELETE ON network_client_connection
+				FOR EACH ROW WHEN (OLD.connected AND OLD.client_id = '%s'::uuid)
 				EXECUTE FUNCTION test_refuse_disconnect();
 		`, clientId)))
 	})

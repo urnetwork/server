@@ -339,7 +339,9 @@ func CheckAndRecordAccountActionRateLimit(
 
 // Attempts are kept twice the longest window that counts them
 // (AccountActionDailyWindow and UserAuthCodeSendWindow, 24 hours), so no
-// rate limit ever reads a deleted attempt.
+// rate limit ever reads a deleted attempt. The attempts of the budgets keyed by
+// an address hash are removed sooner, once past their own window
+// (RemoveExpiredAddressActionAttempts).
 const AccountActionAttemptRetention = 48 * time.Hour
 
 var accountActionAttemptRetention = newTimeOrderedRetention(

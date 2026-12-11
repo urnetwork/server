@@ -5,15 +5,19 @@ package controller
 // A network's mail context for the re-engagement program
 // (mmm/reengagement/PLAN.md "Server" 7 and 10): the locale its emails are
 // rendered in, the time zone its sends are placed in, the platform its "what
-// changed" items are chosen for, and the country the mail policy reads. The
-// onboarding row decides the country and the platform when it has them; a
-// network older than the onboarding program (signed up before 2026-09-15)
-// has no row, and its country comes from its purchases and its platform from
-// its own clients' reports (reengagement/context.go). The time zone and the
-// locale follow the chain of controller/mail_context.go, which reads first
-// what the network's apps and browsers last reported. Never an IP lookup:
-// without a source a part stays unknown, and an unknown country is the mail
-// policy's strictest case.
+// changed" items are chosen for, and the mail policy's outcomes and the price
+// tier its mail is decided and priced by. The onboarding row decides the
+// outcomes, the tier and the platform when it has them: it kept the outcomes
+// and the tier of the sign-up address's country, never the country (owner,
+// 2026-12-10: "Rule outcomes only"). A network older than the onboarding
+// program (signed up before 2026-09-15), or whose sign-up country was
+// unknown, has none, and its outcomes and tier are those its purchases kept
+// in place of their country (model.PurchaseOutcomes), its platform from its
+// own clients' reports
+// (reengagement/context.go). The time zone and the locale follow the chain of
+// controller/mail_context.go, which reads first what the network's apps and
+// browsers last reported. Never an IP lookup: without a source a part stays
+// unknown, and unknown outcomes are the mail policy's strictest case.
 
 import (
 	"context"
@@ -34,36 +38,39 @@ type ReengagementContext struct {
 	// "" when no source names one, which is English
 	Locale       string `json:"locale"`
 	LocaleSource string `json:"locale_source"`
-	// the IANA zone sends are placed in; "" when none, or an activity frame
-	// (TimeZoneSource activity)
+	// the IANA zone a device reported, which sends are placed in; "" when
+	// none, or for the sign-up hour's frame (TimeZoneSource signup)
 	TimeZone       string `json:"time_zone"`
 	TimeZoneSource string `json:"time_zone_source"`
 	Platform       string `json:"platform"`
 	PlatformSource string `json:"platform_source"`
-	// upper-case ISO 3166-1 alpha-2
-	Country       string `json:"country"`
-	CountrySource string `json:"country_source"`
+	// the mail policy's outcomes and the price tier: the onboarding row's,
+	// else those of the purchases' country; nil and "" when neither is known.
+	// Never the country.
+	Outcomes       *onboarding.MailOutcomes `json:"outcomes"`
+	PriceTier      string                   `json:"price_tier"`
+	OutcomesSource string                   `json:"outcomes_source"`
 }
 
 // reengagementContextSources is what a context is resolved from.
 type reengagementContextSources struct {
 	// nil for a network that never entered the onboarding program
 	Onboarding *model.NetworkOnboarding
-	// the countries of the network's latest App Store and Google Play
-	// subscription rows and of its Stripe card, as recorded (alpha-2, or the
-	// App Store's alpha-3); normalized here
-	AppStoreCountry string
-	PlayCountry     string
-	StripeCountry   string
+	// what the countries of the network's latest App Store and Google Play
+	// subscription rows and of its Stripe card resolved to, which the
+	// purchases kept in place of the countries; nil for none or not read
+	AppStore *model.PurchaseOutcomes
+	Play     *model.PurchaseOutcomes
+	Stripe   *model.PurchaseOutcomes
 	// what the network's clients last reported; nil when not read
 	Client *model.NetworkClientContext
 	// what the network's apps and browsers last reported on auth-client,
 	// sign-up and sign-in; nil when nothing
 	MailContext *model.NetworkMailContext
-	// when the reader was last active: the last connection, else the
-	// sign-up; nil when unknown
-	ActivityAt *time.Time
-	// the hour an activity frame places sends at; 0 is the default schedule's
+	// when the network was created, the sign-up hour a send falls back to;
+	// nil when unknown or not read
+	SignupAt *time.Time
+	// the hour a sign-up frame places sends at; 0 is the default schedule's
 	SendHour int
 	// nil is onboarding.DefaultMailLanguageSettings
 	LanguageSettings *onboarding.MailLanguageSettings
@@ -72,12 +79,12 @@ type reengagementContextSources struct {
 // mailReaderSources are the mail chain's view of the sources.
 func (self *reengagementContextSources) mailReaderSources() mailReaderSources {
 	s := mailReaderSources{
-		MailContext:     self.MailContext,
-		Onboarding:      self.Onboarding,
-		AppStoreCountry: self.AppStoreCountry,
-		PlayCountry:     self.PlayCountry,
-		StripeCountry:   self.StripeCountry,
-		ActivityAt:      self.ActivityAt,
+		MailContext: self.MailContext,
+		Onboarding:  self.Onboarding,
+		AppStore:    self.AppStore,
+		Play:        self.Play,
+		Stripe:      self.Stripe,
+		SignupAt:    self.SignupAt,
 	}
 	if self.Client != nil {
 		s.EventLocale = self.Client.EventLocale
@@ -100,13 +107,13 @@ func (self *reengagementContextSources) sendHour() int {
 }
 
 // resolveReengagementContext takes each part from its first source with a
-// usable value. The country: the onboarding row's, then the App Store
-// storefront, the Google Play region and the Stripe card's billing country,
-// in that order. The platform: the onboarding row's, then the newer of the
-// newest client event's and the one the newest client's device spec names.
-// The time zone and the locale: the mail chain (resolveMailReader), the
-// locale as the email locale it picks among the shipped ones. Countries are
-// normalized to alpha-2; a value that does not normalize is no value.
+// usable value. The outcomes and the tier: the onboarding row's, then those
+// the App Store storefront, the Google Play region or the Stripe card's
+// billing country resolved to, in that order. The platform: the onboarding
+// row's, then the newer of the newest client event's and the one the newest
+// client's device spec names. The time zone and the locale: the mail chain
+// (resolveMailReader), the locale as the email locale it picks among the
+// shipped ones.
 func resolveReengagementContext(s reengagementContextSources) ReengagementContext {
 	c, _ := resolveReengagementContextReader(s)
 	return c
@@ -120,21 +127,22 @@ func resolveReengagementContextReader(s reengagementContextSources) (Reengagemen
 		if platform := reengagementEventPlatform(onb.Platform); platform != "" {
 			c.Platform, c.PlatformSource = platform, reengagement.ContextSourceOnboarding
 		}
-		if country := model.CountryCodeFromStorefront(onb.Country); country != "" {
-			c.Country, c.CountrySource = country, reengagement.ContextSourceOnboarding
+		if onb.Outcomes != nil {
+			c.Outcomes, c.PriceTier, c.OutcomesSource = onb.Outcomes, onb.PriceTier, reengagement.ContextSourceOnboarding
 		}
 	}
-	if c.Country == "" {
+	if c.Outcomes == nil {
 		for _, candidate := range []struct {
-			country string
-			source  string
+			purchase *model.PurchaseOutcomes
+			source   string
 		}{
-			{s.AppStoreCountry, reengagement.ContextSourceAppStore},
-			{s.PlayCountry, reengagement.ContextSourcePlay},
-			{s.StripeCountry, reengagement.ContextSourceStripe},
+			{s.AppStore, reengagement.ContextSourceAppStore},
+			{s.Play, reengagement.ContextSourcePlay},
+			{s.Stripe, reengagement.ContextSourceStripe},
 		} {
-			if country := model.CountryCodeFromStorefront(candidate.country); country != "" {
-				c.Country, c.CountrySource = country, candidate.source
+			if candidate.purchase != nil && candidate.purchase.Outcomes != nil {
+				c.Outcomes, c.PriceTier = candidate.purchase.Outcomes, candidate.purchase.PriceTier
+				c.OutcomesSource = candidate.source
 				break
 			}
 		}
@@ -181,37 +189,35 @@ func newestClientPlatform(client *model.NetworkClientContext) (platform string, 
 }
 
 // reengagementContext resolves the network's context, reading only what can
-// change it: the onboarding row and the mail context always; the purchase
-// countries when the row names no country or the mail chain could fall back
-// to them; the clients' reports when the platform is unknown or no reported
-// language has a template. lastConnect is the network's last connection, the
-// activity an unknown zone falls back to (else the sign-up the row records).
-func reengagementContext(ctx context.Context, networkId server.Id, lastConnect *time.Time) ReengagementContext {
-	c, _ := reengagementContextReader(ctx, networkId, lastConnect)
+// change it: the onboarding row and the mail context always; the network's
+// creation time when no device reported a zone; the purchases' outcomes when
+// the row kept no outcomes or the mail chain could fall back to them; the
+// clients' reports when the platform is unknown or no reported language has
+// a template.
+func reengagementContext(ctx context.Context, networkId server.Id) ReengagementContext {
+	c, _ := reengagementContextReader(ctx, networkId)
 	return c
 }
 
 // reengagementContextReader is reengagementContext with the mail chain's
 // resolution, whose send zone places the episode's first step.
-func reengagementContextReader(ctx context.Context, networkId server.Id, lastConnect *time.Time) (ReengagementContext, mailReader) {
+func reengagementContextReader(ctx context.Context, networkId server.Id) (ReengagementContext, mailReader) {
 	cfg := model.Reengagement()
 	languageSettings := model.Onboarding().EffectiveMailLanguageSettings()
 	sources := reengagementContextSources{
 		Onboarding:       model.GetNetworkOnboarding(ctx, networkId),
 		MailContext:      model.GetNetworkMailContext(ctx, networkId),
-		ActivityAt:       lastConnect,
 		SendHour:         cfg.ScheduleValue().SendHour,
 		LanguageSettings: languageSettings,
 	}
-	if sources.ActivityAt == nil && sources.Onboarding != nil {
-		createdAt := sources.Onboarding.CreatedAt
-		sources.ActivityAt = &createdAt
+	if mailReaderNeedsSignupAt(sources.mailReaderSources()) {
+		sources.SignupAt = networkSignupAt(ctx, networkId)
 	}
 	c := resolveReengagementContext(sources)
-	if c.Country == "" || mailReaderNeedsPurchaseCountries(sources.mailReaderSources(), languageSettings) {
-		sources.AppStoreCountry, sources.PlayCountry = model.NetworkStoreCountries(ctx, networkId)
-		if sources.AppStoreCountry == "" && sources.PlayCountry == "" {
-			sources.StripeCountry = model.NetworkStripeBillingCountry(ctx, networkId)
+	if c.Outcomes == nil || mailReaderNeedsPurchaseOutcomes(sources.mailReaderSources(), languageSettings) {
+		sources.AppStore, sources.Play = model.NetworkStoreOutcomes(ctx, networkId)
+		if sources.AppStore == nil && sources.Play == nil {
+			sources.Stripe = model.NetworkStripeBillingOutcomes(ctx, networkId)
 		}
 	}
 	if c.Platform == "" || !mailReaderServesALanguage(sources.mailReaderSources(), languageSettings) {
@@ -222,16 +228,10 @@ func reengagementContextReader(ctx context.Context, networkId server.Id, lastCon
 
 // reengagementMailReader resolves an episode's send zone and languages at
 // send time, so a zone or language a device reported after the episode
-// opened places and writes its later steps. The episode's country stands in
-// for the onboarding row's when the network has none; its last connection,
-// else its start, is the activity an unknown zone falls back to.
+// opened places and writes its later steps; without one, the sign-up hour.
 func reengagementMailReader(ctx context.Context, row *model.NetworkReengagement) mailReader {
-	activityAt := row.StartedAt
-	if row.LastConnectAt != nil {
-		activityAt = *row.LastConnectAt
-	}
 	onb := model.GetNetworkOnboarding(ctx, row.NetworkId)
-	sources := loadMailReaderSources(ctx, row.NetworkId, onb, row.Country, &activityAt)
+	sources := loadMailReaderSources(ctx, row.NetworkId, onb)
 	return resolveMailReader(sources, model.Reengagement().ScheduleValue().SendHour, 0)
 }
 
@@ -242,7 +242,7 @@ func countReengagementContextSources(stream string, c ReengagementContext) {
 		name   string
 		source string
 	}{
-		{"country", c.CountrySource},
+		{"outcomes", c.OutcomesSource},
 		{"locale", c.LocaleSource},
 		{"platform", c.PlatformSource},
 		{"time_zone", c.TimeZoneSource},

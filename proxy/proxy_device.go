@@ -1500,25 +1500,16 @@ type ProxyDevice struct {
 	receive        chan []byte
 	receiveAddr    netip.Addr
 
-	// WireGuard source NAT (threat model §9.4). A wg peer's tunnel address is
-	// allocated from a durable pool and written into its config, so it is
-	// stable across sessions AND identical at every provider in the peer's
-	// window -- which lets colluding providers tell that those flows belong to
-	// one client. natAddr is a per-device address from the same 169.254/16 pool
-	// the app path's tun uses; egress packets are rewritten to it and return
-	// packets are rewritten back. Taken once at construction and returned on
-	// close after device callbacks join. Like the app path's tun address, it is
-	// per session and never persisted.
-	// The value stays immutable after construction, even after its lease is returned.
-	//
-	// Invalid when no address was available, which disables the rewrite rather
-	// than dropping traffic: the fallback is the pre-NAT behavior, not an
-	// outage.
-	natAddr netip.Addr
-	// natClientAddr is the peer's own tunnel address, learned from
-	// SetReceiveForAddress. Invalid until a wg peer attaches, which is what
-	// leaves the HTTP and SOCKS paths (no wg address) untouched.
-	natClientAddr netip.Addr
+	// The device's tunnel nat shows the providers of its window an entry of
+	// connect's reserved list where the hosted tun's address and a WireGuard
+	// peer's address would be (proxy_device_tunnel_nat.go).
+	// tunTunnelNatUnmap releases the tun's mapping, made at construction
+	// before the tun's first packet. Set once; nil for none.
+	tunTunnelNatUnmap func()
+	// peerTunnelNatUnmaps releases the mapping of each address a WireGuard
+	// peer attached at, made before the peer's first packet and held until
+	// Close. Guarded by stateLock.
+	peerTunnelNatUnmaps map[netip.Addr]func()
 
 	// Nil in production. Ownership tests replace the final asynchronous sends
 	// while retaining the same borrowed-to-owned copy boundary.
@@ -1534,6 +1525,8 @@ type ProxyDevice struct {
 	runForTest func()
 	// Replaces the dial through the private Tun for a device with no Tun.
 	dialForTest func(ctx context.Context, network string, addr string) (net.Conn, error)
+	// Replaces DeviceLocal.MapTunnelNatAddresses for a peer's mapping.
+	mapTunnelNatAddressesForTest func(localAddresses []netip.Addr) (unmap func(), err error)
 
 	// The throughput share of a unique-exit proxy (proxy_unique_exit.go); nil
 	// for every other device. Set once at construction.
@@ -1702,6 +1695,15 @@ func NewProxyDevice(
 		_ = deviceLocal.CloseAndWait(context.Background())
 		return nil, err
 	}
+	// before Run reads the tun's first packet (proxy_device_tunnel_nat.go)
+	tunTunnelNatUnmap, err := deviceLocal.MapTunnelNatAddresses(tun.LocalAddresses())
+	if err != nil {
+		// release in the same order as `Close`
+		cancel()
+		_ = deviceLocal.CloseAndWait(context.Background())
+		_ = tun.Close()
+		return nil, err
+	}
 
 	// the hosted rpc listener lets a DeviceRemote (e.g. a browser over the
 	// platform websocket) control this device. It is fed by the resident
@@ -1730,12 +1732,7 @@ func NewProxyDevice(
 		receiveMonitor:          connect.NewMonitor(),
 		rpcListener:             rpcListener,
 		deviceGeneration:        deviceGeneration,
-	}
-	// One NAT address per device, held for its lifetime (see natAddr).
-	if natAddr, ok := connect.TakeLocalIpv4Address(); ok {
-		proxyDevice.natAddr = natAddr
-	} else {
-		glog.Infof("[pd]no local nat address available; wg source is not rewritten\n")
+		tunTunnelNatUnmap:       tunTunnelNatUnmap,
 	}
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)
@@ -2040,7 +2037,10 @@ func (self *ProxyDevice) Run() {
 // the private gVisor Tun used by HTTP and SOCKS. The old global mode switch
 // could only serve one of those paths at a time: any overlapping Tun dial
 // silently stole every WireGuard return packet, while late Tun packets were
-// handed to WireGuard. Destination demultiplexing keeps all paths live.
+// handed to WireGuard. Destination demultiplexing keeps all paths live. The
+// device's tunnel nat has already restored each return to the address its flow
+// left from (proxy_device_tunnel_nat.go), so a return to the peer carries the
+// peer's own address.
 //
 // Only a delivery to the WireGuard peer is activity (deliverWireGuardReturn).
 // A return to the tun counts when a relay connection reads it, or not at all
@@ -2049,7 +2049,7 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 	if self.isDone() {
 		return
 	}
-	receive, receiveAddr, natClientAddr, receiveNotify := self.receiveWithNotifyNat()
+	receive, receiveAddr, receiveNotify := self.receiveWithNotify()
 	if receive == nil {
 		_, _ = self.tun.WriteBatch(packets)
 		return
@@ -2082,14 +2082,6 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 			continue
 		}
 		if !self.policeUniqueExitPacket("destination_to_client", len(packet)) {
-			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
-			continue
-		}
-		// Restore the peer's own address before it reaches WireGuard. The
-		// packet is this batch's borrowed buffer and is about to be shared
-		// read-only, so the rewrite happens here, after the partition has
-		// finished reading destinations and before anything takes a reference.
-		if !self.natRewriteReturn(packet, natClientAddr) {
 			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
 			continue
 		}
@@ -2161,15 +2153,9 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
 		return false
 	}
+	// the device's tunnel nat sends the packet from the entry the peer's
+	// attachment mapped (proxy_device_tunnel_nat.go)
 	ownedPacket := connect.MessagePoolCopy(packet)
-	// Rewrite the owned copy, never the borrowed input. A refusal drops rather
-	// than forwards: emitting the peer's tunnel address to a provider is the
-	// linkability this removes (threat model §9.4).
-	if !self.natRewriteEgress(ownedPacket) {
-		connect.MessagePoolReturn(ownedPacket)
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
-		return false
-	}
 	// the peer's syn announces its own interface's mss; the exit must return
 	// no segment larger than the tunnel carries (wg_mss_clamp.go)
 	clampTcpMss(ownedPacket, self.wireGuardMssCap())
@@ -2217,19 +2203,13 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		}
 	}
 	// The owned copies stay 1:1 with the input, because the count returned
-	// below is a PREFIX of the caller's packets. A packet the rewrite cannot
-	// repair therefore ends the batch instead of being skipped over: skipping
-	// would shift every later index and silently mis-report which of the
-	// caller's packets were consumed. The remainder is reported not-sent and
-	// the caller re-offers it.
+	// below is a PREFIX of the caller's packets. The device's tunnel nat sends
+	// each from the entry the peer's attachment mapped
+	// (proxy_device_tunnel_nat.go).
 	ownedPackets := make([][]byte, 0, len(packets))
 	mssCap := self.wireGuardMssCap()
 	for _, packet := range packets {
 		ownedPacket := connect.MessagePoolCopy(packet[offset:])
-		if !self.natRewriteEgress(ownedPacket) {
-			connect.MessagePoolReturn(ownedPacket)
-			break
-		}
 		clampTcpMss(ownedPacket, mssCap)
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
@@ -2274,7 +2254,9 @@ func (self *ProxyDevice) SetReceive(receive chan []byte) {
 
 // SetReceiveForAddress routes return packets for one WireGuard client address
 // to receive without disabling the Tun return path. An invalid address retains
-// SetReceive's legacy all-packets behavior for non-address-aware callers.
+// SetReceive's legacy all-packets behavior for non-address-aware callers. A
+// valid address is mapped through the device's tunnel nat before this returns,
+// and so before the peer's sender sends from it (proxy_device_tunnel_nat.go).
 func (self *ProxyDevice) SetReceiveForAddress(receiveAddr netip.Addr, receive chan []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -2285,87 +2267,21 @@ func (self *ProxyDevice) SetReceiveForAddress(receiveAddr netip.Addr, receive ch
 		// already attached; avoid monitor churn / waking the receive callback
 		return
 	}
+	if receiveAddr.IsValid() {
+		self.mapPeerTunnelNatAddressWithLock(receiveAddr)
+	}
 	self.receiveMonitor.NotifyAll()
 	self.receive = receive
 	self.receiveAddr = receiveAddr
-	// The wg peer's own address, which egress packets are rewritten FROM and
-	// return packets are rewritten back TO. HTTP and SOCKS attach no address,
-	// so they leave this invalid and the rewrite never engages for them.
-	self.natClientAddr = receiveAddr
 	self.receiveNotify = self.receiveMonitor.NotifyChannel()
 }
 
-// natActiveWithLock reports whether the source rewrite is engaged: a wg peer is
-// attached and this device holds a NAT address. Callers hold stateLock.
-func (self *ProxyDevice) natActiveWithLock() bool {
-	return self.natAddr.IsValid() && self.natClientAddr.IsValid()
-}
-
-// natAddrs snapshots the rewrite pair. The wg send path runs per packet and
-// must not hold stateLock across a send, so it reads the pair once.
-func (self *ProxyDevice) natAddrs() (natAddr netip.Addr, clientAddr netip.Addr, active bool) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.natAddr, self.natClientAddr, self.natActiveWithLock()
-}
-
-// natRewriteEgress substitutes the NAT address for the peer's tunnel address on
-// a packet leaving for a provider. Reports whether the packet may be sent:
-// false means the rewrite could not be completed and the packet must be
-// dropped rather than forwarded with the peer's address on it, which is the
-// linkability this exists to remove.
-func (self *ProxyDevice) natRewriteEgress(packet []byte) bool {
-	natAddr, clientAddr, active := self.natAddrs()
-	if !active {
-		return true
-	}
-	// only the attached peer's own traffic is rewritten; anything else on this
-	// device is left exactly as it was
-	source, ok := netip.AddrFromSlice(packetIpv4Source(packet))
-	if !ok || source != clientAddr {
-		return true
-	}
-	return connect.RewriteIpv4Source(packet, natAddr)
-}
-
-// natRewriteReturn restores the peer's tunnel address on a return packet, which
-// the provider addressed to the NAT address. Reports whether the packet may be
-// delivered.
-func (self *ProxyDevice) natRewriteReturn(packet []byte, clientAddr netip.Addr) bool {
-	if !clientAddr.IsValid() {
-		return true
-	}
-	return connect.RewriteIpv4Destination(packet, clientAddr)
-}
-
-// packetIpv4Source returns the source field of an IPv4 packet, or nil. Kept
-// allocation-free: it runs once per egress packet.
-func packetIpv4Source(packet []byte) []byte {
-	if len(packet) < 20 || packet[0]>>4 != 4 {
-		return nil
-	}
-	return packet[12:16]
-}
-
-// receiveWithNotify returns the attachment plus the address return packets are
-// MATCHED on. With the rewrite engaged that is the NAT address, because that is
-// what the provider addressed them to; the peer's own address is returned
-// separately so the match can be undone before delivery.
+// receiveWithNotify returns the attachment and the address return packets are
+// matched on: the peer's own, to which the device's tunnel nat restores them.
 func (self *ProxyDevice) receiveWithNotify() (chan []byte, netip.Addr, chan struct{}) {
-	receive, matchAddr, _, receiveNotify := self.receiveWithNotifyNat()
-	return receive, matchAddr, receiveNotify
-}
-
-func (self *ProxyDevice) receiveWithNotifyNat() (chan []byte, netip.Addr, netip.Addr, chan struct{}) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	matchAddr := self.receiveAddr
-	clientAddr := netip.Addr{}
-	if self.natActiveWithLock() {
-		matchAddr = self.natAddr
-		clientAddr = self.natClientAddr
-	}
-	return self.receive, matchAddr, clientAddr, self.receiveNotify
+	return self.receive, self.receiveAddr, self.receiveNotify
 }
 
 // proxyPacketMatchesReceiveAddress is allocation-free because it runs once per
@@ -2755,7 +2671,8 @@ func (self *ProxyDevice) Cancel() {
 }
 
 // Called by the owner, never from a receive callback: cancellation stops new
-// traffic, then joins finish before the immutable NAT lease returns exactly once.
+// traffic, then joins finish before the tunnel nat mappings are released
+// exactly once.
 func (self *ProxyDevice) Close() error {
 	self.closeOnce.Do(func() {
 		if self.cancel != nil {
@@ -2780,9 +2697,7 @@ func (self *ProxyDevice) Close() error {
 		if self.tun != nil {
 			self.closeErr = self.tun.Close()
 		}
-		if self.natAddr.IsValid() {
-			connect.ReturnLocalIpv4Address(self.natAddr)
-		}
+		self.unmapTunnelNatAddresses()
 	})
 	return self.closeErr
 }

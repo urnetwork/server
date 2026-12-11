@@ -30,7 +30,11 @@ const (
 
 type ClientInfo = connect.ClientInfo
 type SessionLastUsed struct {
-	UnixTime    int64  `json:"unix_time"`
+	UnixTime int64 `json:"unix_time"`
+	// empty: a use keeps no place (owner, 2026-12-10), and a use a release
+	// before kept with its place is rewritten without it after the deploy
+	// (session_use_places.go). The keys stay, as empty strings, for the apps
+	// that read them
 	City        string `json:"city"`
 	Region      string `json:"region"`
 	Country     string `json:"country"`

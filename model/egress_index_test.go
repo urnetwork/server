@@ -227,6 +227,7 @@ egress_index:
   min_scored_loads: 20
   country_gate: false
   backfill_tier_offset: 5
+  max_providers_per_payout_group: 0
 `)
 	assert.Equal(t, overridden.ClassWeights, map[string]int{"dns": 3, "connectivity": 1, "cdn": 1, "site": 1, "video": 2})
 	assert.Equal(t, overridden.DefaultClassWeight, 2)
@@ -237,6 +238,7 @@ egress_index:
 	assert.Equal(t, overridden.MinScoredLoads, 20)
 	assert.Equal(t, overridden.CountryGate, false)
 	assert.Equal(t, overridden.BackfillTierOffset, 5)
+	assert.Equal(t, overridden.MaxProvidersPerPayoutGroup, 0)
 	assert.Equal(t, overridden.MaxIndex(), 9)
 
 	// out of range: each keeps its default
@@ -250,6 +252,7 @@ egress_index:
   quality_ok_numerator: 11
   quality_ok_denominator: 10
   backfill_tier_offset: 2
+  max_providers_per_payout_group: -1
 `)
 	defaults := DefaultEgressIndexSettings()
 	assert.Equal(t, invalid.ClassWeights, defaults.ClassWeights)
@@ -258,6 +261,7 @@ egress_index:
 	assert.Equal(t, invalid.EvidenceMaxAge, defaults.EvidenceMaxAge)
 	assert.Equal(t, invalid.QualityOkNumerator, defaults.QualityOkNumerator)
 	assert.Equal(t, invalid.QualityOkDenominator, defaults.QualityOkDenominator)
+	assert.Equal(t, invalid.MaxProvidersPerPayoutGroup, defaults.MaxProvidersPerPayoutGroup)
 	// an offset below one past the highest native tier would let a borrowed
 	// provider tie with a native one
 	assert.Equal(t, invalid.BackfillTierOffset, defaults.BackfillTierOffset)

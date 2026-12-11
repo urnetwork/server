@@ -41,3 +41,14 @@ const proxyClientOpenVpnProfileSchemaSql = `
 	END
 	$proxy_client_openvpn_profile$
 `
+
+// The migration's version: its position in the migration list, looked up by its
+// SQL, so it follows wherever a merge places it.
+func ProxyClientOpenVpnProfileMigrationVersion() int {
+	for index, migration := range migrations {
+		if sql, ok := migration.(*SqlMigration); ok && sql.sql == proxyClientOpenVpnProfileSchemaSql {
+			return index + 1
+		}
+	}
+	return 0
+}

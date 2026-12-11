@@ -4144,16 +4144,32 @@ func RemoveOldProvideKeyChanges(ctx context.Context, minTime time.Time) {
 	})
 }
 
-// Whether an address has an open connection, read through
-// network_client_connection_connected_client_address_hash, which holds open
-// connections only.
-const networkClientAddressConnectedSql = `
+// Whether an address is a URnetwork exit: a provider's open connection holds
+// it, read through network_client_connection_connected_client_address_hash,
+// which holds open connections only. Only a provider's connection records its
+// address hash (network_client_connection_address.go); the provide key check
+// also leaves out a row an earlier release wrote for a client that does not
+// provide.
+const networkClientAddressExitSql = `
 	SELECT true FROM network_client_connection
-	WHERE client_address_hash = $1 AND connected
+	WHERE
+		client_address_hash = $1 AND
+		connected AND
+		EXISTS (
+			SELECT 1 FROM provide_key
+			WHERE
+				provide_key.client_id = network_client_connection.client_id AND
+				provide_key.provide_mode = ANY($2::int[])
+		)
 	LIMIT 1
 `
 
-func IsIpConnectedToNetwork(
+// IsIpNetworkExit is whether clientIp is a URnetwork exit: whether a client
+// that provides (Public or Network) is connected from its network (the /29 or
+// /56 server.ClientIpHash keys). /my-ip-info's connected_to_network (owner,
+// 2026-12-10): a client that does not provide leaves no address on the server,
+// so the answer is never about a consumer's address.
+func IsIpNetworkExit(
 	ctx context.Context,
 	clientIp string,
 ) bool {
@@ -4167,8 +4183,9 @@ func IsIpConnectedToNetwork(
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			networkClientAddressConnectedSql,
+			networkClientAddressExitSql,
 			addressHash[:],
+			[]ProvideMode{ProvideModePublic, ProvideModeNetwork},
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -4341,7 +4358,10 @@ func refreshClientAuthTimesInTx(ctx context.Context, tx server.PgTx, clientId se
 // The connection is recorded as a legacy, family-agnostic transport (intent
 // 0), which the reliability aggregation counts as proof of v4. A
 // family-pinned transport records its declared family through
-// ConnectNetworkClientWithIpFamily.
+// ConnectNetworkClientWithIpFamily. Both record the connection as a
+// provider's, with its address facts (network_client_connection_address.go);
+// a transport connects through ConnectNetworkClientWithOptions, which records
+// them only for a client that provides.
 func ConnectNetworkClient(
 	ctx context.Context,
 	clientId server.Id,
@@ -4380,7 +4400,43 @@ func ConnectNetworkClientWithIpFamily(
 	clientIpHash [32]byte,
 	err error,
 ) {
-	clientIp, clientPort, err = server.SplitClientAddress(clientAddress)
+	if _, clientPort, err = server.SplitClientAddress(clientAddress); err != nil {
+		return
+	}
+	connectionId, clientIp, clientIpHash, err = ConnectNetworkClientWithOptions(
+		ctx,
+		clientId,
+		clientAddress,
+		handlerId,
+		&ConnectNetworkClientOptions{
+			IpFamilyIntent:          ipFamilyIntent,
+			Providing:               true,
+			AuthenticatedNetworkIds: authenticatedNetworkIds,
+		},
+	)
+	return
+}
+
+// ConnectNetworkClientWithOptions records a connection, with the address facts
+// of a client that provides as it connects (options.Providing) and none for
+// one that does not (network_client_connection_address.go): its row then
+// keeps the connection's client, handler, host, service, block, times and
+// extender, and the client's row that it has connected and, for a device, the
+// price tier of the address. The address and its port are never stored;
+// clientIp and clientIpHash are returned for the caller to hold in memory.
+func ConnectNetworkClientWithOptions(
+	ctx context.Context,
+	clientId server.Id,
+	clientAddress string,
+	handlerId server.Id,
+	options *ConnectNetworkClientOptions,
+) (
+	connectionId server.Id,
+	clientIp string,
+	clientIpHash [32]byte,
+	err error,
+) {
+	clientIp, _, err = server.SplitClientAddress(clientAddress)
 	ctx = providerWorkSessionContext(ctx)
 	if err != nil {
 		return
@@ -4402,18 +4458,24 @@ func ConnectNetworkClientWithIpFamily(
 			extenderId = &activeExtenderId
 		}
 	}
-	ipFamilyIntent = normalizeIpFamilyIntent(ipFamilyIntent)
+	ipFamilyIntent := normalizeIpFamilyIntent(options.IpFamilyIntent)
+	authenticatedNetworkIds := options.AuthenticatedNetworkIds
 
 	var expectedLatencyMillis int
+	var priceTier *string
 	if ipInfo, err := server.GetIpInfoFromString(clientIp); err == nil {
-		hostLatitude, hostLongitude := server.HostLatituteLongitude()
-		distanceMillis := server.DistanceMillis(
-			hostLatitude,
-			hostLongitude,
-			ipInfo.Latitude,
-			ipInfo.Longitude,
-		)
-		expectedLatencyMillis = int(2.5*distanceMillis + 0.5)
+		expectedLatencyMillis = connectionExpectedLatencyMillis(ipInfo)
+		priceTier = ConnectionPriceTier(ipInfo)
+	}
+
+	// a client that does not provide: no address facts
+	var addressHash []byte
+	if options.Providing {
+		addressHash = clientIpHash[:]
+	} else {
+		ipVersion = 0
+		ipFamilyIntent = 0
+		expectedLatencyMillis = 0
 	}
 
 	connectTime := server.NowUtc()
@@ -4444,25 +4506,48 @@ func ConnectNetworkClientWithIpFamily(
 		service, _ := server.Service()
 		block, _ := server.Block()
 
+		// client_address_port is never written: its default stands. The
+		// client's row keeps what outlives the connection, which is deleted
+		// as it closes (network_client_connection_address.go): that the client
+		// has connected, written at its first connect, and for a device (a
+		// top-level client) the price tier of its latest connection, written
+		// when it changes. A client that already holds both is not written.
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_client_connection (
-					client_id,
-					connection_id,
-					connect_time,
-					connection_host,
-					connection_service,
-					connection_block,
-					client_address_hash,
-					client_address_port,
-					handler_id,
-					expected_latency_ms,
-					ip_version,
-					ip_family_intent,
-					extender_id
+				WITH connection AS (
+					INSERT INTO network_client_connection (
+						client_id,
+						connection_id,
+						connect_time,
+						connection_host,
+						connection_service,
+						connection_block,
+						client_address_hash,
+						handler_id,
+						expected_latency_ms,
+						ip_version,
+						ip_family_intent,
+						extender_id
+					)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+					RETURNING client_id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+				UPDATE network_client
+				SET
+					has_connected = true,
+					price_tier = CASE
+						WHEN network_client.source_client_id IS NULL THEN $13::varchar(32)
+						ELSE network_client.price_tier
+					END
+				FROM connection
+				WHERE
+					network_client.client_id = connection.client_id AND (
+						network_client.has_connected IS NOT TRUE OR (
+							network_client.source_client_id IS NULL AND
+							network_client.price_tier IS DISTINCT FROM $13::varchar(32)
+						)
+					)
 			`,
 			clientId,
 			connectionId,
@@ -4470,13 +4555,13 @@ func ConnectNetworkClientWithIpFamily(
 			host,
 			service,
 			block,
-			clientIpHash[:],
-			clientPort,
+			addressHash,
 			handlerId,
 			expectedLatencyMillis,
 			ipVersion,
 			ipFamilyIntent,
 			extenderId,
+			priceTier,
 		))
 		providerWorkRetainSessionEventsInTx(ctx, tx, clientId)
 
@@ -4528,11 +4613,16 @@ func ConnectNetworkClientWithIpFamily(
 // handler stays alive, handler expiry never reaches the row; the handler's
 // connection reconcile retires it (RetireNetworkClientHandlerConnection).
 // Handler expiry retires the rows of a handler whose process ended.
+//
+// A disconnect deletes the connection's row, with its location, latency and
+// speed rows (deleteClosedConnectionsInTx): no closed connection is kept
+// (owner, 2026-12-10).
 func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error {
 	ctx = providerWorkSessionContext(ctx)
 	var disconnectErr error
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		disconnectErr = nil
 		var originalClientId *server.Id
 		if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			server.Raise(err)
@@ -4540,22 +4630,13 @@ func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error 
 		if originalClientId != nil {
 			providerWorkLockCurrentSessionMutationInTx(ctx, tx, *originalClientId)
 		}
-		disconnectTime := server.NowUtc()
-		tag, err := tx.Exec(
+		if deleteClosedConnectionsInTx(
 			ctx,
-			`
-				UPDATE network_client_connection
-				SET
-					connected = false,
-					disconnect_time = $2
-				WHERE
-					connection_id = $1
-			`,
-			connectionId,
-			disconnectTime,
-		)
-		server.Raise(err)
-		if tag.RowsAffected() != 1 {
+			tx,
+			`DELETE FROM network_client_connection WHERE connection_id = $1`,
+			[]any{connectionId},
+			[]server.Id{connectionId},
+		) != 1 {
 			disconnectErr = errors.New("Connection does not exist.")
 			return
 		}
@@ -4697,23 +4778,21 @@ func RetireNetworkClientHandlerConnection(
 			return
 		}
 		server.Raise(errors.Join(err, ctx.Err()))
-		tag := server.RaisePgResult(tx.Exec(
+		// the row is deleted, as a disconnect deletes it
+		// (deleteClosedConnectionsInTx); disconnectTime is no longer kept
+		if deleteClosedConnectionsInTx(
 			ctx,
+			tx,
 			`
-				UPDATE network_client_connection
-				SET
-					connected = false,
-					disconnect_time = $3
+				DELETE FROM network_client_connection
 				WHERE
 					connection_id = $1 AND
 					handler_id = $2 AND
 					connected
 			`,
-			connectionId,
-			handlerId,
-			disconnectTime.UTC(),
-		))
-		if tag.RowsAffected() == 0 {
+			[]any{connectionId, handlerId},
+			[]server.Id{connectionId},
+		) == 0 {
 			return
 		}
 		retired = true

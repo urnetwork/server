@@ -456,7 +456,8 @@ func TestInitialProductUpdatesAddOnlyUsersSubscribedWhenSent(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.SuppressNetworkMarketingInTx(tx, ctx, suppressed.networkId, "complained", server.NowUtc())
 		})
-		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: noMarketing.networkId, CreatedAt: server.NowUtc(), Email: true, Country: "IR"})
+		iranOutcomes, iranTier := model.MailOutcomesForCountry("IR")
+		model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: noMarketing.networkId, CreatedAt: server.NowUtc(), Email: true, Outcomes: iranOutcomes, PriceTier: iranTier})
 
 		clock := newFakeProductUpdatesSyncClock()
 		brevo := newBrevoInitialSyncFixture(t, clock)

@@ -489,7 +489,7 @@ The answer is `{exit, error}`:
 **How a device differs from a hosted proxy.**
 - Nothing confirms the exit through the device's tunnel, so its assignment stays `pending`. Every lane treats that as live, and the sweeper keeps the exit honest by the provider's liveness, its verdicts and the egress probe's key.
 - A device holds `auto` or `manual` only: `strict` needs the hosted device's gate.
-- Best available is fixed when the exit is set: the caller's country where best-available discovery draws from it first, and the US otherwise.
+- Best available is kept as itself, never as the caller's country (owner, 2026-12-10: a client that does not provide keeps no location). A set and a rotate, which the device asks, draw it in the caller's country where best-available discovery draws from it first, and the US otherwise, read from the live session. The sweeper, which no caller asks, redraws it in the country of the exit it replaces. `exit` names no `location_id` for best available. A set that asks best available again keeps the exit while it is in the country the set would draw in; a row kept before this, which holds the country as a `location_id`, is rewritten to best available by that set.
 - Each new exit (a first one, or a move to another location or class) counts toward the device's set limit: one per 10 s and 200 a day (`ClientExitSetMinInterval`, `ClientExitSetsPerDay`). Releasing and setting again therefore cannot cycle exits past the rotate limit.
 - The device's own changes release with `device_change` and `device_release`. Neither counts toward the replacement caps.
 

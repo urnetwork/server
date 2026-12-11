@@ -121,7 +121,8 @@ const (
 // less never refuses.
 //
 // KEYS[1] the short window's counter, KEYS[2] the long window's (one hash slot)
-// ARGV[1] short limit, ARGV[2] long limit, ARGV[3] short ttl ms, ARGV[4] long ttl ms
+// ARGV[1] short limit, ARGV[2] long limit, ARGV[3] and ARGV[4] the ms left in
+// the short and the long window
 var networkCreateSourceLimitScript = redis.NewScript(`
 local short_count = tonumber(redis.call('GET', KEYS[1]) or '0')
 local long_count = tonumber(redis.call('GET', KEYS[2]) or '0')
@@ -214,8 +215,11 @@ func checkNetworkCreateSourceLimit(
 			[]string{shortKey, longKey},
 			settings.ShortLimit,
 			settings.LongLimit,
-			settings.ShortWindow.Milliseconds(),
-			settings.LongWindow.Milliseconds(),
+			// each counter expires at the end of its window (owner,
+			// 2026-12-10: a counter keeps the hash in its name no longer than
+			// its window); it was kept a whole window past its last sign-up
+			max(shortEnd.Sub(now), time.Millisecond).Milliseconds(),
+			max(longEnd.Sub(now), time.Millisecond).Milliseconds(),
 		).Int64Slice()
 	})
 	if returnErr != nil {

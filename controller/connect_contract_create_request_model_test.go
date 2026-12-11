@@ -78,8 +78,8 @@ func TestCreateContractTwoRequestsForOneNeedKeepEscrowInvariants(t *testing.T) {
 				t.Fatalf("withIds=%t: two requests for one need made %d contracts, want two", withIds, len(signed))
 			}
 
-			for contractId, stored := range signed {
-				requireNetworkEscrowFunded(t, "a second operation's contract", f.networkEscrowState(t, contractId), f.windowNetworkId, MinContractTransferByteCount, stored.Priority)
+			for contractId := range signed {
+				requireNetworkEscrowFunded(t, "a second operation's contract", f.networkEscrowState(t, contractId), f.windowNetworkId, MinContractTransferByteCount)
 			}
 			if pending := model.GetOpenTransferByteCount(ctx, f.windowNetworkId); pending != 2*MinContractTransferByteCount {
 				t.Fatalf("withIds=%t: the payer's open contracts reserve %d bytes, want both, %d", withIds, pending, 2*MinContractTransferByteCount)

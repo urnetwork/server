@@ -70,7 +70,7 @@ func TestBuildOnboardingResultsRowsKeepsApiNetworksOutOfTheFunnel(t *testing.T) 
 	cohort := []*model.NetworkOnboarding{}
 	facts := map[server.Id]*onboarding.NetworkFacts{}
 	add := func(platform string, connectedAfter time.Duration) {
-		row := &model.NetworkOnboarding{NetworkId: server.NewId(), CreatedAt: cohortAt, Platform: platform, Locale: "en-US", Country: "US", Path: "b"}
+		row := &model.NetworkOnboarding{NetworkId: server.NewId(), CreatedAt: cohortAt, Platform: platform, Locale: "en-US", PriceTier: model.Pro().PriceTierForCountry("US").Name, Path: "b"}
 		cohort = append(cohort, row)
 		f := &onboarding.NetworkFacts{CohortAt: cohortAt, FirstEventAt: map[string]time.Time{}}
 		if 0 <= connectedAfter {
@@ -136,7 +136,7 @@ func TestBuildOnboardingResultsRowsCountsTheTriggeredExposure(t *testing.T) {
 	cohort := []*model.NetworkOnboarding{}
 	facts := map[server.Id]*onboarding.NetworkFacts{}
 	add := func(variant string, platform string, decided bool, purchaseStarted bool) {
-		row := &model.NetworkOnboarding{NetworkId: resultsFunnelTestNetworkIn(experiment, variant), CreatedAt: cohortAt, Email: true, Platform: platform, Locale: "en-US", Country: "US", Path: "b"}
+		row := &model.NetworkOnboarding{NetworkId: resultsFunnelTestNetworkIn(experiment, variant), CreatedAt: cohortAt, Email: true, Platform: platform, Locale: "en-US", PriceTier: model.Pro().PriceTierForCountry("US").Name, Path: "b"}
 		cohort = append(cohort, row)
 		f := &onboarding.NetworkFacts{CohortAt: cohortAt, FirstEventAt: map[string]time.Time{}}
 		if decided {

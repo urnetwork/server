@@ -2593,9 +2593,9 @@ read is unavailable. Do not export production identifiers, SQL text, or query ID
   independently proved zero-row warning/page alongside the coverage warning.
 - MECHANISM: PostgreSQL's generated active flag can remain true when Redis
   reservations leave a grant with zero available bytes. Adding that grant to
-  each positive-byte allocation writes an empty escrow row, refreshes its
-  Redis mirror, and contaminates the paid/unpaid priority blend. Numerous
-  exhausted grants turn each new contract into many useless index/WAL writes.
+  each positive-byte allocation writes an empty escrow row and refreshes its
+  Redis mirror. Numerous exhausted grants turn each new contract into many
+  useless index/WAL writes.
 - FALSE-POSITIVE QUALIFIERS: zero-byte anchors preserve valid legacy semantics
   and are explicitly excluded; legitimate splitting among positive grants
   does not trigger the signal. CPU usage is not a prerequisite or attribution.
@@ -2606,7 +2606,7 @@ read is unavailable. Do not export production identifiers, SQL text, or query ID
 - ACTION: inspect grant selection after reservation subtraction in
   `createTransferEscrowInTx`, including origin and companion creation. Skip
   exhausted grants for positive-byte requests and retain zero-byte anchors,
-  exact funding, paid priority, and mirror semantics. Use bounded statement
+  exact funding and mirror semantics. Use bounded statement
   call deltas and direct WAL/buffer waits as discriminators. Do not delete
   ledger rows, grant new balance, or restart the database to hide repeated work.
 - VERIFY: two complete fresh samples have zero empty rows on positive-byte
