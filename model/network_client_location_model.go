@@ -3922,13 +3922,11 @@ type FindLocationsArgs struct {
 	MaxDistanceFraction       float32 `json:"max_distance_fraction,omitempty"`
 	EnableMaxDistanceFraction bool    `json:"enable_max_distance_fraction,omitempty"`
 	RankMode                  string  `json:"rank_mode"`
-	// Lists only modern supply, the providers a find-providers2 request with
-	// RequireModernProvider draws from (locationSupply.listed): a location
-	// whose export counted no modern provider is left out, and a listed
-	// location's provider count and stability are its modern providers'. A
-	// client whose connections require end-to-end encryption sends it, so it
-	// is never offered a location it cannot connect to. Unset keeps the
-	// capability-blind list.
+	// Sent by a client whose connections require end-to-end encryption, for
+	// the list of modern supply. Every list has been that list since
+	// 2026-12-10, set or unset (locationSupply.listed), since every lookup
+	// answers only modern providers; the field is accepted and changes
+	// nothing.
 	RequireModernProvider bool `json:"require_modern_provider"`
 }
 
@@ -4767,6 +4765,7 @@ func loadInitialClientLocations(ctx context.Context) (initialClientLocations *In
 // One location's public supply, as its latest export's filter
 // (ClientFilter) counted it.
 type locationSupply struct {
+	// the stability of all its public providers, which no list publishes
 	stable bool
 	// whether the export counted the modern supply; false from an export
 	// before the count
@@ -4775,22 +4774,28 @@ type locationSupply struct {
 	modernStable  bool
 }
 
-// How a list publishes the location: whether at all, with which provider
-// count, and whether stable. A list that requires modern providers
-// (FindLocationsArgs.RequireModernProvider) publishes only modern supply,
-// so a client that connects only to modern providers is never offered a
-// location it cannot connect to. A filter written before the modern count
-// leaves that supply unknown, and the location is published as before: an
-// api that reads the filters ahead of the first export that counts lists
-// what it listed before, not nothing.
-func (self locationSupply) listed(requireModern bool, providerCount int) (listed bool, listedProviderCount int, stable bool) {
-	if requireModern && self.modernCounted {
-		return 0 < self.modernCount, self.modernCount, self.modernStable
+// How every location list publishes the location: whether at all, with which
+// provider count, and whether stable. Every list publishes only modern supply,
+// for every client, post-quantum on or off (owner, 2026-12-10: "Modern-only
+// list"), since every lookup answers only modern providers
+// (network_client_location_modern_rule.go): no client is offered a location
+// whose lookups answer no provider. A location is listed only when its latest
+// export counted a modern provider for it, with its modern providers' count
+// and the stability their weight decides; the same supply a lookup of the
+// location draws from (ClientScore.Modern). A filter from an export before
+// the modern count (2026-11-24) shows no modern supply and lists nothing;
+// every export since counts it.
+func (self locationSupply) listed() (listed bool, providerCount int, stable bool) {
+	if !self.modernCounted || self.modernCount <= 0 {
+		return false, 0, false
 	}
-	return true, providerCount, self.stable
+	return true, self.modernCount, self.modernStable
 }
 
-// a missing entry means the location has no providers
+// The stability of all the public providers of each location with any, as
+// its latest export's filter counted them, whether modern or not. A missing
+// entry means the location has no public providers. No location list reads
+// it: they publish modern supply only (locationSupply.listed).
 func loadLocationStables(
 	ctx context.Context,
 	locationIds []server.Id,
@@ -5019,7 +5024,8 @@ func FindProviderLocations(
 			if !ok {
 				continue
 			}
-			listed, providerCount, stable := supply.listed(findLocations.RequireModernProvider, clientLocation.ClientCount)
+			// modern supply only, whatever the request asked (locationSupply.listed)
+			listed, providerCount, stable := supply.listed()
 			if !listed {
 				continue
 			}
@@ -5056,8 +5062,8 @@ func FindProviderLocations(
 			indexMatches:     indexMatches,
 			locationMetadata: len(clientLocations) > 0,
 			// A false value is a positive count below the stability threshold.
-			// A list that requires modern providers and publishes none of the
-			// positive locations reads positive_filter_no_rendered_rows.
+			// A search whose positive locations have no modern provider, so
+			// none is listed, reads positive_filter_no_rendered_rows.
 			positiveFilter: len(locationSupplies) > 0,
 		}
 
@@ -5108,7 +5114,7 @@ func GetProviderLocations(
 
 	// An unavailable filter cannot be reported as an empty successful picker.
 	observation.enter("filters")
-	locationStables, err := loadLocationStables(
+	locationSupplies, err := loadLocationSupplies(
 		session.Ctx,
 		locationIds,
 		// user-facing listing: only surface locations that meet the bar
@@ -5119,8 +5125,8 @@ func GetProviderLocations(
 	if err != nil {
 		return nil, err
 	}
-	if locationStables == nil {
-		locationStables = map[server.Id]bool{}
+	if locationSupplies == nil {
+		locationSupplies = map[server.Id]locationSupply{}
 	}
 	observation.enter("format_result")
 
@@ -5128,22 +5134,28 @@ func GetProviderLocations(
 	locationGroupResults := []*LocationGroupResult{}
 
 	for _, clientLocation := range initialClientLocations.Locations {
-		stable, ok := locationStables[clientLocation.LocationId]
-		if ok {
-			locationResult := &LocationResult{
-				LocationId:        clientLocation.LocationId,
-				LocationType:      clientLocation.LocationType,
-				Name:              clientLocation.Name,
-				CityLocationId:    clientLocation.CityLocationId,
-				RegionLocationId:  clientLocation.RegionLocationId,
-				CountryLocationId: clientLocation.CountryLocationId,
-				CountryCode:       clientLocation.CountryCode,
-				ProviderCount:     clientLocation.ClientCount,
-				StrongPrivacy:     clientLocation.StrongPrivacy,
-				Stable:            stable,
-			}
-			locationResults = append(locationResults, locationResult)
+		supply, ok := locationSupplies[clientLocation.LocationId]
+		if !ok {
+			continue
 		}
+		// modern supply only, as every list publishes it (locationSupply.listed)
+		listed, providerCount, stable := supply.listed()
+		if !listed {
+			continue
+		}
+		locationResult := &LocationResult{
+			LocationId:        clientLocation.LocationId,
+			LocationType:      clientLocation.LocationType,
+			Name:              clientLocation.Name,
+			CityLocationId:    clientLocation.CityLocationId,
+			RegionLocationId:  clientLocation.RegionLocationId,
+			CountryLocationId: clientLocation.CountryLocationId,
+			CountryCode:       clientLocation.CountryCode,
+			ProviderCount:     providerCount,
+			StrongPrivacy:     clientLocation.StrongPrivacy,
+			Stable:            stable,
+		}
+		locationResults = append(locationResults, locationResult)
 	}
 	for _, clientLocationGroup := range initialClientLocations.LocationGroups {
 		locationGroupResult := &LocationGroupResult{
@@ -5568,13 +5580,13 @@ type ClientFilter struct {
 	NetReliabilityWeight float64
 	Index                int
 	// Of Count, the providers modern at the export's instant
-	// (ClientScore.Modern): the supply a require_modern_provider request draws
-	// from (FP2-MODERN.md).
+	// (ClientScore.Modern): the supply every lookup draws from, and the only
+	// supply the location lists publish (FP2-MODERN.md).
 	ModernCount                int
 	ModernNetReliabilityWeight float64
 	// Whether the export counted the modern supply. False from an export
-	// before the count: the location's modern supply is unknown, and a list
-	// that requires modern providers lists it as before.
+	// before the count: the location's modern supply is unknown, and no list
+	// publishes it.
 	ModernCounted bool
 }
 

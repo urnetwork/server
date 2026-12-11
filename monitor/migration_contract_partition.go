@@ -41,7 +41,9 @@ func isMigrationContractTable(table string) bool {
 // partitioned parents: the contract tables, provider_egress_health_history
 // (PARTITION-MAINTENANCE-PLAN.md C2) and audit_device_event
 // (PARTITION-CANDIDATES.md §7).
-var migrationPartitionableTablesSql = migrationQuotedTablesSql(append(append([]string{}, server.ContractPartitionTables...), migrationEgressHealthHistoryTable, "audit_device_event"))
+var migrationPartitionableTablesSql = migrationCatalogValue(func() string {
+	return migrationQuotedTablesSql(append(append([]string{}, server.ContractPartitionTables...), migrationEgressHealthHistoryTable, "audit_device_event"))
+})
 
 // pg_get_indexdef with its whitespace collapsed, for the index whose pg_class
 // row is indexRelation on the table named by the SQL expression tableName. A
@@ -58,7 +60,7 @@ func migrationIndexDefinitionSql(indexRelation string, tableName string) string 
 		       ELSE %[4]s END`,
 		indexRelation,
 		tableName,
-		migrationPartitionableTablesSql,
+		migrationPartitionableTablesSql(),
 		definition,
 	)
 }

@@ -32,6 +32,8 @@ const (
 var pgAutovacuumCancelProgram string
 
 // SIGNALS.md §2.4e observes records at WARN1 every fifteen minutes; harm remains unknown.
+// Disabled and not registered: PostgreSQL writes no jsonlog destination for it
+// to read (registry.go disabledSignals).
 func NewPgAutovacuumCancelSignal() Signal {
 	return &signalAdapter{number: "2.4e", key: "pg-autovacuum-cancel", name: "Observed PostgreSQL autovacuum cancellations", probe: pgAutovacuumCancelProbe{}}
 }

@@ -73,7 +73,8 @@ var (
 		_, err := model.GetBalanceCodeIdForPurchaseEventId(clientSession.Ctx, stripeCheckoutPurchaseEventId(sessionId, 0))
 		return err == nil, nil
 	}
-	stripeVerifyFulfillCheckoutFunc = stripeHandleCheckoutSessionCompleted
+	// the checkout.session.completed handler, with what it did
+	stripeVerifyFulfillCheckoutFunc = stripeFulfillCheckoutSession
 	// the billing country of the card the sheet attached, "" when Stripe
 	// cannot say: what setup_intent.succeeded finalizes the tier from
 	stripeVerifyPaymentMethodCountry = stripePaymentMethodCountry
@@ -233,6 +234,9 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	a trial whose card its bank declined, or that no
 //	  authorization could judge                               -> invalid, with error
 //	                                                             card_declined
+//	a data pack whose charge gave the money back (refunded in
+//	  full, or a dispute lost)                                -> invalid
+//	a data pack whose charge a dispute holds                  -> pending
 //	paid and this report landed the credit                    -> credited
 //	paid and the credit was there (webhook, reconcile, report)-> already_credited
 //	Stripe api or database failure                            -> error (non-2xx, retry)
@@ -361,8 +365,17 @@ func verifyStripeCheckoutSession(
 		if created := time.Unix(checkoutSession.Created, 0); checkoutSession.Created <= 0 || settings.CheckoutMaxAge < stripeVerifyNowFunc().Sub(created) {
 			return NewVerifyStorePurchaseInvalid(), nil
 		}
-		if _, err := stripeVerifyFulfillCheckoutFunc(checkoutSession.completedObject(), clientSession); err != nil {
+		fulfilment, err := stripeVerifyFulfillCheckoutFunc(checkoutSession.completedObject(), clientSession)
+		if err != nil {
 			return nil, err
+		}
+		switch fulfilment {
+		case stripeCheckoutFulfilmentRefused:
+			// its charge gave the money back: never fulfilled
+			return NewVerifyStorePurchaseInvalid(), nil
+		case stripeCheckoutFulfilmentWaiting, stripeCheckoutFulfilmentUnpaid:
+			// a dispute holds the money, or the payment has not cleared
+			return verifyStatusResult(VerifyPurchaseStatusPending), nil
 		}
 		return verifyStatusResult(VerifyPurchaseStatusCredited), nil
 

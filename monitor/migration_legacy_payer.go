@@ -17,8 +17,9 @@ const legacySettlementPayerGuardBody = `
 
 // Ordinary stored UUIDs have no default; generated or required keys would
 // change rolling-writer behavior. Each later index has its own published gate.
-var legacySettlementPayerArtifactQueries = []string{
-	`(EXISTS (
+var legacySettlementPayerArtifactQueries = migrationCatalogValue(func() []string {
+	return []string{
+		`(EXISTS (
  SELECT 1 FROM pg_attribute a
  WHERE a.attrelid=to_regclass('public.legacy_settlement_intent')
  AND a.attname='payer_network_id' AND a.attnum>0 AND NOT a.attisdropped
@@ -26,9 +27,10 @@ var legacySettlementPayerArtifactQueries = []string{
  AND a.attgenerated='' AND a.attidentity=''
  AND NOT EXISTS(SELECT 1 FROM pg_attrdef d WHERE d.adrelid=a.attrelid AND d.adnum=a.attnum)
 ) AND ` + financialGuardArtifact("legacy_settlement_intent", "legacy_settlement_intent_assign_payer",
-		"assign_legacy_settlement_intent_payer", legacySettlementPayerGuardBody, 7) + `)`,
-	migrationFp2Index("legacy_settlement_intent", "legacy_settlement_intent_payer_due",
-		"shard, payer_network_id, next_attempt_time, contract_id", "(payer_network_id IS NOT NULL)", false),
-	migrationFp2Index("legacy_settlement_intent", "legacy_settlement_intent_payer_missing",
-		"shard, contract_id", "(payer_network_id IS NULL)", false),
-}
+			"assign_legacy_settlement_intent_payer", legacySettlementPayerGuardBody, 7) + `)`,
+		migrationFp2Index("legacy_settlement_intent", "legacy_settlement_intent_payer_due",
+			"shard, payer_network_id, next_attempt_time, contract_id", "(payer_network_id IS NOT NULL)", false),
+		migrationFp2Index("legacy_settlement_intent", "legacy_settlement_intent_payer_missing",
+			"shard, contract_id", "(payer_network_id IS NULL)", false),
+	}
+})

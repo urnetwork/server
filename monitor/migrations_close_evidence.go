@@ -42,25 +42,37 @@ func contractCloseInventoryArtifact(original string) string {
 }
 
 // the published v767 form of the index that 825 drops
-var contractCloseEvidenceContractIndexArtifact = financialIndexArtifact("contract_close_report_evidence", "contract_close_report_evidence_contract", "contract_id, party, accepted_at, report_id")
+var contractCloseEvidenceContractIndexArtifact = migrationCatalogValue(func() string {
+	return financialIndexArtifact("contract_close_report_evidence", "contract_close_report_evidence_contract", "contract_id, party, accepted_at, report_id")
+})
 
-var contractCloseEvidenceArtifactQuery = contractCloseEvidenceArtifact(contractCloseEvidenceContractIndexArtifact)
+var contractCloseEvidenceArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseEvidenceArtifact(contractCloseEvidenceContractIndexArtifact())
+})
 
-var contractCloseOriginalArtifactQuery = contractCloseOriginalArtifact(contractCloseEvidenceArtifactQuery)
+var contractCloseOriginalArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseOriginalArtifact(contractCloseEvidenceArtifactQuery())
+})
 
-var contractCloseInventoryArtifactQuery = contractCloseInventoryArtifact(contractCloseOriginalArtifactQuery)
+var contractCloseInventoryArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseInventoryArtifact(contractCloseOriginalArtifactQuery())
+})
 
 // The complete 767-769 evidence chain once 825 has dropped the contract index.
-var contractCloseEvidenceChainWithoutContractIndexArtifactQuery = contractCloseInventoryArtifact(
-	contractCloseOriginalArtifact(contractCloseEvidenceArtifact(
-		migrationIndexRemoved("contract_close_report_evidence", "contract_close_report_evidence_contract"))))
+var contractCloseEvidenceChainWithoutContractIndexArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseInventoryArtifact(
+		contractCloseOriginalArtifact(contractCloseEvidenceArtifact(
+			migrationIndexRemoved("contract_close_report_evidence", "contract_close_report_evidence_contract"))))
+})
 
 // 857 admits age-bounded retention deletes in the guard; the 825 custody is
 // otherwise unchanged.
-var contractCloseEvidenceRetentionArtifactQuery = contractCloseInventoryArtifact(
-	contractCloseOriginalArtifact(contractCloseEvidenceArtifactWithGuard(
-		migrationIndexRemoved("contract_close_report_evidence", "contract_close_report_evidence_contract"),
-		server.ContractCloseEvidenceRetentionGuardBodySql())))
+var contractCloseEvidenceRetentionArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseInventoryArtifact(
+		contractCloseOriginalArtifact(contractCloseEvidenceArtifactWithGuard(
+			migrationIndexRemoved("contract_close_report_evidence", "contract_close_report_evidence_contract"),
+			server.ContractCloseEvidenceRetentionGuardBodySql())))
+})
 
 // The version of the migration whose guard also admits moves between the
 // evidence partitions. It is found by its SQL, so the contract follows the
@@ -75,7 +87,9 @@ var contractCloseEvidenceMoveGuardMigrationVersion = server.ContractCloseEvidenc
 // has its copy; every leaf carries the row guard's clone and its own TRUNCATE
 // guard; no foreign key exists on the parent or a leaf; and the only unique
 // indexes are the key and, on the leaves, its attached copies.
-var contractCloseEvidenceMoveArtifactQuery = contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceMoveGuardBodySql())
+var contractCloseEvidenceMoveArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceMoveGuardBodySql())
+})
 
 // The version of the migration whose guard keeps retention deletes to the
 // shortest contract horizon, 35 days (owner, 2026-11-01), found by its SQL.
@@ -83,7 +97,9 @@ var contractCloseEvidenceHorizonGuardMigrationVersion = server.ContractCloseEvid
 
 // The horizon guard replaces only the guard body and republishes the custody
 // of the move guard in either layout.
-var contractCloseEvidenceHorizonArtifactQuery = contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceHorizonGuardBodySql())
+var contractCloseEvidenceHorizonArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceHorizonGuardBodySql())
+})
 
 // The version of the migration whose guard keeps retention deletes to the
 // evidence's own window, 7 days (owner, 2026-11-23), found by its SQL.
@@ -91,7 +107,9 @@ var contractCloseEvidenceWindowGuardMigrationVersion = server.ContractCloseEvide
 
 // The window guard replaces only the guard body and republishes the custody
 // of the horizon guard in either layout.
-var contractCloseEvidenceWindowArtifactQuery = contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceWindowGuardBodySql())
+var contractCloseEvidenceWindowArtifactQuery = migrationCatalogValue(func() string {
+	return contractCloseEvidencePartitionedCustodyArtifact(server.ContractCloseEvidenceWindowGuardBodySql())
+})
 
 // The evidence custody in either layout with guardBody as both guards' body.
 func contractCloseEvidencePartitionedCustodyArtifact(guardBody string) string {

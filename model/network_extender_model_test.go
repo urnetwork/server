@@ -1035,7 +1035,7 @@ func TestCountActiveNetworkExtenders(t *testing.T) {
 func TestGetActiveNetworkExtenderDnsAddressesExcludesTheInactive(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		connect.AssertEqual(t, len(GetActiveNetworkExtenderDnsAddresses(ctx)), 0)
+		connect.AssertEqual(t, len(GetActiveNetworkExtenderDnsAddresses(ctx, server.NowUtc())), 0)
 
 		create := func(index int, countryCode string, active bool, addresses ...*NetworkExtenderAddress) {
 			Testing_CreateNetworkExtender(
@@ -1072,7 +1072,7 @@ func TestGetActiveNetworkExtenderDnsAddressesExcludesTheInactive(t *testing.T) {
 		// revoked, so neither family is published
 		create(3, "fr", false, address(4, "198.51.100.3", true))
 
-		addresses := GetActiveNetworkExtenderDnsAddresses(ctx)
+		addresses := GetActiveNetworkExtenderDnsAddresses(ctx, server.NowUtc())
 		connect.AssertEqual(t, len(addresses), 3)
 		countryIps := map[string][]string{}
 		for _, address := range addresses {
@@ -1082,6 +1082,107 @@ func TestGetActiveNetworkExtenderDnsAddressesExcludesTheInactive(t *testing.T) {
 			"de": {"198.51.100.1", "2001:db8:2::1"},
 			"jp": {"2001:db8:2::2"},
 		})
+	})
+}
+
+// The geo dns reader marks the addresses a sample takes only once the stable
+// ones cannot fill it (ExtenderSampleSettings.StableTimeout): an identity
+// created after stableBefore, one with a revocation queued after it -- withdrawn
+// and back, whether or not the revocation has been published -- and an address
+// that failed its latest probe. An identity revoked before the cutoff, and the
+// records the drip queues, leave an extender stable; so does a probe failure on
+// its other family.
+func TestGetActiveNetworkExtenderDnsAddressesMarksTheUnstable(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		stableBefore := now.Add(-24 * time.Hour)
+
+		create := func(index int, createTime time.Time, failures ...int) server.Id {
+			extenderId := server.NewId()
+			addresses := []*NetworkExtenderAddress{}
+			for i, ip := range []string{fmt.Sprintf("198.51.100.%d", index), fmt.Sprintf("2001:db8:5::%x", index)} {
+				address := &NetworkExtenderAddress{
+					IpVersion:    4 + 2*i,
+					Ip:           netip.MustParseAddr(ip),
+					Carriers:     []string{connect.ExtenderCarrierTcp},
+					ActivateTime: now,
+					Active:       true,
+				}
+				if i < len(failures) {
+					address.ConsecutiveProbeFailures = failures[i]
+				}
+				addresses = append(addresses, address)
+			}
+			Testing_CreateNetworkExtender(
+				ctx,
+				&NetworkExtender{
+					ExtenderId:  extenderId,
+					NetworkId:   server.NewId(),
+					ClientId:    server.NewId(),
+					PublicKey:   []byte(fmt.Sprintf("extender-public-key-stability-%03d", index)),
+					CreateTime:  createTime,
+					TcpPort:     443,
+					UdpPort:     443,
+					DnsPort:     53,
+					DnsTld:      connect.DefaultExtenderDnsTld,
+					CountryCode: "de",
+					Active:      true,
+				},
+				addresses,
+			)
+			return extenderId
+		}
+		sign, _ := testRecordSigner()
+		revoke := func(extenderId server.Id, revokeTime time.Time, published bool) {
+			Testing_AddNetworkExtenderRevocation(ctx, extenderId, revokeTime)
+			if !published {
+				return
+			}
+			for _, publish := range Testing_GetNetworkExtenderPublishes(ctx) {
+				if publish.ExtenderId == extenderId && publish.Kind == NetworkExtenderPublishKindRevocation {
+					MarkExtenderPublishPublished(ctx, publish.PublishId)
+				}
+			}
+		}
+
+		old := create(1, now.Add(-72*time.Hour))
+		// a record the drip queued is no revocation
+		connect.AssertEqual(t, PublishNetworkExtenderRecord(ctx, old, sign), true)
+		fresh := create(2, now.Add(-20*time.Minute))
+		boundary := create(3, stableBefore)
+		withdrawnQueued := create(4, now.Add(-72*time.Hour))
+		revoke(withdrawnQueued, now.Add(-time.Hour), false)
+		withdrawnPublished := create(5, now.Add(-72*time.Hour))
+		revoke(withdrawnPublished, now.Add(-2*time.Hour), true)
+		withdrawnLongAgo := create(6, now.Add(-72*time.Hour))
+		revoke(withdrawnLongAgo, now.Add(-30*time.Hour), true)
+		failing := create(7, now.Add(-72*time.Hour), 2, 0)
+
+		unstable := map[server.Id]map[int]bool{}
+		createTimes := map[server.Id]time.Time{}
+		for _, address := range GetActiveNetworkExtenderDnsAddresses(ctx, stableBefore) {
+			if _, ok := unstable[address.ExtenderId]; !ok {
+				unstable[address.ExtenderId] = map[int]bool{}
+			}
+			unstable[address.ExtenderId][address.IpVersion] = address.Unstable
+			createTimes[address.ExtenderId] = address.CreateTime
+		}
+		both := func(value bool) map[int]bool {
+			return map[int]bool{4: value, 6: value}
+		}
+		connect.AssertEqual(t, unstable, map[server.Id]map[int]bool{
+			old:                both(false),
+			fresh:              both(true),
+			boundary:           both(false),
+			withdrawnQueued:    both(true),
+			withdrawnPublished: both(true),
+			withdrawnLongAgo:   both(false),
+			failing:            {4: true, 6: false},
+		})
+		if !createTimes[fresh].Equal(now.Add(-20*time.Minute)) || !createTimes[old].Equal(now.Add(-72*time.Hour)) {
+			t.Fatalf("the reader's create times %v are not the identities'", createTimes)
+		}
 	})
 }
 

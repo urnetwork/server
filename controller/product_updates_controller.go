@@ -110,12 +110,13 @@ func brevoHeader(header http.Header) {
 	header.Add("api-key", brevoApiKey())
 }
 
+// An email as a log line may name it: its keyed hash, the token the process's
+// log scrubber gives the address (server.ProcessLogIdHasher), so its lines can
+// still be found by the address. The first and last characters of the mailbox
+// and the whole domain, which this used to keep, identify a person on a
+// domain of their own.
 func maskEmail(userEmail string) string {
-	user, host, ok := strings.Cut(userEmail, "@")
-	if !ok {
-		return server.MaskValue(userEmail)
-	}
-	return fmt.Sprintf("%s@%s", server.MaskValue(user), host)
+	return server.ProcessLogIdHasher().HashEmail(userEmail, server.NowUtc())
 }
 
 /*
@@ -809,6 +810,10 @@ func mirrorProductUpdatesNetworkAdmins(ctx context.Context, pacer *productUpdate
 }
 
 type RemoveProductUpdatesArgs struct {
+	// keeps the arguments out of task logs (task.ArgumentsForLog): the user
+	// auth is an email or a phone number (owner 2026-12-08: "logs should not
+	// include unhashed ids")
+	Private  bool   `json:"_private_task_arguments,omitempty"`
 	UserAuth string `json:"user_auth"`
 }
 
@@ -820,6 +825,7 @@ func ScheduleRemoveProductUpdates(clientSession *session.ClientSession, userAuth
 		tx,
 		RemoveProductUpdates,
 		&RemoveProductUpdatesArgs{
+			Private:  true,
 			UserAuth: userAuth,
 		},
 		clientSession,

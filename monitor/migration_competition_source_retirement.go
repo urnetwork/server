@@ -8,22 +8,22 @@ import "github.com/urnetwork/server"
 // v858 retired operator-proxy from production's source requirement: the source
 // graph and source authorization count the same ten git refs in both modes
 // (server.competitionSourceRetirementMigration).
-var competitionMigration858ArtifactQuery = func() string {
+var competitionMigration858ArtifactQuery = migrationCatalogValue(func() string {
 	sourceGraphValid, sourceAuthorized := server.CompetitionSourceRetirementBodiesSql()
 	_, roundInsertGuard, winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard := server.CompetitionWinnerReviewBodiesSql()
 	return competitionV2SourceGuardsArtifactQuery(sourceGraphValid, sourceAuthorized, roundInsertGuard,
 		winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard)
-}()
+})
 
 // v859 binds a scheduled round's opening to the time its intent announced
 // (server.competitionScheduledOpeningMigration); it re-creates the winner
 // guards from v855's text unchanged.
-var competitionMigration859ArtifactQuery = func() string {
+var competitionMigration859ArtifactQuery = migrationCatalogValue(func() string {
 	sourceGraphValid, sourceAuthorized := server.CompetitionSourceRetirementBodiesSql()
 	_, _, winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard := server.CompetitionWinnerReviewBodiesSql()
 	return competitionV2SourceGuardsArtifactQuery(sourceGraphValid, sourceAuthorized, server.CompetitionScheduledOpeningRoundGuardBodySql(),
 		winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard)
-}()
+})
 
 // The v855 guard set with the given bodies (competitionMigration855ArtifactQuery
 // keeps its published text byte for byte).

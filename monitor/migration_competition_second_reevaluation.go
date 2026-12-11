@@ -10,10 +10,10 @@ import (
 
 // The current owner carries complete predecessor bodies; no retired predicate
 // or generic successor walker can waive old or new catalog drift.
-var competitionSecondRecoveryMigrationContract = func() snMainnetMigrationContract {
+var competitionSecondRecoveryMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	old := server.CompetitionOperatorRequestedPatchRetryBodiesSql()
 	bodies := server.CompetitionSecondRecoveryBodiesSql()
-	query := competitionOperatorRequestedPatchRetryMigrationContract.query
+	query := competitionOperatorRequestedPatchRetryMigrationContract().query
 	for _, replacement := range []struct{ previous, next string }{
 		{previous: old.Immutable, next: bodies.Immutable},
 		{previous: old.Executor, next: bodies.Executor},
@@ -65,4 +65,4 @@ var competitionSecondRecoveryMigrationContract = func() snMainnetMigrationContra
 		snMainnetMigrationTrigger("competition_job_second_reevaluation", "competition_job_second_reevaluation_append_only", "competition_append_only_guard", 27),
 		snMainnetMigrationTrigger("competition_job_second_reevaluation", "competition_job_second_reevaluation_insert", "competition_second_recovery_insert_guard", 7),
 		migrationCompetitionDeferredTrigger("competition_job_second_reevaluation", "competition_job_second_reevaluation_atomic", "competition_second_recovery_commit_guard", 5))
-}()
+})

@@ -163,8 +163,10 @@ func solanaReconcileCredentialsPresent() bool {
 
 var solanaReconcileHasCredentials = solanaReconcileCredentialsPresent
 
-// The x402 leg reads only our own settled_not_granted events and retries the
-// grant locally; it needs no store credentials, so it always runs.
+// The x402 leg reads only our own settled_not_granted and settlement_pending
+// events, retries the grant locally, and reads a pending settlement's
+// transaction through the crypto rails' chain sources (x402_chain.go); it
+// needs no store credentials, so it always runs.
 var x402ReconcileHasCredentials = func() bool {
 	return true
 }
@@ -309,9 +311,8 @@ func appleGetSubscriptionStatuses(
 }
 
 // appleServerApiAuthHeaderFunc signs the ES256 client JWT the App Store
-// Server API requires. Mirrors playAuthHeaderFunc: on signing failure the
-// header is simply absent and Apple answers 401, which surfaces as an error
-// event. Replaceable by tests.
+// Server API requires. On signing failure the header is simply absent and
+// Apple answers 401, which surfaces as an error event. Replaceable by tests.
 var appleServerApiAuthHeaderFunc = func(ctx context.Context, header http.Header) {
 	creds := appleReconcileCredentialsFunc()
 	if creds == nil {
@@ -554,6 +555,43 @@ type stripeReconcileInvoiceList struct {
 	HasMore bool                        `json:"has_more"`
 }
 
+// The Stripe event type of a paid invoice, as the webhook and GET /v1/events
+// name it.
+const stripeEventTypeInvoicePaid = "invoice.paid"
+
+// An invoice.paid event as GET /v1/events lists it: data.object is the
+// invoice as it was when paid.
+type stripeReconcileInvoicePaidEvent struct {
+	Id   string `json:"id"`
+	Type string `json:"type"`
+	Data *struct {
+		Object *StripeEventInvoiceObject `json:"object"`
+	} `json:"data"`
+}
+
+type stripeReconcileInvoicePaidEventList struct {
+	Data    []*stripeReconcileInvoicePaidEvent `json:"data"`
+	HasMore bool                               `json:"has_more"`
+}
+
+// The invoice of an invoice.paid event when it was made before passSince, so
+// the listing of the paid invoices made since passSince does not show it; nil
+// for any other event. An invoice that names no creation time is returned:
+// reading a credited invoice again costs only its ledger read.
+func (self *stripeReconcileInvoicePaidEvent) lateInvoice(passSince time.Time) *StripeEventInvoiceObject {
+	if self.Type != stripeEventTypeInvoicePaid || self.Data == nil || self.Data.Object == nil {
+		return nil
+	}
+	invoice := self.Data.Object
+	if invoice.Id == "" {
+		return nil
+	}
+	if 0 < invoice.Created && passSince.Unix() <= invoice.Created {
+		return nil
+	}
+	return invoice
+}
+
 // ----- solana (Helius RPC) -----
 
 // solanaRpcUrlFunc returns the Helius RPC endpoint (with the api key from
@@ -605,8 +643,9 @@ type PaymentReconcileRunOptions struct {
 	// DefaultPaymentReconcileSettings.
 	Settings *PaymentReconcileSettings
 
-	// the clock the run's time budget is read on; nil reads server.NowUtc.
-	// Set only by tests.
+	// the clock the run's start (its now) and its time budget are read on;
+	// nil reads server.NowUtc. Set only by tests, to run hourly runs back to
+	// back.
 	clock func() time.Time
 }
 
@@ -633,9 +672,14 @@ type PaymentReconcileStoreResult struct {
 	GiftCheckoutErrors int `json:"gift_checkout_errors,omitempty"`
 	// Play data plans whose missing renewal poll was scheduled again
 	// (poll_rearmed, or would_rearm_poll in a dry run)
-	PollsRearmed    int  `json:"polls_rearmed,omitempty"`
-	Skipped         bool `json:"skipped,omitempty"`
-	BudgetExhausted bool `json:"budget_exhausted,omitempty"`
+	PollsRearmed int `json:"polls_rearmed,omitempty"`
+	// won Stripe disputes whose close the webhook missed, processed by the
+	// won-dispute pass (payment_reconcile_stripe_dispute_won.go), and those of
+	// them whose clawback's take came back
+	DisputesWon      int  `json:"disputes_won,omitempty"`
+	DisputesRestored int  `json:"disputes_restored,omitempty"`
+	Skipped          bool `json:"skipped,omitempty"`
+	BudgetExhausted  bool `json:"budget_exhausted,omitempty"`
 }
 
 type PaymentReconcileRunResult struct {
@@ -783,30 +827,51 @@ func (self *paymentReconcileRun) record(
 }
 
 // recordCreditUnfulfillable is the narrow exception to record's best-effort
-// contract. This event is the only durable handle for a paid invoice whose
-// destination is deleted or unresolved. If it is not persisted, count a store
-// error so the watermark stays fixed and the ordinary overlap retries it.
-// Completed credits/ends/metadata repairs retain their existing best-effort
-// audit behavior: their durable business writes must not be re-executed merely
-// because the secondary audit insert failed.
+// contract, for the x402 leg, whose record resolves the settled_not_granted
+// event it was written for, so each payment is recorded once. This event is
+// the only durable handle for a paid purchase whose destination is deleted or
+// unresolved. If it is not persisted, count a store error so the watermark
+// stays fixed and the next run retries it. Completed credits/ends/metadata
+// repairs retain their existing best-effort audit behavior: their durable
+// business writes must not be re-executed merely because the secondary audit
+// insert failed.
 func (self *paymentReconcileRun) recordCreditUnfulfillable(store string, evidence string, reason string) {
-	self.recordCreditUnfulfillableDetails(store, evidence, map[string]any{"reason": reason})
-}
-
-// recordCreditUnfulfillableDetails is recordCreditUnfulfillable with the
-// store identities support needs to place the payment (details must carry
-// "reason").
-func (self *paymentReconcileRun) recordCreditUnfulfillableDetails(store string, evidence string, details map[string]any) {
-	details["leg"] = "credit"
 	if !self.record(
 		store,
 		model.PaymentReconcileActionCreditUnfulfillable,
 		nil,
 		evidence,
-		details,
+		map[string]any{"reason": reason, "leg": "credit"},
 	) {
 		self.countStoreError(store)
 	}
+}
+
+// recordStripeCreditUnfulfillable records a paid Stripe invoice the credit
+// leg cannot credit (details must carry "reason": destination_deleted,
+// destination_unresolved, or credit_error once its bounded retry is spent),
+// with the store identities support needs to place the payment. It is a
+// disposition, written once per invoice like recordCreditUnfulfillableOnce:
+// a later pass that lists the invoice again (the listing's overlap) adds
+// nothing. Before, every pass that listed it wrote another row.
+//
+// It is the narrow exception to record's best-effort contract: the event is
+// the only durable handle for the payment, so a write that fails counts a
+// store error, the watermark stays fixed and the next pass writes it.
+// Completed credits, ends and metadata repairs keep their best-effort audit:
+// their durable business writes must not be re-executed merely because the
+// secondary audit insert failed. A dry run writes its dry_run row on every
+// pass, and counts the same error when that write fails.
+func (self *paymentReconcileRun) recordStripeCreditUnfulfillable(evidence string, details map[string]any) {
+	store := model.SubscriptionMarketStripe
+	details["leg"] = "credit"
+	if self.dryRun {
+		if !self.record(store, model.PaymentReconcileActionCreditUnfulfillable, nil, evidence, details) {
+			self.countStoreError(store)
+		}
+		return
+	}
+	self.recordOnce(store, model.PaymentReconcileActionCreditUnfulfillable, nil, evidence, details)
 }
 
 var addPaymentReconciliationEventOnce = model.AddPaymentReconciliationEventOnceInConn
@@ -828,19 +893,21 @@ func (self *paymentReconcileRun) recordCreditUnfulfillableOnce(
 }
 
 // recordOnce writes a terminal disposition (credit_unfulfillable,
-// unknown_to_store) once per store object: later runs that see the same
-// object add nothing. A dry run writes its dry_run row like every dry-run
-// event.
+// unknown_to_store, a Bitcoin credit that left the chain) once per store
+// object: later runs that see the same object add nothing. A dry run writes
+// its dry_run row like every dry-run event. recorded = false when the row
+// could not be written (a store error, so the next run writes it); a caller
+// that moves the object out of later runs' sight does so only once it is
+// recorded.
 func (self *paymentReconcileRun) recordOnce(
 	store string,
 	action string,
 	networkId *server.Id,
 	evidence string,
 	details map[string]any,
-) {
+) (recorded bool) {
 	if self.dryRun {
-		self.record(store, action, networkId, evidence, details)
-		return
+		return self.record(store, action, networkId, evidence, details)
 	}
 	if _, err := addPaymentReconciliationEventOnce(self.connOwner, self.clientSession.Ctx, &model.PaymentReconciliationEvent{
 		RunId:     self.runId,
@@ -854,34 +921,107 @@ func (self *paymentReconcileRun) recordOnce(
 		// run shows it and the next run writes it
 		glog.Errorf("[reconcile]could not record %s/%s event: %s\n", store, action, err)
 		self.countStoreError(store)
+		return false
 	}
+	return true
 }
 
-// Terminal destination exceptions retain durable disposition evidence. All
-// provider, schema, and local persistence failures continue to block progress.
+// The reason of a Stripe invoice's credit errors, which spend its bounded
+// retry, and of the credit_unfulfillable disposition the retry ends in
+// (stripeCreditErrorRetrySpent).
+const stripeCreditErrorReason = "credit_error"
+
+// Terminal destination exceptions retain durable disposition evidence, once
+// per invoice. Every other failure (provider, schema, local persistence, a
+// malformed or conflicting destination) is an error that holds the
+// watermark, so the next pass retries the invoice, until the invoice's
+// bounded retry is spent (stripeCreditErrorRetrySpent).
 func (self *paymentReconcileRun) recordStripeCreditError(invoice *StripeEventInvoiceObject, err error) {
 	evidence := invoice.Id
 	var unresolved *stripeInvoiceDestinationUnresolvedError
 	switch {
 	case errors.Is(err, model.ErrPaymentNetworkNotFound):
-		self.recordCreditUnfulfillable(model.SubscriptionMarketStripe, evidence, "destination_deleted")
+		self.recordStripeCreditUnfulfillable(evidence, map[string]any{"reason": "destination_deleted"})
 	case errors.As(err, &unresolved):
 		// a paid invoice that names no network (S11: no customer-email guess)
 		details := unresolved.details()
 		details["amount_total"] = invoice.Total
 		details["currency"] = invoice.Currency
-		self.recordCreditUnfulfillableDetails(model.SubscriptionMarketStripe, evidence, details)
+		self.recordStripeCreditUnfulfillable(evidence, details)
 	case errors.Is(err, errStripeInvoiceDestinationUnresolved):
-		self.recordCreditUnfulfillable(model.SubscriptionMarketStripe, evidence, "destination_unresolved")
+		self.recordStripeCreditUnfulfillable(evidence, map[string]any{"reason": "destination_unresolved"})
 	default:
+		details := map[string]any{
+			"error":  err.Error(),
+			"leg":    "credit",
+			"reason": stripeCreditErrorReason,
+		}
+		if self.stripeCreditErrorRetrySpent(invoice, details) {
+			return
+		}
 		self.record(
 			model.SubscriptionMarketStripe,
 			model.PaymentReconcileActionError,
 			nil,
 			evidence,
-			map[string]any{"error": err.Error(), "leg": "credit"},
+			details,
 		)
 	}
+}
+
+// stripeCreditErrorRetrySpent applies the bounded retry to a paid invoice whose
+// credit failed with an error (details: the error event's), as appleUnknownToStore
+// does to an App Store renewal the store does not know. Within the retry
+// (PaymentReconcileSettings.StripeCreditErrorRetryRuns runs within
+// StripeCreditErrorRetryLookback) it returns false, and the caller records the
+// error, which holds the watermark: the next pass lists the invoice again, so a
+// failure that clears is credited as usual. On the run that spends the last
+// retry, and on every run once the invoice's disposition is recorded, it
+// records credit_unfulfillable (credit_error, with the last error) once and
+// returns true: the invoice is no longer a store error, and the watermark
+// moves past it.
+//
+// Before, an invoice whose credit failed on every pass, such as one whose
+// subscription names a malformed network id or whose checkout sessions name
+// two networks, held the watermark forever: every later pass listed a longer
+// window, and the store's errors never cleared. A credit_unfulfillable
+// already recorded for the invoice, for any reason, is its disposition.
+// Nothing is credited from it; support credits the invoice once its
+// destination is fixed (the invoice.paid webhook resent from Stripe).
+func (self *paymentReconcileRun) stripeCreditErrorRetrySpent(
+	invoice *StripeEventInvoiceObject,
+	details map[string]any,
+) bool {
+	settings := self.runSettings()
+	// the runs that spent the retry: within the lookback, or all of them
+	since := time.Time{}
+	if 0 < settings.StripeCreditErrorRetryLookback {
+		since = self.now.Add(-settings.StripeCreditErrorRetryLookback)
+	}
+	recorded, errorRuns := model.GetPaymentReconcileRetryInConn(
+		self.connOwner,
+		self.clientSession.Ctx,
+		model.SubscriptionMarketStripe,
+		invoice.Id,
+		model.PaymentReconcileActionCreditUnfulfillable,
+		stripeCreditErrorReason,
+		since,
+	)
+	// this run's failure is one more attempt
+	if !recorded && errorRuns+1 < settings.StripeCreditErrorRetryRuns {
+		return false
+	}
+	if !recorded {
+		disposition := map[string]any{
+			"reason":       stripeCreditErrorReason,
+			"error":        details["error"],
+			"error_runs":   errorRuns + 1,
+			"amount_total": invoice.Total,
+			"currency":     invoice.Currency,
+		}
+		self.recordStripeCreditUnfulfillable(invoice.Id, disposition)
+	}
+	return true
 }
 
 // spend takes one unit of the current leg's API budget. false means the budget
@@ -1186,11 +1326,15 @@ func runPaymentReconciliation(
 	clientSession *session.ClientSession,
 	options *PaymentReconcileRunOptions,
 ) *PaymentReconcileRunResult {
+	now := server.NowUtc()
+	if options.clock != nil {
+		now = options.clock()
+	}
 	run := &paymentReconcileRun{
 		clientSession:                        clientSession,
 		connOwner:                            connOwner,
 		runId:                                server.NewId(),
-		now:                                  server.NowUtc(),
+		now:                                  now,
 		dryRun:                               options.DryRun,
 		solanaReceiverSweepSettings:          options.SolanaReceiverSweepSettings,
 		solanaUnfulfilledAmountMatchSettings: options.SolanaUnfulfilledAmountMatchSettings,
@@ -1340,6 +1484,18 @@ func runPaymentReconciliation(
 //
 //	paid subscription invoice since watermark, not in stripe_invoice ledger -> credit
 //	    (through stripeHandleInvoicePaid, gated by the ledger)
+//	invoice made before the watermark and paid since (its invoice.paid
+//	    event), not in the ledger                                              -> credit
+//	    (the same path; a Smart Retry, a bank debit, a manual payment)
+//	its payment refunded in full, or disputed with the funds withdrawn,
+//	    before the credit (refund_unmatched in the stripe_refund ledger)       -> nothing
+//	    the credit is withheld, recorded once (credit_withheld); a partial
+//	    refund credits
+//	deleted or unresolved destination                                         -> nothing
+//	    recorded once (credit_unfulfillable)
+//	any other credit failure                                                  -> error
+//	    which holds the watermark, so the next pass retries it; past its
+//	    bounded retry, recorded once (credit_unfulfillable, credit_error)
 //	subscription status canceled / incomplete_expired / unpaid, renewal active -> end
 //	    that invoice's renewal only (every open renewal is checked against its
 //	    own invoice's subscription; a network's other subscriptions keep theirs)
@@ -1385,8 +1541,8 @@ func reconcileStripe(run *paymentReconcileRun, since time.Time) (bool, error) {
 	run.beginLeg(store, paymentReconcileLegGiftCheckouts, false)
 	reconcileStripeGiftCheckouts(run)
 
-	// leg 1: store-side listing -- paid invoices created since the watermark
-	// whose credit never landed (the lost invoice.paid repair)
+	// leg 1: store-side listing -- paid invoices created, or paid, since the
+	// watermark whose credit never landed (the lost invoice.paid repair)
 	run.beginLeg(store, paymentReconcileLegInvoices, true)
 	listingComplete := run.reconcileStripeInvoices(since)
 
@@ -1407,7 +1563,8 @@ func reconcileStripe(run *paymentReconcileRun, since time.Time) (bool, error) {
 }
 
 // The invoice listing's checkpoint. PassStart is set while a pass is in
-// progress: a run left it before it listed every paid invoice since PassSince.
+// progress: a run left it before it listed every paid invoice created since
+// PassSince and every invoice.paid event since PassSince.
 type stripeInvoicesCheckpoint struct {
 	// the pass's window starts here (created at or after)
 	PassSince *time.Time `json:"pass_since,omitempty"`
@@ -1415,6 +1572,12 @@ type stripeInvoicesCheckpoint struct {
 	PassStart *time.Time `json:"pass_start,omitempty"`
 	// the last invoice the pass handled; "" when it handled none yet
 	StartingAfter string `json:"starting_after,omitempty"`
+	// the pass listed every paid invoice of its window and reads the
+	// invoice.paid events
+	InvoicesDone bool `json:"invoices_done,omitempty"`
+	// the last invoice.paid event the pass handled; "" when it handled none
+	// yet
+	EventsAfter string `json:"events_after,omitempty"`
 	// the pass's errors so far: a pass with any completes without moving the
 	// watermark, so the next pass lists its window again
 	PassErrors int `json:"pass_errors,omitempty"`
@@ -1424,15 +1587,29 @@ type stripeInvoicesCheckpoint struct {
 	Complete bool `json:"complete,omitempty"`
 }
 
-// reconcileStripeInvoices is the listing leg: the paid invoices created since
-// the watermark, newest first, each credited through the webhook's path when
-// its credit never landed. A pass the budget cuts short is continued by the
-// next run from the leg's checkpoint, over the same window after the last
-// invoice handled; before, every run started again at the newest invoice, and
-// from 2026-12-03 spent its whole budget on the last day's held trial
-// invoices without reaching the rest. true when the run completed a pass with
-// no error in it: the watermark advances to the pass's start, so the invoices
-// made while it ran are in the next pass.
+// reconcileStripeInvoices is the listing leg, whose pass reads two listings
+// over its window, newest first, and credits each paid invoice through the
+// webhook's path when its credit never landed:
+//
+//   - the paid invoices created since the watermark;
+//   - the invoice.paid events since the watermark, for the invoices created
+//     before it: an invoice paid well after it was made (a Smart Retry, a
+//     bank debit that clears days later, a manual payment inside the
+//     manual-payment grace). Stripe lists invoices by when they were made, so
+//     once the watermark passed an invoice's creation the first listing never
+//     showed it again: its lost invoice.paid credited nothing, the renewal
+//     leg checks only credited invoices, and the dunning sweep resolves a paid
+//     invoice without crediting it. Stripe keeps 30 days of events. An
+//     invoice made inside the window is the first listing's, and its event
+//     is passed over.
+//
+// A pass the budget cuts short is continued by the next run from the leg's
+// checkpoint, over the same window after the last invoice or event handled;
+// before, every run started again at the newest invoice, and from 2026-12-03
+// spent its whole budget on the last day's held trial invoices without
+// reaching the rest. true when the run completed a pass with no error in it:
+// the watermark advances to the pass's start, so the invoices made or paid
+// while it ran are in the next pass.
 func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketStripe
@@ -1441,16 +1618,20 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 	passStart := self.now
 	passErrors := 0
 	startingAfter := ""
+	invoicesDone := false
+	eventsAfter := ""
 	checkpoint := &stripeInvoicesCheckpoint{}
 	resumed := self.readCheckpoint(store, paymentReconcileLegInvoices, checkpoint) &&
 		checkpoint.PassSince != nil && checkpoint.PassStart != nil
 	if resumed {
-		// a pass a run left: the same window, after the last invoice it
-		// handled
+		// a pass a run left: the same window, after the last invoice or event
+		// it handled
 		passSince = *checkpoint.PassSince
 		passStart = *checkpoint.PassStart
 		passErrors = checkpoint.PassErrors
 		startingAfter = checkpoint.StartingAfter
+		invoicesDone = checkpoint.InvoicesDone
+		eventsAfter = checkpoint.EventsAfter
 	}
 	examinedBefore := self.storeResult(store).Examined
 	errorsBefore := self.watermarkErrorCount(store)
@@ -1462,12 +1643,40 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 	// where the pass continues: the last invoice it handled
 	lastHandled := startingAfter
 
-	func() {
-		for {
-			if !self.spend(store) {
-				return
+	// reads one page of a listing (listName), after the object id after; ok
+	// false when the page was not served: an error recorded, or the budget
+	// spent
+	listPage := func(listName string, after string, read func() (any, error)) (any, bool) {
+		if !self.spend(store) {
+			return nil, false
+		}
+		// a transient failure is sent once more (payment_reconcile_retry.go)
+		page, err := paymentReconcileStoreCall(self, store, read)
+		if err != nil {
+			glog.Errorf("[reconcile]%s: list %s: %s\n", store, listName, err)
+			self.record(
+				store,
+				model.PaymentReconcileActionError,
+				nil,
+				"",
+				map[string]any{"error": fmt.Sprintf("list %s: %s", listName, err), "leg": "list"},
+			)
+			listErrors += 1
+			var statusErr *server.HttpStatusError
+			if after != "" && errors.As(err, &statusErr) &&
+				400 <= statusErr.StatusCode && statusErr.StatusCode < 500 &&
+				statusErr.StatusCode != http.StatusTooManyRequests {
+				// Stripe refuses to list after the checkpoint's object: the
+				// next run begins the pass again rather than ask the same
+				restart = true
 			}
+			return nil, false
+		}
+		return page, true
+	}
 
+	func() {
+		for !invoicesDone {
 			listUrl := fmt.Sprintf(
 				"%s/v1/invoices?%s",
 				stripeApiBaseUrl,
@@ -1480,37 +1689,18 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 			if lastHandled != "" {
 				listUrl = fmt.Sprintf("%s&starting_after=%s", listUrl, url.QueryEscape(lastHandled))
 			}
-			// a transient failure is sent once more (payment_reconcile_retry.go)
-			invoiceList, err := paymentReconcileStoreCall(self, store, func() (*stripeReconcileInvoiceList, error) {
+			page, ok := listPage("invoices", lastHandled, func() (any, error) {
 				return server.HttpGetRequireStatusOk[*stripeReconcileInvoiceList](
 					ctx,
 					listUrl,
-					func(header http.Header) {
-						header.Add("Authorization", fmt.Sprintf("Bearer %s", stripeApiTokenFunc()))
-					},
+					stripeAuthHeader,
 					server.ResponseJsonObject[*stripeReconcileInvoiceList],
 				)
 			})
-			if err != nil {
-				glog.Errorf("[reconcile]%s: list invoices: %s\n", store, err)
-				self.record(
-					store,
-					model.PaymentReconcileActionError,
-					nil,
-					"",
-					map[string]any{"error": fmt.Sprintf("list invoices: %s", err), "leg": "list"},
-				)
-				listErrors += 1
-				var statusErr *server.HttpStatusError
-				if lastHandled != "" && errors.As(err, &statusErr) &&
-					400 <= statusErr.StatusCode && statusErr.StatusCode < 500 &&
-					statusErr.StatusCode != http.StatusTooManyRequests {
-					// Stripe refuses to list after the checkpoint's invoice: the
-					// next run begins the pass again rather than ask the same
-					restart = true
-				}
+			if !ok {
 				return
 			}
+			invoiceList := page.(*stripeReconcileInvoiceList)
 
 			for _, invoice := range invoiceList.Data {
 				if invoice.Id == "" {
@@ -1527,6 +1717,53 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 			}
 
 			if !invoiceList.HasMore || len(invoiceList.Data) == 0 {
+				invoicesDone = true
+			}
+		}
+
+		for {
+			listUrl := fmt.Sprintf(
+				"%s/v1/events?%s",
+				stripeApiBaseUrl,
+				url.Values{
+					"type":         []string{stripeEventTypeInvoicePaid},
+					"created[gte]": []string{fmt.Sprintf("%d", passSince.Unix())},
+					"limit":        []string{"100"},
+				}.Encode(),
+			)
+			if eventsAfter != "" {
+				listUrl = fmt.Sprintf("%s&starting_after=%s", listUrl, url.QueryEscape(eventsAfter))
+			}
+			page, ok := listPage("invoice.paid events", eventsAfter, func() (any, error) {
+				return server.HttpGetRequireStatusOk[*stripeReconcileInvoicePaidEventList](
+					ctx,
+					listUrl,
+					stripeAuthHeader,
+					server.ResponseJsonObject[*stripeReconcileInvoicePaidEventList],
+				)
+			})
+			if !ok {
+				return
+			}
+			eventList := page.(*stripeReconcileInvoicePaidEventList)
+
+			for _, event := range eventList.Data {
+				if event == nil || event.Id == "" {
+					continue
+				}
+				if invoice := event.lateInvoice(passSince); invoice != nil {
+					if !self.isolatePurchase(store, nil, invoice.Id, func() bool {
+						return self.reconcileStripeInvoice(invoice)
+					}) {
+						// out of budget before the invoice was done: the next
+						// run starts at its event
+						return
+					}
+				}
+				eventsAfter = event.Id
+			}
+
+			if !eventList.HasMore || len(eventList.Data) == 0 {
 				complete = true
 				return
 			}
@@ -1542,6 +1779,8 @@ func (self *paymentReconcileRun) reconcileStripeInvoices(since time.Time) bool {
 		next.PassSince = &passSince
 		next.PassStart = &passStart
 		next.StartingAfter = lastHandled
+		next.InvoicesDone = invoicesDone
+		next.EventsAfter = eventsAfter
 		next.PassErrors = passErrors
 	}
 	// a run that begins and completes its pass leaves nothing to continue,
@@ -1617,7 +1856,23 @@ func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvo
 			// Match the real credit's lifecycle-lock refusal without
 			// consuming its ledger or pretending a different destination
 			// would receive the paid invoice.
-			self.recordCreditUnfulfillable(store, invoice.Id, "destination_deleted")
+			self.recordStripeCreditUnfulfillable(invoice.Id, map[string]any{"reason": "destination_deleted"})
+			return true
+		}
+		if reversal := model.GetStripeInvoiceReversalInConn(self.connOwner, ctx, invoice.Id); reversal != nil {
+			// the real credit is withheld: its payment went back before it
+			// (stripeCreditInvoicePaidInTx)
+			self.record(
+				store,
+				model.PaymentReconcileActionCreditWithheld,
+				&credit.networkId,
+				invoice.Id,
+				map[string]any{
+					"reason":   stripeCreditWithheldReasonPaymentReversed,
+					"reversal": reversal.ReversalId,
+					"charge":   reversal.ChargeId,
+				},
+			)
 			return true
 		}
 		self.record(
@@ -1648,7 +1903,9 @@ func (self *paymentReconcileRun) reconcileStripeInvoice(invoice *StripeEventInvo
 			map[string]any{"total": invoice.Total},
 		)
 	}
-	// not credited and no error: a non-subscription invoice -- nothing to do
+	// not credited and no error: a non-subscription invoice, or a credit the
+	// credit path withheld and recorded (its payment went back) -- nothing to
+	// do
 	return true
 }
 
@@ -2668,22 +2925,9 @@ func (self *paymentReconcileRun) reconcilePlayRenewal(packageName string, renewa
 		paymentReconcilePurchaseFault(store, purchaseToken)
 	}
 
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		packageName,
-		purchaseToken,
-	)
 	// a transient failure is sent once more (payment_reconcile_retry.go)
 	sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
-		return server.HttpGetRequireStatusOk[*PlaySubscription](
-			ctx,
-			subUrl,
-			func(header http.Header) {
-				playAuthHeaderFunc(ctx, header)
-			},
-			server.ResponseJsonObject[*PlaySubscription],
-		)
+		return playGetSubscription(ctx, packageName, purchaseToken)
 	})
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
@@ -2924,22 +3168,9 @@ func reconcilePlayDataPlans(run *paymentReconcileRun, packageName string) bool {
 				return false
 			}
 
-			subUrl := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				packageName,
-				plan.PurchaseToken,
-			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			sub, err := paymentReconcileStoreCall(run, store, func() (*PlaySubscription, error) {
-				return server.HttpGetRequireStatusOk[*PlaySubscription](
-					ctx,
-					subUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*PlaySubscription],
-				)
+				return playGetSubscription(ctx, packageName, plan.PurchaseToken)
 			})
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok && v.StatusCode == 410 {
@@ -3099,6 +3330,12 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 //	USDC transfer into a receiver, older than MinAge, at least DustUsd,
 //	    that no record names -> the webhook's decision: credit through an
 //	    intent's one-shot when one matches, else recorded once (no_intent)
+//
+//	a chain read that failed transiently is sent once more
+//	    (payment_reconcile_retry.go); a read that fails anyway is its leg's
+//	    error event, and the legs after it still run: the verify leg's
+//	    failure never keeps the receiver, chain and native SOL legs from
+//	    running, nor the chain leg's the native SOL leg
 func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -3186,14 +3423,21 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 				server.ResponseJsonObject[*solanaSignatureStatusesResponse],
 			)
 		})
-		if err != nil {
-			return false, fmt.Errorf("getSignatureStatuses: %w", err)
-		}
-		if len(statuses.Result.Value) != end-start {
-			return false, fmt.Errorf(
-				"getSignatureStatuses answered %d statuses for %d signatures",
+		if err == nil && len(statuses.Result.Value) != end-start {
+			err = fmt.Errorf(
+				"answered %d statuses for %d signatures",
 				len(statuses.Result.Value), end-start,
 			)
+		}
+		if err != nil {
+			// the leg's own error event: the receiver, chain and native SOL
+			// legs still run, and the next run verifies these again
+			glog.Errorf("[reconcile]%s: the verify leg: getSignatureStatuses: %s\n", store, err)
+			run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+				"error": fmt.Sprintf("getSignatureStatuses: %s", err),
+				"leg":   "verify",
+			})
+			break
 		}
 
 		for i, status := range statuses.Result.Value {
@@ -3244,8 +3488,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	// leg 3: the chain itself, for every open USDC intent's reference: a
 	// payment whose Helius delivery was lost is found and credited through the
 	// webhook's own decision (mmm/BTCPAY.md §17.3, closing the gap of §2.5)
-	if complete, err := reconcileSolanaChainReferences(run); err != nil || !complete {
-		return complete, err
+	if complete, err := reconcileSolanaChainReferences(run); err != nil {
+		// the leg's own error event: the native SOL leg still runs, and the
+		// next run reads the chain again
+		glog.Errorf("[reconcile]%s: the chain leg: %s\n", store, err)
+		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
+			"error": err.Error(),
+			"leg":   solanaChainLegName,
+		})
+	} else if !complete {
+		return false, nil
 	}
 
 	// leg 4: native SOL invoices, on the rail's own legs (credited from the
@@ -3266,12 +3518,19 @@ func solanaStatusConfirmsPayment(statusErr any, confirmationStatus *string) bool
 // decision table (our settled_not_granted events -> action):
 //
 //	unresolved, settle tx already granted       -> already_credited (resolves)
-//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited
+//	unresolved, not granted                     -> grant (idempotent on the settle tx) -> credited,
+//	                                               booked in Stripe
 //	unresolved, network deleted                 -> credit_unfulfillable (resolves)
 //	unresolved, grant fails otherwise           -> error (retried next run)
 //
 // There is no store to pull from: the facilitator already settled, so the
-// truth is our own record of the settle transaction (S9).
+// truth is our own record of the settle transaction (S9). Then our
+// settlement_pending events, whose transactions the chain decides
+// (payment_reconcile_x402_pending.go).
+//
+// The purchase books a payment in Stripe only once it granted it, so a grant
+// the reconciler makes is booked here, the same way (x402RecordStripePayment:
+// bookkeeping only, a failure logged and never propagated).
 
 var (
 	x402ListUnresolvedSettledNotGranted = func(connOwner server.PgConn, ctx context.Context, limit int) []*model.PaymentReconciliationEvent {
@@ -3321,19 +3580,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			continue
 		}
 
-		err = func() error {
-			settleResponse := &X402SettleResponse{
-				Success:     true,
-				Transaction: transaction,
-				Network:     network,
-			}
-			netRevenue := model.UsdToNanoCents(sku.PriceUsd)
-			// the purchase's email is not kept with the event: no receipt
-			if sku.Pro {
-				return x402GrantProMonthFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-			}
-			return x402GrantDataFunc(run.connOwner, ctx, networkId, sku, netRevenue, settleResponse, nil)
-		}()
+		settleResponse := &X402SettleResponse{
+			Success:     true,
+			Transaction: transaction,
+			Network:     network,
+		}
+		err = x402ReconcileGrant(run, networkId, sku, settleResponse)
 		switch {
 		case errors.Is(err, model.ErrPaymentNetworkNotFound):
 			run.recordCreditUnfulfillable(store, transaction, "destination_deleted")
@@ -3344,9 +3596,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 			})
 		default:
 			run.record(store, model.PaymentReconcileActionCredited, &networkId, transaction, details)
+			x402ReconcileRecordStripePayment(ctx, sku, network, x402ReconcileAmount(event.Details, sku), settleResponse)
 		}
 	}
-	return true, nil
+
+	// the settlement_pending events, on the rest of the leg's budget
+	return reconcileX402SettlementPending(run), nil
 }
 
 // ----- monero and zcash (crypto_pay_*.go) -----
@@ -3355,7 +3610,9 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 //
 //	receipt in review as short, its invoice now covered (a top-up arrived)
 //	    -> credit through the one credit (the scanner does this too; this is
-//	       the safety net)
+//	       the safety net), after the scanner's sanctions screen for a coin
+//	       whose senders the chain names: a hold is the scanner's hold, and
+//	       senders that cannot be read now wait for a later run
 //	credited receipt at final depth (or credited long ago and never final)
 //	    that the daemon no longer shows with the same output and amount,
 //	    from a wallet that passed its identity check, whose scanner is
@@ -3365,30 +3622,29 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 //	       receipts, end what the credit granted, take the credit back and
 //	       hold the receipt for review (orphaned), so `bringyourctl crypto
 //	       credit` can grant it again. More than
-//	       cryptoReconcileMaxOrphansPerRun at once ends none: an error for
-//	       an operator (a rebuilt or resyncing wallet looks like that).
+//	       PaymentReconcileSettings.CryptoMaxOrphansPerRun at once ends none:
+//	       an error for an operator (a rebuilt or resyncing wallet looks like
+//	       that).
 //	       A coin whose credits stand over a reorg (Bitcoin,
-//	       cryptoWalletKeepsCredits) ends none: an error for an operator
+//	       cryptoWalletKeepsCredits) ends none: its transaction is recorded
+//	       once for an operator (an error event, written once), and its
+//	       receipts are marked orphaned, out of the re-verification
 //	    otherwise -> skipped and retried next run (an error when the wallet
 //	       cannot be trusted at all)
 //	the daemon's incoming total over a day of final blocks differs from our
 //	    receipts' -> error (ledger): an output the scanner missed, for example
 //	    beyond the Monero lookahead
 //
-// The first leg needs no daemon. The others run when the coin's vault file
-// is there; with none, credited receipts awaiting re-verification are an
-// error (they cannot be checked), and nothing else is to be done.
+// The first leg needs no daemon but to screen a coin whose senders the chain
+// names (without one, such a coin's review is left uncredited). The others
+// run when the coin's vault file is there; with none, credited receipts
+// awaiting re-verification are an error (they cannot be checked), and nothing
+// else is to be done.
 
 // A credited receipt not stamped final this long after the scanner last saw
 // it is re-checked anyway: a credited transaction that left the chain stops
 // being reported, so it would never reach final depth.
 const cryptoReconcileStaleCredit = 2 * time.Hour
-
-// The most credited receipts one run takes as gone from the chain. Real
-// reorgs past the final depth are near impossible; many receipts vanishing at
-// once is a wallet that was rebuilt or lost its history, and ending paid
-// years on its word would be the outage.
-const cryptoReconcileMaxOrphansPerRun = 3
 
 // Blocks in a day, per coin: the ledger leg's window.
 func cryptoBlocksPerDay(assetConfig *CryptoPayAssetConfig, asset string, height int64) int64 {
@@ -3428,12 +3684,23 @@ func reconcileEthereum(run *paymentReconcileRun, since time.Time) (bool, error) 
 }
 
 func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) {
-	ctx := run.clientSession.Ctx
+	// the chain readers' own reads run on the run's session (cryptoWithSession)
+	ctx := cryptoWithSession(run.clientSession.Ctx, run.connOwner)
 	store := cryptoAssetMarket(asset)
 	config := cryptoPayConfigFunc()
 	policy := cryptoIntentPolicyFor(config, asset)
+	// the coin's chain source: leg 1's screen and leg 2's re-verification
+	// read it. Building it calls nothing
+	wallet, _, walletErr := cryptoWalletForAsset(config, asset)
 
-	// leg 1: receipts held as short whose invoice is now covered
+	// leg 1: receipts held as short whose invoice is now covered. A coin whose
+	// senders the chain names is screened first, as the scanner screens it
+	// (crypto_pay_screen.go): clean is credited; a match, or a sender that
+	// cannot be screened, is held for review instead (the scanner's hold);
+	// senders that cannot be read now, or no chain source to read them from,
+	// leave the invoice uncredited until a later run or scan. A dry run
+	// screens without holding, and records would_credit only for a clean one
+	screened := slices.Contains(cryptoPayScreenedAssets, asset)
 	review := model.ListCryptoPaymentReceiptsByStateInConn(
 		run.connOwner,
 		ctx,
@@ -3460,6 +3727,26 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		view := cryptoEvaluateIntent(intent, receipts, policy, run.now)
 		if view.Action != cryptoIntentActionCredit {
 			continue
+		}
+		if screened {
+			if walletErr != nil {
+				// never credited unscreened
+				continue
+			}
+			// the screen reads the chain source: a store call of the run's
+			// budget, as each of leg 2's
+			if !run.spend(store) {
+				return false, nil
+			}
+			var outcome cryptoScreenOutcome
+			if run.dryRun {
+				outcome, _, _ = cryptoScreenReceipts(ctx, asset, wallet, view.CreditReceipts)
+			} else {
+				outcome = cryptoScreenCreditInConn(run.connOwner, ctx, asset, intentId, wallet, view.CreditReceipts)
+			}
+			if outcome != cryptoScreenClean {
+				continue
+			}
 		}
 		details := map[string]any{"intent_id": intentId.String(), "leg": "credit", "reason": "review_cleared"}
 		if run.dryRun {
@@ -3492,8 +3779,7 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 		run.now.Add(-cryptoReconcileStaleCredit),
 		run.runSettings().RowLimit,
 	)
-	wallet, _, err := cryptoWalletForAsset(config, asset)
-	if err != nil {
+	if walletErr != nil {
 		if len(toVerify) == 0 {
 			return true, nil
 		}
@@ -3511,8 +3797,17 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 	if 0 < len(toVerify) && !irreversible {
 		cursor := model.GetCryptoScanCursorInConn(run.connOwner, ctx, asset)
 		refused := ""
-		if err := cryptoCheckWallet(ctx, run.connOwner, asset, wallet); err != nil {
-			refused = "the wallet check failed: " + err.Error()
+		// the check reads the daemon (its network, a pool address): a store
+		// call of the leg's, and a read that failed transiently is sent once
+		// more (payment_reconcile_retry.go)
+		if !run.spend(store) {
+			return false, nil
+		}
+		_, checkErr := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			return true, cryptoCheckWallet(ctx, run.connOwner, asset, wallet)
+		})
+		if checkErr != nil {
+			refused = "the wallet check failed: " + checkErr.Error()
 		} else if !cryptoCursorFresh(cursor, config, run.now) {
 			refused = "the scanner is not current"
 		} else if cursor.WalletHeight == nil || cursor.NetworkHeight == nil ||
@@ -3549,8 +3844,8 @@ func reconcileCryptoAsset(run *paymentReconcileRun, asset string) (bool, error) 
 // cryptoReconcileVerify is leg 2 on a wallet already found trustworthy:
 // every credited receipt's transaction must still show the same output and
 // amount. A receipt the wallet does not show is gone only once the wallet is
-// the final depth past it; more than cryptoReconcileMaxOrphansPerRun gone at
-// once ends none. complete = false when the run's budget ran out.
+// the final depth past it; more than the settings' CryptoMaxOrphansPerRun gone
+// at once ends or marks none. complete = false when the run's budget ran out.
 func cryptoReconcileVerify(
 	run *paymentReconcileRun,
 	config *CryptoPayConfig,
@@ -3561,7 +3856,9 @@ func cryptoReconcileVerify(
 	toVerify []*model.CryptoPaymentReceipt,
 	walletHeight int64,
 ) (complete bool) {
-	ctx := run.clientSession.Ctx
+	// a reader's own read of the pool (a present payment's addresses) runs on
+	// the run's session (cryptoWithSession), never a second connection
+	ctx := cryptoWithSession(run.clientSession.Ctx, run.connOwner)
 	assetConfig := config.Asset(asset)
 	byTx := map[string][]*model.CryptoPaymentReceipt{}
 	txIds := []string{}
@@ -3580,7 +3877,14 @@ func cryptoReconcileVerify(
 		if !run.spend(store) {
 			return false
 		}
-		walletReceipts, found, err := wallet.Transaction(ctx, txId)
+		// a read that failed transiently is sent once more
+		// (payment_reconcile_retry.go)
+		var walletReceipts []*cryptoWalletReceipt
+		found, err := paymentReconcileStoreCall(run, store, func() (bool, error) {
+			receipts, found, err := wallet.Transaction(ctx, txId)
+			walletReceipts = receipts
+			return found, err
+		})
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, nil, txId, map[string]any{
 				"error": err.Error(),
@@ -3622,34 +3926,74 @@ func cryptoReconcileVerify(
 			model.MarkCryptoPaymentReceiptsFinalInConn(run.connOwner, ctx, asset, finalKeys, run.now)
 		}
 	}
-	if keeper, ok := wallet.(cryptoWalletKeepsCredits); ok && keeper.KeepsCredits() {
-		// the coin's credits stand over a reorg (Bitcoin, mmm/BTCPAY.md
-		// §16.7): each one the chain no longer shows is for an operator, who
-		// checks the Coinbase account; nothing is ended
-		for _, candidate := range gone {
-			details := map[string]any{
-				"error":  "a credited payment is no longer on the chain; its credit stands (credits are never taken back for this coin): check the Coinbase account",
-				"leg":    "verify",
-				"reason": candidate.reason,
-			}
-			if candidate.receipt.IntentId != nil {
-				details["intent_id"] = candidate.receipt.IntentId.String()
-			}
-			run.record(store, model.PaymentReconcileActionError, nil, candidate.receipt.TxId, details)
-			glog.Errorf("[reconcile]%s: a credited payment for invoice %v is no longer on the chain; its credit stands\n", store, candidate.receipt.IntentId)
-		}
-		return true
-	}
-	if cryptoReconcileMaxOrphansPerRun < len(gone) {
+	if run.runSettings().CryptoMaxOrphansPerRun < len(gone) {
 		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
 			"error": fmt.Sprintf(
-				"%d credited receipts are no longer shown by the wallet at once; nothing was ended. A rebuilt or resyncing wallet looks like this: check it, and end only what really left the chain",
+				"%d credited receipts are no longer shown by the wallet at once; nothing was ended or marked. A rebuilt or resyncing wallet looks like this: check it, and act only on what really left the chain",
 				len(gone),
 			),
 			"leg":      "verify",
 			"receipts": len(gone),
 		})
 		glog.Errorf("[reconcile]%s: %d credited receipts vanished at once; ended none\n", store, len(gone))
+		return true
+	}
+	if keeper, ok := wallet.(cryptoWalletKeepsCredits); ok && keeper.KeepsCredits() {
+		// the coin's credits stand over a reorg (Bitcoin, mmm/BTCPAY.md
+		// §16.7): nothing is ended or taken back. Each transaction the chain
+		// no longer shows is recorded once, a disposition for an operator, who
+		// checks the Coinbase account; then its receipts are marked orphaned,
+		// out of the re-verification, so later runs neither report them again
+		// nor hold the coin's watermark for them. One transaction may have
+		// paid several invoices: its record names each
+		goneTxIds := []string{}
+		goneByTx := map[string][]*vanished{}
+		for _, candidate := range gone {
+			txId := candidate.receipt.TxId
+			if _, ok := goneByTx[txId]; !ok {
+				goneTxIds = append(goneTxIds, txId)
+			}
+			goneByTx[txId] = append(goneByTx[txId], candidate)
+		}
+		for _, txId := range goneTxIds {
+			candidates := goneByTx[txId]
+			intentIds := []string{}
+			for _, candidate := range candidates {
+				if candidate.receipt.IntentId != nil {
+					intentIds = append(intentIds, candidate.receipt.IntentId.String())
+				}
+			}
+			details := map[string]any{
+				"error":  "a credited payment is no longer on the chain; its credit stands (credits are never taken back for this coin): check the Coinbase account",
+				"leg":    "verify",
+				"reason": candidates[0].reason,
+			}
+			if 0 < len(intentIds) {
+				details["intent_id"] = intentIds[0]
+			}
+			if 1 < len(intentIds) {
+				details["intent_ids"] = intentIds
+			}
+			if !run.recordOnce(store, model.PaymentReconcileActionError, nil, txId, details) {
+				// not recorded: its receipts stay to be verified, and the next
+				// run records them
+				continue
+			}
+			if run.dryRun {
+				continue
+			}
+			for _, candidate := range candidates {
+				model.SetCryptoPaymentReceiptsStateInConn(
+					run.connOwner,
+					ctx,
+					candidate.receipt.IntentId,
+					[]model.CryptoPaymentReceiptKey{candidate.receipt.Key()},
+					model.CryptoReceiptStateOrphaned,
+					"",
+				)
+			}
+			glog.Errorf("[reconcile]%s: a credited payment for invoices %v is no longer on the chain; its credit stands\n", store, intentIds)
+		}
 		return true
 	}
 	for _, candidate := range gone {
@@ -3771,7 +4115,16 @@ func cryptoReconcileLedger(
 	if toHeight <= fromHeight {
 		return nil
 	}
-	walletReceipts, _, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+	// a read that failed transiently is sent once more
+	// (payment_reconcile_retry.go): on 2026-12-09 a few of the Monero
+	// daemon's reads a day failed in transport (EOF, a reset), each one the
+	// run's store error
+	var walletReceipts []*cryptoWalletReceipt
+	_, err := paymentReconcileStoreCall(run, store, func() (uint64, error) {
+		receipts, walletHeight, err := wallet.IncomingSince(ctx, uint64(fromHeight))
+		walletReceipts = receipts
+		return walletHeight, err
+	})
 	if err != nil {
 		return err
 	}

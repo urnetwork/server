@@ -60,16 +60,21 @@ type monitorOptions struct {
 func main() {
 	os.Exit(runMonitorProcess(func() error {
 		return run(os.Args[1:], os.Stdout)
-	}, os.Stderr, server.ScrubProcessLogs))
+	}, os.Stderr, server.SuperviseProcessLogs))
 }
 
 // Drain both scrubbed descriptors before returning the final process status.
 func runMonitorProcess(runCommand func() error, stderr io.Writer, scrubLogs func() (func(), error)) int {
-	// Address scrubbing for everything this process writes to stdout and
-	// stderr, installed before anything can log. A failure here is not fatal:
-	// it degrades to the previous unscrubbed behavior rather than losing
-	// logging entirely. See server.ScrubProcessLogs.
-	restore, _ := scrubLogs()
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log. Without it the
+	// process refuses to start: the command never runs, so no line is written
+	// unscrubbed, and the failed start is seen at once (owner, 2026-12-08:
+	// "Refuse to start"). See server.SuperviseProcessLogs.
+	restore, err := scrubLogs()
+	if err != nil {
+		server.RefuseToStartUnscrubbed(stderr, err)
+		return server.ScrubSetupFailureExitCode
+	}
 	defer restore()
 
 	if err := runCommand(); err != nil {
@@ -294,10 +299,14 @@ func runWithInvocationWitness(args []string, stdout io.Writer, loadSettings func
 	return monitor.RunExecutionLoop(ctx, servermonitor.RunLoopOptions{MinimumProbeCadence: opts.minimumProbeCadence, InvocationWitness: invocationWitness, AdmissionDiagnostic: admissionDiagnostic}, continuousAlertHandler(stdout, opts.format, notifier))
 }
 
-// Restores default signal handling first, so a second interrupt or SIGTERM
-// ends the process at once, then gives the notifier until timeout to post
-// what it holds.
+// Restores default handling of interrupts first, so a second ^C ends the
+// process at once, then gives the notifier until timeout to post what it
+// holds. SIGTERM stays caught through the drain: a stop can deliver it more
+// than once, as systemd's sends it to every process of the unit, and a copy
+// must not cut the drain short. A stop that outlasts the drain's timeout and
+// the unit's ends with SIGKILL.
 func drainSlackNotifier(stopSignals func(), closeNotifier func(context.Context), timeout time.Duration) {
+	signal.Ignore(syscall.SIGTERM)
 	stopSignals()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

@@ -465,7 +465,7 @@ func TestPaymentReconciliationSurfacesUnfulfillableStripeDestinationOncePerEvide
 	)
 	if !strings.Contains(paymentReconciliationUnfulfillableQuery, "count(DISTINCT evidence)") ||
 		!strings.Contains(paymentReconciliationUnfulfillableQuery, "action = 'credit_unfulfillable'") ||
-		!strings.Contains(paymentReconciliationUnfulfillableQuery, "COALESCE(details::jsonb ->> 'reason', '') NOT IN ('destination_deleted', 'destination_unresolved')") {
+		!strings.Contains(paymentReconciliationUnfulfillableQuery, "COALESCE(details::jsonb ->> 'reason', '') NOT IN ('destination_deleted', 'destination_unresolved', 'credit_error')") {
 		t.Fatal("unfulfillable query does not aggregate distinct terminal evidence")
 	}
 }

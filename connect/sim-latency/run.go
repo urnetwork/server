@@ -147,6 +147,16 @@ func runClockNow(coverage *model.CompetitionWorkCoveragePolicy, productClock fun
 	return productClock()
 }
 
+// Ends a run's signal capture as its teardown begins, which cancels the run's
+// context too. SIGINT's default action returns, so a second Ctrl-C ends a
+// teardown that hangs, and SIGTERM stays ignored, so a copy of a stop's SIGTERM
+// does not cut the teardown short: systemd's stop sends it to every process of
+// the unit, the scrubbing parent's (server scrub_supervisor.go) and the run's.
+func releaseRunSignals(stopSignals context.CancelFunc) {
+	signal.Ignore(syscall.SIGTERM)
+	stopSignals()
+}
+
 func Run(options *RunOptions) (retErr error) {
 	if options == nil {
 		return incompleteError("invalid_options", "setup", errors.New("nil run options"))
@@ -246,7 +256,7 @@ func Run(options *RunOptions) (retErr error) {
 	// including after a setup error or TERM, and changes a would-be success into
 	// a typed incomplete result if any drain/durability check fails.
 	defer func() {
-		stopSignals()
+		releaseRunSignals(stopSignals)
 		var cleanupErr error
 
 		if stopMatchmakingProbes != nil {
@@ -383,7 +393,7 @@ func Run(options *RunOptions) (retErr error) {
 
 	// Cancellation is explicit so normal measurement completion and signal
 	// interruption share the exact same joined teardown path.
-	cancelRun := func() { stopSignals() }
+	cancelRun := func() { releaseRunSignals(stopSignals) }
 
 	// bring the local database schema up to date (no-op once migrated)
 	logf("applying db migrations")

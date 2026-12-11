@@ -27,7 +27,12 @@ import (
 //   - exactly one intent, open or consumed, was quoted that exact micro-USDC
 //     amount within the reservation hold of the payment time
 //   - that intent is open, its stored quote is the same amount, and the payment
-//     time is inside its window [created_at - skew, expires_at]
+//     time is inside its window [created_at - skew, expires_at + the
+//     reservation hold]: no other quote can take the amount until the hold
+//     ends, so a payment of it after the quote expired is still the intent's,
+//     and late is not fraudulent. The sweep keeps an unpaid intent that long
+//     (model.CleanupExpiredPaymentIntents; owner, December 2026: "Keep them
+//     30 days", so late payments are credited)
 //   - the crypto invoice the intent is linked from, if any, can take the
 //     credit: not credited, voided or refunded, and no payment to it held for
 //     sanctions screening (model.SolanaPaymentIntent.InvoiceHold)
@@ -49,6 +54,8 @@ import (
 // or consumed, was quoted the price plus a sub-cent suffix with a window
 // [created_at - skew, expires_at] covering the payment time, and that intent
 // is open, has a network, and its crypto invoice, if any, can take the credit.
+// This window ends at the quote's expiry, not the hold's: many quotes share a
+// price, and only the quotes open when it was sent tell them apart.
 // A payment off its quote by more (an exchange's fee) or with a sub-cent part
 // that matches no quote (a mistyped suffix) is never matched.
 //
@@ -176,10 +183,11 @@ func solanaMatchMemolessIntent(
 			describe, transfer.transactionTime.Format(time.RFC3339), intent.CreatedAt.Format(time.RFC3339),
 		)
 	}
-	if intent.ExpiresAt.Before(transfer.transactionTime) {
+	// late, but inside the amount's hold, is still this intent's
+	if holdEnd := intent.ExpiresAt.Add(model.SolanaUniqueAmountHold); holdEnd.Before(transfer.transactionTime) {
 		return nil, fmt.Sprintf(
-			"memo-less: %s: sent at %s, after the quote expired at %s",
-			describe, transfer.transactionTime.Format(time.RFC3339), intent.ExpiresAt.Format(time.RFC3339),
+			"memo-less: %s: sent at %s, after the amount's hold ended at %s",
+			describe, transfer.transactionTime.Format(time.RFC3339), holdEnd.Format(time.RFC3339),
 		)
 	}
 	return intent, ""

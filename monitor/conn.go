@@ -606,6 +606,12 @@ func (self *runner) sshArgs(target, remoteCmd string, connectTimeout time.Durati
 }
 
 func (self *runner) sshArgsWithKeys(target, remoteCmd string, connectTimeout time.Duration, keyPaths []string) []string {
+	return append(sshOptionArgs(connectTimeout, keyPaths), target, remoteCmd)
+}
+
+// The options of every monitor ssh session: no prompt, only the given
+// identities, a bounded connect, and a pinned host key.
+func sshOptionArgs(connectTimeout time.Duration, keyPaths []string) []string {
 	sshArgs := []string{
 		"-o", "BatchMode=yes",
 		"-o", "IdentitiesOnly=yes",
@@ -618,7 +624,6 @@ func (self *runner) sshArgsWithKeys(target, remoteCmd string, connectTimeout tim
 			sshArgs = append(sshArgs, "-i", keyPath)
 		}
 	}
-	sshArgs = append(sshArgs, target, remoteCmd)
 	return sshArgs
 }
 

@@ -158,12 +158,12 @@ func newStripeVerifyTestEnv(t *testing.T) *stripeVerifyTestEnv {
 		defer env.stateLock.Unlock()
 		return env.fulfilledSessions[sessionId], nil
 	}
-	stripeVerifyFulfillCheckoutFunc = func(checkoutComplete *StripeEventCheckoutCompleteObject, clientSession *session.ClientSession) (*StripeWebhookResult, error) {
+	stripeVerifyFulfillCheckoutFunc = func(checkoutComplete *StripeEventCheckoutCompleteObject, clientSession *session.ClientSession) (stripeCheckoutFulfilment, error) {
 		env.stateLock.Lock()
 		defer env.stateLock.Unlock()
 		env.fulfilled = append(env.fulfilled, checkoutComplete)
 		env.fulfilledSessions[checkoutComplete.Id] = true
-		return &StripeWebhookResult{}, nil
+		return stripeCheckoutFulfilmentFulfilled, nil
 	}
 	stripeVerifyPaymentMethodCountry = func(paymentMethodId string) string {
 		return "DE"

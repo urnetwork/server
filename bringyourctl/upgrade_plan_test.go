@@ -293,6 +293,64 @@ func TestUpgradePlanStacksAfterThePaidProEnd(t *testing.T) {
 	})
 }
 
+// A make-good the command stacked after a paid window slides up when a refund
+// cuts that window short (model/payment_make_good_slide_model.go): the refund's
+// end leaves the make-good starting at the refund, its length kept, and the
+// network Pro throughout. Before the slide the make-good kept its stacked
+// start, and the network was out of Pro until then.
+func TestUpgradePlanStackedMakeGoodSlidesToARefund(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		proCycleGrantTestPlan(t)
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "upgrade-plan-slide-"+networkId.String()[24:], server.NewId())
+		now := server.NowUtc().Truncate(time.Second)
+		paidStart := now.Add(-10 * 24 * time.Hour)
+		paidEnd := now.Add(20 * 24 * time.Hour)
+		transactionId := "upgrade-plan-slide-" + server.NewId().String()
+		if err := model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
+			NetworkId:          networkId,
+			SubscriptionType:   model.SubscriptionTypeSupporter,
+			StartTime:          paidStart,
+			EndTime:            paidEnd.Add(30 * 24 * time.Hour),
+			NetRevenue:         model.UsdToNanoCents(5),
+			SubscriptionMarket: model.SubscriptionMarketSolana,
+			TransactionId:      transactionId,
+			PaidEndTime:        &paidEnd,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !model.GrantProCycleForNetwork(ctx, networkId) {
+			t.Fatal("no cycle granted for the paid window")
+		}
+
+		dryRun := []string{"upgrade-plan", "--network_id=" + networkId.String(), "--days=365"}
+		exit, stdout, stderr := upgradePlanTestRun(t, dryRun)
+		match := upgradePlanCommitLine.FindStringSubmatch(stdout)
+		if exit != 0 || stderr != "" || match == nil || !strings.Contains(stdout, "  from "+paidEnd.Format(time.RFC3339)+", the paid Pro end\n") {
+			t.Fatal("dry run", exit, stdout, stderr)
+		}
+		exit, stdout, stderr = upgradePlanTestRun(t, append(dryRun, "--commit", "--expect="+match[1]))
+		if exit != 0 || stderr != "" {
+			t.Fatal("commit", exit, stdout, stderr)
+		}
+
+		refundedAt := server.NowUtc()
+		ended, err := model.EndReconciledEntitlementForNetworkTransactions(ctx, networkId, model.SubscriptionMarketSolana, []string{transactionId}, refundedAt)
+		if err != nil || !ended {
+			t.Fatal("the refund ended nothing", ended, err)
+		}
+		windows := upgradePlanTestManualRenewals(ctx, networkId)
+		if len(windows) != 1 || !windows[0][0].Equal(refundedAt) ||
+			!windows[0][1].Equal(refundedAt.Add(365*24*time.Hour)) || !windows[0][2].Equal(refundedAt.Add(366*24*time.Hour)) {
+			t.Fatal("the make-good after the refund, want it from the refund", refundedAt, windows)
+		}
+		if !model.IsProNetworkFresh(ctx, networkId) {
+			t.Fatal("not Pro after the refund: the make-good left a gap")
+		}
+	})
+}
+
 // A grant outside 1 to the maximum days, and a deleted network's id, are
 // refused and write nothing.
 func TestUpgradePlanRefusesItsLengthAndADeletedNetwork(t *testing.T) {

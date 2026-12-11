@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -45,6 +46,17 @@ import (
 //     a candidate whose network holds its quota, and only once no other
 //     candidate is left are those passed over offered, in the same order, so
 //     the cohort is never smaller than it was without the quota.
+//   - Stable candidates first (model.ExtenderSampleSettings.StableTimeout).
+//     Every step above is taken over the stable candidates alone, previous
+//     members included, and the partitions are cut from them; a candidate
+//     whose identity is new or was revoked within the stable timeout, or one
+//     of whose addresses failed its latest uptime probe, is offered only once
+//     no stable candidate is left, oldest identity first. On 2026-12-10 the
+//     cohort's epoch turned at 00:00Z and drew an identity created at 23:40Z
+//     by a provider network whose identities lived about 70 minutes; it was
+//     revoked at 00:51Z, and the bundle was issued again with its revocation.
+//     A member that turns unstable stays until the bundle is next drawn, for
+//     whatever reason, rather than forcing a bundle of its own.
 //
 // The partition and the ranking are keyed by the operator's directory secret,
 // so every replica draws the same cohort and nobody without the root key can
@@ -91,13 +103,20 @@ type extenderSeedCandidate struct {
 	keyHex    string
 	ipv4      bool
 	ipv6      bool
+	// when its identity was first activated, which orders the unstable
+	// candidates, oldest first
+	createTime time.Time
+	// any of its addresses is unstable (model.NetworkExtenderDnsAddress
+	// Unstable), so it is offered only once no stable candidate is left
+	unstable bool
 }
 
-// The open pool of the dns sets, by identity key. Only the open tier with no
-// canary channel and a real identity key is a candidate.
+// The open pool of the dns sets, by identity key, and the stable candidates of
+// each family, which the ring order ranks. Only the open tier with no canary
+// channel and a real identity key is a candidate.
 func extenderSeedCandidates(addresses []*model.NetworkExtenderDnsAddress) (map[string]*extenderSeedCandidate, map[int][]string) {
 	candidates := map[string]*extenderSeedCandidate{}
-	pools := map[int][]string{}
+	keyHexes := []string{}
 	for _, address := range addresses {
 		if address.DirectoryTier != connect.ExtenderDirectoryTierOpen || address.CanaryChannel != "" {
 			continue
@@ -116,20 +135,30 @@ func extenderSeedCandidates(addresses []*model.NetworkExtenderDnsAddress) (map[s
 				extenderId: address.ExtenderId,
 				networkId:  address.NetworkId,
 				keyHex:     keyHex,
+				createTime: address.CreateTime,
 			}
 			candidates[keyHex] = candidate
+			keyHexes = append(keyHexes, keyHex)
 		}
+		candidate.unstable = candidate.unstable || address.Unstable
 		switch address.IpVersion {
 		case 4:
-			if !candidate.ipv4 {
-				pools[4] = append(pools[4], keyHex)
-			}
 			candidate.ipv4 = true
 		case 6:
-			if !candidate.ipv6 {
-				pools[6] = append(pools[6], keyHex)
-			}
 			candidate.ipv6 = true
+		}
+	}
+	pools := map[int][]string{}
+	for _, keyHex := range keyHexes {
+		candidate := candidates[keyHex]
+		if candidate.unstable {
+			continue
+		}
+		if candidate.ipv4 {
+			pools[4] = append(pools[4], keyHex)
+		}
+		if candidate.ipv6 {
+			pools[6] = append(pools[6], keyHex)
 		}
 	}
 	return candidates, pools
@@ -145,7 +174,9 @@ func extenderSeedCandidates(addresses []*model.NetworkExtenderDnsAddress) (map[s
 // that is still an open candidate is offered first, in its place. Then the
 // epoch's ranking of the union of the dns default partitions is offered, each
 // family first up to half the cohort. All of it under the network quota
-// first, and then, while the cohort is short, without it.
+// first, and then, while the cohort is short, without it. All of that over the
+// stable candidates, and only then, while the cohort is still short, over the
+// unstable ones, whose ranking is by age, oldest identity first.
 type extenderSeedCohortDraw struct {
 	candidates map[string]*extenderSeedCandidate
 	previous   []string
@@ -170,10 +201,28 @@ func newExtenderSeedCohortDraw(
 ) *extenderSeedCohortDraw {
 	count = extenderSeedRecordCount(count)
 	candidates, pools := extenderSeedCandidates(addresses)
+	// the stable candidates in ring order, then the unstable ones, oldest
+	// identity first
+	ranked := extenderSeedRingOrder(pools, secret, epoch)
+	unstable := []*extenderSeedCandidate{}
+	for _, candidate := range candidates {
+		if candidate.unstable {
+			unstable = append(unstable, candidate)
+		}
+	}
+	slices.SortFunc(unstable, func(a *extenderSeedCandidate, b *extenderSeedCandidate) int {
+		if c := a.createTime.Compare(b.createTime); c != 0 {
+			return c
+		}
+		return strings.Compare(a.keyHex, b.keyHex)
+	})
+	for _, candidate := range unstable {
+		ranked = append(ranked, candidate.keyHex)
+	}
 	return &extenderSeedCohortDraw{
 		candidates: candidates,
 		previous:   slices.Clone(previousKeyHexes),
-		ranked:     extenderSeedRingOrder(pools, secret, epoch),
+		ranked:     ranked,
 		count:      count,
 		quota:      (count + 1) / 2,
 		offered:    map[string]bool{},
@@ -181,15 +230,15 @@ func newExtenderSeedCohortDraw(
 	}
 }
 
-// Every candidate in the order a cohort is filled from: by how far its dns
-// partition is around the ring from the dns default sets' partition of its
-// family (R2) -- the default partition first, which is what a resolver at the
-// default location is dealt -- and within one distance by the epoch's keyed
-// seed ranking. A cohort therefore takes the default partition whole before it
-// takes anything else, and a partition short of a cohort is filled from the
-// next ones in ring order, as the dns default set is when its partition is
-// short: deterministically, never a random slice. A key in both families' pools
-// takes the nearer of its two distances.
+// Every candidate of the pools, the stable ones, in the order a cohort is
+// filled from: by how far its dns partition is around the ring from the dns
+// default sets' partition of its family (R2) -- the default partition first,
+// which is what a resolver at the default location is dealt -- and within one
+// distance by the epoch's keyed seed ranking. A cohort therefore takes the
+// default partition whole before it takes anything else, and a partition short
+// of a cohort is filled from the next ones in ring order, as the dns default
+// set is when its partition is short: deterministically, never a random slice.
+// A key in both families' pools takes the nearer of its two distances.
 func extenderSeedRingOrder(pools map[int][]string, secret []byte, epoch uint64) []string {
 	distances := map[string]int{}
 	for _, ipVersion := range extenderDnsIpVersions {
@@ -237,8 +286,9 @@ func extenderSeedRingOrder(pools map[int][]string, secret []byte, epoch uint64) 
 }
 
 // The most preferred candidate not offered yet, or nil when the cohort is full
-// or no candidate is left: the most preferred whose network holds less than its
-// quota, and only when there is none, the most preferred passed over for it.
+// or no candidate is left: the most preferred stable candidate whose network
+// holds less than its quota, and only when there is none, the most preferred
+// stable one passed over for it; then the same over the unstable candidates.
 func (self *extenderSeedCohortDraw) next() *extenderSeedCandidate {
 	if self.count <= len(self.chosen) {
 		return nil
@@ -283,12 +333,19 @@ func (self *extenderSeedCohortDraw) next() *extenderSeedCandidate {
 		}
 		return pick(func(candidate *extenderSeedCandidate) bool { return true })
 	}
-	if candidate := nextAdmitted(func(candidate *extenderSeedCandidate) bool {
-		return self.sampler.Admits(candidate.networkId)
-	}); candidate != nil {
-		return candidate
+	for _, unstable := range []bool{false, true} {
+		if candidate := nextAdmitted(func(candidate *extenderSeedCandidate) bool {
+			return candidate.unstable == unstable && self.sampler.Admits(candidate.networkId)
+		}); candidate != nil {
+			return candidate
+		}
+		if candidate := nextAdmitted(func(candidate *extenderSeedCandidate) bool {
+			return candidate.unstable == unstable
+		}); candidate != nil {
+			return candidate
+		}
 	}
-	return nextAdmitted(func(candidate *extenderSeedCandidate) bool { return true })
+	return nil
 }
 
 // Takes an offered candidate into the cohort.

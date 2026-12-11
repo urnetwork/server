@@ -15,7 +15,11 @@ package controller
 //     order is refunded (event revoked: the dispute was counted disputed when
 //     it opened);
 //   - charge.dispute.closed won: exactly the codes the dispute voided, and the
-//     years it ended, come back, and the order is paid again.
+//     years it ended, come back, and the order is paid again. An order still
+//     pending, never fulfilled because the dispute came first, is fulfilled
+//     now (stripeFulfillWonDisputeGiftCheckoutInConn): the hourly reconciler does
+//     not fulfil it while the dispute holds the funds, and its window may
+//     have passed since.
 //
 // A friend's email that came due while its code was void was withdrawn by the
 // delivery (GiftCardFriendTemplate). When the code comes back (a won dispute,
@@ -106,31 +110,56 @@ func stripeGiftRefundInTx(
 }
 
 // stripeHandleGiftDisputeClosed is charge.dispute.closed for a gift order's
-// charge, won or lost, once per dispute and outcome (the stripe_refund ledger,
-// keyed won/<dispute> or lost/<dispute>), with its event (dispute_won, or
-// revoked for the years a loss ended), in one transaction; a failure answers
-// non-2xx so Stripe delivers it again.
+// charge, won or lost, as the webhook meets it
+// (stripeHandleGiftDisputeClosedInConn); a failure answers non-2xx so Stripe
+// delivers it again.
 func stripeHandleGiftDisputeClosed(
 	dispute *StripeEventDisputeObject,
 	chargeId string,
 	giftOrderId server.Id,
 	clientSession *session.ClientSession,
 ) (*StripeWebhookResult, error) {
+	if _, err := stripeHandleGiftDisputeClosedInConn(nil, dispute, chargeId, giftOrderId, clientSession, stripeDisputeWonWebhookAudit); err != nil {
+		return nil, err
+	}
+	return &StripeWebhookResult{}, nil
+}
+
+// stripeHandleGiftDisputeClosedInConn is a gift order's dispute closed, won or
+// lost, once per dispute and outcome (the stripe_refund ledger, keyed
+// won/<dispute> or lost/<dispute>), with its event (dispute_won, or revoked for
+// the years a loss ended), in one transaction, on the caller's session (nil
+// selects the outer acquisition boundary): the webhook's, or the payment
+// reconciliation's won-dispute pass on the run's one session. The audit names
+// the path that found a won close. An error is a failure a retry can change.
+func stripeHandleGiftDisputeClosedInConn(
+	connOwner server.PgConn,
+	dispute *StripeEventDisputeObject,
+	chargeId string,
+	giftOrderId server.Id,
+	clientSession *session.ClientSession,
+	audit stripeDisputeWonAudit,
+) (*stripeDisputeWonOutcome, error) {
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
 	won := dispute.Status == stripeDisputeStatusWon
-	ledgerId := "lost/" + dispute.Id
+	ledgerId := model.StripeRefundLedgerDisputeLostPrefix + dispute.Id
 	action := model.PaymentReconcileActionRevoked
 	if won {
-		ledgerId = "won/" + dispute.Id
+		ledgerId = model.StripeRefundLedgerDisputeWonPrefix + dispute.Id
 		action = model.PaymentReconcileActionDisputeWon
 	}
 
 	handled := false
 	var networkIds []server.Id
-	server.Tx(ctx, func(tx server.PgTx) {
+	outcome := &stripeDisputeWonOutcome{}
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		handled = false
 		networkIds = nil
+		outcome = &stripeDisputeWonOutcome{}
+		// after a clawback in flight, so the codes it voided are read below
+		// (model.LockStripeDisputeInTx)
+		model.LockStripeDisputeInTx(tx, ctx, dispute.Id)
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -154,6 +183,9 @@ func stripeHandleGiftDisputeClosed(
 			"status":     dispute.Status,
 			"gift_order": giftOrderId.String(),
 		}
+		if won {
+			details["source"] = audit.source
+		}
 		eventAction := action
 		if model.GiftOrderFinalSaleInTx(tx, ctx, giftOrderId) {
 			// paid with Gamma: final sale, with no card charge to dispute.
@@ -167,6 +199,7 @@ func stripeHandleGiftDisputeClosed(
 				ledgerId,
 				eventAction,
 			))
+			outcome.reason = giftFinalSaleReason
 		} else if won {
 			if restoration := model.WinGiftOrderDisputeInTx(tx, ctx, giftOrderId, dispute.Id); restoration != nil {
 				restoredCodes, restoredYears := giftRestorationCounts(restoration)
@@ -174,6 +207,7 @@ func stripeHandleGiftDisputeClosed(
 				details["restored_years"] = restoredYears
 				details["reowed_emails"] = giftReoweFriendEmailsInTx(ctx, tx, restoration, "dispute/"+dispute.Id, now)
 				networkIds = restoration.NetworkIds
+				outcome.restored = 0 < restoredCodes+restoredYears
 			}
 		} else {
 			details["reason"] = "dispute_lost"
@@ -183,22 +217,82 @@ func stripeHandleGiftDisputeClosed(
 				networkIds = loss.EndedNetworkIds
 			}
 		}
+		runId := audit.runId
+		if runId == (server.Id{}) {
+			runId = server.NewId()
+		}
 		server.Raise(model.AddPaymentReconciliationEventInTx(tx, ctx, &model.PaymentReconciliationEvent{
-			RunId:    server.NewId(),
+			RunId:    runId,
 			Store:    model.SubscriptionMarketStripe,
 			Action:   eventAction,
 			Evidence: dispute.Id,
 			Details:  details,
 		}))
+		outcome.handled = true
 	}, server.TxReadCommitted, server.OptNoRetry())
 
 	if handled {
-		for _, networkId := range networkIds {
-			model.UpdateProNetwork(ctx, networkId)
+		if won {
+			countStripeDisputeWon(audit.source, outcome.restored)
 		}
-		glog.Infof("[gift]dispute %s of gift order %s closed %s\n", dispute.Id, giftOrderId, dispute.Status)
+		for _, networkId := range networkIds {
+			model.UpdateProNetworkInConn(connOwner, ctx, networkId)
+		}
+		glog.Infof("[gift]dispute %s of gift order %s closed %s (found by the %s)\n", dispute.Id, giftOrderId, dispute.Status, audit.source)
 	}
-	return &StripeWebhookResult{}, nil
+	if won {
+		// every delivery tries, so a failure is answered non-2xx and the next
+		// delivery fulfils it
+		if err := stripeFulfillWonDisputeGiftCheckoutInConn(connOwner, ctx, giftOrderId, audit); err != nil {
+			glog.Errorf("[gift]dispute %s of gift order %s was won; the order could not be fulfilled: %s\n", dispute.Id, giftOrderId, err)
+			return nil, err
+		}
+	}
+	return outcome, nil
+}
+
+// stripeFulfillWonDisputeGiftCheckoutInConn fulfils a card gift order still
+// pending whose charge's dispute was won, on the caller's session (nil selects
+// the outer acquisition boundary): the dispute came before the order was
+// fulfilled, and the hourly reconciler does not fulfil an order while a
+// dispute holds its funds (payment_reconcile_gift.go). The order's session is
+// read from Stripe, and the order fulfilled through the webhook's path when
+// the session is complete and paid and its charge holds the money, the
+// dispute aside. Any other order is left as it is. An error is a failure a
+// retry can change.
+func stripeFulfillWonDisputeGiftCheckoutInConn(connOwner server.PgConn, ctx context.Context, giftOrderId server.Id, audit stripeDisputeWonAudit) error {
+	order := model.GetGiftOrderInConn(connOwner, ctx, giftOrderId)
+	if order == nil || order.Rail != model.GiftRailStripe || order.Status != model.GiftOrderStatusPending || order.StripeSessionId == "" {
+		return nil
+	}
+	checkoutSession, found, err := stripeReconcileFetchCheckoutSession(ctx, order.StripeSessionId)
+	if err != nil {
+		return err
+	}
+	if !found || checkoutSession.Status != "complete" || checkoutSession.Metadata[giftStripeMetadataOrderId] != giftOrderId.String() {
+		glog.Infof("[gift]checkout %s of gift order %s, whose dispute was won, is not its complete checkout (found %t): nothing to fulfil\n", order.StripeSessionId, giftOrderId, found)
+		return nil
+	}
+	checkoutComplete := checkoutSession.completedObject()
+	if !stripeCheckoutSessionPaid(checkoutComplete) {
+		return nil
+	}
+	charge, err := stripeCheckoutSessionCharge(checkoutSession)
+	if err != nil {
+		return err
+	}
+	undisputed := *charge
+	undisputed.Disputed = false
+	if state := giftCheckoutChargeState(&undisputed); state != giftCheckoutChargeKept {
+		glog.Infof("[gift]checkout %s of gift order %s, whose dispute was won, has its charge %s %s: not fulfilled\n", order.StripeSessionId, giftOrderId, charge.Id, state)
+		return nil
+	}
+	outcome, err := stripeFulfillGiftCheckoutInConn(connOwner, ctx, checkoutComplete, giftCheckoutAudit{runId: audit.runId, leg: audit.leg})
+	if err != nil {
+		return err
+	}
+	glog.Infof("[gift]checkout %s of gift order %s, whose dispute was won: %s\n", order.StripeSessionId, giftOrderId, outcome)
+	return nil
 }
 
 // The reason a refund or dispute event records when it names a gift order

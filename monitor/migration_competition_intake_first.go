@@ -27,9 +27,9 @@ func competitionIntakeFirstArtifactQuery() string {
 		return strings.Replace(query, old, snMainnetMigrationLiteral(next), 1)
 	}
 	queries = append(queries,
-		replace(competitionProductionBenefitMigrationContract.query, round, bodies["competition_v2_round_insert_guard()"]),
-		replace(competitionMigration846ArtifactQuery, reserved, bodies["competition_v2_round_reserved_identity_guard()"]),
-		replace(competitionDistributedEvaluationMigrationContract.query, baseline, bodies["competition_round_baseline_insert_guard()"]),
+		replace(competitionProductionBenefitMigrationContract().query, round, bodies["competition_v2_round_insert_guard()"]),
+		replace(competitionMigration846ArtifactQuery(), reserved, bodies["competition_v2_round_reserved_identity_guard()"]),
+		replace(competitionDistributedEvaluationMigrationContract().query, baseline, bodies["competition_round_baseline_insert_guard()"]),
 		replace("("+strings.Join(competitionWorkCoverageArtifactQueries(), " AND ")+")", server.CompetitionIntakeFirstLegacyCoverageRoundBodySql(), bodies["competition_work_coverage_round_guard()"]),
 		migrationFp2Table("competition_source_operator_handoff"),
 		snMainnetMigrationColumns("competition_source_operator_handoff",

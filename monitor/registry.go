@@ -12,6 +12,10 @@ import (
 type Monitor struct {
 	settings SignalSettings
 	signals  []Signal
+	// Opens the pg-freeze write heartbeat's sessions in place of ssh to the
+	// pg-primary (preparePgFreezeHeartbeat). Nil in production; a test sets it
+	// to reach its own database.
+	openPgFreezeHeartbeat pgFreezeHeartbeatOpen
 }
 
 // New constructs a monitor with every named probe registered in one explicit
@@ -60,7 +64,7 @@ func NewSignals() []Signal {
 		NewPgQuerySampleSignal(),
 		NewWaitEventsSignal(),
 		NewPgAutovacuumDiscardSignal(),
-		NewPgAutovacuumCancelSignal(),
+		// SIGNALS.md §2.4e pg-autovacuum-cancel is disabled (disabledSignals)
 		NewReindexDebrisSignal(),
 		NewPgFreezeSignal(),
 		NewPlannerFlipsSignal(),
@@ -294,6 +298,9 @@ func IncludeSignals(signals []Signal, identifiers ...string) ([]Signal, error) {
 	for _, identifier := range requested {
 		switch matches[identifier] {
 		case 0:
+			if disabled, ok := disabledSignalOf(identifier); ok {
+				return nil, fmt.Errorf("monitor: included signal %q is disabled: %s", identifier, disabled.reason)
+			}
 			return nil, fmt.Errorf("monitor: included signal %q is not registered", identifier)
 		case 1:
 		default:
@@ -301,6 +308,36 @@ func IncludeSignals(signals []Signal, identifiers ...string) ([]Signal, error) {
 		}
 	}
 	return selected, nil
+}
+
+// A catalog signal whose code is kept but which the monitor does not run, and
+// why. It is not in NewSignals. Naming it in an included set fails with the
+// reason; naming it in an excluded set is accepted, as it never runs.
+type disabledSignal struct {
+	number string
+	key    string
+	id     string
+	reason string
+}
+
+var disabledSignals = []disabledSignal{
+	{
+		number: "2.4e",
+		key:    "pg-autovacuum-cancel",
+		id:     "pg/autovacuum-cancel",
+		reason: "it reads PostgreSQL's jsonlog destination, which the database play refuses so that no log line holds an unhashed identifier and which no earlier configuration wrote, so the reader has no data (SIGNALS.md §2.4e); pg-autovacuum-discard still finds passes that ended without completing",
+	},
+}
+
+// The disabled signal an identifier (short key, SIGNALS.md number or probe ID)
+// names, if any.
+func disabledSignalOf(identifier string) (disabledSignal, bool) {
+	for _, signal := range disabledSignals {
+		if identifier == signal.key || identifier == signal.number || identifier == signal.id {
+			return signal, true
+		}
+	}
+	return disabledSignal{}, false
 }
 
 // The tier-0 vitals every focused run includes besides the signals it names:
@@ -333,7 +370,8 @@ func IncludeSignalsWithTierZeroVitals(signals []Signal, identifiers ...string) (
 
 // ExcludeSignals returns the registered signals except those named by short
 // key, SIGNALS.md number, or probe ID. Unknown names fail closed so a typo
-// cannot silently re-enable a signal an operator intended to pause.
+// cannot silently re-enable a signal an operator intended to pause; a disabled
+// signal's name is accepted, as it never runs.
 func ExcludeSignals(signals []Signal, identifiers ...string) ([]Signal, error) {
 	requested := map[string]bool{}
 	for _, identifier := range identifiers {
@@ -353,7 +391,7 @@ func ExcludeSignals(signals []Signal, identifiers ...string) ([]Signal, error) {
 		}
 	}
 	for identifier, found := range requested {
-		if !found {
+		if _, disabled := disabledSignalOf(identifier); !found && !disabled {
 			return nil, fmt.Errorf("monitor: excluded signal %q is not registered", identifier)
 		}
 	}

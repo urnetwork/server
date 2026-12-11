@@ -1,0 +1,6 @@
+# Synthetic, for local runs and tests only (server scrub.go,
+# LoadLogScrubSettings). A deployment's key is its own: base64 of at least 32
+# random bytes from a secure source, never this one.
+id_hash_key: "c3ludGhldGljLWxvY2FsLWxvZy1pZC1rZXktbm90LWZvci1kZXBsb3ltZW50LTA="
+# optional; one week when absent
+id_hash_rotation: 168h

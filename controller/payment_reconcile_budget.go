@@ -19,10 +19,10 @@ package controller
 // continues there instead of starting again at the same place, so every store
 // object is reached within a few runs whatever the backlog:
 //
-//   - the Stripe invoice listing walks a pass over the paid invoices since the
-//     watermark, newest first, and resumes the pass where it stopped. The
-//     watermark advances to the pass's start once the pass is complete without
-//     an error;
+//   - the Stripe invoice listing walks a pass over the paid invoices made since
+//     the watermark, then the invoice.paid events since it, newest first, and
+//     resumes the pass where it stopped. The watermark advances to the pass's
+//     start once the pass is complete without an error;
 //   - the renewal legs (Stripe, Play) walk a cycle over the open renewals in a
 //     stable order, and a new cycle starts once one is complete.
 //
@@ -83,6 +83,14 @@ type PaymentReconcileSettings struct {
 	// forgotten two days after the lapse. A lapsed row can only be credited:
 	// the end direction acts only on a window that is still open. 90 days.
 	LapsedWindow time.Duration
+	// The most credited coin receipts one run of a coin takes as gone from the
+	// chain (cryptoReconcileVerify): their credits ended, or for a coin whose
+	// credits stand (Bitcoin) their receipts marked orphaned. Real reorgs past
+	// the final depth are near impossible; many receipts vanishing at once is
+	// a wallet that was rebuilt or lost its history, and acting on its word
+	// would be the outage, so more than this at once changes nothing and is an
+	// error for an operator. 3. Non-positive takes no receipt as gone.
+	CryptoMaxOrphansPerRun int
 	// How long after its start a run may still spend store calls. Past it every
 	// leg stops as if its budget had run out (budget_exhausted, deadline), so
 	// the run writes its checkpoints and heartbeat well inside its task's
@@ -112,18 +120,20 @@ type PaymentReconcileSettings struct {
 	// notification being delivered: 10 minutes. The overlap reads it again
 	// in a later pass. Non-positive acts at once.
 	AppleHistoryCreditGrace time.Duration
-	// A store call that failed transiently (a 5xx, or an App Store error code
-	// Apple documents as retryable) is sent once more after StoreRetryDelay
-	// plus a random part of StoreRetryJitter (payment_reconcile_retry.go): one
-	// bad answer from a store is not a failed call. 1 s plus up to 1 s, so the
-	// retries of many calls don't land together. Non-positive: no wait, or no
-	// jitter.
+	// A store call that failed transiently (a 5xx, an App Store error code
+	// Apple documents as retryable, a transport failure before the request was
+	// sent; payment_reconcile_retry.go) is sent once more after
+	// StoreRetryDelay plus a random part of StoreRetryJitter: one bad answer
+	// from a store is not a failed call. 4 s plus up to 4 s, so the retry
+	// outlasts the store's bursts of failures (Play's come within about 3 s)
+	// and the retries of many calls don't land together. Non-positive: no
+	// wait, or no jitter.
 	StoreRetryDelay  time.Duration
 	StoreRetryJitter time.Duration
 	// The most one run waits for retries, all stores together, so a store that
 	// fails every call can't stall the run: past it a transient failure counts
-	// at once. 60 s, a small part of the run's time budget. Non-positive
-	// retries nothing.
+	// at once. 120 s, a small part of the run's time budget: about 20 retries.
+	// Non-positive retries nothing.
 	StoreRetryMaxDelay time.Duration
 	// How far back a store's refund leg reads on every pass
 	// (payment_reconcile_stripe_refunds.go, payment_reconcile_play_voided.go):
@@ -143,6 +153,50 @@ type PaymentReconcileSettings struct {
 	// ones already processed are in the ledger: 120 days, Stripe's longest
 	// dispute window.
 	StripeDisputeLookback time.Duration
+	// How long after its clawback the refund leg's won-dispute pass
+	// (payment_reconcile_stripe_dispute_won.go) keeps reading a clawed-back
+	// dispute that has not closed: a dispute is usually decided within about
+	// 75 days of its evidence, and one taken to pre-arbitration later. 180
+	// days. Non-positive reads none.
+	StripeDisputeWonLookback time.Duration
+	// The most clawed-back disputes the won-dispute pass reads in a run, each
+	// one store call (and a won one a few more, through the webhook's path),
+	// the oldest clawback first. A closed dispute is not read again, so only
+	// the disputes still open are read every run.
+	// 100. Non-positive reads none.
+	StripeDisputeWonMaxReads int
+	// The bounded retry of a paid Stripe invoice whose credit fails
+	// (stripeCreditErrorRetrySpent): each failure is an error that holds the
+	// store's watermark, so the next pass lists the invoice again, until it
+	// has failed in this many runs within StripeCreditErrorRetryLookback.
+	// The run that spends the last retry records the invoice once as
+	// credit_unfulfillable (credit_error), and the watermark moves past it.
+	// 24, about a day of hourly runs, as the App Store's unknown_to_store
+	// retry: a failure that clears within a day credits as usual. 1 or less
+	// records the first failure at once.
+	StripeCreditErrorRetryRuns int
+	// How far back the runs that spent the retry are counted: 7 days, so a
+	// failure seen again after a quiet week starts a new retry. Non-positive
+	// counts every earlier run.
+	StripeCreditErrorRetryLookback time.Duration
+	// How long after its first record an x402 settlement_pending event waits
+	// before the x402 leg reads its transaction on its chain
+	// (payment_reconcile_x402_pending.go). By then the transaction has landed
+	// or never will: the EVM authorization is quoted for 300 s, and a Solana
+	// transaction expires with its blockhash in about a minute. 10 minutes.
+	// Non-positive reads it at the next run.
+	X402SettlementPendingDelay time.Duration
+	// How long after its first record a settlement_pending transaction the
+	// chain does not show (or cannot be asked about) may wait before it is
+	// recorded once for support (credit_unfulfillable, reason
+	// settlement_unconfirmed) and no longer read. Long past the delay it can
+	// no longer land, so the money either never moved or moved under another
+	// transaction the facilitator broadcast in its place, which only a person
+	// can find; a day of hourly reads covers a chain source that answered
+	// late. A transaction the chain shows but has not finalized, or one that
+	// cannot be read (an error), is never handed over this way. 24 hours.
+	// Non-positive records it at the first read that does not show it.
+	X402SettlementPendingMaxAge time.Duration
 }
 
 func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
@@ -151,18 +205,27 @@ func DefaultPaymentReconcileSettings() *PaymentReconcileSettings {
 		RenewalLegApiBudget: 2000,
 		RowLimit:            1000,
 		LapsedWindow:        90 * 24 * time.Hour,
-		RunTimeBudget:       20 * time.Minute,
+		// credits left the chain at once beyond this: a wallet to check
+		CryptoMaxOrphansPerRun: 3,
+		RunTimeBudget:          20 * time.Minute,
 		// the App Store keeps 180 days of notification history
 		AppleHistoryFirstLookback:   180 * 24 * time.Hour,
 		AppleHistoryOverlap:         24 * time.Hour,
 		AppleHistoryCoverStartSlack: 2 * 24 * time.Hour,
 		AppleHistoryCoverEndSlack:   26 * time.Hour,
 		AppleHistoryCreditGrace:     10 * time.Minute,
-		StoreRetryDelay:             1 * time.Second,
-		StoreRetryJitter:            1 * time.Second,
-		StoreRetryMaxDelay:          60 * time.Second,
+		StoreRetryDelay:             4 * time.Second,
+		StoreRetryJitter:            4 * time.Second,
+		StoreRetryMaxDelay:          120 * time.Second,
 		RefundLookback:              30 * 24 * time.Hour,
 		StripeDisputeLookback:       120 * 24 * time.Hour,
+		StripeDisputeWonLookback:    180 * 24 * time.Hour,
+		StripeDisputeWonMaxReads:    100,
+		// about a day of hourly runs
+		StripeCreditErrorRetryRuns:     24,
+		StripeCreditErrorRetryLookback: 7 * 24 * time.Hour,
+		X402SettlementPendingDelay:     10 * time.Minute,
+		X402SettlementPendingMaxAge:    24 * time.Hour,
 	}
 }
 

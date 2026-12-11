@@ -23,21 +23,21 @@ func migrationUrlCompletionTestQuery(t testing.TB) string {
 		t.Fatal(err)
 	}
 	prefix, _, ok := strings.Cut(query, "SELECT version.value,")
-	if !ok || !strings.Contains(query, strings.Join(migrationUrlCompletionArtifactQueries, ",\n")) {
+	if !ok || !strings.Contains(query, strings.Join(migrationUrlCompletionArtifactQueries(), ",\n")) {
 		t.Fatal("the migration signal did not emit the completion contracts")
 	}
-	return prefix + "SELECT ARRAY[" + strings.Join(migrationUrlCompletionArtifactQueries, ",") + "]"
+	return prefix + "SELECT ARRAY[" + strings.Join(migrationUrlCompletionArtifactQueries(), ",") + "]"
 }
 
 // Each published prefix is healthy without its future artifacts. Once a
 // version is recorded, missing or incomplete evidence cannot clear its gate.
 func TestMigrationUrlCompletionArtifactLifetimes(t *testing.T) {
-	if len(migrationUrlCompletionArtifactQueries) != 8 {
+	if len(migrationUrlCompletionArtifactQueries()) != 8 {
 		t.Fatal("versions 732 through 739 need eight catalog contracts")
 	}
 	for version := 731; version <= 739; version++ {
 		row := syntheticMigrationArtifactRow(version)
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if version < artifact.requiredVersion {
 				row[artifact.rowColumn] = "f"
 			}
@@ -223,7 +223,7 @@ func TestMigrationUrlCompletionCatalogGuardsOnMigratedDatabase(t *testing.T) {
 // A published artifact retired by a later migration at or before head, such as
 // the waiting-probe indexes (735, 736) that 826 and 827 drop.
 func migrationArtifactRetiredAtHead(version int) bool {
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.requiredVersion == version {
 			return artifact.removedVersion != 0 && artifact.removedVersion <= server.MigrationCount()
 		}

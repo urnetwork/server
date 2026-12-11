@@ -1633,12 +1633,15 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return
 	}
-	err, disconnect := rateLimit.Connect()
+	// an address over a limit is answered at once, with the wait until its
+	// budget frees (writeConnectH1RateLimitRefusal)
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
-			// the client left during the delay; no one reads an answer
+			// the client left while its counters were charged; no one reads
+			// an answer
 			h1Observation.result = connectH1ResultClientCanceled
 			return
 		}
@@ -1648,8 +1651,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h1Observation.result = connectH1ResultRateLimit
-		if glog.V(1) {
-			glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH1, limitErr)
+			writeConnectH1RateLimitRefusal(w, limitErr)
 		}
 		return
 	}
@@ -1694,7 +1699,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					ResidentMoveVersion: residentMoveVersionFromHeader(r.Header.Get(HeaderResidentMoveVersion)),
 				}, transportVersion
 			} else {
-				glog.Infof("[c]Bad header X-UR-InstanceId: %s\n", headerInstanceId)
+				// Never the value: it is what a client sent, and an id written a
+				// little wrong (a digit too many, no dashes and a stray byte) is
+				// still the client's id but no scrubber recognizes it.
+				glog.Infof("[c]bad header X-UR-InstanceId (%d bytes)\n", len(headerInstanceId))
 			}
 		}
 
@@ -2916,13 +2924,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
 	if err != nil {
-		glog.Infof("[t]rate limit err = %s\n", err)
 		var limitErr *server.ConnectionRateLimitError
 		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH3, limitErr)
 			// at once, with the code the front's connection cap closes with: a
 			// client waits on it before its next dial, where one kept waiting
 			// for its auth answer only times out and holds this connection
 			_ = conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
+		} else if glog.V(1) {
+			// the connection ended while its counters were charged
+			glog.Infof("[t]rate limit err = %s\n", err)
 		}
 		return err
 	}

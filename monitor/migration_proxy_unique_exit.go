@@ -9,7 +9,9 @@ import (
 // The unique-exit hosted proxies' schema (server db_proxy_unique_exit_schema.go,
 // HOSTED-PROXY-UNIQUE-EXIT.md §13.2): eleven additive migrations, each
 // versioned by its position in the migration list.
-var proxyUniqueExitMigrationContracts = proxyUniqueExitMigrationContractsFor(server.ProxyUniqueExitMigrationVersion())
+var proxyUniqueExitMigrationContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
+	return proxyUniqueExitMigrationContractsFor(server.ProxyUniqueExitMigrationVersion())
+})
 
 const (
 	// state IN ('pending', 'active'), as the catalog renders it
@@ -25,11 +27,13 @@ const (
 // wherever a merge places it. The migration builds the index concurrently, so
 // the contract reads it as the index catalog does: present only once valid
 // and ready, with its complete definition and predicate.
-var proxyExitAssignmentNetworkLiveIndexMigrationContract = migrationCurrentSuffix(
-	server.ProxyExitAssignmentNetworkLiveIndexMigrationVersion(),
-	"unreleased unique-exit assignments by network",
-	migrationFp2Index("proxy_exit_assignment", "proxy_exit_assignment_network_id_live",
-		"network_id", proxyExitAssignmentUnreleasedStates, false))
+var proxyExitAssignmentNetworkLiveIndexMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ProxyExitAssignmentNetworkLiveIndexMigrationVersion(),
+		"unreleased unique-exit assignments by network",
+		migrationFp2Index("proxy_exit_assignment", "proxy_exit_assignment_network_id_live",
+			"network_id", proxyExitAssignmentUnreleasedStates, false))
+})
 
 // A unique partial index is pinned by its complete definition: uniqueness
 // over a different predicate would hold different rows apart.

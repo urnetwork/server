@@ -14,7 +14,7 @@ func TestMigrationsPurchaseBindingCatalog(t *testing.T) {
 			t.Helper()
 			server.Db(ctx, func(conn server.PgConn) {
 				var actualApple, actualPlay bool
-				server.Raise(conn.QueryRow(ctx, "SELECT "+appleOfferCodeBindingArtifactQuery+", "+playPurchaseBindingArtifactQuery).Scan(&actualApple, &actualPlay))
+				server.Raise(conn.QueryRow(ctx, "SELECT "+appleOfferCodeBindingArtifactQuery()+", "+playPurchaseBindingArtifactQuery()).Scan(&actualApple, &actualPlay))
 				if actualApple != apple || actualPlay != play {
 					t.Fatalf("store binding catalogs = (%t,%t), want (%t,%t)", actualApple, actualPlay, apple, play)
 				}
