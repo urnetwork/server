@@ -101,6 +101,7 @@ func NewSignals() []Signal {
 		NewContractFailureShareSignal(),
 		NewConnectHandshakeRefusalsSignal(),
 		NewApiRouteErrorsSignal(),
+		NewHttpIdempotencySignal(),
 		NewWorkerMemorySignal(),
 		NewWorkerChurnSignal(),
 		NewWorkerCapSignal(),
