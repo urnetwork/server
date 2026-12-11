@@ -594,26 +594,38 @@ func idempotencyCaller(r *http.Request) (string, idempotencyCallerOutcome) {
 	return fmt.Sprintf("network:%s:identity:%x", byJwt.NetworkId, identity.Sum(nil)), idempotencyCallerVerified
 }
 
-// The server pepper of every record: a vault secret, through its own label,
-// so knowing a client's key and reading the store finds and opens nothing.
-// It is derived from client.yml's client_ip_hash_pepper, the server's pepper
-// of client data, which every server that serves the api reads. A blank one
-// is refused: the records' secrets would then be computable from the key
-// alone.
-var idempotencyPepper = sync.OnceValues(func() ([]byte, error) {
-	resource, err := server.Vault.SimpleResource("client.yml")
+// The vault resource and field of the server pepper.
+const (
+	idempotencyPepperResource = "idempotency.yml"
+	idempotencyPepperField    = "idempotency_pepper"
+)
+
+// The server pepper of every record: a vault secret of its own,
+// idempotency.yml's idempotency_pepper, through its own label, so knowing a
+// client's key and reading the store finds and opens nothing. It is no other
+// secret's derivative, so rotating another pepper, such as client.yml's
+// client_ip_hash_pepper of client addresses, changes no record key and no
+// provider key derived from one (owner decision, 2026-12-11). Every server
+// that serves a keyed route reads it: the api, and the proxy's local
+// authority. A missing or blank one is refused: the records' secrets would
+// then be computable from the key alone, and a keyed request is answered as
+// when its store is unavailable (idempotencyStoreUnavailable).
+func loadIdempotencyPepper() ([]byte, error) {
+	resource, err := server.Vault.SimpleResource(idempotencyPepperResource)
 	if err != nil {
 		glog.Errorf("[h][idempotency]no server pepper: %s\n", err)
 		return nil, err
 	}
-	values := resource.String("client_ip_hash_pepper")
+	values := resource.String(idempotencyPepperField)
 	if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
-		err := errors.New("client.yml client_ip_hash_pepper is missing or blank")
+		err := fmt.Errorf("%s %s is missing or blank", idempotencyPepperResource, idempotencyPepperField)
 		glog.Errorf("[h][idempotency]no server pepper: %s\n", err)
 		return nil, err
 	}
 	return hkdf.Key(sha256.New, []byte(values[0]), nil, "urnetwork http idempotency pepper v2", sha256.Size)
-})
+}
+
+var idempotencyPepper = sync.OnceValues(loadIdempotencyPepper)
 
 // The secrets of one key in one scope and route: where its record is, what
 // fingerprints its request, what seals its answer, and its provider key. Each

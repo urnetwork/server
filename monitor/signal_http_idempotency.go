@@ -534,7 +534,7 @@ func httpIdempotencyFindings(frame httpIdempotencyFrame, settings *HttpIdempoten
 		observed:  unavailable + suffix(window),
 		evidence:  "increase(urnetwork_http_idempotency_requests_total{result=\"unavailable\"}[" + window + "]) by route, over every process that serves the routes.",
 		context:   "Each refusal is a customer-visible 503 that ran nothing; the customer's retry with the same key runs or replays the operation once the store answers.",
-		action:    "Check the database path of the API: PgBouncer starvation and backlog (§2.11a, §26.1), the API's database pool acquire wait (§26.3) and PostgreSQL itself (§1.3, §5.12). The API logs each store error as [h][idempotency] at glog -v 1. Refusals of every keyed request while Postgres is healthy are the server pepper (client.yml client_ip_hash_pepper), which the API logs as [h][idempotency]no server pepper.",
+		action:    "Check the database path of the API: PgBouncer starvation and backlog (§2.11a, §26.1), the API's database pool acquire wait (§26.3) and PostgreSQL itself (§1.3, §5.12). The API logs each store error as [h][idempotency] at glog -v 1. Refusals of every keyed request while Postgres is healthy are the server pepper (idempotency.yml idempotency_pepper, credential requirement http-idempotency), which the API logs as [h][idempotency]no server pepper.",
 		verify:    "No refusal in the window for two cadences.",
 		playbook:  "SIGNALS.md §25.6",
 	})
