@@ -1324,7 +1324,10 @@ func UpsertCryptoPaymentReceiptInTx(tx server.PgTx, ctx context.Context, receipt
 					ELSE EXCLUDED.amount_atomic
 				END,
 				confirmations = EXCLUDED.confirmations,
-				confirmed_at = COALESCE(receipt.confirmed_at, EXCLUDED.confirmed_at),
+				confirmed_at = COALESCE(
+					receipt.confirmed_at,
+					CASE WHEN `+cryptoReceiptUnlinkedSql("receipt")+` THEN date_trunc('day', EXCLUDED.confirmed_at) ELSE EXCLUDED.confirmed_at END
+				),
 				first_seen_height = COALESCE(receipt.first_seen_height, EXCLUDED.first_seen_height),
 				first_seen_rate_usd = COALESCE(receipt.first_seen_rate_usd, EXCLUDED.first_seen_rate_usd),
 				state = CASE
@@ -1344,7 +1347,10 @@ func UpsertCryptoPaymentReceiptInTx(tx server.PgTx, ctx context.Context, receipt
 						END
 					ELSE receipt.review_reason
 				END,
-				update_time = EXCLUDED.update_time
+				update_time = CASE
+					WHEN `+cryptoReceiptUnlinkedSql("receipt")+` THEN date_trunc('day', EXCLUDED.update_time)
+					ELSE EXCLUDED.update_time
+				END
 			RETURNING (xmax = 0), `+cryptoPaymentReceiptColumns,
 		receipt.Asset,
 		receipt.TxId,
@@ -1445,6 +1451,19 @@ func getCryptoPaymentReceiptsForIntent(ctx context.Context, query server.PgCanQu
 	return receipts
 }
 
+// cryptoReceiptUnlinkedSql is whether the receipt row of alias belongs to an
+// unlinked invoice: its times are then written as their day, as the unlink
+// wrote the times it found, so a time written after the unlink (a re-report
+// within the reorg window, a state's change, a final mark) never joins the
+// payment to what it bought (F1 of the second review).
+func cryptoReceiptUnlinkedSql(alias string) string {
+	return `EXISTS (
+		SELECT 1 FROM crypto_payment_intent unlinked_intent
+		WHERE unlinked_intent.intent_id = ` + alias + `.intent_id
+		  AND unlinked_intent.unlinked_at IS NOT NULL
+	)`
+}
+
 // SetCryptoPaymentReceiptsStateInTx moves the given receipts to a state with
 // its reason ("" clears it). Only receipts of the invoice move.
 func SetCryptoPaymentReceiptsStateInTx(
@@ -1455,12 +1474,14 @@ func SetCryptoPaymentReceiptsStateInTx(
 	state string,
 	reviewReason string,
 ) {
+	now := server.NowUtc()
 	for _, key := range keys {
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE crypto_payment_receipt
-				SET state = $5, review_reason = $6, update_time = $7
+				SET state = $5, review_reason = $6,
+					update_time = CASE WHEN `+cryptoReceiptUnlinkedSql("crypto_payment_receipt")+` THEN $8::timestamp ELSE $7::timestamp END
 				WHERE asset = $1 AND tx_id = $2 AND output_key = $3
 				  AND intent_id IS NOT DISTINCT FROM $4
 			`,
@@ -1470,7 +1491,8 @@ func SetCryptoPaymentReceiptsStateInTx(
 			intentId,
 			state,
 			nullIfEmptyString(reviewReason),
-			server.NowUtc(),
+			now,
+			now.Truncate(24*time.Hour),
 		))
 	}
 }
@@ -1548,7 +1570,7 @@ func MarkCryptoPaymentReceiptsFinalInConn(
 				ctx,
 				`
 					UPDATE crypto_payment_receipt
-					SET final_at = $4
+					SET final_at = CASE WHEN `+cryptoReceiptUnlinkedSql("crypto_payment_receipt")+` THEN $5::timestamp ELSE $4::timestamp END
 					WHERE asset = $1 AND tx_id = $2 AND output_key = $3
 					  AND final_at IS NULL AND block_height IS NOT NULL
 				`,
@@ -1556,6 +1578,7 @@ func MarkCryptoPaymentReceiptsFinalInConn(
 				key.TxId,
 				key.OutputKey,
 				now,
+				now.Truncate(24*time.Hour),
 			))
 			marked += tag.RowsAffected()
 		}
@@ -2798,8 +2821,9 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 //     truncated to the day;
 //   - a code's purchase event id stops naming the invoice and becomes its
 //     unlink pointer (CryptoUnlinkKeys.CodePurchaseEventId), its purchase
-//     record and email are cleared, and the email that carries it takes a key
-//     that names the code, not the invoice;
+//     record and email are cleared, its made time becomes its day (its redeem
+//     window stays), and the email that carries it takes a key that names the
+//     code, not the invoice;
 //   - a gift order the invoice paid forgets it: its codes' purchase events
 //     (crypto/<id>/gift/<n>) move to a base of the invoice's unlink pointer,
 //     the order's own, and lose their purchase record and email, and the
@@ -2812,13 +2836,15 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 //     its buyer's address once no friend's email needs it, as before;
 //   - the reconciliation events about it (by the invoice id, one of its
 //     receipts' transactions, or a USDC invoice's reference and signature)
-//     lose their network;
+//     lose their network, and their times become their day;
 //   - the invoice forgets its network, email and grant handles (but the code
 //     of a data code not yet redeemed, which its buyer reads with the status
 //     token), and the evidence of its price tier (the network's countries; its
 //     tier stays), and its times are truncated to the day, as are its
 //     receipts' and its pool address's; its quote history is deleted (the
-//     invoice keeps the final quote);
+//     invoice keeps the final quote, whose rate answers lose the times they
+//     were fetched at); a receipt time written after this is a day too
+//     (cryptoReceiptUnlinkedSql);
 //   - a credited invoice's refund secret is replaced by its refund hash
 //     (CryptoRefundHash): the unlink pointers are derived from the secret, so
 //     from now on only the buyer's refund code finds what the invoice bought.
@@ -2934,7 +2960,8 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 		ctx,
 		`
 			UPDATE transfer_balance_code
-			SET purchase_event_id = $2, purchase_record = '', purchase_email = ''
+			SET purchase_event_id = $2, purchase_record = '', purchase_email = '',
+				create_time = date_trunc('day', create_time)
 			WHERE purchase_event_id = $1
 		`,
 		CryptoPaymentPurchaseEventId(row.intentId),
@@ -2958,9 +2985,10 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 		ctx,
 		`
 			UPDATE payment_reconciliation_event
-			SET network_id = NULL
-			WHERE network_id IS NOT NULL
-			  AND store = ANY($3)
+			SET network_id = NULL,
+				event_time = date_trunc('day', event_time)
+			WHERE store = ANY($3)
+			  AND (network_id IS NOT NULL OR event_time <> date_trunc('day', event_time))
 			  AND (
 				evidence = ANY($1)
 				OR evidence IN (SELECT tx_id FROM crypto_payment_receipt WHERE intent_id = $2)
@@ -3023,6 +3051,17 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 				credited_at = date_trunc('day', credited_at),
 				voided_at = date_trunc('day', voided_at),
 				refunded_at = date_trunc('day', refunded_at),
+				rate_sources = CASE
+					WHEN jsonb_typeof(rate_sources -> 'answers') = 'array' THEN jsonb_set(
+						rate_sources,
+						'{answers}',
+						COALESCE((
+							SELECT jsonb_agg(answer - 'fetched_at' - 'source_time')
+							FROM jsonb_array_elements(rate_sources -> 'answers') answer
+						), '[]'::jsonb)
+					)
+					ELSE rate_sources
+				END,
 				unlinked_at = date_trunc('day', $2::timestamp),
 				refund_hash = COALESCE($4, refund_hash),
 				refund_secret = CASE WHEN $5 THEN NULL ELSE refund_secret END

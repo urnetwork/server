@@ -159,3 +159,73 @@ func TestCryptoUnlinkForgetsAUsdcInvoicesRecordedPayments(t *testing.T) {
 		connect.AssertEqual(t, cryptoUnlinkedAtCreditTestCount(t, ctx, `SELECT count(*) FROM solana_unfulfilled_payment WHERE network_id = $1`, networkId), 0)
 	})
 }
+
+// Once a payment whose client showed the refund code is final and unlinked,
+// every time on a row that names it is a day, whatever was written after the
+// unlink: the invoice's and its quote's (its rate answers keep no fetch
+// time), its receipts' through a later scan's re-report, its pool address's,
+// the reconcile's events about it, and its data code's made time. A day and
+// an amount stay, as the launch notes say; an exact time would join the
+// payment to the renewal or the code it bought.
+func TestCryptoUnlinkLeavesOnlyDays(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
+		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinkdays")
+		pageSession := session.Testing_CreateClientSession(ctx, nil)
+
+		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
+		code, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Email: "unlinkdays@synthetic.example", ShowsRefundCode: true}, pageSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, code.Error, (*CryptoPaymentError)(nil))
+		planId := server.RequireParseId(plan.IntentId)
+		codeId := server.RequireParseId(code.IntentId)
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlink-days-plan", 1000)
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, code.IntentId, "tx-unlink-days-code", 1000)
+		// an event of the reconcile's about the plan, at its exact time
+		cryptoDbExec(ctx, `
+			INSERT INTO payment_reconciliation_event (event_id, run_id, store, network_id, action, evidence, details, event_time)
+			VALUES ($1, $2, 'monero', NULL, 'credited', $3, '{}', $4)
+		`, server.NewId(), server.NewId(), planId.String(), server.NowUtc())
+
+		// final, and unlinked; then a later scan reports the receipts again
+		wallet.setHeight(1009)
+		scanned, err := RunCryptoPaymentScan(taskSession, model.CryptoAssetXmr)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, scanned.Unlinked, 2)
+		wallet.setHeight(1010)
+		_, err = RunCryptoPaymentScan(taskSession, model.CryptoAssetXmr)
+		connect.AssertEqual(t, err, nil)
+
+		count := func(sql string, args ...any) int {
+			return cryptoUnlinkedAtCreditTestCount(t, ctx, sql, args...)
+		}
+		for _, intentId := range []server.Id{planId, codeId} {
+			connect.AssertEqual(t, count(`
+				SELECT count(*) FROM crypto_payment_intent
+				WHERE intent_id = $1 AND (
+					quoted_at <> date_trunc('day', quoted_at) OR expires_at <> date_trunc('day', expires_at)
+					OR create_time <> date_trunc('day', create_time) OR credited_at <> date_trunc('day', credited_at)
+					OR unlinked_at <> date_trunc('day', unlinked_at)
+				)
+			`, intentId), 0)
+			connect.AssertEqual(t, count(`SELECT count(*) FROM crypto_payment_intent WHERE intent_id = $1 AND rate_sources::text LIKE '%fetched_at%'`, intentId), 0)
+			connect.AssertEqual(t, count(`
+				SELECT count(*) FROM crypto_payment_receipt
+				WHERE intent_id = $1 AND (
+					first_seen_at <> date_trunc('day', first_seen_at) OR confirmed_at <> date_trunc('day', confirmed_at)
+					OR final_at <> date_trunc('day', final_at) OR update_time <> date_trunc('day', update_time)
+				)
+			`, intentId), 0)
+			connect.AssertEqual(t, count(`SELECT count(*) FROM crypto_payment_receipt WHERE intent_id = $1 AND final_at IS NOT NULL`, intentId), 1)
+			connect.AssertEqual(t, count(`SELECT count(*) FROM crypto_payment_address WHERE intent_id = $1 AND allocated_at <> date_trunc('day', allocated_at)`, intentId), 0)
+		}
+		connect.AssertEqual(t, count(`SELECT count(*) FROM payment_reconciliation_event WHERE evidence = $1 AND event_time <> date_trunc('day', event_time)`, planId.String()), 0)
+		balanceCodeId := model.GetCryptoPaymentIntent(ctx, codeId).BalanceCodeId
+		connect.AssertEqual(t, balanceCodeId != nil, true)
+		connect.AssertEqual(t, count(`SELECT count(*) FROM transfer_balance_code WHERE balance_code_id = $1 AND create_time <> date_trunc('day', create_time)`, *balanceCodeId), 0)
+	})
+}
