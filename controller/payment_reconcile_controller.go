@@ -672,9 +672,14 @@ type PaymentReconcileStoreResult struct {
 	GiftCheckoutErrors int `json:"gift_checkout_errors,omitempty"`
 	// Play data plans whose missing renewal poll was scheduled again
 	// (poll_rearmed, or would_rearm_poll in a dry run)
-	PollsRearmed    int  `json:"polls_rearmed,omitempty"`
-	Skipped         bool `json:"skipped,omitempty"`
-	BudgetExhausted bool `json:"budget_exhausted,omitempty"`
+	PollsRearmed int `json:"polls_rearmed,omitempty"`
+	// won Stripe disputes whose close the webhook missed, processed by the
+	// won-dispute pass (payment_reconcile_stripe_dispute_won.go), and those of
+	// them whose clawback's take came back
+	DisputesWon      int  `json:"disputes_won,omitempty"`
+	DisputesRestored int  `json:"disputes_restored,omitempty"`
+	Skipped          bool `json:"skipped,omitempty"`
+	BudgetExhausted  bool `json:"budget_exhausted,omitempty"`
 }
 
 type PaymentReconcileRunResult struct {
