@@ -253,16 +253,24 @@ func TestComputeFirstIntervalTransferQueuedRebuildPreservesPendingHold(t *testin
 		}
 		fixture.loseSwapReply(true)
 
-		publications := 0
+		successfulPublications := 0
 		env := fixture.withRedis(func(ctx context.Context, script *operator.RedisScript, keys, args []string) (*operator.RedisReply, error) {
 			reply, err := t3.redis.RunScript(ctx, script, keys, args)
-			if err == nil && script.Name == "compute-projection-rebuild" {
-				publications++
+			if err != nil || script.Name != "compute-projection-rebuild" || reply == nil ||
+				reply.Kind != operator.RedisReplyArray || len(reply.Replies) != 1 {
+				return reply, err
+			}
+			if result := reply.Replies[0]; result != nil && result.Kind == operator.RedisReplyBulk && string(result.Bulk) == "rebuilt" {
+				successfulPublications++
 			}
 			return reply, err
 		})
 		if _, err := controller.ComputeRebuild(env, t3.ctx, fixture.settings, fixture.networkId, fixture.budgets()); err != nil {
 			t3.t.Fatalf("repair the transfer: %v", err)
+		}
+		if projection := fixture.read(); successfulPublications != 0 || !projection.Marked || projection.IntervalTransfer != nil ||
+			projection.HoldsNanoUsd != 8_000 || projection.AvailableNanoUsd() != 1_000 {
+			t3.t.Fatalf("after targeted repair: %+v, successful publications %d", projection, successfulPublications)
 		}
 		if fixture.holdField(fixture.sourceKey) == "" || fixture.holdField(fixture.destinationKey) != "" || fixture.holdField(answer.OpKey) != pendingField {
 			t3.t.Fatal("transfer rollback changed the unrelated pending hold")
@@ -270,8 +278,8 @@ func TestComputeFirstIntervalTransferQueuedRebuildPreservesPendingHold(t *testin
 		ordinary := fixture.teeRequest(1_001)
 		ordinary.Budgets = fixture.budgets()
 		call, err := controller.ComputeHold(env, t3.ctx, fixture.settings, ordinary)
-		if err != nil || call == nil || call.Admitted || call.Refusal == nil || call.Refusal.Reason != controller.ComputeRefusalHeld || publications != 1 {
-			t3.t.Fatalf("ordinary admission after the queued rebuild: %+v, %v, publications %d", call, err, publications)
+		if err != nil || call == nil || call.Admitted || call.Refusal == nil || call.Refusal.Reason != controller.ComputeRefusalHeld || successfulPublications != 1 {
+			t3.t.Fatalf("ordinary admission after the queued rebuild: %+v, %v, successful publications %d", call, err, successfulPublications)
 		}
 		fixture.checkEnclaveProjection(9_000, 8_000, 0)
 		if fixture.holdField(answer.OpKey) != pendingField || fixture.op(answer.OpKey) != nil {
@@ -286,6 +294,25 @@ func TestComputeFirstIntervalTransferQueuedRebuildPreservesPendingHold(t *testin
 		}
 		fixture.checkEnclaveProjection(9_000, 8_000, 0)
 		fixture.admit(1_000)
+	})
+}
+
+func TestComputeFirstIntervalTransferAcceptsExactRetentionCut(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3FirstInterval(t3, 6_000)
+		cutoffEnv := fixture.at(fixture.sourceStart.Add(fixture.settings.ChargeRetention))
+		answer, err := controller.ComputeTransferFirstInterval(cutoffEnv, t3.ctx, fixture.settings, &fixture.transfer)
+		if err != nil || answer == nil || answer.State != model.ComputeFirstIntervalTransferred ||
+			answer.OpKey != fixture.destinationKey || !answer.StartTime.Equal(fixture.transfer.RunningFrom) || answer.HoldNanoUsd != 6_000 {
+			t3.t.Fatalf("valid transfer at retention equality: %+v, %v", answer, err)
+		}
+		if row := fixture.op(fixture.sourceKey); row == nil || row.State != model.ComputeOpStateVoid {
+			t3.t.Fatalf("requested slot after transfer at retention equality: %+v", row)
+		}
+		destination := fixture.requested
+		destination.At = fixture.transfer.RunningFrom
+		fixture.checkEnclaveIntervalRow(&destination, fixture.destinationKey, model.ComputeOpStateOpen, 6_000)
+		fixture.checkEnclaveProjection(6_000, 6_000, 0)
 	})
 }
 
