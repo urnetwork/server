@@ -37,9 +37,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -134,11 +136,19 @@ type mailPriceTier struct {
 	countries map[string]bool
 }
 
-// The price tiers of pro.yml, nil when it is absent or names none.
-var mailPriceTiers = sync.OnceValue(func() []mailPriceTier {
+// The price tiers of pro.yml, read once; an error when pro.yml cannot be
+// read, absent or not its YAML. A pro.yml that names no tier has none.
+var mailPriceTiers = sync.OnceValues(readMailPriceTiers)
+
+// Whether the replacement goes on with the one standard tier when pro.yml
+// cannot be read, instead of failing: only in a test binary, whose
+// environment may have no config.
+var mailPriceTiersSoft = testing.Testing()
+
+func readMailPriceTiers() ([]mailPriceTier, error) {
 	resource, err := Config.SimpleResource("pro.yml")
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var y struct {
 		Pro struct {
@@ -149,8 +159,7 @@ var mailPriceTiers = sync.OnceValue(func() []mailPriceTier {
 		} `yaml:"pro"`
 	}
 	if err := resource.UnmarshalYamlE(&y); err != nil {
-		glog.Errorf("[mail]pro.yml could not be read for the price tiers: %s\n", err)
-		return nil
+		return nil, err
 	}
 	tiers := []mailPriceTier{}
 	for _, t := range y.Pro.PriceTiers {
@@ -162,14 +171,28 @@ var mailPriceTiers = sync.OnceValue(func() []mailPriceTier {
 		}
 		tiers = append(tiers, tier)
 	}
-	return tiers
-})
+	return tiers, nil
+}
+
+// Fails the replacement before it writes anything when pro.yml cannot be
+// read, so the migration or the run can be run again with the config, instead
+// of keeping every country's tier as the one standard tier for good (owner
+// decision 27, 2026-12-11). A pro.yml that names no tier is read, as
+// model.ProConfig.PriceTiers reads it: one standard tier.
+func requireMailPriceTiers() {
+	if _, err := mailPriceTiers(); err != nil {
+		if !mailPriceTiersSoft {
+			panic(fmt.Errorf("pro.yml cannot be read for the price tiers, so no kept country is replaced: %w", err))
+		}
+		glog.Errorf("[mail]pro.yml cannot be read for the price tiers; a test goes on with the standard tier: %s\n", err)
+	}
+}
 
 // The tier a country resolves to, as model.ProConfig.PriceTierForCountry
 // resolves it: the tier that names it, else the catch-all (a tier that names
 // no country), else the first; the one standard tier without pro.yml's tiers.
 func mailCountryPriceTier(code string) string {
-	tiers := mailPriceTiers()
+	tiers, _ := mailPriceTiers()
 	if len(tiers) == 0 {
 		return "standard"
 	}
@@ -245,9 +268,11 @@ func migrationCompletedWithin(ctx context.Context, version int, window time.Dura
 // Idempotent and resumable: each table is read once in key order, in bounded
 // batches, under read committed so the live programs' updates interleave; a
 // row that keeps no country or zone is passed over, so a run with nothing
-// left to replace reads each table once and changes nothing. Returns how many
-// rows and events it changed.
+// left to replace reads each table once and changes nothing. It panics,
+// having changed nothing, when pro.yml cannot be read (requireMailPriceTiers).
+// Returns how many rows and events it changed.
 func ReplaceKeptMailCountries(ctx context.Context, keepNoMarketingCountries bool) (replacedCount int64) {
+	requireMailPriceTiers()
 	for _, table := range []string{"network_onboarding", "network_reengagement"} {
 		replacedCount += replaceKeptNetworkMailCountries(ctx, table, keepNoMarketingCountries)
 	}

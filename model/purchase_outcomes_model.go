@@ -236,8 +236,10 @@ func ReplaceKeptPurchaseCountriesAfterTheMigration(ctx context.Context) int64 {
 // that release may still run). Idempotent and resumable: each table is read
 // once in key order, in bounded batches, under read committed so the live
 // purchase paths' updates interleave; a row with nothing to change is passed
-// over. Returns how many rows it changed.
+// over. It panics, having changed nothing, when pro.yml cannot be read
+// (requirePurchasePriceTiers). Returns how many rows it changed.
 func ReplaceKeptPurchaseCountries(ctx context.Context, keepCountries bool) (replacedCount int64) {
+	requirePurchasePriceTiers()
 	replacedCount += replaceKeptStripeBillingCountries(ctx, keepCountries)
 	replacedCount += replaceKeptStoreCountries(ctx, keepCountries)
 	if 0 < replacedCount {

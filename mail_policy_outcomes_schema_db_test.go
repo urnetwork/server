@@ -351,3 +351,76 @@ func TestMailPolicyOutcomesMigrationReplacesKeptCountries(t *testing.T) {
 		}
 	})
 }
+
+// Reads the price tiers as given, with the soft default of a test binary on
+// or off, until the returned func restores them.
+func testingSetMailPriceTiers(tiers []mailPriceTier, err error, soft bool) func() {
+	previous, previousSoft := mailPriceTiers, mailPriceTiersSoft
+	mailPriceTiers = func() ([]mailPriceTier, error) {
+		return tiers, err
+	}
+	mailPriceTiersSoft = soft
+	return func() {
+		mailPriceTiers, mailPriceTiersSoft = previous, previousSoft
+	}
+}
+
+// When pro.yml cannot be read the replacement fails, having changed nothing,
+// instead of keeping every country's tier as the standard tier, so the
+// migration or the run can be run again with the config (owner decision 27,
+// 2026-12-11). With pro.yml read again it goes on; a pro.yml that names no
+// tier is read as the one standard tier.
+func TestReplaceKeptMailCountriesFailsWhenProYmlCannotBeRead(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := NewId()
+		Tx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO network_onboarding (network_id, created_at, email, country, time_zone) VALUES ($1, $2, true, 'IN', 'Asia/Kolkata')`,
+				networkId,
+				NowUtc(),
+			))
+		})
+		read := func() (row mailOutcomesTestRow) {
+			Db(ctx, func(conn PgConn) {
+				Raise(conn.QueryRow(
+					ctx,
+					`SELECT COALESCE(country, ''), COALESCE(time_zone, ''), no_marketing, no_offer, evidence_needed, price_tier FROM network_onboarding WHERE network_id = $1`,
+					networkId,
+				).Scan(&row.country, &row.timeZone, &row.noMarketing, &row.noOffer, &row.evidenceNeeded, &row.priceTier))
+			})
+			return
+		}
+
+		restore := testingSetMailPriceTiers(nil, fmt.Errorf("pro.yml is not in this environment"), false)
+		func() {
+			defer restore()
+			defer func() {
+				if recover() == nil {
+					t.Fatal("the replacement went on without pro.yml")
+				}
+			}()
+			ReplaceKeptMailCountries(ctx, false)
+		}()
+		if row := read(); row.country != "IN" || row.timeZone != "Asia/Kolkata" || row.noMarketing != nil || row.priceTier != nil {
+			t.Fatalf("without pro.yml the row became %s", row)
+		}
+
+		// a pro.yml that names no tier: the one standard tier
+		func() {
+			defer testingSetMailPriceTiers([]mailPriceTier{}, nil, false)()
+			if tier := mailCountryPriceTier("IN"); tier != "standard" {
+				t.Fatalf("with no tiers India's tier is %q", tier)
+			}
+		}()
+
+		// pro.yml read: India's tier
+		if replaced := ReplaceKeptMailCountries(ctx, false); replaced != 1 {
+			t.Fatalf("with pro.yml the replacement changed %d rows, want 1", replaced)
+		}
+		if row := read(); row.country != "" || row.timeZone != "" || row.priceTier == nil || *row.priceTier != "regional" {
+			t.Fatalf("with pro.yml the row became %s", row)
+		}
+	})
+}

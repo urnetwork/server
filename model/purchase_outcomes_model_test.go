@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -278,6 +279,57 @@ func TestPurchaseOutcomesLatestCountryWins(t *testing.T) {
 		billingCountry, billingTier, _, _, _, _ = columns()
 		if billingCountry != nil || billingTier == nil || *billingTier != brazil.PriceTier {
 			t.Fatalf("after a value that is no country the card keeps %v and tier %v", billingCountry, billingTier)
+		}
+	})
+}
+
+// When pro.yml cannot be read the purchase replacement fails, having changed
+// nothing, instead of keeping every purchase's tier as the standard tier
+// that an absent pro.yml reads as (owner decision 27, 2026-12-11); with
+// pro.yml read again it goes on.
+func TestReplaceKeptPurchaseCountriesFailsWhenProYmlCannotBeRead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "purchasenopro", server.NewId())
+		connect.AssertEqual(t, CreateStripeCustomerForNetwork(ctx, networkId, "cus_purchasenopro"), nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE stripe_customer SET billing_country = 'IN' WHERE network_id = $1`, networkId))
+		})
+		read := func() (country *string, noMarketing *bool, priceTier *string) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT billing_country, no_marketing, price_tier FROM stripe_customer WHERE network_id = $1`,
+					networkId,
+				).Scan(&country, &noMarketing, &priceTier))
+			})
+			return
+		}
+
+		func() {
+			previous, previousSoft := purchasePriceTiersReadable, purchasePriceTiersSoft
+			purchasePriceTiersReadable = func() error {
+				return fmt.Errorf("pro.yml is not in this environment")
+			}
+			purchasePriceTiersSoft = false
+			defer func() {
+				purchasePriceTiersReadable, purchasePriceTiersSoft = previous, previousSoft
+			}()
+			defer func() {
+				if recover() == nil {
+					t.Fatal("the replacement went on without pro.yml")
+				}
+			}()
+			ReplaceKeptPurchaseCountries(ctx, false)
+		}()
+		if country, noMarketing, priceTier := read(); country == nil || *country != "IN" || noMarketing != nil || priceTier != nil {
+			t.Fatalf("without pro.yml the card keeps %v, %v, %v", country, noMarketing, priceTier)
+		}
+
+		connect.AssertEqual(t, ReplaceKeptPurchaseCountries(ctx, false), int64(1))
+		if country, noMarketing, priceTier := read(); country != nil || noMarketing == nil || priceTier == nil || *priceTier != PurchaseOutcomesForCountry("IN").PriceTier || *priceTier == "standard" {
+			t.Fatalf("with pro.yml the card keeps %v, %v, %v", country, noMarketing, priceTier)
 		}
 	})
 }
