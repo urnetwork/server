@@ -405,6 +405,19 @@ func NetworkHasPaidSupporterPeriod(ctx context.Context, networkId server.Id) (pa
 							event.action = ANY($7::text[]) AND
 							event.network_id = $1 AND
 							NOT event.dry_run
+					) AND
+					-- a crypto payment's refund names no network once the
+					-- payment is unlinked: its markers name the windows it
+					-- ended, which are the network's own renewals
+					NOT EXISTS (
+						SELECT 1
+						FROM subscription_renewal refunded
+						JOIN payment_reconciliation_event marker ON
+							marker.evidence = refunded.transaction_id AND
+							marker.store = ANY($6::text[]) AND
+							marker.action = $8 AND
+							NOT marker.dry_run
+						WHERE refunded.network_id = $1
 					)
 			`,
 			networkId,
@@ -414,6 +427,7 @@ func NetworkHasPaidSupporterPeriod(ctx context.Context, networkId server.Id) (pa
 			SubscriptionMarketApple,
 			winbackRefundEventStores,
 			winbackRefundEventActions,
+			PaymentReconcileActionRefundedRenewal,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {

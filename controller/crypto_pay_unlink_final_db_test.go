@@ -365,3 +365,27 @@ func TestGiftRetentionKeepsAPaidOrdersAddressUntilItsCardsAreOwed(t *testing.T) 
 		connect.AssertEqual(t, listed(), true)
 	})
 }
+
+// A network whose plan, paid in coins by a client that showed the refund
+// code, was refunded by that code after its unlink no longer reads as a paid
+// supporter for the winback offers: the refund's event names no network, but
+// its marker names the renewal it ended, which is the network's.
+func TestCryptoRefundByCodeBlocksTheWinbackOffer(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		wallet, taskSession := cryptoUnlinkTestRail(t, ctx)
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinkwinback")
+		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
+		// final at once: credited and unlinked in one scan
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlink-winback", 990)
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, server.RequireParseId(plan.IntentId)).UnlinkedAt != nil, true)
+		connect.AssertEqual(t, model.NetworkHasPaidSupporterPeriod(ctx, networkId), true)
+
+		_, err = CryptoOperatorRefundByCode(session.Testing_CreateClientSession(ctx, nil), plan.RefundCode, cryptoRefundTestPayout)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, model.NetworkHasPaidSupporterPeriod(ctx, networkId), false)
+	})
+}
