@@ -363,6 +363,41 @@ func TestStHeadExcludedClientsEqualV1(t *testing.T) {
 	})
 }
 
+// GL-7, SV-6: a binding revoked from the next epoch on between the epoch's
+// boundaries is active at both, its close answer ending at the epoch itself.
+// The census, the ctf build and the provider rows read head exclusion here,
+// so the client stays excluded with its binding instead of failing the read.
+func TestStHeadExcludedClientsKeepsRevokedBindingExcluded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		address := common.HexToAddress("0x2000000000000000000000000000000000000002")
+		revoked, unbound := [16]byte{21}, [16]byte{22}
+		fixture := &stHeadExclusionRPC{t: t, address: address, finalized: 3_000, epoch: 9, startBlock: 2_000, closeBlock: 2_500,
+			logs: []types.Log{stFleetBoundTestLog(t, address, 400, 0, revoked, 1, 9, 20)},
+		}
+		fixture.bindingAt = func(clientId [16]byte, block uint64) *StFleetBindingState {
+			if clientId != revoked {
+				return &StFleetBindingState{}
+			}
+			state := stHeadExclusionBinding(clientId, true, 1)
+			state.ValidFrom, state.ValidTo = 9, 20
+			if block == fixture.closeBlock {
+				state.ValidTo = 9
+			}
+			return state
+		}
+		client := newStHeadExclusionClient(t, fixture)
+		cfg := &StConfig{ChainId: 945, ContractAddress: address, DeployBlock: 100}
+		excluded, err := stHeadExcludedClients(ctx, cfg, client, fixture.epoch, fixture.startBlock, fixture.closeBlock, [][16]byte{revoked, unbound})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, reads := fixture.snapshot(); len(excluded) != 1 || excluded[revoked] == nil || !excluded[revoked].Active || excluded[revoked].Generation != 1 || reads != 2 {
+			t.Fatal("the revoked binding's exclusion", excluded, reads)
+		}
+	})
+}
+
 // A stub chain whose FleetBound range, canonical hashes and bindings a test
 // sets per case.
 type stHeadExclusionStub struct {
