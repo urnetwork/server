@@ -614,7 +614,7 @@ defaults:
 | `btc` | 6 blocks | an hour | the whitepaper's attacker analysis; deposits are held at Coinbase |
 | `eth` | the finalized checkpoint | 13 minutes | Casper FFG, two epochs; the scanner reads the `finalized` tag, so a credit is final |
 | `sol` | the finalized commitment | 13 seconds | 32 slots rooted by a supermajority; the scanner reads it, so a credit is final |
-| `tao` | the finalized head | seconds | GRANDPA finality; the scanner reads it, so a credit is final |
+| `tao` | the finalized head | a minute | GRANDPA finality; the scanner reads it, so a credit is final |
 | `usdc_solana`, Solana Pay | a minute after the credit | | Helius delivers at the confirmed commitment, finalized about 13 seconds later |
 
 The scanner unlinks a coin's invoices in the scan that marks their receipts final
