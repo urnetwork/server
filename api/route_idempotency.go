@@ -450,6 +450,10 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	//   - POST /client/crash-reports: by report_id, once per stored day and the
 	//     day before it (model.StoreCrashReport); a copy that crosses midnight
 	//     at the same time as its first send can be stored under both days.
+	//   - POST /device/add: by its code. An add of a code the caller's network
+	//     holds already is answered as the add that took it, and spends none of
+	//     the network's attempts (model.DeviceAdd); another network's add of
+	//     it is refused, and spends one, as before.
 
 	// reserves its clients' count of the deployment's hourly bulk removal
 	// budget, again for a resend of clients it already removed. A body as
