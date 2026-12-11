@@ -16,6 +16,10 @@ The owner's decisions:
   X25519 from clients without it, counted by `urnetwork_proxy_openvpn_key_exchanges`. Not
   chosen: X25519MLKEM768 only, which OpenVPN Connect for Windows 3.9, every OpenSSL 3.0
   build and mbedTLS routers cannot make; and a per-profile post-quantum-only switch.
+- The CA key on the edges (2026-12-10), option A of two: accept for launch that
+  `openvpn_issuer.yml` reaches every edge with the vault sync, documented here (Ops), and
+  narrow the proxy's vault mount later (Follow-up). Not chosen: an api-only vault path for
+  the CA key before launch.
 
 The api is specified for the ur.io/app UI in `~/Library/Caches/sidecar-6d/par/openvpn/API.md`.
 
@@ -127,9 +131,11 @@ What to add:
    among them: the key exchange is locked.
 2. **Vault `openvpn_issuer.yml`**: `ca_key`. Only the api reads it, but the edges' vault
    sync copies all of `vault/main` to every edge, and the proxy mounts the whole vault, so
-   in practice it sits beside the proxy too. An edge already holds the server key and the
-   tls-crypt-v2 server key, so an edge's compromise means a new trust and new profiles either
-   way; keeping the CA key off the proxy would need a narrower vault mount in warp.
+   the CA key sits beside the proxy on every edge. The owner accepts this for launch
+   (2026-12-10): an edge already holds the server key and the tls-crypt-v2 server key, so an
+   edge's compromise means a new trust and new profiles either way, and client
+   certificates are pinned per profile, so the CA key adds little. Narrowing the proxy's
+   vault mount is follow-up work (Follow-up).
 3. Make them once with `bringyourctl proxy openvpn-keygen`, which prints both files: the
    proxy repo's `GenerateOpenVpnCa` (ECDSA P-256, 20 years), `IssueOpenVpnServerCertificate`
    (named `urnetwork-openvpn`, 5 years) and `GenerateOpenVpnTlsCryptV2ServerKey`.
@@ -163,3 +169,14 @@ The order:
 6. Smoke-test each edge with a local proxy.yml that lists `ovpn` (the smoke test checks the
    tcp side only).
 7. Land proxy.yml, sync the vault, deploy the api and restart it, rolling.
+
+## Follow-up
+
+1. **Narrow the proxy's vault mount** (the owner's decision, 2026-12-10): warp mounts the
+   proxy only the vault files it reads, so `openvpn_issuer.yml` no longer sits beside the
+   proxy on the edges. Until then the proxy can read the CA key on every edge, as accepted
+   for launch (Ops, item 2).
+2. **At the rebase onto the privacy NAT**: rebuild `TestOpenVpnTrafficGoesThroughTheDeviceNat`
+   on the landing's test device, and have `newOvpnTunnelAddrs` skip any address
+   `connect.IsTunnelNatAddress` names (The privacy NAT, points 2 and 4).
+3. **Dashboards**: OpenVPN panels on the proxy dashboard, from `urnetwork_proxy_openvpn_*`.
