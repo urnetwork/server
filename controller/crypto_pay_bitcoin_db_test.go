@@ -313,9 +313,7 @@ func TestCryptoBitcoinScannerCreditsAPaymentMinedInTheGrace(t *testing.T) {
 		connect.AssertEqual(t, cryptoDbBitcoinStatus(t, ctx, grace.IntentId).Status, CryptoPaymentStatusPaid)
 		for _, receipt := range model.GetCryptoPaymentReceiptsForIntent(ctx, grace.IntentId) {
 			connect.AssertEqual(t, receipt.State, model.CryptoReceiptStateCredited)
-			// seen at its block's time, which the credit's unlink keeps as the
-			// day
-			connect.AssertEqual(t, receipt.FirstSeenAt, blockTime(1794380897).Truncate(24*time.Hour))
+			connect.AssertEqual(t, receipt.FirstSeenAt, blockTime(1794380897))
 			connect.AssertEqual(t, *receipt.FirstSeenRateUsd, 27_000.0)
 		}
 

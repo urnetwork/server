@@ -3189,17 +3189,12 @@ func TestPaymentReconcileRunLockExcludesConcurrentRuns(t *testing.T) {
 // TestPaymentReconcileSolanaEndsVanishedPayment pins the solana end
 // direction: a credited transaction Helius' full-history lookup cannot find
 // never landed on-chain -- entitlement without payment -- and is ended, while
-// a payment that IS on-chain is untouched. The payments are credited as a
-// build before the unlink at the credit did, so they stay linked, as an older
-// build's credits are during a deploy until the unlink job runs: the leg
-// verifies only those (an unlinked credit stands,
-// TestPaymentReconcileSolanaLeavesAnUnlinkedCreditStanding).
+// a payment that IS on-chain is untouched.
 func TestPaymentReconcileSolanaEndsVanishedPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
-		solanaUnlinkTestOlderBuild(t)
 
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
@@ -3266,17 +3261,12 @@ func TestPaymentReconcileSolanaEndsVanishedPayment(t *testing.T) {
 // TestPaymentReconcileSolanaRepairsMissingProMetadata proves that only the
 // exact completed intent owner plus a successful finalized chain status can
 // restore metadata. The already-credited plan's bytes and revenue remain on
-// the original balance; reconciliation adds one zero-value Pro marker. The
-// plan is credited as a build before the unlink at the credit did, still
-// linked: the repair finds the payment's network through that link, which a
-// credit that unlinks its payment writes with its Pro balance in one
-// transaction.
+// the original balance; reconciliation adds one zero-value Pro marker.
 func TestPaymentReconcileSolanaRepairsMissingProMetadata(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
 		solanaEnv := newSolanaReconcileTestEnv(t)
-		solanaUnlinkTestOlderBuild(t)
 
 		networkId := server.NewId()
 		userId := server.NewId()

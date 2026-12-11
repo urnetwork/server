@@ -452,10 +452,12 @@ func TestGiftCardOrderLifecycle(t *testing.T) {
 
 // A coin order: its invoice is priced at the order's total and capped by
 // gift.crypto_max_invoice_usd (20 gifts, $479.80, over the data rail's $100);
-// the payment's credit makes the order's codes once under the invoice's
-// prefix, records the first as the invoice's grant and never shows a code in
-// the invoice's status; and an operator's refund voids every code and marks
-// the order refunded.
+// the payment's credit makes the order's codes once and, the page having shown
+// the invoice's refund code, unlinks the order from the invoice, its codes
+// under a base only that code derives, and never shows a code in the
+// invoice's status; a credit after the fact makes nothing; and an operator's
+// refund of an order whose page did not show the code voids every code and
+// marks the order refunded.
 func TestGiftCryptoOrderLifecycle(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -490,6 +492,8 @@ func TestGiftCryptoOrderLifecycle(t *testing.T) {
 			},
 			Asset:           model.CryptoAssetZec,
 			BittensorFooter: true,
+			// the gift page shows the buyer the invoice's refund code
+			ShowsRefundCode: true,
 		}
 		invoice, err := GiftCryptoIntent(args, pageSession)
 		connect.AssertEqual(t, err, nil)

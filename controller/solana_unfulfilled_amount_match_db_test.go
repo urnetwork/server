@@ -225,11 +225,7 @@ func (self *solanaAmountLegTest) assertCreditedOnce(networkId server.Id, referen
 	}
 	renewal := cryptoDbRenewals(self.t, self.ctx, networkId, model.SubscriptionMarketSolana)
 	connect.AssertEqual(self.t, renewal.count, 1)
-	// unlinked at the credit: the renewal no longer carries the reference,
-	// and the intent no longer names the network
-	connect.AssertEqual(self.t, renewal.transactionId != reference, true)
-	connect.AssertEqual(self.t, renewal.transactionId != "", true)
-	connect.AssertEqual(self.t, intent.NetworkId, server.Id{})
+	connect.AssertEqual(self.t, renewal.transactionId, reference)
 	connect.AssertEqual(self.t, renewal.endTime.Sub(renewal.startTime), solanaPlanDuration(model.SolanaPlanMonthly)+manualPaymentGracePeriod)
 	connect.AssertEqual(self.t, model.IsProNetwork(self.ctx, networkId), true)
 	_, err := model.GetUnfulfilledSolanaPayment(self.ctx, signature)

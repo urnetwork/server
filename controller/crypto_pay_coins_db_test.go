@@ -457,17 +457,15 @@ func TestCryptoRetentionUnlinkCoversTheCoinbaseCoins(t *testing.T) {
 		inserted, _ := model.UpsertCryptoPaymentReceiptInConn(nil, ctx, heldReceipt)
 		connect.AssertEqual(t, inserted, true)
 
-		// the credited one was unlinked at its credit; the held one, never
-		// credited, is kept linked for 30 days
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, sol.IntentId).NetworkId, (*server.Id)(nil))
+		// recent ones are kept linked
 		result, err := RunCryptoPaymentUnlink(clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Unlinked, 0)
-		connect.AssertEqual(t, *model.GetCryptoPaymentIntent(ctx, held.IntentId).NetworkId, networkId)
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, sol.IntentId, server.NowUtc().Add(-721*time.Hour))
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = $2 WHERE intent_id = $1`, held.IntentId, server.NowUtc().Add(-721*time.Hour))
 		result, err = RunCryptoPaymentUnlink(clientSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.Unlinked, 1)
+		connect.AssertEqual(t, result.Unlinked, 2)
 
 		day := func(value time.Time) bool { return value.Equal(value.Truncate(24 * time.Hour)) }
 		for _, intentId := range []server.Id{sol.IntentId, held.IntentId} {

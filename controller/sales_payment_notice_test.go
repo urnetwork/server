@@ -524,13 +524,14 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 }
 
 // The credits these hermetic tests run on a fake transaction post their
-// notices; their unlink at the credit is the database tests'
+// notices as for payments whose clients showed the refund code, which their
+// credits unlink; the unlink itself is the database tests'
 // (crypto_pay_unlink_credit_db_test.go).
 func salesNoticeTestSkipUnlink(t *testing.T) {
 	previousCrypto := cryptoCreditUnlinkInTx
 	previousSolana := solanaCreditUnlinkInTx
-	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) {}
-	solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) {}
+	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return true }
+	solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) bool { return true }
 	t.Cleanup(func() {
 		cryptoCreditUnlinkInTx = previousCrypto
 		solanaCreditUnlinkInTx = previousSolana

@@ -92,10 +92,9 @@ func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptorefundended")
 
 		pack := cryptoRefundTestCredit(t, ctx, clientSession, cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 701), "tx-refund-ended")
-		packBalanceId := cryptoUnlinkTestPackBalance(t, ctx, networkId)
 		// its data ran out an hour ago
 		endedAt := server.NowUtc().Add(-time.Hour).Truncate(time.Microsecond)
-		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, packBalanceId, endedAt)
+		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, *pack.BalanceId, endedAt)
 
 		refund, err := CryptoOperatorRefund(clientSession, pack.IntentId, cryptoRefundTestPayout)
 		connect.AssertEqual(t, err, nil)
@@ -103,8 +102,8 @@ func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
 		connect.AssertEqual(t, refund.ReceivedAtomic, pack.AmountAtomic)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt != nil, true)
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketMonero, model.PaymentReconcileActionRefunded, pack.IntentId.String()), 1)
-		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketMonero, model.PaymentReconcileActionRefundedBalance, packBalanceId.String()), 1)
-		connect.AssertEqual(t, cryptoRefundTestBalanceEnd(t, ctx, packBalanceId).Equal(endedAt), true)
+		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketMonero, model.PaymentReconcileActionRefundedBalance, pack.BalanceId.String()), 1)
+		connect.AssertEqual(t, cryptoRefundTestBalanceEnd(t, ctx, *pack.BalanceId).Equal(endedAt), true)
 
 		// the fulfilment no longer counts the refunded pack
 		snapshot := model.LoadSubscriptionMetricsSnapshot(ctx, server.NowUtc())
@@ -120,13 +119,12 @@ func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
 	})
 }
 
-// An unlinked invoice made before refund codes is refunded through its old
-// unlink pointer, keyed by its id: a plan ends exactly its own renewal, never
-// another year of the same network, coin and price, and the network stays Pro
-// on that other year; a data pack ends exactly its own balance; a data code
-// is voided. Each is recorded once, the plan's window marked under its
-// pointer. It used to be refused (refund by hand), and the unlink's random ids
-// left nothing to find the renewal by.
+// Past the 30-day unlink an invoice is refunded through its unlink pointer: a
+// plan ends exactly its own renewal, never another year of the same network,
+// coin and price, and the network stays Pro on that other year; a data pack
+// ends exactly its own balance; a data code is voided. Each is recorded once,
+// the plan's window marked under its pointer. It used to be refused (refund by
+// hand), and the unlink's random ids left nothing to find the renewal by.
 func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -140,13 +138,12 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 		second := cryptoRefundTestCredit(t, ctx, clientSession, cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 712), "tx-unlinked-second")
 		pack := cryptoRefundTestCredit(t, ctx, clientSession, cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 713), "tx-unlinked-pack")
 		code := cryptoRefundTestCredit(t, ctx, clientSession, cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, nil, StripeItemData1Tib, 3, 714), "tx-unlinked-code")
-		packBalanceId := cryptoUnlinkTestPackBalance(t, ctx, networkId)
+		packBalanceId := *pack.BalanceId
 		codeId := *code.BalanceCodeId
 
-		// unlinked at each credit, with the old pointers: the invoices were
-		// made without refund secrets
+		// the unlink, as if 30 days had passed since each credit
 		now := server.NowUtc()
-		connect.AssertEqual(t, model.UnlinkCryptoPaymentIntents(ctx, now.Add(-time.Hour), 100, now), 0)
+		connect.AssertEqual(t, model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now), 4)
 		for _, intent := range []*model.CryptoPaymentIntent{first, second, pack, code} {
 			unlinked := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
 			connect.AssertEqual(t, unlinked.UnlinkedAt != nil, true)
@@ -257,8 +254,6 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, packNetworkId, "solanarefundpack", server.NewId())
 		pageSession := session.Testing_CreateClientSession(ctx, nil)
 		solanaTestAmountSuffixes(t, 211, 212)
-		// each bought before refund codes and credited by an older build, so
-		// linked: its refund is by its reference
 		buy := func(reference string, signature string) {
 			quote, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{
 				ItemId:      StripeItemData1Tib,
@@ -267,10 +262,7 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 			}, pageSession)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, quote.Error, (*PayDataCheckoutError)(nil))
-			cryptoDbExec(ctx, `UPDATE solana_payment_intent SET refund_secret = NULL WHERE payment_reference = $1`, reference)
-			restore := solanaUnlinkTestOlderBuild(t)
 			webhook, err := HeliusWebhook([]*SolanaTransaction{solanaTestMemoPayment(reference, signature, quote.AmountUsd)}, taskSession)
-			restore()
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
 		}
@@ -298,14 +290,12 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketSolana, model.PaymentReconcileActionRefunded, refundedPackReference), 1)
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketSolana, model.PaymentReconcileActionRefundedBalance, packBalanceId.String()), 1)
 
-		// a plan past the old endpoints' unlink: the unlink task unlinks it,
-		// and every payment above still linked (the refunded plan and pack,
-		// and the other pack)
+		// a plan past the old endpoints' unlink: credited 31 days ago
 		unlinkedReference := "refund-plan-unlinked-reference"
 		unlinkedNetworkId, unlinkedSession, _ := solanaUnlinkTestPlan(t, ctx, "solanarefundunlinked", unlinkedReference, "sig-refund-plan-unlinked", 31*day, 31*day)
 		result, err := RunCryptoPaymentUnlink(unlinkedSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.SolanaUnlinked, 4)
+		connect.AssertEqual(t, result.SolanaUnlinked, 1)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, unlinkedReference).NetworkId, server.Id{})
 		unlinkedPaid := readReconcileTestEntitlement(t, ctx, unlinkedNetworkId)
 		unlinkedTarget := CryptoRefundTarget{SolanaReference: unlinkedReference}
@@ -320,11 +310,19 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		assertReconcileTestEnded(t, "the refunded plan past the unlink", ctx, unlinkedNetworkId, unlinkedPaid, beforeRefund)
 
-		// the other pack, unlinked by that run: its balance carries the
-		// payment's pointer, and its refund ends exactly it
+		// the other pack past the unlink, quoted 31 days ago: its balance
+		// carries the payment's pointer, and its refund ends exactly it
+		quotedAt := server.NowUtc().Add(-31 * day)
+		cryptoDbExec(
+			ctx,
+			`UPDATE solana_payment_intent SET created_at = $2, expires_at = $3 WHERE payment_reference = $1`,
+			keptPackReference,
+			quotedAt,
+			quotedAt.Add(payDataSolanaIntentDuration),
+		)
 		result, err = RunCryptoPaymentUnlink(unlinkedSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.SolanaUnlinked, 0)
+		connect.AssertEqual(t, result.SolanaUnlinked, 1)
 		keptTarget := CryptoRefundTarget{SolanaReference: keptPackReference}
 		keptPlan, err := CryptoOperatorPlanRefund(ctx, keptTarget, cryptoRefundTestSolanaPayout, "")
 		connect.AssertEqual(t, err, nil)
@@ -343,10 +341,11 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 // then finds its payment gone from the chain, the invoice stays credited and
 // refunded, and `crypto credit` refuses it, so the refunded year is not
 // granted anew. The verify leg used to take the credit back, and a credit
-// again granted the year a second time. An invoice an older build credited,
-// still linked, has its receipt held for review; one unlinked at its credit
-// has its receipt marked orphaned, and the reconcile records the transaction
-// once for an operator.
+// again granted the year a second time. An invoice whose client did not show
+// the refund code, still linked and refunded by its id, has its receipt held
+// for review; one whose client showed it, unlinked at its credit and refunded
+// by its code, has its receipt marked orphaned, and the reconcile records the
+// transaction once for an operator.
 func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -368,11 +367,12 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 		}
 		refund := func(name string, index int64, txId string, linked bool) *refunded {
 			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, name)
-			if linked {
-				// credited as a build before the unlink at the credit did
-				defer cryptoTestOlderBuildCredits(t)()
-			}
 			intent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, index)
+			var refundCode string
+			if !linked {
+				// its client showed the refund code, so its credit unlinks it
+				refundCode = model.FormatCryptoRefundCode(cryptoTestShowRefundCode(t, ctx, intent))
+			}
 			receipt := cryptoDbReceipt(t, ctx, intent, txId, intent.AmountAtomic, 12)
 			credited, err := cryptoCreditIntent(clientSession, intent, &cryptoCredit{
 				usdNanoCents: intent.PriceUsdNanoCents,
@@ -384,7 +384,11 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).UnlinkedAt == nil, linked)
 			model.MarkCryptoPaymentReceiptsFinalInConn(nil, ctx, model.CryptoAssetXmr, []model.CryptoPaymentReceiptKey{receipt.Key()}, server.NowUtc())
 
-			_, err = CryptoOperatorRefund(clientSession, intent.IntentId, cryptoRefundTestPayout)
+			if linked {
+				_, err = CryptoOperatorRefund(clientSession, intent.IntentId, cryptoRefundTestPayout)
+			} else {
+				_, err = CryptoOperatorRefundByCode(clientSession, refundCode, cryptoRefundTestPayout)
+			}
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
 			return &refunded{intent: intent, networkId: networkId, clientSession: clientSession, linked: linked}

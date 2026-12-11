@@ -228,9 +228,7 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketZcash)
 		connect.AssertEqual(t, renewal.count, 1)
-		// unlinked at the credit: the invoice made without a refund secret
-		// has the old pointer, keyed by its id
-		connect.AssertEqual(t, renewal.transactionId, model.CryptoPaymentUnlinkedRenewalTransactionId(model.CryptoAssetZec, intent.IntentId))
+		connect.AssertEqual(t, renewal.transactionId, intent.IntentId.String())
 		connect.AssertEqual(t, renewal.netRevenue, model.UsdToNanoCents(3))
 		connect.AssertEqual(t, *renewal.priceTier, "regional")
 		// a year, the welcome offer's trial, and the manual-payment grace
@@ -249,10 +247,8 @@ func TestCryptoCreditRenewalBalanceRevenueAndOffer(t *testing.T) {
 		connect.AssertEqual(t, grants[0].startTime.Equal(renewal.startTime), true)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 
-		// the invoice keeps no handle of what it granted
 		after := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
-		connect.AssertEqual(t, after.BalanceId, (*server.Id)(nil))
-		connect.AssertEqual(t, after.NetworkId, (*server.Id)(nil))
+		connect.AssertEqual(t, *after.BalanceId, periods[0].balanceId)
 		connect.AssertEqual(t, *after.CreditedUsdNanoCents, model.UsdToNanoCents(3))
 
 		offer := model.GetOnboardingOffer(ctx, networkId)
@@ -749,11 +745,7 @@ func TestCryptoCodeDelivery(t *testing.T) {
 		connect.AssertEqual(t, balanceCode.Secret, status.BalanceCode)
 		connect.AssertEqual(t, balanceCode.BalanceByteCount, 10*model.Tib)
 		connect.AssertEqual(t, balanceCode.NetRevenue, model.UsdToNanoCents(20))
-		// the code names the invoice by no id the server derives: the pointer
-		// of the refund code the invoice handed out
-		secret, ok := model.ParseCryptoRefundCode(result.RefundCode)
-		connect.AssertEqual(t, ok, true)
-		connect.AssertEqual(t, balanceCode.PurchaseEventId, model.CryptoInvoiceUnlinkKeys(intent.IntentId, secret).CodePurchaseEventId())
+		connect.AssertEqual(t, balanceCode.PurchaseEventId, model.CryptoPaymentPurchaseEventId(intent.IntentId))
 
 		deliverAccountMessagesAt(ctx, GetAWSMessageSender(), server.NowUtc())
 		connect.AssertEqual(t, sentTo, []string{"buyer@synthetic.example"})
@@ -798,13 +790,8 @@ func TestCryptoUsdcThroughHelius(t *testing.T) {
 		connect.AssertEqual(t, intent.CreditedAt != nil, true)
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana)
 		connect.AssertEqual(t, renewal.count, 1)
-		// unlinked at the credit: the pointer of the invoice's refund code,
-		// never the reference, which is on the chain
-		secret, ok := model.ParseCryptoRefundCode(result.RefundCode)
-		connect.AssertEqual(t, ok, true)
-		connect.AssertEqual(t, renewal.transactionId, model.CryptoInvoiceUnlinkKeys(intent.IntentId, secret).RenewalTransactionId(model.CryptoAssetUsdcSolana))
+		connect.AssertEqual(t, renewal.transactionId, reference)
 		connect.AssertEqual(t, *renewal.priceTier, intent.Tier)
-		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference).NetworkId, server.Id{})
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
@@ -840,15 +827,10 @@ func TestCryptoUsdcThroughHelius(t *testing.T) {
 	})
 }
 
-// A paid invoice forgets its network at its credit, in the credit's
-// transaction (owner, 2026-12-10): the invoice's network, email and grant
-// handles are cleared (but a data code's, while it is not redeemed), the
-// renewal's transaction id becomes the invoice's unlink pointer, a code stops
-// naming the invoice, and every time is the day. An invoice never credited
-// keeps its network unlink_after past its creation, so a late payment still
-// credits the account it was for, and then the unlink job forgets it. A credit
-// an older build made, which left the link, is unlinked by the job's next run
-// whatever its age. Amounts and days stay.
+// After unlink_after, a paid invoice forgets its network: the invoice's
+// network, email and grant handles are cleared, the renewal's transaction id
+// is random, a code stops naming the invoice, and a USDC invoice's Solana
+// intent loses its network. Amounts and dates stay.
 func TestCryptoRetentionUnlink(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -856,18 +838,7 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptounlink")
 
-		// an event that names the plan's invoice with the network, before its
-		// credit (one an older build recorded, say), and another store's
 		plan := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 401)
-		cryptoDbExec(ctx, `
-			INSERT INTO payment_reconciliation_event (event_id, run_id, store, network_id, action, evidence, details, event_time)
-			VALUES ($1, $2, 'monero', $3, 'error', $4, '{}', $5)
-		`, server.NewId(), server.NewId(), networkId, plan.IntentId.String(), server.NowUtc())
-		otherEvent := server.NewId()
-		cryptoDbExec(ctx, `
-			INSERT INTO payment_reconciliation_event (event_id, run_id, store, network_id, action, evidence, details, event_time)
-			VALUES ($1, $2, 'stripe', $3, 'credited', 'unrelated', '{}', $4)
-		`, otherEvent, server.NewId(), networkId, server.NowUtc())
 		planReceipt := cryptoDbReceipt(t, ctx, plan, "tx-unlink-plan", plan.AmountAtomic, 2)
 		credited, err := cryptoCreditIntent(clientSession, plan, &cryptoCredit{usdNanoCents: plan.PriceUsdNanoCents, receipts: []model.CryptoPaymentReceiptKey{planReceipt.Key()}})
 		connect.AssertEqual(t, err, nil)
@@ -880,13 +851,46 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 		credited, err = cryptoCreditIntent(clientSession, code, &cryptoCredit{usdNanoCents: code.PriceUsdNanoCents, receipts: []model.CryptoPaymentReceiptKey{codeReceipt.Key()}})
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
+		code = model.GetCryptoPaymentIntent(ctx, code.IntentId)
+
+		// an invoice never paid, and an event that names the plan's invoice
+		// with the network (a credit the reconciler made, say)
+		abandoned := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData10Tib, 20, 403)
+		cryptoDbExec(ctx, `
+			INSERT INTO payment_reconciliation_event (event_id, run_id, store, network_id, action, evidence, details, event_time)
+			VALUES ($1, $2, 'monero', $3, 'credited', $4, '{}', $5)
+		`, server.NewId(), server.NewId(), networkId, plan.IntentId.String(), server.NowUtc())
+		otherEvent := server.NewId()
+		cryptoDbExec(ctx, `
+			INSERT INTO payment_reconciliation_event (event_id, run_id, store, network_id, action, evidence, details, event_time)
+			VALUES ($1, $2, 'stripe', $3, 'credited', 'unrelated', '{}', $4)
+		`, otherEvent, server.NewId(), networkId, server.NowUtc())
+
+		// recent ones are kept linked
+		result, err := RunCryptoPaymentUnlink(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 0)
+
+		for _, intentId := range []server.Id{plan.IntentId, code.IntentId} {
+			cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, server.NowUtc().Add(-721*time.Hour))
+		}
+		// never credited: unlinked once unlink_after has passed since it was made
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = $2 WHERE intent_id = $1`, abandoned.IntentId, server.NowUtc().Add(-721*time.Hour))
+		result, err = RunCryptoPaymentUnlink(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 3)
+
+		// the abandoned invoice forgot its network too, and kept its day
+		forgotten := model.GetCryptoPaymentIntent(ctx, abandoned.IntentId)
+		connect.AssertEqual(t, forgotten.NetworkId, (*server.Id)(nil))
+		connect.AssertEqual(t, forgotten.UnlinkedAt != nil, true)
+		connect.AssertEqual(t, forgotten.CreateTime, forgotten.CreateTime.Truncate(24*time.Hour))
 
 		unlinked := model.GetCryptoPaymentIntent(ctx, plan.IntentId)
 		connect.AssertEqual(t, unlinked.NetworkId, (*server.Id)(nil))
 		connect.AssertEqual(t, unlinked.BalanceId, (*server.Id)(nil))
 		connect.AssertEqual(t, unlinked.UnlinkedAt != nil, true)
 		connect.AssertEqual(t, unlinked.AmountAtomic, plan.AmountAtomic)
-		connect.AssertEqual(t, *unlinked.CreditedUsdNanoCents, plan.PriceUsdNanoCents)
 		// no exact time is left to join with the renewal: every time of the
 		// invoice, its receipts and its pool address is the day
 		day := func(value time.Time) bool { return value.Equal(value.Truncate(24 * time.Hour)) }
@@ -905,7 +909,7 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 		var otherEventNetwork *server.Id
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(ctx, `SELECT allocated_at FROM crypto_payment_address WHERE intent_id = $1`, plan.IntentId).Scan(&allocatedAt))
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM crypto_payment_quote WHERE intent_id = ANY($1)`, []server.Id{plan.IntentId, code.IntentId}).Scan(&quotes))
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM crypto_payment_quote WHERE intent_id = ANY($1)`, []server.Id{plan.IntentId, code.IntentId, abandoned.IntentId}).Scan(&quotes))
 			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM payment_reconciliation_event WHERE store = 'monero' AND network_id IS NOT NULL`).Scan(&eventNetworks))
 			server.Raise(conn.QueryRow(ctx, `SELECT network_id FROM payment_reconciliation_event WHERE event_id = $1`, otherEvent).Scan(&otherEventNetwork))
 		})
@@ -917,72 +921,34 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 		connect.AssertEqual(t, *otherEventNetwork, networkId)
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketMonero)
 		connect.AssertEqual(t, renewal.count, 1)
-		// an invoice made before refund codes has none: its pointer is the old
-		// one, keyed by its id
-		connect.AssertEqual(t, renewal.transactionId, model.CryptoPaymentUnlinkedRenewalTransactionId(model.CryptoAssetXmr, plan.IntentId))
+		connect.AssertEqual(t, renewal.transactionId != plan.IntentId.String(), true)
+		connect.AssertEqual(t, renewal.transactionId != "", true)
 		// the entitlement itself stays
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 
-		// the code's invoice keeps the code its buyer reads, and nothing else
 		unlinkedCode := model.GetCryptoPaymentIntent(ctx, code.IntentId)
 		connect.AssertEqual(t, unlinkedCode.Email, "")
-		connect.AssertEqual(t, unlinkedCode.UnlinkedAt != nil, true)
-		connect.AssertEqual(t, unlinkedCode.BalanceCodeId != nil, true)
+		connect.AssertEqual(t, unlinkedCode.BalanceCodeId, (*server.Id)(nil))
 		_, err = model.GetBalanceCodeIdForPurchaseEventId(ctx, model.CryptoPaymentPurchaseEventId(code.IntentId))
 		connect.AssertEqual(t, err != nil, true)
-		balanceCode, err := model.GetBalanceCode(ctx, *unlinkedCode.BalanceCodeId)
+		balanceCode, err := model.GetBalanceCode(ctx, *code.BalanceCodeId)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, balanceCode.PurchaseEventId, model.CryptoPaymentUnlinkedPurchaseEventId(code.IntentId))
 		connect.AssertEqual(t, balanceCode.PurchaseRecord, "")
 		connect.AssertEqual(t, balanceCode.PurchaseEmail, "")
 
-		// an invoice never paid keeps its network until unlink_after has passed
-		// since it was made
-		abandoned := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData10Tib, 20, 403)
-		// and a credit an older build made, which left the link
-		previousUnlink := cryptoCreditUnlinkInTx
-		cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) {}
-		older := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 404)
-		olderReceipt := cryptoDbReceipt(t, ctx, older, "tx-unlink-older", older.AmountAtomic, 2)
-		credited, err = cryptoCreditIntent(clientSession, older, &cryptoCredit{usdNanoCents: older.PriceUsdNanoCents, receipts: []model.CryptoPaymentReceiptKey{olderReceipt.Key()}})
-		cryptoCreditUnlinkInTx = previousUnlink
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, credited, true)
-		connect.AssertEqual(t, *model.GetCryptoPaymentIntent(ctx, older.IntentId).NetworkId, networkId)
-
-		// the job unlinks the older build's credit at once, and keeps the open
-		// invoice linked
-		result, err := RunCryptoPaymentUnlink(clientSession)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.Unlinked, 1)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, older.IntentId).NetworkId, (*server.Id)(nil))
-		connect.AssertEqual(t, *model.GetCryptoPaymentIntent(ctx, abandoned.IntentId).NetworkId, networkId)
-
-		// never credited: unlinked once unlink_after has passed since it was made
-		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET create_time = $2 WHERE intent_id = $1`, abandoned.IntentId, server.NowUtc().Add(-721*time.Hour))
-		result, err = RunCryptoPaymentUnlink(clientSession)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.Unlinked, 1)
-		forgotten := model.GetCryptoPaymentIntent(ctx, abandoned.IntentId)
-		connect.AssertEqual(t, forgotten.NetworkId, (*server.Id)(nil))
-		connect.AssertEqual(t, forgotten.UnlinkedAt != nil, true)
-		connect.AssertEqual(t, forgotten.CreateTime, forgotten.CreateTime.Truncate(24*time.Hour))
-
-		// a code its buyer no longer needs: once credited unlink_after ago, the
-		// invoice forgets it
-		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, code.IntentId, server.NowUtc().Add(-721*time.Hour))
+		// a second pass finds nothing left
 		result, err = RunCryptoPaymentUnlink(clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Unlinked, 0)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, code.IntentId).BalanceCodeId, (*server.Id)(nil))
 	})
 }
 
 // The hourly reconcile's Monero leg: a review cleared by a top-up is
 // credited; a credited transaction that left the chain keeps its credit, as
-// every unlinked credit does (its invoice was unlinked from what it bought at
-// its credit, so nothing can be ended), and is recorded once for an operator,
-// its receipt orphaned; a ledger the daemon disagrees with is an error.
+// every unlinked credit does (its invoice, whose client showed the refund
+// code, was unlinked from what it bought at its credit, so the reconcile ends
+// nothing), and is recorded once for an operator, its receipt orphaned; a
+// ledger the daemon disagrees with is an error.
 func TestCryptoReconcileLegs(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -1007,8 +973,10 @@ func TestCryptoReconcileLegs(t *testing.T) {
 		wallet.pay("tx-short-b", 501, uint64(short.AmountAtomic/2+1))
 		wallet.mine("tx-short-b", 998)
 
-		// a credited plan whose transaction the daemon no longer has
+		// a credited plan whose transaction the daemon no longer has, bought
+		// by a client that showed its refund code, so its credit unlinked it
 		plan := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 502)
+		cryptoTestShowRefundCode(t, ctx, plan)
 		planReceipt := cryptoDbReceipt(t, ctx, plan, "tx-gone", plan.AmountAtomic, 12)
 		credited, err := cryptoCreditIntent(clientSession, plan, &cryptoCredit{
 			usdNanoCents: plan.PriceUsdNanoCents,
@@ -1177,7 +1145,7 @@ func TestCryptoOperatorTools(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
 		pack = model.GetCryptoPaymentIntent(ctx, pack.IntentId)
-		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE purchase_token = $1`, model.CryptoPaymentUnlinkedBalancePurchaseToken(pack.IntentId), server.NowUtc().Add(-time.Hour))
+		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, *pack.BalanceId, server.NowUtc().Add(-time.Hour))
 		packRefund, err := CryptoOperatorRefund(clientSession, pack.IntentId, payout)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, packRefund.EndedNetworkIds, []server.Id(nil))
@@ -1284,8 +1252,7 @@ func TestCryptoScanWhileSwitchedOff(t *testing.T) {
 		connect.AssertEqual(t, packIntent.CreditedAt != nil, true)
 		connect.AssertEqual(t, *packIntent.CreditedUsdNanoCents, packIntent.PriceUsdNanoCents)
 		receipts = model.GetCryptoPaymentReceiptsForIntent(ctx, packIntentId)
-		// seen at its block's time, which the credit's unlink keeps as the day
-		connect.AssertEqual(t, receipts[0].FirstSeenAt.Unix(), blockTime.Truncate(24*time.Hour).Unix())
+		connect.AssertEqual(t, receipts[0].FirstSeenAt.Unix(), blockTime.Unix())
 		connect.AssertEqual(t, *receipts[0].FirstSeenHeight, int64(1002))
 
 		// a wallet that derives another address than the pool holds: the scan
@@ -1421,10 +1388,6 @@ func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 		wallet := newFakeCryptoWallet(model.CryptoAssetXmr)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{model.CryptoAssetXmr: wallet})
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptoreconcileproof")
-		// credited as a build before the unlink at the credit did: only a
-		// credit still linked can be ended (one unlinked at its credit stands,
-		// TestCryptoReconcileLegs)
-		cryptoTestOlderBuildCredits(t)
 
 		// a plan and three data packs, credited, final, and all four unknown to
 		// the wallet (as a wallet rebuilt from keys would answer)

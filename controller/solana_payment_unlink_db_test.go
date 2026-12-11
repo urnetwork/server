@@ -1,14 +1,13 @@
 package controller
 
-// Database-backed tests of the unlink of the old Solana Pay endpoints'
-// payments (model.UnlinkCreditedSolanaPaymentIntentInTx,
-// model.UnlinkSolanaPaymentIntents, model.UnlinkSolanaUnfulfilledPayments): a
-// payment of POST /solana/payment-intent or POST /pay/data/solana-intent
-// forgets its network at its credit, as a crypto invoice does, and the unlink
-// task (RunCryptoPaymentUnlink) clears the links an older build's credits
-// left, whatever their age. The Solana reconcile leg verifies only payments
-// still linked, within unlink_after. Needs the test database
-// (server.DefaultTestEnv) and pro.yml.
+// Database-backed tests of the retention unlink of the old Solana Pay
+// endpoints (model.UnlinkSolanaPaymentIntents,
+// model.UnlinkSolanaUnfulfilledPayments), run by the crypto unlink task
+// (RunCryptoPaymentUnlink): a payment of POST /solana/payment-intent or POST
+// /pay/data/solana-intent forgets its network unlink_after past its credit, as
+// a crypto invoice does, and the Solana reconcile leg verifies only payments
+// inside that window. Needs the test database (server.DefaultTestEnv) and
+// pro.yml.
 
 import (
 	"context"
@@ -25,23 +24,9 @@ import (
 
 const solanaUnlinkTestDay = 24 * time.Hour
 
-// solanaUnlinkTestOlderBuild credits, for the rest of the test or until the
-// returned func runs, as a build before the unlink at the credit did: the
-// payment stays linked to its network, which the unlink task clears.
-func solanaUnlinkTestOlderBuild(t testing.TB) func() {
-	previous := solanaCreditUnlinkInTx
-	solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) {}
-	restore := func() {
-		solanaCreditUnlinkInTx = previous
-	}
-	t.Cleanup(restore)
-	return restore
-}
-
 // solanaUnlinkTestPlan is a yearly plan bought through POST
-// /solana/payment-intent before refund codes and credited by the Helius
-// webhook of a build before the unlink at the credit, so it is linked: its
-// quote made quotedAgo and its credit (the renewal's start) creditedAgo.
+// /solana/payment-intent and credited by the Helius webhook, with its quote
+// made quotedAgo and its credit (the renewal's start) creditedAgo.
 func solanaUnlinkTestPlan(
 	t testing.TB,
 	ctx context.Context,
@@ -58,13 +43,10 @@ func solanaUnlinkTestPlan(
 	}, clientSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, quote.Error, (*SolanaPaymentIntentError)(nil))
-	cryptoDbExec(ctx, `UPDATE solana_payment_intent SET refund_secret = NULL WHERE payment_reference = $1`, reference)
-	restore := solanaUnlinkTestOlderBuild(t)
 	webhook, err := HeliusWebhook(
 		[]*SolanaTransaction{solanaTestPayment(reference, signature, quote.AmountUsd)},
 		session.Testing_CreateClientSession(ctx, nil),
 	)
-	restore()
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
 	connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).transactionId, reference)
@@ -151,14 +133,14 @@ func solanaUnlinkTestDayAligned(value time.Time) bool {
 	return value.Equal(value.Truncate(solanaUnlinkTestDay))
 }
 
-// A plan paid through POST /solana/payment-intent and credited by an older
-// build, still linked, forgets its network at the unlink task's next run,
-// whatever its age, one credited 31 days ago or 29: the intent's network goes,
-// its times become the day, the renewal's transaction id becomes the
-// payment's unlink pointer (also a renewal keyed by the signature, as the
-// first credits were), and the events and match notes about the payment lose
-// the network. The entitlement, the amounts and the signature stay; a
-// redelivery still credits nothing; a second run changes nothing.
+// A plan paid through POST /solana/payment-intent forgets its network once
+// unlink_after has passed since the credit: the intent's network goes, its
+// times become the day, the renewal's transaction id becomes the payment's
+// unlink pointer (also a renewal keyed by the signature, as the first credits
+// were), and the events and match notes about the payment lose the network. A
+// plan credited 29 days ago is untouched, even one quoted 31 days ago: a
+// plan's clock is its credit. The entitlement, the amounts and the signature
+// stay; a redelivery still credits nothing; a second run changes nothing.
 func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -216,7 +198,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 
 		result, err := RunCryptoPaymentUnlink(clientSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.SolanaUnlinked, 3)
+		connect.AssertEqual(t, result.SolanaUnlinked, 2)
 		connect.AssertEqual(t, result.SolanaUnfulfilledUnlinked, 0)
 		connect.AssertEqual(t, result.Unlinked, 0)
 
@@ -249,31 +231,31 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		connect.AssertEqual(t, renewal.netRevenue, model.UsdToNanoCents(oldAmountUsd))
 		connect.AssertEqual(t, model.IsProNetwork(ctx, oldNetworkId), true)
 
-		// the payment credited 29 days ago forgot its network too: the link
-		// is older than its credit
+		// the payment credited 29 days ago keeps its link
 		recent := model.GetSolanaPaymentIntent(ctx, newReference)
-		connect.AssertEqual(t, recent.NetworkId, server.Id{})
-		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, newNetworkId, model.SubscriptionMarketSolana).transactionId, model.SolanaPaymentUnlinkedRenewalTransactionId(newReference))
-		_, _, linked = model.GetSolanaPaymentIntentCompletion(ctx, newReference)
-		connect.AssertEqual(t, linked, false)
-		connect.AssertEqual(t, model.IsProNetwork(ctx, newNetworkId), true)
+		connect.AssertEqual(t, recent.NetworkId, newNetworkId)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, newNetworkId, model.SubscriptionMarketSolana).transactionId, newReference)
+		owner, _, linked := model.GetSolanaPaymentIntentCompletion(ctx, newReference)
+		connect.AssertEqual(t, linked, true)
+		connect.AssertEqual(t, owner, newNetworkId)
 
-		// the events about each payment, and every Solana event older than
-		// the window, lost their network; another store's event did not
+		// the events about the old payment, and every Solana event older than
+		// the window, lost their network; the recent payment's event and
+		// another store's event did not
 		connect.AssertEqual(t, solanaUnlinkTestEventNetwork(ctx, oldEvent), (*server.Id)(nil))
 		connect.AssertEqual(t, solanaUnlinkTestEventNetwork(ctx, staleEvent), (*server.Id)(nil))
-		connect.AssertEqual(t, solanaUnlinkTestEventNetwork(ctx, newEvent), (*server.Id)(nil))
+		connect.AssertEqual(t, *solanaUnlinkTestEventNetwork(ctx, newEvent), newNetworkId)
 		connect.AssertEqual(t, *solanaUnlinkTestEventNetwork(ctx, stripeEvent), oldNetworkId)
 
-		// the notes naming the intents no longer name their networks, and
-		// keep the rest
+		// the note naming the old intent no longer names its network, and
+		// keeps the rest; the note naming the recent one is untouched
 		unlinkedNote, err := model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-note-old")
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, strings.Contains(*unlinkedNote.MatchNote, oldNetworkId.String()), false)
 		connect.AssertEqual(t, *unlinkedNote.MatchNote, strings.Replace(oldNote, "network "+oldNetworkId.String(), "network (unlinked)", 1))
-		recentNote, err := model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-note-new")
+		keptNote, err := model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-note-new")
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, *recentNote.MatchNote, strings.Replace(newNote, "network "+newNetworkId.String(), "network (unlinked)", 1))
+		connect.AssertEqual(t, *keptNote.MatchNote, newNote)
 
 		// Helius redelivers the old payment: the kept signature says it was
 		// credited, and nothing is credited again
@@ -292,15 +274,15 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		connect.AssertEqual(t, result.SolanaUnfulfilledUnlinked, 0)
 		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, oldNetworkId, model.SubscriptionMarketSolana).transactionId, renewal.transactionId)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, oldReference).CreatedAt, old.CreatedAt)
-		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, newReference).NetworkId, server.Id{})
+		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, newReference).NetworkId, newNetworkId)
 	})
 }
 
 // A data pack bought for a named network through POST
-// /pay/data/solana-intent forgets the network at its credit: the intent loses
-// it, and so does the underpayment recorded against the quote. The data stays
-// on the network, and the public status no longer names it. The unlink task
-// finds nothing left to do.
+// /pay/data/solana-intent forgets the network once unlink_after has passed
+// since its quote (a data pack's clock): the intent loses it, and so does the
+// underpayment recorded against the quote. The data stays on the network, and
+// the public status no longer names it.
 func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -334,7 +316,30 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
-		// unlinked at the credit
+		underpaid, err := model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-data-under")
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, *underpaid.NetworkId, networkId)
+
+		// recent: kept
+		result, err := RunCryptoPaymentUnlink(pageSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.SolanaUnlinked, 0)
+		status, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, status.NetworkName, "solanaunlinkdata")
+
+		now := server.NowUtc()
+		cryptoDbExec(
+			ctx,
+			`UPDATE solana_payment_intent SET created_at = $2, expires_at = $3 WHERE payment_reference = $1`,
+			reference,
+			now.Add(-31*solanaUnlinkTestDay),
+			now.Add(-31*solanaUnlinkTestDay).Add(payDataSolanaIntentDuration),
+		)
+		result, err = RunCryptoPaymentUnlink(pageSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.SolanaUnlinked, 1)
+
 		intent := model.GetSolanaPaymentIntent(ctx, reference)
 		connect.AssertEqual(t, intent.NetworkId, server.Id{})
 		connect.AssertEqual(t, *intent.TxSignature, "sig-unlink-data")
@@ -345,7 +350,7 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 
 		// the underpayment, recorded less than the window ago, lost the
 		// network with its quote; its amounts and reference stay
-		underpaid, err := model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-data-under")
+		underpaid, err = model.GetUnfulfilledSolanaPayment(ctx, "sig-unlink-data-under")
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, underpaid.NetworkId, (*server.Id)(nil))
 		connect.AssertEqual(t, *underpaid.PaymentReference, reference)
@@ -357,20 +362,20 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
 		connect.AssertEqual(t, balances[0].NetRevenue, model.UsdToNanoCents(quote.AmountUsd))
-		status, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
+		status, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)
 		connect.AssertEqual(t, status.NetworkName, "")
 
-		result, err := RunCryptoPaymentUnlink(pageSession)
+		result, err = RunCryptoPaymentUnlink(pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.SolanaUnlinked, 0)
 	})
 }
 
-// A USDC invoice of the crypto flow links its Solana intent; the invoice's
-// unlink at its credit takes both, and the old endpoints' unlink leaves it
-// alone: nothing is done to it twice.
+// A USDC invoice of the crypto flow links its Solana intent; the old
+// endpoints' unlink leaves it to the invoice's unlink, which runs by the
+// invoice's own clock, and once that ran, nothing is done to it twice.
 func TestSolanaPaymentUnlinkLeavesInvoicesToTheCryptoUnlink(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -392,13 +397,38 @@ func TestSolanaPaymentUnlinkLeavesInvoicesToTheCryptoUnlink(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
 
-		// unlinked at its credit, with its Solana intent
+		// the Solana side says 31 days, the invoice 29
+		now := server.NowUtc()
+		cryptoDbExec(
+			ctx,
+			`UPDATE subscription_renewal SET start_time = $2 WHERE network_id = $1 AND market = $3`,
+			networkId,
+			now.Add(-31*solanaUnlinkTestDay),
+			model.SubscriptionMarketSolana,
+		)
+		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET created_at = $2 WHERE payment_reference = $1`, reference, now.Add(-31*solanaUnlinkTestDay))
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, now.Add(-29*solanaUnlinkTestDay))
+
+		result, err := RunCryptoPaymentUnlink(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 0)
+		connect.AssertEqual(t, result.SolanaUnlinked, 0)
+		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference).NetworkId, networkId)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana).transactionId, reference)
+
+		// past the invoice's own unlink_after: the crypto unlink takes the
+		// invoice and its Solana intent
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, now.Add(-31*solanaUnlinkTestDay))
+		result, err = RunCryptoPaymentUnlink(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Unlinked, 1)
+		connect.AssertEqual(t, result.SolanaUnlinked, 0)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intentId).UnlinkedAt != nil, true)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference).NetworkId, server.Id{})
 		renewal := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketSolana)
 		connect.AssertEqual(t, renewal.transactionId != reference, true)
 
-		result, err := RunCryptoPaymentUnlink(clientSession)
+		result, err = RunCryptoPaymentUnlink(clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Unlinked, 0)
 		connect.AssertEqual(t, result.SolanaUnlinked, 0)

@@ -282,7 +282,8 @@ func cryptoUnlinkTestRail(t testing.TB, ctx context.Context) (*fakeCryptoWallet,
 	return wallet, taskSession
 }
 
-// The payments of one test, made through the api and credited: an xmr plan
+// The payments of one test, made through the api by clients that show the
+// refund code (shows_refund_code) and credited: an xmr plan
 // for a signed-in network, an xmr data pack for a named network, an xmr data
 // code (bought with an email, redeemed into a fourth network), a USDC plan
 // through the Helius webhook, a plan and a data pack of the old Solana Pay
@@ -331,7 +332,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	// a plan for the signed-in network: the refund code comes with the
 	// invoice, and with its status while it is open
 	planNetworkId, planEmail, planSession := cryptoDbTestNetwork(t, ctx, name+"plan")
-	plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}, planSession)
+	plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, planSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
 	connect.AssertEqual(t, strings.HasPrefix(plan.RefundCode, model.CryptoRefundCodePrefix), true)
@@ -345,7 +346,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 
 	// a data pack for a network named without signing in
 	packNetworkId, packEmail, _ := cryptoDbTestNetwork(t, ctx, name+"pack")
-	pack, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: name + "pack"}, pageSession)
+	pack, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: name + "pack", ShowsRefundCode: true}, pageSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, pack.Error, (*CryptoPaymentError)(nil))
 	payments.packNetworkId = packNetworkId
@@ -353,7 +354,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	payments.packRefundCode = pack.RefundCode
 
 	// a data code, emailed to its buyer
-	code, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Email: "unlinkbuyer@synthetic.example"}, pageSession)
+	code, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, Email: "unlinkbuyer@synthetic.example", ShowsRefundCode: true}, pageSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, code.Error, (*CryptoPaymentError)(nil))
 	payments.codeIntentId = server.RequireParseId(code.IntentId)
@@ -366,7 +367,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 
 	// a USDC plan through the Helius webhook
 	usdcNetworkId, usdcEmail, usdcSession := cryptoDbTestNetwork(t, ctx, name+"usdc")
-	usdc, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly}, usdcSession)
+	usdc, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetUsdcSolana, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, usdcSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, usdc.Error, (*CryptoPaymentError)(nil))
 	usdcAmount := model.SolanaMicroToUsd(model.GetCryptoPaymentIntent(ctx, server.RequireParseId(usdc.IntentId)).AmountAtomic)
@@ -381,7 +382,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	// a refund code too
 	oldPlanNetworkId, oldPlanEmail, oldPlanSession := cryptoDbTestNetwork(t, ctx, name+"oldplan")
 	oldPlanReference := "UnlinkOldPlanRef" + name + "1111111111111111"
-	oldPlan, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: oldPlanReference, Plan: model.SolanaPlanYearly}, oldPlanSession)
+	oldPlan, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: oldPlanReference, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, oldPlanSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, oldPlan.Error, (*SolanaPaymentIntentError)(nil))
 	connect.AssertEqual(t, strings.HasPrefix(oldPlan.RefundCode, model.CryptoRefundCodePrefix), true)
@@ -394,7 +395,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 
 	oldPackNetworkId, oldPackEmail, _ := cryptoDbTestNetwork(t, ctx, name+"oldpack")
 	oldPackReference := "UnlinkOldPackRef" + name + "2222222222222222"
-	oldPack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: name + "oldpack", Reference: oldPackReference}, pageSession)
+	oldPack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: name + "oldpack", Reference: oldPackReference, ShowsRefundCode: true}, pageSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, oldPack.Error, (*PayDataCheckoutError)(nil))
 	connect.AssertEqual(t, strings.HasPrefix(oldPack.RefundCode, model.CryptoRefundCodePrefix), true)
@@ -740,8 +741,8 @@ func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
 		// credited as a build before the unlink at the credit did: linked
 		previousCryptoUnlink := cryptoCreditUnlinkInTx
 		previousSolanaUnlink := solanaCreditUnlinkInTx
-		cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) {}
-		solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) {}
+		cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return false }
+		solanaCreditUnlinkInTx = func(server.PgTx, context.Context, string) bool { return false }
 		defer func() {
 			cryptoCreditUnlinkInTx = previousCryptoUnlink
 			solanaCreditUnlinkInTx = previousSolanaUnlink
@@ -805,7 +806,7 @@ func TestCryptoUnlinkKeepsAccountingTotals(t *testing.T) {
 		// a plan credited with the unlink at the credit adds exactly its own
 		// amounts, under its coin and day
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinktotalsnew")
-		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}, clientSession)
+		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
 		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-unlinktotals-new", 995)
@@ -882,6 +883,17 @@ func cryptoUnlinkTestPackBalance(t testing.TB, ctx context.Context, networkId se
 	return
 }
 
+// cryptoTestShowRefundCode gives an invoice a test stored without the api the
+// refund secret of an invoice made with shows_refund_code, so its credit
+// unlinks it, and returns the secret.
+func cryptoTestShowRefundCode(t testing.TB, ctx context.Context, intent *model.CryptoPaymentIntent) []byte {
+	t.Helper()
+	secret := model.NewCryptoRefundSecret()
+	cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET refund_secret = $2 WHERE intent_id = $1`, intent.IntentId, secret)
+	intent.RefundSecret = secret
+	return secret
+}
+
 // cryptoTestOlderBuildCredits credits, until the returned func runs (or the
 // test ends), as a build before the unlink at the credit did: the invoice stays
 // linked to its network or gift order, which the unlink job clears. For the
@@ -889,7 +901,7 @@ func cryptoUnlinkTestPackBalance(t testing.TB, ctx context.Context, networkId se
 // refund of an invoice made before refund codes.
 func cryptoTestOlderBuildCredits(t testing.TB) func() {
 	previous := cryptoCreditUnlinkInTx
-	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) {}
+	cryptoCreditUnlinkInTx = func(server.PgTx, context.Context, server.Id, time.Time) bool { return false }
 	restore := func() {
 		cryptoCreditUnlinkInTx = previous
 	}

@@ -34,8 +34,17 @@ func TestCryptoSalesNoticeNamesEveryCoin(t *testing.T) {
 			PriceUsdNanoCents: model.UsdToNanoCents(40),
 			AmountAtomic:      c.amountAtomic,
 		}
-		notice := cryptoSalesNotice(intent, &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}, true, 0)
+		// a payment its credit left linked (its client did not show the
+		// refund code) keeps its network in the notice, as before refund
+		// codes; one its credit unlinked holds none. Neither names it
+		notice := cryptoSalesNotice(intent, &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}, true, 0, false)
+		connect.AssertEqual(t, *notice.NetworkId, networkId)
+		connect.AssertEqual(t, notice.Unlinked, false)
 		connect.AssertEqual(t, salesNoticeLines(notice), salesNoticeText("Pro yearly (one-time)", c.amount, c.method))
+		unlinked := cryptoSalesNotice(intent, &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}, true, 0, true)
+		connect.AssertEqual(t, unlinked.NetworkId, (*server.Id)(nil))
+		connect.AssertEqual(t, unlinked.Unlinked, true)
+		connect.AssertEqual(t, salesNoticeLines(unlinked), salesNoticeText("Pro yearly (one-time)", c.amount, c.method))
 	}
 
 	// the next coin the rail sells needs its name and ticker here too
