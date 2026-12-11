@@ -433,7 +433,7 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 			sentAt = &now
 		}
 	case reengagement.ActionVirtual:
-		writeReengagementEmailEvent(ctx, row, model.EventReengageVirtualSend, decision.Template, decision.Variant, args.Step, now)
+		writeReengagementEmailEvent(ctx, server.Id{}, row, model.EventReengageVirtualSend, decision.Template, decision.Variant, args.Step, now)
 		reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "virtual").Inc()
 	default:
 		reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "skipped").Inc()
@@ -737,11 +737,15 @@ func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, 
 			SentAt:            now,
 		})
 	})
-	writeReengagementEmailEvent(ctx, row, model.EventReengageEmailSent, plan.Template, plan.Variant, step, now)
+	writeReengagementEmailEvent(ctx, server.Id{}, row, model.EventReengageEmailSent, plan.Template, plan.Variant, step, now)
 	return "sent", decision, nil
 }
 
-func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengagement, name string, template string, variant string, step string, at time.Time) {
+// Records a reengage.* email event. eventId names the event
+// (BrevoWebhookArgs.eventIdFor), so a repeat of what writes it stores it once;
+// the zero id names nothing. repeated is true only when an event with eventId
+// was stored already. Never fails the caller.
+func writeReengagementEmailEvent(ctx context.Context, eventId server.Id, row *model.NetworkReengagement, name string, template string, variant string, step string, at time.Time) (repeated bool) {
 	props := map[string]any{"step": template, "flow_step": step, "variant": variant}
 	if row.ExperimentId != "" {
 		props["experiment"] = row.ExperimentId
@@ -750,9 +754,10 @@ func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengage
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
 		glog.Errorf("[reengagement]refusing %s: %s\n", name, err)
-		return
+		return false
 	}
 	event := &model.OnboardingEvent{
+		EventId:    eventId,
 		NetworkId:  row.NetworkId,
 		Name:       name,
 		At:         at,
@@ -762,9 +767,12 @@ func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengage
 		Variant:    row.Variant,
 		Props:      validated,
 	}
-	if err := model.AddOnboardingEvent(ctx, event); err != nil {
+	stored, err := model.AddOnboardingEventOnce(ctx, event)
+	if err != nil {
 		glog.Errorf("[reengagement]could not write %s for network %s: %s\n", name, row.NetworkId, err)
+		return false
 	}
+	return !stored
 }
 
 // ----- the webhook -----
@@ -824,14 +832,18 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	if 0 < args.TsEvent {
 		at = time.Unix(args.TsEvent, 0).UTC()
 	}
-	reengagementWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
 	row := model.GetNetworkReengagement(ctx, email.NetworkId)
 	if row == nil {
 		row = &model.NetworkReengagement{NetworkId: email.NetworkId}
 	}
 	eventRow := *row
 	eventRow.ExperimentId, eventRow.Variant = email.Experiment, email.ExperimentVariant
-	writeReengagementEmailEvent(ctx, &eventRow, name, email.Template, email.Variant, email.Step, at)
+	// a redelivery stores and counts the event once: N1's hard-bounce stop
+	// counts the bounce events. What follows sets state, so it runs again, in
+	// case the first delivery stopped before it
+	if !writeReengagementEmailEvent(ctx, args.eventIdFor(name), &eventRow, name, email.Template, email.Variant, email.Step, at) {
+		reengagementWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
+	}
 	switch name {
 	case model.EventReengageEmailBounced:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitBounced, at)
@@ -853,18 +865,20 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 // tokens with a re-engagement flow step here) -----
 
 // recordReengagementClick records a landing click; the keep page's click is
-// the keep-or-go answer.
-func recordReengagementClick(clientSession *session.ClientSession, claims *onboarding.TokenClaims, slug string) {
+// the keep-or-go answer. eventIdFor names each event the click writes, so a
+// resent click stores each once (the zero id names nothing). The keep itself
+// is set again by a resend, to the same days from its own time.
+func recordReengagementClick(clientSession *session.ClientSession, claims *onboarding.TokenClaims, slug string, eventIdFor func(name string) server.Id) {
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
-	WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageLandingClicked, map[string]any{
+	writeServerEventOnce(clientSession, claims.NetworkId, eventIdFor(model.EventReengageLandingClicked), model.EventReengageLandingClicked, map[string]any{
 		"step":      slug,
 		"flow_step": claims.FlowStep,
 	}, "")
 	if slug == onboarding.SlugKeep {
 		s := model.Reengagement().ScheduleValue()
 		model.SetNetworkReengagementKeep(ctx, claims.NetworkId, now.Add(time.Duration(s.KeepDays)*day))
-		WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageKeep, map[string]any{"flow_step": claims.FlowStep}, "")
+		writeServerEventOnce(clientSession, claims.NetworkId, eventIdFor(model.EventReengageKeep), model.EventReengageKeep, map[string]any{"flow_step": claims.FlowStep}, "")
 	}
 }
 

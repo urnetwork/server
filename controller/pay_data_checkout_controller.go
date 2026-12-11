@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -231,7 +232,7 @@ func PayDataCheckout(
 		return payDataCheckoutError(refusal.Code, refusal.Message), nil
 	}
 
-	checkoutUrl, checkoutSessionId, errCode, errMessage := payDataStripeCheckout(target)
+	checkoutUrl, checkoutSessionId, errCode, errMessage := payDataStripeCheckout(clientSession.Ctx, target)
 	if errMessage != "" {
 		return payDataCheckoutError(errCode, errMessage), nil
 	}
@@ -362,8 +363,10 @@ func payDataStripeSessionParams(
 }
 
 // payDataStripeCheckout creates the hosted checkout and returns its url and
-// session id, or a refusal: its `PurchaseErrorCode*` and its message.
-func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, checkoutSessionId string, errCode string, errMessage string) {
+// session id, or a refusal: its `PurchaseErrorCode*` and its message. A keyed
+// request's session carries a key derived from the request's, so a run again
+// under that key gets the same session (provider_idempotency.go).
+func payDataStripeCheckout(ctx context.Context, target payDataTarget) (checkoutUrl string, checkoutSessionId string, errCode string, errMessage string) {
 	urls := stripeCheckoutUrls()
 	if urls.SuccessUrl == "" || urls.CancelUrl == "" {
 		// refuse rather than hand a customer to Stripe with no way back
@@ -377,6 +380,7 @@ func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, checkoutSe
 	}
 
 	params := payDataStripeSessionParams(target, urls, lineItems)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
 
 	stripe.Key = stripeApiTokenFunc()
 	checkoutSession, err := stripecheckout.New(params)

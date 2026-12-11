@@ -102,15 +102,30 @@ type GammaClaimSpend struct {
 	BlockHash    string
 }
 
+// The claim of the network with the reference, or nil. A claim's reference
+// names the signed challenge and the plan it was made with (the controller's
+// gammaClaimReference), so this is the claim a challenge already made for that
+// plan.
+func GetGammaClaimByReference(ctx context.Context, networkId server.Id, reference []byte) (intent *GammaPaymentIntent) {
+	server.Db(ctx, func(conn server.PgConn) {
+		intent = getGammaPaymentIntentByReference(ctx, conn, networkId, GammaPurposeClaim, reference)
+	})
+	return
+}
+
 // CreateGammaClaim records a claim, in one transaction under the hotkey's
 // claim lock: the intent (purpose claim, the payer's hotkey, the amount) and
 // its charge, spent at the block the on-chain total was read at, but only
 // while that total less what was claimed before still covers the amount.
 // created = false otherwise, or when the network is gone; claimable is what
-// the total left before this claim.
-func CreateGammaClaim(ctx context.Context, intent *GammaPaymentIntent, spend *GammaClaimSpend, now time.Time) (created bool, claimable int64) {
+// the total left before this claim. A claim whose reference a claim of the
+// network already has (one signed challenge and plan, sent twice) records
+// nothing: existing is that claim, read under the lock, so two copies of one
+// claim never take the gamma twice.
+func CreateGammaClaim(ctx context.Context, intent *GammaPaymentIntent, spend *GammaClaimSpend, now time.Time) (created bool, claimable int64, existing *GammaPaymentIntent) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		created = false
+		existing = nil
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`/* gamma-claim-hotkey-lock */ SELECT pg_advisory_xact_lock($1, hashtext($2))`,
@@ -118,6 +133,10 @@ func CreateGammaClaim(ctx context.Context, intent *GammaPaymentIntent, spend *Ga
 			intent.Hotkey,
 		))
 		claimable = spend.OnChainTotal - getGammaClaimedTotal(ctx, tx, intent.Hotkey)
+		existing = getGammaPaymentIntentByReference(ctx, tx, intent.NetworkId, GammaPurposeClaim, intent.Reference)
+		if existing != nil {
+			return
+		}
 		if intent.PriceUsdNanoCents <= 0 || claimable < intent.PriceUsdNanoCents {
 			return
 		}

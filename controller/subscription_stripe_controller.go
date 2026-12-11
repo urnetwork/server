@@ -2352,6 +2352,10 @@ func StripeCreatePaymentIntent(
 	if stripeCustomerId == nil {
 		// create a new stripe customer
 		params := &stripe.CustomerParams{}
+		// every object this request makes carries a key of its own, derived
+		// from the request's: a run again under the request's key gets the
+		// same objects (provider_idempotency.go)
+		stripeSetIdempotencyKey(session.Ctx, params, "customer")
 		result, err := customer.New(params)
 		if err != nil {
 			return startFailed("create the stripe customer", err), nil
@@ -2369,6 +2373,7 @@ func StripeCreatePaymentIntent(
 		Customer:      stripeCustomerId,
 		StripeVersion: stripe.String("2023-08-16"),
 	}
+	stripeSetIdempotencyKey(session.Ctx, ekparams, "ephemeral-key")
 
 	ek, err := ephemeralkey.New(ekparams)
 	if err != nil {
@@ -2417,6 +2422,7 @@ func StripeCreatePaymentIntent(
 				stripe.String("latest_invoice"),
 			},
 		}
+		stripeSetIdempotencyKey(session.Ctx, params, "subscription-"+string(subPrice.Type))
 
 		sub, err := subscription.New(params)
 		if err != nil {
@@ -3071,6 +3077,9 @@ func StripeCreateCheckoutSession(
 		params.LineItems = lineItems
 	}
 
+	// a run again under the request's key gets the same session
+	// (provider_idempotency.go)
+	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
 	checkoutSession, err := stripecheckout.New(params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)

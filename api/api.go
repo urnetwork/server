@@ -529,6 +529,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/log/([^/]+)/upload", handlers.LogUpload),
 	}
 
-	// every route is classified by credential (route_authz.go, AUTHZ1.md)
-	return applyRouteAccess(append(routes, oauthRoutes()...))
+	// every route is classified by credential (route_authz.go, AUTHZ1.md);
+	// the idempotency record runs behind the credential gates
+	// (route_idempotency.go)
+	return applyRouteAccess(applyRouteIdempotency(append(routes, oauthRoutes()...)))
 }

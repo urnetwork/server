@@ -1058,6 +1058,9 @@ type GammaPaymentIntent struct {
 	BalanceCodeId      *server.Id
 	CreditFailureCount int
 	VoidedAt           *time.Time
+	// a purchase for the account holds its purchase's reuse slot while it is
+	// open (purchase_reuse_schema.go): written on insert, never read back
+	Reusable bool
 }
 
 // AmountGamma is the price in gamma units: one gamma is one dollar.
@@ -1132,8 +1135,10 @@ func scanGammaPaymentIntent(result pgx.Rows) *GammaPaymentIntent {
 
 // CreateGammaPaymentIntent records a new intent. created = false when an
 // automatic intent for the same account, purpose and period already exists
-// (the period's reference was already made, and is never made twice), or
-// when the network no longer exists.
+// (the period's reference was already made, and is never made twice), when
+// an intent with its reference exists, when a reusable purchase's slot is
+// held by another open purchase (purchase_reuse_schema.go), or when the
+// network no longer exists.
 func CreateGammaPaymentIntent(ctx context.Context, intent *GammaPaymentIntent) (created bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		created = CreateGammaPaymentIntentInTx(tx, ctx, intent)
@@ -1153,9 +1158,10 @@ func CreateGammaPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *G
 				intent_id, status_token_hash, network_id, hotkey, purpose,
 				period_key, reference, delivery, item, tier, offer_applied,
 				price_usd_nano_cents, regular_price_usd_nano_cents, email,
-				term_start_time, create_time, expires_at, price_tier_evidence
+				term_start_time, create_time, expires_at, price_tier_evidence,
+				reusable
 			)
-			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb
+			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19
 			WHERE EXISTS (SELECT 1 FROM network WHERE network.network_id = $3)
 			ON CONFLICT DO NOTHING
 		`,
@@ -1177,6 +1183,7 @@ func CreateGammaPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *G
 		intent.CreateTime,
 		intent.ExpiresAt,
 		nullIfEmptyString(intent.PriceTierEvidenceJson),
+		nullIfFalse(intent.Reusable),
 	))
 	return tag.RowsAffected() == 1
 }
@@ -1226,28 +1233,126 @@ func GetGammaPaymentIntentsByReferences(ctx context.Context, references [][]byte
 // than a second intent the same deposit would also pay.
 func GetOpenGammaPaymentIntentForReuse(ctx context.Context, networkId server.Id, hotkey string, item string, delivery string, now time.Time) (intent *GammaPaymentIntent) {
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`SELECT `+gammaPaymentIntentColumns+`
-			FROM gamma_payment_intent
-			WHERE network_id = $1 AND hotkey = $2 AND item = $3 AND delivery = $4
-			  AND purpose = 'purchase'
-			  AND credited_at IS NULL AND voided_at IS NULL AND $5 < expires_at
-			ORDER BY create_time DESC
-			LIMIT 1`,
-			networkId,
-			hotkey,
-			item,
-			delivery,
-			now,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				intent = scanGammaPaymentIntent(result)
-			}
-		})
+		intent = getOpenGammaPaymentIntentForReuse(ctx, conn, networkId, hotkey, item, delivery, now, nil)
 	})
 	return
+}
+
+// The open purchase GetOpenGammaPaymentIntentForReuse finds, made after
+// madeAfter (nil for any).
+func getOpenGammaPaymentIntentForReuse(
+	ctx context.Context,
+	query server.PgCanQuery,
+	networkId server.Id,
+	hotkey string,
+	item string,
+	delivery string,
+	now time.Time,
+	madeAfter *time.Time,
+) (intent *GammaPaymentIntent) {
+	result, err := query.Query(
+		ctx,
+		`SELECT `+gammaPaymentIntentColumns+`
+		FROM gamma_payment_intent
+		WHERE network_id = $1 AND hotkey = $2 AND item = $3 AND delivery = $4
+		  AND purpose = 'purchase'
+		  AND credited_at IS NULL AND voided_at IS NULL AND $5 < expires_at
+		  AND ($6::timestamp IS NULL OR $6::timestamp < create_time)
+		ORDER BY create_time DESC
+		LIMIT 1`,
+		networkId,
+		hotkey,
+		item,
+		delivery,
+		now,
+		madeAfter,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			intent = scanGammaPaymentIntent(result)
+		}
+	})
+	return
+}
+
+// The network's purchase with the reference, or nil. A keyed request's
+// purchase has a reference derived from the request's key (the controller's
+// gammaKeyedReference), so this is the purchase an earlier run of the same
+// request recorded.
+func GetGammaPurchaseByReferenceInTx(tx server.PgTx, ctx context.Context, networkId server.Id, reference []byte) *GammaPaymentIntent {
+	return getGammaPaymentIntentByReference(ctx, tx, networkId, GammaPurposePurchase, reference)
+}
+
+// The network's intent of the purpose with the reference, or nil. References
+// are unique (gamma_payment_intent_reference).
+func getGammaPaymentIntentByReference(ctx context.Context, query server.PgCanQuery, networkId server.Id, purpose string, reference []byte) (intent *GammaPaymentIntent) {
+	result, err := query.Query(
+		ctx,
+		`SELECT `+gammaPaymentIntentColumns+`
+		FROM gamma_payment_intent
+		WHERE reference = $1 AND network_id = $2 AND purpose = $3`,
+		reference,
+		networkId,
+		purpose,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			intent = scanGammaPaymentIntent(result)
+		}
+	})
+	return
+}
+
+// GetOpenGammaPaymentIntentForReuse in the caller's transaction, made after
+// madeAfter (nil for any): with ReleaseStaleGammaPurchaseReuseInTx and a
+// reusable insert, the transaction that records a purchase for the account
+// (purchase_reuse_schema.go). tx is read committed, so each look sees what was
+// committed before it.
+func GetOpenGammaPaymentIntentForReuseInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	hotkey string,
+	item string,
+	delivery string,
+	now time.Time,
+	madeAfter *time.Time,
+) *GammaPaymentIntent {
+	return getOpenGammaPaymentIntentForReuse(ctx, tx, networkId, hotkey, item, delivery, now, madeAfter)
+}
+
+// Frees the purchase's reuse slot from a holder that is no longer handed out:
+// one that expired by now, or one made at or before madeAfter (passed over,
+// since another plan was paid after it; nil for none). A holder still handed
+// out keeps the slot, so a purchase recorded by another copy since this one
+// looked makes this one's reusable insert conflict
+// (gamma_payment_intent_reusable).
+func ReleaseStaleGammaPurchaseReuseInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	hotkey string,
+	item string,
+	delivery string,
+	now time.Time,
+	madeAfter *time.Time,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE gamma_payment_intent
+			SET reusable = NULL
+			WHERE network_id = $1 AND hotkey = $2 AND item = $3 AND delivery = $4
+			  AND reusable AND credited_at IS NULL AND voided_at IS NULL
+			  AND (expires_at <= $5 OR ($6::timestamp IS NOT NULL AND create_time <= $6::timestamp))
+		`,
+		networkId,
+		hotkey,
+		item,
+		delivery,
+		now,
+		madeAfter,
+	))
 }
 
 // CountOpenGammaPaymentIntents is how many unpaid purchases a network has
@@ -1272,17 +1377,23 @@ func CountOpenGammaPaymentIntents(ctx context.Context, networkId server.Id, now 
 // token; every token handed out stays valid.
 func AddGammaPaymentIntentStatusToken(ctx context.Context, intentId server.Id, tokenHash []byte) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE gamma_payment_intent
-				SET extra_status_token_hashes = array_append(extra_status_token_hashes, $2)
-				WHERE intent_id = $1 AND cardinality(extra_status_token_hashes) < 64
-			`,
-			intentId,
-			tokenHash,
-		))
+		AddGammaPaymentIntentStatusTokenInTx(tx, ctx, intentId, tokenHash)
 	})
+}
+
+// AddGammaPaymentIntentStatusToken in the caller's transaction, which commits
+// the token with what else it writes, such as the answer that hands it out.
+func AddGammaPaymentIntentStatusTokenInTx(tx server.PgTx, ctx context.Context, intentId server.Id, tokenHash []byte) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE gamma_payment_intent
+			SET extra_status_token_hashes = array_append(extra_status_token_hashes, $2)
+			WHERE intent_id = $1 AND cardinality(extra_status_token_hashes) < 64
+		`,
+		intentId,
+		tokenHash,
+	))
 }
 
 // ListChargeableGammaPaymentIntents are the open intents with no charge yet

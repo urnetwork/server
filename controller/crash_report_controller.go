@@ -63,7 +63,7 @@ func ClientCrashReportsSend(
 	}
 	now := server.NowUtc()
 	for _, report := range reports {
-		if _, err := model.StoreCrashReport(clientSession.Ctx, store, report, now); err != nil {
+		if _, err := model.StoreCrashReport(clientSession.Ctx, store, report, settings, now); err != nil {
 			glog.Infof("[crash]crash report store err=%s\n", err)
 			return nil, fmt.Errorf("%d Crash report storage is unavailable.", 503)
 		}
