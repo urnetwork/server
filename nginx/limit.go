@@ -16,7 +16,8 @@ package nginx
 //     a zone of its own (route_rate_limits, on service names only) charges
 //     its bucket instead of the shared one. A refused request is counted by
 //     the zone it was charged to, whichever limit refused it
-//     (limitRefusalZoneLabel): the route zone's nginx name, or default.
+//     (limitRefusalZoneLabel): the route zone's nginx name, the identity
+//     zone for a refusal of the identity limit, or default.
 //   - The concurrency cap counts requests in flight per (interface,
 //     address): every h2 and h3 stream is a request, and an upgraded
 //     connection holds its slot until its tunnel closes. The bucket is
@@ -47,11 +48,29 @@ package nginx
 // identity. So many clients behind one shared address are each limited as
 // one address was, and the address as a whole is still bounded. A request
 // without a credential, or with one that doesn't verify, is charged exactly
-// as without the identity limit, and a route zone's requests are never
-// charged to an identity. A request whose verified SN25 validator rate class
-// token names the same client (LimitIdentity.Validator) is charged at the
-// validator class's limits in place of the identity limit's, in state of its
-// own; its address ceiling is the same.
+// as without the identity limit. A request whose verified SN25 validator
+// rate class token names the same client (LimitIdentity.Validator) is
+// charged at the validator class's limits in place of the identity limit's,
+// in state of its own; its address ceiling is the same.
+//
+// An identity's burst is never below its address's: identity_burst is
+// raised to the interface's burst where it is set lower (newLimitInterface).
+// An app's start arrives at once on its device's own credential, a mint for
+// every window client and a listing for every window, beside the app's own
+// calls, and before the identity limit its address admitted that burst.
+// Only the identity rate holds an identity below an address, so an
+// identity's sustained use is what the rate makes it, whatever the burst.
+//
+// A route zone's request is never charged to an identity's bucket: its own
+// bucket, per address, is its rate. While its address has room under
+// net_connections, it is held there, as without the identity limit. Past
+// that cap, one whose credential verifies is held under its identity's cap
+// and its address's ceiling instead (acquireRouteOverflow). So the clients
+// behind one shared address, such as a carrier's NAT, each keep their own
+// requests in flight to a route zone, such as the key registrations of a
+// post-quantum start, which the api holds a second or more, and one client
+// can't take the room of the others; the address as a whole is still bounded
+// by its ceiling.
 //
 // State is bounded: idle state is swept once its buckets refill, and at
 // LimitSettings.MaxAddressStates the least recently used idle address state
@@ -94,7 +113,8 @@ type limitInterface struct {
 	// identity; non-positive means the identity limit is off, and every
 	// identity field is zero
 	identityMilliRequestsPerSecond float64
-	// requests one identity's bucket admits above its rate at once, nodelay
+	// requests one identity's bucket admits above its rate at once, nodelay:
+	// identity_burst, and never fewer than burst
 	identityBurst int
 	// an address's ceiling for requests whose credential verified: the
 	// shared zone's rate, burst and concurrency cap times
@@ -128,7 +148,8 @@ func newLimitInterface(routeInterface *RouteInterface) *limitInterface {
 	if 0 < rateLimit.IdentityRequestsPerMinute {
 		factor := max(1, rateLimit.IdentityAddressFactor)
 		limits.identityMilliRequestsPerSecond = limitMilliRequestsPerSecond(rateLimit.IdentityRequestsPerMinute)
-		limits.identityBurst = rateLimit.IdentityBurst
+		// never below one address's burst (the file header)
+		limits.identityBurst = max(rateLimit.IdentityBurst, rateLimit.Burst)
 		limits.ceilingMilliRequestsPerSecond = limits.milliRequestsPerSecond * float64(factor)
 		limits.ceilingBurst = rateLimit.Burst * factor
 		limits.ceilingNetConnections = rateLimit.NetConnections * factor
@@ -183,8 +204,8 @@ func newLimitRouteZone(serviceName string, routeRateLimit *RouteRateLimitRule) *
 // connection, which the interface's own cap refuses.
 const limitDefaultZone = "default"
 
-// The zone label of a refusal of a request charged to its identity: the
-// identity limit's refusals (limitOutcome.identity).
+// The zone label of a refusal of a request of the shared zone charged to its
+// identity: the identity limit's refusals (limitOutcome.identity).
 const limitIdentityZone = "identity"
 
 // nginx's name for a route zone, as the nginx generator declares it
@@ -204,17 +225,18 @@ func limitRouteZoneName(serviceName string, path string) string {
 }
 
 // The refusal counter's zone label of a request charged to routeZone and
-// refused with outcome: the identity zone's for a refusal of the identity
-// limit, else routeZone's name, or the default zone's when nil, the shared
-// zone charging it.
+// refused with outcome: routeZone's name, whichever limit refused it, its
+// identity's caps included past its address's (acquireRouteOverflow); with
+// no route zone, the identity zone's for a refusal of the identity limit,
+// else the default zone's, the shared zone charging it.
 func limitRefusalZoneLabel(routeZone *limitRouteZone, outcome limitOutcome) string {
+	if routeZone != nil {
+		return routeZone.name
+	}
 	if outcome.identity() {
 		return limitIdentityZone
 	}
-	if routeZone == nil {
-		return limitDefaultZone
-	}
-	return routeZone.name
+	return limitDefaultZone
 }
 
 // How one limiter call ended. Each refusal is a 429 (or 0x1001 for QUIC).
@@ -789,10 +811,13 @@ func (self *frontLimits) identityStateCount() int {
 // zone when routeZone is set, else on the shared zone, then limit_conn. With
 // an identity, a request of the shared zone on an interface with the
 // identity limit is charged to the identity limit instead (the file
-// header). An admitted request's release must be called when the request
-// ends; it is safe to call more than once. A refused request gets a nil
-// release, and wait, the time until the refused bucket would admit it, or
-// zero for a refusal of a cap or of the state.
+// header). A route zone's request is charged here by its address alone,
+// whatever identity is passed; one its address's cap refuses may still be
+// held under its identity (acquireRouteOverflow). An admitted request's
+// release must be called when the request ends; it is safe to call more
+// than once. A refused request gets a nil release, and wait, the time until
+// the refused bucket would admit it, or zero for a refusal of a cap or of
+// the state.
 func (self *frontLimits) acquireRequest(limitInterface *limitInterface, addr netip.Addr, routeZone *limitRouteZone, identity LimitIdentity) (release func(), outcome limitOutcome, wait time.Duration) {
 	addr = normalizeLimitAddr(addr)
 	if limitInterface.excluded(addr) {
@@ -928,6 +953,73 @@ func (self *frontLimits) releaseIdentityRequest(addrState *limitAddrState, ident
 	nowMs := self.nowMs(now)
 	self.identityStates.releaseWithLock(identityState, now, nowMs, self.settings.StateIdleTimeout)
 	self.addrStates.releaseWithLock(addrState, now, nowMs, self.settings.StateIdleTimeout)
+}
+
+// Holds a route zone's request past its address's cap of requests in flight:
+// the request acquireRequest refused with limitOutcomeConcurrencyRefused,
+// after its route's bucket admitted and charged it, when its credential
+// verified as identity. It is held under the identity's cap of requests in
+// flight and the address's ceiling of requests with an identity, the counts
+// a request of the shared zone with that identity is held under, and charges
+// no bucket: the route's bucket is the request's rate, and an identity's
+// bucket is never charged for a route zone (the file header). A refusal is
+// of the identity's cap or the ceiling's, with no wait, or of the state, and
+// gets a nil release. With the identity limit off, or no identity, the
+// request stays refused by its address's cap. The release rules are
+// acquireRequest's.
+func (self *frontLimits) acquireRouteOverflow(limitInterface *limitInterface, addr netip.Addr, identity LimitIdentity) (func(), limitOutcome) {
+	if !limitInterface.identityEnabled() || identity.none() {
+		return nil, limitOutcomeConcurrencyRefused
+	}
+	addr = normalizeLimitAddr(addr)
+	if limitInterface.excluded(addr) {
+		return func() {}, limitOutcomeAdmitted
+	}
+
+	var addrState *limitAddrState
+	var identityState *limitIdentityState
+	outcome := func() limitOutcome {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+
+		now := self.now()
+		var ok bool
+		addrState, ok = self.addrStateWithLock(limitInterface, addr, now)
+		if !ok {
+			return limitOutcomeStateRefused
+		}
+		self.addrStates.touchWithLock(addrState, now)
+		identityState, ok = self.identityStateWithLock(limitInterface, identity, now)
+		if !ok {
+			// an identity the state can't hold is held as a request without
+			// one, which its address's cap refused
+			return limitOutcomeConcurrencyRefused
+		}
+		self.identityStates.touchWithLock(identityState, now)
+
+		_, _, identityNetConnections := limitInterface.identityLimits(identity)
+		if 0 < identityNetConnections && identityNetConnections <= identityState.requestCount {
+			return limitOutcomeIdentityConcurrencyRefused
+		}
+		if 0 < limitInterface.ceilingNetConnections && limitInterface.ceilingNetConnections <= addrState.identityRequestCount {
+			return limitOutcomeCeilingConcurrencyRefused
+		}
+		identityState.requestCount += 1
+		addrState.identityRequestCount += 1
+		self.identityStates.removeIdleWithLock(identityState)
+		self.addrStates.removeIdleWithLock(addrState)
+		return limitOutcomeAdmitted
+	}()
+	if outcome != limitOutcomeAdmitted {
+		return nil, outcome
+	}
+
+	var releaseOnce sync.Once
+	return func() {
+		releaseOnce.Do(func() {
+			self.releaseIdentityRequest(addrState, identityState)
+		})
+	}, limitOutcomeAdmitted
 }
 
 // Admits one QUIC connection of a class from addr on the interface under the

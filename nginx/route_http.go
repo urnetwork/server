@@ -675,6 +675,17 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 		}
 		identity := self.identify(r, location)
 		release, outcome, wait := self.front.limits.acquireRequest(self.frontInterface.limits, request.clientAddrPort.Addr(), routeZone, identity)
+		if outcome == limitOutcomeConcurrencyRefused && routeZone != nil {
+			// a route zone's request past its address's cap: one whose
+			// credential verifies is held under its identity instead, so the
+			// clients behind a shared address each keep theirs in flight. Only
+			// these are identified, so a route zone's requests cost no token
+			// check while their address has room
+			if routeIdentity := self.identifyRouteZone(r, location); !routeIdentity.none() {
+				release, outcome = self.front.limits.acquireRouteOverflow(self.frontInterface.limits, request.clientAddrPort.Addr(), routeIdentity)
+				wait = 0
+			}
+		}
 		rateClass := limitRateClassDefault
 		if identity.Validator && routeZone == nil && self.frontInterface.limits.identityEnabled() && !self.frontInterface.limits.excluded(normalizeLimitAddr(request.clientAddrPort.Addr())) {
 			rateClass = limitRateClassValidator
@@ -748,11 +759,34 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 // Every other request is charged by its address alone, as before the
 // identity limit.
 func (self *routeHttpHandler) identify(r *http.Request, location *routeHttpLocation) LimitIdentity {
+	if location == nil || location.routeZone != nil {
+		return LimitIdentity{}
+	}
+	return self.verifiedIdentity(r, location)
+}
+
+// The identity a route zone's request is held under once its address's cap
+// refused it (frontLimits.acquireRouteOverflow), or none: as identify's, for
+// a location of a route zone in place of the shared zone. The front asks
+// only for a request its address's cap refused, so a route zone's requests
+// cost no token check while their address has room.
+func (self *routeHttpHandler) identifyRouteZone(r *http.Request, location *routeHttpLocation) LimitIdentity {
+	if location == nil || location.routeZone == nil {
+		return LimitIdentity{}
+	}
+	return self.verifiedIdentity(r, location)
+}
+
+// The identity LimitSettings.IdentifyRequest verifies the request's
+// credential as, for the upstream of a location that proxies to the api or
+// the connect service, or none: also for any other location, and on an
+// interface whose rate_limit leaves the identity limit off.
+func (self *routeHttpHandler) verifiedIdentity(r *http.Request, location *routeHttpLocation) LimitIdentity {
 	identifyRequest := self.front.settings.Limit.IdentifyRequest
 	if identifyRequest == nil || !self.frontInterface.limits.identityEnabled() {
 		return LimitIdentity{}
 	}
-	if location == nil || location.routeZone != nil || location.service == nil {
+	if location.service == nil {
 		return LimitIdentity{}
 	}
 	upstream := location.service.class

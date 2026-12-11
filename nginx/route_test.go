@@ -901,10 +901,12 @@ func TestParseRouteTableReadsTheOptionalIdentityLimit(t *testing.T) {
 	if routeTable.Interfaces[0].RateLimit.IdentityRequestsPerMinute != 0 {
 		t.Fatal("another interface took the identity fields")
 	}
+	// identity_burst 60 is below the address's 150, which the front admits
+	// an identity at least
 	limits := newLimitInterface(routeTable.Interfaces[1])
-	if !limits.identityEnabled() || limits.identityMilliRequestsPerSecond != 2000 || limits.identityBurst != 60 ||
+	if !limits.identityEnabled() || limits.identityMilliRequestsPerSecond != 2000 || limits.identityBurst != 150 ||
 		limits.ceilingMilliRequestsPerSecond != 7500*20 || limits.ceilingBurst != 150*20 || limits.ceilingNetConnections != 50*20 {
-		t.Fatalf("limits %+v, want the identity at 120 r/m and the ceiling 20 times the address", limits)
+		t.Fatalf("limits %+v, want the identity at 120 r/m with the address's burst and the ceiling 20 times the address", limits)
 	}
 
 	// the fields encode after exclude_subnets, as warpctl writes them
