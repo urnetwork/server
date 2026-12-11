@@ -189,3 +189,92 @@ func TestStripeDisputeFundsAfterItsWinClawBackNothing(t *testing.T) {
 		connect.AssertEqual(t, model.IsProNetworkFresh(fixture.ctx, fixture.networkId), true)
 	})
 }
+
+// The transactions waiting on the dispute's lock (model.LockStripeDisputeInTx)
+// in this database: a bigint advisory lock shows its key's high 32 bits as
+// classid and its low 32 bits as objid.
+func stripeDisputeWonTestLockWaiters(ctx context.Context, disputeId string) (waiters int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+			SELECT COUNT(*) FROM pg_locks
+			WHERE locktype = 'advisory'
+			  AND NOT granted
+			  AND objsubid = 1
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)
+			`,
+			model.StripeDisputeLockKey(disputeId),
+		).Scan(&waiters))
+	})
+	return
+}
+
+// A dispute's won close delivered while its clawback is in flight (Stripe
+// delivers in no order and retries, an operator can resend an event, and the
+// refund leg's listing claws back beside the webhooks) waits for the
+// clawback, then gives back what it took. Before, neither saw the other's
+// uncommitted rows: the close found nothing to give back and recorded the
+// dispute won, the clawback committed after it, and the won close's ledger
+// key kept the won-dispute pass from reading the dispute again, so the window
+// stayed cut though Stripe returned the money. The clawback's transaction
+// waits, through a test fault, until the close has finished or waits on the
+// dispute's lock, and fails the test rather than hang when it does neither
+// in time (a close that blocks somewhere else).
+func TestStripeDisputeWonCloseWaitsForItsClawbackInFlight(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		fixture := newStripeDisputeWonFixture(t, "disputewoninflight")
+		closeEvent := stripeWebhookEvent(t, "charge.dispute.closed", map[string]any{
+			"id":     fixture.disputeId,
+			"charge": fixture.chargeId,
+			"amount": 4000,
+			"status": stripeDisputeStatusWon,
+		})
+		closeSession := reconcileTestSession(t, fixture.ctx)
+		closeDone := make(chan error, 1)
+		started := false
+		stalled := false
+		stripeDisputeClawbackFault = func(disputeId string) {
+			if started || disputeId != fixture.disputeId {
+				return
+			}
+			started = true
+			go func() {
+				_, err := StripeWebhook(closeEvent, closeSession)
+				closeDone <- err
+			}()
+			deadline := time.Now().Add(2 * time.Minute)
+			for {
+				select {
+				case err := <-closeDone:
+					// the close ran beside the clawback
+					closeDone <- err
+					return
+				default:
+				}
+				if 0 < stripeDisputeWonTestLockWaiters(fixture.ctx, fixture.disputeId) {
+					// the close waits for the clawback to commit
+					return
+				}
+				if deadline.Before(time.Now()) {
+					stalled = true
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		t.Cleanup(func() {
+			stripeDisputeClawbackFault = nil
+		})
+
+		fixture.deliver(t, "charge.dispute.funds_withdrawn", "needs_response")
+		connect.AssertEqual(t, <-closeDone, nil)
+		connect.AssertEqual(t, started, true)
+		connect.AssertEqual(t, stalled, false)
+
+		connect.AssertEqual(t, activeRenewalCount(t, fixture.ctx, fixture.networkId, model.SubscriptionMarketStripe), 1)
+		connect.AssertEqual(t, model.IsProNetworkFresh(fixture.ctx, fixture.networkId), true)
+		connect.AssertEqual(t, fixture.wonEvents(t), 1)
+	})
+}

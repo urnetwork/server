@@ -1836,6 +1836,9 @@ func stripeRestoreWonDisputeInConn(
 		restored = nil
 		codesRestored = nil
 		outcome = &stripeDisputeWonOutcome{}
+		// after a clawback in flight, so what it took is read below
+		// (model.LockStripeDisputeInTx)
+		model.LockStripeDisputeInTx(tx, ctx, dispute.Id)
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -1997,6 +2000,12 @@ func stripeFulfillWonDisputeCheckout(clientSession *session.ClientSession, sessi
 // (stripeHandleRefundInConn).
 const stripeDisputeReasonWonFirst = "dispute_won_first"
 
+// stripeDisputeClawbackFault, when set, runs inside a dispute's clawback
+// transaction once its writes are made, before it commits, with the dispute
+// id. Set only by tests, to deliver the dispute's close while the clawback is
+// in flight; production never sets it.
+var stripeDisputeClawbackFault func(disputeId string)
+
 // stripeHandleRefund is the ONE place a Stripe refund or dispute turns into a
 // clawback, gated by the stripe_refund ledger keyed on refundId (the refund
 // or dispute id). The ledger insert, the clawback, and the operator event
@@ -2048,6 +2057,11 @@ func stripeHandleRefund(
 // it, and be missed by it: the two are not locked against each other, since
 // a payment writer that finds its resource busy refuses and is retried rather
 // than wait inside its transaction (the transfer balance ownership).
+//
+// A dispute's clawback and its close are locked against each other
+// (model.LockStripeDisputeInTx): a close is rare and short, and one that
+// missed a clawback in flight would leave it standing for good, since its
+// won key ends the dispute for every later path.
 func stripeHandleRefundInConn(
 	connOwner server.PgConn,
 	clientSession *session.ClientSession,
@@ -2098,6 +2112,11 @@ func stripeHandleRefundInConn(
 	endedNetworkIds = []server.Id{}
 
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
+		if action == model.PaymentReconcileActionDisputed {
+			// a dispute's clawback and its close one at a time, so each sees
+			// the other (model.LockStripeDisputeInTx)
+			model.LockStripeDisputeInTx(tx, ctx, refundId)
+		}
 		if invoiceId != "" {
 			// what the invoice credited, as of this transaction
 			if networkId, ok := model.GetStripeInvoiceNetworkIdInTx(tx, ctx, invoiceId); ok {
@@ -2222,6 +2241,10 @@ func stripeHandleRefundInConn(
 			// the event is part of the atomic unit: abort the tx (rolling back
 			// the ledger row and the clawback) so Stripe retries the whole thing
 			server.Raise(eventErr)
+		}
+		if stripeDisputeClawbackFault != nil && action == model.PaymentReconcileActionDisputed {
+			// a test's, with the clawback written and not committed
+			stripeDisputeClawbackFault(refundId)
 		}
 	}, server.TxReadCommitted, server.OptNoRetry())
 

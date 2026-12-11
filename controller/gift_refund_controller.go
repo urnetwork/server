@@ -157,6 +157,9 @@ func stripeHandleGiftDisputeClosedInConn(
 		handled = false
 		networkIds = nil
 		outcome = &stripeDisputeWonOutcome{}
+		// after a clawback in flight, so the codes it voided are read below
+		// (model.LockStripeDisputeInTx)
+		model.LockStripeDisputeInTx(tx, ctx, dispute.Id)
 		ledgerTag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
