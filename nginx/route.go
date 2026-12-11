@@ -149,13 +149,16 @@ type RouteRateLimit struct {
 	// identity_burst, held to net_connections in flight per identity, and
 	// charged to its address at requests_per_minute, burst and
 	// net_connections times identity_address_factor, a ceiling apart from the
-	// shared zone that still bounds one address. Any other request is charged
-	// as without it. May be fractional, as requests_per_minute. Zero, or
-	// absent, means off, and then identity_burst and identity_address_factor
-	// must be zero too.
+	// shared zone that still bounds one address. A route zone's request that
+	// its address's net_connections refuses is held under its identity's and
+	// the ceiling's instead, when its token verifies. Any other request is
+	// charged as without it. May be fractional, as requests_per_minute. Zero,
+	// or absent, means off, and then identity_burst and
+	// identity_address_factor must be zero too.
 	IdentityRequestsPerMinute float64 `json:"identity_requests_per_minute,omitempty"`
 	// Optional: requests one identity is admitted above its rate at once, as
-	// burst
+	// burst. The front admits an identity no fewer than burst, an address's:
+	// a lower value is raised to it.
 	IdentityBurst int `json:"identity_burst,omitempty"`
 	// Optional: how many times one address's limits a verified request's
 	// address ceiling is, at least 1 with the identity limit on
@@ -244,7 +247,9 @@ type RouteRedirectAlias struct {
 }
 
 // An exact path whose request zone replaces the interface's shared one
-// there. The address's concurrency cap still applies.
+// there. The address's concurrency cap still applies; with the identity
+// limit on, a request it refuses whose token verifies is held under its
+// identity's cap and its address's ceiling instead.
 type RouteRateLimitRule struct {
 	// the exact path, after the service's route prefix
 	Path string `json:"path"`
