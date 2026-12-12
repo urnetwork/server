@@ -60,6 +60,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "durable idempotency records", sql: httpIdempotencySchemaSql, version: HttpIdempotencySchemaMigrationVersion},
 		{name: "one open purchase per account and item", sql: purchaseReuseSchemaSql, version: PurchaseReuseSchemaMigrationVersion},
 		{name: "crypto payments unlinked with a refund hash", sql: cryptoPaymentRefundSchemaSql, version: CryptoPaymentRefundSchemaMigrationVersion},
+		{name: "SSO sign-ins keyed by the provider's subject", sql: ssoProviderSubSchemaSql, version: SsoProviderSubSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {
