@@ -327,6 +327,10 @@ type ProxyDeviceManager struct {
 	clientDevices map[server.Id]map[server.Id]*ProxyDevice
 	// closes the devices of removed clients; nil without settings.ClientRemoved
 	clientRemoved *clientRemovedSubscriber
+	// what else a client's removal ends on this process, beside its installed
+	// devices (the OpenVPN bridge's sessions; proxy_client_removed.go)
+	clientRemovedHoldersLock sync.Mutex
+	clientRemovedHolders     []clientRemovedHolder
 
 	// Each proxy id's last failed device creation, held for the configured
 	// cooldown so a failing id cannot re-run its setup on

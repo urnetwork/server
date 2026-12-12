@@ -371,6 +371,10 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/change-name":               {path: "/account/change-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"POST /account/claim-name":                {path: "/account/claim-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"GET /account/balance-codes":              {path: "/account/balance-codes"},
+		// network only: a new OpenVPN profile would show its keys, a revoke
+		// would end the victim's tunnel
+		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},
+		"POST /network/proxy/openvpn-profile/revoke": {path: "/network/proxy/openvpn-profile/revoke", body: map[string]any{"client_id": victimClientId}},
 		// the earnings email setting: this one would record the admin's opt-out
 		"POST /preferences/set-epoch-earnings-email": {path: "/preferences/set-epoch-earnings-email", body: map[string]any{"epoch_earnings_email": false}},
 		// own client payout

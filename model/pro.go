@@ -24,6 +24,9 @@ type proFeaturesYaml struct {
 	HttpsProxy     bool `yaml:"https_proxy"`
 	SocksProxy     bool `yaml:"socks_proxy"`
 	WireguardProxy bool `yaml:"wireguard_proxy"`
+	// nil when the key is absent: the tier's WireGuard value, so a pro.yml
+	// that predates OpenVPN gives it to exactly the plans with WireGuard
+	OpenVpnProxy *bool `yaml:"openvpn_proxy"`
 }
 
 type proPriceYaml struct {
@@ -111,6 +114,7 @@ type ProTier struct {
 	HttpsProxy      bool
 	SocksProxy      bool
 	WireguardProxy  bool
+	OpenVpnProxy    bool
 }
 
 // ProDataCodeSku is one data pack (pro.yml data_code.skus).
@@ -386,7 +390,17 @@ func parseProTier(y proTierYaml) ProTier {
 		HttpsProxy:        y.Features.HttpsProxy,
 		SocksProxy:        y.Features.SocksProxy,
 		WireguardProxy:    y.Features.WireguardProxy,
+		OpenVpnProxy:      openVpnProxyFeature(y.Features),
 	}
+}
+
+// The tier's openvpn_proxy, or its wireguard_proxy when pro.yml has no
+// openvpn_proxy.
+func openVpnProxyFeature(features proFeaturesYaml) bool {
+	if features.OpenVpnProxy != nil {
+		return *features.OpenVpnProxy
+	}
+	return features.WireguardProxy
 }
 
 // NormalizeCountryCode canonicalizes an ISO 3166-1 alpha-2 country code for tier
@@ -807,6 +821,7 @@ const (
 	FeatureHttpsProxy     = "https_proxy"
 	FeatureSocksProxy     = "socks_proxy"
 	FeatureWireguardProxy = "wireguard_proxy"
+	FeatureOpenVpnProxy   = "openvpn_proxy"
 )
 
 // FeatureEnabled reports whether a proxy feature is included in the tier's plan.
@@ -824,6 +839,8 @@ func (c *ProConfig) FeatureEnabled(pro bool, feature string) bool {
 		return t.SocksProxy
 	case FeatureWireguardProxy:
 		return t.WireguardProxy
+	case FeatureOpenVpnProxy:
+		return t.OpenVpnProxy
 	default:
 		return false
 	}

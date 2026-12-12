@@ -1209,6 +1209,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// SSO sign-ins keyed by the provider's subject, versioned by its
 		// position
 		[]snMainnetMigrationContract{ssoProviderSubMigrationContract()},
+		// the OpenVPN profiles of hosted proxies, versioned by its position
+		[]snMainnetMigrationContract{proxyClientOpenVpnProfileMigrationContract()},
 	))
 })
 
