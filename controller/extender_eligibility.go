@@ -95,7 +95,11 @@ func readStExtenderOwnNetworks(ctx context.Context, cfg *StConfig) (*stExtenderO
 }
 
 // Gathers the facts the shared eligibility rules judge an epoch's records by:
-//   - units keyed as the head's egress prefix (§8.4);
+//   - units at the head's egress prefix granularity (§8.4): labeled with
+//     unitKey, the build's own label key (model.CensusUnitLabel), or, with a
+//     nil unitKey, keyed as the head's egress prefix, for a census that
+//     labels its units itself before it publishes them (capture the flag's,
+//     relabelCtfCensusUnits);
 //   - the operator's own networks (readStExtenderOwnNetworks);
 //   - each provider client's coldkey, by the provider rows' wallet selection
 //     for its record's network;
@@ -104,14 +108,18 @@ func readStExtenderOwnNetworks(ctx context.Context, cfg *StConfig) (*stExtenderO
 // The wallet resolutions are not retained here, so a census can never
 // disagree with the retention the provider rows make of the same clients'
 // wallets.
-func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StClient, authority *StPayoutEpochAuthority, records []*model.StExtenderCensusRecord) (*model.ExtenderEligibilityRules, error) {
+func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StClient, authority *StPayoutEpochAuthority, records []*model.StExtenderCensusRecord, unitKey []byte) (*model.ExtenderEligibilityRules, error) {
 	ownNetworks, err := readStExtenderOwnNetworks(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	settings := VerifySettings()
+	unit := func(ip netip.Addr) [32]byte { return model.VerifyEgressIpHashWithSettings(ip, settings) }
+	if unitKey != nil {
+		unit = func(ip netip.Addr) [32]byte { return model.CensusUnitLabel(ip, unitKey, settings) }
+	}
 	rules := &model.ExtenderEligibilityRules{
-		Unit:               func(ip netip.Addr) [32]byte { return model.VerifyEgressIpHashWithSettings(ip, settings) },
+		Unit:               unit,
 		DurableNetworkIds:  ownNetworks.durableNetworkIds,
 		DeclaredNetworkIds: ownNetworks.declaredNetworkIds,
 		CanaryNetworkIds:   ownNetworks.canaryNetworkIds,

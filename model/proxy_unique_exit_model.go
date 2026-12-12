@@ -229,7 +229,13 @@ type UniqueExitSettings struct {
 	// rotate limits. An interval under a second is one second.
 	ClientExitSetMinInterval time.Duration
 	ClientExitSetsPerDay     int
-	// released assignments are the audit trail for abuse reports
+	// how long a released assignment is kept. The sweeper strips its exit
+	// right after the release (stripReleasedProxyExits): it keeps only the
+	// account, the device, the provider, its times and its reasons, for the
+	// provider exclusion (ReleasedProviderExclusion), the replacement caps and
+	// an abuse report about the exit, and is deleted at this age. At least the
+	// exclusion, which reads the released rows (owner decision, 2026-12-12:
+	// "25 h, key and place gone")
 	ReleasedRetention time.Duration
 	// the wait between one run of a sweeper lane and the next, the health
 	// pass's and the held lane's alike
@@ -284,7 +290,7 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		RotatesPerDay:                        60,
 		ClientExitSetMinInterval:             10 * time.Second,
 		ClientExitSetsPerDay:                 200,
-		ReleasedRetention:                    90 * 24 * time.Hour,
+		ReleasedRetention:                    25 * time.Hour,
 		SweepInterval:                        30 * time.Second,
 		SweepBatchSize:                       100000,
 		HeldSweepBatchSize:                   10000,
@@ -2581,6 +2587,10 @@ type ProxyExitSweepResult struct {
 	ClearedCount       int `json:"cleared_count"`
 	ReplacedCount      int `json:"replaced_count"`
 	HeldCount          int `json:"held_count"`
+	// released assignments whose exit this run stripped, and held ones whose
+	// key it scrubbed because their provider is gone (stripReleasedProxyExits)
+	StrippedCount int `json:"stripped_count"`
+	ScrubbedCount int `json:"scrubbed_count"`
 	// held proxies whose next replacement search was not due yet
 	HeldWaitingCount int `json:"held_waiting_count"`
 	KeyUpdatedCount  int `json:"key_updated_count"`
@@ -2868,8 +2878,10 @@ func activeProxyClientIds(ctx context.Context, proxyClientIds []server.Id) map[s
 //
 // A held exit is the held lane's (RetryHeldProxyExits). A run walks the
 // pending and active assignments as walkProxyExitAssignments describes, up
-// to SweepBatchSize, with each page's provider signals read together. Released
-// rows past the retention are deleted, and the gauges are set, every run.
+// to SweepBatchSize, with each page's provider signals read together. Every
+// run strips the released rows and the held rows of providers that are gone
+// (stripReleasedProxyExits), deletes the released rows past the retention,
+// and sets the gauges.
 func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
 	sweep := &ProxyExitSweepResult{}
 	moves := newProxyExitSweepMoves(ctx, settings, sweep)
@@ -3023,6 +3035,8 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 
 	endNow := walkProxyExitAssignments(ctx, now, settings, after, proxyExitSweepHealthStatesSql, settings.SweepBatchSize, sweep, readPage)
 
+	sweep.StrippedCount, sweep.ScrubbedCount = stripReleasedProxyExits(ctx)
+
 	server.Db(ctx, func(conn server.PgConn) {
 		tag := server.RaisePgResult(conn.Exec(
 			ctx,
@@ -3075,6 +3089,79 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 		setUniqueExitSupplyGauge(ctx, endNow, settings)
 	}
 	return sweep
+}
+
+// The most rows one run strips of each kind: the rows released, or whose
+// provider went, since the last run, which are far fewer.
+const proxyExitStripBatchSize = 5000
+
+// stripReleasedProxyExits keeps of each released assignment only its account,
+// device, provider, times and reasons: its exit's key, its place, its
+// throughput and its last confirm go. It strips a released row at the sweep
+// after its release, never at the release, as a replacement that finds every
+// candidate taken puts its exit back in the release's own transaction, key and
+// all. And a held exit whose provider is gone, as a client removed or an
+// account deleted, keeps its hold but loses its key: no check can match it
+// again, and a strict exit stays held until the customer rotates it (owner
+// decision, 2026-12-12: "25 h, key and place gone").
+func stripReleasedProxyExits(ctx context.Context) (stripped int, scrubbed int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		tag := server.RaisePgResult(conn.Exec(
+			ctx,
+			`
+				UPDATE proxy_exit_assignment
+				SET
+					egress_key = ''::bytea,
+					location_id = NULL,
+					country_code = '',
+					estimated_bytes_per_second = 0,
+					confirmed_at = NULL
+				WHERE assignment_id IN (
+					SELECT assignment_id
+					FROM proxy_exit_assignment
+					WHERE
+						state = 'released' AND
+						released_at IS NOT NULL AND
+						(
+							octet_length(egress_key) <> 0 OR
+							location_id IS NOT NULL OR
+							country_code <> '' OR
+							estimated_bytes_per_second <> 0 OR
+							confirmed_at IS NOT NULL
+						)
+					LIMIT $1
+				) AND state = 'released'
+			`,
+			proxyExitStripBatchSize,
+		))
+		stripped = int(tag.RowsAffected())
+	})
+	server.Db(ctx, func(conn server.PgConn) {
+		tag := server.RaisePgResult(conn.Exec(
+			ctx,
+			`
+				UPDATE proxy_exit_assignment
+				SET egress_key = ''::bytea
+				WHERE assignment_id IN (
+					SELECT held.assignment_id
+					FROM proxy_exit_assignment held
+					WHERE
+						held.state = 'replacing' AND
+						octet_length(held.egress_key) <> 0 AND
+						NOT EXISTS (
+							SELECT 1 FROM network_client
+							WHERE
+								network_client.client_id = held.provider_client_id AND
+								network_client.active
+						)
+					LIMIT $1
+				) AND state = 'replacing'
+			`,
+			proxyExitStripBatchSize,
+		))
+		scrubbed = int(tag.RowsAffected())
+	})
+	return
 }
 
 // RetryHeldProxyExits is the held lane. It walks the held exits (replacing):

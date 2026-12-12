@@ -47177,9 +47177,13 @@ an HTTP 200 or a server-reported count does not establish correctness.
 | `subnet-measurement-bias` | Independent-validator coverage and outcome distributions are visible by provider/NO/time cohort; adversarial abandonment, too-perfect single-validator clusters and selective `/verify` service are investigated. | Warn on statistically supported outliers with sample sizes and controls. Do not label collusion/slashing proved from correlation or promise proof-of-routing: the stronger `VALIDATOR.md` §10 defenses remain outside v1. |
 
 Implementation (2026-10-23, `signal_subnet_validation.go`). This reader decides
-from the public `/verify/keys`, `/verify/proofs` with `originals=true` and
-`/verify/stats` at both enrolled origins through the server's own response
-types, under the §22.1 enrollment and the reviewed policy document. It also
+from the public `/verify/keys`, and from `/verify/proofs` with `originals=true`
+and `/verify/stats`, which the api serves only to the operator's monitor and to
+admitted validators (2026-12-12), read with the operator secret of the
+monitor's vault (`provider_egress.yml`, `subnet_evidence_credential.go`;
+without it the reads are unknown as `evidence-credential-missing`, refused as
+`evidence-credential-refused`), at both enrolled origins through the server's
+own response types, under the §22.1 enrollment and the reviewed policy document. It also
 reads the agreed finalized checkpoint, but only to date the published evidence
 in its §22.10 frame: the evidence is off chain, so an unavailable checkpoint
 leaves `checkpoint=unavailable` in the frame and decides everything else.

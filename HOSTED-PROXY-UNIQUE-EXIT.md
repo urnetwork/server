@@ -235,7 +235,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 ## 9. Abuse and policy (Design)
 
 - **Concentration.** All of a pinned proxy's scraping leaves through one residential IP. There is no per-provider or per-plan rate limit in connect or the sdk today (fork R3, 11-05). Add a per-pinned-provider bandwidth share: Design, at most half the provider's estimated throughput (`find-providers2`'s `estimated_bytes_per_second`, `connect/api/bringyour.yml:13067`). Also add the K-pins-per-provider cap (§4).
-- **Complaints.** An abuse report about an exit IP maps to the assignment rows of the time, so we can find the network. The assignment table is the audit trail. Retain released rows for 90 days.
+- **Complaints.** An abuse report about an exit maps to the assignment rows of the time, so we can find the network. The assignment table is the audit trail. Released rows are kept 25 hours, an hour past the 24 h provider exclusion that reads them, and the sweep after a release strips the exit's key, place, throughput and last confirm: a released row keeps only the account, the device, the provider, its times and its reasons. A held exit whose provider is gone (a client removed, an account deleted) keeps its hold and loses its key (owner decision, 2026-12-12: "25 h, key and place gone").
 - **Sanctioned regions.** A location constraint cannot name a country the platform does not offer. Existing location eligibility applies unchanged.
 - **Terms.** Scraping on unique exits needs an acceptable-use statement in the terms (open question Q7).
 
@@ -356,7 +356,7 @@ The migrations are appended at the end of `db_migrations.go`, all additive (`db_
   - unique `(network_id, egress_key)` over `pending` and `active`;
   - unique `(proxy_client_id)` over `pending`, `active` and `replacing`;
   - provider, `assigned_at` and released-row indexes.
-- Released rows are kept 90 days, deleted 5,000 per sweep.
+- Released rows are stripped at the sweep after their release, kept 25 hours, and deleted 5,000 per sweep.
 
 ### 13.3 How it works, and where it differs from the design
 

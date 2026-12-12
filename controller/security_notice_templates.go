@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // The line every security notice carries, word for word.
@@ -75,6 +76,29 @@ func securityNoticeVia(via string) string {
 		return "An API key"
 	default:
 		return ""
+	}
+}
+
+// How a payout wallet change was made, as its notice says it: what it was made
+// with, then whether the network's sign-in made it or one device's token did,
+// which the server knows from the credential. "" when neither is known.
+func securityNoticeMadeWith(via string, credential string) string {
+	madeWith := securityNoticeVia(via)
+	switch credential {
+	case session.RequestCredentialSignIn:
+		if madeWith == "" {
+			return "A sign-in to your account"
+		}
+		return madeWith + ", signed in to your account"
+	case session.RequestCredentialDevice:
+		if madeWith == "" {
+			return "One of your devices (no sign-in)"
+		}
+		return madeWith + ", by one of your devices (no sign-in)"
+	default:
+		// an API key names itself in via; a change listed before the
+		// credential was kept has none
+		return madeWith
 	}
 }
 
@@ -174,7 +198,7 @@ func (self *SecurityPayoutWalletChangedTemplate) Rows() []*SecurityWalletChangeR
 			Before: securityNoticeWallet(change.PreviousChain, change.PreviousWallet),
 			After:  securityNoticeWallet(change.NewChain, change.NewWallet),
 			Epochs: securityNoticeEpochs(change.FromEpoch, change.ThroughEpoch),
-			Via:    securityNoticeVia(change.Via),
+			Via:    securityNoticeMadeWith(change.Via, change.Credential),
 		})
 	}
 	return rows

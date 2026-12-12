@@ -12229,6 +12229,46 @@ var migrations = []any{
 	// read and write them; the nightly's migrate does.
 	newSqlMigration(cryptoPaymentRefundSchemaSql),
 
+	// SSO sign-ins keyed by the provider's subject (sso_provider_sub_schema.go,
+	// model/auth_sso_subject.go): one nullable column with no default on
+	// network_user_auth_sso, added only when absent, which rewrites no row,
+	// and a partial index over the rows that keep a subject, under a
+	// five-second lock bound. The running release never reads it. Apply before
+	// deploying the api that reads and writes it; the nightly's migrate does.
+	newSqlMigration(ssoProviderSubSchemaSql),
+
+	// The OpenVPN profiles of hosted proxies
+	// (proxy_client_openvpn_profile_schema.go): one new empty table and its two
+	// indexes, created only when absent, under a five-second lock bound. The
+	// foreign key takes a short lock on proxy_client and scans nothing. The
+	// running release never reads it. Apply before deploying the api and the
+	// proxy that read and write it; the nightly's migrate does.
+	newSqlMigration(proxyClientOpenVpnProfileSchemaSql),
+
+	// The verify trails and original transitions are kept 30 days
+	// (verify_retention_schema.go, owner 2026-12-12: "30 days"). Builds
+	// verify_original_request_trail CONCURRENTLY, so the retention's deletes
+	// of transitions find the request index rows that name them; an
+	// interrupted build is dropped and built again by the rerun. The running
+	// release neither reads nor needs it.
+	verifyOriginalRequestTrailIndexMigration,
+
+	// The verify trails by their create time, built CONCURRENTLY, which the
+	// retention reads its oldest trails by and the proof index reads its
+	// window by (verify_retention_schema.go). An interrupted build is dropped
+	// and built again by the rerun. The running release reads its window
+	// without it, as before.
+	verifyTrailCreateTimeIndexMigration,
+
+	// The guards that keep the verify trails, the original transitions and
+	// their request indexes append-only now admit the retention's deletes
+	// alone: a DELETE in a transaction that sets urnetwork.verify_retention,
+	// of a row older than 30 days; every UPDATE and TRUNCATE is still refused
+	// (verify_retention_schema.go). New triggers and one new function, under a
+	// five-second lock bound; no row is read or rewritten. The running release
+	// never deletes. Apply before deploying the taskworker that deletes.
+	newSqlMigration(verifyRetentionSchemaSql),
+
 	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
 	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
 	// table of one random key for each release epoch, which names a device's

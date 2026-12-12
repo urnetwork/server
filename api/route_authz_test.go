@@ -305,10 +305,11 @@ func TestNonAdminRoutesServeAClientToken(t *testing.T) {
 }
 
 // The routes that hand out a network credential, or the means to sign in as
-// the network, are admin routes: while any of them served a client token, a
+// the network, are network only: while any of them served a client token, a
 // client token could become the network and every other refusal would be
-// moot. The URnetwork apps call the sign-in ones with their client token, so
-// those wait on decision 1 in AUTHZ1.md for an ordinary network.
+// moot. So are account deletion and a sign-in method's removal. The sdk has
+// sent the network credential on the sign-in ones since 2026-10-09, and they
+// left the app admin class in decision 1, step 1 (AUTHZ1.md).
 func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 	for key, want := range map[string]routeAccess{
 		"POST /account/api-key":            routeAccessNetwork,
@@ -316,12 +317,12 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 		"POST /oauth/authorize":            routeAccessNetwork,
 		"POST /device/add":                 routeAccessNetwork,
 		"POST /network/remove-clients":     routeAccessNetwork,
-		"POST /auth/code-create":           routeAccessAppAdmin,
-		"POST /auth/add-auth":              routeAccessAppAdmin,
-		"POST /auth/remove-auth":           routeAccessAppAdmin,
-		"POST /auth/generate-seedphrase":   routeAccessAppAdmin,
-		"POST /auth/regenerate-seedphrase": routeAccessAppAdmin,
-		"POST /auth/network-delete":        routeAccessAppAdmin,
+		"POST /auth/code-create":           routeAccessNetwork,
+		"POST /auth/add-auth":              routeAccessNetwork,
+		"POST /auth/remove-auth":           routeAccessNetwork,
+		"POST /auth/generate-seedphrase":   routeAccessNetwork,
+		"POST /auth/regenerate-seedphrase": routeAccessNetwork,
+		"POST /auth/network-delete":        routeAccessNetwork,
 		"POST /network/auth-client":        routeAccessOwnClient,
 		"POST /network/remove-client":      routeAccessOwnClient,
 	} {

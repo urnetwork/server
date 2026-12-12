@@ -203,12 +203,17 @@ type testExitProvider struct {
 
 // testExitProviders creates one provider per address, each probed
 // stableProbes times with it. Providers given one address share its key, as a
-// farm's do.
+// farm's do. Each is an active client of a network of their own, as a
+// provider's is: the sweeper scrubs the key of a held exit whose provider is
+// no active client.
 func testExitProviders(ctx context.Context, addresses []string, stableProbes int) []*testExitProvider {
 	now := server.NowUtc()
+	providerNetworkId := server.NewId()
+	Testing_CreateNetwork(ctx, providerNetworkId, fmt.Sprintf("upeprov%s", strings.ReplaceAll(providerNetworkId.String(), "-", "")), server.NewId())
 	providers := []*testExitProvider{}
 	for _, address := range addresses {
 		provider := &testExitProvider{clientId: server.NewId(), ip: netip.MustParseAddr(address)}
+		Testing_CreateDevice(ctx, providerNetworkId, server.NewId(), provider.clientId, "unique exit provider", "unique exit provider")
 		SetProviderEgressLocation(ctx, &ProviderEgressLocation{
 			ClientId:    provider.clientId,
 			LocationId:  server.NewId(),

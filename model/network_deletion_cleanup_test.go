@@ -531,7 +531,6 @@ var deletedNetworkKeptTables = map[string]string{
 	"transfer_contract":              deletedNetworkKeepSettlement,
 	"verify_cohort_census":           deletedNetworkKeepSettlement,
 	"verify_original_request_closed": deletedNetworkKeepSettlement,
-	"verify_original_request_lookup": deletedNetworkKeepSettlement,
 	"wallet_mapping_challenge":       deletedNetworkKeepSettlement,
 	"wallet_mapping_consent":         deletedNetworkKeepSettlement,
 
@@ -550,6 +549,9 @@ var deletedNetworkKeptTables = map[string]string{
 	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
+	// 30 days with its transition (VerifyOriginalRetention), deleted by the
+	// retention alone
+	"verify_original_request_lookup": deletedNetworkKeepRetention,
 
 	"prober_identity":  deletedNetworkKeepSystem,
 	"prober_shard_run": deletedNetworkKeepSystem,

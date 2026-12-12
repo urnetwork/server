@@ -35,6 +35,9 @@ const (
 	// peer's endpoint, and the tun factory is never told it, so this path has
 	// no caller address.
 	proxyDevicePathWg = "wg"
+	// an OpenVPN session's device, opened when its first key is made and again
+	// after the device closes
+	proxyDevicePathOpenVpn = "openvpn"
 	// the control api's /warmup
 	proxyDevicePathWarmup = "warmup"
 	// a device-rpc session

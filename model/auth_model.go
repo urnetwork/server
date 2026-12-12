@@ -362,6 +362,11 @@ type sessionSignInKindKey struct{}
 
 type parsedAuthJwtLoginStore struct {
 	ssoAuthsByUserAuth func(ctx context.Context, userAuth string) ([]NetworkUserSsoAuth, error)
+	// the provider's sign-in rows that keep the subject (auth_sso_subject.go)
+	ssoAuthsByProviderSub func(ctx context.Context, authType SsoAuthType, providerSub string) ([]NetworkUserSsoAuth, error)
+	// keeps the subject on the account's row for the provider and email that
+	// has none, and answers the row's subject after (nil: the row is gone)
+	recordSsoProviderSub func(ctx context.Context, userId server.Id, authType SsoAuthType, userAuth string, providerSub string) *string
 	// the network_user_auth_password row for the user auth, if any
 	passwordAuthByUserAuth func(ctx context.Context, userAuth string) (userId *server.Id, verified bool, found bool)
 	// the legacy network_user rows (user id and auth type) whose user_auth is
@@ -377,7 +382,9 @@ type parsedAuthJwtLoginStore struct {
 }
 
 var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
-	ssoAuthsByUserAuth: getSsoAuthsByUserAuth,
+	ssoAuthsByUserAuth:    getSsoAuthsByUserAuth,
+	ssoAuthsByProviderSub: getSsoAuthsByProviderSub,
+	recordSsoProviderSub:  recordSsoProviderSub,
 	passwordAuthByUserAuth: func(ctx context.Context, userAuth string) (userId *server.Id, verified bool, found bool) {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -565,13 +572,46 @@ func handleLoginParsedAuthJwtWithStore(
 			return nil, fmt.Errorf("failed to get SSO auths: %w", err)
 		}
 	}
+
+	/**
+	 * The provider's stable id of the account (auth_sso_subject.go). The row
+	 * of the token's provider and email that keeps another subject refuses
+	 * the sign-in: the provider gave the email to another of its accounts. A
+	 * row from before subjects were kept records this one, then signs in.
+	 */
+	subject := ssoProviderSub(authJwt.Subject)
 	for _, ssoAuth := range ssoAuths {
 		if ssoAuth.UserId != nil && ssoAuth.AuthType == authJwt.AuthType {
+			providerSub := ssoAuth.ProviderSub
+			if providerSub == nil && subject != "" {
+				providerSub = store.recordSsoProviderSub(ctx, *ssoAuth.UserId, ssoAuth.AuthType, normalUserAuth, subject)
+			}
+			if providerSub != nil && *providerSub != subject {
+				logSsoSubjectRefused(authJwt.AuthType, *ssoAuth.UserId, "the sign-in for the email keeps another subject")
+				return ssoSubjectRefusedLoginResult(), nil
+			}
 			userId = ssoAuth.UserId
 			matchingSso = true
 			break
 		}
 	}
+
+	/**
+	 * No row of the token's provider has the email: the provider's row that
+	 * keeps the token's subject is the account, whose email changed at the
+	 * provider. A subject kept by several accounts is no match.
+	 */
+	if userId == nil && subject != "" {
+		subjectSsoAuths, err := store.ssoAuthsByProviderSub(ctx, authJwt.AuthType, subject)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get SSO auths by subject: %w", err)
+		}
+		if subjectUserId := ssoSubjectUserId(subjectSsoAuths); subjectUserId != nil {
+			userId = subjectUserId
+			matchingSso = true
+		}
+	}
+
 	if userId == nil {
 		for _, ssoAuth := range ssoAuths {
 			if ssoAuth.UserId != nil {

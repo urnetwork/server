@@ -216,6 +216,17 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 			Settings: router.DefaultDurableCredentialIdempotencySettings(),
 		}
 	},
+	// a proxy's new OpenVPN profile: its key pair, certificate and tls-crypt-v2
+	// key, shown once. A second operation is refused by the minute's limit,
+	// or past it makes another profile, and with revoke_previous revokes the
+	// one the first answer handed out. In Postgres, as wg-config.
+	"POST /network/proxy/openvpn-profile": func() *router.IdempotencyPolicy {
+		return &router.IdempotencyPolicy{
+			Store:    router.PgIdempotencyStore(),
+			Scope:    router.IdempotencyScopeCaller,
+			Settings: router.DefaultDurableCredentialIdempotencySettings(),
+		}
+	},
 	// a proxy's new unique exit. A second operation is refused by the
 	// minute's limit, or past it moves the proxy again and spends another of
 	// the day's rotations; the proxy holds one exit, whose egress no other
