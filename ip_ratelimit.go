@@ -67,6 +67,31 @@ type IpRateLimitAttemptId struct {
 	GlobalRedisKey  string
 }
 
+// Configures a sliding history of the distinct identities one caller looks
+// up, such as the emails and phones an unauthenticated route reads an account
+// by (CheckIpRateLimitLookup).
+//
+// It differs from IpRateLimitAttemptSettings in two ways. It counts by the
+// caller's own network at the prefix lengths below, not by the subnet bucket
+// of ClientIpHashForAddr. And it counts each identity once per window: a
+// repeat of an identity already counted refreshes it and spends nothing more,
+// so a caller's budget is the number of different identities it may look up.
+type IpRateLimitLookupSettings struct {
+	KeyPrefix string
+	// How long an identity stays counted after the caller last looked it up.
+	// At least a millisecond.
+	Lookback time.Duration
+	// The distinct identities one caller may look up within Lookback. A
+	// lookup of one more is refused, and so is every lookup while the window
+	// holds more than this. Positive.
+	Limit int
+	// The network one caller is counted by, as a prefix length in bits, 1 to
+	// 32 and 1 to 128: 32 counts each IPv4 address on its own, 64 each IPv6
+	// /64.
+	Ipv4PrefixBits int
+	Ipv6PrefixBits int
+}
+
 // Reports the database state of a seedphrase account-creation check.
 type NetworkCreateIpRateLimitResult struct {
 	Count             int
@@ -474,6 +499,74 @@ func ClearIpRateLimitAttempt(
 		_, returnErr = ipRateLimitAttemptSuccessScript.Run(ctx, r, keys).Result()
 	})
 	return returnErr
+}
+
+// The key of this caller's lookup history (CheckIpRateLimitLookup): its own
+// network at the settings' prefix lengths. A caller known only by a stored
+// subnet hash (a deferred session) is counted by that bucket, in a key of its
+// own, since a bucket's hash is also the hash of its first address alone.
+func (self *RateLimitClient) lookupRedisKey(settings IpRateLimitLookupSettings) string {
+	if !self.clientAddr.IsValid() {
+		return fmt.Sprintf("%s{lookup_%s}.bucket", settings.KeyPrefix, self.clientIpHashHex)
+	}
+	ipHash := ClientIpHashForAddrPrefix(self.clientAddr, settings.Ipv4PrefixBits, settings.Ipv6PrefixBits)
+	return fmt.Sprintf("%s{lookup_%s}.ip", settings.KeyPrefix, hex.EncodeToString(ipHash[:]))
+}
+
+// Records one caller's lookup of an identity, after the canonical
+// infrastructure exclusion, and reports whether it is within the caller's
+// budget (IpRateLimitLookupSettings).
+//
+// identity must be a stable keyed hash of what was looked up, never the raw
+// value: it is the history's member, and a repeat of it is how the history
+// knows a lookup it has already counted. A refused lookup is recorded too, so
+// a caller that keeps going stays refused until it stops for a lookback.
+// Nothing clears the history early. The returned key names the history; it is
+// empty for an excluded caller, which is not counted.
+func CheckIpRateLimitLookup(
+	ctx context.Context,
+	client *RateLimitClient,
+	identity string,
+	now time.Time,
+	settings IpRateLimitLookupSettings,
+) (redisKey string, allowed bool, returnErr error) {
+	if settings.KeyPrefix == "" || settings.Lookback < time.Millisecond || settings.Limit <= 0 ||
+		settings.Ipv4PrefixBits <= 0 || 32 < settings.Ipv4PrefixBits ||
+		settings.Ipv6PrefixBits <= 0 || 128 < settings.Ipv6PrefixBits {
+		return "", false, fmt.Errorf("invalid ip rate-limit lookup settings")
+	}
+	if identity == "" {
+		return "", false, fmt.Errorf("an ip rate-limit lookup needs an identity")
+	}
+	if client.excluded {
+		return "", true, nil
+	}
+	redisKey = client.lookupRedisKey(settings)
+
+	var allowedInt int64
+	Redis(ctx, func(r RedisClient) {
+		// the attempt script's address history alone, with the identity as
+		// the member, so a repeat replaces its own entry. The script refuses
+		// the entry that brings a history to its limit, so it is given one
+		// past the budget: the budget's own identities pass, the next is
+		// refused, and the history never holds more than one past it.
+		allowedInt, returnErr = ipRateLimitAttemptScript.Run(
+			ctx,
+			r,
+			[]string{redisKey},
+			1,
+			0,
+			now.UnixMilli(),
+			now.Add(settings.Lookback).UnixMilli(),
+			0,
+			identity,
+			settings.Limit+1,
+			0,
+			settings.Lookback.Milliseconds(),
+			0,
+		).Int64()
+	})
+	return redisKey, allowedInt == 1, returnErr
 }
 
 // Increments one caller-owned Redis counter unless its subnet is excluded.
