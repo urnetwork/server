@@ -303,7 +303,7 @@ func TestStExtenderPoolSettings(t *testing.T) {
 	if pool, err := stExtenderPoolSettings(stAmendmentTestConfig(t, "enabled: false\n")); err != nil || len(pool.measurementNetworkIds) != 0 || len(pool.declaredNetworkIds) != 0 || pool.ZeroIneligibleColdkeysFromEpoch != nil {
 		t.Fatalf("no block: %+v, %v", pool, err)
 	}
-	// the epoch unpaid census rows stop naming a coldkey (keys-and-ledger.md §2.1)
+	// the epoch unpaid census rows stop naming a coldkey (provider sweep Q12)
 	if pool, err := stExtenderPoolSettings(stAmendmentTestConfig(t, "enabled: false\nextender_pool:\n  zero_ineligible_coldkeys_from_epoch: 21\n")); err != nil || pool.ZeroIneligibleColdkeysFromEpoch == nil || *pool.ZeroIneligibleColdkeysFromEpoch != 21 {
 		t.Fatalf("the named epoch: %+v, %v", pool, err)
 	}

@@ -28,7 +28,7 @@ package controller
 //	                               # from this epoch a census row the pool does
 //	                               # not pay names no coldkey; named only once
 //	                               # every validator reads "a client's nonzero
-//	                               # coldkeys agree" (keys-and-ledger.md §2.1)
+//	                               # coldkeys agree" (provider sweep Q12)
 //
 // with testnet-amendments and testnet-extender-pool for the testnet profile.
 // The internal prober's network is always a measurement network.

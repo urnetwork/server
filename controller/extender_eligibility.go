@@ -137,7 +137,7 @@ func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StCli
 		ClientIdColdkeys:   map[server.Id][32]byte{},
 		HeadBoundClientIds: map[server.Id]bool{},
 		// from the named epoch a census row the pool does not pay names no
-		// wallet (keys-and-ledger.md §2.1)
+		// wallet (provider sweep Q12)
 		ZeroIneligibleColdkeys: pool.ZeroIneligibleColdkeysFromEpoch != nil && *pool.ZeroIneligibleColdkeysFromEpoch <= authority.Epoch,
 	}
 	if len(records) == 0 {

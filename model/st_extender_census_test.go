@@ -190,7 +190,7 @@ func TestBuildStExtenderCensusFlagsAndWallets(t *testing.T) {
 
 // From the named epoch a census row the pool does not pay names no wallet: a
 // client's second, duplicate record and a gated record carry no coldkey, and
-// the row the pool pays keeps its client's (keys-and-ledger.md §2.1). Needs
+// the row the pool pays keeps its client's (provider sweep Q12). Needs
 // sn's census rule that a client's nonzero coldkeys agree.
 func TestBuildStExtenderCensusZeroIneligibleColdkeys(t *testing.T) {
 	duplicate := stCensusTestRecord(2, 1, "198.51.100.21")
