@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -132,6 +133,66 @@ func TestOauthConsentRefusesARegisteredJavascriptRedirect(t *testing.T) {
 			}
 			if consents, codes := oauthApprovalTestRows(ctx, clientId); consents != 0 || codes != 0 {
 				t.Fatalf("redirect %q: %d consents and %d codes written", redirectUri, consents, codes)
+			}
+		}
+	})
+}
+
+// The consent screen showed only the name a client registered under, so a
+// client that called itself URnetwork and linked ur.io read as URnetwork's
+// own. Registration now refuses that name, and the screen is told the client
+// is a third party URnetwork has not verified and where approving sends the
+// user, without a link or logo on another site.
+func TestOauthConsentDescribesAThirdPartyClient(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		self := newRouteAccessDbFixture(t, ctx)
+
+		redirectUri := "https://acme.example/callback"
+		register := func(clientName string) *httptest.ResponseRecorder {
+			// registration is open: no authorization
+			return self.serve(http.MethodPost, "/oauth/register", "", map[string]any{
+				"client_name":   clientName,
+				"client_uri":    "https://ur.io",
+				"logo_uri":      "https://ur.io/favicon.png",
+				"redirect_uris": []string{redirectUri},
+			})
+		}
+
+		if w := register("URnetwork"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_client_metadata") {
+			t.Fatalf("registering URnetwork: status = %d: %s", w.Code, w.Body.String())
+		}
+
+		w := register("Acme Agent")
+		var registered struct {
+			ClientId string `json:"client_id"`
+		}
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &registered) != nil || registered.ClientId == "" {
+			t.Fatalf("registering Acme Agent: status = %d: %s", w.Code, w.Body.String())
+		}
+
+		// the answer carries the issuer of vault auth.yml, which the release
+		// gate's fixture vault holds (sn scripts/server-fixture)
+		w = self.serve(http.MethodPost, "/oauth/consent", self.root(), oauthApprovalTestRequest(registered.ClientId, redirectUri))
+		consent := map[string]any{}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &consent) != nil {
+			t.Fatalf("consent: status = %d: %s", w.Code, w.Body.String())
+		}
+		for name, want := range map[string]any{
+			"client_name":   "Acme Agent",
+			"client_type":   "dynamic",
+			"verified":      false,
+			"redirect_host": "acme.example",
+			"redirect_type": "web",
+		} {
+			if consent[name] != want {
+				t.Errorf("%s = %v, want %v", name, consent[name], want)
+			}
+		}
+		for _, name := range []string{"client_uri", "logo_uri"} {
+			if value, ok := consent[name]; ok {
+				t.Errorf("%s = %v: another site's", name, value)
 			}
 		}
 	})
