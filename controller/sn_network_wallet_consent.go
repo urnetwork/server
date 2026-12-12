@@ -129,7 +129,8 @@ type SnNetworkWalletMappingHistoryArgs struct {
 	Generation uint64                          `json:"generation"`
 }
 
-// Signature-bearing originals are public evidence. Missing history stays
+// Signature-bearing originals, for the operator's monitor and admitted
+// validators (the handler admits only them). Missing history stays
 // unavailable rather than known-empty.
 func SnNetworkWalletMappingHistory(args *SnNetworkWalletMappingHistoryArgs, clientSession *session.ClientSession) (result *SnWalletMappingHistoryResult, resultErr error) {
 	defer func() { resultErr = snWalletMappingAnswer(resultErr) }()
