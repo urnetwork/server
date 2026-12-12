@@ -262,9 +262,11 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 			Settings: router.DefaultIdempotencySettings(),
 		}
 	},
-	// an adopt code and its secret, for anyone, without a limit. A second
-	// operation mints a second code and secret; both are live for their 15
-	// minutes.
+	// an adopt code and its secret, for anyone, within the budget of the
+	// caller's client network and of all callers (model
+	// device_adopt_code_limit.go). A second operation mints a second code and
+	// secret, both live for their 15 minutes, and spends a second of the
+	// budgets, or is refused 429, which the record does not keep.
 	"POST /device/create-adopt-code": func() *router.IdempotencyPolicy {
 		return &router.IdempotencyPolicy{
 			Store:    router.RedisIdempotencyStore(),
