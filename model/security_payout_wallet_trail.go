@@ -70,7 +70,8 @@ const (
 
 // How long a change waits for the session store to name its session's kind.
 // The read runs in the change's transaction; a payout wallet change is rare.
-const payoutWalletTrailSessionKindTimeout = 500 * time.Millisecond
+// Tests shorten it rather than wait.
+var payoutWalletTrailSessionKindTimeout = 500 * time.Millisecond
 
 // The actor of the request whose session ctx belongs to, or nil.
 func payoutWalletChangeActor(ctx context.Context) *PayoutWalletChangeActor {

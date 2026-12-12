@@ -98,6 +98,12 @@ func TestRequestActorFromContextNamesTheCredentialAndHashesTheAddress(t *testing
 		}
 	}
 
+	// an address that does not parse is not hashed, and fails nothing
+	clientSession.ClientAddress = "synthetic-no-address"
+	if actor, ok := RequestActorFromContext(clientSession.Ctx); !ok || actor.ClientIpHash != "" || actor.Credential != RequestCredentialDevice {
+		t.Fatalf("an unparseable address: hash %q, credential %q, %v", actor.ClientIpHash, actor.Credential, ok)
+	}
+
 	if _, ok := RequestActorFromContext(context.Background()); ok {
 		t.Fatal("a context without a request has an actor")
 	}

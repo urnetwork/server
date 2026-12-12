@@ -3,52 +3,50 @@ package controller
 import (
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 )
 
 // The payout wallet notice says whether the account's sign-in made a change or
-// one of its devices did, after what it was made with. A change listed before
-// the credential was kept reads as it did.
+// one of its devices did, after what it was made with, decoded from the outbox
+// row as delivery decodes it. A change listed before the credential was kept
+// reads as it did, and one made with nothing known has no row.
 func TestSecurityPayoutWalletNoticeSaysSignInOrDevice(t *testing.T) {
-	changeTime := time.Date(2026, 12, 12, 7, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		via        string
 		credential string
 		want       string
 	}{
-		{via: model.SecurityNoticeViaWeb, credential: session.RequestCredentialSignIn, want: "Made with: The ur.io website, signed in to your account\n"},
-		{via: model.SecurityNoticeViaLinux, credential: session.RequestCredentialDevice, want: "Made with: The URnetwork app for Linux, by one of your devices (no sign-in)\n"},
-		{credential: session.RequestCredentialDevice, want: "Made with: One of your devices (no sign-in)\n"},
-		{credential: session.RequestCredentialSignIn, want: "Made with: A sign-in to your account\n"},
-		{via: model.SecurityNoticeViaApiKey, credential: session.RequestCredentialApiKey, want: "Made with: An API key\n"},
-		{via: model.SecurityNoticeViaAndroid, want: "Made with: The URnetwork app for Android\n"},
+		{via: "web", credential: "sign_in", want: "Made with: The ur.io website, signed in to your account\n"},
+		{via: "linux", credential: "device", want: "Made with: The URnetwork app for Linux, by one of your devices (no sign-in)\n"},
+		{credential: "device", want: "Made with: One of your devices (no sign-in)\n"},
+		{credential: "sign_in", want: "Made with: A sign-in to your account\n"},
+		{via: "api_key", credential: "api_key", want: "Made with: An API key\n"},
+		{via: "android", want: "Made with: The URnetwork app for Android\n"},
+		{want: ""},
 	} {
-		notice := &SecurityPayoutWalletChangedTemplate{SecurityWalletNotice: model.SecurityWalletNotice{
-			Changes: []*model.SecurityWalletChange{{
-				ChangeTime:  changeTime,
-				Destination: model.SecurityWalletDestinationSubnetNetworkConsent,
-				NewChain:    "TAO",
-				NewWallet:   "5F3s…YjQX",
-				Via:         c.via,
-				Credential:  c.credential,
-			}},
-		}}
-		_, bodyHtml, bodyText := securityNoticeText(t, notice)
+		templateJson := `{"changes":[{"change_time":"2026-12-12T07:00:00Z","destination":"subnet_network_consent","new_chain":"TAO","new_wallet":"5F3s…YjQX"`
+		if c.via != "" {
+			templateJson += `,"via":"` + c.via + `"`
+		}
+		if c.credential != "" {
+			templateJson += `,"credential":"` + c.credential + `"`
+		}
+		templateJson += `}]}`
+		template, err := decodeAccountMessageTemplate("security_payout_wallet_changed", templateJson)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, bodyHtml, bodyText := securityNoticeText(t, template)
+		if c.want == "" {
+			if strings.Contains(bodyText, "Made with:") {
+				t.Errorf("a change made with nothing known has a made-with row:\n%s", bodyText)
+			}
+			continue
+		}
 		if !strings.Contains(bodyText, c.want) {
 			t.Errorf("via %q credential %q: text part missing %q:\n%s", c.via, c.credential, c.want, bodyText)
 		}
 		if made := strings.TrimSuffix(strings.TrimPrefix(c.want, "Made with: "), "\n"); !strings.Contains(bodyHtml, made) {
 			t.Errorf("via %q credential %q: html part missing %q", c.via, c.credential, made)
 		}
-	}
-	// with neither known, no row
-	notice := &SecurityPayoutWalletChangedTemplate{SecurityWalletNotice: model.SecurityWalletNotice{
-		Changes: []*model.SecurityWalletChange{{ChangeTime: changeTime, Destination: model.SecurityWalletDestinationUsdc}},
-	}}
-	if _, _, bodyText := securityNoticeText(t, notice); strings.Contains(bodyText, "Made with:") {
-		t.Errorf("a change made with nothing known has a made-with row:\n%s", bodyText)
 	}
 }
