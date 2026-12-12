@@ -1206,6 +1206,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// crypto payments unlinked with a refund hash,
 		// versioned by its position
 		[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract()},
+		// SSO sign-ins keyed by the provider's subject, versioned by its
+		// position
+		[]snMainnetMigrationContract{ssoProviderSubMigrationContract()},
 	))
 })
 

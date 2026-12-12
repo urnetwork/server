@@ -380,3 +380,27 @@ func TestSetSsoClientIdsSetsTheAudience(t *testing.T) {
 	pop()
 	connect.AssertEqual(t, ssoClientIdsOverride.Load() == nil, true)
 }
+
+// A verified token carries the provider's subject, which a sign-in row keeps;
+// a token re-read unverified never does, so a stored token binds nothing.
+func TestSsoJwtSubjectOnlyFromVerifiedTokens(t *testing.T) {
+	key := testingSsoKey(t)
+
+	googleClaims := testingGoogleClaims()
+	googleSigned := testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, googleClaims)
+	google, err := parseGoogleJwtWithKeys(googleSigned, []any{&key.PublicKey}, []string{googleClaims["aud"].(string)})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, google.Subject, googleClaims["sub"].(string))
+	googleUnverified, err := ParseGoogleJwtUnverified(googleSigned)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, googleUnverified.Subject, "")
+
+	appleClaims := testingAppleClaims()
+	appleSigned := testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, appleClaims)
+	apple, err := parseAppleJwtWithKeys(appleSigned, []any{&key.PublicKey}, []string{appleClaims["aud"].(string)})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, apple.Subject, appleClaims["sub"].(string))
+	appleUnverified, err := ParseAppleJwtUnverified(appleSigned)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, appleUnverified.Subject, "")
+}

@@ -100,7 +100,7 @@ func TestMintRoutesAnswerTheSessionCapWith409(t *testing.T) {
 		fixture.call(t, http.MethodPost, "/device/create-adopt-code", "", map[string]any{"device_name": "cap", "device_spec": "cap"}, http.StatusOK, &created)
 		fixture.call(t, http.MethodPost, "/device/add", fixture.root(), map[string]any{"code": created.AdoptCode}, http.StatusOK, nil)
 		var status model.DeviceAdoptStatusResult
-		fixture.call(t, http.MethodPost, "/device/adopt-status", "", map[string]any{"adopt_code": created.AdoptCode}, http.StatusOK, &status)
+		fixture.call(t, http.MethodPost, "/device/adopt-status", "", map[string]any{"adopt_code": created.AdoptCode, "adopt_secret": created.AdoptSecret}, http.StatusOK, &status)
 		devices := sessionCapRouteCount(ctx, `SELECT count(*) FROM device WHERE network_id=$1`, fixture.networkId)
 		w = fixture.serve(http.MethodPost, "/device/confirm-adopt", "", map[string]any{"adopt_code": created.AdoptCode, "adopt_secret": created.AdoptSecret, "associated_network_name": status.AssociatedNetworkName})
 		requireSessionLimitReached(t, "POST /device/confirm-adopt", w.Code, w.Body.String())
