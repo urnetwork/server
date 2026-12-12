@@ -221,6 +221,12 @@ type StConfig struct {
 	// CtfConfigError says why st.yml's ctf block was refused. A refused block
 	// turns capture the flag off, never the st subsystem.
 	CtfConfigError string
+	// AttemptArtifactReadsSignIn says GET and HEAD /sn/attempt-artifact answer
+	// only the operator's monitor and admitted validators (st.yml
+	// attempt_artifact_reads: sign-in). Open, the default, serves everyone
+	// until validators run the reader that signs in (owner decision 51,
+	// 2026-12-12). Any value but open signs in.
+	AttemptArtifactReadsSignIn bool
 }
 
 // DeploymentKey is the exact chain/coordinator identity used to namespace
@@ -316,6 +322,8 @@ type stVaultFile struct {
 	PayoutHolds yaml.Node `yaml:"payout_holds"`
 	// The capture the flag block stays raw for the same reason (stCtfSelect).
 	Ctf yaml.Node `yaml:"ctf"`
+	// open (the default) or sign-in: StConfig.AttemptArtifactReadsSignIn
+	AttemptArtifactReads string `yaml:"attempt_artifact_reads"`
 
 	TestnetEnabled                bool                           `yaml:"testnet-enabled"`
 	TestnetAttemptUploadBudget    model.StAttemptUploadBudget    `yaml:"testnet-attempt-upload"`
@@ -357,6 +365,7 @@ type stVaultFile struct {
 	TestnetExtenderPool           yaml.Node                      `yaml:"testnet-extender-pool"`
 	TestnetPayoutHolds            yaml.Node                      `yaml:"testnet-payout-holds"`
 	TestnetCtf                    yaml.Node                      `yaml:"testnet-ctf"`
+	TestnetAttemptArtifactReads   string                         `yaml:"testnet-attempt-artifact-reads"`
 }
 
 // stConfigFromVault lazily loads `st.yml`. Unlike verify.yml the resource is
@@ -430,7 +439,7 @@ type stSelectedConfig struct {
 	TreasuryHotkey, DepositHotkey                                                                                  string
 	DepositKey, RootKey, ArtifactKey                                                                               string
 	DepositTiers                                                                                                   []StDepositTier
-	DepositZeroRateAction                                                                                          string
+	DepositZeroRateAction, AttemptArtifactReads                                                                    string
 	ValidatorHotkeys                                                                                               []string
 	V1SweepEpoch, V1SweepRecoveryEpochs                                                                            yaml.Node
 	Amendments, ExtenderPool, PayoutHolds                                                                          yaml.Node
@@ -458,6 +467,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositTiers:           append([]StDepositTier(nil), f.TestnetDepositTiers...),
 			DepositEpochCapRao:     f.TestnetDepositEpochCapRao, ReliabilityAMin: f.TestnetReliabilityAMin,
 			DepositZeroRateAction: f.TestnetDepositZeroRateAction,
+			AttemptArtifactReads:  f.TestnetAttemptArtifactReads,
 			BlockSeconds:          f.TestnetBlockSeconds, DeployBlock: f.TestnetDeployBlock,
 			PruneAlertPositions:   f.TestnetPruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.TestnetValidatorHotkeys...),
@@ -485,6 +495,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositTiers:       append([]StDepositTier(nil), f.DepositTiers...),
 			DepositEpochCapRao: f.DepositEpochCapRao, ReliabilityAMin: f.ReliabilityAMin,
 			DepositZeroRateAction: f.DepositZeroRateAction,
+			AttemptArtifactReads:  f.AttemptArtifactReads,
 			BlockSeconds:          f.BlockSeconds, DeployBlock: f.DeployBlock,
 			PruneAlertPositions:   f.PruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.ValidatorHotkeys...),
@@ -518,6 +529,16 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 		PayoutHolds: s.PayoutHolds}
 	if profile == "mainnet" {
 		cfg.LaunchReadinessSha256 = file.LaunchReadinessSha256
+	}
+	// a value other than open or sign-in closes the reads rather than
+	// refusing the st subsystem
+	switch s.AttemptArtifactReads {
+	case "", "open":
+	case "sign-in":
+		cfg.AttemptArtifactReadsSignIn = true
+	default:
+		glog.Infof("[st]st.yml %s attempt_artifact_reads %q is not open or sign-in; reads sign in\n", profile, s.AttemptArtifactReads)
+		cfg.AttemptArtifactReadsSignIn = true
 	}
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
@@ -649,6 +670,14 @@ func stConfig() *StConfig {
 		return stConfigInstance
 	}
 	return stConfigFromVault()
+}
+
+// Whether GET and HEAD /sn/attempt-artifact answer only the operator's
+// monitor and admitted validators (StConfig.AttemptArtifactReadsSignIn). Open
+// without st.yml, where the route has no store to read anyway.
+func StAttemptArtifactReadsSignIn() bool {
+	cfg := stConfig()
+	return cfg != nil && cfg.AttemptArtifactReadsSignIn
 }
 
 // StEnabled reports whether the st subsystem is configured and enabled.
