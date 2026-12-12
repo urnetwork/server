@@ -27,19 +27,26 @@ updated apps spread; published addresses stay open; no operator fleet.
   record listed (an address row of an open extender or a canary, any network, active
   or not; IPv6 by its /64), and only from a build that sends a run id (every
   extender build since connect a90821a0, 2026-11-02). Lowering the share signs a
-  gated key it no longer selects open at its next activation, which publishes it.
-- **Existing extenders keep their tier.** Only new identities on unpublished
-  addresses join the gated tier, as volunteers start, move or restart without their
-  state.
+  gated key it no longer selects open at its next activation, which publishes it,
+  so the share is only ever raised; rollback is the kill switch (below).
+- **Only new identities on fresh addresses become gated.** Existing extenders keep
+  their tier and stay open. New identities appear as volunteers start, move or
+  restart without their state.
 - **Gated volunteers earn** as open ones do. The pools' E5 marks the durable networks
   (`directory.durable_network_ids`), not the tier (`model/extender_eligibility.go`).
   The census row's `gated` flag means "on a durable network".
 - **Clients** reach gated records only through a release. The sdk asks for releases
   in the official main space a build bundles, by default (sdk
   `extender_release_space.go`). Until an app release with that default reaches users,
-  gated volunteers carry no client traffic.
+  no client asks for a release. **At a share of 0.5, half of new extenders serve no
+  one until the sdk default reaches users.** They are in no open channel, and no
+  deployed app asks for them. They still earn the extender pool's per-unit half.
 
 ## Turning the share on
+
+The owner chose half gated now: the share goes to 0.5 once this server change and
+the ledger patch are deployed, without waiting for the app release. Until that
+release reaches users, half of new extenders serve no one (above).
 
 In this order:
 
@@ -64,8 +71,9 @@ In this order:
    activations and answers releases. The taskworker drips and publishes dns. Connect
    serves the api names over h3 and whodis since alt was folded into the lb (LBALT
    D14).
-6. **Extenders gain the gated tier as they activate.** New identities activate on
-   unpublished addresses within minutes to a day. Existing extenders stay open.
+6. **New identities gain the gated tier as they activate.** Only new identities on
+   fresh, never-published addresses become gated. Existing extenders keep their tier
+   and stay open.
 
 ## The kill switch
 
@@ -139,10 +147,13 @@ ROLLBACK;
 
 ## Rollback
 
-- **Stop releases, keep gated records hidden:** the kill switch.
-- **Stop gating new identities:** `volunteer_gated_share: 0`. This also signs each
-  gated volunteer open at its next activation, within a day, which publishes it.
-  Prefer the kill switch unless publishing them is intended.
+**Rollback is the kill switch, never a share of 0.**
+
+- **The kill switch** stops releases and block reports and keeps every gated record
+  hidden (above).
+- **Never lower the share to roll back.** A share of 0 signs each gated volunteer
+  open at its next activation, within a day, which publishes every gated address at
+  once and cannot be undone.
 - **Release and report rows** age out on their own: 31 days for releases and country
   counts, an hour for requests, a day for block reports.
 

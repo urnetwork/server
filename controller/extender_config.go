@@ -194,7 +194,8 @@ type ExtenderDirectoryConfig struct {
 	// The share of new volunteer extenders signed into the gated tier, from 0
 	// to 1; unset is 0. Raising it gates more new keys and never a published
 	// one. Lowering it moves the gated keys it no longer selects to the open
-	// tier at their next activation. Gated volunteers earn as open ones do:
+	// tier at their next activation, which publishes them, so it is only ever
+	// raised: the rollback is ReleaseDisabled. Gated volunteers earn as open ones do:
 	// the pools exclude only the operator's own networks
 	// (model/extender_eligibility.go).
 	VolunteerGatedShare float64 `yaml:"volunteer_gated_share"`
