@@ -89,7 +89,7 @@ Redis through the server's pools' options, with `CLIENT KILL` closing the
 pooled connection, and `BenchmarkRedisConnCheck` measures the per-command
 saving.
 
-## The change: late replies and the wait for a pool turn (2026-12-12)
+## The change: late replies, the wait for a pool turn, a lazy floor (2026-12-12)
 
 Upstream closes a connection whose command failed with any timeout. A reply
 that comes after its read's deadline then costs the connection, and the next
@@ -100,7 +100,7 @@ its deadline at once: about 30 redials per node, more than those pools' 8 and
 16 turns, while the callers waiting for a turn failed at a fixed one-second
 `PoolTimeout`, up to 370 per 15 s in one process.
 
-Two options, both off by default (upstream behavior):
+Three options, all off by default (upstream behavior):
 
 - `LateReplyDrainTimeout` (`Options`, `ClusterOptions` for each node's
   client). The request/response paths, a single command (`_process`), a
@@ -134,9 +134,13 @@ Two options, both off by default (upstream behavior):
   and counts in `Stats.Timeouts`, as a `PoolTimeout` does. A turn that frees
   as the deadline passes is put back, since a caller past its deadline would
   spend its connection on a write that is sure to time out.
+- `LazyMinIdleConns` (`Options`, `ClusterOptions`, the pool's `Options`).
+  `NewConnPool` does not dial the `MinIdleConns` floor; the first `Get`
+  (`popIdle`) does, as every later one tops it up. A client that serves no
+  command, such as a test's whose commands a hook answers, dials nothing.
 
 Pools without the options are unchanged: no peek, no owed count, no wait
-change. The server sets both on its deadline-bound pools only
+change. The server sets all three on its deadline-bound pools only
 (`redis.go:RedisDeadlinePoolSettings`).
 
 ### Tests
@@ -146,8 +150,9 @@ change. The server sets both on its deadline-bound pools only
 over net.Pipe sockets in a synctest bubble: a deadline before any byte marks
 the owed replies late, and none after a byte has come or with none owed; a
 connection that owes late replies refuses a write and a read and is marked to
-close; and a `Get` with a deadline waits until it, counting a timeout, while
-one without waits `PoolTimeout`. The waits with a deadline take no timer from
+close; a `Get` with a deadline waits until it, counting a timeout, while one
+without waits `PoolTimeout`; and a lazy floor dials nothing until the first
+`Get`. The waits with a deadline take no timer from
 the process-wide `semTimers`, so the synctest bubbles leave it clean. The
 upstream `internal/pool` suite passes unchanged.
 

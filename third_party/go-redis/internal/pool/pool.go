@@ -419,6 +419,11 @@ type Options struct {
 	// bounds only the wait of a Get whose ctx has none. A wait that the
 	// deadline ends returns the ctx's error and counts as a pool timeout.
 	PoolTimeoutFromContext bool
+
+	// URNETWORK (third_party/go-redis/URNETWORK.md): the pool dials its
+	// MinIdleConns floor once a Get has asked it for a connection, not as it
+	// is created, so a pool that serves no command dials nothing.
+	LazyMinIdleConns bool
 }
 
 type lastDialErrorWrap struct {
@@ -487,7 +492,8 @@ func NewConnPool(opt *Options) *ConnPool {
 
 	// Only create MinIdleConns if explicitly requested (> 0)
 	// This avoids creating connections during pool initialization for tests
-	if opt.MinIdleConns > 0 {
+	// URNETWORK: a lazy floor waits for the first Get (popIdle)
+	if opt.MinIdleConns > 0 && !opt.LazyMinIdleConns {
 		p.connsMu.Lock()
 		p.checkMinIdleConns()
 		p.connsMu.Unlock()

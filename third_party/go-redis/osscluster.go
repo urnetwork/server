@@ -150,6 +150,9 @@ type ClusterOptions struct {
 	// see Options.PoolTimeoutFromContext; applies to each node's pool.
 	// URNETWORK (third_party/go-redis/URNETWORK.md)
 	PoolTimeoutFromContext bool
+	// see Options.LazyMinIdleConns; applies to each node's pool.
+	// URNETWORK (third_party/go-redis/URNETWORK.md)
+	LazyMinIdleConns bool
 
 	// ReadBufferSize is the size of the bufio.Reader buffer for each connection.
 	// Larger buffers can improve performance for commands that return large responses.
@@ -505,6 +508,7 @@ func (opt *ClusterOptions) clientOptions() *Options {
 		// URNETWORK (third_party/go-redis/URNETWORK.md)
 		LateReplyDrainTimeout:  opt.LateReplyDrainTimeout,
 		PoolTimeoutFromContext: opt.PoolTimeoutFromContext,
+		LazyMinIdleConns:       opt.LazyMinIdleConns,
 
 		PipelineReadBufferSize:  opt.PipelineReadBufferSize,
 		PipelineWriteBufferSize: opt.PipelineWriteBufferSize,

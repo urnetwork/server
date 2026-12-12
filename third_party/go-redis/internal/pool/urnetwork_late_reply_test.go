@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -196,4 +197,42 @@ func TestUrnetworkPoolTimeoutFromContextKeepsPoolTimeoutWithoutADeadline(t *test
 		t.Fatalf("timeouts %d, want 1", timeouts)
 	}
 	p.Remove(context.Background(), held, nil)
+}
+
+// A lazy floor dials nothing as the pool is created, and fills once a Get has
+// asked the pool for a connection.
+func TestUrnetworkLazyMinIdleConnsWaitForTheFirstGet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var dials atomic.Int64
+		p := NewConnPool(&Options{
+			Dialer: func(context.Context) (net.Conn, error) {
+				dials.Add(1)
+				client, node := net.Pipe()
+				t.Cleanup(func() { node.Close() })
+				return client, nil
+			},
+			PoolSize:           4,
+			MaxConcurrentDials: 4,
+			MinIdleConns:       2,
+			PoolTimeout:        time.Second,
+			DialTimeout:        time.Second,
+			DialerRetries:      1,
+			LazyMinIdleConns:   true,
+		})
+		defer p.Close()
+		synctest.Wait()
+		if dials.Load() != 0 || p.Len() != 0 {
+			t.Fatalf("a lazy floor dialed %d connections as the pool was created", dials.Load())
+		}
+		cn, err := p.Get(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Put(context.Background(), cn)
+		synctest.Wait()
+		// the floor, and the Get's own connection
+		if dials.Load() != 3 || p.IdleLen() != 3 {
+			t.Fatalf("after a Get: %d dials and %d idle connections, want the floor of 2 and the Get's own", dials.Load(), p.IdleLen())
+		}
+	})
 }

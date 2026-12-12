@@ -433,6 +433,15 @@ type Options struct {
 	// URNETWORK (third_party/go-redis/URNETWORK.md).
 	PoolTimeoutFromContext bool
 
+	// LazyMinIdleConns has the pool dial its MinIdleConns floor once a command
+	// has asked it for a connection, not as the client is created: a client
+	// that serves no command dials nothing.
+	//
+	// default: false, the floor is dialed as the client is created
+	//
+	// URNETWORK (third_party/go-redis/URNETWORK.md).
+	LazyMinIdleConns bool
+
 	// TLSConfig to use. When set, TLS will be negotiated.
 	TLSConfig *tls.Config
 
@@ -1233,6 +1242,7 @@ func newConnPool(
 		Name:                     poolName,
 		SkipConnCheckWithin:      opt.SkipConnCheckWithin,
 		PoolTimeoutFromContext:   opt.PoolTimeoutFromContext,
+		LazyMinIdleConns:         opt.LazyMinIdleConns,
 	}), nil
 }
 
