@@ -21,15 +21,16 @@ this local replacement to the checked-out fork's immutable module revision when
 preparing published modules.
 These compile checks do not run integration fixtures.
 
-The service build check compiles against the locked commits wherever the sibling
-checkouts stand. A checkout that is clean at its locked commit is used in place;
-any other sibling's locked commit is exported from its repository, never
-fetched. Run it alone before landing a server change, so that main never needs a
-sibling API the lock does not pin. The source checks set `GOENV=off`, so pass a
-`GOMODCACHE` or `GOCACHE` set with `go env -w` through the environment:
+The service build and SN import checks compile against the locked commits
+wherever the sibling checkouts stand. A checkout that is clean at its locked
+commit is used in place; any other sibling's locked commit is exported from its
+repository, never fetched. Run them alone before landing a server change, so
+that main never needs a sibling API the lock does not pin. The source checks set
+`GOENV=off`, so pass a `GOMODCACHE` or `GOCACHE` set with `go env -w` through
+the environment:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraphBuildsRuntimeConsumers$' -count=1
+GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ResolvesActualSnServiceImports)$' -count=1
 ```
 
 ## Local integration tests

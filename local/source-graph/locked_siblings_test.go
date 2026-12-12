@@ -48,18 +48,18 @@ func offlineGit(ctx context.Context, directory string, arguments ...string) (str
 	return strings.TrimSpace(string(output)), nil
 }
 
-// buildWithLockedSiblings compiles packages of the module in server with each
-// sibling its go.mod replaces by a ../<sibling> directory at the commit the lock
-// pins. server's go.mod and go.sum stay as they are: an alternate go.mod under
-// scratch points those replacements at the locked trees.
-func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock, scratch string, packages ...string) error {
+// An alternate go.mod under scratch that points each ../<sibling> directory
+// replacement in server's go.mod at that sibling's tree at the commit the lock
+// pins, for go commands run in server with -modfile. server's go.mod and go.sum
+// stay as they are. Also says which tree each sibling is, for messages.
+func lockedGraph(ctx context.Context, server string, lock sourceLock, scratch string) (modFile, siblingTrees string, err error) {
 	raw, err := os.ReadFile(filepath.Join(server, "go.mod"))
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	module, err := modfile.Parse("go.mod", raw, nil)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	revisions := map[string]string{}
 	for _, checkout := range lock.Siblings {
@@ -72,7 +72,7 @@ func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock
 			continue
 		}
 		if _, pinned := revisions[sibling]; !pinned {
-			return fmt.Errorf("go.mod replaces %s with %s, a sibling the source lock does not pin", replacement.Old.Path, replacement.New.Path)
+			return "", "", fmt.Errorf("go.mod replaces %s with %s, a sibling the source lock does not pin", replacement.Old.Path, replacement.New.Path)
 		}
 		if !slices.Contains(siblings, sibling) {
 			siblings = append(siblings, sibling)
@@ -90,7 +90,7 @@ func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock
 	}
 	exports.Wait()
 	if err := errors.Join(failures...); err != nil {
-		return err
+		return "", "", err
 	}
 	for _, replacement := range slices.Clone(module.Replace) {
 		sibling, within, ok := siblingReplacement(replacement)
@@ -99,23 +99,32 @@ func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock
 		}
 		tree := trees[slices.Index(siblings, sibling)]
 		if err := module.AddReplace(replacement.Old.Path, replacement.Old.Version, filepath.Join(tree, within), ""); err != nil {
-			return err
+			return "", "", err
 		}
 	}
 	locked, err := module.Format()
 	if err != nil {
-		return err
+		return "", "", err
 	}
-	modFile := filepath.Join(scratch, "go.mod")
+	modFile = filepath.Join(scratch, "go.mod")
 	if err := os.WriteFile(modFile, locked, 0o644); err != nil {
-		return err
+		return "", "", err
 	}
 	// -modfile reads its go.sum beside it.
 	if sums, err := os.ReadFile(filepath.Join(server, "go.sum")); err == nil {
 		if err := os.WriteFile(filepath.Join(scratch, "go.sum"), sums, 0o644); err != nil {
-			return err
+			return "", "", err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", "", err
+	}
+	return modFile, strings.Join(descriptions, ", "), nil
+}
+
+// Compiles packages of the module in server against its lockedGraph.
+func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock, scratch string, packages ...string) error {
+	modFile, siblingTrees, err := lockedGraph(ctx, server, lock, scratch)
+	if err != nil {
 		return err
 	}
 	binaries := filepath.Join(scratch, "bin")
@@ -127,7 +136,7 @@ func buildWithLockedSiblings(ctx context.Context, server string, lock sourceLock
 	command.Dir = server
 	command.Env = offlineGoEnvironment()
 	if output, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("server does not build with the sibling commits the source lock pins (%s): main needs a sibling API the lock does not pin, so bump local/source-graph/lock.yml to sibling commits that have it: %w\n%s", strings.Join(descriptions, ", "), err, output)
+		return fmt.Errorf("server does not build with the sibling commits the source lock pins (%s): main needs a sibling API the lock does not pin, so bump local/source-graph/lock.yml to sibling commits that have it: %w\n%s", siblingTrees, err, output)
 	}
 	return nil
 }
@@ -145,9 +154,9 @@ func siblingReplacement(replacement *modfile.Replace) (sibling, within string, o
 	return sibling, within, sibling != "" && sibling != "." && sibling != ".."
 }
 
-// lockedSiblingTree returns a directory holding exactly the locked commit's
-// tree: the sibling's own checkout when it is clean at that commit, ignored
-// files included, otherwise the commit exported to export. Nothing is fetched.
+// A directory holding exactly the locked commit's tree: the sibling's own
+// checkout when it is clean at that commit, ignored files included, otherwise
+// the commit exported to export. Nothing is fetched.
 func lockedSiblingTree(ctx context.Context, repository, export, sibling, revision string) (tree, description string, err error) {
 	top, err := offlineGit(ctx, repository, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -186,8 +195,7 @@ func lockedSiblingTree(ctx context.Context, repository, export, sibling, revisio
 	return export, fmt.Sprintf("%s %.10s, exported beside its checkout at %.10s", sibling, revision, head), nil
 }
 
-// exportCommit writes revision's tree, as git archive gives it, under
-// destination.
+// Writes revision's tree, as git archive gives it, under destination.
 func exportCommit(ctx context.Context, repository, revision, destination string) error {
 	command := exec.CommandContext(ctx, "git", "archive", "--format=tar", revision)
 	command.Dir = repository
