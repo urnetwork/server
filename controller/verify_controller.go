@@ -78,7 +78,7 @@ type VerifyServerKey struct {
 // The first entry signs new trails; all entries are published via
 // `GET /verify/keys` so historical proofs verify across rotations.
 var verifyServerKeysFromVault = sync.OnceValue(func() []*VerifyServerKey {
-	res := server.Vault.RequireSimpleResource("verify.yml")
+	res := server.ScopedVault.RequireSimpleResource("verify.yml")
 	var conf struct {
 		Keys []struct {
 			ServerKeyId int    `yaml:"server_key_id"`
@@ -205,7 +205,7 @@ var verifySettingsInstance *model.VerifySettings
 var verifyExtendBeforeTrailLock func()
 
 var verifySettingsFromVault = sync.OnceValue(func() *model.VerifySettings {
-	return parseVerifySettings(server.Vault.RequireSimpleResource("verify.yml"))
+	return parseVerifySettings(server.ScopedVault.RequireSimpleResource("verify.yml"))
 })
 
 // parseVerifySettings is the verify.yml settings loader, kept apart from the
