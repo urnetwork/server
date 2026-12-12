@@ -681,6 +681,10 @@ func DeclaresHttpStatus(err error) bool {
 // A raise inside impl is returned the same way (server.HandleError logs it), so
 // a storage failure raised from a model call is a 503 and a refusal declared
 // and raised there, such as a 409, keeps its own answer.
+//
+// A lock timeout (server.IsLockTimeout), raised or returned, is logged the
+// same and passed on, so RaiseHttpError answers it as on every route: 503
+// with Retry-After and a fixed body.
 func PrivateErrors[R any](impl ImplFunction[R]) ImplFunction[R] {
 	return func(clientSession *session.ClientSession) (result R, err error) {
 		server.HandleError(func() {
@@ -691,6 +695,9 @@ func PrivateErrors[R any](impl ImplFunction[R]) ImplFunction[R] {
 		}
 		glog.Infof("[h]impl error: [%s]%s\n", implName(impl), err)
 		var empty R
+		if server.IsLockTimeout(err) {
+			return empty, err
+		}
 		return empty, errUndeclaredImpl
 	}
 }
@@ -706,6 +713,9 @@ func PrivateErrorsWithInput[T any, R any](impl ImplWithInputFunction[T, R]) Impl
 		}
 		glog.Infof("[h]request impl error (%T): %s\n", input, err)
 		var empty R
+		if server.IsLockTimeout(err) {
+			return empty, err
+		}
 		return empty, errUndeclaredImpl
 	}
 }
