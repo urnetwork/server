@@ -390,6 +390,40 @@ func TestNetworkCreateSeedphraseResentWithKeyMakesOneNetwork(t *testing.T) {
 	})
 }
 
+// A seedphrase sign-up resent with its key after Redis lost every record it
+// held is answered with the first answer, kept in Postgres: one network, and
+// the phrase in the answer signs in to it. In Redis, a record a failover lost
+// let the resend run again and make a second network, and the first, with its
+// phrase, was left to nobody.
+func TestNetworkCreateKeyOutlivesALostRedisRecord(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newRouteAccessDbFixture(t, ctx)
+		before := idempotencyUncoveredTestNetworks(ctx)
+		key := server.NewId().String()
+
+		first := fixture.serveKeyed(ctx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+		idempotencyDecisionTestLoseRedisRecords(ctx)
+		resent := fixture.serveKeyed(ctx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+
+		created := idempotencyUncoveredTestCreated(t, first)
+		if after := idempotencyUncoveredTestNetworks(ctx); after != before+1 {
+			t.Errorf("a sign-up resent after Redis lost its records made %d networks, want one", after-before)
+		}
+		requireResendAnsweredFirst(t, "/auth/network-create", first, resent)
+		login := fixture.seedphraseLogin(t, *created.Seedphrase)
+		if login == nil {
+			t.Fatal("the phrase in the first answer does not sign in")
+		}
+		byJwt, err := session.ParseByJwt(ctx, login.ByJwt)
+		if err != nil || byJwt.NetworkId != created.Network.NetworkId {
+			t.Fatalf("the phrase in the first answer signs in to another network (%v)", err)
+		}
+	})
+}
+
 // The body of a sign-up is part of its record key: another body under the
 // key is a sign-up of its own, which runs and is never answered with the
 // first's network and phrase, and the first body under the key is still

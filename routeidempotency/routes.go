@@ -597,10 +597,11 @@ var byRoute = map[string]Entry{
 	// that had completed was answered "start again", a seedphrase sign-up made
 	// a second network whose phrase only the resend's answer held, and a
 	// product-updates address whose confirmation had just gone out was
-	// answered rate_limited. Redis: a run again destroys no secret and spends
-	// no money. Scoped by the caller, but network-create, which reads no
-	// credential, by the route alone. Each entry says what a second operation
-	// does, under a new key or none; the model keeps its invariants then too.
+	// answered rate_limited. Redis, where a run again destroys no secret and
+	// spends no money; network-create records in Postgres. Scoped by the
+	// caller, but network-create, which reads no credential, by the route
+	// alone. Each entry says what a second operation does, under a new key or
+	// none; the model keeps its invariants then too.
 
 	// confirms the waiting email change with one or both of its codes; with
 	// both, makes the change, which ends it, and signs out the account's other
@@ -635,19 +636,23 @@ var byRoute = map[string]Entry{
 	// Reads no credential. The body holds a password, a sign-in provider's
 	// token or a wallet's signature, and the answer is a credential, so the
 	// body is part of the record key and the answer is kept briefly
-	// (SecretBody). A second operation of a seedphrase sign-up makes a second
-	// network and phrase within its source's daily budget, which copies sent
-	// together cannot pass (server.CheckNetworkCreateIpRateLimit); of an
-	// email, sign-in provider or wallet sign-up it is refused: the name or
-	// the account is taken, or the wallet's challenge spent.
+	// (SecretBody). In Postgres (owner decision, 2026-12-12): a record Redis
+	// lost in a failover, or a Redis outage, let a repeat of the key run
+	// again, and a seedphrase sign-up's second network left the first, with
+	// its phrase and any balance code it redeemed, to nobody. A second
+	// operation of a seedphrase sign-up makes a second network and phrase
+	// within its source's daily budget, which copies sent together cannot pass
+	// (server.CheckNetworkCreateIpRateLimit); of an email, sign-in provider or
+	// wallet sign-up it is refused: the name or the account is taken, or the
+	// wallet's challenge spent.
 	"POST /auth/network-create": {
 		SecretBody: true,
 		Policy: func() *router.IdempotencyPolicy {
 			return &router.IdempotencyPolicy{
-				Store:                  router.RedisIdempotencyStore(),
+				Store:                  router.PgIdempotencyStore(),
 				Scope:                  router.IdempotencyScopeRoute,
 				FingerprintInRecordKey: true,
-				Settings:               router.DefaultCredentialIdempotencySettings(),
+				Settings:               router.DefaultDurableCredentialIdempotencySettings(),
 			}
 		},
 	},
