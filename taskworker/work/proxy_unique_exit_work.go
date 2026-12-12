@@ -73,7 +73,7 @@ func SweepProxyExits(
 	sweep := model.SweepProxyExits(clientSession.Ctx, server.NowUtc(), model.GetUniqueExitSettings(), sweepProxyExits.Cursor)
 	if 0 < sweep.ReplacedCount+sweep.HeldCount+sweep.ReleasedCount+sweep.MarkedFailingCount || sweep.Next != nil {
 		glog.Infof(
-			"[upe]sweep: live=%d walked=%d resumed=%t more=%t failing+%d replaced=%d held=%d waiting=%d released=%d keys=%d cleared=%d deleted=%d\n",
+			"[upe]sweep: live=%d walked=%d resumed=%t more=%t failing+%d replaced=%d held=%d waiting=%d released=%d keys=%d cleared=%d stripped=%d scrubbed=%d deleted=%d\n",
 			sweep.LiveCount,
 			sweep.WalkedCount,
 			sweepProxyExits.Cursor != nil,
@@ -85,6 +85,8 @@ func SweepProxyExits(
 			sweep.ReleasedCount,
 			sweep.KeyUpdatedCount,
 			sweep.ClearedCount,
+			sweep.StrippedCount,
+			sweep.ScrubbedCount,
 			sweep.DeletedCount,
 		)
 	}

@@ -576,8 +576,8 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /sn/client-key/observations` | `handlers.SnClientKeyObservations` → `func` | WrapRequireClient | required | Client | — | unchanged |
 | `POST /verify` | `handlers.Verify` → `controller.Verify` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /verify/keys` | `handlers.GetVerifyKeys` → `controller.GetVerifyKeys` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /verify/stats` | `handlers.GetVerifyStats` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /verify/proofs` | `handlers.GetVerifyProofs` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `GET /verify/stats` | `handlers.GetVerifyStats` → `func` | WrapNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision): 401 for everyone else |
+| `GET /verify/proofs` | `handlers.GetVerifyProofs` → `func` | WrapNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision): 401 for everyone else; `originals=true` for the operator secret only (403) |
 | `POST /verify/original` | `handlers.GetVerifyOriginalRequest` → `controller.GetVerifyOriginalRequest` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /verify/original/close` | `verifyRequestClosure.ServeHTTP` | custom (signed) | — (no by_jwt) | Public | — | unchanged |
 | `POST /sn/wallet` | `handlers.SnSetWallet` → `controller.SnSetWallet` | WrapWithInputRequireAuth | own client only (model) | Own client payout | sdk sn_wallet.go:308 (own client id) | **FIXED for Embed networks** at the router (403); ordinary networks unchanged (the model scopes it to its own client) |

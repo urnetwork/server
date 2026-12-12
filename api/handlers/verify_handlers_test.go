@@ -113,8 +113,12 @@ func TestVerifyProofsHttpHidesCorruptStoredProof(t *testing.T) {
 		server.Tx(t.Context(), func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(t.Context(), `INSERT INTO verify_trail (trail_id, vpk, server_key_id, server_nonce, depth, status, hops_json, create_time) VALUES ($1, $2, 7, $3, 1, 1, 'synthetic corrupt hops', $4)`, trailId, bytes.Repeat([]byte{88}, ed25519.PublicKeySize), bytes.Repeat([]byte{89}, 16), server.NowUtc().Add(-time.Minute)))
 		})
+		// the monitor reads the index (TestVerifyEvidenceIndexesNeedSignIn)
+		defer withStubOperatorIngestSecret("synthetic-operator-secret")()
+		req := httptest.NewRequest(http.MethodGet, "https://operator.example/verify/proofs", nil)
+		req.Header.Set("X-UR-Operator-Secret", "synthetic-operator-secret")
 		w := httptest.NewRecorder()
-		GetVerifyProofs(w, httptest.NewRequest(http.MethodGet, "https://operator.example/verify/proofs", nil))
+		GetVerifyProofs(w, req)
 		requirePrivateUnavailable(t, w.Code, w.Body.String(), trailId.String(), "hops JSON", "GetVerifyProofs")
 	})
 }
