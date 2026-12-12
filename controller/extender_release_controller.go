@@ -46,6 +46,11 @@ import (
 // when the policy first asks about it, so the requirement it is checked
 // against is the one in the record handed out, and a record that cannot be
 // signed is never charged.
+//
+// The two routes share one kill switch, extender.yml
+// directory.release_disabled (ExtenderConfig.ReleaseDisabled): on, a release
+// answers unavailable with a six-hour retry time and a block report is not
+// recorded, and neither reads or writes the ledger.
 
 const (
 	// Block reports per user per hour. A report is one line about one
@@ -53,6 +58,14 @@ const (
 	ExtenderBlockReportRateLimitAction = model.AccountActionExtenderBlockReport
 	ExtenderBlockReportRateLimit       = 64
 	ExtenderBlockReportRateLimitWindow = time.Hour
+
+	// The kill switch (extender.yml directory.release_disabled): a release
+	// answers unavailable with this retry time, the longest the sdk keeps
+	// (extenderReleaseSettings.MaxRetryAfter), so a switched-off route costs
+	// a device a request every six hours. A block report is answered not
+	// recorded, with this message.
+	ExtenderReleaseDisabledRetryAfter = 6 * time.Hour
+	ExtenderReleaseDisabledMessage    = "the operator has the gated release off"
 )
 
 type ExtenderReleaseArgs struct {
@@ -131,6 +144,11 @@ func extenderRelease(
 	config, err := EnvExtenderConfig()
 	if err != nil {
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
+	}
+	if config.ReleaseDisabled() {
+		// the kill switch: nothing is read or written, and the client waits
+		// out the retry time before it asks again
+		return refuse(connect.ExtenderReleaseOutcomeUnavailable, ExtenderReleaseDisabledRetryAfter, ExtenderReleaseDisabledMessage)
 	}
 	rootPrivateKey, err := config.RootPrivateKey()
 	if err != nil {
@@ -317,6 +335,11 @@ func ExtenderBlockReport(
 	}
 	if clientSession.ByJwt == nil || clientSession.ByJwt.ClientId == nil {
 		return refuse("a block report requires a client")
+	}
+	// the kill switch covers both gated routes: a report only feeds the
+	// blocked state a release reads, so with releases off nothing is kept
+	if config, err := EnvExtenderConfig(); err == nil && config.ReleaseDisabled() {
+		return refuse(ExtenderReleaseDisabledMessage)
 	}
 	publicKey, err := connect.ParseExtenderPublicKeyHex(args.PublicKeyHex)
 	if err != nil {

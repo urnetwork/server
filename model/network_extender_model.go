@@ -305,6 +305,18 @@ type NetworkExtenderActivation struct {
 	// the directory tier the activation is signed into (connect/EXTENDER.md
 	// R1), decided by the caller from the operator's policy
 	DirectoryTier int
+	// whether the operator's volunteer share selects this key for the gated
+	// tier (connect/EXTENDER.md R1, owner 2026-12-12). It applies only to an
+	// activation the policy left open, and the store decides with what it
+	// holds (volunteerGatedTierInTx): a key it holds keeps its tier, and a new
+	// key is gated only on an address no open record ever listed, from a
+	// build that keeps a gated record off every open channel
+	// (VolunteerGatedBuild)
+	VolunteerGated bool
+	// whether the activating build keeps a gated record, its own included,
+	// off every open channel. The caller reads it from the activation: a build
+	// that names its run does (connect/EXTENDER.md G3, R1)
+	VolunteerGatedBuild bool
 	// the privacy-preserving hash of the activating address, kept with the
 	// activation history the way a connection keeps it (M1); nil when the
 	// address could not be read
@@ -790,6 +802,18 @@ func ActivateNetworkExtender(
 		activated = nil
 		issueTime := server.NowUtc()
 
+		// the tier the upsert writes: the policy's, or the gated tier where
+		// the volunteer share selects a key the store may gate. The decision
+		// and the upsert are one transaction at repeatable read, so two
+		// activations of one key that decide apart conflict on the upsert, and
+		// the retry decides again over the row the first stored
+		requestedTier := activation.DirectoryTier
+		if requestedTier == connect.ExtenderDirectoryTierOpen &&
+			activation.VolunteerGated &&
+			volunteerGatedTierInTx(ctx, tx, activation) {
+			requestedTier = connect.ExtenderDirectoryTierGated
+		}
+
 		// false when the key is another network's: the upsert neither
 		// inserts nor updates, and returns no row
 		stored := false
@@ -881,7 +905,7 @@ func ActivateNetworkExtender(
 			activation.CityLocationId,
 			activation.RegionLocationId,
 			activation.CountryLocationId,
-			activation.DirectoryTier,
+			requestedTier,
 			activation.RealityPublicKey,
 		)
 		server.WithPgResult(result, err, func() {

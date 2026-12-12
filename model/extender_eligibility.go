@@ -18,10 +18,14 @@
 //   - E4, payable: the provider client's payout coldkey under the provider
 //     rows' wallet selection (§8.2), and no active fleet binding at either of
 //     the epoch's boundaries.
-//   - E5, independent: not in the gated tier or on a durable network (gated),
-//     not on its own canary channel (canary), and not on another network the
-//     operator controls: one it declares, or one that hosts a canary extender
-//     (declared).
+//   - E5, independent: not on a durable network, the operator's gated fleet
+//     (gated), not on its own canary channel (canary), and not on another
+//     network the operator controls: one it declares, or one that hosts a
+//     canary extender (declared). The directory tier alone decides nothing: a
+//     volunteer's extender the share signed into the gated tier (connect
+//     EXTENDER.md R1, owner 2026-12-12) is independent and earns as an open
+//     one does. The flag named gated marks the operator's fleet, the durable
+//     networks of extender.yml.
 //
 // A capture the flag member is a provider client, judged by one record
 // (Judged): its active record with the lowest extender id, else its lowest.
@@ -35,7 +39,6 @@ import (
 	"slices"
 
 	"github.com/urfoundation/sn/ledger"
-	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
 )
@@ -191,8 +194,9 @@ func DecideExtenderEligibility(records []*StExtenderCensusRecord, rules *Extende
 		if record.Revoked {
 			eligibility.Flags |= ledger.CensusRevoked
 		}
-		// E5
-		if record.DirectoryTier != connect.ExtenderDirectoryTierOpen || rules.DurableNetworkIds[record.NetworkId] {
+		// E5: the operator's fleet, by its network. A volunteer's record in
+		// the gated tier is no part of it
+		if rules.DurableNetworkIds[record.NetworkId] {
 			eligibility.Flags |= ledger.CensusGated
 		}
 		if record.Canary {
