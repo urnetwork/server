@@ -33,8 +33,8 @@ func deadlineTestPolicyOptions(t *testing.T, pool *safeRedisClient) redis.Option
 	t.Helper()
 	options := deadlineTestPolicyOptionsWithFloor(t, pool)
 	settings := pool.deadlinePoolSettings()
-	if options.MinIdleConns != settings.MinIdleConnections || options.MaxActiveConns != 0 || options.LateReplyDrainTimeout != settings.LateReplyDrainTimeout || !options.PoolTimeoutFromContext {
-		t.Fatalf("deadline-bound pool lost its stall policy: floor=%d cap=%d drain=%s turnUntilDeadline=%t", options.MinIdleConns, options.MaxActiveConns, options.LateReplyDrainTimeout, options.PoolTimeoutFromContext)
+	if options.MinIdleConns != settings.MinIdleConnections || !options.LazyMinIdleConns || options.MaxActiveConns != 0 || options.LateReplyDrainTimeout != settings.LateReplyDrainTimeout || !options.PoolTimeoutFromContext {
+		t.Fatalf("deadline-bound pool lost its stall policy: floor=%d lazy=%t cap=%d drain=%s turnUntilDeadline=%t", options.MinIdleConns, options.LazyMinIdleConns, options.MaxActiveConns, options.LateReplyDrainTimeout, options.PoolTimeoutFromContext)
 	}
 	// the floor's background dials would race the dial counts these tests
 	// make; TestRedisDeadlinePoolsKeepAnIdleFloor covers the floor

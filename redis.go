@@ -156,11 +156,12 @@ type RedisDeadlinePoolSettings struct {
 	// a caller waits until its own deadline (go-redis PoolTimeoutFromContext),
 	// and a wait the deadline ends counts as a pool timeout. Must be positive.
 	PoolTimeout time.Duration
-	// Idle connections each node's pool keeps dialed (go-redis MinIdleConns),
-	// so that the callers after a burst or a stall find connections rather than
-	// dial them under their own deadlines. go-redis handshakes each on its
-	// first use, under that caller's deadline, and a handshake that comes
-	// after it still closes the connection. Non-positive keeps none.
+	// Idle connections each node's pool keeps dialed once it has served a
+	// command (go-redis MinIdleConns, LazyMinIdleConns), so that the callers
+	// after a burst or a stall find connections rather than dial them under
+	// their own deadlines. go-redis handshakes each on its first use, under
+	// that caller's deadline, and a handshake that comes after it still closes
+	// the connection. Non-positive keeps none.
 	MinIdleConnections int
 	// How long a connection whose read deadline passed before any reply it is
 	// owed arrived waits for those replies, discarding them, before it closes
@@ -279,6 +280,7 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 		dialRetries := 4
 		lateReplyDrainTimeout := time.Duration(0)
 		poolTimeoutFromContext := false
+		lazyMinIdleConnections := false
 
 		if self.contextTimeoutEnabled {
 			// This pool is only for deadline-bound work. Native caps also
@@ -299,6 +301,9 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 			minConnections = max(0, min(settings.MinIdleConnections, maxConnections))
 			lateReplyDrainTimeout = settings.LateReplyDrainTimeout
 			poolTimeoutFromContext = true
+			// a pool that serves no command, as a test's whose commands a
+			// hook answers, dials nothing
+			lazyMinIdleConnections = true
 		}
 		// go-redis refuses a dial with ErrPoolExhausted, without waiting for
 		// PoolTimeout, once its counted connections reach MaxActiveConns. Its
@@ -345,6 +350,7 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 				ContextTimeoutEnabled:  self.socketDeadlineFromContext(),
 				LateReplyDrainTimeout:  lateReplyDrainTimeout,
 				PoolTimeoutFromContext: poolTimeoutFromContext,
+				LazyMinIdleConns:       lazyMinIdleConnections,
 				// PING, GET and same-slot EVAL use direct slot routing. Policy
 				// discovery otherwise detaches COMMAND from the caller deadline.
 				DisableRoutingPolicies: self.contextTimeoutEnabled,
@@ -382,6 +388,7 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 				ContextTimeoutEnabled:  self.socketDeadlineFromContext(),
 				LateReplyDrainTimeout:  lateReplyDrainTimeout,
 				PoolTimeoutFromContext: poolTimeoutFromContext,
+				LazyMinIdleConns:       lazyMinIdleConnections,
 				ReadTimeout:            readTimeout,
 				WriteTimeout:           writeTimeout,
 				PoolTimeout:            poolTimeout,

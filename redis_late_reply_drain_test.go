@@ -726,7 +726,9 @@ func TestRedisWithDeadlineWaitsForPoolTurnUntilItsDeadline(t *testing.T) {
 	})
 }
 
-// Each deadline-bound pool keeps two idle connections dialed per node.
+// Each deadline-bound pool keeps two idle connections dialed per node once
+// it has served a command, and dials none before: a pool whose commands a
+// test's hook answers never dials.
 func TestRedisDeadlinePoolsKeepAnIdleFloor(t *testing.T) {
 	for _, pool := range []*safeRedisClient{deadlineTestPool(), lateReplyTestPool(), authTestPool()} {
 		options := lateReplyTestOptions(t, pool, 16)
@@ -736,8 +738,18 @@ func TestRedisDeadlinePoolsKeepAnIdleFloor(t *testing.T) {
 			client := redis.NewClient(options)
 			defer client.Close()
 			synctest.Wait()
-			if stats := client.PoolStats(); stats.IdleConns != 2 || peer.dials.Load() != 2 {
-				t.Fatalf("pool (auth=%t late=%t) keeps %d idle connections from %d dials, want 2", pool.authentication, pool.keepLateReplies, stats.IdleConns, peer.dials.Load())
+			if dials := peer.dials.Load(); dials != 0 {
+				t.Fatalf("pool (auth=%t late=%t) dialed %d connections before its first command", pool.authentication, pool.keepLateReplies, dials)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if value, err := client.Get(ctx, "floor").Result(); err != nil || value != "value-floor" {
+				t.Fatalf("first command: %q, %v", value, err)
+			}
+			synctest.Wait()
+			// the floor, and the first command's own connection
+			if stats := client.PoolStats(); stats.IdleConns != 3 || peer.dials.Load() != 3 {
+				t.Fatalf("pool (auth=%t late=%t) keeps %d idle connections from %d dials, want the floor of 2 and the first command's", pool.authentication, pool.keepLateReplies, stats.IdleConns, peer.dials.Load())
 			}
 		})
 	}
