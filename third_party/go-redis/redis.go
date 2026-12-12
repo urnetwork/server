@@ -1292,6 +1292,21 @@ func (c *baseClient) releaseConn(ctx context.Context, cn *pool.Conn, err error) 
 // tracking is on. Limiter accounting stays with the callers, whose shapes
 // differ. Shared by releaseConn and withPipelineConn so the two cannot drift.
 func (c *baseClient) releaseConnToPool(ctx context.Context, p pool.Pooler, cn *pool.Conn, err error) {
+	// URNETWORK (third_party/go-redis/URNETWORK.md): a connection whose read
+	// deadline passed before any reply it is owed began to arrive is drained
+	// rather than closed (Options.LateReplyDrainTimeout). If no one will read
+	// those replies, the connection must never serve another caller.
+	if owed := cn.TakeLateReplies(); 0 < owed {
+		if connPool, ok := p.(*pool.ConnPool); ok && 0 < c.opt.LateReplyDrainTimeout && isDeadlineError(err) {
+			go c.drainLateReplies(connPool, cn, owed)
+			return
+		}
+		if !isBadConn(err, false, c.opt.Addr) {
+			err = errLateRepliesUnread
+		}
+		p.Remove(ctx, cn, err)
+		return
+	}
 	// errConnUnusable is wrapped around errors that leave the connection's reply
 	// stream desynchronized even though they are not transport (bad-conn) errors:
 	// a push-notification drain that consumed part of a RESP3 frame, or a panic
@@ -1321,6 +1336,67 @@ func (c *baseClient) releaseConnToPool(ctx context.Context, p pool.Pooler, cn *p
 		cn.MarkCscReadPending()
 	}
 	p.Put(ctx, cn)
+}
+
+// URNETWORK (third_party/go-redis/URNETWORK.md): the replies a write of n
+// commands owes, where the client drains late replies. Only a write whose
+// every command has exactly one reply may call it.
+func (c *baseClient) oweReplies(cn *pool.Conn, n int) {
+	if 0 < c.opt.LateReplyDrainTimeout {
+		cn.SetOwedReplies(n)
+	}
+}
+
+// URNETWORK (third_party/go-redis/URNETWORK.md): reads off the owed replies of
+// a connection whose read deadline passed before any of them arrived, within
+// LateReplyDrainTimeout, discarding each whole, then releases it to p. Until
+// then the connection stays checked out and holds its pool turn, so no other
+// caller can be handed it while a reply it owes is unread. A push frame, any
+// read error or the end of the window removes it instead.
+func (c *baseClient) drainLateReplies(p *pool.ConnPool, cn *pool.Conn, owed int) {
+	ctx := context.Background()
+	err := func() (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("%w: late reply drain panic: %v", errConnUnusable, r)
+			}
+		}()
+		return cn.WithReaderHardDeadline(c.opt.LateReplyDrainTimeout, func(rd *proto.Reader) error {
+			for ; 0 < owed; owed-- {
+				replyType, err := rd.PeekReplyType()
+				if err != nil {
+					return err
+				}
+				if replyType == proto.RespPush {
+					// only replies are counted
+					return errLateReplyPush
+				}
+				if err := rd.DiscardNext(); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}()
+	if err != nil {
+		p.Remove(ctx, cn, err)
+		return
+	}
+	// the owed replies are read; Put removes a connection with unread bytes
+	c.releaseConnToPool(ctx, p, cn, nil)
+}
+
+// URNETWORK (third_party/go-redis/URNETWORK.md)
+var (
+	errLateRepliesUnread = errors.New("redis: late replies left unread")
+	errLateReplyPush     = errors.New("redis: push frame among late replies")
+)
+
+// URNETWORK: whether err is a socket deadline's, the error a read that the
+// deadline ended returns.
+func isDeadlineError(err error) bool {
+	_, timeout := isTimeoutError(err)
+	return timeout && !isContextError(err)
 }
 
 func (c *baseClient) withConn(
@@ -1780,6 +1856,7 @@ func (c *baseClient) _process(ctx context.Context, cmd Cmder, attempt int, captu
 			retryTimeout.Store(1)
 			return err
 		}
+		c.oweReplies(cn, len(injected)+1)
 		readReplyFunc := cmd.readReply
 		// When the caller requested raw-reply capture (client-side cache),
 		// read the reply as raw RESP bytes and re-parse them through the
@@ -2219,6 +2296,7 @@ func (c *baseClient) pipelineProcessCmds(
 		setCmdsErr(cmds, err)
 		return true, err
 	}
+	c.oweReplies(cn, len(injected)+len(cmds))
 
 	var readErr error
 	if err := cn.WithReader(c.context(ctx), c.opt.ReadTimeout, func(rd *proto.Reader) error {
@@ -2316,6 +2394,8 @@ func (c *baseClient) txPipelineProcessCmds(
 		setCmdsErr(cmds, err)
 		return true, err
 	}
+	// MULTI, every QUEUED and EXEC: one reply each
+	c.oweReplies(cn, len(injected)+len(cmds))
 
 	if err := cn.WithReader(c.context(ctx), c.opt.ReadTimeout, func(rd *proto.Reader) error {
 		if err := c.himportReadInjectedReplies(ctx, cn, rd, injected); err != nil {

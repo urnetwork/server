@@ -413,6 +413,12 @@ type Options struct {
 	// one unusable within the last SkipConnCheckWithin. Zero checks every
 	// connection, as upstream.
 	SkipConnCheckWithin time.Duration
+
+	// URNETWORK (third_party/go-redis/URNETWORK.md): a Get whose ctx has a
+	// deadline waits for a pool turn until that deadline, and PoolTimeout
+	// bounds only the wait of a Get whose ctx has none. A wait that the
+	// deadline ends returns the ctx's error and counts as a pool timeout.
+	PoolTimeoutFromContext bool
 }
 
 type lastDialErrorWrap struct {
@@ -1239,7 +1245,16 @@ func (p *ConnPool) waitTurn(ctx context.Context, wait bool) error {
 
 	// Slow path: need to wait
 	start := time.Now()
-	err := p.semaphore.Acquire(ctx, p.cfg.PoolTimeout, ErrPoolTimeout)
+	var err error
+	if _, ok := ctx.Deadline(); ok && p.cfg.PoolTimeoutFromContext {
+		// URNETWORK: the caller's deadline, not PoolTimeout, ends the wait
+		err = p.semaphore.AcquireUntilDone(ctx)
+		if errors.Is(err, context.DeadlineExceeded) {
+			atomic.AddUint32(&p.stats.Timeouts, 1)
+		}
+	} else {
+		err = p.semaphore.Acquire(ctx, p.cfg.PoolTimeout, ErrPoolTimeout)
+	}
 	if err != nil {
 		return err
 	}

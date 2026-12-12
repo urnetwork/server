@@ -407,6 +407,32 @@ type Options struct {
 	// URNETWORK (third_party/go-redis/URNETWORK.md).
 	SkipConnCheckWithin time.Duration
 
+	// LateReplyDrainTimeout keeps a connection whose read deadline passed
+	// before the first byte of any reply its commands are owed: the client
+	// reads those replies off in the background, within this long, and only
+	// then puts the connection back, so a reply that comes after its
+	// caller's deadline costs the caller its deadline, not the connection. A
+	// late reply is never another caller's: until it is read the connection
+	// stays out of the pool, holding its turn. A connection whose replies had
+	// begun to arrive, a push frame, any read error, or the end of the window
+	// closes it, as does every other timeout. Single commands, pipelines and
+	// standalone transactions drain; a cluster transaction does not.
+	//
+	// default: 0, a timeout closes the connection
+	//
+	// URNETWORK (third_party/go-redis/URNETWORK.md).
+	LateReplyDrainTimeout time.Duration
+
+	// PoolTimeoutFromContext has a command whose ctx has a deadline wait for
+	// a pool turn until that deadline, and PoolTimeout bound only the wait of
+	// one whose ctx has none. A wait that the deadline ends returns the ctx's
+	// error and counts as a pool timeout (PoolStats.Timeouts).
+	//
+	// default: false, PoolTimeout bounds every wait
+	//
+	// URNETWORK (third_party/go-redis/URNETWORK.md).
+	PoolTimeoutFromContext bool
+
 	// TLSConfig to use. When set, TLS will be negotiated.
 	TLSConfig *tls.Config
 
@@ -1206,6 +1232,7 @@ func newConnPool(
 		PushNotificationsEnabled: opt.Protocol == 3,
 		Name:                     poolName,
 		SkipConnCheckWithin:      opt.SkipConnCheckWithin,
+		PoolTimeoutFromContext:   opt.PoolTimeoutFromContext,
 	}), nil
 }
 

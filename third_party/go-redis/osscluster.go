@@ -144,6 +144,12 @@ type ClusterOptions struct {
 	// see Options.SkipConnCheckWithin; applies to each node's pool.
 	// URNETWORK (third_party/go-redis/URNETWORK.md)
 	SkipConnCheckWithin time.Duration
+	// see Options.LateReplyDrainTimeout; applies to each node's client.
+	// URNETWORK (third_party/go-redis/URNETWORK.md)
+	LateReplyDrainTimeout time.Duration
+	// see Options.PoolTimeoutFromContext; applies to each node's pool.
+	// URNETWORK (third_party/go-redis/URNETWORK.md)
+	PoolTimeoutFromContext bool
 
 	// ReadBufferSize is the size of the bufio.Reader buffer for each connection.
 	// Larger buffers can improve performance for commands that return large responses.
@@ -495,6 +501,10 @@ func (opt *ClusterOptions) clientOptions() *Options {
 		SkipConnCheckWithin:   opt.SkipConnCheckWithin,
 		ReadBufferSize:        opt.ReadBufferSize,
 		WriteBufferSize:       opt.WriteBufferSize,
+
+		// URNETWORK (third_party/go-redis/URNETWORK.md)
+		LateReplyDrainTimeout:  opt.LateReplyDrainTimeout,
+		PoolTimeoutFromContext: opt.PoolTimeoutFromContext,
 
 		PipelineReadBufferSize:  opt.PipelineReadBufferSize,
 		PipelineWriteBufferSize: opt.PipelineWriteBufferSize,
@@ -2244,6 +2254,8 @@ func (c *ClusterClient) processPipelineNodeConn(
 		setCmdsErr(cmds, err)
 		return err
 	}
+	// URNETWORK (third_party/go-redis/URNETWORK.md)
+	node.Client.oweReplies(cn, len(injected)+len(cmds))
 
 	return cn.WithReader(c.context(ctx), c.opt.ReadTimeout, func(rd *proto.Reader) error {
 		if err := node.Client.himportReadInjectedReplies(ctx, cn, rd, injected); err != nil {

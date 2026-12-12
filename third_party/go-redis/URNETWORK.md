@@ -3,13 +3,14 @@
 This directory is the unmodified source distribution of
 `github.com/redis/go-redis/v9 v9.23.0` (module zip
 `h1:/TTVdJa8BRNsybwwGGnmiYktHNlUXtbOQxlWpHBPL3s=`), except for the narrowly
-scoped change below, the added
-`internal/pool/urnetwork_conn_check_skip_test.go`, and the removed upstream
+scoped changes below, the added
+`internal/pool/urnetwork_conn_check_skip_test.go` and
+`internal/pool/urnetwork_late_reply_test.go`, and the removed upstream
 `.github/` and `.claude/` directories, `AGENTS.md` and `CLAUDE.md` (upstream's
 CI and assistant instructions). The upstream BSD license and source headers
-are preserved.
+are preserved. Each changed line is marked `URNETWORK`.
 
-## The change
+## The change: SkipConnCheckWithin
 
 Every `ConnPool.Get` that takes a connection from the idle list checks its
 socket first (`isHealthyConn`, then `connCheck`): it clears the deadlines and
@@ -52,7 +53,7 @@ neither, with or without the change.
 `isHealthyConn` itself, the pool's `Close`, the CSC and push-notification
 peeks (`checkForData`, `maybeHasData`) and the pub/sub pool are unchanged.
 
-## Tests
+### Tests
 
 `internal/pool/urnetwork_conn_check_skip_test.go`, run with
 `GOFLAGS= go test ./internal/pool/ -run '^TestUrnetwork'` in this directory (no
@@ -88,6 +89,77 @@ Redis through the server's pools' options, with `CLIENT KILL` closing the
 pooled connection, and `BenchmarkRedisConnCheck` measures the per-command
 saving.
 
-Every main module that wants the change must replace
+## The change: late replies and the wait for a pool turn (2026-12-12)
+
+Upstream closes a connection whose command failed with any timeout. A reply
+that comes after its read's deadline then costs the connection, and the next
+caller dials and handshakes again. The server's deadline-bound pools put their
+callers' deadlines on their sockets, so when a connect process stalled for
+seconds (garbage collection mark assists), every command it had in flight met
+its deadline at once: about 30 redials per node, more than those pools' 8 and
+16 turns, while the callers waiting for a turn failed at a fixed one-second
+`PoolTimeout`, up to 370 per 15 s in one process.
+
+Two options, both off by default (upstream behavior):
+
+- `LateReplyDrainTimeout` (`Options`, `ClusterOptions` for each node's
+  client). The request/response paths, a single command (`_process`), a
+  pipeline and a standalone transaction (`pipelineProcessCmds`,
+  `txPipelineProcessCmds`) and a cluster node's pipeline
+  (`processPipelineNodeConn`), record after a write in full how many replies
+  it owes, one per command written (`Conn.SetOwedReplies`). `WithReader` then
+  peeks one byte under the read's deadline before it runs its reader. A peek
+  the deadline ends has consumed nothing and found nothing of any owed reply,
+  so all of them are still owed, whole; the connection records them as late
+  (`TakeLateReplies`), and the reader meets the same expired deadline at its
+  first read and fails as it always has. `releaseConnToPool` hands such a
+  connection, from a `ConnPool`, to a goroutine that reads exactly those
+  replies off within the window, discarding each whole (`DiscardNext`), and
+  only then puts the connection back. Until then the connection stays checked
+  out and holds its pool turn, so no other caller can be handed it while a
+  reply it owes is unread. A push frame among the replies, any read error, or
+  the end of the window removes the connection instead, as does a timeout
+  after a reply had begun to arrive, any other timeout, a write timeout, and
+  a cluster transaction (`processTxPipelineNodeConn` records nothing). A
+  connection that owes late replies refuses any further write or read
+  (`errLateRepliesOwed`) and is marked to close on `Put`, and one whose late
+  replies no one will read (a single-connection or sticky pool, or a reader
+  that did not fail) is removed, with its command's error as the reason, as
+  before, or `errLateRepliesUnread` where that error would not remove it. `Put` already
+  removes a connection with unread bytes buffered.
+- `PoolTimeoutFromContext` (`Options`, `ClusterOptions`, the pool's
+  `Options`). A `Get` whose ctx has a deadline waits for a turn until that
+  deadline (`FastSemaphore.AcquireUntilDone`), and `PoolTimeout` bounds only a
+  `Get` whose ctx has none. A wait the deadline ends returns the ctx's error
+  and counts in `Stats.Timeouts`, as a `PoolTimeout` does. A turn that frees
+  as the deadline passes is put back, since a caller past its deadline would
+  spend its connection on a write that is sure to time out.
+
+Pools without the options are unchanged: no peek, no owed count, no wait
+change. The server sets both on its deadline-bound pools only
+(`redis.go:RedisDeadlinePoolSettings`).
+
+### Tests
+
+`internal/pool/urnetwork_late_reply_test.go`, run with
+`GOFLAGS= go test ./internal/pool/ -run '^TestUrnetwork'` in this directory,
+over net.Pipe sockets in a synctest bubble: a deadline before any byte marks
+the owed replies late, and none after a byte has come or with none owed; a
+connection that owes late replies refuses a write and a read and is marked to
+close; and a `Get` with a deadline waits until it, counting a timeout, while
+one without waits `PoolTimeout`. The waits with a deadline take no timer from
+the process-wide `semTimers`, so the synctest bubbles leave it clean. The
+upstream `internal/pool` suite passes unchanged.
+
+The server's `redis_late_reply_drain_test.go` runs the composed path through
+the production pool options: the deadline pool and the authentication pool
+through a stall of their node's replies (no pool timeout, no redial), a late
+reply, a late pipeline and a cluster node's late reply never delivered to the
+next caller, a partly arrived reply and a reply that never comes closing their
+connection, and the late-reply pool draining past its socket timeout. Its
+reply tests fail with the drain replaced by an immediate `Put`: the next caller
+then reads the late reply as its own.
+
+Every main module that wants the changes must replace
 `github.com/redis/go-redis/v9` with this directory; Go does not inherit
 replacements. The server module does.

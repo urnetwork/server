@@ -114,6 +114,28 @@ func (s *FastSemaphore) Acquire(ctx context.Context, timeout time.Duration, time
 }
 
 // AcquireBlocking acquires a token, blocking indefinitely until one is available.
+// URNETWORK (third_party/go-redis/URNETWORK.md): waits for a token until ctx
+// is done, with no timer of its own. A token that frees as ctx ends is put
+// back: a caller past its deadline would spend its connection on a write
+// that is sure to time out.
+func (s *FastSemaphore) AcquireUntilDone(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	select {
+	case <-s.tokens:
+		if err := ctx.Err(); err != nil {
+			s.Release()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *FastSemaphore) AcquireBlocking() {
 	<-s.tokens
 }
