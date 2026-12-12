@@ -24,29 +24,6 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A coldkey whose bytes are all b, and its ss58 address.
-func payoutHoldColdkey(b byte) [32]byte {
-	var coldkey [32]byte
-	for i := range coldkey {
-		coldkey[i] = b
-	}
-	return coldkey
-}
-
-func payoutHoldSs58(t testing.TB, coldkey [32]byte, prefix uint16) string {
-	t.Helper()
-	address, err := ss58.Encode(coldkey, prefix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return address
-}
-
-// A payout_holds entry as st.yml writes it.
-func payoutHoldEntry(networkId string, epochs string, payTo string, reason string) string {
-	return fmt.Sprintf("  - network_id: %q\n    epochs: %s\n    pay_to: %q\n    reason: %q\n", networkId, epochs, payTo, reason)
-}
-
 // The block is read as the live loader reads st.yml: absent and empty hold
 // nothing; each entry holds its network in each epoch it names, paying its
 // pay_to; the testnet profile reads only testnet-payout-holds. Any malformed
@@ -102,33 +79,14 @@ func TestStLedgerV2PayoutHoldsParse(t *testing.T) {
 		t.Fatalf("testnet reads %+v, %v", holds, err)
 	}
 
-	zero := payoutHoldSs58(t, [32]byte{}, ss58.BittensorPrefix)
-	polkadot := payoutHoldSs58(t, payTo, 0)
-	for name, block := range map[string]string{
-		"a mapping":            "payout_holds:\n  network_id: " + held.String() + "\n",
-		"a bad network id":     "payout_holds:\n" + payoutHoldEntry("not-a-network", "[9]", address, "r"),
-		"the zero network id":  "payout_holds:\n" + payoutHoldEntry(server.Id{}.String(), "[9]", address, "r"),
-		"no epochs":            "payout_holds:\n" + payoutHoldEntry(held.String(), "[]", address, "r"),
-		"a scalar epoch":       "payout_holds:\n" + payoutHoldEntry(held.String(), "9", address, "r"),
-		"epoch 0":              "payout_holds:\n" + payoutHoldEntry(held.String(), "[0]", address, "r"),
-		"an epoch held twice":  "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", address, "r") + payoutHoldEntry(held.String(), "[10, 9]", address, "r"),
-		"no pay_to":            "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", "", "r"),
-		"a pay_to typo":        "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", address[:len(address)-1]+"x", "r"),
-		"another ss58 network": "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", polkadot, "r"),
-		"the zero coldkey":     "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", zero, "r"),
-		"the zero hex coldkey": "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", "0x"+strings.Repeat("00", 32), "r"),
-		"short hex":            "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", fmt.Sprintf("0x%x", payTo[:31]), "r"),
-		"not hex":              "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", "0x"+strings.Repeat("zz", 32), "r"),
-		"no reason":            "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", address, " "),
-		"two lines of reason":  "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", address, "one\ntwo"),
-		"a long reason":        "payout_holds:\n" + payoutHoldEntry(held.String(), "[9]", address, strings.Repeat("r", stPayoutHoldReasonMaxLength+1)),
-		"a misspelled pay_to":  "payout_holds:\n  - network_id: " + held.String() + "\n    epochs: [9]\n    payto: " + address + "\n    reason: r\n",
-	} {
-		holds, err := stLedgerV2PayoutHolds(stAmendmentTestConfig(t, "enabled: false\n"+block))
+	for name, document := range payoutHoldMalformedBlocks(t, held, payTo) {
+		cfg := ledgerV2TestConfig()
+		payoutHoldStYml(t, cfg, document)
+		holds, err := stLedgerV2PayoutHolds(cfg)
 		if !errors.Is(err, ErrStLedgerV2PayoutHoldsRefused) || holds != nil {
 			t.Fatalf("%s: holds %+v, %v", name, holds, err)
 		}
-		if _, err := StLedgerV2PayoutHolds(stAmendmentTestConfig(t, "enabled: false\n"+block)); !errors.Is(err, ErrStLedgerV2PayoutHoldsRefused) {
+		if _, err := StLedgerV2PayoutHolds(cfg); !errors.Is(err, ErrStLedgerV2PayoutHoldsRefused) {
 			t.Fatalf("%s: listed %v", name, err)
 		}
 	}

@@ -76,8 +76,8 @@ func GetStExtenderCensusRecords(ctx context.Context, start time.Time, end time.T
 	return records
 }
 
-// GetStExtenderNetworkIds maps each of extenderIds that has an extender
-// record to the record's network. The payout holds read it to find a held
+// Maps each of extenderIds that has an extender record to the record's
+// network. The payout holds read it to find a held
 // network's rows in a captured census, which lists extender ids only.
 func GetStExtenderNetworkIds(ctx context.Context, extenderIds []server.Id) map[server.Id]server.Id {
 	networkIds := map[server.Id]server.Id{}

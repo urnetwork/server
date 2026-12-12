@@ -66,8 +66,8 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// ErrStLedgerV2PayoutHoldsRefused refuses every epoch's new rows while st.yml's
-// payout_holds block is malformed.
+// Refuses every epoch's new rows while st.yml's payout_holds block is
+// malformed.
 var ErrStLedgerV2PayoutHoldsRefused = errors.New("st ledger v2: st.yml payout_holds is refused, so no epoch's new rows are built")
 
 // The longest reason a hold may give.
@@ -108,8 +108,8 @@ type stPayoutHoldEntry struct {
 	Reason    string   `yaml:"reason"`
 }
 
-// StPayoutHold is one held network epoch: the network's provider rows in Epoch
-// pay PayTo instead of the coldkey their wallet selection picks.
+// One held network epoch: the network's provider rows in Epoch pay PayTo
+// instead of the coldkey their wallet selection picks.
 type StPayoutHold struct {
 	NetworkId server.Id
 	Epoch     uint64
@@ -117,7 +117,7 @@ type StPayoutHold struct {
 	Reason    string
 }
 
-// PayToSs58 is PayTo as a Bittensor ss58 address.
+// PayTo as a Bittensor ss58 address.
 func (self *StPayoutHold) PayToSs58() string {
 	return stPayoutHoldSs58(self.PayTo)
 }
@@ -170,8 +170,8 @@ func (self *stPayoutHolds) list() []*StPayoutHold {
 	return holds
 }
 
-// stLedgerV2PayoutHolds parses cfg's payout_holds block: no holds without the
-// block or with an empty list. An entry whose network id does not parse or is
+// Parses cfg's payout_holds block: no holds without the block or with an
+// empty list. An entry whose network id does not parse or is
 // zero, that names no epoch, epoch 0 or an epoch its network already holds,
 // whose pay_to is not a nonzero coldkey (a Bittensor ss58 address, or 0x and
 // 64 hex digits), or whose reason is not one printable line, refuses the whole
@@ -235,8 +235,7 @@ func stPayoutHoldColdkey(value string) ([32]byte, error) {
 	return ss58.DecodeWithPrefix(value, ss58.BittensorPrefix)
 }
 
-// StLedgerV2PayoutHolds is cfg's payout holds, in network then epoch order, or
-// the block's refusal.
+// cfg's payout holds, in network then epoch order, or the block's refusal.
 func StLedgerV2PayoutHolds(cfg *StConfig) ([]*StPayoutHold, error) {
 	holds, err := stLedgerV2PayoutHolds(cfg)
 	if err != nil {
@@ -294,13 +293,12 @@ func (self stPayoutHoldTallies) sorted() []*stPayoutHoldTally {
 	return tallies
 }
 
-// stLedgerV2HoldRows replaces, in one epoch's provider rows, the coldkey of
-// each row whose client networkIds places in a network held for the epoch,
-// and that has a coldkey, with the hold's pay_to. Usage and head flags never
-// move and a row without a coldkey keeps none, so the epoch's total usage and
-// every other row are unchanged. It returns the tally of each hold that names
-// a row's network, in network order, and nothing when no hold names the
-// epoch.
+// Replaces, in one epoch's provider rows, the coldkey of each row whose client
+// networkIds places in a network held for the epoch, and that has a coldkey,
+// with the hold's pay_to. Usage and head flags never move and a row without a
+// coldkey keeps none, so the epoch's total usage and every other row are
+// unchanged. It returns the tally of each hold that names a row's network, in
+// network order, and nothing when no hold names the epoch.
 func stLedgerV2HoldRows(epoch uint64, holds *stPayoutHolds, networkIds map[server.Id]server.Id, rows []protocol.LedgerUsageRow) []*stPayoutHoldTally {
 	if !holds.covers(epoch) {
 		return nil
@@ -337,13 +335,13 @@ func stLedgerV2HoldRows(epoch uint64, holds *stPayoutHolds, networkIds map[serve
 	return sorted
 }
 
-// stLedgerV2HoldCensusRows returns a copy of an epoch's extender census in
-// which every row of a client with a row whose extender record
-// extenderNetworkIds places in a network held for the epoch, and that has a
-// coldkey, names the hold's pay_to. Flags, units and every other row are
-// unchanged, and a client's rows still name one coldkey (ledger.CheckCensusRows).
-// A client with rows in two held networks that pay different coldkeys is
-// refused. With no hold naming the epoch the census is returned as it is.
+// A copy of an epoch's extender census in which every row of a client with a
+// row whose extender record extenderNetworkIds places in a network held for
+// the epoch, and that has a coldkey, names the hold's pay_to. Flags, units and
+// every other row are unchanged, and a client's rows still name one coldkey
+// (ledger.CheckCensusRows). A client with rows in two held networks that pay
+// different coldkeys is refused. With no hold naming the epoch the census is
+// returned as it is.
 func stLedgerV2HoldCensusRows(epoch uint64, holds *stPayoutHolds, extenderNetworkIds map[server.Id]server.Id, census []ledger.CensusRow) ([]ledger.CensusRow, []*stPayoutHoldTally, error) {
 	if !holds.covers(epoch) {
 		return census, nil, nil
@@ -383,8 +381,8 @@ func stLedgerV2HoldCensusRows(epoch uint64, holds *stPayoutHolds, extenderNetwor
 	return held, tallies.sorted(), nil
 }
 
-// stLedgerV2HoldCensus applies cfg's payout holds to an epoch's captured
-// census as stLedgerV2HoldCensusRows does, reading the network of each listed
+// Applies cfg's payout holds to an epoch's captured census as
+// stLedgerV2HoldCensusRows does, reading the network of each listed
 // extender record only when a hold names the epoch. A refused payout_holds
 // block refuses the census.
 func stLedgerV2HoldCensus(ctx context.Context, cfg *StConfig, epoch uint64, census []ledger.CensusRow) ([]ledger.CensusRow, error) {
@@ -454,8 +452,8 @@ func stLedgerV2ReportHeldAmounts(holds *stPayoutHolds, rootEpoch uint64, epoch u
 	}
 }
 
-// stLedgerV2ObservePayoutHolds logs st.yml's payout holds as this process read
-// them and exports their count, or logs and exports the block's refusal.
+// Logs st.yml's payout holds as this process read them and exports their
+// count, or logs and exports the block's refusal.
 func stLedgerV2ObservePayoutHolds(cfg *StConfig) {
 	holds, err := stLedgerV2PayoutHolds(cfg)
 	if err != nil {
