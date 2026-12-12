@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -70,31 +71,36 @@ func requireSsoSignedIn(t *testing.T, fake *ssoLoginFakeStore, result *AuthLogin
 // another subject; before, the email alone signed in to the account.
 func TestSsoLoginRefusesAnotherSubjectForTheEmail(t *testing.T) {
 	for _, authType := range []AuthType{AuthTypeGoogle, AuthTypeApple, AuthTypeX} {
-		t.Run(authType, func(t *testing.T) {
-			fake := newSsoLoginFakeStore()
-			userId := server.NewId()
-			fake.addNetwork(userId, "owner")
-			userAuth := "owner@example.invalid"
-			fake.addSsoRow(userId, authType, userAuth, "subject-owner")
+		fake := newSsoLoginFakeStore()
+		userId := server.NewId()
+		fake.addNetwork(userId, "owner")
+		userAuth := "owner@example.invalid"
+		fake.addSsoRow(userId, authType, userAuth, "subject-owner")
 
-			result, err := handleLoginParsedAuthJwtWithStore(
-				ssoSubjectTestArgs(authType, " Owner@Example.invalid", "subject-other"),
-				context.Background(),
-				fake.store(),
-			)
-			requireSsoSubjectRefused(t, fake, result, err)
-			if got := fake.providerSub(t, userId, authType); got != "subject-owner" {
-				t.Fatalf("the refused sign-in changed the kept subject to %q", got)
-			}
+		result, err := handleLoginParsedAuthJwtWithStore(
+			ssoSubjectTestArgs(authType, " Owner@Example.invalid", "subject-other"),
+			context.Background(),
+			fake.store(),
+		)
+		if err != nil || result == nil || result.Network != nil || result.Error == nil || result.Error.Message != ssoSubjectRefusedMessage {
+			t.Fatalf("%s: a token with another subject for the email signed in: result=%+v err=%v signed=%v", authType, result, err, fake.signed)
+		}
+		if len(fake.signed) != 0 || fake.success != 0 || len(fake.addedSso) != 0 {
+			t.Fatalf("%s: a refused sign-in signed %v, marked %d successes, linked %d", authType, fake.signed, fake.success, len(fake.addedSso))
+		}
+		if got := fake.providerSub(t, userId, authType); got != "subject-owner" {
+			t.Fatalf("%s: the refused sign-in changed the kept subject to %q", authType, got)
+		}
 
-			// the account's own subject still signs in
-			result, err = handleLoginParsedAuthJwtWithStore(
-				ssoSubjectTestArgs(authType, userAuth, "subject-owner"),
-				context.Background(),
-				fake.store(),
-			)
-			requireSsoSignedIn(t, fake, result, err, "owner")
-		})
+		// the account's own subject still signs in
+		result, err = handleLoginParsedAuthJwtWithStore(
+			ssoSubjectTestArgs(authType, userAuth, "subject-owner"),
+			context.Background(),
+			fake.store(),
+		)
+		if err != nil || result == nil || result.Error != nil || result.Network == nil || !strings.Contains(result.Network.ByJwt, "name=owner") {
+			t.Fatalf("%s: the account's own subject did not sign in: result=%+v err=%v", authType, result, err)
+		}
 	}
 }
 
@@ -161,7 +167,11 @@ func TestSsoLoginRefusesWhenAConcurrentSignInRecordedAnotherSubject(t *testing.T
 }
 
 // An account whose email changed at the provider still signs in to its
-// account by the subject its row keeps, and adds no row for the new email.
+// account by the subject its row keeps, and adds no row for the new email. A
+// subject of another provider is not this provider's. Once one person's
+// subject is kept by two accounts (two sign-ups with two emails), a third
+// email matches neither and goes on by its email, while each email still
+// signs in to its own account.
 func TestSsoLoginFindsTheAccountBySubjectWhenTheEmailChanged(t *testing.T) {
 	fake := newSsoLoginFakeStore()
 	userId := server.NewId()
@@ -187,35 +197,64 @@ func TestSsoLoginFindsTheAccountBySubjectWhenTheEmailChanged(t *testing.T) {
 	if err != nil || result.Network != nil || result.Error != nil {
 		t.Fatalf("another provider's subject signed in: result=%+v err=%v", result, err)
 	}
-}
 
-// One person who signed up twice with two emails has the subject on two
-// accounts: a third email matches neither, and goes on by its email.
-func TestSsoLoginSubjectOfSeveralAccountsGoesOnByEmail(t *testing.T) {
-	fake := newSsoLoginFakeStore()
-	first := server.NewId()
+	// the same subject on a second account
 	second := server.NewId()
-	fake.addNetwork(first, "first")
 	fake.addNetwork(second, "second")
-	fake.addSsoRow(first, SsoAuthTypeGoogle, "first@example.invalid", "subject-twice")
-	fake.addSsoRow(second, SsoAuthTypeGoogle, "second@example.invalid", "subject-twice")
-
-	result, err := handleLoginParsedAuthJwtWithStore(
-		ssoSubjectTestArgs(AuthTypeGoogle, "third@example.invalid", "subject-twice"),
+	fake.addSsoRow(second, SsoAuthTypeGoogle, "second@example.invalid", "subject-renamed")
+	fake.signed = nil
+	result, err = handleLoginParsedAuthJwtWithStore(
+		ssoSubjectTestArgs(AuthTypeGoogle, "after@example.invalid", "subject-renamed"),
 		context.Background(),
 		fake.store(),
 	)
 	if err != nil || result.Network != nil || result.Error != nil || len(fake.signed) != 0 {
 		t.Fatalf("a subject of two accounts signed in: result=%+v err=%v signed=%v", result, err, fake.signed)
 	}
-
-	// each email still signs in to its own account
 	result, err = handleLoginParsedAuthJwtWithStore(
-		ssoSubjectTestArgs(AuthTypeGoogle, "second@example.invalid", "subject-twice"),
+		ssoSubjectTestArgs(AuthTypeGoogle, "second@example.invalid", "subject-renamed"),
 		context.Background(),
 		fake.store(),
 	)
 	requireSsoSignedIn(t, fake, result, err, "second")
+}
+
+// The store failing under the subject check: a failed lookup by subject fails
+// the sign-in and signs nothing, and a row removed while its subject is
+// recorded leaves the sign-in to go on by its email, as before subjects.
+func TestSsoLoginStoreFailuresDuringTheSubjectCheck(t *testing.T) {
+	fake := newSsoLoginFakeStore()
+	fake.subjectLookupErr = errors.New("synthetic lookup failure")
+	userId := server.NewId()
+	fake.addNetwork(userId, "failing")
+	fake.addSsoRow(userId, SsoAuthTypeGoogle, "kept@example.invalid", "subject-failing")
+
+	result, err := handleLoginParsedAuthJwtWithStore(
+		ssoSubjectTestArgs(AuthTypeGoogle, "moved@example.invalid", "subject-failing"),
+		context.Background(),
+		fake.store(),
+	)
+	if err == nil || !strings.Contains(err.Error(), "synthetic lookup failure") {
+		t.Fatalf("a failed lookup by subject did not fail the sign-in: result=%+v err=%v", result, err)
+	}
+	if len(fake.signed) != 0 || fake.success != 0 || len(fake.addedSso) != 0 {
+		t.Fatalf("a failed sign-in signed %v, marked %d successes, linked %d", fake.signed, fake.success, len(fake.addedSso))
+	}
+
+	gone := newSsoLoginFakeStore()
+	gone.rowGoneOnRecord = true
+	goneUserId := server.NewId()
+	gone.addNetwork(goneUserId, "gone")
+	gone.addSsoRow(goneUserId, SsoAuthTypeApple, "gone@example.invalid", "")
+	result, err = handleLoginParsedAuthJwtWithStore(
+		ssoSubjectTestArgs(AuthTypeApple, "gone@example.invalid", "subject-gone"),
+		context.Background(),
+		gone.store(),
+	)
+	requireSsoSignedIn(t, gone, result, err, "gone")
+	if gone.recorded != 1 {
+		t.Fatalf("recorded %d times, want 1", gone.recorded)
+	}
 }
 
 // A token without a subject (Microsoft) matches by its email as before and

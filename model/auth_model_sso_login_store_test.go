@@ -28,6 +28,10 @@ type ssoLoginFakeStore struct {
 	recorded int
 	// when set, the subject a concurrent sign-in records first
 	concurrentProviderSub string
+	// when set, the lookup by subject fails with it
+	subjectLookupErr error
+	// when set, the row is gone when its subject is recorded
+	rowGoneOnRecord bool
 }
 
 func newSsoLoginFakeStore() *ssoLoginFakeStore {
@@ -59,6 +63,9 @@ func (self *ssoLoginFakeStore) store() *parsedAuthJwtLoginStore {
 			return matches, nil
 		},
 		ssoAuthsByProviderSub: func(ctx context.Context, authType SsoAuthType, providerSub string) ([]NetworkUserSsoAuth, error) {
+			if self.subjectLookupErr != nil {
+				return nil, self.subjectLookupErr
+			}
 			matches := []NetworkUserSsoAuth{}
 			for _, ssoAuth := range self.ssoAuths {
 				if ssoAuth.AuthType == authType && ssoAuth.ProviderSub != nil && *ssoAuth.ProviderSub == providerSub {
@@ -69,6 +76,10 @@ func (self *ssoLoginFakeStore) store() *parsedAuthJwtLoginStore {
 		},
 		recordSsoProviderSub: func(ctx context.Context, userId server.Id, authType SsoAuthType, userAuth string, providerSub string) *string {
 			self.recorded += 1
+			if self.rowGoneOnRecord {
+				// the account removed the sign-in while it signed in
+				return nil
+			}
 			for i, ssoAuth := range self.ssoAuths {
 				if ssoAuth.UserId != nil && *ssoAuth.UserId == userId && ssoAuth.AuthType == authType && ssoAuth.UserAuth != nil && *ssoAuth.UserAuth == userAuth {
 					if ssoAuth.ProviderSub == nil {

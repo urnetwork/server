@@ -281,10 +281,18 @@ func TestDeviceAdoptStatusRequiresAdoptSecret(t *testing.T) {
 		}
 		wrongSecret := strings.Repeat("0", len(created.AdoptSecret))
 		assert.NotEqual(t, wrongSecret, created.AdoptSecret)
+		// the secret of another device's adoption is not this one's
+		other, err := DeviceCreateAdoptCode(
+			&DeviceCreateAdoptCodeArgs{DeviceName: "deviced", DeviceSpec: "specd"},
+			noAuthSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, other.Error, nil)
 
 		// pending, before any network adopts it
 		requireRefused("no secret", "")
 		requireRefused("wrong secret", wrongSecret)
+		requireRefused("another adoption's secret", other.AdoptSecret)
 		status, err := DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode, AdoptSecret: created.AdoptSecret},
 			noAuthSession,
@@ -300,6 +308,7 @@ func TestDeviceAdoptStatusRequiresAdoptSecret(t *testing.T) {
 		assert.Equal(t, added.Error, nil)
 		requireRefused("no secret after add", "")
 		requireRefused("wrong secret after add", wrongSecret)
+		requireRefused("another adoption's secret after add", other.AdoptSecret)
 		requireRefused("secret prefix after add", created.AdoptSecret[:len(created.AdoptSecret)-1])
 		status, err = DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode, AdoptSecret: created.AdoptSecret},

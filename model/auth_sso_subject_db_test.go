@@ -137,3 +137,51 @@ func TestSsoSubjectBindsTheSignInDb(t *testing.T) {
 		requireKept(ownerSubject)
 	})
 }
+
+// The subject kept on a row is the first one recorded: a later sign-in with
+// another subject, which lost the race to record, reads the first and is
+// refused (handleLoginParsedAuthJwtWithStore). The lookup by subject finds the
+// row only under its provider, and a row removed before the record answers
+// nil.
+func TestRecordSsoProviderSubKeepsTheFirstSubjectDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		suffix := xNameDbTestSuffix()
+		networkId := server.NewId()
+		userId := server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "ssorecord"+suffix, userId)
+		email := "record-" + suffix + "@example.com"
+		// a row from before subjects were kept
+		err := addSsoAuth(&AddSsoAuthArgs{
+			ParsedAuthJwt: AuthJwt{AuthType: AuthTypeGoogle, UserAuth: email},
+			AuthJwtType:   AuthTypeGoogle,
+			UserId:        userId,
+		}, ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := "subject-first-" + suffix
+		second := "subject-second-" + suffix
+
+		if stored := recordSsoProviderSub(ctx, userId, AuthTypeGoogle, email, first); stored == nil || *stored != first {
+			t.Fatalf("the first record kept %v, want %q", stored, first)
+		}
+		if stored := recordSsoProviderSub(ctx, userId, AuthTypeGoogle, email, second); stored == nil || *stored != first {
+			t.Fatalf("a later record with another subject answered %v, want the first %q", stored, first)
+		}
+		ssoAuths, err := getSsoAuthsByUserAuth(ctx, email)
+		if err != nil || len(ssoAuths) != 1 || ssoAuths[0].ProviderSub == nil || *ssoAuths[0].ProviderSub != first {
+			t.Fatalf("the row by email keeps %+v (%v), want subject %q", ssoAuths, err, first)
+		}
+		bySubject, err := getSsoAuthsByProviderSub(ctx, AuthTypeGoogle, first)
+		if err != nil || len(bySubject) != 1 || bySubject[0].UserId == nil || *bySubject[0].UserId != userId {
+			t.Fatalf("the lookup by subject found %+v (%v), want the account's row", bySubject, err)
+		}
+		if otherProvider, err := getSsoAuthsByProviderSub(ctx, AuthTypeApple, first); err != nil || len(otherProvider) != 0 {
+			t.Fatalf("another provider's lookup by the subject found %+v (%v)", otherProvider, err)
+		}
+		if stored := recordSsoProviderSub(ctx, server.NewId(), AuthTypeGoogle, email, second); stored != nil {
+			t.Fatalf("a record for a missing row answered %q", *stored)
+		}
+	})
+}
