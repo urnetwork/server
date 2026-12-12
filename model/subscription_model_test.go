@@ -248,7 +248,11 @@ func TestEscrow(t *testing.T) {
 		}
 		// Prove zero public credit while the exact debit is still queued, then
 		// run the production worker before expecting the raw active row to vanish.
-		assertPayoutDebitTestConsumedAndDrained(t, ctx, balanceId, netTransferByteCount)
+		// The contracts above journal about a thousand debits, and on a loaded
+		// -race run they outlasted the flush's StaleAge (2026-12-11). The drain
+		// runs with every pending debit already stale, so it holds at any speed.
+		staleCtx := testingWithTransferDebitFlushSettings(ctx, func(settings *transferDebitFlushSettings) { settings.StaleAge = 0 })
+		assertPayoutDebitTestConsumedAndDrained(t, staleCtx, balanceId, netTransferByteCount)
 
 		transferBalances = GetActiveTransferBalances(ctx, sourceNetworkId)
 		connect.AssertEqual(t, transferBalances, []*TransferBalance{})
