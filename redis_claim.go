@@ -16,6 +16,11 @@ package server
 // landed, when no other caller has claimed the key since. The work ran, so
 // its record answers the key's repeats. A value another caller wrote stays.
 //
+// A claim whose call failed may still have landed: the reply of a write
+// that Redis applied can be lost, or arrive after its deadline. Its caller
+// records under it after the work, or gives it back, so that a claim it never
+// saw does not hold the key until the claim's timeout.
+//
 // Each call is one round trip under its caller's deadline (RedisWithDeadline,
 // keeping a late reply on its connection) and returns a failure instead of
 // raising it: the caller decides what an unavailable claim means. The keys,
