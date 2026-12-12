@@ -201,12 +201,12 @@ func TestRedisWithDeadlineKeepsOrdinaryPoolsUnchanged(t *testing.T) {
 			switch r := client.(type) {
 			case *redis.Client:
 				o := r.Options()
-				if !o.ContextTimeoutEnabled || o.MaxRetries != 0 || o.DialerRetries != 1 || o.MinIdleConns != 0 || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second {
+				if !o.ContextTimeoutEnabled || o.MaxRetries != 0 || o.DialerRetries != 1 || o.MinIdleConns != min(2, o.PoolSize) || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second || o.LateReplyDrainTimeout != 5*time.Second || !o.PoolTimeoutFromContext {
 					t.Fatal("optional standalone pool lost finite policy")
 				}
 			case *redis.ClusterClient:
 				o := r.Options()
-				if !o.ContextTimeoutEnabled || !o.DisableRoutingPolicies || o.MaxRetries > 0 || o.MaxRedirects != 0 || o.DialerRetries != 1 || o.MinIdleConns != 0 || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second {
+				if !o.ContextTimeoutEnabled || !o.DisableRoutingPolicies || o.MaxRetries > 0 || o.MaxRedirects != 0 || o.DialerRetries != 1 || o.MinIdleConns != min(2, o.PoolSize) || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second || o.LateReplyDrainTimeout != 5*time.Second || !o.PoolTimeoutFromContext {
 					t.Fatal("optional cluster pool lost finite policy")
 				}
 			default:
@@ -230,7 +230,7 @@ func TestRedisWithDeadlineKeepsOrdinaryPoolsUnchanged(t *testing.T) {
 				t.Fatalf("unexpected late-reply pool %T", client)
 			}
 			o := r.Options()
-			if o.ContextTimeoutEnabled || o.MaxRetries != 0 || o.DialerRetries != 1 || o.MinIdleConns != 0 || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second {
+			if o.ContextTimeoutEnabled || o.MaxRetries != 0 || o.DialerRetries != 1 || o.MinIdleConns != min(2, o.PoolSize) || o.PoolSize > 8 || o.ReadTimeout != time.Second || o.WriteTimeout != time.Second || o.PoolTimeout != time.Second || o.DialTimeout != time.Second || o.LateReplyDrainTimeout != 5*time.Second || !o.PoolTimeoutFromContext {
 				t.Fatal("late-reply standalone pool lost finite policy")
 			}
 			return errors.New("synthetic late-reply operation failure")
@@ -464,9 +464,12 @@ func deadlineTestClusterPolicyOptions(t *testing.T, pool *safeRedisClient) *redi
 	}
 	options := *constructed.Options()
 	pool.close()
-	if options.ContextTimeoutEnabled != pool.socketDeadlineFromContext() || !options.DisableRoutingPolicies || options.MaxRedirects != 0 || options.MaxRetries > 0 || options.DialerRetries != 1 || options.MinIdleConns != 0 || options.PoolSize < 1 || options.PoolSize > 8 || options.MaxActiveConns < 1 || options.MaxActiveConns > 8 || options.ReadTimeout != time.Second || options.WriteTimeout != time.Second || options.PoolTimeout != time.Second || options.DialTimeout != time.Second {
+	if options.ContextTimeoutEnabled != pool.socketDeadlineFromContext() || !options.DisableRoutingPolicies || options.MaxRedirects != 0 || options.MaxRetries > 0 || options.DialerRetries != 1 || options.MinIdleConns != min(2, options.PoolSize) || options.PoolSize < 1 || options.PoolSize > 8 || options.MaxActiveConns != 0 || options.ReadTimeout != time.Second || options.WriteTimeout != time.Second || options.PoolTimeout != time.Second || options.DialTimeout != time.Second || options.LateReplyDrainTimeout != 5*time.Second || !options.PoolTimeoutFromContext {
 		t.Fatal("actual production cluster options lost the bounded optional policy")
 	}
+	// the floor's background dials would race the dial counts these tests
+	// make; TestRedisDeadlinePoolsKeepAnIdleFloor covers the floor
+	options.MinIdleConns = 0
 	// open() already normalized zero redirects. Reconstructing a client
 	// requires the -1 input sentinel; raw zero would restore default retries.
 	options.MaxRedirects = -1

@@ -31,6 +31,20 @@ func lateReplyTestPool() *safeRedisClient {
 // only: no dialer, RESP2 and no credential.
 func deadlineTestPolicyOptions(t *testing.T, pool *safeRedisClient) redis.Options {
 	t.Helper()
+	options := deadlineTestPolicyOptionsWithFloor(t, pool)
+	settings := pool.deadlinePoolSettings()
+	if options.MinIdleConns != settings.MinIdleConnections || options.MaxActiveConns != 0 || options.LateReplyDrainTimeout != settings.LateReplyDrainTimeout || !options.PoolTimeoutFromContext {
+		t.Fatalf("deadline-bound pool lost its stall policy: floor=%d cap=%d drain=%s turnUntilDeadline=%t", options.MinIdleConns, options.MaxActiveConns, options.LateReplyDrainTimeout, options.PoolTimeoutFromContext)
+	}
+	// the floor's background dials would race the dial counts these tests
+	// make; TestRedisDeadlinePoolsKeepAnIdleFloor covers the floor
+	options.MinIdleConns = 0
+	return options
+}
+
+// deadlineTestPolicyOptions with the pool's idle floor.
+func deadlineTestPolicyOptionsWithFloor(t *testing.T, pool *safeRedisClient) redis.Options {
+	t.Helper()
 	popVault := Vault.PushSimpleResource("redis.yml", []byte("cluster: false\nauthority: 127.0.0.1:1\npassword: synthetic\ndb: 0\n"))
 	defer popVault()
 	popConfig := Config.PushSimpleResource("redis.yml", []byte("min_connections: 0\nmax_connections: 16\n"))
@@ -165,13 +179,16 @@ func TestRedisPoolStatsCountLateReplyPool(t *testing.T) {
 
 // The deadline pool keeps its callers' deadlines on its sockets, which the
 // handler cache's renewal and the liveness leases rely on: a late reply
-// returns the caller at its deadline, and costs the connection.
+// returns the caller at its deadline. Since 2026-12-12 it no longer costs the
+// connection, which reads the reply off and then serves the next caller.
 func TestRedisWithDeadlineDefaultPoolReturnsAtCallerDeadline(t *testing.T) {
+	options := deadlineTestPolicyOptions(t, &safeRedisClient{disableCommandRetry: true, contextTimeoutEnabled: true})
 	synctest.Test(t, func(t *testing.T) {
 		const late = 300 * time.Millisecond
 		peer := newDeadlineRedisPeer(t, "")
 		peer.late = map[string]time.Duration{"get": late}
-		installDeadlineTestClient(t, redis.NewClient(deadlineTestRedisOptions(peer)))
+		options.Dialer = peer.dial
+		installDeadlineTestClient(t, redis.NewClient(&options))
 
 		const calls = 2
 		for call := range calls {
@@ -179,9 +196,12 @@ func TestRedisWithDeadlineDefaultPoolReturnsAtCallerDeadline(t *testing.T) {
 			if !errors.Is(err, context.DeadlineExceeded) || elapsed != 100*time.Millisecond {
 				t.Fatalf("call %d: err=%v elapsed=%s, want the deadline at 100ms", call, err, elapsed)
 			}
+			// the reply comes, and the drain puts the connection back
+			time.Sleep(late - elapsed)
+			synctest.Wait()
 		}
-		if dials := peer.dials.Load(); dials != calls {
-			t.Fatalf("dials=%d for %d late replies", dials, calls)
+		if dials, hellos, gets := peer.dials.Load(), peer.count("hello"), peer.count("get"); dials != 1 || hellos != 1 || gets != calls {
+			t.Fatalf("late replies cost connections: dials=%d hellos=%d gets=%d for %d calls", dials, hellos, gets, calls)
 		}
 	})
 }
@@ -259,9 +279,10 @@ func TestRedisWithDeadlineLateHandshakeKeepsItsConnection(t *testing.T) {
 	})
 }
 
-// A reply that never comes ends at the pool's one-second socket timeout, the
-// bound of a caller's wait past its deadline, and closes its connection: only
-// a connection whose reply was read serves another caller.
+// A reply that never comes ends its caller's wait at the pool's one-second
+// socket timeout, the bound of a caller's wait past its deadline, and its
+// connection closes when the reply has not come within the drain window:
+// only a connection whose reply was read serves another caller.
 func TestRedisWithDeadlineMissingReplyEndsAtSocketTimeout(t *testing.T) {
 	options := deadlineTestPolicyOptions(t, lateReplyTestPool())
 	if options.ReadTimeout != time.Second || options.WriteTimeout != time.Second {

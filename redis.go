@@ -34,8 +34,8 @@ type safeRedisClient struct {
 	disableCommandRetry   bool
 	contextTimeoutEnabled bool
 	authentication        bool
-	// reads a reply that comes after its caller's deadline rather than closing
-	// its connection (socketDeadlineFromContext)
+	// waits out a reply or handshake that comes after its caller's deadline,
+	// within the pool's socket timeouts (socketDeadlineFromContext)
 	keepLateReplies bool
 }
 
@@ -116,17 +116,89 @@ func redisLoopbackHost(host string) bool {
 
 // Whether go-redis takes a command's socket deadlines from its ctx, as the
 // deadline and authentication pools do. go-redis closes a connection whose
-// command failed with any timeout, so there a reply or handshake that comes
+// handshake or write failed with a timeout, so there a handshake that comes
 // after its caller's deadline costs the connection, and the next caller dials
 // and handshakes again on the node that was late. On 2026-10-26 the proxies'
 // reservation calls opened up to 25k connections per second to single slow
 // nodes that way: connection handling held each node's main thread at 100%
-// and halved its command throughput. A pool that keeps late replies leaves the
-// deadline off its sockets. go-redis still bounds the wait for a pool turn and
-// a dial with the caller's ctx, and a command that has a connection ends within
+// and halved its command throughput. A reply that comes after its read's
+// deadline costs no deadline-bound pool its connection: the pool reads it off
+// in the background (RedisDeadlinePoolSettings). A pool that keeps late
+// replies also leaves the deadline off its sockets, so a late handshake keeps
+// its connection too. go-redis still bounds the wait for a pool turn and a
+// dial with the caller's ctx, and a command that has a connection ends within
 // the pool's own one-second socket timeouts.
 func (self *safeRedisClient) socketDeadlineFromContext() bool {
 	return self.contextTimeoutEnabled && !self.keepLateReplies
+}
+
+// The policy of the pools whose commands carry their caller's deadline: the
+// deadline and late-reply pools (RedisWithDeadline) and the authentication
+// pool (RedisAuth). A process that stalls for seconds, as a garbage collection
+// whose mark assists hold a connect process can, ends the reads of all its
+// commands in flight at once. Each of those connections stays open and reads
+// its late replies off, callers wait for a pool turn until their own
+// deadlines, and an idle floor keeps connections ready, so a stall costs its
+// callers their deadlines and not every connection a redial: before
+// 2026-12-12 the late replies closed the connections, their ~30 redials per
+// node outnumbered the pools' turns, and the callers waiting out a fixed
+// one-second pool timeout failed by the hundreds.
+type RedisDeadlinePoolSettings struct {
+	// Bounds each socket read and write. The deadline and authentication pools
+	// also put their caller's deadline on their sockets, and the earlier of the
+	// two ends a read; the late-reply pool does not, so its callers wait this
+	// long for a reply or handshake. It also bounds driver work that carries no
+	// deadline. Must be positive.
+	SocketTimeout time.Duration
+	// Bounds each dial attempt. Must be positive.
+	DialTimeout time.Duration
+	// Bounds the wait for a pool turn of driver work that carries no deadline;
+	// a caller waits until its own deadline (go-redis PoolTimeoutFromContext),
+	// and a wait the deadline ends counts as a pool timeout. Must be positive.
+	PoolTimeout time.Duration
+	// Idle connections each node's pool keeps dialed (go-redis MinIdleConns),
+	// so that the callers after a burst or a stall find connections rather than
+	// dial them under their own deadlines. Non-positive keeps none.
+	MinIdleConnections int
+	// How long a connection whose read deadline passed before any reply it is
+	// owed arrived waits for those replies, discarding them, before it closes
+	// (go-redis LateReplyDrainTimeout). It holds its pool turn meanwhile, and
+	// no other caller is handed it until its replies are read. Non-positive
+	// closes the connection at the deadline.
+	LateReplyDrainTimeout time.Duration
+}
+
+// The deadline and late-reply pools serve short, optional or bounded work:
+// one-second socket, dial and turn bounds. A late reply is waited for up to
+// five seconds, past a few-second stall of the process or the node.
+func DefaultRedisDeadlinePoolSettings() *RedisDeadlinePoolSettings {
+	return &RedisDeadlinePoolSettings{
+		SocketTimeout:         time.Second,
+		DialTimeout:           time.Second,
+		PoolTimeout:           time.Second,
+		MinIdleConnections:    2,
+		LateReplyDrainTimeout: 5 * time.Second,
+	}
+}
+
+// Authentication's two-second bounds match RedisAuth's total budget.
+func DefaultRedisAuthPoolSettings() *RedisDeadlinePoolSettings {
+	return &RedisDeadlinePoolSettings{
+		SocketTimeout:         2 * time.Second,
+		DialTimeout:           2 * time.Second,
+		PoolTimeout:           2 * time.Second,
+		MinIdleConnections:    2,
+		LateReplyDrainTimeout: 5 * time.Second,
+	}
+}
+
+// The policy of a pool whose commands carry their caller's deadline
+// (contextTimeoutEnabled).
+func (self *safeRedisClient) deadlinePoolSettings() *RedisDeadlinePoolSettings {
+	if self.authentication {
+		return DefaultRedisAuthPoolSettings()
+	}
+	return DefaultRedisDeadlinePoolSettings()
 }
 
 func (self *safeRedisClient) open() redis.UniversalClient {
@@ -203,23 +275,28 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 		poolTimeout := 15 * time.Second
 		dialTimeout := 5 * time.Second
 		dialRetries := 4
+		lateReplyDrainTimeout := time.Duration(0)
+		poolTimeoutFromContext := false
 
 		if self.contextTimeoutEnabled {
-			// This pool is only for optional, one-second cleanup. Native caps
-			// also bound driver maintenance that does not carry a caller ctx,
-			// and in a pool that keeps late replies each command that has a
+			// This pool is only for deadline-bound work. Native caps also
+			// bound driver maintenance that does not carry a caller ctx, and in
+			// a pool that keeps late replies each command that has a
 			// connection.
-			readTimeout = time.Second
-			writeTimeout = time.Second
-			poolTimeout = time.Second
-			dialTimeout = time.Second
+			settings := self.deadlinePoolSettings()
+			readTimeout = settings.SocketTimeout
+			writeTimeout = settings.SocketTimeout
+			poolTimeout = settings.PoolTimeout
+			dialTimeout = settings.DialTimeout
 			dialRetries = 1                                 // go-redis counts dial attempts, not extra retries
 			maxConnections = max(1, min(maxConnections, 8)) // per node in cluster mode
-		}
-		if self.authentication {
-			readTimeout, writeTimeout, poolTimeout, dialTimeout = 2*time.Second, 2*time.Second, 2*time.Second, 2*time.Second
-			dialRetries, maxRetries, maxRedirects = 1, -1, 2
-			maxConnections = max(16, redisConfigKeys.RequireInt("max_connections"))
+			if self.authentication {
+				dialRetries, maxRetries, maxRedirects = 1, -1, 2
+				maxConnections = max(16, redisConfigKeys.RequireInt("max_connections"))
+			}
+			minConnections = max(0, min(settings.MinIdleConnections, maxConnections))
+			lateReplyDrainTimeout = settings.LateReplyDrainTimeout
+			poolTimeoutFromContext = true
 		}
 		// go-redis refuses a dial with ErrPoolExhausted, without waiting for
 		// PoolTimeout, once its counted connections reach MaxActiveConns. Its
@@ -263,7 +340,9 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 				SkipConnCheckWithin: skipConnCheckWithin,
 				// see https://redis.uptrace.dev/guide/go-redis-debugging.html#timeouts
 				// see https://uptrace.dev/blog/golang-context-timeout.html
-				ContextTimeoutEnabled: self.socketDeadlineFromContext(),
+				ContextTimeoutEnabled:  self.socketDeadlineFromContext(),
+				LateReplyDrainTimeout:  lateReplyDrainTimeout,
+				PoolTimeoutFromContext: poolTimeoutFromContext,
 				// PING, GET and same-slot EVAL use direct slot routing. Policy
 				// discovery otherwise detaches COMMAND from the caller deadline.
 				DisableRoutingPolicies: self.contextTimeoutEnabled,
@@ -298,11 +377,13 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 				SkipConnCheckWithin: skipConnCheckWithin,
 				// see https://redis.uptrace.dev/guide/go-redis-debugging.html#timeouts
 				// see https://uptrace.dev/blog/golang-context-timeout.html
-				ContextTimeoutEnabled: self.socketDeadlineFromContext(),
-				ReadTimeout:           readTimeout,
-				WriteTimeout:          writeTimeout,
-				PoolTimeout:           poolTimeout,
-				Dialer:                dialContext,
+				ContextTimeoutEnabled:  self.socketDeadlineFromContext(),
+				LateReplyDrainTimeout:  lateReplyDrainTimeout,
+				PoolTimeoutFromContext: poolTimeoutFromContext,
+				ReadTimeout:            readTimeout,
+				WriteTimeout:           writeTimeout,
+				PoolTimeout:            poolTimeout,
+				Dialer:                 dialContext,
 				// DialerRetries: maxRetries,
 				DialTimeout:   dialTimeout,
 				DialerRetries: dialRetries,
@@ -364,18 +445,22 @@ var safeClient = &safeRedisClient{}
 var safeNoCommandRetryClient = &safeRedisClient{disableCommandRetry: true}
 
 // Optional deadline-bound work has a separate, lazily opened pool. It keeps a
-// zero idle connection floor and disables command/redirect retries. Existing
-// credential and accounting pools retain their original timeout policies.
+// small idle connection floor, reads late replies off rather than close their
+// connections (RedisDeadlinePoolSettings) and disables command/redirect
+// retries. Existing credential and accounting pools retain their original
+// timeout policies.
 var safeDeadlineClient = &safeRedisClient{disableCommandRetry: true, contextTimeoutEnabled: true}
 
-// Deadline-bound calls that wait out a late reply rather than close its
-// connection (OptRedisKeepLateReplies) have a pool of their own with the same
+// Deadline-bound calls that wait out a late reply or handshake past their
+// deadline (OptRedisKeepLateReplies) have a pool of their own with the same
 // policy otherwise, so that a storm of them never takes the turns of callers
 // whose deadline must bound their socket.
 var safeLateReplyClient = &safeRedisClient{disableCommandRetry: true, contextTimeoutEnabled: true, keepLateReplies: true}
 
 // Authentication owns its pool and total budget; no preflight command borrows
 // authority or consumes a second round trip. Routing redirects share the context.
+// Its late replies are read off like the deadline pool's
+// (DefaultRedisAuthPoolSettings).
 var safeAuthClient = &safeRedisClient{disableCommandRetry: true, contextTimeoutEnabled: true, authentication: true}
 
 func RedisAuth(ctx context.Context, callback func(context.Context, RedisClient) error) (returnErr error) {
@@ -438,7 +523,7 @@ func init() {
 			poolStat(func(s *redis.PoolStats) float64 { return float64(s.Misses) }),
 		),
 		prometheus.NewCounterFunc(
-			prometheus.CounterOpts{Name: "urnetwork_redis_pool_timeouts_total", Help: "redis pool timeouts (waited PoolTimeout without a free connection)"},
+			prometheus.CounterOpts{Name: "urnetwork_redis_pool_timeouts_total", Help: "redis pool timeouts (waited PoolTimeout, or in the deadline-bound pools the caller's deadline, without a free connection)"},
 			poolStat(func(s *redis.PoolStats) float64 { return float64(s.Timeouts) }),
 		),
 		prometheus.NewGaugeFunc(
@@ -565,7 +650,10 @@ func RedisDoOnce(ctx context.Context, callback func(RedisClient)) {
 // caller deadline: optional cleanup, admission, and the provider liveness
 // lease. Its dedicated pool applies that deadline to socket reads and writes for
 // both standalone and cluster clients, unless the caller passes
-// OptRedisKeepLateReplies. The callback must pass the same ctx to every
+// OptRedisKeepLateReplies, and to the wait for a pool turn in either case. A
+// reply that comes after the read's deadline ends the call, not the
+// connection, which reads the reply off before it serves another call
+// (RedisDeadlinePoolSettings). The callback must pass the same ctx to every
 // command. RedisReset and pool telemetry own this pool just like the
 // ordinary pools; no per-operation client is leaked.
 // The pool bypasses cluster command-policy discovery, so each command routes by
@@ -616,15 +704,15 @@ type RedisLateReplyOptions struct {
 	keep bool
 }
 
-// Runs a RedisWithDeadline call on the deadline pool that keeps a connection
-// whose reply or handshake comes after its caller's deadline: the deadline
-// bounds the wait for a pool turn and a dial, and a command that has a
-// connection ends within the pool's one-second socket timeouts. The call can
-// then end up to that long after its deadline, and still returns the
-// deadline's error. A slow node then costs its callers their deadlines, not
-// a new connection and handshake per call. A call inside a PostgreSQL
-// transaction keeps the default pool, so that a slow node never holds the
-// transaction past its caller's deadline.
+// Runs a RedisWithDeadline call on the deadline pool that waits out a reply
+// or handshake that comes after its caller's deadline: the deadline bounds
+// the wait for a pool turn and a dial, and a command that has a connection
+// ends within the pool's one-second socket timeouts. The call can then end up
+// to that long after its deadline, and still returns the deadline's error. A
+// slow node then costs its callers their deadlines, not a new connection and
+// handshake per call; a reply later still is read off as in the deadline pool.
+// A call inside a PostgreSQL transaction keeps the default pool, so that a
+// slow node never holds the transaction past its caller's deadline.
 func OptRedisKeepLateReplies() RedisLateReplyOptions {
 	return RedisLateReplyOptions{keep: true}
 }
