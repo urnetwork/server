@@ -94,15 +94,11 @@ IPv6 address on the tunnel, and OpenVPN 2.6 on Linux exits when it cannot set on
 
 The bridge hands a session's tunnel to the device with `SetReceiveForAddress(addr,
 receive)` and its packets with `Send`, the WireGuard peer's calls (proxy `openvpn.go`
-`OpenVpnProxy.attach` and `ovpnTunnel.fromClient`). On main today the device rewrites the
-source to its NAT address on the way out and back on the way in (`natRewriteEgress`,
-`natRewriteReturn`), so no tunnel address reaches a provider.
-
-The privacy NAT that lands before this change (connect `tunnel_nat.go`, sdk
-`DeviceLocal.MapTunnelNatAddresses`, server `proxy/proxy_device_tunnel_nat.go`; on
-`integ/privacy-main-1210`, not on main when this was written) sends every hosted tunnel's
-connections from one reserved list, 10.0.0.2 to 10.0.0.9 and fd00:7572:6e65:1::2 to ::9, a
-random pick per NAT. Where the OpenVPN path meets it:
+`OpenVpnProxy.attach` and `ovpnTunnel.fromClient`). The privacy NAT (connect
+`tunnel_nat.go`, sdk `DeviceLocal.MapTunnelNatAddresses`, server
+`proxy/proxy_device_tunnel_nat.go`) sends every hosted tunnel's connections from one
+reserved list, 10.0.0.2 to 10.0.0.9 and fd00:7572:6e65:1::2 to ::9, a random pick per NAT,
+so no tunnel address reaches a provider. Where the OpenVPN path meets it:
 
 1. **The hook is already there.** `ProxyDevice.SetReceiveForAddress` maps the peer address
    through the tunnel NAT (`mapPeerTunnelNatAddressWithLock`), and the bridge reaches the
@@ -114,11 +110,11 @@ random pick per NAT. Where the OpenVPN path meets it:
 3. **One address per proxy.** A mapping holds until the device closes, so the bridge gives
    all sessions of a proxy the same tunnel address (`OpenVpnProxy.proxyTunnelAddrs`), and a
    device maps one address however often its client reconnects.
-4. **One test to rewrite at the rebase.** `TestOpenVpnTrafficGoesThroughTheDeviceNat` uses
-   `natTestDevice`, `natAddrs`, `sendOwnedPacketForTest` and `deliverReturnPackets`, which
-   the landing removes. Rebuilt on the landing's test device, it keeps its check: a real
-   client's packets reach a provider only from a reserved address, never the tunnel
-   address.
+4. **The test runs on the landed nat.** `TestOpenVpnTrafficGoesThroughTheDeviceNat`
+   attaches a real client's session to a device whose attachment maps through a
+   `connect.TunnelNat`, and sends what the device hands on through it, as the multi client
+   does: what reaches a provider comes only from a reserved address, never the tunnel
+   address, and the client's pings come back through the nat.
 
 ## Ops
 
@@ -178,6 +174,7 @@ The order:
    proxy only the vault files it reads, so `openvpn_issuer.yml` no longer sits beside the
    proxy on the edges. Until then the proxy can read the CA key on every edge, as accepted
    for launch (Ops, item 2).
-2. **At the rebase onto the privacy NAT**: rebuild `TestOpenVpnTrafficGoesThroughTheDeviceNat`
-   on the landing's test device, and have `newOvpnTunnelAddrs` skip any address
-   `connect.IsTunnelNatAddress` names (The privacy NAT, points 2 and 4).
+2. **The reserved list in the draw**: have the proxy repo's `newOvpnTunnelAddrs` also skip
+   any address `connect.IsTunnelNatAddress` names, once the proxy repo's connect has it
+   (The privacy NAT, point 2). The draw already stays out of 10.0.0.0/24, which holds the
+   whole list.

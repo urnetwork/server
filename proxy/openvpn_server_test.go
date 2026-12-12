@@ -232,13 +232,18 @@ func TestOpenVpnServerEndsRemovedClients(t *testing.T) {
 	connect.AssertEqual(t, viewProfileCounts(), map[server.Id]int{otherProxyId: 1})
 }
 
-// The device of an OpenVPN session is a ProxyDevice with a NAT address: its
-// egress is captured where a provider would get it, and it answers ICMP echo
-// requests to their senders, as a provider's host would.
+// The device of an OpenVPN session is a ProxyDevice whose attachment of the
+// session's tunnel address maps it through the privacy nat
+// (proxy_device_tunnel_nat.go). What the device hands its multi client goes
+// through the tunnel nat, as the multi client sends it, and is captured where
+// a provider would get it; an ICMP echo request is answered as a provider's
+// host would, and the answer comes back through the nat to the session.
 type openVpnTestDevice struct {
-	device *ProxyDevice
-	lock   sync.Mutex
-	egress [][]byte
+	device    *ProxyDevice
+	tunnelNat *connect.TunnelNat
+	lock      sync.Mutex
+	egress    [][]byte
+	dropped   int
 }
 
 type openVpnTestDeviceState struct{}
@@ -255,24 +260,40 @@ func (openVpnTestSub) Close() {}
 
 func newOpenVpnTestDevice(t *testing.T) *openVpnTestDevice {
 	t.Helper()
-	device := natTestDevice(t, true, netip.Addr{})
+	tunnelNat := connect.NewTunnelNat()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	device := wgTestDevice(t)
 	device.ctx = ctx
 	device.cancel = cancel
 	device.deviceState = openVpnTestDeviceState{}
-	d := &openVpnTestDevice{device: device}
+	device.mapTunnelNatAddressesForTest = tunnelNat.Map
+	d := &openVpnTestDevice{device: device, tunnelNat: tunnelNat}
 	device.sendOwnedPacketForTest = func(packet []byte) bool {
+		// the multi client sends the packet from the entry the session's
+		// attachment mapped, or drops it; Send returns a dropped packet
+		if !tunnelNat.Egress(packet) {
+			d.lock.Lock()
+			d.dropped += 1
+			d.lock.Unlock()
+			return false
+		}
 		d.lock.Lock()
 		d.egress = append(d.egress, bytes.Clone(packet))
 		d.lock.Unlock()
-		if reply := openVpnTestEchoReply(packet); reply != nil {
+		if reply := openVpnTestEchoReply(packet); reply != nil && tunnelNat.Return(reply) {
 			go device.deliverReturnPackets([][]byte{connect.MessagePoolCopy(reply)})
 		}
 		connect.MessagePoolReturn(packet)
 		return true
 	}
 	return d
+}
+
+func (self *openVpnTestDevice) droppedCount() int {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	return self.dropped
 }
 
 func (self *openVpnTestDevice) egressPackets() [][]byte {
@@ -297,12 +318,13 @@ func openVpnTestEchoReply(packet []byte) []byte {
 }
 
 // A real openvpn client in a linux container pings through the bridge into a
-// ProxyDevice. What the device sends on, where a provider gets it, comes from
-// the device's NAT address and never from the tunnel address the client was
-// given; the replies come back through the NAT to the client. This is the hook
-// the privacy NAT changes: whatever address the device's NAT holds, the
-// OpenVPN path uses it. Needs docker: OPENVPN_DOCKER_TEST=1, and the image of
-// the proxy repo's openvpn_docker_test.go (OPENVPN_DOCKER_IMAGE).
+// ProxyDevice. What reaches a provider comes from an address of the privacy
+// nat's reserved list (connect tunnel_nat.go) and never from the tunnel
+// address the client was given; the replies come back through the nat to the
+// client. The bridge reaches the nat only through the device's attachment
+// (SetReceiveForAddress), as a WireGuard peer does. Needs docker:
+// OPENVPN_DOCKER_TEST=1, and the image of the proxy repo's
+// openvpn_docker_test.go (OPENVPN_DOCKER_IMAGE).
 func TestOpenVpnTrafficGoesThroughTheDeviceNat(t *testing.T) {
 	if os.Getenv("OPENVPN_DOCKER_TEST") == "" {
 		t.Skip("set OPENVPN_DOCKER_TEST=1 to run openvpn in a linux container")
@@ -358,17 +380,24 @@ func TestOpenVpnTrafficGoesThroughTheDeviceNat(t *testing.T) {
 			if !strings.Contains(output, "PING_OK") {
 				t.Fatalf("no echo through the tunnel and the device:\n%s", output)
 			}
-			natAddr, clientAddr, active := device.device.natAddrs()
-			tunAddr := strings.TrimSuffix(openVpnTestLine(output, "TUN_ADDR"), "/30")
-			if !natAddr.IsValid() || natAddr.String() == tunAddr {
-				t.Fatalf("nat %s, tunnel %s", natAddr, tunAddr)
+			tunAddr, err := netip.ParseAddr(strings.TrimSuffix(openVpnTestLine(output, "TUN_ADDR"), "/30"))
+			if err != nil {
+				t.Fatalf("no tunnel address:\n%s", output)
+			}
+			// the bridge attached the client's tunnel address, which the
+			// device's attachment mapped through the nat
+			if !device.tunnelNat.Holds(tunAddr) {
+				t.Fatalf("the tunnel nat does not hold the tunnel address %s", tunAddr)
 			}
 			echoes := 0
 			for _, packet := range device.egressPackets() {
+				if len(packet) < 20 || packet[0]>>4 != 4 {
+					t.Fatalf("a packet other than IPv4 reached a provider")
+				}
 				source := netip.AddrFrom4([4]byte(packet[12:16]))
-				if source != natAddr {
-					t.Fatalf("a packet from %s reached a provider; the nat address is %s, the tunnel address %s (attached %s, nat active %t)",
-						source, natAddr, tunAddr, clientAddr, active)
+				if !connect.IsTunnelNatAddress(source) || source == tunAddr {
+					t.Fatalf("a packet from %s reached a provider; the tunnel address is %s (the nat dropped %d)",
+						source, tunAddr, device.droppedCount())
 				}
 				if packet[9] == 1 && netip.AddrFrom4([4]byte(packet[16:20])) == netip.MustParseAddr("203.0.113.7") {
 					echoes += 1
