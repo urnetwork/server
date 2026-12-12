@@ -11,6 +11,8 @@ import (
 type AppleJwt struct {
 	UserAuth string
 	UserName string
+	// the `sub` of a verified token (ssoSubject); "" when re-read unverified
+	Subject string
 }
 
 func NewAppleJwkValidator(ctx context.Context) *JwkValidator {
@@ -95,6 +97,7 @@ func parseAppleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []stri
 			jwt := &AppleJwt{
 				UserAuth: userAuthString,
 				UserName: userNameString,
+				Subject:  ssoSubject(claims),
 			}
 			return jwt, nil
 		}

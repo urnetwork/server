@@ -6,6 +6,7 @@ import (
 
 	// "strings"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"image/color"
@@ -780,6 +781,10 @@ func DeviceAdoptCodeQR(
 
 type DeviceAdoptStatusArgs struct {
 	AdoptCode string `json:"adopt_code"`
+	// the secret create-adopt-code returned to the adopting device. The adopt
+	// code is shared (QR code, link); the status of an adoption, and the name
+	// of the network adopting the device, are only for the device itself.
+	AdoptSecret string `json:"adopt_secret"`
 }
 
 type DeviceAdoptStatusResult struct {
@@ -792,17 +797,32 @@ type DeviceAdoptStatusError struct {
 	Message string `json:"message"`
 }
 
+// adoptSecretMatches compares a presented adopt secret with the stored one in
+// constant time. An empty secret never matches.
+func adoptSecretMatches(presented string, stored string) bool {
+	if presented == "" || stored == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(stored)) == 1
+}
+
 func DeviceAdoptStatus(
 	adoptStatus *DeviceAdoptStatusArgs,
 	clientSession *session.ClientSession,
 ) (adoptStatusResult *DeviceAdoptStatusResult, returnErr error) {
+	invalid := &DeviceAdoptStatusResult{
+		Error: &DeviceAdoptStatusError{
+			Message: "Invalid adopt code.",
+		},
+	}
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			clientSession.Ctx,
 			`
                 SELECT
                     device_adopt.confirmed,
-                    network.network_name
+                    network.network_name,
+                    device_adopt.adopt_secret
                 FROM device_adopt
                 LEFT JOIN network ON
                     network.network_id = device_adopt.owner_network_id
@@ -815,23 +835,26 @@ func DeviceAdoptStatus(
 			CodeTypeAdopt,
 		)
 		server.WithPgResult(result, err, func() {
+			adoptStatusResult = invalid
 			if result.Next() {
 				var confirmed bool
 				var networkName *string
-				adoptStatusResult = &DeviceAdoptStatusResult{}
+				var adoptSecret string
 				server.Raise(result.Scan(
 					&confirmed,
 					&networkName,
+					&adoptSecret,
 				))
-				adoptStatusResult.Pending = !confirmed
+				// the code alone is shared (QR code, link): without the
+				// device's secret the adoption reads as an unknown code
+				if !adoptSecretMatches(adoptStatus.AdoptSecret, adoptSecret) {
+					return
+				}
+				adoptStatusResult = &DeviceAdoptStatusResult{
+					Pending: !confirmed,
+				}
 				if networkName != nil {
 					adoptStatusResult.AssociatedNetworkName = *networkName
-				}
-			} else {
-				adoptStatusResult = &DeviceAdoptStatusResult{
-					Error: &DeviceAdoptStatusError{
-						Message: "Invalid adopt code.",
-					},
 				}
 			}
 		})
