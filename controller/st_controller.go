@@ -2702,15 +2702,19 @@ func stReadBindingsAt(
 
 // Keeps an epoch head-excluded when the runtime identity was live at either
 // exact boundary. Two active responses must name the same immutable binding;
-// otherwise the archive evidence is contradictory.
+// otherwise the archive evidence is contradictory. Only the validity's end may
+// differ: a revocation from a later epoch on shortens it between the
+// boundaries, so the close answer may end before the start's, never after, and
+// both still cover the epoch. With both active the merged row is the start
+// answer, whose ValidTo may predate such a revocation; no reader uses it.
 func stMergeBindingBoundaries(startBindings []*StFleetBindingState, closeBindings []*StFleetBindingState, epoch uint64) ([]*StFleetBindingState, error) {
 	if len(startBindings) != len(closeBindings) {
 		return nil, fmt.Errorf("binding boundary row counts differ: start=%d close=%d", len(startBindings), len(closeBindings))
 	}
-	identityMatches := func(a *StFleetBindingState, b *StFleetBindingState) bool {
-		return a.FleetId == b.FleetId && a.Hotkey == b.Hotkey && a.ClientKey == b.ClientKey &&
-			a.CommitmentHash == b.CommitmentHash && a.Generation == b.Generation &&
-			a.ValidFrom == b.ValidFrom && a.ValidTo == b.ValidTo && a.Uid == b.Uid
+	identityMatches := func(atStart *StFleetBindingState, atClose *StFleetBindingState) bool {
+		return atStart.FleetId == atClose.FleetId && atStart.Hotkey == atClose.Hotkey && atStart.ClientKey == atClose.ClientKey &&
+			atStart.CommitmentHash == atClose.CommitmentHash && atStart.Generation == atClose.Generation &&
+			atStart.ValidFrom == atClose.ValidFrom && atClose.ValidTo <= atStart.ValidTo && atStart.Uid == atClose.Uid
 	}
 	validateActive := func(boundary string, index int, binding *StFleetBindingState) error {
 		if !binding.Active {
