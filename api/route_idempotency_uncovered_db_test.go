@@ -326,6 +326,31 @@ func TestWalletDisconnectsSentTogetherDisconnectOnce(t *testing.T) {
 	})
 }
 
+// Makes the database refuse every write of op (INSERT, UPDATE or DELETE) to
+// table, as a failing database does: the statement raises, and the request
+// that made it fails with a server error. Returns the fault's removal.
+func idempotencyUncoveredTestFailWrites(ctx context.Context, op string, table string) func() {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `
+			CREATE OR REPLACE FUNCTION synthetic_uncovered_fail_write() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				RAISE EXCEPTION 'synthetic write fault';
+			END;
+			$$
+		`))
+		server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(
+			`CREATE TRIGGER synthetic_uncovered_fail_write BEFORE %s ON %s FOR EACH ROW EXECUTE FUNCTION synthetic_uncovered_fail_write()`,
+			op,
+			table,
+		)))
+	})
+	return func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`DROP TRIGGER synthetic_uncovered_fail_write ON %s`, table)))
+		})
+	}
+}
+
 // The networks there are.
 func idempotencyUncoveredTestNetworks(ctx context.Context) int {
 	return idempotencyTestCount(ctx, `SELECT count(*) FROM network`)
@@ -420,6 +445,172 @@ func TestNetworkCreateKeyOutlivesALostRedisRecord(t *testing.T) {
 		byJwt, err := session.ParseByJwt(ctx, login.ByJwt)
 		if err != nil || byJwt.NetworkId != created.Network.NetworkId {
 			t.Fatalf("the phrase in the first answer signs in to another network (%v)", err)
+		}
+	})
+}
+
+// A seedphrase sign-up whose work after its network committed fails, in the
+// model or in the controller, is answered with the network all the same, its
+// phrase and its token, and its resend with the key gets that answer: one
+// network, which the phrase signs in to. The failure answered a server error,
+// which gave the key back, and the resend made a second network.
+func TestNetworkCreateFailedAfterItsNetworkCommittedAnswersTheNetwork(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newRouteAccessDbFixture(t, ctx)
+		for _, c := range []struct {
+			// a write the sign-up makes after its network committed
+			table string
+			step  string
+		}{
+			{table: "audit_network_event", step: "the model's audit"},
+			{table: "transfer_balance", step: "the controller's grant of the day's free data"},
+		} {
+			before := idempotencyUncoveredTestNetworks(ctx)
+			key := server.NewId().String()
+
+			first := func() *httptest.ResponseRecorder {
+				defer idempotencyUncoveredTestFailWrites(ctx, "INSERT", c.table)()
+				return fixture.serveKeyed(ctx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+			}()
+			resent := fixture.serveKeyed(ctx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+
+			if after := idempotencyUncoveredTestNetworks(ctx); after != before+1 {
+				t.Errorf("%s failed after the network committed, and the sign-up and its resend made %d networks, want one", c.step, after-before)
+			}
+			if first.Code != http.StatusOK {
+				t.Fatalf("%s failed after the network committed, and the sign-up was answered %d %s", c.step, first.Code, first.Body.String())
+			}
+			created := idempotencyUncoveredTestCreated(t, first)
+			requireResendAnsweredFirst(t, "/auth/network-create", first, resent)
+			login := fixture.seedphraseLogin(t, *created.Seedphrase)
+			if login == nil {
+				t.Fatalf("%s failed: the phrase in the answer does not sign in", c.step)
+			}
+			if byJwt, err := session.ParseByJwt(ctx, login.ByJwt); err != nil || byJwt.NetworkId != created.Network.NetworkId {
+				t.Fatalf("%s failed: the phrase in the answer signs in to another network (%v)", c.step, err)
+			}
+		}
+	})
+}
+
+// Serves request with every insert into table paused in the database
+// (idempotencyMessageTestPauseInserts) until the request waits there, runs
+// whilePaused, then lets the insert go on, and returns the request's answer.
+// A wait is bounded by the main pool's lock bound (server.PgLockTimeout), so
+// the insert goes on as soon as whilePaused returns.
+func idempotencyUncoveredTestPausedAtInsert(t testing.TB, ctx context.Context, table string, whilePaused func(), request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	defer idempotencyMessageTestPauseInserts(t, ctx, table)()
+	waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	conn, err := server.AcquireMaintenanceDbConn(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	holdTx, err := conn.Begin(waitCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	var worker sync.WaitGroup
+	defer func() {
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelCleanup()
+		_ = holdTx.Rollback(cleanupCtx)
+		worker.Wait()
+	}()
+	idempotencyMessageTestHoldInserts(ctx)(holdTx)
+	var holderPid int32
+	server.Raise(holdTx.QueryRow(waitCtx, `SELECT pg_backend_pid()`).Scan(&holderPid))
+
+	worker.Add(1)
+	go func() {
+		defer worker.Done()
+		var answer *httptest.ResponseRecorder
+		defer func() {
+			answered <- answer
+		}()
+		server.HandleError(func() {
+			answer = request()
+		})
+	}()
+	for {
+		var waitingCount int
+		server.Raise(holdTx.QueryRow(
+			waitCtx,
+			`SELECT count(*) FROM pg_locks WHERE NOT granted AND $1::int = ANY(pg_blocking_pids(pid))`,
+			holderPid,
+		).Scan(&waitingCount))
+		if waitingCount == 1 {
+			break
+		}
+		select {
+		case answer := <-answered:
+			if answer == nil {
+				t.Fatalf("the request failed before it met its insert into %s", table)
+			}
+			t.Fatalf("the request was answered %d %s before it met its insert into %s", answer.Code, answer.Body.String(), table)
+		case <-waitCtx.Done():
+			t.Fatalf("the request never met its insert into %s: %v", table, waitCtx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	whilePaused()
+	server.Raise(holdTx.Rollback(waitCtx))
+	answer := <-answered
+	if answer == nil {
+		t.Fatalf("the request failed after it met its insert into %s", table)
+	}
+	return answer
+}
+
+// A seedphrase sign-up whose client leaves once its network committed, as a
+// transport that resent the sign-up on another route leaves the first, still
+// finishes: its work after the commit runs on a context of its own, so it is
+// answered with the network, its phrase and its token, and the resend with
+// its key gets that answer. That work ran on the request's context, so the
+// client's leaving failed it, the answer was a server error, which gave the
+// key back, and the resend made a second network.
+func TestNetworkCreateWhoseClientLeftAfterItsCommitFinishesTheSignUp(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newRouteAccessDbFixture(t, ctx)
+		before := idempotencyUncoveredTestNetworks(ctx)
+		key := server.NewId().String()
+		requestCtx, leave := context.WithCancel(ctx)
+		defer leave()
+
+		// the sign-up's first write after its network committed, the audit,
+		// waits until the client left
+		first := idempotencyUncoveredTestPausedAtInsert(t, ctx, "audit_network_event", leave, func() *httptest.ResponseRecorder {
+			return fixture.serveKeyed(requestCtx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+		})
+		resent := fixture.serveKeyed(ctx, "/auth/network-create", "", key, idempotencyUncoveredTestSeedphraseSignUp())
+
+		if after := idempotencyUncoveredTestNetworks(ctx); after != before+1 {
+			t.Errorf("a sign-up whose client left after the commit, and its resend, made %d networks, want one", after-before)
+		}
+		// a handler that wrote nothing leaves the recorder's 200 and no body
+		if first.Code != http.StatusOK || first.Body.Len() == 0 {
+			t.Fatalf("a sign-up whose client left after the commit was answered %d %q", first.Code, first.Body.String())
+		}
+		created := idempotencyUncoveredTestCreated(t, first)
+		requireResendAnsweredFirst(t, "/auth/network-create", first, resent)
+		if audits := idempotencyTestCount(ctx, `SELECT count(*) FROM audit_network_event WHERE network_id = $1 AND event_type = $2`, created.Network.NetworkId, model.AuditEventTypeNetworkCreated); audits != 1 {
+			t.Errorf("the audit of a sign-up whose client left was written %d times, want once", audits)
+		}
+		login := fixture.seedphraseLogin(t, *created.Seedphrase)
+		if login == nil {
+			t.Fatal("the phrase in the answer does not sign in")
+		}
+		if byJwt, err := session.ParseByJwt(ctx, login.ByJwt); err != nil || byJwt.NetworkId != created.Network.NetworkId {
+			t.Fatalf("the phrase in the answer signs in to another network (%v)", err)
 		}
 	})
 }

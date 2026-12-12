@@ -4,6 +4,8 @@ import (
 	// "time"
 	"fmt"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
@@ -47,6 +49,27 @@ func NetworkCreate(
 		// duplicate-account refusals as unhandled HTTP 500 failures.
 		return nil, result.Error
 	}
+
+	// The network is committed. Each step below runs on its own context, which
+	// the request's end does not cancel, bounded as the onboarding's steps are
+	// (runPostPrimaryOnboarding), and a step that fails is logged: the sign-up
+	// is still answered with the network. Failing it here would give its
+	// idempotency key back, and a retry would make a second network, or be
+	// refused as one that exists. The model's own steps after the commit run
+	// the same way (model networkCreateCommitted).
+	networkId := result.Network.NetworkId
+	postCommit := func(step string, do func(postSession *session.ClientSession)) (failed bool) {
+		runPostPrimaryOnboarding(clientSession, func(postSession *session.ClientSession) {
+			server.HandleError(func() {
+				do(postSession)
+			}, func(err error) {
+				failed = true
+				glog.Errorf("[network]create %s: %s failed after the network committed: %s\n", networkId, step, err)
+			})
+		})
+		return
+	}
+
 	// what the sign-up reported, before the enrollment that places E1 from it
 	recordNetworkCreateMailContextPostPrimary(result, &networkCreate, clientSession)
 	// where the sign-up came from (network_acquisition.go)
@@ -58,14 +81,18 @@ func NetworkCreate(
 	// own data-only balance beside it. The owner, 2026-11-11: "sign up codes
 	// should still get daily free data. all accounts should get the daily free
 	// data." The daily run (RefreshFreeTransferBalances) grants it again.
-	AddRefreshTransferBalance(clientSession.Ctx, result.Network.NetworkId)
+	postCommit("the day's free data", func(postSession *session.ClientSession) {
+		AddRefreshTransferBalance(postSession.Ctx, networkId)
+	})
 
 	if networkCreate.ReferralCode != nil {
-		model.CreateNetworkReferral(
-			clientSession.Ctx,
-			result.Network.NetworkId,
-			*networkCreate.ReferralCode,
-		)
+		postCommit("the referral", func(postSession *session.ClientSession) {
+			model.CreateNetworkReferral(
+				postSession.Ctx,
+				networkId,
+				*networkCreate.ReferralCode,
+			)
+		})
 
 		// note: should we check if the network subscribes before applying points?
 		// if networkReferral != nil {
@@ -83,7 +110,9 @@ func NetworkCreate(
 	// sign-up's own referral code linked one above (mmm/GIFTOFPRIVACY.md §6).
 	// The refresh above granted its first cycle's data: a gift year is a
 	// supporter renewal.
-	model.FinishGiftRedemption(clientSession.Ctx, result.GiftRedemption)
+	postCommit("the gift's redemption", func(postSession *session.ClientSession) {
+		model.FinishGiftRedemption(postSession.Ctx, result.GiftRedemption)
+	})
 
 	verifyUseNumeric := false
 
@@ -95,56 +124,71 @@ func NetworkCreate(
 	// network now, whichever branch below runs, so a verification-pending
 	// sign-up keeps its choice until AuthVerify completes it.
 	productUpdates := ProductUpdatesFromCreateArgs(&networkCreate)
-	if result.Network != nil {
-		model.AccountPreferencesSetForNetwork(clientSession.Ctx, result.Network.NetworkId, productUpdates)
+	postCommit("the product updates choice", func(postSession *session.ClientSession) {
+		model.AccountPreferencesSetForNetwork(postSession.Ctx, networkId, productUpdates)
 		// the consent evidence: whether this sign-up's form showed the switch
 		// (the request carried the field) or an older client never did
 		source := onboarding.ConsentSourceSignupDefault
 		if networkCreate.ProductUpdates != nil {
 			source = onboarding.ConsentSourceSignupSwitch
 		}
-		model.SetNetworkProductUpdatesSource(clientSession.Ctx, result.Network.NetworkId, source, server.NowUtc())
-		WriteServerEvent(clientSession, result.Network.NetworkId, model.EventSignupOptoutChanged, map[string]any{
+		model.SetNetworkProductUpdatesSource(postSession.Ctx, networkId, source, server.NowUtc())
+		WriteServerEvent(postSession, networkId, model.EventSignupOptoutChanged, map[string]any{
 			"product_updates": productUpdates,
 		}, "")
-	}
+	})
 
 	// if verification required, send it
 	if result.VerificationRequired != nil {
 		// why no code was sent goes back to the client; it used to be dropped
-		result.VerificationRequired.SendError = sendVerification(
-			result.VerificationRequired.UserAuth,
-			verifyUseNumeric,
-			// the sign-up set the password
-			result.VerificationRequired.PasswordUserId,
-			clientSession,
-			authVerifySendResult,
-		)
+		failed := postCommit("the verification code", func(postSession *session.ClientSession) {
+			result.VerificationRequired.SendError = sendVerification(
+				result.VerificationRequired.UserAuth,
+				verifyUseNumeric,
+				// the sign-up set the password
+				result.VerificationRequired.PasswordUserId,
+				postSession,
+				authVerifySendResult,
+			)
+		})
+		if failed {
+			// answered as a code that was not sent, which the client asks for
+			// again
+			result.VerificationRequired.SendError = &AuthVerifySendError{
+				Code:    model.AuthVerifySendErrorCodeSendFailed,
+				Message: verifySendFailedMessage,
+			}
+		}
 	} else {
 
 		if result.UserAuth != nil && !result.SuppressAccountMessages {
-			awsMessageSender := GetAWSMessageSender()
-			awsMessageSender.SendAccountMessageTemplate(
-				*result.UserAuth,
-				&NetworkWelcomeTemplate{},
-			)
+			postCommit("the welcome message", func(postSession *session.ClientSession) {
+				awsMessageSender := GetAWSMessageSender()
+				awsMessageSender.SendAccountMessageTemplate(
+					*result.UserAuth,
+					&NetworkWelcomeTemplate{},
+				)
+			})
 		}
 
 		// the product-updates sync mirrors the account's email logins to the
 		// lists (SyncProductUpdatesForUser). A new account without one, a
 		// wallet or seed-phrase sign-up, has nothing to mirror: its preference
 		// is written above, and a product-updates address it confirms later
-		// queues its own sync.
-		if networkCreateHasEmailLogin(result) {
-			byJwt, err := session.ParseByJwt(clientSession.Ctx, *(result.Network.ByJwt))
-			if err == nil {
-				AccountPreferencesSet(
-					&model.AccountPreferencesSetArgs{
-						ProductUpdates: productUpdates,
-					},
-					clientSession.WithByJwt(byJwt),
-				)
-			}
+		// queues its own sync. A sign-up whose token's mint failed has no
+		// session to sync with.
+		if networkCreateHasEmailLogin(result) && result.Network.ByJwt != nil {
+			postCommit("the product updates sync", func(postSession *session.ClientSession) {
+				byJwt, err := session.ParseByJwt(postSession.Ctx, *(result.Network.ByJwt))
+				if err == nil {
+					AccountPreferencesSet(
+						&model.AccountPreferencesSetArgs{
+							ProductUpdates: productUpdates,
+						},
+						postSession.WithByJwt(byJwt),
+					)
+				}
+			})
 		}
 
 	}
