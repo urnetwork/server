@@ -293,21 +293,24 @@ func replaceKeptExtenderBlockReportCountries(ctx context.Context, since time.Tim
 				reportTime  time.Time
 			}
 			reports := []*keptReport{}
+			// RETURNING reads a row as updated, so the country kept is read
+			// before the update clears it
 			result, err := tx.Query(
 				ctx,
 				`
+					WITH kept AS (
+						SELECT report_id, extender_id, client_id, country_code, report_time
+						FROM network_extender_block_report
+						WHERE country_code != '' AND $1 < report_id
+						ORDER BY report_id
+						LIMIT $2
+						FOR UPDATE
+					)
 					UPDATE network_extender_block_report
 					SET country_code = ''
-					WHERE
-						report_id IN (
-							SELECT report_id
-							FROM network_extender_block_report
-							WHERE country_code != '' AND $1 < report_id
-							ORDER BY report_id
-							LIMIT $2
-						) AND
-						country_code != ''
-					RETURNING report_id, extender_id, client_id, country_code, report_time
+					FROM kept
+					WHERE network_extender_block_report.report_id = kept.report_id
+					RETURNING kept.report_id, kept.extender_id, kept.client_id, kept.country_code, kept.report_time
 				`,
 				lastReportId,
 				replaceKeptExtenderCountriesBatchSize,
