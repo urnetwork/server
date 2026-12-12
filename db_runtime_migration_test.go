@@ -74,12 +74,15 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
 // the release before is gone. Then the unique exits' second key, 1057
 // (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
-// allocator and sweeper read. Binaries require the full head 1057.
-// Pinned to this list: whoever appends migration 1058 updates this test, and
+// allocator and sweeper read, and the verify egress keys per scoring window,
+// 1058 (db_verify_egress_epoch_key_schema.go), which the trail sweep empties
+// whether or not the keys are switched on. Binaries require the full head
+// 1058.
+// Pinned to this list: whoever appends migration 1059 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1057 || required != 1057 {
-		t.Fatalf("%d migrations require head %d, want 1057 requiring 1057", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1058 || required != 1058 {
+		t.Fatalf("%d migrations require head %d, want 1058 requiring 1058", count, required)
 	}
 }
 

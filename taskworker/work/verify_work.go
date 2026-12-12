@@ -146,11 +146,16 @@ func SweepVerifyTrails(
 			HandedBack: sweepVerifyTrails != nil && verifyChainHandsBack(sweepVerifyTrails.ConfigStamp, "verify_sweep_trails"),
 		}, nil
 	}
+	now := server.NowUtc()
 	model.SweepExpiredVerifyTrails(
 		clientSession.Ctx,
-		server.NowUtc(),
+		now,
 		controller.VerifySettings(),
 	)
+	// the egress keys of windows past their grace (keys-and-ledger.md §1.4):
+	// once a key's row is gone, no hash of its window can be traced to an
+	// address
+	model.SweepVerifyEgressEpochKeys(clientSession.Ctx, now)
 	return &SweepVerifyTrailsResult{}, nil
 }
 

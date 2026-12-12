@@ -234,6 +234,12 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 			CohortSize                      *int `yaml:"cohort_size"`
 			CohortLifetimeLimit             *int `yaml:"cohort_lifetime_limit"`
 			HopLatencyFromAttributedAttempt bool `yaml:"hop_latency_from_attributed_attempt"`
+			// the per-epoch egress keys (model/verify_egress_epoch_key_model.go,
+			// keys-and-ledger.md §1.4): the settlement epoch the subnet's
+			// egress hash scheme amendment takes effect, and the scheme's id.
+			// Absent: the static egress_hash_key keys every window
+			EgressEpochKeysFromEpoch *uint64 `yaml:"egress_epoch_keys_from_epoch"`
+			EgressEpochKeySchemeId   string  `yaml:"egress_epoch_key_scheme_id"`
 		} `yaml:"settings"`
 	}
 	res.UnmarshalYaml(&conf)
@@ -245,12 +251,21 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 			panic(fmt.Errorf("verify.yml profile/policy_hash does not match st.yml"))
 		}
 	}
-	key, err := base64.StdEncoding.DecodeString(conf.EgressHashKey)
-	if err != nil || len(key) != 32 {
-		panic(fmt.Errorf("verify.yml egress_hash_key must be base64 32 bytes"))
+	v := conf.Settings
+	if v.EgressEpochKeysFromEpoch != nil && v.EgressEpochKeySchemeId == "" {
+		panic(fmt.Errorf("verify.yml egress_epoch_keys_from_epoch needs egress_epoch_key_scheme_id"))
+	}
+	// once windows have their own keys the static key may be deleted
+	// (keys-and-ledger.md §1.6): nothing hashes under it after the switch
+	var key []byte
+	var err error
+	if conf.EgressHashKey != "" || v.EgressEpochKeysFromEpoch == nil {
+		key, err = base64.StdEncoding.DecodeString(conf.EgressHashKey)
+		if err != nil || len(key) != 32 {
+			panic(fmt.Errorf("verify.yml egress_hash_key must be base64 32 bytes"))
+		}
 	}
 	s := model.DefaultVerifySettings()
-	v := conf.Settings
 	if v.StepTimeoutSeconds <= 0 || v.StepTimeoutGraceSeconds < 0 || v.TrailTtlGraceSeconds <= 0 ||
 		v.EgressTtlSeconds <= 0 || v.EgressRefreshSeconds <= 0 || v.StatsPeriodSeconds <= 0 || v.ReliabilityAMin <= 0 ||
 		v.EgressIpv4Prefix < 0 || v.EgressIpv4Prefix > 32 || v.EgressIpv6Prefix < 0 || v.EgressIpv6Prefix > 128 ||
@@ -267,6 +282,11 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 	s.ReliabilityAMin = v.ReliabilityAMin
 	s.EgressHashV4Prefix, s.EgressHashV6Prefix = v.EgressIpv4Prefix, v.EgressIpv6Prefix
 	s.EgressHashKey, s.EgressHashKeyId = append([]byte(nil), key...), v.EgressHashKeyId
+	if v.EgressEpochKeysFromEpoch != nil {
+		from := *v.EgressEpochKeysFromEpoch
+		s.EgressEpochKeysFromEpoch, s.EgressEpochKeySchemeId = &from, v.EgressEpochKeySchemeId
+		glog.Infof("[verify]egress keys per window from settlement epoch %d, scheme %s\n", from, v.EgressEpochKeySchemeId)
+	}
 	s.SoftLimitsEnabled = v.SoftGuardrailsEnabled
 	s.HopLatencyFromAttributedAttempt = v.HopLatencyFromAttributedAttempt
 	s.SeedRateHardLimit, s.ExtendRateHardLimit, s.ActiveTrailsHardLimit = v.HardSeedPerMinutePerSource, v.HardExtendPerMinutePerSource, v.HardActiveTrailsPerSource
@@ -682,8 +702,9 @@ func verifySeedWithAdmission(
 		// the seed request's source ip is the seed provider's egress ip;
 		// record its egress-IP-hash at the configured granularity (§8.1, D27).
 		// sourceIp is valid here — seedClientId resolved from it. The seed hop
-		// never scores (§7.6), so it is not pinned to the scoring window.
-		seedHopEgressHash = model.VerifyEgressIpHashWithSettings(sourceIp, settings)
+		// never scores (§7.6), so it is not pinned to the scoring window; it
+		// is keyed with the window in effect, as every published hash is
+		seedHopEgressHash = model.VerifyEgressIpHashNow(ctx, sourceIp, settings)
 	} else {
 		// synthetic: never touches a real provider (§9). deterministic per
 		// source ip (V2) so repeated identical seeds return a STABLE trail[0],
@@ -1293,11 +1314,16 @@ type PublicVerifyStatsRow struct {
 }
 
 type GetVerifyStatsResult struct {
-	Schema          string                  `json:"schema"`
-	Profile         string                  `json:"profile"`
-	PolicyHash      string                  `json:"policy_hash"`
-	EgressHashKeyId string                  `json:"egress_hash_key_id"`
-	Rows            []*PublicVerifyStatsRow `json:"rows"`
+	Schema          string `json:"schema"`
+	Profile         string `json:"profile"`
+	PolicyHash      string `json:"policy_hash"`
+	EgressHashKeyId string `json:"egress_hash_key_id"`
+	// the egress hash scheme in effect once the window in effect is keyed
+	// with its own key (keys-and-ledger.md §1.4-1.5): the scheme the
+	// subnet's amendment names, which keys each settlement epoch's hashes
+	// with a key of its own. Absent before.
+	EgressHashSchemeId string                  `json:"egress_hash_scheme_id,omitempty"`
+	Rows               []*PublicVerifyStatsRow `json:"rows"`
 }
 
 type PublicVerifyProofRow struct {
@@ -1358,7 +1384,11 @@ func GetVerifyStats(args *GetVerifyEvidenceArgs, clientSession *session.ClientSe
 		return nil, err
 	}
 	settings := verifySettings()
-	result := &GetVerifyStatsResult{Schema: "urnetwork-verify-stats-index-v1", EgressHashKeyId: settings.EgressHashKeyId}
+	result := &GetVerifyStatsResult{
+		Schema:             "urnetwork-verify-stats-index-v1",
+		EgressHashKeyId:    settings.EgressHashKeyId,
+		EgressHashSchemeId: model.VerifyEgressHashSchemeIdNow(clientSession.Ctx, settings),
+	}
 	if cfg := stConfig(); cfg != nil {
 		result.Profile = cfg.Profile
 		result.PolicyHash = fmt.Sprintf("0x%x", cfg.PolicyHash)
