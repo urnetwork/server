@@ -252,7 +252,10 @@ type ExtenderActivateSettings struct {
 	// replaces it, so an extender already counted activates that family
 	// again, and one that adds its other family takes room for one more. Past
 	// it an activation whose tcp path failed or was not offered is refused
-	// before the webrtc test runs, and its refusal names the cap. A safety
+	// before the webrtc test runs, and its refusal names the cap; one that
+	// found room is refused unstored if other activations took the room
+	// while it probed, since its store counts again under the cap's lock
+	// (model.ActivateNetworkExtenderWithinWebRtcOnlyRoom). A safety
 	// limit against runaway load, not a target (owner, 2026-11-16: as many
 	// extenders as possible; 2026-11-29: count addresses, 4,000): every such
 	// address costs each uptime pass a relayed offer and an ICE join, and a
@@ -1896,7 +1899,11 @@ func (self *extenderActivateService) activate(
 
 	var record *protocol.ExtenderRecord
 	var expireTime time.Time
-	activated := model.ActivateNetworkExtender(
+	// the operator's cap on addresses accepted on webrtc without tcp, asked
+	// again where such an address is stored, under the cap's lock: another
+	// activation may have taken the cap's last place while this one probed
+	maxWebRtcOnlyAddresses := settings.MaxWebRtcOnlyAddresses
+	activated, webRtcOnlyRoomErr := model.ActivateNetworkExtenderWithinWebRtcOnlyRoom(
 		clientSession.Ctx,
 		(&model.NetworkExtenderActivation{
 			NetworkId:   clientSession.ByJwt.NetworkId,
@@ -1934,6 +1941,9 @@ func (self *extenderActivateService) activate(
 			// holds the key (phase 14b)
 			RealityPublicKey: realityPublicKey,
 		}).WithLocation(activationLocation),
+		func(count int) error {
+			return extenderWebRtcOnlyRoom(maxWebRtcOnlyAddresses, count)
+		},
 		func(
 			extender *model.NetworkExtender,
 			addresses []*model.NetworkExtenderAddress,
@@ -1954,6 +1964,17 @@ func (self *extenderActivateService) activate(
 			return message, nil
 		},
 	)
+	if webRtcOnlyRoomErr != nil {
+		// the cap's refusal, counted where the cap refuses a webrtc test
+		// untried; the test passed, and nothing was stored
+		stage = extenderActivationStageWebRtc
+		stageOutcome = extenderActivationOutcomeCap
+		return refuse(fmt.Sprintf(
+			"the %s carrier passed, and the address was not stored: %s",
+			connect.ExtenderCarrierWebRtc,
+			webRtcOnlyRoomErr,
+		))
+	}
 	if activated == nil || record == nil {
 		// the store refuses a key another network holds, which another
 		// network may have activated while this one probed

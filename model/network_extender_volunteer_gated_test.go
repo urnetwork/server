@@ -237,8 +237,8 @@ func TestVolunteerGatedLeavesTheDurablePolicyAlone(t *testing.T) {
 // Root cause guarded: two families of one new key that decide apart, one on a
 // fresh address and one on a published one, must never leave a key that is
 // both queued for the mesh and gated. The decision and the upsert are one
-// repeatable read transaction, so the later of the two conflicts, runs again
-// and keeps the tier the first stored.
+// transaction under the key's lock, so the later of the two waits for the
+// first, decides over the row it stored, and keeps its tier.
 func TestVolunteerGatedConcurrentFamiliesNeverGateAPublishedKey(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

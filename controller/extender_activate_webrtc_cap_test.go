@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -327,5 +328,140 @@ func TestExtenderActivateCountsTheWebRtcCapInAddresses(t *testing.T) {
 		connect.AssertEqual(t, webRtcDials, 2)
 		connect.AssertEqual(t, capRefusals("ipv4"), float64(1))
 		connect.AssertEqual(t, model.CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, nil, 0), 3)
+	})
+}
+
+// Two activations of two different keys, whose tcp paths fail, sent together
+// with room for one more address on webrtc without tcp: both find the room
+// before either stores, and both pass the webrtc test (held here until both
+// have asked the cap). Root cause: the cap was asked only before the webrtc
+// test, so both stored, one address past the cap; two activations of one key
+// on one family replace one address and could not pass it. Observable: one is
+// activated; the other is refused unstored, naming the cap and that its
+// webrtc test passed, counted at the webrtc stage as the cap; the addresses
+// on webrtc without tcp are at the cap.
+func TestExtenderActivationsOfTwoKeysSentTogetherKeepTheWebRtcCap(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installTestExtenderConfig(t, nil)
+
+		settings := DefaultExtenderActivateSettings()
+		settings.MaxWebRtcOnlyAddresses = 3
+		metrics := newExtenderActivationMetrics(prometheus.NewRegistry())
+		settings.metrics = metrics
+		service := newExtenderActivateService(settings)
+
+		// every tcp path fails, as behind nat; each webrtc test, which runs
+		// after its activation asked the cap, waits until both have arrived
+		arrived := make(chan struct{}, 2)
+		release := make(chan struct{})
+		service.testProbes = func(clientIp netip.Addr, ipVersion int) *extenderActivationProbes {
+			probes := testFakeExtenderProbes(errors.New("connection refused"))(clientIp, ipVersion)
+			probes.webRtc = func(ctx context.Context) (string, error) {
+				arrived <- struct{}{}
+				select {
+				case <-release:
+					return netip.AddrPortFrom(clientIp, 443).String(), nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			// no webRtcOnlyRoom: the activation reads the operator's real cap
+			return probes
+		}
+
+		// another network's extender on both families: room for one more
+		baseTime := server.NowUtc().Add(-time.Hour)
+		model.Testing_CreateNetworkExtender(
+			ctx,
+			&model.NetworkExtender{
+				ExtenderId:  server.NewId(),
+				NetworkId:   server.NewId(),
+				ClientId:    server.NewId(),
+				PublicKey:   []byte("extender-public-key-webrtc-cap-race"),
+				CreateTime:  baseTime,
+				TcpPort:     443,
+				UdpPort:     443,
+				DnsPort:     53,
+				DnsTld:      connect.DefaultExtenderDnsTld,
+				CountryCode: "US",
+				Active:      true,
+			},
+			[]*model.NetworkExtenderAddress{
+				{
+					IpVersion:    4,
+					Ip:           netip.MustParseAddr("192.0.2.90"),
+					Carriers:     []string{connect.ExtenderCarrierWebRtc},
+					ActivateTime: baseTime,
+					Active:       true,
+				},
+				{
+					IpVersion:    6,
+					Ip:           netip.MustParseAddr("2001:db8:90::1"),
+					Carriers:     []string{connect.ExtenderCarrierWebRtc},
+					ActivateTime: baseTime,
+					Active:       true,
+				},
+			},
+		)
+
+		account := newTestExtenderAccount(ctx)
+		hosts := []*testExtenderHost{account.newHost(t, ctx), account.newHost(t, ctx)}
+		clientIps := []string{"198.51.100.90", "198.51.100.91"}
+		results := make([]*ExtenderActivateResult, len(hosts))
+		raised := make([]any, len(hosts))
+		var activations sync.WaitGroup
+		for i, host := range hosts {
+			activations.Add(1)
+			go func() {
+				defer activations.Done()
+				raised[i] = server.HandleError(func() {
+					args := host.activateArgs()
+					args.Carriers = []string{connect.ExtenderCarrierTcp, connect.ExtenderCarrierWebRtc}
+					result, err := service.activate(args, host.session(ctx, clientIps[i]))
+					if err != nil {
+						panic(err)
+					}
+					results[i] = result
+				})
+			}()
+		}
+		for range hosts {
+			select {
+			case <-arrived:
+			case <-time.After(time.Minute):
+				close(release)
+				activations.Wait()
+				t.Fatalf("both activations did not reach their webrtc tests: %v", raised)
+			}
+		}
+		close(release)
+		activations.Wait()
+
+		activated := 0
+		for i, result := range results {
+			if raised[i] != nil || result == nil {
+				t.Fatalf("activation %d raised: %v", i, raised[i])
+			}
+			if result.Activated {
+				activated += 1
+				continue
+			}
+			for _, want := range []string{
+				"the webrtc carrier passed, and the address was not stored: ",
+				ErrExtenderWebRtcOnlyCap.Error(),
+				"(3 addresses accepted, the cap is 3 addresses)",
+			} {
+				if !strings.Contains(result.Error, want) {
+					t.Fatalf("activation %d: refusal = %q, want it to name %q", i, result.Error, want)
+				}
+			}
+		}
+		connect.AssertEqual(t, activated, 1)
+		connect.AssertEqual(t, model.CountActiveWebRtcOnlyNetworkExtenderAddresses(ctx, nil, 0), 3)
+		connect.AssertEqual(t, testutil.ToFloat64(metrics.activations.WithLabelValues(connect.ExtenderCarrierWebRtc, extenderActivationOutcomeCap, "ipv4")), float64(1))
+		connect.AssertEqual(t, testutil.ToFloat64(metrics.activations.WithLabelValues(extenderActivationStageStore, extenderActivationOutcomeActivated, "ipv4")), float64(1))
 	})
 }

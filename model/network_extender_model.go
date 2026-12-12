@@ -498,36 +498,60 @@ func CountActiveWebRtcOnlyNetworkExtenderAddresses(
 ) int {
 	count := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT COUNT(*)
-			FROM network_extender
-			INNER JOIN network_extender_address ON
-				network_extender_address.extender_id = network_extender.extender_id AND
-				network_extender_address.active
-			WHERE
-				network_extender.active AND
-				network_extender_address.carriers ~ $1 AND
-				network_extender_address.carriers !~ $2 AND
-				(
-					$3::bytea IS NULL OR
-					network_extender.public_key != $3::bytea OR
-					network_extender_address.ip_version != $4::int
-				)
-			`,
-			extenderWebRtcCarriersPattern,
-			extenderTcpCarriersPattern,
-			excludePublicKey,
-			excludeIpVersion,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&count))
-			}
-		})
+		count = countActiveWebRtcOnlyNetworkExtenderAddressesInConn(ctx, conn, excludePublicKey, excludeIpVersion)
 	})
 	return count
+}
+
+// CountActiveWebRtcOnlyNetworkExtenderAddresses on the caller's connection or
+// in its transaction.
+func countActiveWebRtcOnlyNetworkExtenderAddressesInConn(
+	ctx context.Context,
+	query server.PgCanQuery,
+	excludePublicKey []byte,
+	excludeIpVersion int,
+) int {
+	count := 0
+	result, err := query.Query(
+		ctx,
+		`
+		SELECT COUNT(*)
+		FROM network_extender
+		INNER JOIN network_extender_address ON
+			network_extender_address.extender_id = network_extender.extender_id AND
+			network_extender_address.active
+		WHERE
+			network_extender.active AND
+			network_extender_address.carriers ~ $1 AND
+			network_extender_address.carriers !~ $2 AND
+			(
+				$3::bytea IS NULL OR
+				network_extender.public_key != $3::bytea OR
+				network_extender_address.ip_version != $4::int
+			)
+		`,
+		extenderWebRtcCarriersPattern,
+		extenderTcpCarriersPattern,
+		excludePublicKey,
+		excludeIpVersion,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&count))
+		}
+	})
+	return count
+}
+
+// The lock of the operator's cap on addresses accepted on the webrtc carrier
+// without tcp (ActivateNetworkExtenderWithinWebRtcOnlyRoom): one for the
+// deployment, since the cap counts the addresses of every network.
+const networkExtenderWebRtcOnlyCapLockKey = "network-extender-webrtc-only-cap/v1"
+
+// The lock the activations of one identity key take turns on
+// (ActivateNetworkExtenderWithinWebRtcOnlyRoom).
+func networkExtenderActivationLockKey(publicKey []byte) string {
+	return fmt.Sprintf("network-extender-activation/v1:%x", publicKey)
 }
 
 // The inverse, tolerant of the empty column an address with no carrier would
@@ -782,7 +806,17 @@ func insertNetworkExtenderPublishInTx(
 //
 // Everything is one transaction: the upserts, the signature over what they
 // wrote, and the publish row. A caller that signed outside it could publish an
-// address set that was never stored.
+// address set that was never stored. The transaction reads committed rows,
+// which the cap's count needs (ActivateNetworkExtenderWithinWebRtcOnlyRoom): a
+// repeatable read count keeps the snapshot of before its wait for the cap's
+// lock. The activations of one key take turns on the key's lock, which the
+// transaction takes first, so the later reads what the first stored before it
+// decides anything (the volunteer tier, volunteerGatedTierInTx). The upserts
+// lock the rows they write before the store reads them, and an extender's
+// other writers lock its row first (lockNetworkExtenderInTx) or write one
+// address row, which the address upsert waits for, so the store reads what
+// the writer it waited for committed, as the rerun after a repeatable read
+// serialization failure read it.
 //
 // A re-activation of an address that is still active on the same ip keeps its
 // consecutive probe failures (C3). Passing the activation probe is not passing
@@ -796,17 +830,66 @@ func ActivateNetworkExtender(
 	activation *NetworkExtenderActivation,
 	signRecord NetworkExtenderRecordSigner,
 ) *NetworkExtenderWithAddresses {
-	var activated *NetworkExtenderWithAddresses
+	activated, _ := ActivateNetworkExtenderWithinWebRtcOnlyRoom(ctx, activation, nil, signRecord)
+	return activated
+}
 
+// ActivateNetworkExtender within the operator's room for addresses accepted on
+// the webrtc carrier without tcp (connect/EXTENDER.md S8). When the address
+// the activation stores is one (ExtenderAddressWebRtcOnly), the store first
+// takes the cap's lock, before any row, counts those addresses with the one
+// this activation replaces left out (CountActiveWebRtcOnlyNetworkExtenderAddresses),
+// and asks webRtcOnlyRoom about the count: its error stores nothing and is
+// returned. A nil webRtcOnlyRoom asks nothing.
+//
+// The caller asks the cap before its webrtc test, so a full cap refuses
+// without a probe, and asks again here, where the address is stored: two
+// activations of different keys that both found the cap's last place before
+// either stored used to both store, one past the cap. The stores of such
+// addresses take the cap's lock one at a time, each counting what the one
+// before it stored. Each lock's wait is bounded by the main pool's lock bound
+// (server.PgLockTimeout, 2 s); a wait past it raises out of the store with
+// nothing written. The locks are taken in one order: the key's, then the
+// cap's, then the extender's own rows in their order (lockNetworkExtenderInTx).
+// A waiter for the key's lock holds nothing, a waiter for the cap's holds only
+// its own key's, which no holder of the cap's waits for, and no other writer
+// takes either, so the locks add no cycle.
+func ActivateNetworkExtenderWithinWebRtcOnlyRoom(
+	ctx context.Context,
+	activation *NetworkExtenderActivation,
+	webRtcOnlyRoom func(count int) error,
+	signRecord NetworkExtenderRecordSigner,
+) (activated *NetworkExtenderWithAddresses, roomErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		activated = nil
+		roomErr = nil
 		issueTime := server.NowUtc()
+
+		// the activations of one key take turns, under the first lock this
+		// transaction takes, so each decides the tier below over the row the
+		// one before it stored: a repeatable read upsert of two activations
+		// that decided apart failed to serialize and ran again, which a read
+		// committed one does not
+		lockAccountActionBudgetsInTx(ctx, tx, []string{networkExtenderActivationLockKey(activation.PublicKey)})
+
+		if webRtcOnlyRoom != nil && ExtenderAddressWebRtcOnly(activation.Carriers) {
+			lockAccountActionBudgetsInTx(ctx, tx, []string{networkExtenderWebRtcOnlyCapLockKey})
+			roomErr = webRtcOnlyRoom(countActiveWebRtcOnlyNetworkExtenderAddressesInConn(
+				ctx,
+				tx,
+				activation.PublicKey,
+				activation.IpVersion,
+			))
+			if roomErr != nil {
+				return
+			}
+		}
 
 		// the tier the upsert writes: the policy's, or the gated tier where
 		// the volunteer share selects a key the store may gate. The decision
-		// and the upsert are one transaction at repeatable read, so two
-		// activations of one key that decide apart conflict on the upsert, and
-		// the retry decides again over the row the first stored
+		// and the upsert are one transaction under the key's lock, so two
+		// activations of one key never decide apart: the later decides over
+		// the row the first stored
 		requestedTier := activation.DirectoryTier
 		if requestedTier == connect.ExtenderDirectoryTierOpen &&
 			activation.VolunteerGated &&
@@ -1018,9 +1101,9 @@ func ActivateNetworkExtender(
 			Extender:  extender,
 			Addresses: addresses,
 		}
-	})
+	}, server.TxReadCommitted)
 
-	return activated
+	return
 }
 
 // GetNetworkExtenderKeyNetworkId returns the network an identity key is
