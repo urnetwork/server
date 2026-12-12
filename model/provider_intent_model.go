@@ -398,9 +398,10 @@ type providerIntentEvidence struct {
 }
 
 // The reliability floor applies only with enough history: missing history is
-// neutral, like the provider selection gate. The floor judges the weight of the
-// blocks in which the limit did not hold the client off; a client held off for
-// the whole window has no history to judge.
+// neutral here, though serving holds a provider until its first completed check
+// (providerReliabilityUncheckedSql). The floor judges the weight of the blocks
+// in which the limit did not hold the client off; a client held off for the
+// whole window has no history to judge.
 func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ClientCreateTime.IsZero() || now.Sub(self.ClientCreateTime) < providerIntentReliabilityHistory {
 		return true

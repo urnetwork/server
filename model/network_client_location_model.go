@@ -4111,13 +4111,19 @@ func providerEgressTestEnabledFromResource(resource *server.SimpleResource, err 
 // Bulk evidence for the shared provider decision. Publications load their own
 // cohort; request paths read through for candidates outside the cached cohort.
 type providerCountFilter struct {
-	now               time.Time
-	arinRisk          map[server.Id]bool
-	arinNonQuality    map[server.Id]bool
+	now            time.Time
+	arinRisk       map[server.Id]bool
+	arinNonQuality map[server.Id]bool
+	// under a floor, or connected without a completed check
 	reliabilityFailed map[server.Id]bool
-	healthCounts      map[server.Id]ProviderEgressHealthCounts
-	healthWindowEnd   time.Time
-	countryCodes      map[server.Id]string
+	// The connected, valid providers without a completed reliability check
+	// (providerReliabilityUncheckedSql), each also in reliabilityFailed, and
+	// whether the rule applies: some client has a witness score.
+	reliabilityUnchecked       map[server.Id]bool
+	reliabilityWitnessRequired bool
+	healthCounts               map[server.Id]ProviderEgressHealthCounts
+	healthWindowEnd            time.Time
+	countryCodes               map[server.Id]string
 	// Legacy diagnostic only; it never changes bucket admission.
 	blackholed map[server.Id]bool
 	// Security exceptions persist until later authenticated TLS from the same URL.
@@ -4140,9 +4146,11 @@ type providerCountFilter struct {
 
 // Complete means disconnected history too. The partial covering index supplies
 // only ARIN exceptions; one scan of failing scores supplies the independent
-// reliability pass. Missing scores are neutral, and missing rollups retain their
-// old scope. Rechecking every observed score against the same score table would
-// duplicate that work without changing the set of failed clients.
+// reliability pass. Missing scores are neutral here, and missing rollups retain
+// their old scope; the loaders add the connected providers without a completed
+// check (getProviderReliabilityUnchecked). Rechecking every observed score
+// against the same score table would duplicate that work without changing the
+// set of failed clients.
 func providerCountFilterCommonSql() string {
 	return providerCountFilterSql(false)
 }
@@ -4210,7 +4218,9 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 				}
 			}
 		})
+		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, nil)
 	})
+	maps.Copy(f.reliabilityFailed, f.reliabilityUnchecked)
 	return f
 }
 
@@ -6020,6 +6030,11 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
+	glog.Infof(
+		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
+		len(countFilter.reliabilityUnchecked),
+		countFilter.reliabilityWitnessRequired,
+	)
 	// SourceMap in the native census has always covered the full accepted
 	// health map, including providers outside this serving cohort. Keep that
 	// diagnostic population and its exact evidence window unchanged.

@@ -1347,8 +1347,18 @@ func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, f
 
 // Bound every input before evaluating the shared fleet policy. Without these
 // request-only relation names, hashed EXISTS alternatives can scan the fleet
-// even though the outer candidate list and returned rows are bounded.
-func providerHardExclusionsSql() string {
+// even though the outer candidate list and returned rows are bounded. With
+// witnessRequired (providerReliabilityWitnessRequiredSql, read by the caller
+// before, since these names shadow the fleet's scores), a connected provider
+// without a completed reliability check is held too
+// (providerReliabilityUncheckedSql).
+func providerHardExclusionsSql(witnessRequired bool) string {
+	uncheckedSql := ""
+	if witnessRequired {
+		uncheckedSql = `
+		UNION
+		` + providerReliabilityUncheckedSql(true)
+	}
 	return `
 		WITH client_connection_reliability_score AS MATERIALIZED (
 			SELECT client_id, lookback_index, independent_reliability_weight
@@ -1364,7 +1374,7 @@ func providerHardExclusionsSql() string {
 		)
 		SELECT client_id
 		FROM network_client_location_reliability AS provider_location
-		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)
+		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)` + uncheckedSql + `
 		UNION
 		SELECT client_id
 		FROM provider_egress_health
@@ -1446,11 +1456,16 @@ func readProviderHardExclusions(ctx context.Context, clientIds []server.Id) (map
 	if len(uniqueClientIds) == 0 {
 		return excludedClientIds, nil
 	}
-	query := providerHardExclusionsSql()
 	var returnErr error
 	// This is a safety decision, not an analytics read: do not use a replica
 	// whose lag could re-admit a provider with a newly accepted hard verdict.
 	server.Db(ctx, func(conn server.PgConn) {
+		var witnessRequired bool
+		if err := conn.QueryRow(ctx, `SELECT `+providerReliabilityWitnessRequiredSql()).Scan(&witnessRequired); err != nil {
+			returnErr = err
+			return
+		}
+		query := providerHardExclusionsSql(witnessRequired)
 		for start := 0; start < len(uniqueClientIds); start += chunkSize {
 			chunkClientIds := uniqueClientIds[start:min(start+chunkSize, len(uniqueClientIds))]
 			chunkClientIdSet := make(map[server.Id]bool, len(chunkClientIds))

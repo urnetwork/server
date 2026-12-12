@@ -19,6 +19,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -513,8 +514,8 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		return providerCountFilter{
 			now: now, healthWindowEnd: now,
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
-			reliabilityFailed: map[server.Id]bool{}, tlsAuthenticationFailed: map[server.Id]bool{},
-			zeroCarry:    map[server.Id]bool{},
+			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
+			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
 			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
@@ -544,8 +545,10 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		// return at most two rows per client, rather than fleet history.
 		const batchSize = 1024
 		query := providerCountFilterClientSql()
+		batches := [][]server.Id{}
 		for start := 0; start < len(clientIds); start += batchSize {
 			batch := clientIds[start:min(start+batchSize, len(clientIds))]
+			batches = append(batches, batch)
 			rows, err := conn.Query(ctx, query, batch)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
@@ -564,7 +567,9 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 				}
 			})
 		}
+		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, batches)
 	})
+	maps.Copy(f.reliabilityFailed, f.reliabilityUnchecked)
 	return f
 }
 
@@ -966,8 +971,13 @@ func newProviderStatus(
 			number.Minimum = minimum
 		}
 		lookback, observed := facts.lookbacks[reliabilityNumber.lookbackIndex]
+		observed = observed && facts.hasReliabilityHistory
 		switch {
-		case !facts.hasReliabilityHistory || !observed:
+		case !observed && reliabilityNumber.lookbackIndex == providerReliabilityWitnessLookbackIndex && countFilter.reliabilityWitnessRequired:
+			// serving waits for a completed check (providerReliabilityUncheckedSql)
+			number.Passes = false
+			number.Explanation = fmt.Sprintf("No reliability check of the last %s yet. This device is offered to clients once a check finds it steadily connected over the %s.", reliabilityNumber.span, reliabilityNumber.span)
+		case !observed:
 			number.Explanation = fmt.Sprintf("No reliability history for the last %s yet. Missing history doesn't count against this device.", reliabilityNumber.span)
 		case hasMinimum:
 			number.HasValue = true
