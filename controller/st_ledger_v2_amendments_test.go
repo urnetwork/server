@@ -297,8 +297,15 @@ func TestStExtenderPoolSettings(t *testing.T) {
 	if len(pool.measurementNetworkIds) != 1 || !pool.measurementNetworkIds[measurement] || len(pool.declaredNetworkIds) != 1 || !pool.declaredNetworkIds[declared] {
 		t.Fatalf("pool %+v", pool)
 	}
-	if pool, err := stExtenderPoolSettings(stAmendmentTestConfig(t, "enabled: false\n")); err != nil || len(pool.measurementNetworkIds) != 0 || len(pool.declaredNetworkIds) != 0 {
+	if pool.ZeroIneligibleColdkeysFromEpoch != nil {
+		t.Fatalf("a block without the epoch names one: %+v", pool)
+	}
+	if pool, err := stExtenderPoolSettings(stAmendmentTestConfig(t, "enabled: false\n")); err != nil || len(pool.measurementNetworkIds) != 0 || len(pool.declaredNetworkIds) != 0 || pool.ZeroIneligibleColdkeysFromEpoch != nil {
 		t.Fatalf("no block: %+v, %v", pool, err)
+	}
+	// the epoch unpaid census rows stop naming a coldkey (keys-and-ledger.md §2.1)
+	if pool, err := stExtenderPoolSettings(stAmendmentTestConfig(t, "enabled: false\nextender_pool:\n  zero_ineligible_coldkeys_from_epoch: 21\n")); err != nil || pool.ZeroIneligibleColdkeysFromEpoch == nil || *pool.ZeroIneligibleColdkeysFromEpoch != 21 {
+		t.Fatalf("the named epoch: %+v, %v", pool, err)
 	}
 	for _, document := range []string{
 		"enabled: false\nextender_pool:\n  measurement_network_ids:\n    - not-an-id\n",

@@ -24,6 +24,11 @@ package controller
 //	    - <network id>             # test traffic, left out of Z (§8.6.2)
 //	  declared_network_ids:        # networks the operator declares it controls
 //	    - <network id>             # beside durable_network_ids (E5)
+//	  zero_ineligible_coldkeys_from_epoch: <epoch>
+//	                               # from this epoch a census row the pool does
+//	                               # not pay names no coldkey; named only once
+//	                               # every validator reads "a client's nonzero
+//	                               # coldkeys agree" (keys-and-ledger.md §2.1)
 //
 // with testnet-amendments and testnet-extender-pool for the testnet profile.
 // The internal prober's network is always a measurement network.
@@ -234,6 +239,10 @@ func stLedgerV2HeldAmendments(ctx context.Context, cfg *StConfig) (*amendment.Fi
 type stExtenderPoolConfig struct {
 	MeasurementNetworkIdStrs []string `yaml:"measurement_network_ids"`
 	DeclaredNetworkIdStrs    []string `yaml:"declared_network_ids"`
+	// the first epoch whose census rows name no coldkey where the pool pays
+	// nothing (model.ExtenderEligibilityRules.ZeroIneligibleColdkeys); nil
+	// keeps every row's coldkey
+	ZeroIneligibleColdkeysFromEpoch *uint64 `yaml:"zero_ineligible_coldkeys_from_epoch"`
 
 	measurementNetworkIds map[server.Id]bool
 	declaredNetworkIds    map[server.Id]bool
