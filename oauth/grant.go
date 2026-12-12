@@ -253,7 +253,9 @@ type ExchangeCodeArgs struct {
 // transaction that redeems the code, so the code is spent with its grant or
 // not at all: an exchange that fails before its commit leaves the code
 // redeemable. An exact resend of an exchange whose answer was lost is
-// answered with that answer (code_replay.go).
+// answered with that answer; any other presentation that proves what the
+// redeeming exchange proved is a second use of the code, and revokes the
+// refresh tokens the code issued (code_replay.go).
 func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, error) {
 	resource := ""
 	if args.Resource != "" {
@@ -289,8 +291,9 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 			args.CodeVerifier,
 			resource,
 			args.ClientAuthenticated,
-			func(code *AuthorizationCode) error {
-				response, issueErr = issueTokensInTx(ctx, tx, &issueTokensArgs{
+			func(code *AuthorizationCode) (*server.Id, error) {
+				var refreshFamilyId *server.Id
+				response, refreshFamilyId, issueErr = issueTokensInTx(ctx, tx, &issueTokensArgs{
 					ClientId:   code.ClientId,
 					UserId:     code.UserId,
 					NetworkId:  code.NetworkId,
@@ -302,15 +305,19 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 					Nonce:      code.Nonce,
 					NewRefresh: true,
 				})
-				return issueErr
+				return refreshFamilyId, issueErr
 			},
 		)
 	})
 	if issueErr != nil {
 		return nil, issueErr
 	}
-	if redemption != nil && replay.find(ctx, redemption) {
-		return replay.replayedResponse(), nil
+	if redemption != nil {
+		// the replay is asked first, so an exact resend is never revoked
+		if replay.find(ctx, redemption) {
+			return replay.replayedResponse(), nil
+		}
+		replay.revoke(ctx, redemption)
 	}
 	if redeemErr != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, redeemErr)
@@ -409,26 +416,30 @@ func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, er
 	return response, nil
 }
 
-// Issues a grant's tokens as issueTokens does, in the caller's transaction.
-// An error writes nothing.
-func issueTokensInTx(ctx context.Context, tx server.PgTx, args *issueTokensArgs) (*TokenResponse, error) {
+// Issues a grant's tokens as issueTokens does, in the caller's transaction,
+// and returns the family of the refresh token it issued, nil for none. An
+// error writes nothing.
+func issueTokensInTx(ctx context.Context, tx server.PgTx, args *issueTokensArgs) (*TokenResponse, *server.Id, error) {
 	response, err := mintTokens(args, func() string {
 		return networkNameForNetworkInTx(ctx, tx, args.NetworkId)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// last, so an error before it writes nothing
+	var refreshFamilyId *server.Id
 	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
-		refreshToken, err := createRefreshTokenInTx(ctx, tx, args.refreshToken())
+		refreshToken := args.refreshToken()
+		refreshTokenStr, err := createRefreshTokenInTx(ctx, tx, refreshToken)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		response.RefreshToken = refreshToken
+		response.RefreshToken = refreshTokenStr
+		refreshFamilyId = &refreshToken.FamilyId
 	}
 
-	return response, nil
+	return response, refreshFamilyId, nil
 }
 
 // The refresh token a grant's tokens include, before its family is made.

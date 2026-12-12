@@ -178,8 +178,11 @@ func TestCodeExchangeResentAfterALostAnswerGetsItsTokens(t *testing.T) {
 // A presentation of a redeemed code that differs from the redeeming request
 // is not its resend: another verifier, another registered client, another
 // redirect uri, the resource named otherwise or not at all, another network,
-// or an unknown address. Each is refused with invalid_grant and changes
-// nothing: the client's exact resend after it is still answered.
+// or an unknown address. Each is refused with invalid_grant. One that proves
+// less than the redeeming request did changes nothing, and the client's exact
+// resend after it is still answered; one that proves as much is a second use
+// of the code, which revokes its grant (code_reuse_db_test.go), so the resend
+// after it is refused too.
 func TestCodeExchangeReplayNeedsTheSameRequest(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -191,6 +194,8 @@ func TestCodeExchangeReplayNeedsTheSameRequest(t *testing.T) {
 			presentation string
 			change       func(form url.Values)
 			remoteAddr   string
+			// the same client, redirect uri and resource, with the verifier
+			provesAsMuch bool
 		}{
 			{
 				presentation: "another verifier",
@@ -211,26 +216,31 @@ func TestCodeExchangeReplayNeedsTheSameRequest(t *testing.T) {
 				presentation: "the resource named otherwise",
 				change:       func(form url.Values) { form.Set("resource", testResource+"/") },
 				remoteAddr:   "203.0.113.10:40001",
+				provesAsMuch: true,
 			},
 			{
 				presentation: "no resource",
 				change:       func(form url.Values) { form.Del("resource") },
 				remoteAddr:   "203.0.113.10:40001",
+				provesAsMuch: true,
 			},
 			{
 				presentation: "another ipv4 network",
 				change:       func(form url.Values) {},
 				remoteAddr:   "203.0.113.20:40001",
+				provesAsMuch: true,
 			},
 			{
 				presentation: "an ipv6 network",
 				change:       func(form url.Values) {},
 				remoteAddr:   "[2001:db8::10]:40001",
+				provesAsMuch: true,
 			},
 			{
 				presentation: "an unknown address",
 				change:       func(form url.Values) {},
 				remoteAddr:   "unknown",
+				provesAsMuch: true,
 			},
 		} {
 			_, _, form := testCodeExchangeGrant(t, ctx, testCodeExchangeScopes())
@@ -240,7 +250,12 @@ func TestCodeExchangeReplayNeedsTheSameRequest(t *testing.T) {
 			c.change(other)
 			requireTestInvalidGrant(t, testPostCode(ctx, other, c.remoteAddr), "a presentation with "+c.presentation)
 
-			requireTestResendAnswered(t, testPostCode(ctx, form, "203.0.113.10:40002"), first)
+			resent := testPostCode(ctx, form, "203.0.113.10:40002")
+			if c.provesAsMuch {
+				requireTestInvalidGrant(t, resent, "the client's resend after a presentation with "+c.presentation)
+			} else {
+				requireTestResendAnswered(t, resent, first)
+			}
 		}
 	})
 }

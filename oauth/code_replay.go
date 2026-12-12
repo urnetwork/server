@@ -1,6 +1,7 @@
 package oauth
 
-// An exact resend of a code exchange is answered with the exchange's answer.
+// An exact resend of a code exchange is answered with the exchange's answer,
+// and any other second use of the code revokes what the code issued.
 //
 // An authorization code is single use: rfc 6749 4.1.2 and oauth 2.1 refuse a
 // second redemption, since a code presented twice may have leaked. So when the
@@ -29,22 +30,42 @@ package oauth
 //     one, unused and unrevoked. Once the client uses or revokes that token,
 //     the code is never answered again.
 //
-// Any other presentation of a redeemed code is refused with invalid_grant and
-// changes nothing, as before: nothing the code issued is revoked by it. A
-// request whose address is unknown is never an exact resend.
+// A request whose address is unknown is never an exact resend.
+//
+// A second use of the code revokes the refresh family the redeeming exchange
+// issued, as rfc 6749 4.1.2 and oauth 2.1 ask of a code used twice. A second
+// use is a presentation of the redeemed code that proves what the redeeming
+// request proved (the same client, redirect uri and resource, the code's pkce
+// verifier or, for a code minted without a challenge, its confidential
+// client's secret, under the account's current credentials) and is not
+// answered as an exact resend: from another network, after the window, after
+// the refresh token was used, or naming the resource otherwise. It is refused
+// with invalid_grant. The replay is asked first, so an exact resend is never
+// revoked. A presentation that does not prove as much (another client,
+// redirect uri or resource, a wrong verifier, no client authentication) is
+// refused, as before, and revokes nothing: a code taken without its verifier
+// cannot end the client's grant. A code whose exchange issued no refresh token
+// has nothing to revoke; its access token expires within the hour.
+//
+// A replay and a revocation of one code can run at once. The replay checks
+// that the answer's refresh token is live after it opens the answer, so it
+// either finds the family revoked and is refused, or answers first and the
+// revocation then revokes the token it answered. Either way the family ends
+// revoked, and nothing issued from the code stays live.
 //
 // Why the single use rule still protects the code. The checks a redemption
 // makes (the client, the redirect uri, the resource, the pkce verifier) are
-// made of a redeemed code's presentation too, before a replay is considered,
-// so a code taken from the front channel (a redirect, a log, a referrer)
-// without its verifier is refused exactly as before. A presenter that holds
-// the verifier as well, which is the client itself or whatever has
-// compromised it, gets a replay only from the client's own network, within
-// the window, while the client has not used the refresh token, and then gets
-// the tokens the client already holds, never new ones: it could have had them
-// by being first. Both then hold one grant, whose refresh token rotates under
-// reuse detection (RotateRefreshToken) as any copied refresh token does. From
-// another network such a presenter is refused, as before.
+// made of a redeemed code's presentation too, before a replay or a
+// revocation is considered, so a code taken from the front channel (a
+// redirect, a log, a referrer) without its verifier is refused exactly as
+// before. A presenter that holds the verifier as well, which is the client
+// itself or whatever has compromised it, gets a replay only from the client's
+// own network, within the window, while the client has not used the refresh
+// token, and then gets the tokens the client already holds, never new ones:
+// it could have had them by being first. Both then hold one grant, whose
+// refresh token rotates under reuse detection (RotateRefreshToken) as any
+// copied refresh token does. From anywhere else its presentation revokes the
+// grant, the client's copy included.
 //
 // The answer is kept in Redis for the window, at a place named by a one-way
 // digest of the code, sealed under a key derived from the code and the
@@ -98,6 +119,10 @@ type CodeReplaySettings struct {
 	PendingPollMaxInterval time.Duration
 	// Bounds each call to Redis.
 	StoreTimeout time.Duration
+	// Bounds the revocation a second use of a code makes, which runs to its
+	// end even when the request that made it ends. Non-positive runs it on
+	// the request's own context instead.
+	RevokeTimeout time.Duration
 }
 
 // A new instance on every call.
@@ -113,6 +138,8 @@ func DefaultCodeReplaySettings() *CodeReplaySettings {
 		PendingPollInterval:    10 * time.Millisecond,
 		PendingPollMaxInterval: 200 * time.Millisecond,
 		StoreTimeout:           1 * time.Second,
+		// one update of the family's rows, found by an indexed column
+		RevokeTimeout: 10 * time.Second,
 	}
 }
 
@@ -141,13 +168,22 @@ func Testing_WithCodeReplay(ctx context.Context, settings *CodeReplaySettings, o
 	})
 }
 
+type codeReplayLiveCheckTestKey struct{}
+
+// Returns ctx whose resends of a code exchange run beforeLiveCheck once they
+// have opened the exchange's answer, before they check that its refresh token
+// is live.
+func Testing_WithCodeReplayLiveCheck(ctx context.Context, beforeLiveCheck func()) context.Context {
+	return context.WithValue(ctx, codeReplayLiveCheckTestKey{}, beforeLiveCheck)
+}
+
 var codeReplayCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork", Subsystem: "oauth", Name: "code_replays_total",
-	Help: "The replay of authorization code exchanges to exact resends (oauth/code_replay.go), by outcome: kept and keep_failed, an exchange's answer kept for its resends or not; replayed, a redeemed code presented again by an exact resend of the redeeming request, answered with its answer; refused, a presentation that would have redeemed the code but was not an exact resend, refused with invalid_grant.",
+	Help: "The replay of authorization code exchanges to exact resends, and the revocation of a code used twice (oauth/code_replay.go), by outcome: kept and keep_failed, an exchange's answer kept for its resends or not; replayed, a redeemed code presented again by an exact resend of the redeeming request, answered with its answer; revoked, a presentation that proved what the redeeming request proved but was not an exact resend, refused with invalid_grant, which revoked the refresh family the code issued; refused, one such presentation of a code that issued no refresh family, refused with invalid_grant and revoking nothing.",
 }, []string{"outcome"})
 
 func init() {
-	for _, outcome := range []string{"kept", "keep_failed", "replayed", "refused"} {
+	for _, outcome := range []string{"kept", "keep_failed", "replayed", "revoked", "refused"} {
 		codeReplayCounter.WithLabelValues(outcome)
 	}
 	prometheus.MustRegister(codeReplayCounter)
@@ -178,9 +214,10 @@ type codeReplayBinding struct {
 
 // One exchange request's use of the replay. Owned by that request.
 type codeReplay struct {
-	settings   *CodeReplaySettings
-	onPending  func()
-	beforeKeep func()
+	settings        *CodeReplaySettings
+	onPending       func()
+	beforeKeep      func()
+	beforeLiveCheck func()
 
 	// where the answer of the presented code's redemption is kept; names
 	// neither the code nor the client
@@ -196,7 +233,7 @@ type codeReplay struct {
 }
 
 // The replay of the exchange args presents, with the settings and hooks a
-// test gave ctx (Testing_WithCodeReplay).
+// test gave ctx (Testing_WithCodeReplay, Testing_WithCodeReplayLiveCheck).
 func newCodeReplay(ctx context.Context, args *ExchangeCodeArgs) *codeReplay {
 	self := &codeReplay{
 		settings: DefaultCodeReplaySettings(),
@@ -207,6 +244,9 @@ func newCodeReplay(ctx context.Context, args *ExchangeCodeArgs) *codeReplay {
 		}
 		self.onPending = options.onPending
 		self.beforeKeep = options.beforeKeep
+	}
+	if beforeLiveCheck, ok := ctx.Value(codeReplayLiveCheckTestKey{}).(func()); ok {
+		self.beforeLiveCheck = beforeLiveCheck
 	}
 	self.recordKey = sha256.Sum256([]byte("urnetwork oauth code replay record v1\x00" + args.Code))
 	mac := hmac.New(sha256.New, []byte(args.Code))
@@ -338,15 +378,9 @@ func (self *codeReplay) read(ctx context.Context) (answer *codeReplayAnswer, kep
 // Whether the presentation of a code redeemed as redemption describes, which
 // would have redeemed the code, is an exact resend of the redeeming request
 // whose answer can be given again (see the file comment). Called outside the
-// redemption's transaction. True keeps the answer for replayedResponse.
-func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) (replayed bool) {
-	defer func() {
-		if replayed {
-			codeReplayCounter.WithLabelValues("replayed").Inc()
-		} else {
-			codeReplayCounter.WithLabelValues("refused").Inc()
-		}
-	}()
+// redemption's transaction. True keeps the answer for replayedResponse; false
+// leaves the presentation to revoke.
+func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) bool {
 	if !self.on() || !redemption.Challenged || self.settings.ReplayWindow <= server.NowUtc().Sub(redemption.RedeemTime) {
 		return false
 	}
@@ -382,9 +416,13 @@ func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) (r
 		case <-time.After(wait):
 		}
 	}
+	if self.beforeLiveCheck != nil {
+		self.beforeLiveCheck()
+	}
 	// the answer's refresh token must still be the grant's live token: once
 	// the client has used or revoked it, the client has the answer, and its
-	// code is never answered again
+	// code is never answered again. Read after the answer is opened, so a
+	// revocation that commits before this read is never answered over.
 	if answer.Response.RefreshToken != "" {
 		live := false
 		server.Db(ctx, func(conn server.PgConn) {
@@ -411,7 +449,28 @@ func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) (r
 		}
 	}
 	self.replayed = answer
+	codeReplayCounter.WithLabelValues("replayed").Inc()
 	return true
+}
+
+// Ends the presentation of a code redeemed as redemption describes, which
+// would have redeemed the code but is not answered as an exact resend: the
+// code was used twice, so the refresh family its redemption issued is revoked
+// (rfc 6749 4.1.2), on a context the request's end does not cancel. A code
+// whose exchange issued no refresh token has nothing to revoke.
+func (self *codeReplay) revoke(ctx context.Context, redemption *codeRedemption) {
+	if redemption.RefreshFamilyId == nil {
+		codeReplayCounter.WithLabelValues("refused").Inc()
+		return
+	}
+	revokeCtx := ctx
+	if 0 < self.settings.RevokeTimeout {
+		var cancel context.CancelFunc
+		revokeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), self.settings.RevokeTimeout)
+		defer cancel()
+	}
+	RevokeRefreshTokenFamily(revokeCtx, *redemption.RefreshFamilyId)
+	codeReplayCounter.WithLabelValues("revoked").Inc()
 }
 
 // The answer find found, with the time its access token has left.

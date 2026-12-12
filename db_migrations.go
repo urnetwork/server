@@ -12288,6 +12288,16 @@ var migrations = []any{
 	// five-second lock bound; no row is read or rewritten. The running release
 	// never deletes. Apply before deploying the taskworker that deletes.
 	newSqlMigration(verifyRetentionSchemaSql),
+
+	// The refresh family an authorization code's exchange issued
+	// (oauth_code_refresh_family_schema.go, owner 2026-12-12): a code used
+	// twice, by a presentation that proves its verifier but is not an exact
+	// resend, revokes that family. One nullable column on
+	// oauth_authorization_code, added only when absent under a five-second
+	// lock bound; no row is rewritten, and the running release neither reads
+	// nor writes it. Apply before deploying the api that records and revokes
+	// it; the nightly's migrate does.
+	newSqlMigration(oauthCodeRefreshFamilySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

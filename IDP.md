@@ -152,6 +152,17 @@ A code minted without a PKCE challenge is never answered twice. The tokens are
 issued in the transaction that redeems the code, so an exchange that fails
 before it commits leaves the code redeemable.
 
+A code used twice **revokes** what it issued (RFC 6749 §4.1.2): a second
+presentation that proves what the first proved (the same client, redirect URI
+and resource, and the PKCE verifier, or for a code minted without a challenge
+the confidential client's secret) but is not an exact resend revokes the
+refresh token family the exchange issued, so the first answer's refresh token
+and its successors stop working. The exact-resend check comes first, so an
+exact resend is never revoked. A presentation that does not prove as much,
+such as a code taken without its verifier, is refused and revokes nothing. The
+code records its family in `oauth_authorization_code.refresh_family_id`; a
+code whose exchange issued no refresh token has nothing to revoke.
+
 ID tokens are addressed to the client and are never presented to a resource
 server. They carry `at_hash` binding them to the access token issued alongside
 (OpenID Connect Core 3.1.3.6).
@@ -333,9 +344,11 @@ settled before the first token is issued.
 - **Refresh reuse is treated as theft** — the family is revoked.
 - **A code is single use** — only an exact resend of the exchange that
   redeemed it, which proves the same PKCE verifier from the same network within
-  a minute, is answered, and with the tokens already issued (§4). A code taken
-  without its verifier is refused as before; the answer kept for the resend is
-  sealed under the code and the verifier, which no store keeps.
+  a minute, is answered, and with the tokens already issued (§4). Any other
+  presentation that proves the verifier revokes the grant the code issued. A
+  code taken without its verifier is refused and revokes nothing; the answer
+  kept for the resend is sealed under the code and the verifier, which no store
+  keeps.
 - **Consent is never silently granted** to a client that has not been approved
   for the requested scopes.
 - **A client's name proves nothing** — a DCR or CIMD client names itself, so

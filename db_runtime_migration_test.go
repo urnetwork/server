@@ -24,8 +24,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last three migrations are the verification originals'
-// 30-day retention (verify_retention_schema.go): the request index by its
+// The real list: its last migration is an authorization code's refresh
+// family, 1053 (oauth_code_refresh_family_schema.go), which every code
+// exchange of the release after it writes and every reuse of a code reads; the
+// running release never names it, so it takes no allowance. Before it come
+// the verification originals' 30-day retention (verify_retention_schema.go):
+// the request index by its
 // transition, 1050, and the trails by their create time, 1051, both built
 // concurrently, and the guards that admit the retention's deletes alone, 1052.
 // The taskworker that ships with them deletes through the guards, which refuse
@@ -62,12 +66,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // SSO sign-in reads and writes the subject column. No service reads the
 // heartbeat table, but it takes no allowance: the running release never reads
 // it, so it is migrated before the release that writes it, like the others.
-// Binaries require the full head 1052.
-// Pinned to this list: whoever appends migration 1053 updates this test, and
+// Binaries require the full head 1053.
+// Pinned to this list: whoever appends migration 1054 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1052 || required != 1052 {
-		t.Fatalf("%d migrations require head %d, want 1052 requiring 1052", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1053 || required != 1053 {
+		t.Fatalf("%d migrations require head %d, want 1053 requiring 1053", count, required)
 	}
 }
 

@@ -62,6 +62,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "crypto payments unlinked with a refund hash", sql: cryptoPaymentRefundSchemaSql, version: CryptoPaymentRefundSchemaMigrationVersion},
 		{name: "SSO sign-ins keyed by the provider's subject", sql: ssoProviderSubSchemaSql, version: SsoProviderSubSchemaMigrationVersion},
 		{name: "the OpenVPN profiles of hosted proxies", sql: proxyClientOpenVpnProfileSchemaSql, version: ProxyClientOpenVpnProfileMigrationVersion},
+		{name: "an authorization code's refresh family", sql: oauthCodeRefreshFamilySchemaSql, version: OauthCodeRefreshFamilySchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

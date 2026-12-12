@@ -1218,6 +1218,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
+		// an authorization code's refresh family, versioned by its position
+		[]snMainnetMigrationContract{oauthCodeRefreshFamilyMigrationContract()},
 	))
 })
 

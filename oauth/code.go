@@ -10,10 +10,11 @@ package oauth
 // oauth 2.1 it means the code leaked, so the redemption is recorded and the
 // replay is detectable. Refresh tokens rotate for the same reason: each use
 // issues a successor in the same family and retires its predecessor, and
-// presenting a retired token revokes the entire family. An exact resend of the
-// request that redeemed a code or rotated a token, made briefly after it from
-// its network, is answered with that request's answer instead (code_replay.go,
-// refresh_replay.go).
+// presenting a retired token revokes the entire family. A code used twice
+// revokes the family its exchange issued in the same way, once the second use
+// proves what the first proved. An exact resend of the request that redeemed a
+// code or rotated a token, made briefly after it from its network, is answered
+// with that request's answer instead (code_replay.go, refresh_replay.go).
 
 import (
 	"context"
@@ -170,23 +171,29 @@ func RedeemAuthorizationCode(
 // the same client, redirect uri and resource, with the verifier of the code's
 // pkce challenge (or the client's authentication, for a code minted without
 // one), while the account's credentials are still those the code was
-// approved under. Only such a presentation can be an exact resend of the
-// redeeming request, which is answered with that request's answer
-// (code_replay.go).
+// approved under. Such a presentation proves what the redeeming request
+// proved, so it is either an exact resend of that request, which is answered
+// with its answer, or a second use of the code, which revokes what the code
+// issued (code_replay.go).
 type codeRedemption struct {
 	RedeemTime time.Time
 	// minted with a pkce challenge, which the presentation's verifier matched
 	Challenged bool
+	// the family of the refresh token the redeeming exchange issued; nil when
+	// it issued none, or a release before the column redeemed the code
+	RefreshFamilyId *server.Id
 }
 
 // Redeems a code in the caller's transaction, as RedeemAuthorizationCode
 // does. `issue`, when set, runs once the code has passed every check and
-// before it is marked redeemed: an error from it redeems nothing, and what it
-// writes in the transaction commits with the redemption or not at all.
+// before it is marked redeemed, and returns the family of the refresh token
+// it issued, nil for none, which the code records: an error from it redeems
+// nothing, and what it writes in the transaction commits with the redemption
+// or not at all.
 //
 // A code already redeemed is refused. When the presentation would have
-// redeemed it, the refusal comes with the redemption, which the caller may
-// answer an exact resend from.
+// redeemed it, the refusal comes with the redemption, which the caller
+// answers an exact resend from, or revokes the family of.
 func redeemAuthorizationCodeInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -196,7 +203,7 @@ func redeemAuthorizationCodeInTx(
 	codeVerifier string,
 	resource string,
 	clientAuthenticated bool,
-	issue func(code *AuthorizationCode) error,
+	issue func(code *AuthorizationCode) (refreshFamilyId *server.Id, err error),
 ) (code *AuthorizationCode, redemption *codeRedemption, returnErr error) {
 	codeHash := tokenHash(codeStr)
 
@@ -215,6 +222,7 @@ func redeemAuthorizationCodeInTx(
 		authTime          time.Time
 		expireTime        time.Time
 		redeemTime        *time.Time
+		refreshFamilyId   *server.Id
 	)
 
 	result, err := tx.Query(
@@ -234,7 +242,8 @@ func redeemAuthorizationCodeInTx(
 			roles_json,
 			auth_time,
 			expire_time,
-			redeem_time
+			redeem_time,
+			refresh_family_id
 		FROM oauth_authorization_code
 		WHERE code_hash = $1
 		FOR UPDATE
@@ -261,6 +270,7 @@ func redeemAuthorizationCodeInTx(
 				&authTime,
 				&expireTime,
 				&redeemTime,
+				&refreshFamilyId,
 			))
 		}
 	})
@@ -304,11 +314,13 @@ func redeemAuthorizationCodeInTx(
 		// oauth 2.1: a replayed code means it leaked, and nothing is issued.
 		// Only a presentation that would have redeemed the code can be an
 		// exact resend of the redeeming request, whose answer it may be given
-		// again; anything already derived from the code stays as it is.
+		// again, or a second use, which revokes what the code issued; any
+		// other presentation proves nothing and changes nothing.
 		if presentationErr() == nil {
 			redemption = &codeRedemption{
-				RedeemTime: *redeemTime,
-				Challenged: codeChallenge != "",
+				RedeemTime:      *redeemTime,
+				Challenged:      codeChallenge != "",
+				RefreshFamilyId: refreshFamilyId,
 			}
 		}
 		return nil, redemption, fmt.Errorf("%w: already redeemed", ErrInvalidCode)
@@ -344,8 +356,11 @@ func redeemAuthorizationCodeInTx(
 	}
 	code.Roles = roles
 
+	var issuedRefreshFamilyId *server.Id
 	if issue != nil {
-		if err := issue(code); err != nil {
+		var err error
+		issuedRefreshFamilyId, err = issue(code)
+		if err != nil {
 			return nil, nil, err
 		}
 	}
@@ -354,11 +369,14 @@ func redeemAuthorizationCodeInTx(
 		ctx,
 		`
 		UPDATE oauth_authorization_code
-		SET redeem_time = $2
+		SET
+			redeem_time = $2,
+			refresh_family_id = $3
 		WHERE code_hash = $1
 		`,
 		codeHash,
 		server.NowUtc(),
+		issuedRefreshFamilyId,
 	))
 
 	return code, nil, nil
