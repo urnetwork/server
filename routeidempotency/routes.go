@@ -620,8 +620,8 @@ var byRoute = map[string]Entry{
 	},
 	// uses up the emailed code and removes the payout wallets connected
 	// without a consent, owing the payout wallet notice. A second operation
-	// is answered code_expired: the code is used up before the change, so it
-	// disconnects once.
+	// is answered code_expired: the code is used up in the change's
+	// transaction (model.DisconnectStWallets), so it disconnects once.
 	"POST /sn/wallet/disconnect": {
 		Policy: func() *router.IdempotencyPolicy {
 			return &router.IdempotencyPolicy{

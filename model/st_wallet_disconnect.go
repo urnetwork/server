@@ -213,10 +213,23 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 	return code, nil
 }
 
+// A disconnect whose code another copy used first, raised in the disconnect's
+// transaction so the transaction rolls back what it wrote, and recovered as
+// the refusal.
+type stWalletDisconnectAbort struct {
+	cause error
+}
+
 // With the code, disconnects the network's payout wallet: removes its side
 // copy and disconnects the account-history wallet of each provider that has
 // one without a consent, owing the payout wallet notice. The code is used up
-// before the change, so it confirms one disconnect at most.
+// in the disconnect's transaction, after its writes and before its commit, so
+// it confirms one disconnect at most: a copy whose code another copy used
+// first rolls back, and is answered that the code expired. A disconnect that
+// fails before the code is used up, a server error, leaves the code to try
+// again (the code used to be used up before the transaction, so such a
+// failure spent it); only a commit lost after the code was used up can still
+// spend it.
 func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettings, userId server.Id, networkId server.Id, code string) (disconnected *StWalletDisconnected, returnErr error) {
 	code = normalizeAccountCode(code)
 	state := getAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, 1)
@@ -233,14 +246,25 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 	case tried.Wrong || !tried.Confirmed[0]:
 		return nil, ErrStWalletDisconnectCodeInvalid
 	}
-	if !removeAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, state.Id) {
-		// another try used the code first
-		return nil, ErrStWalletDisconnectCodeExpired
-	}
 
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if abort, ok := recovered.(stWalletDisconnectAbort); ok {
+				disconnected, returnErr = nil, abort.cause
+			} else {
+				panic(recovered)
+			}
+		}
+	}()
 	server.Tx(ctx, func(tx server.PgTx) {
 		disconnected = nil
 		returnErr = nil
+		// a rerun after another copy used the code up, and committed, is that
+		// copy's disconnect
+		if waiting := getAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, 1); waiting == nil || waiting.Id != state.Id {
+			returnErr = ErrStWalletDisconnectCodeExpired
+			return
+		}
 		if !networkAdminInTx(ctx, tx, userId, networkId) {
 			returnErr = ErrStWalletDisconnectOwnerOnly
 			return
@@ -279,6 +303,11 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 			}
 			return changes
 		})
+		// the code is used up last: a failure before this leaves it to try
+		// again, and a copy that used it first rolls this one back
+		if !removeAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, state.Id) {
+			panic(stWalletDisconnectAbort{cause: ErrStWalletDisconnectCodeExpired})
+		}
 		disconnected = &StWalletDisconnected{
 			NetworkWallet:       networkColdkey != nil,
 			ProviderWalletCount: len(providers),

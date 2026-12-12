@@ -351,6 +351,45 @@ func idempotencyUncoveredTestFailWrites(ctx context.Context, op string, table st
 	}
 }
 
+// A disconnect whose transaction fails, a server error, leaves its code to
+// try again, and the retry with the code disconnects the wallet. The code
+// used to be used up before the transaction, so the retry was answered
+// code_expired, "Ask for a new one", and the wallet stayed connected.
+func TestWalletDisconnectFailedInItsTransactionLeavesTheCodeToTryAgain(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := newRouteAccessDbFixture(t, ctx)
+		idempotencyMessageTestConnectWallet(t, fixture)
+		body := map[string]any{"code": idempotencyUncoveredTestDisconnectCode(t, fixture)}
+
+		failed := func() *httptest.ResponseRecorder {
+			// the wallet's removal fails in the disconnect's transaction
+			defer idempotencyUncoveredTestFailWrites(ctx, "DELETE", "st_wallet")()
+			return fixture.serveKeyed(ctx, "/sn/wallet/disconnect", fixture.root(), "", body)
+		}()
+		if failed.Code < http.StatusInternalServerError {
+			t.Fatalf("the disconnect whose transaction failed was answered %d %s", failed.Code, failed.Body.String())
+		}
+		if !model.HasDisconnectableStWallet(ctx, fixture.networkId) {
+			t.Fatal("the disconnect whose transaction failed removed the wallet")
+		}
+
+		retry := fixture.serveKeyed(ctx, "/sn/wallet/disconnect", fixture.root(), "", body)
+		retried := decodeIdempotencyTestAnswer[controller.SnWalletDisconnectResult](t, "/sn/wallet/disconnect", retry)
+		if !retried.Disconnected || retried.Error != nil {
+			t.Fatalf("the code was not left to try again: the retry was answered %d %s", retry.Code, retry.Body.String())
+		}
+		if model.HasDisconnectableStWallet(ctx, fixture.networkId) {
+			t.Fatal("the retry did not remove the wallet")
+		}
+		if notices := idempotencyUncoveredTestWalletNotices(fixture); notices != 1 {
+			t.Fatalf("a failed disconnect and its retry owed %d payout wallet notices, want one", notices)
+		}
+	})
+}
+
 // The networks there are.
 func idempotencyUncoveredTestNetworks(ctx context.Context) int {
 	return idempotencyTestCount(ctx, `SELECT count(*) FROM network`)
