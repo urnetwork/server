@@ -58,6 +58,14 @@ type DeviceAddError struct {
 // attempt: a resend of an add whose answer was lost, by the transport or the
 // caller's retry, gets the add instead of "Invalid code." and spends nothing
 // (owner decision, 2026-12-11). Another network's code is refused as before.
+//
+// The adds of a network run one after another: each takes the network's add
+// lock first, in a read committed transaction, so it counts the attempts the
+// add before it recorded and reads the codes it took. Two adds of different
+// codes sent together used to count in snapshots taken before either
+// recorded, and both passed a limit with room for one. The lock's wait is
+// bounded by the main pool's lock bound (server.PgLockTimeout, 2 s); a wait
+// past it raises out of the add with nothing written.
 func DeviceAdd(
 	add *DeviceAddArgs,
 	clientSession *session.ClientSession,
@@ -65,6 +73,13 @@ func DeviceAdd(
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		// a rerun starts over
 		addResult = nil
+		// the first lock this transaction takes, so a waiter for it holds none
+		// of the code rows another add of the network updates
+		lockAccountActionBudgetsInTx(
+			clientSession.Ctx,
+			tx,
+			[]string{fmt.Sprintf("device-add/v1:%s", clientSession.ByJwt.NetworkId)},
+		)
 		result, err := tx.Query(
 			clientSession.Ctx,
 			`
@@ -269,7 +284,7 @@ func DeviceAdd(
 		default:
 			return
 		}
-	})
+	}, server.TxReadCommitted)
 
 	if addResult == nil && returnErr == nil {
 		// returnErr = errors.New("TEST default")
