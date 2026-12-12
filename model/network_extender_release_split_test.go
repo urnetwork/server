@@ -265,11 +265,12 @@ func TestExtenderBlockReportKeepsNoCountryBesideAClient(t *testing.T) {
 		if !blocked("aa") || blocked("bb") {
 			t.Fatal("three networks in a country are not a block there alone")
 		}
-		// a client the operator's table does not hold is kept, and counts for
-		// nothing
+		// a client the operator's table does not hold counts for nothing, and
+		// no report keeps its client
 		report(server.NewId(), "bb")
 		connect.AssertEqual(t, counts(), map[string]int{"aa": 3})
-		connect.AssertEqual(t, testBlockReportCount(t, ctx, extenderId), 5)
+		connect.AssertEqual(t, testBlockReportCount(t, ctx, extenderId), 3)
+		connect.AssertEqual(t, testTableRowCount(t, ctx, "network_extender_block_report"), 0)
 		connect.AssertEqual(t, testExtenderKeptCountryCount(t, ctx, "network_extender_block_report"), 0)
 		testExtenderCountTableNamesNoClient(t, ctx, "network_extender_block_country", "report_hour", "hour")
 
@@ -312,7 +313,7 @@ func TestExtenderBlockReportKeepsNoCountryBesideAClient(t *testing.T) {
 
 		// a failed probe sets aside every report before it, and their counts
 		discounted := DiscountNetworkExtenderBlockReports(ctx, extenderId, server.NowUtc())
-		connect.AssertEqual(t, discounted, int64(10))
+		connect.AssertEqual(t, discounted, int64(6))
 		connect.AssertEqual(t, counts(), map[string]int{})
 		if blocked("aa") || blocked("bb") {
 			t.Fatal("reports set aside still made a block")
