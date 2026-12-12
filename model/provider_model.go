@@ -8,7 +8,9 @@ package model
 //
 // All figures are real aggregates over the caller network's provider clients.
 // Data sources:
-//   transfer bytes   transfer_contract ⋈ contract_close (settled bytes)
+//   transfer bytes   transfer_contract ⋈ contract_close (settled bytes); the
+//                    provider list reads their hourly rollup
+//                    (provider_transfer_rollup.go) once it covers the window
 //   contracts/clients transfer_contract (by create_time)
 //   payout            transfer_escrow_sweep.provider_payouts (settled client shares)
 //   uptime/events     network_client_connection (connect/disconnect)
@@ -289,7 +291,7 @@ func StatsProviders(
 	clientSession *session.ClientSession,
 ) (*StatsProvidersResult, error) {
 	now := server.NowUtc()
-	return statsProviders(clientSession, now.Add(-defaultStatsWindow), now)
+	return statsProviders(clientSession, now.Add(-defaultStatsWindow), now, DefaultProviderTransferRollupSettings())
 }
 
 // StatsProvidersLastN is StatsProviders over a caller-specified window.
@@ -299,13 +301,17 @@ func StatsProvidersLastN(
 ) (*StatsProvidersResult, error) {
 	now := server.NowUtc()
 	windowStart := now.Add(-resolveStatsWindow(args.LastN, 0))
-	return statsProviders(clientSession, windowStart, now)
+	return statsProviders(clientSession, windowStart, now, DefaultProviderTransferRollupSettings())
 }
 
+// The provider list over [windowStart, now). Its transfer bytes come from the
+// rollup when it covers the window's whole hours, and from the providers'
+// contracts otherwise (provider_transfer_rollup.go).
 func statsProviders(
 	clientSession *session.ClientSession,
 	windowStart time.Time,
 	now time.Time,
+	rollupSettings *ProviderTransferRollupSettings,
 ) (*StatsProvidersResult, error) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
@@ -351,9 +357,16 @@ func statsProviders(
 	defer activity.wait()
 	defer cancelReads()
 
-	// transfer bytes (settled) per provider
+	// Settled transfer bytes per provider: the rollup's, over the window's
+	// whole hours up to the newest rolled hour, when it covers them; otherwise
+	// the providers' contracts closed in the window, which for the largest
+	// networks took 66 to 118 s at the 2026-12-11 peak.
 	transferBytes := map[server.Id]int64{}
 	server.Db(ctx, func(conn server.PgConn) {
+		if rolledBytes, ok := readProviderTransferRollup(ctx, conn, ids, now.Sub(windowStart), now, rollupSettings); ok {
+			transferBytes = rolledBytes
+			return
+		}
 		result, err := conn.Query(ctx, providerStatsTransferBytesSQL, ids, windowStart)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
