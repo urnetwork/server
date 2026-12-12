@@ -42,13 +42,15 @@ type stLedgerV2Builder struct{}
 // InstallStLedgerBuilder installs the server's ledger builder when settlement
 // v2 is configured, and reports whether it did. The task worker, whose v2
 // driver steps build ledgers, and the API router, whose ledger routes read
-// them, install it when they are built at start.
+// them, install it when they are built at start. It also logs st.yml's payout
+// holds, or their refusal, and exports their count.
 func InstallStLedgerBuilder() bool {
 	cfg := stConfig()
 	if cfg == nil || !cfg.Enabled || !cfg.LedgerV2Enabled() {
 		return false
 	}
 	SetStLedgerBuilder(stLedgerV2Builder{})
+	stLedgerV2ObservePayoutHolds(cfg)
 	return true
 }
 
@@ -66,6 +68,9 @@ func (self stLedgerV2Builder) Build(ctx context.Context, input *StLedgerV2BuildI
 	if err != nil {
 		return nil, fmt.Errorf("st ledger v2: the amendments in force for the root of epoch %d: %w", input.Epoch, err)
 	}
+	// the owner's payout holds, for the held amounts' log; a refused block
+	// refuses each epoch built from v1's inputs (stLedgerV2EpochInput)
+	holds, holdsErr := stLedgerV2PayoutHolds(cfg)
 	in := ledger.BuildInput{NoID: input.NoId, Epoch: input.Epoch, FundedThrough: map[uint64]uint256.Int{}}
 	var funded uint256.Int
 	if previous := input.Previous; previous != nil {
@@ -170,7 +175,11 @@ func (self stLedgerV2Builder) Build(ctx context.Context, input *StLedgerV2BuildI
 				build.Recoveries = append(build.Recoveries, &StLedgerV2EpochProviders{Epoch: component.Epoch, ProviderChunks: chunks})
 			}
 		}
-		build.Amounts = append(build.Amounts, stLedgerV2EpochAmounts(input.NoId, &built.Epochs[i])...)
+		amounts := stLedgerV2EpochAmounts(input.NoId, &built.Epochs[i])
+		if holdsErr == nil {
+			stLedgerV2ReportHeldAmounts(holds, input.Epoch, epoch.Epoch, amounts)
+		}
+		build.Amounts = append(build.Amounts, amounts...)
 	}
 	refs := []ledger.Ref{}
 	for ref := range built.Objects {
@@ -219,6 +228,10 @@ func stLedgerV2EpochInput(ctx context.Context, cfg *StConfig, covered *StLedgerV
 		}
 		census, err := stLedgerV2CapturedCensus(ctx, cfg, covered.Epoch)
 		if err != nil {
+			return input, nil, err
+		}
+		// a held network's census rows pay the hold's coldkey, as its rows do
+		if census, err = stLedgerV2HoldCensus(ctx, cfg, covered.Epoch, census); err != nil {
 			return input, nil, err
 		}
 		input.Extenders = &ledger.ExtenderInput{Bytes: pool.Bytes(), Census: census, Relay: stLedgerV2RelayRows(relay, census)}

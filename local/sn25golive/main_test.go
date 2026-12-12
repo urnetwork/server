@@ -18,6 +18,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"gopkg.in/yaml.v3"
 
+	"github.com/urfoundation/sn/ss58"
+
 	"github.com/urnetwork/server"
 )
 
@@ -454,5 +456,43 @@ func TestStCheckChecksTheV2Activation(t *testing.T) {
 		if out, err := withoutPair(goLiveReadiness, "--v2-activation", test.path); err == nil || !strings.Contains(out, "\n"+test.want) {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
+	}
+}
+
+// st-check reports the owner's payout holds as the builder will read them: a
+// line per held network epoch with its pay_to, a note without any, and a
+// FAIL for a block the builder would refuse, which would stop every epoch's
+// new rows.
+func TestStCheckReportsThePayoutHolds(t *testing.T) {
+	var payTo [32]byte
+	payTo[0] = 0xa1
+	address, err := ss58.Encode(payTo, ss58.BittensorPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	networkId := server.NewId()
+	block := func(payTo string) string {
+		return fmt.Sprintf("payout_holds:\n  - network_id: %q\n    epochs: [9, 11]\n    pay_to: %q\n    reason: \"security inbox test\"\n", networkId.String(), payTo)
+	}
+	check, _ := goLiveStCheck(t, block(address), "")
+	out, err := check(goLiveReadiness)
+	if err != nil || !strings.HasSuffix(out, "result: ok\n") {
+		t.Fatalf("a valid hold was refused: %v\n%s", err, out)
+	}
+	for _, epoch := range []int{9, 11} {
+		if want := fmt.Sprintf("payout_hold: network %s epoch %d pays %s (0x%x) instead of its selected wallet: security inbox test\n", networkId, epoch, address, payTo); !strings.Contains(out, want) {
+			t.Fatalf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "payout_holds\" is read by neither") {
+		t.Fatalf("payout_holds is reported as an unknown key:\n%s", out)
+	}
+	check, _ = goLiveStCheck(t, "", "")
+	if out, err := check(goLiveReadiness); err != nil || !strings.Contains(out, "note: payout_holds: none\n") {
+		t.Fatalf("no holds: %v\n%s", err, out)
+	}
+	check, _ = goLiveStCheck(t, block("not-a-coldkey"), "")
+	if out, err := check(goLiveReadiness); err == nil || !strings.Contains(out, "FAIL: st ledger v2: st.yml payout_holds is refused") {
+		t.Fatalf("a refused block passed: %v\n%s", err, out)
 	}
 }

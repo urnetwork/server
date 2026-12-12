@@ -24,6 +24,7 @@ const (
 	stLedgerV2PrecomputeLagPanel = 163
 	stLedgerV2RecoveryRowsPanel  = 164
 	stArchiveReadsPanel          = 165
+	stLedgerV2PayoutHoldPanel    = 202
 )
 
 // Each panel reads only the taskworker's series, and documents the alert that
@@ -41,6 +42,7 @@ func TestStLedgerV2CommitWindowPanelsShape(t *testing.T) {
 		{stLedgerV2PrecomputeLagPanel, []string{"urnetwork_st_ledger_v2_usage_checkpoint_lag_seconds", "urnetwork_st_ledger_v2_usage_checkpoint_sample_timestamp_seconds", "urnetwork_st_ledger_v2_usage_precompute_pauses_total"}, []string{"StLedgerV2UsagePrecomputeBehind"}},
 		{stLedgerV2RecoveryRowsPanel, []string{"urnetwork_st_ledger_v2_recovery_rows_recorded_timestamp_seconds", "urnetwork_st_ledger_v2_recovery_rows_failures_total"}, nil},
 		{stArchiveReadsPanel, []string{"urnetwork_st_archive_reads_total"}, nil},
+		{stLedgerV2PayoutHoldPanel, []string{"urnetwork_st_ledger_v2_payout_hold_network_epochs", "urnetwork_st_ledger_v2_payout_hold_refused", "urnetwork_st_ledger_v2_payout_hold_rows_total"}, nil},
 	} {
 		panel := dashboardPanelById(dashboard, c.id)
 		if panel == nil {

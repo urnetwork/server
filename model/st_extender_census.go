@@ -76,6 +76,27 @@ func GetStExtenderCensusRecords(ctx context.Context, start time.Time, end time.T
 	return records
 }
 
+// GetStExtenderNetworkIds maps each of extenderIds that has an extender
+// record to the record's network. The payout holds read it to find a held
+// network's rows in a captured census, which lists extender ids only.
+func GetStExtenderNetworkIds(ctx context.Context, extenderIds []server.Id) map[server.Id]server.Id {
+	networkIds := map[server.Id]server.Id{}
+	if len(extenderIds) == 0 {
+		return networkIds
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT extender_id, network_id FROM network_extender WHERE extender_id = ANY($1)`, extenderIds)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var extenderId, networkId server.Id
+				server.Raise(result.Scan(&extenderId, &networkId))
+				networkIds[extenderId] = networkId
+			}
+		})
+	})
+	return networkIds
+}
+
 // Builds an epoch's census rows from its records, one per record, under the
 // shared eligibility rules (extender_eligibility.go: E1, E3–E5). The rows are
 // sorted by client id and extender id, and pass the census rules validators
