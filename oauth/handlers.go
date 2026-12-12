@@ -173,7 +173,11 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	client, secret, err := RegisterClient(clientSession.Ctx, &document)
 	if err != nil {
 		glog.Infof("[oauth]register error = %s\n", err)
-		writeOauthError(w, http.StatusBadRequest, "invalid_client_metadata", "The metadata was rejected.")
+		description := "The metadata was rejected."
+		if errors.Is(err, ErrReservedClientName) {
+			description = "The client_name is reserved for URnetwork's own applications. Register under your application's own name."
+		}
+		writeOauthError(w, http.StatusBadRequest, "invalid_client_metadata", description)
 		return
 	}
 
@@ -297,6 +301,15 @@ type ConsentResult struct {
 	LogoUri     string   `json:"logo_uri,omitempty"`
 	Scopes      []string `json:"scopes"`
 	NetworkName string   `json:"network_name,omitempty"`
+	// how the client was registered (ClientType*), whether URnetwork registered
+	// it itself, and where approving sends the user: the host of an https
+	// redirect, the loopback host of an app on this device, or an app's
+	// private-use scheme (RedirectType*). A third-party client's client_uri
+	// and logo_uri are given only on its redirect's site (client_trust.go).
+	ClientType   string `json:"client_type,omitempty"`
+	Verified     bool   `json:"verified"`
+	RedirectHost string `json:"redirect_host,omitempty"`
+	RedirectType string `json:"redirect_type,omitempty"`
 	// the consent page echoes this as `iss` when the user declines: rfc 9207
 	// requires the parameter on error responses too, and the page has no other
 	// trustworthy source for it
@@ -349,15 +362,14 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	consentRequired := consentRequest.Prompt == "consent" ||
 		!ConsentSatisfies(clientSession.Ctx, clientSession.ByJwt.UserId, client.ClientId, scopes)
 
-	writeJson(w, http.StatusOK, &ConsentResult{
-		ClientName:      client.ClientName,
-		ClientUri:       client.ClientUri,
-		LogoUri:         client.LogoUri,
+	result := &ConsentResult{
 		Scopes:          scopes,
 		NetworkName:     clientSession.ByJwt.NetworkName,
 		Issuer:          Issuer(),
 		ConsentRequired: consentRequired,
-	})
+	}
+	result.describeClient(client, authorizationRequest.RedirectUri)
+	writeJson(w, http.StatusOK, result)
 }
 
 type AuthorizeResult struct {

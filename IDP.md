@@ -322,6 +322,11 @@ settled before the first token is issued.
 - **Refresh reuse is treated as theft** — the family is revoked.
 - **Consent is never silently granted** to a client that has not been approved
   for the requested scopes.
+- **A client's name proves nothing** — a DCR or CIMD client names itself, so
+  the consent page labels every client URnetwork did not pre-register as an
+  unverified third party and names where approving sends the user. Its
+  `client_uri` and `logo_uri` are shown only on its redirect's site, and a
+  name that reads as URnetwork's own is refused (`oauth/client_trust.go`).
 - **Only a sign-in approves** — the consent endpoints refuse an API key and a
   client token.
 - **A credential rotation ends grants** — and a grant approved before the
