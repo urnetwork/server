@@ -151,3 +151,40 @@ func ReplaceNetworkOnboardingLocales(ctx context.Context, templateLocales []stri
 		lastNetworkId = rows[len(rows)-1].networkId
 	}
 }
+
+// One onboarding row of a network with an email login, as the Brevo LOCALE
+// re-sync reads it (controller.ResyncBrevoOnboardingLocales).
+type NetworkOnboardingLocale struct {
+	NetworkId server.Id
+	// the locale the row keeps, a template locale once the replacement above
+	// ran, or the tag kept before it
+	Locale string
+}
+
+// ListNetworkOnboardingLocales reads the onboarding rows of the networks with
+// an email login (network_onboarding.email), exited or not, by network id
+// after `after`, at most `limit`.
+func ListNetworkOnboardingLocales(ctx context.Context, after server.Id, limit int) (rows []*NetworkOnboardingLocale) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT network_id, locale
+				FROM network_onboarding
+				WHERE network_id > $1 AND email
+				ORDER BY network_id
+				LIMIT $2
+			`,
+			after,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				row := &NetworkOnboardingLocale{}
+				server.Raise(result.Scan(&row.NetworkId, &row.Locale))
+				rows = append(rows, row)
+			}
+		})
+	})
+	return
+}

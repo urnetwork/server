@@ -5,19 +5,20 @@
 // caller from first: a single country location_id in
 // proxy_unique_exit.specs_json, the same as a device that picked that
 // country. The release after keeps best available as itself, and a row it
-// did not write is rewritten by model.ReplaceKeptExitCountries:
+// did not write is rewritten by model.ReplaceKeptExitCountries, which takes
+// only a country that says more than the row's exit does (owner decision 27,
+// 2026-12-11): a device row whose live exit is in the country it kept is left
+// as it is, and any other, whose live exit is in another country or names
+// none, or which has no live exit, becomes plain best available. A device
+// sends its destination again with every connect, so its next set restores a
+// pick, as the rows cannot be told apart.
 //
 //   - specs_in_exit_country: the row's place is its exit's country, which its
 //     live assignment keeps (a provider's place), until the device's next set
-//     rewrites the row. A device row that kept a single country its live
-//     exit is in becomes best available with this set, so the device reads,
-//     rotates and sets as it did, and so does one whose live exit is in
-//     another country, placed by that country, so no row keeps a caller's
-//     country (owner decision 25, 2026-12-11); a device row without a live
-//     exit, or whose live exit names no country with a location, becomes best
-//     available alone, as a new row is. A device that picked the country is
-//     rewritten alike, as the rows cannot be told apart, and is served its
-//     exit's country.
+//     rewrites the row. The first version of the rewrite set it on a row that
+//     kept a single country, which became best available placed by its live
+//     exit's country (owner decision 25); the rewrite sets it on no row now,
+//     and the readers still read a row so marked by its exit's country.
 //
 // The column is NOT NULL with a constant default, so PostgreSQL adds it in the
 // catalog without rewriting the table, under a two-second lock bound, safe to

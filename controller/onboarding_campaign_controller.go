@@ -1269,8 +1269,9 @@ var brevoContactAttributesEnsured sync.Once
 // Creates the attributes once per process (idempotent against the account).
 // No zone is sent: the row keeps none (owner, 2026-12-10), and a contact
 // created before keeps the CONTACT_TIMEZONE it was given then; LOCALE is the
-// template locale of the row's locale (owner decision 27, 2026-12-11), and a
-// contact not updated since keeps the LOCALE it was given then.
+// template locale of the row's locale (owner decision 27, 2026-12-11), which
+// the re-sync sends once to every contact made before
+// (ResyncBrevoOnboardingLocales).
 func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.NetworkOnboarding) error {
 	brevoContactAttributesEnsured.Do(func() {
 		for _, name := range []string{"EXT_ID", "PLATFORM", "LOCALE"} {

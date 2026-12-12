@@ -6,14 +6,23 @@ package model
 // available had it kept as the country best-available discovery drew its
 // caller from first, a single country location_id, the same as a device that
 // picked that country, and the row kept it until the device's next set. The
-// rewrite makes every such row best available, so no row keeps a caller's
-// country (owner decision 25, 2026-12-11). A row whose live exit names a
-// country with a location is placed by its exit's country
-// (proxy_unique_exit.specs_in_exit_country), which the device reads, rotates
-// in and sets against as it did the kept country until its next set rewrites
-// the row (client_unique_exit_model.go clientExitKeptSpecs): a device that
-// picked the kept country keeps its exit's, the kept one or another. Any
-// other row is best available alone, as a new row is.
+// rows cannot be told apart, so the rewrite takes only a country that says
+// more than the row's exit does (owner decision 27, 2026-12-11):
+//   - a row whose live exit is in the kept country is left as it is: the
+//     country is then its exit's own, a provider's place, and the device
+//     reads, rotates and sets it as before, a pick or not, until its next set
+//     rewrites the row;
+//   - any other row, whose live exit is in another country or names none, or
+//     which has no live exit, becomes plain best available, as a new row is.
+//     A device sends its destination again with every connect (the sdk's
+//     Unique IP starts each connect with a set), so its next set restores a
+//     pick: a picked country draws an exit there, and best available keeps
+//     its exit or draws in its caller's country, as any best available does.
+//
+// The first version of this rewrite placed a row by its exit's country
+// (proxy_unique_exit.specs_in_exit_country). This one marks no row; the
+// readers still read a row that version marked by its exit's country
+// (client_unique_exit_model.go clientExitKeptSpecs), until its next set.
 //
 // It reads and writes the rows with SQL of its own, so it does not depend on
 // how the api reads them.
@@ -31,43 +40,40 @@ import (
 const replaceKeptExitCountriesBatchSize = 1000
 
 // ReplaceKeptExitCountries rewrites every device's unique-exit row that kept a
-// single country as what its exit is drawn from to best available: placed by
-// its exit's country when its live exit names a country with a location, the
-// kept country or another, and best available alone otherwise, as a new row
-// is: without a live exit, which nothing reads before the device's next set,
-// or with one whose assignment names no such country. A device that picked
-// the country is rewritten alike, as the rows cannot be told apart, and is
-// served its exit's country (owner decision 25, 2026-12-11: accepted). Which
-// applies is decided as each row is written, from its live exit then, so a
-// run leaves no row that kept a caller's country: a row whose exit went since
-// it was read is best available alone. The log counts the rows placed by
-// their exit's country, those placed by an exit in another country than the
-// kept one, those best available alone, and those whose device set its exit
-// again during the run, which keep what this release wrote. A hosted proxy's
-// row is the customer's pick, never a caller's, and is left as it is, as is a
-// city or a region, which best available never kept.
+// single country as what its exit is drawn from to plain best available,
+// unless its live exit is in that country: a row whose live exit is in
+// another country or names none, and a row without a live exit, which nothing
+// reads before the device's next set. A row whose live exit is in the kept
+// country is left as it is, a pick or not, as the country then says nothing
+// beyond its exit's own (owner decision 27, 2026-12-11). A device sends its
+// destination again with every connect, so its next set restores a pick the
+// rewrite took. Which applies is decided as each row is written, from its
+// live exit then. The log counts the rows rewritten, those of them without a
+// live exit, the rows left in their exit's country, and those whose device
+// set its exit again during the run, which keep what it wrote. A hosted
+// proxy's row is the customer's pick, never a caller's, and is left as it is,
+// as is a city or a region, which best available never kept.
 //
 // Run after the deploy, when no service of the release before runs: that
 // release reads best available as its caller's country or the US, so it would
 // move a rewritten row's exit (`bringyourctl db replace-kept-places`).
-// Idempotent and resumable: the rows are read once in key order, in bounded
-// batches, and each is rewritten only if it still keeps what was read.
-// Returns how many rows it rewrote.
+// Idempotent and resumable: the rows are read in key order, in bounded
+// batches, and each is rewritten only if it still keeps what was read. A row
+// left in its exit's country is read again by the next run, which rewrites it
+// once its exit has gone or moved to another country. Returns how many rows
+// it rewrote.
 func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 	countryCodes := map[server.Id]string{}
-	// the countries an exit places a row by: those with a location
-	placeCountryCodes := []string{}
 	for countryCode, locationId := range countryCodeLocationIds() {
 		countryCodes[locationId] = countryCode
-		placeCountryCodes = append(placeCountryCodes, countryCode)
 	}
 	bestAvailableJson, err := json.Marshal([]*ProviderSpec{{BestAvailable: true}})
 	server.Raise(err)
-	// the rows placed by their exit's country, those of them placed by an
-	// exit in another country than the kept one, and the rows whose device
-	// set its exit again since they were read
-	placedCount := int64(0)
-	elsewhereCount := int64(0)
+	// the rows rewritten without a live exit, the rows left in their exit's
+	// country, and the rows whose device set its exit again since they were
+	// read
+	noExitCount := int64(0)
+	leftCount := int64(0)
 	changedCount := int64(0)
 	lastClientId := server.Id{}
 	for {
@@ -110,15 +116,15 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 		lastClientId = rows[len(rows)-1].clientId
 
 		batchCount := int64(0)
-		batchPlacedCount := int64(0)
-		batchElsewhereCount := int64(0)
+		batchNoExitCount := int64(0)
+		batchLeftCount := int64(0)
 		batchChangedCount := int64(0)
 		server.Tx(ctx, func(tx server.PgTx) {
 			// the tx is retried on transient errors: count only the attempt
 			// that commits
 			batchCount = 0
-			batchPlacedCount = 0
-			batchElsewhereCount = 0
+			batchNoExitCount = 0
+			batchLeftCount = 0
 			batchChangedCount = 0
 			for _, row := range rows {
 				specs := []*ProviderSpec{}
@@ -134,11 +140,10 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 					// a region or a city, which best available never kept
 					continue
 				}
-				// the live exit as the row is written decides: placed by its
-				// country when that has a location, best available alone
-				// otherwise
+				// the live exit as the row is written decides: in the kept
+				// country the row is left as it is, else it becomes best
+				// available
 				rewritten := false
-				placed := false
 				var exitCountryCode *string
 				result, err := tx.Query(
 					ctx,
@@ -151,58 +156,69 @@ func ReplaceKeptExitCountries(ctx context.Context) (replacedCount int64) {
 								state IN ('pending', 'active', 'replacing')
 						)
 						UPDATE proxy_unique_exit AS config
-						SET
-							specs_json = $3,
-							specs_in_exit_country = EXISTS (
-								SELECT 1 FROM live WHERE live.country_code = ANY($4::text[])
-							)
+						SET specs_json = $3
 						WHERE
 							config.proxy_client_id = $1 AND
 							config.specs_json = $2 AND
-							NOT config.specs_in_exit_country
-						RETURNING
-							config.specs_in_exit_country,
-							(SELECT live.country_code FROM live)
+							NOT config.specs_in_exit_country AND
+							NOT EXISTS (SELECT 1 FROM live WHERE live.country_code = $4)
+						RETURNING (SELECT live.country_code FROM live)
 					`,
 					row.clientId,
 					row.specsJson,
 					string(bestAvailableJson),
-					placeCountryCodes,
+					countryCode,
 				)
 				server.WithPgResult(result, err, func() {
 					if result.Next() {
-						server.Raise(result.Scan(&placed, &exitCountryCode))
+						server.Raise(result.Scan(&exitCountryCode))
 						rewritten = true
 					}
 				})
-				switch {
-				case !rewritten:
-					// the device set its exit since the read: the row keeps
-					// what this release wrote
-					batchChangedCount += 1
-				case placed:
+				if rewritten {
 					batchCount += 1
-					batchPlacedCount += 1
-					if exitCountryCode == nil || *exitCountryCode != countryCode {
-						batchElsewhereCount += 1
+					if exitCountryCode == nil {
+						batchNoExitCount += 1
 					}
-				default:
-					batchCount += 1
+					continue
+				}
+				// not rewritten: its live exit is in the kept country, or its
+				// device set its exit since the read
+				unchanged := false
+				result, err = tx.Query(
+					ctx,
+					`
+						SELECT 1
+						FROM proxy_unique_exit
+						WHERE
+							proxy_client_id = $1 AND
+							specs_json = $2 AND
+							NOT specs_in_exit_country
+					`,
+					row.clientId,
+					row.specsJson,
+				)
+				server.WithPgResult(result, err, func() {
+					unchanged = result.Next()
+				})
+				if unchanged {
+					batchLeftCount += 1
+				} else {
+					batchChangedCount += 1
 				}
 			}
 		}, server.TxReadCommitted)
 		replacedCount += batchCount
-		placedCount += batchPlacedCount
-		elsewhereCount += batchElsewhereCount
+		noExitCount += batchNoExitCount
+		leftCount += batchLeftCount
 		changedCount += batchChangedCount
 	}
-	if 0 < replacedCount || 0 < changedCount {
+	if 0 < replacedCount || 0 < leftCount || 0 < changedCount {
 		glog.Infof(
-			"[upe]replaced the kept countries of %d device exits: %d placed by their exit's country, %d of them by an exit in another country than the kept one, and %d best available alone; %d set again by their device during the run\n",
+			"[upe]replaced the kept countries of %d device exits with best available, %d of them without a live exit; left %d whose live exit is in the kept country; %d set again by their device during the run\n",
 			replacedCount,
-			placedCount,
-			elsewhereCount,
-			replacedCount-placedCount,
+			noExitCount,
+			leftCount,
 			changedCount,
 		)
 	}

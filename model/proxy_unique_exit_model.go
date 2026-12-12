@@ -1130,9 +1130,10 @@ type proxyUniqueExitConfig struct {
 	ReplaceMode   string
 	Specs         []*ProviderSpec
 	// a device's row that kept its caller's country, rewritten to best
-	// available placed by its exit's country until the device's next set
-	// (ReplaceKeptExitCountries): its specs are read as that country while
-	// the device asks (clientExitKeptSpecs)
+	// available placed by its exit's country until the device's next set by
+	// the first version of ReplaceKeptExitCountries, which marks none now:
+	// its specs are read as that country while the device asks
+	// (clientExitKeptSpecs)
 	SpecsInExitCountry bool
 	// the class every exit of the proxy must have, empty for any
 	ExitClass   string

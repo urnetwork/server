@@ -8,6 +8,7 @@ package controller
 // languages so (RecordNetworkMailContext), the onboarding row its locale
 // (EnrollNetworkOnboarding, RecordOnboardingClientContext), and Brevo's LOCALE
 // attribute gets the row's; ReplaceKeptMailLanguages rewrites what was kept
+// before, and ResyncBrevoOnboardingLocales sends it once to the contacts made
 // before. A language no template serves is not kept: a report whose
 // languages have none leaves the languages kept before. The device's own time
 // zone is kept as it reports it (owner, item 18).

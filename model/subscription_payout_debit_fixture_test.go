@@ -252,6 +252,12 @@ func drainPayoutDebitTestPending(t testing.TB, ctx context.Context, balanceId se
 		accounts[sweep.networkId] = contractPayoutTestAccountAmount(t, ctx, sweep.networkId)
 	}
 	state := before
+	// The pages check the fair traversal's exact cursor, so they make no stale
+	// visit. A stale visit moves no cursor: once the grant's oldest debit is
+	// StaleAge old, as after a slow fixture, it drains the grant first, and the
+	// fair traversal finds no balance after the cursor and ends the page
+	// (TestEscrow on a loaded -race run, 2026-12-11).
+	pages := testingWithTransferDebitFlushSettings(ctx, func(settings *transferDebitFlushSettings) { settings.StaleBatches = 0 })
 	// A page's visit flushes the grant again after each full batch, up to
 	// its settings' BatchesPerVisit batches while the page has time, so it may
 	// take every pending row at once. Every page but the last takes whole
@@ -261,7 +267,7 @@ func drainPayoutDebitTestPending(t testing.TB, ctx context.Context, balanceId se
 		if page >= pageLimit {
 			t.Fatalf("public debit pages did not drain the grant within %d pages: %+v", pageLimit, state)
 		}
-		result, err := FlushTransferDebits(ctx, shard, &previous, 1)
+		result, err := FlushTransferDebits(pages, shard, &previous, 1)
 		if err != nil || result.Failed != 0 || result.Busy != 0 || result.Balances != 1 || !result.More ||
 			result.LastBalanceId == nil || *result.LastBalanceId != balanceId {
 			t.Fatalf("public debit page did not retain the exact bounded grant cursor: %+v %v", result, err)
