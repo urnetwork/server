@@ -504,10 +504,37 @@ func TestLivenessLeaseSaturatedWritesNeverBlockAdmission(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		hook := &livenessLeaseSaturationHook{}
-		// added before the pool dials, so every connection it dials is wedged
+		// added as the pool opens, so every connection it dials after is wedged
 		hookCtx, hookCancel := context.WithTimeout(ctx, 10*time.Second)
+		floorConns := []*redis.Conn{}
+		defer func() {
+			for _, conn := range floorConns {
+				conn.Close()
+			}
+		}()
 		if err := server.RedisWithDeadline(hookCtx, func(r server.RedisClient) error {
 			r.AddHook(hook)
+			client, ok := r.(*redis.Client)
+			if !ok {
+				return nil
+			}
+			// The pool dials its idle floor as it opens, before the hook. Hold
+			// those connections for the test, so that every connection a lease
+			// write can take is wedged.
+			for client.PoolStats().TotalConns < uint32(client.Options().MinIdleConns) {
+				select {
+				case <-hookCtx.Done():
+					return hookCtx.Err()
+				case <-time.After(time.Millisecond):
+				}
+			}
+			for range client.PoolStats().TotalConns {
+				conn := client.Conn()
+				floorConns = append(floorConns, conn)
+				if err := conn.Ping(hookCtx).Err(); err != nil {
+					return err
+				}
+			}
 			return nil
 		}, server.OptRedisNoPreflight()); err != nil {
 			t.Fatal(err)
