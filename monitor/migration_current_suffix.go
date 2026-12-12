@@ -1230,6 +1230,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Top 200 claim's members without a prefix hash, versioned by its
 		// position
 		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
+		// the unique exits' second key, versioned by its position
+		[]snMainnetMigrationContract{proxyUniqueExitEgressKeyAltMigrationContract()},
 	))
 })
 

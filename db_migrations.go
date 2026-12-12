@@ -12324,6 +12324,14 @@ var migrations = []any{
 	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
 	// retention does from two days after this migration.
 	newSqlMigration(snFleetAutoPrefixSql),
+
+	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
+	// model/proxy_unique_exit_model.go; keys-and-ledger.md §1.3):
+	// provider_egress_location.egress_key_alt, a probe's address under a
+	// cutover's second secret. Nullable with no default, added only when
+	// absent, under a two-second lock bound; no row is rewritten. Apply
+	// before deploying the api, taskworker and proxy that read and write it.
+	newSqlMigration(proxyUniqueExitEgressKeyAltColumnSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

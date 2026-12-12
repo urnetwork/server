@@ -150,6 +150,12 @@ func SetProviderEgressKeyAndClass(
 // carrier facts (nil) clears the previous key's. The address is hashed here
 // and dropped. A probe that sees the same key again counts it stable; a new
 // key restarts the count. Older probes never overwrite newer ones.
+//
+// During a key cutover (keys-and-ledger.md §1.3) the address is also keyed
+// under the second secret, kept as egress_key_alt, so the allocator and the
+// sweeper know a stored key of either secret as this address; and a key the
+// last probe stored under either secret is the same address, so the count
+// goes on.
 func SetProviderEgressKeyClassAndCarrier(
 	ctx context.Context,
 	clientId server.Id,
@@ -159,7 +165,12 @@ func SetProviderEgressKeyClassAndCarrier(
 	carrier *ProviderEgressCarrier,
 	observedAt time.Time,
 ) {
-	key := UniqueExitEgressKey(exitIp)
+	keys := UniqueExitEgressKeys(exitIp)
+	key := keys[0]
+	var altKey []byte
+	if 1 < len(keys) {
+		altKey = keys[1]
+	}
 	if carrier == nil {
 		carrier = &ProviderEgressCarrier{}
 	}
@@ -174,10 +185,11 @@ func SetProviderEgressKeyClassAndCarrier(
 				UPDATE provider_egress_location
 				SET
 					egress_key_stable_count = CASE
-						WHEN egress_key = $2 THEN egress_key_stable_count + 1
+						WHEN egress_key = ANY($9) OR egress_key_alt = ANY($9) THEN egress_key_stable_count + 1
 						ELSE 1
 					END,
 					egress_key = $2,
+					egress_key_alt = $10,
 					egress_key_observed_at = $3,
 					egress_class = $4,
 					egress_class_epoch = $5,
@@ -197,6 +209,8 @@ func SetProviderEgressKeyClassAndCarrier(
 			int64(carrier.Asn),
 			asnOrg,
 			carrier.Mobile,
+			keys,
+			altKey,
 		))
 	})
 }

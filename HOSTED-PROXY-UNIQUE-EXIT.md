@@ -360,11 +360,21 @@ The migrations are appended at the end of `db_migrations.go`, all additive (`db_
 
 ### 13.3 How it works, and where it differs from the design
 
-**The key.** HMAC-SHA256 under vault `verify.yml` `egress_hash_key`, in its own domains:
+**The key.** HMAC-SHA256 under the unique-exit secret, in its own domains:
 - `urnetwork/unique-exit-ipv4/v1`: the exact address;
 - `urnetwork/unique-exit-ipv6-64/v1`: the /64.
 
-Without that key it falls back to the client-IP pepper. The egress ingest (`controller/provider_egress_location_controller.go`) stores the key. The stable count goes up on the same key and resets on a new one, and an older observation never overwrites a newer one.
+The secret has its own scoped vault file, `unique_exit.yml` (`egress_key_secrets`), which only the services that key exits receive (keys-and-ledger.md §1.2-1.3): the api's egress ingest, the taskworker when it runs the probe's operator transport in process, and the proxy. The verify subsystem's `egress_hash_key` becomes a key per settlement epoch, which unique exits must not follow. Without `unique_exit.yml` the key is `verify.yml`'s `egress_hash_key`, as before the split, and without either it falls back to the client-IP pepper. A `unique_exit.yml` that is present but malformed is refused. Each process logs where its key comes from (`[upe]unique-exit keys from …`).
+
+The secret changes by a dual-key cutover. `egress_key_secrets` lists `[old, new]` until every process has restarted onto both, then `[new, old]` until every stored key is the new one, then `[new]`. While two are listed:
+- the ingest stores the second secret's key of the same probe in `provider_egress_location.egress_key_alt`;
+- a confirm sends the address under both keys and matches a stored key of either, and an exit stored under the other secret moves to the primary key when the network does not hold it;
+- the allocator counts a candidate held under either of its keys;
+- the sweeper moves an exit whose key is its provider's `egress_key_alt` to the provider's key, and holds no strict exit for it.
+
+Drop the old secret only after one `EgressKeyMaxAge` and once no live exit's key is its provider's `egress_key_alt`: an exit still on the old key then reads as an address change.
+
+The egress ingest (`controller/provider_egress_location_controller.go`) stores the key. The stable count goes up on the same key, of either secret during a cutover, and resets on a new one, and an older observation never overwrites a newer one.
 
 **The allocator** (`model/proxy_unique_exit_model.go`):
 - Candidates come from find-providers2's `quality` bucket under the location specs, with the network's live providers excluded.

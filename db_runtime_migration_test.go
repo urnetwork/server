@@ -72,12 +72,14 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
 // which no release reads; and the Top 200 members' prefix hash made nullable,
 // 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
-// the release before is gone. Binaries require the full head 1056.
-// Pinned to this list: whoever appends migration 1057 updates this test, and
+// the release before is gone. Then the unique exits' second key, 1057
+// (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
+// allocator and sweeper read. Binaries require the full head 1057.
+// Pinned to this list: whoever appends migration 1058 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1056 || required != 1056 {
-		t.Fatalf("%d migrations require head %d, want 1056 requiring 1056", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1057 || required != 1057 {
+		t.Fatalf("%d migrations require head %d, want 1057 requiring 1057", count, required)
 	}
 }
 
