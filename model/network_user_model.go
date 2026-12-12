@@ -191,6 +191,15 @@ type AddAuthMethodError struct {
 	Message string `json:"message"`
 }
 
+// Each add spends one of the account's daily adds (AccountActionAddAuth), and
+// only an add that succeeds spends one. A budget already spent refuses first,
+// before the add's checks, a token's parse or a wallet challenge's use, on a
+// read without the budget's lock, which only ever refuses. The add itself then
+// reads the budget again and records its attempt in its own transaction,
+// under the budget's lock (addAuthWithinBudget), so the adds of an account run
+// one after another and copies sent together never pass the budget: two
+// copies used to read it before either recorded, and both passed a budget
+// with room for one.
 func AddAuth(
 	authArgs AddAuthMethod,
 	session *session.ClientSession,
@@ -208,12 +217,6 @@ func AddAuth(
 			},
 		}, nil
 	}
-
-	defer func() {
-		if resultErr == nil && result != nil && result.Error == nil {
-			RecordAccountActionAttempt(session.Ctx, session.ByJwt.UserId, AccountActionAddAuth)
-		}
-	}()
 
 	if authArgs.UserAuth != nil && authArgs.Password != nil {
 		/**
@@ -233,15 +236,18 @@ func AddAuth(
 		passwordSalt := createPasswordSalt()
 		passwordHash := computePasswordHashV1([]byte(*authArgs.Password), passwordSalt)
 
-		err := addUserAuth(
-			&AddUserAuthArgs{
-				UserId:       session.ByJwt.UserId,
-				UserAuth:     authArgs.UserAuth,
-				PasswordHash: passwordHash,
-				PasswordSalt: passwordSalt,
-			},
-			session.Ctx,
-		)
+		err := addAuthWithinBudget(session.Ctx, session.ByJwt.UserId, func(tx server.PgTx) error {
+			return addUserAuthWithNoticeInTx(
+				session.Ctx,
+				tx,
+				&AddUserAuthArgs{
+					UserId:       session.ByJwt.UserId,
+					UserAuth:     authArgs.UserAuth,
+					PasswordHash: passwordHash,
+					PasswordSalt: passwordSalt,
+				},
+			)
+		})
 		if err != nil {
 			return &AddAuthMethodResult{
 				Error: &AddAuthMethodError{
@@ -279,18 +285,21 @@ func AddAuth(
 			}, nil
 		}
 
-		err = addSsoAuth(
-			&AddSsoAuthArgs{
-				ParsedAuthJwt: *parsedAuthJwt,
-				AuthJwtType:   SsoAuthType(*authArgs.AuthJwtType),
-				AuthJwt:       *authArgs.AuthJwt,
-				UserId:        session.ByJwt.UserId,
-				Notify:        true,
-				// ParseAuthJwt verified the token and its email
-				Proven: true,
-			},
-			session.Ctx,
-		)
+		err = addAuthWithinBudget(session.Ctx, session.ByJwt.UserId, func(tx server.PgTx) error {
+			return addSsoAuthWithNoticeInTx(
+				session.Ctx,
+				tx,
+				&AddSsoAuthArgs{
+					ParsedAuthJwt: *parsedAuthJwt,
+					AuthJwtType:   SsoAuthType(*authArgs.AuthJwtType),
+					AuthJwt:       *authArgs.AuthJwt,
+					UserId:        session.ByJwt.UserId,
+					Notify:        true,
+					// ParseAuthJwt verified the token and its email
+					Proven: true,
+				},
+			)
+		})
 		if err != nil {
 			return &AddAuthMethodResult{
 				Error: &AddAuthMethodError{
@@ -302,13 +311,16 @@ func AddAuth(
 		return &AddAuthMethodResult{}, nil
 	} else if authArgs.WalletAuth != nil {
 		// user is adding a wallet auth method
-		err := addWalletAuth(
-			&AddWalletAuthArgs{
-				WalletAuth: authArgs.WalletAuth,
-				UserId:     session.ByJwt.UserId,
-			},
-			session.Ctx,
-		)
+		addWalletAuthArgs := &AddWalletAuthArgs{
+			WalletAuth: authArgs.WalletAuth,
+			UserId:     session.ByJwt.UserId,
+		}
+		err := useAddWalletAuthChallenge(addWalletAuthArgs, session.Ctx)
+		if err == nil {
+			err = addAuthWithinBudget(session.Ctx, session.ByJwt.UserId, func(tx server.PgTx) error {
+				return addWalletAuthWithNoticeInTx(session.Ctx, tx, addWalletAuthArgs)
+			})
+		}
 		if errors.Is(err, errWalletSignatureMismatch) {
 			// coded, so the apps can say the wallet signed with another account
 			return &AddAuthMethodResult{
@@ -343,6 +355,39 @@ func AddAuth(
 	}, nil
 }
 
+// Runs one add of a sign-in method (`add`, in the transaction it is given) in
+// a read committed transaction that takes the lock of the user's add budget
+// first, reads the budget after it, and records the add's attempt with it
+// when the add succeeds. A refusal by the budget, or by the add, records
+// nothing. The lock is the first this transaction takes, so a waiter for it
+// holds no row another add or a removal needs. Its wait is bounded by the main
+// pool's lock bound (server.PgLockTimeout, 2 s); a wait past it raises out of
+// the add with nothing written.
+func addAuthWithinBudget(ctx context.Context, userId server.Id, add func(tx server.PgTx) error) (addErr error) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		addErr = nil
+		now := server.NowUtc()
+		if !lockAndReadAccountActionBudgetInTx(
+			ctx,
+			tx,
+			userId,
+			AccountActionAddAuth,
+			AccountActionAddAuthDailyLimit,
+			AccountActionDailyWindow,
+			now,
+		) {
+			addErr = maxAccountActionAttemptsError(AccountActionAddAuth, AccountActionDailyWindow)
+			return
+		}
+		addErr = add(tx)
+		if addErr == nil {
+			insertAccountActionAttemptInTx(ctx, tx, userId, AccountActionAddAuth, now)
+		}
+	}, server.TxReadCommitted)
+	return
+}
+
 type AddUserAuthArgs struct {
 	UserId   server.Id
 	UserAuth *string
@@ -352,25 +397,35 @@ type AddUserAuthArgs struct {
 	Verified     bool
 }
 
-// Adds an email or phone password sign-in to an account (AddAuth), owing the
-// sign-in notice with it.
+// Adds an email or phone password sign-in to an account, owing the sign-in
+// notice with it.
 func addUserAuth(
 	args *AddUserAuthArgs,
 	ctx context.Context,
 ) (returnErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		watch := watchSignInMethodsInTx(ctx, tx, args.UserId)
-		returnErr = addUserAuthInTx(tx, args, ctx)
-		if returnErr == nil {
-			userAuth, userAuthType := NormalUserAuthV1(args.UserAuth)
-			method := SecuritySignInMethodEmail
-			if userAuthType == UserAuthTypePhone {
-				method = SecuritySignInMethodPhone
-			}
-			watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, method, maskUserAuth(*userAuth)))
-		}
+		returnErr = addUserAuthWithNoticeInTx(ctx, tx, args)
 	})
 	return
+}
+
+// addUserAuth in the caller's transaction (AddAuth's, addAuthWithinBudget).
+func addUserAuthWithNoticeInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	args *AddUserAuthArgs,
+) error {
+	watch := watchSignInMethodsInTx(ctx, tx, args.UserId)
+	err := addUserAuthInTx(tx, args, ctx)
+	if err == nil {
+		userAuth, userAuthType := NormalUserAuthV1(args.UserAuth)
+		method := SecuritySignInMethodEmail
+		if userAuthType == UserAuthTypePhone {
+			method = SecuritySignInMethodPhone
+		}
+		watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, method, maskUserAuth(*userAuth)))
+	}
+	return err
 }
 
 // Adds an email or phone password auth to the user in the caller's
@@ -536,29 +591,40 @@ func addSsoAuth(
 ) (returnErr error) {
 
 	server.Tx(ctx, func(tx server.PgTx) {
-		var watch *signInMethodWatch
-		if args.Notify {
-			watch = watchSignInMethodsInTx(ctx, tx, args.UserId)
-		}
-
-		returnErr = addSsoAuthInTx(tx, ctx, args)
-
-		if returnErr == nil && watch != nil {
-			method := SecuritySignInMethodGoogle
-			switch args.ParsedAuthJwt.AuthType {
-			case AuthTypeApple:
-				method = SecuritySignInMethodApple
-			case AuthTypeMicrosoft:
-				method = SecuritySignInMethodMicrosoft
-			case AuthTypeX:
-				method = SecuritySignInMethodX
-			}
-			watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, method, maskUserAuth(args.ParsedAuthJwt.UserAuth)))
-		}
+		returnErr = addSsoAuthWithNoticeInTx(ctx, tx, args)
 	})
 
 	return returnErr
 
+}
+
+// addSsoAuth in the caller's transaction (AddAuth's, addAuthWithinBudget),
+// owing the sign-in notice when args.Notify.
+func addSsoAuthWithNoticeInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	args *AddSsoAuthArgs,
+) error {
+	var watch *signInMethodWatch
+	if args.Notify {
+		watch = watchSignInMethodsInTx(ctx, tx, args.UserId)
+	}
+
+	err := addSsoAuthInTx(tx, ctx, args)
+
+	if err == nil && watch != nil {
+		method := SecuritySignInMethodGoogle
+		switch args.ParsedAuthJwt.AuthType {
+		case AuthTypeApple:
+			method = SecuritySignInMethodApple
+		case AuthTypeMicrosoft:
+			method = SecuritySignInMethodMicrosoft
+		case AuthTypeX:
+			method = SecuritySignInMethodX
+		}
+		watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, method, maskUserAuth(args.ParsedAuthJwt.UserAuth)))
+	}
+	return err
 }
 
 func addSsoAuthInTx(
@@ -726,7 +792,22 @@ func addWalletAuth(
 	addWalletAuth *AddWalletAuthArgs,
 	ctx context.Context,
 ) (err error) {
-	if err = validateWalletAuth(addWalletAuth.WalletAuth); err != nil {
+	if err = useAddWalletAuthChallenge(addWalletAuth, ctx); err != nil {
+		return err
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		err = addWalletAuthWithNoticeInTx(ctx, tx, addWalletAuth)
+	})
+	return err
+}
+
+// Checks the signature of a wallet add and spends its challenge, in a
+// transaction of its own, before the add (addWalletAuthWithNoticeInTx).
+func useAddWalletAuthChallenge(
+	addWalletAuth *AddWalletAuthArgs,
+	ctx context.Context,
+) error {
+	if err := validateWalletAuth(addWalletAuth.WalletAuth); err != nil {
 		return err
 	}
 	// Adding a wallet is proof of key possession, so it takes the same
@@ -756,20 +837,29 @@ func addWalletAuth(
 		}
 		return errors.New("401 invalid wallet challenge")
 	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		watch := watchSignInMethodsInTx(ctx, tx, addWalletAuth.UserId)
-		var added bool
-		added, err = addWalletAuthInTxAdded(tx, addWalletAuth, ctx)
-		// re-adding a bound wallet changes nothing and owes nothing
-		if err == nil && added {
-			watch.noticeInTx(ctx, tx, newSecuritySignInChange(
-				ctx,
-				SecuritySignInAdded,
-				securityWalletSignInMethod(walletAuth.Blockchain),
-				MaskWalletAddress(walletAuth.PublicKey),
-			))
-		}
-	})
+	return nil
+}
+
+// Adds a wallet whose challenge was spent (useAddWalletAuthChallenge) in the
+// caller's transaction (addWalletAuth's, or AddAuth's addAuthWithinBudget),
+// owing the sign-in notice when it binds the wallet.
+func addWalletAuthWithNoticeInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	addWalletAuth *AddWalletAuthArgs,
+) error {
+	walletAuth := addWalletAuth.WalletAuth
+	watch := watchSignInMethodsInTx(ctx, tx, addWalletAuth.UserId)
+	added, err := addWalletAuthInTxAdded(tx, addWalletAuth, ctx)
+	// re-adding a bound wallet changes nothing and owes nothing
+	if err == nil && added {
+		watch.noticeInTx(ctx, tx, newSecuritySignInChange(
+			ctx,
+			SecuritySignInAdded,
+			securityWalletSignInMethod(walletAuth.Blockchain),
+			MaskWalletAddress(walletAuth.PublicKey),
+		))
+	}
 	return err
 }
 
@@ -992,10 +1082,14 @@ func addWalletAuthInTxAdded(
 	// is released from the global unique index as it was before. RemoveAuth
 	// points them at the remaining wallet when it removes the one they name.
 	//
-	// The row is written even when the columns keep their value: a
-	// concurrent RemoveAuth holds it FOR UPDATE on a snapshot that cannot see
-	// this wallet, and only a write makes that removal fail to serialize and
-	// rerun, instead of clearing the columns while this wallet is bound.
+	// The row is written even when the columns keep their value: RemoveAuth
+	// locks it FOR UPDATE before it reads the wallets, and only a write makes
+	// a concurrent removal and this add take turns on it. A removal that
+	// waited for this write reads this wallet (it reads committed rows); this
+	// write, when it waits for a removal, sets the columns from what the
+	// removal left (a repeatable read add fails to serialize and reruns).
+	// Without it a removal could read the wallets without this one and clear
+	// the columns while this wallet is bound.
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`UPDATE network_user
@@ -1604,25 +1698,42 @@ func removeAuthMethodIsBound(
 	return bound
 }
 
+// Removes one sign-in method of the user's, and spends one of the account's
+// daily removals (AccountActionRemoveAuth); a refusal spends none. The
+// removal, the read of the budget and the record of its attempt are one read
+// committed transaction under the budget's lock, which it takes first, so the
+// removals of an account run one after another, each reading what the one
+// before it removed and spent. Two removals sent together used to read the
+// budget before either recorded, and both passed a budget with room for one.
+// The lock's wait is bounded by the main pool's lock bound
+// (server.PgLockTimeout, 2 s); a wait past it raises out of the removal with
+// nothing written.
 func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
-	if err := CheckAccountActionRateLimit(
-		ctx,
-		userId,
-		AccountActionRemoveAuth,
-		AccountActionRemoveAuthDailyLimit,
-		AccountActionDailyWindow,
-	); err != nil {
-		return err
-	}
-
 	var validationErr error
 
 	server.Tx(ctx, func(tx server.PgTx) {
-		// Lock the user row for the duration of this tx so a concurrent
-		// RemoveAuth call blocks (and retries via server.Tx's serialization
-		// handling) instead of both calls reading the same stale auth-method
-		// count and both committing, which can leave the account with zero
-		// remaining auth methods.
+		// a rerun starts over
+		validationErr = nil
+		now := server.NowUtc()
+		if !lockAndReadAccountActionBudgetInTx(
+			ctx,
+			tx,
+			userId,
+			AccountActionRemoveAuth,
+			AccountActionRemoveAuthDailyLimit,
+			AccountActionDailyWindow,
+			now,
+		) {
+			validationErr = maxAccountActionAttemptsError(AccountActionRemoveAuth, AccountActionDailyWindow)
+			return
+		}
+
+		// Lock the user row for the duration of this tx, after the budget's
+		// lock, so a concurrent change of the account's sign-in methods that
+		// writes it (a wallet add, addWalletAuthInTxAdded) takes turns with
+		// this removal, and the auth-method count read after it is current:
+		// two removals that both read a stale count could leave the account
+		// with zero remaining auth methods.
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`SELECT 1 FROM network_user WHERE user_id = $1 FOR UPDATE`,
@@ -1894,11 +2005,9 @@ func RemoveAuth(ctx context.Context, userId server.Id, authType string) error {
 		if removedChange != nil {
 			watch.noticeInTx(ctx, tx, removedChange)
 		}
-	})
 
-	if validationErr == nil {
-		RecordAccountActionAttempt(ctx, userId, AccountActionRemoveAuth)
-	}
+		insertAccountActionAttemptInTx(ctx, tx, userId, AccountActionRemoveAuth, now)
+	}, server.TxReadCommitted)
 
 	return validationErr
 }

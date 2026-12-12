@@ -248,9 +248,12 @@ func CountAccountActionAttempts(
 }
 
 // CheckAccountActionRateLimit reports whether userId is still under `limit`
-// attempts of `action` in the trailing `window`. It does not record
-// anything — pair with RecordAccountActionAttempt after the action actually
-// succeeds, so failed/rejected attempts don't burn the caller's budget.
+// attempts of `action` in the trailing `window`. It records nothing and takes
+// no lock, so it can only refuse early: copies of a request sent together all
+// pass it before any of them records. A budget that must hold is read again
+// and spent in one locked transaction with what it guards, as AddAuth and
+// RemoveAuth spend theirs (lockAccountActionBudgetsInTx), so failed or refused
+// attempts still spend nothing.
 func CheckAccountActionRateLimit(
 	ctx context.Context,
 	userId server.Id,
@@ -646,6 +649,30 @@ func lockAccountActionBudgetsInTx(ctx context.Context, tx server.PgTx, lockKeys 
 			panic(fmt.Errorf("the account action budget lock requires read committed isolation, not %s", isolation))
 		}
 	}
+}
+
+// Takes the lock of userId's budget of `action` in the caller's read committed
+// transaction, the lock every spend of that budget takes
+// (accountActionBudgetLockKeys), then reads the budget: whether it has room at
+// `now` for one more attempt, which the caller records
+// (insertAccountActionAttemptInTx) in the same transaction as what the budget
+// guards. The spends of a budget then run one after another, each reading the
+// attempts the one before it recorded.
+func lockAndReadAccountActionBudgetInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+	now time.Time,
+) (allow bool) {
+	lockAccountActionBudgetsInTx(ctx, tx, accountActionBudgetLockKeys([]AccountActionBudget{{
+		Id:     userId,
+		Action: action,
+	}}))
+	allow, _ = readAccountActionBudgetInTx(ctx, tx, userId, action, limit, window, now)
+	return
 }
 
 // Reads a spend's budgets in the caller's transaction: the refusal of the
