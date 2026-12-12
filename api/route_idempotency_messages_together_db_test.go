@@ -47,6 +47,21 @@ func idempotencyMessageTestKeys(keyed bool) []string {
 // soon as the last request waits.
 func idempotencyMessageTestRunTogether(t testing.TB, ctx context.Context, hold func(tx server.PgTx), requests []func()) {
 	t.Helper()
+	idempotencyMessageTestRunTogetherWaitingInProcess(t, ctx, hold, requests, nil)
+}
+
+// idempotencyMessageTestRunTogether for requests that may also wait in this
+// process, behind a request that holds what they need while it waits on the
+// held lock: waitingInProcess counts the requests that wait so (nil counts
+// none), and a request counted there is not counted in the database.
+func idempotencyMessageTestRunTogetherWaitingInProcess(
+	t testing.TB,
+	ctx context.Context,
+	hold func(tx server.PgTx),
+	requests []func(),
+	waitingInProcess func() int,
+) {
+	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	conn, err := server.AcquireMaintenanceDbConn(waitCtx)
@@ -92,6 +107,9 @@ func idempotencyMessageTestRunTogether(t testing.TB, ctx context.Context, hold f
 			)
 			SELECT count(*) FROM parked
 		`, holderPid).Scan(&parkedCount))
+		if waitingInProcess != nil {
+			parkedCount += waitingInProcess()
+		}
 		if parkedCount == len(requests) {
 			break
 		}
