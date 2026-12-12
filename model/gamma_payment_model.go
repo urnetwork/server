@@ -1396,6 +1396,33 @@ func AddGammaPaymentIntentStatusTokenInTx(tx server.PgTx, ctx context.Context, i
 	))
 }
 
+// GammaPaymentIntentHoldsStatusToken reports whether the intent exists and
+// holds the status token whose hash is tokenHash, as its first or as one
+// handed out since: for a purchase whose transaction's COMMIT result was lost
+// (the controller's gammaPurchaseStart.issue), to learn whether it committed.
+// One read on a connection of its own, without reruns, under a row lock: a
+// transaction that still writes the intent (a token handed out) is waited
+// for. An intent whose inserting transaction still commits is not seen.
+func GammaPaymentIntentHoldsStatusToken(ctx context.Context, intentId server.Id, tokenHash []byte) (held bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT intent_id FROM gamma_payment_intent
+				WHERE intent_id = $1
+				  AND (status_token_hash = $2::bytea OR $2::bytea = ANY(extra_status_token_hashes))
+				FOR SHARE
+			`,
+			intentId,
+			tokenHash,
+		)
+		server.WithPgResult(result, err, func() {
+			held = result.Next()
+		})
+	}, server.OptNoRetry())
+	return
+}
+
 // ListChargeableGammaPaymentIntents are the open intents with no charge yet
 // whose network still exists, oldest first: what the biller may charge next.
 // An automatic intent whose switch the account turned off is not among them.

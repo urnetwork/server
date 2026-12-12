@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
 	"github.com/urnetwork/server/model"
@@ -832,18 +834,36 @@ type idempotencyTestTxRoute struct {
 	statuses map[int32]int
 	// raise after recording, so the transaction rolls back, by run
 	raises map[int32]bool
+	// after the transaction, read whether the recorded answer committed
+	// (IdempotencyAnswerCommitted), by run
+	readsOutcome map[int32]bool
+	// after the transaction, answer that the outcome is unknown
+	// (IdempotencyOutcomeUnknown), by run
+	outcomeUnknown map[int32]bool
 	// what IdempotencyRecordInTx returned, by run
 	stateLock sync.Mutex
 	recorded  map[int32]bool
+	// what IdempotencyAnswerCommitted returned, by run
+	outcomes map[int32]idempotencyTestTxOutcome
+}
+
+// What IdempotencyAnswerCommitted returned to a run.
+type idempotencyTestTxOutcome struct {
+	committed bool
+	recorded  bool
+	err       error
 }
 
 func newIdempotencyTestTxRoute(ctx context.Context, key string, settings *IdempotencySettings) *idempotencyTestTxRoute {
 	self := &idempotencyTestTxRoute{
-		entered:  map[int32]chan struct{}{},
-		release:  map[int32]chan struct{}{},
-		statuses: map[int32]int{},
-		raises:   map[int32]bool{},
-		recorded: map[int32]bool{},
+		entered:        map[int32]chan struct{}{},
+		release:        map[int32]chan struct{}{},
+		statuses:       map[int32]int{},
+		raises:         map[int32]bool{},
+		readsOutcome:   map[int32]bool{},
+		outcomeUnknown: map[int32]bool{},
+		recorded:       map[int32]bool{},
+		outcomes:       map[int32]idempotencyTestTxOutcome{},
 	}
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		run := self.runs.Add(1)
@@ -879,6 +899,19 @@ func newIdempotencyTestTxRoute(ctx context.Context, key string, settings *Idempo
 			}, server.OptNoRetry())
 			committed = true
 		})
+		if self.readsOutcome[run] {
+			var outcome idempotencyTestTxOutcome
+			outcome.committed, outcome.recorded, outcome.err = IdempotencyAnswerCommitted(r.Context())
+			func() {
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				self.outcomes[run] = outcome
+			}()
+		}
+		if self.outcomeUnknown[run] {
+			RaiseHttpError(IdempotencyOutcomeUnknown(r.Context()), w)
+			return
+		}
 		status := http.StatusInternalServerError
 		if committed {
 			status = http.StatusOK
@@ -1005,6 +1038,85 @@ func TestIdempotentEndedClaimOfARouteThatRecordsInItsTransactionIsTakenOver(t *t
 		}
 		if committed := idempotencyTestCommittedRuns(ctx, key, 2); len(committed) != 1 || committed[0] != 2 {
 			t.Fatalf("the committed runs are %v, want the copy's alone", committed)
+		}
+	})
+}
+
+// A handler that recorded its answer in its transaction learns, once that
+// transaction's COMMIT result is lost, whether the answer committed by
+// reading the record: the answer it wrote when the transaction committed, its
+// claim when it rolled back.
+func TestIdempotentAnswerCommittedReadsWhatTheTransactionLeft(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		for _, rollsBack := range []bool{false, true} {
+			key := server.NewId().String()
+			route := newIdempotencyTestTxRoute(ctx, key, DefaultDurableIdempotencySettings())
+			route.raises[1] = rollsBack
+			route.readsOutcome[1] = true
+			route.serve(ctx, key)
+			outcome := route.outcomes[1]
+			if outcome.err != nil || !outcome.recorded || outcome.committed == rollsBack {
+				t.Fatalf("rolled back %t: the record read committed %t, recorded %t, err %v", rollsBack, outcome.committed, outcome.recorded, outcome.err)
+			}
+		}
+	})
+}
+
+// A handler that cannot tell whether its effect committed answers what the
+// record answers a repeat whose holder ended without an answer: 409
+// idempotency_outcome_unknown, the same body, counted outcome_unknown. Its
+// claim stays, as that holder's: a repeat is answered in progress until the
+// claim's time ends, and then, on a route that records in its transaction,
+// takes the claim over, since its transaction committed nothing. One effect.
+func TestIdempotentHandlerThatCannotTellItsOutcomeKeepsItsClaim(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		key := server.NewId().String()
+		settings := DefaultDurableIdempotencySettings()
+		route := newIdempotencyTestTxRoute(ctx, key, settings)
+		route.raises[1] = true
+		route.outcomeUnknown[1] = true
+		unknownCount := func() float64 {
+			metric := &dto.Metric{}
+			if err := idempotencyCounter.WithLabelValues(PgIdempotencyStore().name(), route.routeId, "outcome_unknown").Write(metric); err != nil {
+				t.Fatal(err)
+			}
+			return metric.GetCounter().GetValue()
+		}
+		before := unknownCount()
+
+		unknown := route.serve(ctx, key)
+		gate := httptest.NewRecorder()
+		writeIdempotencyRefusal(gate, http.StatusConflict, IdempotencyErrorCodeOutcomeUnknown, idempotencyOutcomeUnknownMessage, 0)
+		if unknown.Code != http.StatusConflict || unknown.Body.String() != gate.Body.String() || unknown.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("a handler that cannot tell its outcome answered %d %q %q, not the record's %q", unknown.Code, unknown.Header().Get("Content-Type"), unknown.Body.String(), gate.Body.String())
+		}
+		if counted := unknownCount() - before; counted != 1 {
+			t.Fatalf("outcome_unknown counted %v times, want once", counted)
+		}
+
+		// asked at once, not after the pending wait
+		atOnce := *settings
+		atOnce.PendingWaitTimeout = 0
+		pending := false
+		held := route.serve(Testing_WithIdempotencySettings(ctx, &atOnce, func() { pending = true }), key)
+		if held.Code != http.StatusConflict || idempotencyTestErrorCode(t, held) != IdempotencyErrorCodeInProgress || !pending || route.runs.Load() != 1 {
+			t.Fatalf("a repeat while the claim stays was answered %d %q (held %t) after %d runs", held.Code, held.Body.String(), pending, route.runs.Load())
+		}
+		later := Testing_WithIdempotencyNow(ctx, func() time.Time {
+			return time.Now().Add(settings.ClaimTimeout + time.Minute)
+		})
+		takenOver := route.serve(later, key)
+		if takenOver.Code != http.StatusOK || takenOver.Body.String() != `{"run":2}` {
+			t.Fatalf("a repeat once the claim ended was answered %d %q", takenOver.Code, takenOver.Body.String())
+		}
+		if committed := idempotencyTestCommittedRuns(ctx, key, 2); len(committed) != 1 || committed[0] != 2 {
+			t.Fatalf("the committed runs are %v, want the repeat's alone", committed)
 		}
 	})
 }

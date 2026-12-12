@@ -75,11 +75,14 @@
 // A route whose handler records its answer in its own transaction
 // (RecordsInTransaction, IdempotencyRecordInTx) is the exception: its holder
 // commits its answer with its effect or neither, so a repeat takes the claim
-// over once ClaimTimeout ends. A handler that commits and then fails with a
-// 5xx gives its claim back, and a repeat runs it again: a money handler keeps
-// its own deduplication (a unique key, a compare-and-set, the provider
-// idempotency key IdempotencyProviderKey derives, or its answer recorded in
-// its transaction) for that window.
+// over once ClaimTimeout ends. Such a handler whose COMMIT result is lost
+// reads the record to learn whether its answer committed
+// (IdempotencyAnswerCommitted), and when it cannot, answers outcome unknown
+// itself and leaves its claim (IdempotencyOutcomeUnknown). A handler that
+// commits and then fails with a 5xx gives its claim back, and a repeat runs
+// it again: a money handler keeps its own deduplication (a unique key, a
+// compare-and-set, the provider idempotency key IdempotencyProviderKey
+// derives, or its answer recorded in its transaction) for that window.
 package router
 
 import (
@@ -466,7 +469,7 @@ var idempotencyResults = []string{
 // two join; the routes are the opted-in table's, so the label set is bounded.
 var idempotencyCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_http_idempotency_requests_total",
-	Help: "Keyed requests on idempotent routes, by route and by what the key's record did: claimed (ran under the key), replayed (answered with the key's answer), in_progress (answered 409 while another copy held the key, or its record could not be read), key_reused (the key named another request, 422), unrecorded (the store was unavailable, so it ran without a record), unavailable (the store was unavailable, 503), recorded and record_failed (the write of a final answer), released and release_failed (a claim given back without a final answer), not_retained (a final answer recorded without its body), invalid_key (400), uncredentialed (a credential that did not verify, left to the handler), outcome_unknown (a Postgres claim whose holder ended without an answer, 409).",
+	Help: "Keyed requests on idempotent routes, by route and by what the key's record did: claimed (ran under the key), replayed (answered with the key's answer), in_progress (answered 409 while another copy held the key, or its record could not be read), key_reused (the key named another request, 422), unrecorded (the store was unavailable, so it ran without a record), unavailable (the store was unavailable, 503), recorded and record_failed (the write of a final answer), released and release_failed (a claim given back without a final answer), not_retained (a final answer recorded without its body), invalid_key (400), uncredentialed (a credential that did not verify, left to the handler), outcome_unknown (a Postgres claim whose holder ended without an answer, or a handler that could not tell whether its effect committed, 409).",
 }, []string{"store", "route", "result"})
 
 func init() {
@@ -984,7 +987,7 @@ const (
 type idempotencyClaimContextKey struct{}
 
 // One keyed request's use of its key. Owned by that request's goroutine, but
-// for recordedInTx, which the handler's transaction sets.
+// for recordedInTx and outcomeUnknown, which the handler sets.
 type idempotencyClaim struct {
 	store IdempotencyStore
 	// the Route id, for metrics
@@ -996,9 +999,13 @@ type idempotencyClaim struct {
 	// the claim, which only this request can replace or remove; nil once it
 	// was recorded or given back
 	claimValue []byte
-	// the handler recorded its answer in its own transaction
-	// (IdempotencyRecordInTx)
-	recordedInTx atomic.Bool
+	// the value the handler's own transaction last wrote in place of the
+	// claim (IdempotencyRecordInTx), nil for none; it is the record's once
+	// that transaction commits
+	recordedInTx atomic.Pointer[[]byte]
+	// the handler cannot tell whether its effect committed
+	// (IdempotencyOutcomeUnknown): the claim stays
+	outcomeUnknown atomic.Bool
 }
 
 // A new claim's value: the fingerprint, a token of this request's own for the
@@ -1211,7 +1218,7 @@ func (self *idempotencyClaim) record(ctx context.Context, answer *idempotencyAns
 	defer cancel()
 	replaced, err := self.store.record(storeCtx, self.recordKey, claimValue, value, self.settings.recordTimeoutFor(answer.status))
 	if err != nil || !replaced {
-		if self.recordedInTx.Load() {
+		if self.recordedInTx.Load() != nil {
 			// the handler's transaction recorded the answer
 			idempotencyCount(self.store, self.routeId, "recorded")
 			return
@@ -1356,7 +1363,7 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 			writeIdempotencyRefusal(w, http.StatusConflict, IdempotencyErrorCodeInProgress, "A request with this idempotency key is in progress. Retry shortly with the same key.", settings.RetryAfter)
 			return
 		case idempotencyOutcomeUnknown:
-			writeIdempotencyRefusal(w, http.StatusConflict, IdempotencyErrorCodeOutcomeUnknown, "A request with this idempotency key ended without an answer, and may have completed. Check before trying again with a new key.", 0)
+			writeIdempotencyRefusal(w, http.StatusConflict, IdempotencyErrorCodeOutcomeUnknown, idempotencyOutcomeUnknownMessage, 0)
 			return
 		case idempotencyKeyReused:
 			writeIdempotencyRefusal(w, http.StatusUnprocessableEntity, IdempotencyErrorCodeKeyReused, "This idempotency key was used for a different request.", 0)
@@ -1400,6 +1407,12 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 		}()
 		handler(recorder, providerRequest)
 		completed = true
+		if claim.outcomeUnknown.Load() {
+			// the handler cannot tell whether its effect committed: the claim
+			// stays, as a holder's that ended without an answer
+			idempotencyCount(policy.Store, routeId, "outcome_unknown")
+			return
+		}
 		if recorder.status == 0 {
 			// a handler that wrote nothing is answered 200 by net/http
 			recorder.status = http.StatusOK
@@ -1453,6 +1466,88 @@ func IdempotencyRecordInTx(ctx context.Context, tx server.PgTx, status int, body
 	if !pgIdempotencyRecordInTx(ctx, tx, claim.recordKey, claim.claimValue, value, claim.settings.recordTimeoutFor(status)) {
 		return false
 	}
-	claim.recordedInTx.Store(true)
+	claim.recordedInTx.Store(&value)
 	return true
+}
+
+// Reports whether the answer IdempotencyRecordInTx last wrote for the keyed
+// request ctx serves committed, for a handler whose transaction's COMMIT
+// result was lost (the connection dropped during COMMIT, or its reply timed
+// out), so that the transaction may or may not have committed. The record is
+// read on a connection of its own, detached from the request's end and
+// bounded by StoreTimeout, under a row lock: a transaction that wrote the
+// record and still commits is waited for, so the read sees what it left.
+// Committed when the record holds that answer, which commits only with the
+// handler's effect; the request's claim (the transaction rolled back), or
+// another copy's value (the claim was taken over), is not committed. recorded
+// is false when the request wrote no answer in a transaction: no key, or no
+// Postgres claim. An error when the record could not be read: the outcome is
+// unknown, and the handler answers IdempotencyOutcomeUnknown.
+func IdempotencyAnswerCommitted(ctx context.Context) (committed bool, recorded bool, err error) {
+	claim, ok := ctx.Value(idempotencyClaimContextKey{}).(*idempotencyClaim)
+	if !ok {
+		return false, false, nil
+	}
+	written := claim.recordedInTx.Load()
+	if written == nil {
+		return false, false, nil
+	}
+	storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claim.settings.StoreTimeout)
+	defer cancel()
+	value, err := pgIdempotencyReadSettled(storeCtx, claim.recordKey)
+	if err != nil {
+		return false, true, err
+	}
+	return bytes.Equal(value, *written), true, nil
+}
+
+// What a request gets whose handler cannot tell whether its effect committed:
+// its transaction's COMMIT result was lost, and what it wrote could not be
+// read (IdempotencyAnswerCommitted). The record's own 409
+// idempotency_outcome_unknown, as a repeat of a Postgres claim whose holder
+// ended without an answer gets it: the URnetwork clients end the operation as
+// failed with its outcome unknown, and a user who tries again starts a new
+// operation under a new key. The keyed request's claim stays, as that
+// holder's does, and is counted outcome_unknown: a repeat is answered in
+// progress until ClaimTimeout ends, and then as the record answers a claim
+// whose holder ended (on a route that records in its transaction, the
+// committed answer, or a takeover when nothing committed). A request without
+// a key gets the same refusal, without the key in its message. The handler
+// returns the error, and RaiseHttpError answers it.
+func IdempotencyOutcomeUnknown(ctx context.Context) error {
+	claim, ok := ctx.Value(idempotencyClaimContextKey{}).(*idempotencyClaim)
+	if !ok {
+		return &idempotencyOutcomeUnknownError{message: idempotencyUnkeyedOutcomeUnknownMessage}
+	}
+	claim.outcomeUnknown.Store(true)
+	return &idempotencyOutcomeUnknownError{message: idempotencyOutcomeUnknownMessage}
+}
+
+// The message of the record's outcome unknown answer.
+const idempotencyOutcomeUnknownMessage = "A request with this idempotency key ended without an answer, and may have completed. Check before trying again with a new key."
+
+// The message of the same answer to a request without a key
+// (IdempotencyOutcomeUnknown).
+const idempotencyUnkeyedOutcomeUnknownMessage = "The request ended without an answer, and may have completed. Check before trying again."
+
+// IdempotencyOutcomeUnknown's error: "409 message" for RaiseHttpError, which
+// answers it with the JSON body writeIdempotencyRefusal writes.
+type idempotencyOutcomeUnknownError struct {
+	message string
+}
+
+func (self *idempotencyOutcomeUnknownError) Error() string {
+	return fmt.Sprintf("%d %s", http.StatusConflict, self.message)
+}
+
+// The refusal's JSON body (RaiseHttpError): its fields in
+// writeIdempotencyRefusal's order.
+func (self *idempotencyOutcomeUnknownError) HttpErrorResultBody() any {
+	return &struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{
+		Error: self.message,
+		Code:  IdempotencyErrorCodeOutcomeUnknown,
+	}
 }
