@@ -250,7 +250,7 @@ type testTlsCertAcme struct {
 
 func newTestTlsCertAcme(t testing.TB, clock *sidecartest.FakeClock) *testTlsCertAcme {
 	t.Helper()
-	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func (self *testTlsCertChains) network() sidecar.Id {
 // that client, and names under label.
 func (self *testTlsCertChains) device(networkId sidecar.Id, label string) *testTlsCertDevice {
 	self.t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}

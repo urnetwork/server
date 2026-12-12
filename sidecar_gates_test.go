@@ -697,6 +697,13 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 		if format2 := config.Format2(); format2.Gate().Enabled() || format2.Purge() != SidecarFormat2Observe || format2.Drop() != SidecarFormat2Observe {
 			t.Errorf("%s opens format2", path)
 		}
+		// §19.4's downgrade grace pass is written in observe, each step up the owner's (storage-grace-pass)
+		if _, found := sidecarYamlLookup(generic, "sidecar", "downgrade_grace", "mode"); !found {
+			t.Errorf("%s has no downgrade_grace mode", path)
+		}
+		if mode := config.DowngradeGraceMode(); mode != SidecarDowngradeGraceObserve {
+			t.Errorf("%s runs the downgrade grace pass in %s", path, mode)
+		}
 		for name, on := range config.switches {
 			if on {
 				t.Errorf("%s turns %s on", path, name)

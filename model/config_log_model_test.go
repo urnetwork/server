@@ -463,9 +463,12 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 		Header: world.Header(), NetworkId: world.NetworkId().Bytes(), SidecarId: deviceId.Bytes(), IdentityPublicKey: publicKey,
 		IdentityAlg: "mldsa65-ed25519", MemberId: memberId.Bytes(),
 	}))
-	// the admission's row holds the key's hash, and api finds the key by it (D-TEAM-44)
-	if admitted, err := sequencer.AdmittedIdentityKey(ctx, networkId, deviceId); err != nil || !bytes.Equal(admitted, publicKey) {
-		t.Errorf("the admitted identity key: %x %v", admitted, err)
+	// the admission's row holds the key's hash, which the device's key matches and another key does not (D-TEAM-44)
+	if admits, err := sequencer.AdmitsIdentityKey(ctx, networkId, deviceId, publicKey); err != nil || !admits {
+		t.Errorf("the admitted identity key: %t %v", admits, err)
+	}
+	if admits, err := sequencer.AdmitsIdentityKey(ctx, networkId, deviceId, bridge.TestSigningKey("another device").PublicKey()); err != nil || admits {
+		t.Errorf("another identity key: %t %v", admits, err)
 	}
 	if state, err := sequencer.CaughtUpState(ctx, networkId); err != nil || state == nil {
 		t.Errorf("the tip state: %v", err)

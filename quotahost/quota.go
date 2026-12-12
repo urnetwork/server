@@ -303,7 +303,32 @@ func cloneQuotaOverLimit(overLimit *sidecar.QuotaOverLimit) *sidecar.QuotaOverLi
 	return &sidecar.QuotaOverLimit{
 		StorageNetworkIdRefusals: maps.Clone(overLimit.StorageNetworkIdRefusals),
 		SpentNetworkIdRefusals:   maps.Clone(overLimit.SpentNetworkIdRefusals),
+		GraceNetworks:            cloneQuotaGraces(overLimit.GraceNetworks),
 	}
+}
+
+// A copy of each grace, its refusals too, so a caller's change reaches no other's answer.
+func cloneQuotaGraces(graces map[connect.Id]*sidecar.QuotaGrace) map[connect.Id]*sidecar.QuotaGrace {
+	if graces == nil {
+		return nil
+	}
+	cloned := make(map[connect.Id]*sidecar.QuotaGrace, len(graces))
+	for networkId, grace := range graces {
+		if grace == nil {
+			continue
+		}
+		copied := *grace
+		if grace.Refusal != nil {
+			refusal := *grace.Refusal
+			copied.Refusal = &refusal
+		}
+		if grace.MailRefusal != nil {
+			refusal := *grace.MailRefusal
+			copied.MailRefusal = &refusal
+		}
+		cloned[networkId] = &copied
+	}
+	return cloned
 }
 
 func (self *HostQuota) OverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {

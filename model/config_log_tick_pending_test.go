@@ -10,12 +10,15 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/task"
 )
 
-// §7.9's reap ticks at api (TEAM-M2-14), which need MG1's lease and bindings.
+// §7.9's reap ticks at api (TEAM-M2-14), which need MG1's lease and bindings, and the ticks a downgrade's grace
+// holds back, which need MG2's network_quota_state.
 
 // The pending tick tasks of the network.
 func testConfigLogTickTasks(t testing.TB, ctx context.Context, networkId server.Id) (tickTasks []*task.Task) {
@@ -94,5 +97,112 @@ func TestReapedEphemeralSidecarsAreThoseWithNoLiveClient(t *testing.T) {
 			sidecar.Id(reapedSidecar), sidecar.Id(liveSidecar), sidecar.Id(mixedSidecar), sidecar.Id(unbound),
 		})
 		connect.AssertEqual(t, slices.Equal(got, []sidecar.Id{sidecar.Id(reapedSidecar)}), true)
+	})
+}
+
+// A downgrade's grace freezes api's copy of the log at its tip (owner decision of 2026-12-08): while Community's rules
+// hold at api, the tick tasks skip a network whose grace the pass has started, by GetNetworkAclHeads's own test
+// (NetworkAclLogFrozenInGrace). A reap tick appends nothing to it, and its due activation waits, looked at again a
+// recheck interval on, the tip as it stood; a network out of a grace gets its tick as before; once the grace ends the
+// network gets both. With the rule off a grace freezes nothing.
+func TestConfigLogTicksSkipANetworkInAGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		tb.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		grace := func(networkId server.Id, in bool) {
+			tb.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				if in {
+					connect.AssertEqual(tb, StartNetworkDowngradeGraceInTx(ctx, tx, networkId, server.NowUtc().Add(90*24*time.Hour)), true)
+				} else {
+					connect.AssertEqual(tb, clearDowngradeGraceInTx(ctx, tx, networkId), true)
+				}
+			})
+			frozen, err := NetworkAclLogFrozenInGrace(ctx, networkId)
+			connect.AssertEqual(tb, err, nil)
+			connect.AssertEqual(tb, frozen, in)
+		}
+		// a network with an ephemeral device whose one client is gone, which a reap tick names
+		reapable := func(label string) (*testConfigLogActivationNet, *sidecartest.AdmissionDevice) {
+			tb.Helper()
+			net := newTestConfigLogActivationNet(t)
+			owner := net.Owner()
+			device := net.Device(label+" ephemeral", owner.MemberId)
+			net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_SIDECAR_ADMIT, net.Admission(device, nil, true, net.Clock().Now().Add(24*time.Hour).UnixMilli(), 0)))
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)
+						VALUES ($1, $2, $3, $4, $5, $6)
+					`,
+					server.Id(device.SidecarId), 1, server.NewId(), make([]byte, 32), []byte("synthetic binding "+label), server.NowUtc(),
+				))
+			})
+			return net, device
+		}
+		tick := func(net *testConfigLogActivationNet) *AppendConfigLogTickResult {
+			tb.Helper()
+			result, err := appendConfigLogTickAt(ctx, net.sequencer, server.Id(net.NetworkId()), net.settings)
+			connect.AssertEqual(tb, err, nil)
+			net.Sync()
+			return result
+		}
+		ticked := func(name string, net *testConfigLogActivationNet, device *sidecartest.AdmissionDevice) {
+			tb.Helper()
+			result := tick(net)
+			if result.N == nil {
+				tb.Fatalf("%s: no tick: %+v", name, result)
+			}
+			if verdict := net.VerdictAt(*result.N); !verdict.Accepted() || verdict.Kind != bridge.AuthEntryKindTick {
+				tb.Fatalf("%s: the tick at %d: %v", name, *result.N, verdict.Refusal)
+			}
+			connect.AssertEqual(tb, net.Row(device).GetRevokedAt(), *result.N)
+		}
+		skipped := func(name string, net *testConfigLogActivationNet, device *sidecartest.AdmissionDevice) {
+			tb.Helper()
+			tip := net.Tip().GetVersion()
+			if result := tick(net); result.N != nil || result.More {
+				tb.Fatalf("%s: a tick in a grace: %+v", name, result)
+			}
+			connect.AssertEqual(tb, net.Tip().GetVersion(), tip)
+			connect.AssertEqual(tb, net.Row(device).GetRevokedAt(), uint64(0))
+		}
+
+		inGrace, inGraceDevice := reapable("in a grace")
+		outOfGrace, outOfGraceDevice := reapable("out of a grace")
+		grace(server.Id(inGrace.NetworkId()), true)
+		skipped("in a grace", inGrace, inGraceDevice)
+		ticked("out of a grace", outOfGrace, outOfGraceDevice)
+		grace(server.Id(inGrace.NetworkId()), false)
+		ticked("after the grace", inGrace, inGraceDevice)
+
+		// an activation due in a grace waits a recheck interval, and lands once the grace ends
+		net := newTestConfigLogActivationNet(t)
+		phone := net.Device("owner phone", net.Owner().MemberId)
+		proposalId := net.ProposeByRecovery(net.ownerKey(), phone)
+		net.waitUntil(net.mustSchedule(proposalId))
+		grace(server.Id(net.NetworkId()), true)
+		tip := net.Tip().GetVersion()
+		waiting := net.run(proposalId)
+		if waiting.N != nil || waiting.RunAt == nil || !waiting.RunAt.Equal(net.Clock().Now().Add(net.settings.ActivationRecheckInterval)) {
+			tb.Fatalf("an activation in a grace: %+v", waiting)
+		}
+		connect.AssertEqual(tb, net.Tip().GetVersion(), tip)
+		connect.AssertEqual(tb, net.Admitted(phone), false)
+		grace(server.Id(net.NetworkId()), false)
+		if activated := net.run(proposalId); activated.N == nil || activated.RunAt != nil || !net.Admitted(phone) {
+			tb.Fatalf("the activation after the grace: %+v", activated)
+		}
+
+		// with the rule off a grace freezes nothing: a network in one gets its tick
+		ruleOff, ruleOffDevice := reapable("the rule off")
+		grace(server.Id(ruleOff.NetworkId()), true)
+		withoutRule := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
+		defer withoutRule()
+		frozen, err := NetworkAclLogFrozenInGrace(ctx, server.Id(ruleOff.NetworkId()))
+		connect.AssertEqual(tb, err, nil)
+		connect.AssertEqual(tb, frozen, false)
+		ticked("the rule off", ruleOff, ruleOffDevice)
 	})
 }

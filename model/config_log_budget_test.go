@@ -439,8 +439,10 @@ func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
 		t.Fatalf("a statement whose first position another instance took: %v, %v", pin, err)
 	}
 	self.world.SetTip(pin)
-	if count := self.cluster.putCount(sidecar.ConfigEntryKey(self.world.NetworkId(), 2)); count != 2 {
-		t.Errorf("position 2 took %d PUTs, second's and first's lost one", count)
+	// the shared core may meet second's entry by a read before its own PUT (a statement naming a later pin), so
+	// first sends at most one losing PUT
+	if count := self.cluster.putCount(sidecar.ConfigEntryKey(self.world.NetworkId(), 2)); count < 1 || 2 < count {
+		t.Errorf("position 2 took %d PUTs, second's and at most first's lost one", count)
 	}
 	self.checkSpent("a lost position", firstBudget, secondBudget)
 
@@ -515,6 +517,10 @@ func TestConfigLogAdoptedRunWrittenAgainSpendsNothing(t *testing.T) {
 	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
 	if err != nil {
+		t.Fatal(err)
+	}
+	// the core writes a run only with its config's descent walked (sidecar.ConfigSequencer.WriteRun)
+	if err := CheckConfigReseedPushes(adoption, self.world.ConfigPushes(0, adoption.NewestBase().GetConfigVersion())); err != nil {
 		t.Fatal(err)
 	}
 	lost, _ := newTestConfigLogBudgetCluster(t)

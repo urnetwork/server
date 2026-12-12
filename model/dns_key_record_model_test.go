@@ -37,7 +37,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A receiver: an active sidecar of the network with its identity key, and a P-256 key it holds.
+// A receiver: an active sidecar of the network with its identity key, and a P-384 key it holds (D-TLS-17).
 type testDnsReceiver struct {
 	sidecarId   server.Id
 	identityKey *bridge.SigningSeamKey
@@ -48,7 +48,7 @@ type testDnsReceiver struct {
 func newTestDnsReceiver(t testing.TB, ctx context.Context, networkId server.Id) *testDnsReceiver {
 	t.Helper()
 	identityKey := bridge.TestSigningKey(server.NewId().String())
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestDnsKeyRecordPublishesTheCallersKeyOnly(t *testing.T) {
 			t.Fatalf("a re-registration: %+v %v (first %d)", again, err, answer.Version)
 		}
 
-		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		other, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,10 +225,10 @@ func TestDnsTlsaRemovalEffectIsOneResult(t *testing.T) {
 	})
 }
 
-// A fresh P-256 key's DER SubjectPublicKeyInfo: a rotation's successor, or a key no receiver published.
+// A fresh P-384 key's DER SubjectPublicKeyInfo: a rotation's successor, or a key no receiver published.
 func newTestDnsReceiverSpki(t testing.TB) []byte {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,6 +424,39 @@ func TestDnsKeyRecordRepeatWithoutTheListChangesNothing(t *testing.T) {
 			if key.State != MailHostKeyStatePublished {
 				t.Fatalf("a row %+v", key)
 			}
+		}
+	})
+}
+
+// The mail host's key is the receiver's device key, P-384 (D-TLS-17): a P-256 or P-521 key, attested as the receiver's
+// own, is refused 400 with nothing written.
+func TestDnsKeyRecordRefusesAKeyThatIsNotP384(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		label := strings.TrimSuffix(apex, "."+root)
+		receiver := newTestDnsReceiver(t, ctx, networkId)
+		serial := testDnsRootSerial(t, ctx, root)
+		for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P521()} {
+			key, err := ecdsa.GenerateKey(curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = receiver.post(t, ctx, networkId, root, label, spki)
+			if apiError := testDnsApiError(t, err); apiError.Status != http.StatusBadRequest || apiError.Code != sidecar.DnsApiCodeInvalid {
+				t.Errorf("a %s key: %+v", curve.Params().Name, apiError)
+			}
+		}
+		if testDnsRootSerial(t, ctx, root) != serial {
+			t.Fatal("a refused key wrote")
+		}
+		if keys := testDnsMailHostKeys(ctx, networkId); len(keys) != 0 {
+			t.Fatalf("rows %v", keys)
 		}
 	})
 }
