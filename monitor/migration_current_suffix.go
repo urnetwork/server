@@ -1227,6 +1227,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the unused provider exit day record dropped, versioned by its
 		// position
 		[]snMainnetMigrationContract{providerEgressExitDayDropMigrationContract()},
+		// the Top 200 claim's members without a prefix hash, versioned by its
+		// position
+		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
 	))
 })
 

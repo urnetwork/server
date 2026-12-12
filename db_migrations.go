@@ -12314,6 +12314,16 @@ var migrations = []any{
 	// (provider_egress_exit_day_schema.go, owner 2026-12-12): dropped under a
 	// two-second lock bound. The running release never touches it.
 	newSqlMigration(providerEgressExitDayDropSql),
+
+	// A Top 200 member keeps no prefix hash (sn_fleet_auto_prefix_schema.go,
+	// owner 2026-12-12): sn_fleet_auto_member.prefix_hash made nullable in the
+	// catalog and every stored hash overwritten with zero bytes, under a
+	// two-second lock bound, on a table of a few thousand rows. The running
+	// release reads the column as 32 bytes and never uses it. Apply before
+	// deploying the taskworker that stops writing it; once deployed,
+	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
+	// retention does from two days after this migration.
+	newSqlMigration(snFleetAutoPrefixSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

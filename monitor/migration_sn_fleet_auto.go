@@ -5,9 +5,24 @@ package monitor
 import "github.com/urnetwork/server"
 
 // Durable ordinary tables with their columns, keys, size checks and indexes as the
-// migration publishes them.
+// migration publishes them, until the member's prefix hash became nullable.
 var snFleetAutoMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(server.SnFleetAutoSchemaMigrationVersion(), "one-tap Top 200 claim",
+		snFleetAutoTables(true)...).removedAt(server.SnFleetAutoPrefixMigrationVersion())
+})
+
+// The same tables from the migration that made a member's prefix hash nullable
+// (server sn_fleet_auto_prefix_schema.go, owner 2026-12-12): the member keeps
+// none, and its 32-byte check holds for the zero bytes the release before
+// needed.
+var snFleetAutoPrefixMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.SnFleetAutoPrefixMigrationVersion(), "one-tap Top 200 claim without a member's prefix hash",
+		snFleetAutoTables(false)...)
+})
+
+// The claim's tables, with the member's prefix hash NOT NULL or nullable.
+func snFleetAutoTables(prefixHashNotNull bool) []string {
+	return []string{
 		migrationFp2Table("sn_fleet_auto_authorization"),
 		snMainnetMigrationColumns("sn_fleet_auto_authorization",
 			snMainnetMigrationColumn{name: "deployment_key", kind: "character varying(96)", notNull: true},
@@ -60,7 +75,7 @@ var snFleetAutoMigrationContract = migrationCatalogValue(func() snMainnetMigrati
 			snMainnetMigrationColumn{name: "generation", kind: "bigint", notNull: true},
 			snMainnetMigrationColumn{name: "client_id", kind: "uuid", notNull: true},
 			snMainnetMigrationColumn{name: "client_key", kind: "bytea", notNull: true},
-			snMainnetMigrationColumn{name: "prefix_hash", kind: "bytea", notNull: true},
+			snMainnetMigrationColumn{name: "prefix_hash", kind: "bytea", notNull: prefixHashNotNull},
 			snMainnetMigrationColumn{name: "valid_from_epoch", kind: "bigint"},
 			snMainnetMigrationColumn{name: "valid_to_epoch", kind: "bigint"},
 			snMainnetMigrationColumn{name: "digest", kind: "bytea"},
@@ -114,5 +129,6 @@ var snFleetAutoMigrationContract = migrationCatalogValue(func() snMainnetMigrati
 			snMainnetMigrationColumn{name: "create_time", kind: "timestamp without time zone", notNull: true}),
 		snMainnetMigrationConstraints("sn_fleet_auto_top_up",
 			"CHECK ((octet_length(coldkey) = 32))",
-			"PRIMARY KEY (deployment_key, network_id)"))
-})
+			"PRIMARY KEY (deployment_key, network_id)"),
+	}
+}
