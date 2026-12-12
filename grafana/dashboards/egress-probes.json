@@ -8234,7 +8234,7 @@
       "id": 180,
       "type": "timeseries",
       "title": "URL failed loads by step / min",
-      "description": "Failed scored loads of acknowledged URL turns by the step their IPv4 HTTPS leg failed at (taskworker provider_url_probe_step_metrics.go), the error outcomes of the turns panel: dns, the host did not resolve through the provider; connect, no TCP connection to the site; tls, the handshake failed or timed out; first_byte, the request was sent and no answer began; response, the answer failed its body, content, speed or redirect checks; h3, the HTTPS leg passed and the HTTP/3 leg failed; ipv6, an IPv6 leg failed; other, a local socket, a request the prober refused or cut short, or an unknown stage. The stage itself is failure_stage in provider_egress_health_history.",
+      "description": "Failed scored loads of acknowledged URL turns by the step their IPv4 HTTPS leg failed at (taskworker provider_url_probe_step_metrics.go), the error outcomes of the turns panel: dns, the host did not resolve through the provider; connect, no TCP connection to the site; tls, the handshake failed or timed out; first_byte, the request was sent and no answer began; response, the answer failed its body, content, speed or redirect checks; h3, the HTTPS leg passed and the HTTP/3 leg failed; ipv6, an IPv6 leg failed; other, a local socket, a request the prober refused or cut short, or an unknown stage. The stage itself is failure_stage in provider_egress_health_history. held: DNS common mode counts the turns the URL common-mode guard held back instead of publishing (taskworker provider_url_probe_common_mode.go): each failed resolving its URL's name while at least three quarters of the sixteen latest networks' turns did too, which is the platform's DNS path, so its claim is retried without an outcome; a held turn is in no step.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -8268,6 +8268,11 @@
           "refId": "A",
           "expr": "sum by (step) (rate(urnetwork_url_probe_failure_steps_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 60",
           "legendFormat": "{{step}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(urnetwork_url_probe_dns_common_mode_held_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval])) * 60",
+          "legendFormat": "held: DNS common mode"
         }
       ]
     },

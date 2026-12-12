@@ -394,7 +394,7 @@ func judgeProviderEgressTlsFindings(
 	if err != nil {
 		siteSettings = model.DefaultProviderEgressSiteSettings()
 	}
-	settings := model.ProviderEgressTlsJudgeSettingsFor(siteSettings, providerUrlProbeCommonModeNetworkCount)
+	settings := model.ProviderEgressTlsJudgeSettingsFor(siteSettings, defaultProviderUrlProbeCommonModeSettings().NetworkCount)
 
 	findings := model.GetProviderEgressTlsFindings(ctx, providerEgressTlsJudgeFindingLimit)
 	pool := model.NewProviderEgressTlsPool(now, findings, served, previous)

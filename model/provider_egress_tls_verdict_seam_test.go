@@ -12,7 +12,8 @@ import (
 )
 
 // The URL common-mode guard's network count (taskworker/work
-// providerUrlProbeCommonModeNetworkCount), which the taskworker passes in.
+// defaultProviderUrlProbeCommonModeSettings().NetworkCount), which the
+// taskworker passes in.
 const testingTlsCommonModeNetworkCount = 16
 
 // One chain of judge runs, carrying from run to run what the taskworker's

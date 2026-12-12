@@ -59,6 +59,14 @@ var urlProbeIpv6CommonModeHeld = prometheus.NewCounterVec(prometheus.CounterOpts
 	Help: "URL turns held back from provider history because their only failures were IPv6 legs (transport tcp: the HTTPS leg over IPv6 failed; udp: its HTTP/3 leg over IPv6 was silent) while no recently measured network's IPv6 leg of that transport reached its site: the platform's IPv6 path, not each provider's",
 }, []string{"transport"})
 
+// URL turns the DNS common-mode guard held back: every counted load failed
+// resolving its URL's name while most recently measured networks' latest
+// turns failed the same way (provider_url_probe_common_mode.go).
+var urlProbeDnsCommonModeHeld = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_url_probe_dns_common_mode_held_total",
+	Help: "URL turns held back from provider history because every counted load failed resolving its URL's name through the provider (dial_dns or request_dns_timeout) while at least three quarters of the recently measured networks' latest turns failed at DNS too: the platform's DNS path, not each provider's. A turn the pre-response guard also held is counted here as well",
+})
+
 // A dual-stack provider's IPv6 HTTPS legs by the URL they loaded (the load's
 // own, or its stand-in), so a URL whose IPv6 fails the fleet shows apart from
 // the providers it is loaded through. no_aaaa is a leg that was not measured
@@ -437,6 +445,6 @@ func init() {
 	for _, source := range []string{"general", "country", "general_country_unavailable", "security_recheck"} {
 		urlProbeSources.WithLabelValues(source)
 	}
-	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,
+	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeDnsCommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,
 		urlProbeFleetMetrics, urlProbeConfiguredShards, urlProbeCapability, urlProbeShardObservedAt, urlProbeShardPasses)
 }

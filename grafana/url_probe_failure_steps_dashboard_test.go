@@ -9,6 +9,8 @@ import (
 // provider_url_probe_step_metrics.go): the failed loads by step, and each
 // step's share of every scored load, so one step breaking fleet-wide reads
 // apart from the rest. Until then the stage was only in the stored history.
+// Beside the steps, the DNS failures the common-mode guard held back, which
+// are in no step.
 func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 	dashboard := readTestDashboard(t, "egress-probes.json")
 	const metric = "urnetwork_url_probe_failure_steps_total"
@@ -27,15 +29,16 @@ func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 	for _, c := range []struct {
 		title string
 		unit  string
-		expr  string
+		exprs []string
 		words []string
 	}{
-		{"URL failed loads by step / min", "short",
+		{"URL failed loads by step / min", "short", []string{
 			"sum by (step) (rate(" + metric + "{" + selector + "}[$__rate_interval])) * 60",
-			[]string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage"}},
-		{"URL loads failed by step, share of loads (1h)", "percentunit",
+			"sum(rate(urnetwork_url_probe_dns_common_mode_held_total{" + selector + "}[$__rate_interval])) * 60",
+		}, []string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage", "held", "three quarters", "in no step"}},
+		{"URL loads failed by step, share of loads (1h)", "percentunit", []string{
 			"sum by (step) (increase(" + metric + "{" + selector + "}[1h])) / clamp_min(sum (increase(urnetwork_url_probe_outcomes_total{" + selector + "}[1h])), 1)",
-			[]string{"passes included", "fleet-wide"}},
+		}, []string{"passes included", "fleet-wide"}},
 	} {
 		panels := []testPanel{}
 		for _, panel := range dashboard.Panels {
@@ -53,8 +56,13 @@ func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 		if panel.FieldConfig.Defaults.Unit != c.unit {
 			t.Errorf("panel %q shows %q, want %q", c.title, panel.FieldConfig.Defaults.Unit, c.unit)
 		}
-		if len(panel.Targets) != 1 || panel.Targets[0].Expr != c.expr {
-			t.Errorf("panel %q reads %+v, want %s", c.title, panel.Targets, c.expr)
+		if len(panel.Targets) != len(c.exprs) {
+			t.Fatalf("panel %q reads %+v", c.title, panel.Targets)
+		}
+		for i, expr := range c.exprs {
+			if panel.Targets[i].Expr != expr {
+				t.Errorf("panel %q target %d reads %s, want %s", c.title, i, panel.Targets[i].Expr, expr)
+			}
 		}
 		for _, word := range c.words {
 			if !strings.Contains(panel.Description, word) {
