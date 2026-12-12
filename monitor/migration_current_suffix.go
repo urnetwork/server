@@ -1218,6 +1218,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
+		// the provider list's hourly transfer rollup, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerTransferRollupMigrationContract()},
 	))
 })
 

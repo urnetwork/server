@@ -12288,6 +12288,15 @@ var migrations = []any{
 	// five-second lock bound; no row is read or rewritten. The running release
 	// never deletes. Apply before deploying the taskworker that deletes.
 	newSqlMigration(verifyRetentionSchemaSql),
+
+	// The provider list's hourly transfer rollup
+	// (provider_transfer_rollup_schema.go, model/provider_transfer_rollup.go):
+	// three new empty tables and two indexes on them, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked, read
+	// or rewritten, and the running release never reads them; the taskworker
+	// fills them, the backfill included. Apply before deploying the taskworker
+	// and the api that use them; the nightly's migrate does.
+	newSqlMigration(providerTransferRollupSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
