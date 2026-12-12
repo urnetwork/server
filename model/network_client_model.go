@@ -1501,42 +1501,59 @@ func RemoveNetworkClient(
 
 	// the removed client's own session is freed (session_cap.go)
 	removeCtx := withSessionFreePath(clientSession.Ctx, session.SessionFreePathRemoveClient)
-	// important: must check `network_id = session network_id`
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
-		var removed bool
-		var err error
-		if callerClientId := clientSession.ByJwt.ClientId; callerClientId != nil {
-			// a client token removes only its own client and its children
-			// (AUTHZ1.md); any other client answers as one that does not exist
-			removed, err = deactivateOwnedNetworkClientInTx(
-				removeCtx,
-				tx,
-				removeClient.ClientId,
-				clientSession.ByJwt.NetworkId,
-				*callerClientId,
-			)
-		} else {
-			var rowCount int64
-			rowCount, err = deactivateNetworkClientsInTx(
-				removeCtx,
-				tx,
-				[]server.Id{removeClient.ClientId},
-				clientSession.ByJwt.NetworkId,
-			)
-			removed = rowCount == 1
-		}
-		server.Raise(err)
-		if !removed {
-			removeClientResult = &RemoveNetworkClientResult{
-				Error: &RemoveNetworkClientError{
-					Message: "Client does not exist.",
-				},
+	// A wait for a row lock that ran past the main pool's bound (55P03,
+	// server.PgLockTimeout) removed nothing, and the caller may try again as
+	// soon as the holder finishes. It is returned rather than raised, so the
+	// route answers it as every lock timeout that reaches a handler: 503 with
+	// Retry-After (router.RaiseHttpError). Raised, it was an unexpected error
+	// and a 500 (2026-12-11).
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if !server.IsLockTimeoutRefusal(r) {
+					panic(r)
+				}
+				removeClientResult = nil
+				removeClientErr = r.(error)
 			}
-			return
-		}
+		}()
+		// important: must check `network_id = session network_id`
+		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+			var removed bool
+			var err error
+			if callerClientId := clientSession.ByJwt.ClientId; callerClientId != nil {
+				// a client token removes only its own client and its children
+				// (AUTHZ1.md); any other client answers as one that does not exist
+				removed, err = deactivateOwnedNetworkClientInTx(
+					removeCtx,
+					tx,
+					removeClient.ClientId,
+					clientSession.ByJwt.NetworkId,
+					*callerClientId,
+				)
+			} else {
+				var rowCount int64
+				rowCount, err = deactivateNetworkClientsInTx(
+					removeCtx,
+					tx,
+					[]server.Id{removeClient.ClientId},
+					clientSession.ByJwt.NetworkId,
+				)
+				removed = rowCount == 1
+			}
+			server.Raise(err)
+			if !removed {
+				removeClientResult = &RemoveNetworkClientResult{
+					Error: &RemoveNetworkClientError{
+						Message: "Client does not exist.",
+					},
+				}
+				return
+			}
 
-		removeClientResult = &RemoveNetworkClientResult{}
-	}, server.TxReadCommitted)
+			removeClientResult = &RemoveNetworkClientResult{}
+		}, server.TxReadCommitted)
+	}()
 
 	if removeClientResult != nil && removeClientResult.Error == nil {
 		if clientSession.ByJwt.ClientId == nil {
@@ -1615,6 +1632,13 @@ func deactivateNetworkClientsInTx(
 	})
 	orderedClientIds = slices.Compact(orderedClientIds)
 
+	// the descendant walk's device reads, before the clients are locked
+	// (descendantPrewalk)
+	prewalk, err := prewalkActiveDescendantsInTx(ctx, tx, orderedClientIds, networkId)
+	if err != nil {
+		return 0, err
+	}
+
 	lockedClientIds := []server.Id{}
 	result, err := tx.Query(
 		ctx,
@@ -1648,7 +1672,8 @@ func deactivateNetworkClientsInTx(
 	if len(lockedClientIds) == 0 {
 		return 0, nil
 	}
-	return deactivateLockedNetworkClientsInTx(ctx, tx, lockedClientIds, networkId)
+	lockedCount, _, err := deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId, prewalk)
+	return lockedCount, err
 }
 
 // Deactivates the client only when it is the owner client itself or a child the
@@ -1663,6 +1688,11 @@ func deactivateNetworkClientsInTx(
 // row still active and deactivates it. The owner predicate reads only columns
 // that no statement updates, so evaluating it on the committed row matches
 // exactly the client it matched before the wait.
+//
+// The same predicate is read first without the lock. A client that is not the
+// owner's, or that is already inactive, is answered from it, and only an
+// owned active client has its descendants read (descendantPrewalk) before it
+// is locked.
 func deactivateOwnedNetworkClientInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -1670,32 +1700,52 @@ func deactivateOwnedNetworkClientInTx(
 	networkId server.Id,
 	ownerClientId server.Id,
 ) (bool, error) {
-	var active bool
-	err := tx.QueryRow(
-		ctx,
-		`
-			SELECT active
-			FROM network_client
-			WHERE
-				client_id = $1 AND
-				network_id = $2 AND
-				(client_id = $3 OR source_client_id = $3)
-			FOR UPDATE
-		`,
-		clientId,
-		networkId,
-		ownerClientId,
-	).Scan(&active)
-	if err == pgx.ErrNoRows {
-		return false, nil
+	readOwnedActive := func(lockClause string) (owned bool, active bool, err error) {
+		err = tx.QueryRow(
+			ctx,
+			`
+				SELECT active
+				FROM network_client
+				WHERE
+					client_id = $1 AND
+					network_id = $2 AND
+					(client_id = $3 OR source_client_id = $3)
+			`+lockClause,
+			clientId,
+			networkId,
+			ownerClientId,
+		).Scan(&active)
+		if err == pgx.ErrNoRows {
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+		return true, active, nil
 	}
-	if err != nil {
+
+	owned, active, err := readOwnedActive("")
+	if err != nil || !owned {
 		return false, err
 	}
 	if !active {
 		return true, nil
 	}
-	rowCount, err := deactivateLockedNetworkClientsInTx(ctx, tx, []server.Id{clientId}, networkId)
+	// the descendant walk's device reads, before the client is locked
+	// (descendantPrewalk)
+	prewalk, err := prewalkActiveDescendantsInTx(ctx, tx, []server.Id{clientId}, networkId)
+	if err != nil {
+		return false, err
+	}
+
+	owned, active, err = readOwnedActive("FOR UPDATE")
+	if err != nil || !owned {
+		return false, err
+	}
+	if !active {
+		return true, nil
+	}
+	rowCount, _, err := deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, []server.Id{clientId}, networkId, prewalk)
 	return rowCount == 1, err
 }
 
@@ -1720,6 +1770,13 @@ func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, loc
 // deactivateLockedNetworkClientsInTx that also counts every client it
 // deactivated, the caller's and their active descendants.
 func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id) (lockedCount int64, deactivatedCount int64, returnErr error) {
+	return deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId, nil)
+}
+
+// deactivateLockedNetworkClientsCountedInTx for clients whose descendants the
+// caller read before it locked them (prewalkActiveDescendantsInTx). A nil
+// prewalk reads every parent's device under the lock.
+func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id, prewalk *descendantPrewalk) (lockedCount int64, deactivatedCount int64, returnErr error) {
 	if len(lockedClientIds) == 0 {
 		return 0, 0, nil
 	}
@@ -1728,10 +1785,10 @@ func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.Pg
 	// client id order after the generation above it. A descendant already among
 	// the caller's clients is not returned again. A generation is read from each
 	// parent's device, only the clients minted since the parent
-	// (readActiveChildClientIdsInTx), and then locked by primary key. A parent
-	// without a device has no descendants this finds, and those stay to the
-	// child reap. The walk stops at session.ClientAncestryDepthLimit
-	// generations.
+	// (readActiveChildClientIdsInTx), or since the prewalk for a parent it read,
+	// and then locked by primary key. A parent without a device has no
+	// descendants this finds, and those stay to the child reap. The walk stops
+	// at session.ClientAncestryDepthLimit generations.
 	lockActiveDescendants := func() ([]server.Id, error) {
 		seenClientIds := map[server.Id]bool{}
 		for _, clientId := range lockedClientIds {
@@ -1740,7 +1797,7 @@ func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.Pg
 		descendantClientIds := []server.Id{}
 		parentClientIds := lockedClientIds
 		for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
-			childClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId)
+			childClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId, prewalk)
 			if err != nil {
 				return nil, err
 			}
@@ -1868,37 +1925,134 @@ func idMintMillis(id server.Id) int64 {
 // prefix with no entropy. The earlier of the two holds when either is not what
 // NewId and the mint wrote. The zero id bounds nothing.
 func descendantMinClientId(parentClientId server.Id, parentCreateTime time.Time) server.Id {
-	ms := min(idMintMillis(parentClientId), parentCreateTime.UnixMilli()) - descendantMintClockSkew.Milliseconds()
-	var minClientId server.Id
-	if ms <= 0 {
-		return minClientId
-	}
-	minClientId[0] = byte(ms >> 40)
-	minClientId[1] = byte(ms >> 32)
-	minClientId[2] = byte(ms >> 24)
-	minClientId[3] = byte(ms >> 16)
-	minClientId[4] = byte(ms >> 8)
-	minClientId[5] = byte(ms)
-	return minClientId
+	return mintMillisClientId(min(idMintMillis(parentClientId), parentCreateTime.UnixMilli()) - descendantMintClockSkew.Milliseconds())
 }
 
-// The active children of the parents, unlocked. The caller holds the parents
-// FOR UPDATE, which conflicts with the FOR KEY SHARE a child mint holds on its
-// source until it commits, so every child of theirs committed before this
-// read's snapshot.
+// The id prefix of the millisecond, with no entropy: the least id server.NewId
+// writes in it. The zero id for a millisecond at or before the epoch.
+func mintMillisClientId(ms int64) server.Id {
+	var clientId server.Id
+	if ms <= 0 {
+		return clientId
+	}
+	clientId[0] = byte(ms >> 40)
+	clientId[1] = byte(ms >> 32)
+	clientId[2] = byte(ms >> 24)
+	clientId[3] = byte(ms >> 16)
+	clientId[4] = byte(ms >> 8)
+	clientId[5] = byte(ms)
+	return clientId
+}
+
+// The clients' active descendants, read before the clients are locked
+// (prewalkActiveDescendantsInTx), for the walk under the lock to complete
+// (deactivatePrewalkedNetworkClientsCountedInTx).
+//
+// A parent's children are read from its device, from the parent's own mint
+// on (readActiveChildrenByParentInTx), so the read grows with every client
+// the device minted since. One network's device minted about 9,000 child
+// clients an hour on 2026-12-11, and removing one of them a day old read some
+// 200,000 of its rows, 1.6 s at the median of the slow reads and up to 14 s.
+// The removal held the client's row (FOR UPDATE) through that read, and a
+// second removal of the same client waited behind it past the main pool's
+// lock bound (server.PgLockTimeout): 34 such waits on 2026-12-11 and 12, each
+// behind this read, and POST /network/remove-client answered them 500. A child
+// mint (FOR KEY SHARE) or a contract (FOR SHARE) of the client waits the same.
+//
+// The prewalk reads the same children with no lock. Under the lock, the walk
+// reads a prewalked parent's device only from floorClientId on, the prewalk's
+// start less descendantMintClockSkew: a child that commits after the prewalk
+// read was minted after the prewalk started, less how long its mint ran and
+// how far its host's clock is behind, as descendantMinClientId tolerates for
+// a child and its parent. It adds the children the prewalk read, and locks
+// them as active ones are, so one deactivated since is passed over.
+//
+// A parent minted within descendantMintClockSkew of the prewalk is not
+// prewalked: from the floor on is nearly all of its device read, which the
+// walk under the lock reads whole, as before, rather than twice.
+type descendantPrewalk struct {
+	floorClientId server.Id
+	// the active children of each parent the prewalk read; a parent it read
+	// and found none of maps to none
+	children map[server.Id][]server.Id
+}
+
+// Reads the clients' active descendants, a generation at a time, with no
+// lock, as the walk under the lock would (descendantPrewalk). The clients
+// need not be locked or active.
+func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds []server.Id, networkId server.Id) (*descendantPrewalk, error) {
+	startMillis := server.NowUtc().UnixMilli()
+	prewalk := &descendantPrewalk{
+		floorClientId: mintMillisClientId(startMillis - descendantMintClockSkew.Milliseconds()),
+		children:      map[server.Id][]server.Id{},
+	}
+	// the least child bound of a parent minted descendantMintClockSkew before
+	// the prewalk
+	youngMinChildClientId := mintMillisClientId(startMillis - 2*descendantMintClockSkew.Milliseconds())
+	readFrom := func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+		return minChildClientId, minChildClientId.Cmp(youngMinChildClientId) < 0
+	}
+
+	seenClientIds := map[server.Id]bool{}
+	parentClientIds := []server.Id{}
+	for _, clientId := range clientIds {
+		if !seenClientIds[clientId] {
+			seenClientIds[clientId] = true
+			parentClientIds = append(parentClientIds, clientId)
+		}
+	}
+	for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
+		childClientIdsByParent, readParentClientIds, err := readActiveChildrenByParentInTx(ctx, tx, parentClientIds, networkId, readFrom)
+		if err != nil {
+			return nil, err
+		}
+		nextParentClientIds := []server.Id{}
+		for _, parentClientId := range readParentClientIds {
+			childClientIds := childClientIdsByParent[parentClientId]
+			prewalk.children[parentClientId] = childClientIds
+			for _, clientId := range childClientIds {
+				if !seenClientIds[clientId] {
+					seenClientIds[clientId] = true
+					nextParentClientIds = append(nextParentClientIds, clientId)
+				}
+			}
+		}
+		parentClientIds = nextParentClientIds
+	}
+	return prewalk, nil
+}
+
+// Testing_DescendantWalkDeviceRead, when set, runs after each device read of
+// the descendant walk (readActiveChildrenByParentInTx), the prewalk's and the
+// walk's under the lock. It exists so a test can hold a removal at that read
+// while another removal of the client runs. Test only, and never set in
+// production.
+var Testing_DescendantWalkDeviceRead func(ctx context.Context)
+
+// The active children of the parents in the network, unlocked, by parent, and
+// the parents whose devices were read. Under the parents' lock (FOR UPDATE),
+// which conflicts with the FOR KEY SHARE a child mint holds on its source
+// until it commits, every child of theirs committed before this read's
+// snapshot. Without it, a prewalk's read is completed under the lock
+// (descendantPrewalk).
 //
 // A child copies its parent's device (AuthNetworkClient), and network_client
 // has no index on source_client_id, so each parent's children are read from
-// network_client_device_id: the parent's device, only from
-// descendantMinClientId on. Nearly every parent the walk sees is a retired
-// window with no children, and a hosted proxy's device holds every window it
-// minted, active or retired and kept for the reap; the whole device was read
-// on every window retirement (2026-11-06, edge-2 saturated). OFFSET 0 keeps
-// the other conditions out of the device read, so it can only be that range:
-// a hash join, or the network's active range, reads clients of every device
-// in the network.
-func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentClientIds []server.Id, networkId server.Id) ([]server.Id, error) {
-	boundParentClientIds := []server.Id{}
+// network_client_device_id: the parent's device, from the id readFrom gives
+// for the parent's descendantMinClientId on, or not at all. Nearly every
+// parent the walk sees is a retired window with no children, and a hosted
+// proxy's device holds every window it minted, active or retired and kept for
+// the reap; the whole device was read on every window retirement (2026-11-06,
+// edge-2 saturated). OFFSET 0 keeps the other conditions out of the device
+// read, so it can only be that range: a hash join, or the network's active
+// range, reads clients of every device in the network.
+func readActiveChildrenByParentInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	parentClientIds []server.Id,
+	networkId server.Id,
+	readFrom func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool),
+) (childClientIdsByParent map[server.Id][]server.Id, readParentClientIds []server.Id, returnErr error) {
 	boundDeviceIds := []server.Id{}
 	minChildClientIds := []server.Id{}
 	result, err := tx.Query(
@@ -1908,12 +2062,14 @@ func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentCli
 			FROM network_client
 			WHERE
 				client_id = ANY($1) AND
+				network_id = $2 AND
 				device_id IS NOT NULL
 		`,
 		parentClientIds,
+		networkId,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for result.Next() {
 		var parentClientId server.Id
@@ -1921,25 +2077,29 @@ func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentCli
 		var createTime time.Time
 		if err := result.Scan(&parentClientId, &deviceId, &createTime); err != nil {
 			result.Close()
-			return nil, err
+			return nil, nil, err
 		}
-		boundParentClientIds = append(boundParentClientIds, parentClientId)
+		minChildClientId, read := readFrom(parentClientId, descendantMinClientId(parentClientId, createTime))
+		if !read {
+			continue
+		}
+		readParentClientIds = append(readParentClientIds, parentClientId)
 		boundDeviceIds = append(boundDeviceIds, deviceId)
-		minChildClientIds = append(minChildClientIds, descendantMinClientId(parentClientId, createTime))
+		minChildClientIds = append(minChildClientIds, minChildClientId)
 	}
 	result.Close()
 	if err := result.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(boundParentClientIds) == 0 {
-		return nil, nil
+	if len(readParentClientIds) == 0 {
+		return nil, nil, nil
 	}
 
-	childClientIds := []server.Id{}
+	childClientIdsByParent = map[server.Id][]server.Id{}
 	result, err = tx.Query(
 		ctx,
 		`
-			SELECT device_client.client_id
+			SELECT parent.client_id, device_client.client_id
 			FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS parent(client_id, device_id, min_child_client_id)
 			CROSS JOIN LATERAL (
 				SELECT
@@ -1958,25 +2118,64 @@ func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentCli
 				device_client.network_id = $4 AND
 				device_client.active
 		`,
-		boundParentClientIds,
+		readParentClientIds,
 		boundDeviceIds,
 		minChildClientIds,
 		networkId,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for result.Next() {
+		var parentClientId server.Id
 		var clientId server.Id
-		if err := result.Scan(&clientId); err != nil {
+		if err := result.Scan(&parentClientId, &clientId); err != nil {
 			result.Close()
-			return nil, err
+			return nil, nil, err
 		}
-		childClientIds = append(childClientIds, clientId)
+		childClientIdsByParent[parentClientId] = append(childClientIdsByParent[parentClientId], clientId)
 	}
 	result.Close()
 	if err := result.Err(); err != nil {
+		return nil, nil, err
+	}
+	if Testing_DescendantWalkDeviceRead != nil {
+		Testing_DescendantWalkDeviceRead(ctx)
+	}
+	return childClientIdsByParent, readParentClientIds, nil
+}
+
+// The active children of the parents in the network, unlocked: those read
+// from the parents' devices (readActiveChildrenByParentInTx), each prewalked
+// parent's from the prewalk's floor on, and those the prewalk read.
+func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentClientIds []server.Id, networkId server.Id, prewalk *descendantPrewalk) ([]server.Id, error) {
+	readFrom := func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+		if prewalk != nil {
+			if _, prewalked := prewalk.children[parentClientId]; prewalked && minChildClientId.Cmp(prewalk.floorClientId) < 0 {
+				return prewalk.floorClientId, true
+			}
+		}
+		return minChildClientId, true
+	}
+	childClientIdsByParent, _, err := readActiveChildrenByParentInTx(ctx, tx, parentClientIds, networkId, readFrom)
+	if err != nil {
 		return nil, err
+	}
+	seenClientIds := map[server.Id]bool{}
+	childClientIds := []server.Id{}
+	add := func(clientIds []server.Id) {
+		for _, clientId := range clientIds {
+			if !seenClientIds[clientId] {
+				seenClientIds[clientId] = true
+				childClientIds = append(childClientIds, clientId)
+			}
+		}
+	}
+	for _, parentClientId := range parentClientIds {
+		add(childClientIdsByParent[parentClientId])
+		if prewalk != nil {
+			add(prewalk.children[parentClientId])
+		}
 	}
 	return childClientIds, nil
 }
