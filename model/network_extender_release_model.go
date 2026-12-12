@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 )
@@ -228,7 +230,8 @@ func SetNetworkExtenderCanaryChannel(
 // The release ledger over the database (R3), one per request: the policy's
 // counts of requests per identity and vantage and of identities per record
 // and country. Replicas serialize admission on identity, vantage and country
-// locks. Counts and writes share one READ COMMITTED transaction.
+// locks. Each attempt of an admission reads and decides in one READ COMMITTED
+// transaction that holds them.
 //
 // A release keeps no country beside its identity, and a country's count keeps
 // no identity (owner, 2026-12-11): network_extender_release keeps the
@@ -243,10 +246,36 @@ func SetNetworkExtenderCanaryChannel(
 // record it holds whatever that country's count (ClientCount). Rows the
 // release before kept with their country count as they did until they are
 // replaced (ReplaceKeptExtenderCountries).
+//
+// No transaction writes both a count and a row that names the device (owner,
+// 2026-12-12). PostgreSQL stamps each row with the id of the transaction that
+// wrote it (the xmin column), so a count written with the release that made
+// it joined the device to its country exactly. An attempt that counts the
+// device for a record it has no count for yet writes those count rows, decided
+// as a release is, under the same locks, and nothing of the device; the
+// admission then tries again, and the next attempt takes the counts it
+// reserved as the device's own and writes the device's request and release
+// rows and no count (Transact). A count the last attempt did not take is
+// deleted after it; one a crash leaves counts against the record until its
+// window ends, which errs toward the cap. The two transactions' ids are still
+// near each other, so someone reading the database can pair them by order
+// while few releases are made. Only receipts kept on devices, which keep no
+// device row here at all, remove that.
 type NetworkExtenderReleaseLedger struct {
 	ctx         context.Context
 	extenderIds map[string]server.Id
 }
+
+// The most attempts one admission makes. An attempt that would count the
+// device for a record it has no count row for reserves those counts and
+// writes nothing of the device, and the next attempt, finding them, writes
+// the device's rows, so two attempts are the rule. A third is needed only
+// when another admission of the same device or country changed what the
+// policy decides in between. The last refuses as unavailable rather than
+// reserve again.
+const networkExtenderReleaseAdmissionAttempts = 4
+
+var errNetworkExtenderReleaseAdmissionUnsettled = errors.New("the release ledger could not settle the admission")
 
 func NewNetworkExtenderReleaseLedger(ctx context.Context, extenderIds map[string]server.Id) *NetworkExtenderReleaseLedger {
 	return &NetworkExtenderReleaseLedger{
@@ -257,6 +286,10 @@ func NewNetworkExtenderReleaseLedger(ctx context.Context, extenderIds map[string
 
 // Locks shared budget keys in stable order to avoid deadlocks across replicas.
 // Hash collisions only serialize unrelated requests; they never weaken a cap.
+// Every attempt holds all three locks while the policy decides, and writes
+// either the counts its decision reserves or the device's rows (the ledger's
+// comment above); the policy's callback decides again from the start each
+// time, as for a retried transaction.
 func (self *NetworkExtenderReleaseLedger) Transact(identity []byte, vantage string, countryCode string, _ []string, apply func(connect.ExtenderReleaseLedgerTx)) {
 	lockIds := []int64{}
 	addLock := func(namespace string, value string) {
@@ -271,18 +304,168 @@ func (self *NetworkExtenderReleaseLedger) Transact(identity []byte, vantage stri
 	addLock("country", countryCode)
 	slices.Sort(lockIds)
 	lockIds = slices.Compact(lockIds)
-	server.Tx(self.ctx, func(tx server.PgTx) {
-		for _, lockId := range lockIds {
-			server.RaisePgResult(tx.Exec(self.ctx, "SELECT pg_advisory_xact_lock($1)", lockId))
+	// the counts the admission's attempts reserved for the device, by key
+	reservedCountIds := map[string][]server.Id{}
+	for attempt := 1; ; attempt += 1 {
+		var view *networkExtenderReleaseTx
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			for _, lockId := range lockIds {
+				server.RaisePgResult(tx.Exec(self.ctx, "SELECT pg_advisory_xact_lock($1)", lockId))
+			}
+			// a retried transaction decides again from the start
+			view = &networkExtenderReleaseTx{
+				NetworkExtenderReleaseLedger: self,
+				tx:                           tx,
+				reservedCountIds:             reservedCountIds,
+				takenCounts:                  map[string]int{},
+				last:                         attempt == networkExtenderReleaseAdmissionAttempts,
+			}
+			apply(view)
+			view.write()
+		}, server.TxReadCommitted)
+		// only a committed attempt's reservations are the admission's
+		for keyHex, countIds := range view.newCountIds {
+			reservedCountIds[keyHex] = append(reservedCountIds[keyHex], countIds...)
 		}
-		apply(&networkExtenderReleaseTx{NetworkExtenderReleaseLedger: self, tx: tx})
-	}, server.TxReadCommitted)
+		if view.wroteDevice {
+			self.removeUntakenCounts(reservedCountIds, view.takenCounts)
+			return
+		}
+	}
 }
 
-// Transaction-local view; the parent context and key map are immutable.
+// Deletes the counts an admission reserved that its last attempt did not
+// take, in a transaction of their own. Only the policy's cap reads them, so a
+// failure here leaves them to count against their record until their window
+// ends, which errs toward the cap, and does not fail the admission, which has
+// committed.
+func (self *NetworkExtenderReleaseLedger) removeUntakenCounts(reservedCountIds map[string][]server.Id, takenCounts map[string]int) {
+	untakenCountIds := []server.Id{}
+	for keyHex, countIds := range reservedCountIds {
+		untakenCountIds = append(untakenCountIds, countIds[min(takenCounts[keyHex], len(countIds)):]...)
+	}
+	if len(untakenCountIds) == 0 {
+		return
+	}
+	defer func() {
+		if err := recover(); err != nil {
+			glog.Infof("[extender]%d reserved release counts were not removed: %v\n", len(untakenCountIds), err)
+		}
+	}()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			self.ctx,
+			`DELETE FROM network_extender_release_country WHERE count_id = ANY($1)`,
+			untakenCountIds,
+		))
+	})
+}
+
+// Transaction-local view; the parent context and key map are immutable. In
+// an admission (Transact) it writes nothing until the policy has decided, and
+// then either the counts the decision needs and has none reserved for, and
+// nothing of the device, or else the device's request and release rows and no
+// count, never both.
 type networkExtenderReleaseTx struct {
 	*NetworkExtenderReleaseLedger
 	tx server.PgTx
+
+	// the counts the admission's earlier attempts reserved for the device, by
+	// key; nil outside an admission
+	reservedCountIds map[string][]server.Id
+	// how many of them this attempt's releases take, by key
+	takenCounts map[string]int
+	// the last attempt refuses rather than reserve again
+	last bool
+
+	// what this attempt decided: the device's request and release rows, and
+	// the counts its releases need that nothing reserved
+	requests   []networkExtenderReleaseRequestRow
+	releases   []networkExtenderReleaseRow
+	unreserved []networkExtenderReleaseCountRow
+
+	// what this attempt wrote: the counts it reserved, by key, or the
+	// device's rows
+	newCountIds map[string][]server.Id
+	wroteDevice bool
+}
+
+// A request row, written by the attempt that writes the device's rows.
+type networkExtenderReleaseRequestRow struct {
+	identity    []byte
+	vantage     string
+	requestTime time.Time
+}
+
+// A release row, written by the attempt that writes the device's rows.
+type networkExtenderReleaseRow struct {
+	extenderId  server.Id
+	identity    []byte
+	epoch       uint64
+	releaseTime time.Time
+	counted     bool
+}
+
+// A count a release needs, written by an attempt that writes nothing of the
+// device.
+type networkExtenderReleaseCountRow struct {
+	keyHex      string
+	extenderId  server.Id
+	countryCode string
+	releaseTime time.Time
+}
+
+// Writes what the attempt decided: the counts it needs and has none reserved
+// for, in their own transaction, or else the device's rows.
+func (self *networkExtenderReleaseTx) write() {
+	self.newCountIds = map[string][]server.Id{}
+	if 0 < len(self.unreserved) {
+		for _, count := range self.unreserved {
+			var countId server.Id
+			server.Raise(self.tx.QueryRow(
+				self.ctx,
+				`
+					INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
+					VALUES (gen_random_uuid(), $1, $2, date_trunc('day', $3::timestamp))
+					RETURNING count_id
+				`,
+				count.extenderId,
+				count.countryCode,
+				count.releaseTime.UTC(),
+			).Scan(&countId))
+			self.newCountIds[count.keyHex] = append(self.newCountIds[count.keyHex], countId)
+		}
+		return
+	}
+	for _, request := range self.requests {
+		server.RaisePgResult(self.tx.Exec(
+			self.ctx,
+			`
+				INSERT INTO network_extender_release_request (request_id, identity, vantage, request_time)
+				VALUES ($1, $2, $3, $4)
+			`,
+			server.NewId(),
+			request.identity,
+			request.vantage,
+			request.requestTime.UTC(),
+		))
+	}
+	for _, release := range self.releases {
+		server.RaisePgResult(self.tx.Exec(
+			self.ctx,
+			`
+				INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time, counted)
+				VALUES ($1, $2, $3, '', $4, $5, $6)
+			`,
+			server.NewId(),
+			release.extenderId,
+			release.identity,
+			int64(release.epoch),
+			release.releaseTime.UTC(),
+			release.counted,
+		))
+	}
+	self.wroteDevice = true
 }
 
 // Loads only the identity's bounded epoch disclosures for eligibility checks.
@@ -297,7 +480,12 @@ func (self *NetworkExtenderReleaseLedger) IssuedKeyHexes(identity []byte, epoch 
 }
 
 // Reads every prior disclosure in the epoch, independent of current eligibility.
+// An admission's last attempt refuses here, after its request is recorded and
+// before anything is released, so it reserves no count.
 func (self *networkExtenderReleaseTx) IssuedKeyHexes(identity []byte, epoch uint64) ([]string, error) {
+	if self.last {
+		return nil, errNetworkExtenderReleaseAdmissionUnsettled
+	}
 	keyHexes := []string{}
 	result, err := self.tx.Query(self.ctx, `
 		SELECT COALESCE(encode(network_extender.public_key, 'hex'), 'removed:' || network_extender_release.extender_id::varchar)
@@ -340,19 +528,14 @@ func (self *networkExtenderReleaseTx) RequestCounts(identity []byte, vantage str
 	return identityCount, vantageCount
 }
 
-// Refused requests commit in the same transaction as admitted requests.
+// Refused requests are written as admitted requests are, with the device's
+// other rows, by the attempt that writes them (write).
 func (self *networkExtenderReleaseTx) RecordRequest(identity []byte, vantage string, now time.Time) {
-	server.RaisePgResult(self.tx.Exec(
-		self.ctx,
-		`
-			INSERT INTO network_extender_release_request (request_id, identity, vantage, request_time)
-			VALUES ($1, $2, $3, $4)
-			`,
-		server.NewId(),
-		identity,
-		vantage,
-		now.UTC(),
-	))
+	self.requests = append(self.requests, networkExtenderReleaseRequestRow{
+		identity:    slices.Clone(identity),
+		vantage:     vantage,
+		requestTime: now,
+	})
 }
 
 // Whether identity $1 holds record $2 in the window that starts at $3: a
@@ -377,7 +560,8 @@ const networkExtenderReleaseHeldSql = `
 // once, in the country it was first given the record from in the window, and
 // the identities the release before kept with the country. A day's count
 // lasts to the day's end, so a release counts for the whole window, and up
-// to a day more.
+// to a day more. The counts this admission reserved for the device are its
+// own, not another identity's.
 func (self *networkExtenderReleaseTx) ClientCount(keyHex string, countryCode string, identity []byte, since time.Time) int {
 	extenderId, ok := self.extenderIds[strings.ToLower(keyHex)]
 	if !ok {
@@ -416,7 +600,7 @@ func (self *networkExtenderReleaseTx) ClientCount(keyHex string, countryCode str
 	if held {
 		return 0
 	}
-	return count
+	return max(count-len(self.reservedCountIds[strings.ToLower(keyHex)]), 0)
 }
 
 // A disclosed record is reserved before any replica may inspect the budget.
@@ -424,9 +608,11 @@ func (self *networkExtenderReleaseTx) ClientCount(keyHex string, countryCode str
 // hold the record in the window is counted for it by this release, in its
 // country: the release is marked counted, and the country's count gains a
 // row of the record, the country and the day, under a random id, which names
-// no identity.
+// no identity. The row is one an earlier attempt of the admission reserved,
+// or one this attempt reserves in place of writing the release (Transact).
 func (self *networkExtenderReleaseTx) RecordRelease(identity []byte, keyHex string, countryCode string, epoch uint64, now time.Time) {
-	extenderId, ok := self.extenderIds[strings.ToLower(keyHex)]
+	keyHex = strings.ToLower(keyHex)
+	extenderId, ok := self.extenderIds[keyHex]
 	if !ok {
 		panic("release ledger is missing an extender key")
 	}
@@ -438,31 +624,25 @@ func (self *networkExtenderReleaseTx) RecordRelease(identity []byte, keyHex stri
 		extenderId,
 		now.Add(-NetworkExtenderReleaseClientWindow).UTC(),
 	).Scan(&held))
-	server.RaisePgResult(self.tx.Exec(
-		self.ctx,
-		`
-			INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time, counted)
-			VALUES ($1, $2, $3, '', $4, $5, $6)
-			`,
-		server.NewId(),
-		extenderId,
-		identity,
-		int64(epoch),
-		now.UTC(),
-		!held,
-	))
 	if !held {
-		server.RaisePgResult(self.tx.Exec(
-			self.ctx,
-			`
-				INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
-				VALUES (gen_random_uuid(), $1, $2, date_trunc('day', $3::timestamp))
-				`,
-			extenderId,
-			countryCode,
-			now.UTC(),
-		))
+		if self.takenCounts[keyHex] < len(self.reservedCountIds[keyHex]) {
+			self.takenCounts[keyHex] += 1
+		} else {
+			self.unreserved = append(self.unreserved, networkExtenderReleaseCountRow{
+				keyHex:      keyHex,
+				extenderId:  extenderId,
+				countryCode: countryCode,
+				releaseTime: now,
+			})
+		}
 	}
+	self.releases = append(self.releases, networkExtenderReleaseRow{
+		extenderId:  extenderId,
+		identity:    slices.Clone(identity),
+		epoch:       epoch,
+		releaseTime: now,
+		counted:     !held,
+	})
 }
 
 // A client of `networkId`, as the operator's table knows it, for a test that makes
@@ -511,6 +691,15 @@ var Testing_NetworkExtenderBlockReportBarrier func()
 // report window, in the country of its first report there, by the
 // operator's own row for the report's client (network_client); a report
 // whose client that table does not hold is kept and counts for nothing.
+//
+// The two are written in transactions of their own (owner, 2026-12-12), so
+// no transaction id (xmin) joins a report's client to its country: the
+// report, which decides whether it counts, and then the country's count. The
+// count's transaction reads the probe rows again under the same share lock,
+// so a probe that failed in between leaves the report uncounted, and one
+// failing after it waits and then sets the count aside with the report. A
+// crash in between leaves a counted report with no count, which errs toward
+// no block.
 func RecordNetworkExtenderBlockReport(
 	ctx context.Context,
 	extenderId server.Id,
@@ -521,44 +710,19 @@ func RecordNetworkExtenderBlockReport(
 	settings := connect.DefaultExtenderBlockedStateSettings()
 	probeWindow := settings.ProbeWindow
 	countryCode = strings.ToLower(strings.TrimSpace(countryCode))
+	counted := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		recorded = false
-		activeAddressCount := 0
-		reachedAddressCount := 0
-		result, err := tx.Query(
-			ctx,
-			`
-			SELECT
-				COUNT(*),
-				COUNT(*) FILTER (WHERE
-					probe.consecutive_probe_failures = 0 AND
-					$2 <= probe.last_probe_success_time
-				)
-			FROM (
-				SELECT consecutive_probe_failures, last_probe_success_time
-				FROM network_extender_address
-				WHERE extender_id = $1 AND active
-				FOR SHARE
-			) AS probe
-			`,
-			extenderId,
-			reportTime.Add(-probeWindow).UTC(),
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&activeAddressCount, &reachedAddressCount))
-			}
-		})
-		if activeAddressCount == 0 || reachedAddressCount != activeAddressCount {
+		counted = false
+		if !networkExtenderProbeReachesInTx(ctx, tx, extenderId, reportTime.Add(-probeWindow)) {
 			return
 		}
 		if Testing_NetworkExtenderBlockReportBarrier != nil {
 			Testing_NetworkExtenderBlockReportBarrier()
 		}
-		counted := false
 		var networkId server.Id
 		networkKnown := false
-		result, err = tx.Query(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId)
+		result, err := tx.Query(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&networkId))
@@ -592,21 +756,61 @@ func RecordNetworkExtenderBlockReport(
 			reportTime.UTC(),
 			counted,
 		))
-		if counted {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-				INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
-				VALUES (gen_random_uuid(), $1, $2, date_trunc('hour', $3::timestamp))
-				`,
-				extenderId,
-				countryCode,
-				reportTime.UTC(),
-			))
-		}
 		recorded = true
 	}, server.TxReadCommitted)
+	if !recorded || !counted {
+		return
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		if !networkExtenderProbeReachesInTx(ctx, tx, extenderId, reportTime.Add(-probeWindow)) {
+			return
+		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
+			VALUES (gen_random_uuid(), $1, $2, date_trunc('hour', $3::timestamp))
+			`,
+			extenderId,
+			countryCode,
+			reportTime.UTC(),
+		))
+	}, server.TxReadCommitted)
 	return
+}
+
+// Whether the operator's probe reaches the extender now, by the rows it keeps:
+// it has an active address, and every active address's latest probe succeeded
+// at or after `since`. The rows are read under a share lock held until `tx`
+// ends, so a probe result that would change them waits for it.
+func networkExtenderProbeReachesInTx(ctx context.Context, tx server.PgTx, extenderId server.Id, since time.Time) bool {
+	activeAddressCount := 0
+	reachedAddressCount := 0
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT
+			COUNT(*),
+			COUNT(*) FILTER (WHERE
+				probe.consecutive_probe_failures = 0 AND
+				$2 <= probe.last_probe_success_time
+			)
+		FROM (
+			SELECT consecutive_probe_failures, last_probe_success_time
+			FROM network_extender_address
+			WHERE extender_id = $1 AND active
+			FOR SHARE
+		) AS probe
+		`,
+		extenderId,
+		since.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&activeAddressCount, &reachedAddressCount))
+		}
+	})
+	return 0 < activeAddressCount && reachedAddressCount == activeAddressCount
 }
 
 // Whether network $2 reported record $1 in the window that starts at $3: a

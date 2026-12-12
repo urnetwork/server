@@ -255,6 +255,48 @@ func TestExtenderReleaseRouteAnswersOutcomesBesideTheOldFields(t *testing.T) {
 	})
 }
 
+// The ledger keeps the requester's /24 or /48 only as the keyed hash every
+// limit keeps of an address (owner, 2026-12-12): one prefix is still one
+// vantage, and no request row holds a prefix.
+func TestExtenderReleaseRouteKeepsNoPrefixOfTheRequester(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installTestReleaseConfig(t)
+		createTestReleaseExtender(t, ctx, 0)
+		if _, err := ExtenderRelease(&ExtenderReleaseArgs{}, newTestReleaseSession(t, ctx, false)); err != nil {
+			t.Fatal(err)
+		}
+		vantages := []string{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT vantage FROM network_extender_release_request`)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var vantage string
+					server.Raise(result.Scan(&vantage))
+					vantages = append(vantages, vantage)
+				}
+			})
+		})
+		vantage := extenderReleaseVantage(netip.MustParseAddr("192.0.2.80"))
+		if !slices.Equal(vantages, []string{vantage}) {
+			t.Fatalf("request vantages %v, want the keyed hash of the requester's /24 %s", vantages, vantage)
+		}
+		if len(vantage) != 64 || strings.Contains(vantage, "192.0.2") {
+			t.Fatalf("vantage %q is not a keyed hash", vantage)
+		}
+		if extenderReleaseVantage(netip.MustParseAddr("192.0.2.81")) != vantage ||
+			extenderReleaseVantage(netip.MustParseAddr("::ffff:192.0.2.82")) != vantage ||
+			extenderReleaseVantage(netip.MustParseAddr("192.0.3.80")) == vantage {
+			t.Fatal("an ipv4 vantage is not one /24")
+		}
+		ipv6Vantage := extenderReleaseVantage(netip.MustParseAddr("2001:db8:1:2::1"))
+		if extenderReleaseVantage(netip.MustParseAddr("2001:db8:1:3::1")) != ipv6Vantage ||
+			extenderReleaseVantage(netip.MustParseAddr("2001:db8:2:2::1")) == ipv6Vantage {
+			t.Fatal("an ipv6 vantage is not one /48")
+		}
+	})
+}
+
 // Root cause guarded (§3.2): a client that cannot use a Phase B extender must
 // never be handed one. A cohort member's record requires the capability once
 // it carries a camouflage key; a client that does not declare the capability

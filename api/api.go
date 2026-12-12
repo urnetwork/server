@@ -229,6 +229,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/network/proxies", handlers.NetworkProxies),
 		router.NewRoute("POST", "/network/proxy/rotate-exit", handlers.NetworkProxyRotateExit),
 		router.NewRoute("POST", "/network/proxy/wg-config", handlers.NetworkProxyWgConfig),
+		router.NewRoute("POST", "/network/proxy/openvpn-profile", handlers.NetworkProxyOpenVpnProfile),
+		router.NewRoute("POST", "/network/proxy/openvpn-profile/revoke", handlers.NetworkProxyOpenVpnProfileRevoke),
 		router.NewRoute("GET", "/network/client-exit", handlers.NetworkGetClientExit),
 		router.NewRoute("POST", "/network/client-exit", handlers.NetworkSetClientExit),
 		router.NewRoute("POST", "/network/client-exit/rotate", handlers.NetworkRotateClientExit),

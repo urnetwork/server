@@ -34,9 +34,12 @@ import (
 //
 // Both are 200 answers with an `error` field on refusal, as activation is:
 // the caller is the sdk's refresh pass, which needs to tell a limit from a
-// fault. The vantage of a release is the requester's address prefix
-// (connect.ExtenderVantagePrefix); the operator has no asn source yet, and
-// the prefix stands in for it as the policy allows.
+// fault. The vantage of a release is the requester's address prefix, the /24
+// or /48 of connect.ExtenderVantagePrefix; the operator has no asn source
+// yet, and the prefix stands in for it as the policy allows. The ledger keeps
+// it only as the keyed hash every limit keeps of an address
+// (extenderReleaseVantage; owner, 2026-12-12), so its request rows hold no
+// prefix.
 //
 // A release also answers with an outcome and, where the policy knows one, a
 // retry time (connect/EXTENDER-UPDATE2.md §1.1, contract R), both additive:
@@ -236,7 +239,7 @@ func extenderRelease(
 	release, err := policy.Release(&connect.ExtenderReleaseRequest{
 		Identity:           identity,
 		IdentityCreateTime: identityCreateTime,
-		Vantage:            connect.ExtenderVantagePrefix(clientIp),
+		Vantage:            extenderReleaseVantage(clientIp),
 		CountryCode:        countryCode,
 		Eligible:           eligible,
 		Compatible:         compatible,
@@ -301,6 +304,15 @@ func signExtenderReleaseRecord(
 		recordBase64:         recordBase64,
 		requiredCapabilities: body.RequiredCapabilities,
 	}, nil
+}
+
+// The vantage a release's requests are counted by: the requester's /24 or /48
+// (connect.ExtenderVantagePrefix) as the keyed hash every limit keeps of an
+// address (server.ClientIpHashForAddrPrefix), in hex. One prefix is one
+// vantage, as before, and the request rows hold no prefix.
+func extenderReleaseVantage(clientIp netip.Addr) string {
+	hash := server.ClientIpHashForAddrPrefix(clientIp, 24, 48)
+	return hex.EncodeToString(hash[:])
 }
 
 // A retry time in whole seconds, rounded up so a client never asks early;

@@ -185,6 +185,10 @@ type SecurityWalletChange struct {
 	ThroughEpoch uint64 `json:"through_epoch,omitempty"`
 	// one of SecurityNoticeVia*, or "" when unknown
 	Via string `json:"via,omitempty"`
+	// the credential the change was made with (session.RequestCredential*: the
+	// network's sign-in, one device's client token, an API key), or "" when
+	// unknown. Unlike Via, the server decides it
+	Credential string `json:"credential,omitempty"`
 }
 
 // The payout wallet notice: the changes it lists, oldest first.
@@ -314,6 +318,16 @@ func securityNoticeVia(ctx context.Context) string {
 		return ""
 	}
 	return securityNoticeViaOf(channel)
+}
+
+// The credential the request of ctx was made with (session.RequestCredential*),
+// or "" when unknown or not a request.
+func securityNoticeCredential(ctx context.Context) string {
+	channel, ok := session.RequestChannelFromContext(ctx)
+	if !ok {
+		return ""
+	}
+	return channel.Credential
 }
 
 // An API key first, then the device type the client declared, then a browser
@@ -669,6 +683,7 @@ func newSecurityWalletChange(
 		FromEpoch:    fromEpoch,
 		ThroughEpoch: throughEpoch,
 		Via:          securityNoticeVia(ctx),
+		Credential:   securityNoticeCredential(ctx),
 	}
 	if previous != nil {
 		change.PreviousChain = securityNoticeChain(previous.chain)
@@ -690,9 +705,12 @@ func securityNoticeChain(chain string) string {
 	return strings.ToUpper(strings.TrimSpace(chain))
 }
 
-// Owes the payout wallet notice for the changes `read` returns. `read` runs
-// under the notice's savepoint, after the change, and returns nothing when the
-// wallets did not change.
+// Owes the payout wallet notice for the changes `read` returns, and records
+// them in the payout wallet change trail (security_payout_wallet_trail.go).
+// `read` runs under the notice's savepoint, after the change, and returns
+// nothing when the wallets did not change. The trail is written after the
+// savepoint, so a notice that fails, and is rolled back, never takes the
+// change's record with it.
 func oweSecurityWalletNoticeInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -700,8 +718,8 @@ func oweSecurityWalletNoticeInTx(
 	notice string,
 	read func() []*SecurityWalletChange,
 ) {
+	changes := []*SecurityWalletChange{}
 	guardSecurityNoticeInTx(ctx, tx, notice, func() string {
-		changes := []*SecurityWalletChange{}
 		for _, change := range read() {
 			if change != nil {
 				changes = append(changes, change)
@@ -715,6 +733,7 @@ func oweSecurityWalletNoticeInTx(
 			return applySecurityNoticeChanges(templateJson, (*SecurityWalletNotice).add, changes)
 		})
 	})
+	recordPayoutWalletChangeTrailInTx(ctx, tx, networkId, changes)
 }
 
 // The network's USDC payout wallet, matching the wallet the payout planner uses

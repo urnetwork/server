@@ -1209,6 +1209,15 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// SSO sign-ins keyed by the provider's subject, versioned by its
 		// position
 		[]snMainnetMigrationContract{ssoProviderSubMigrationContract()},
+		// the OpenVPN profiles of hosted proxies, versioned by its position
+		[]snMainnetMigrationContract{proxyClientOpenVpnProfileMigrationContract()},
+		// the verification originals' 30-day retention: the request index by
+		// its transition, the trails by their create time, and the guards
+		// that admit the retention's deletes alone, which supersede v770 and
+		// v773, each versioned by its position
+		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
+		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
+		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
 	))
 })
 

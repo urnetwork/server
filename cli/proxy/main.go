@@ -238,7 +238,19 @@ Options:
 	// and write the SOCKS and WireGuard uses noted during the drain
 	drainCoordinator.AddBeforeExit(proxyFeatureUses.Flush)
 
+	// the OpenVPN bridge, beside the wg server and, like it, no drain target:
+	// at drain end it tells its clients to reconnect, and their new sockets
+	// reach the replacement. Nil on a block without the port or a vault
+	// without openvpn.yml.
+	ovpn := proxy.NewOpenVpnServer(ctx, proxyDeviceManager, settings)
+	if ovpn != nil {
+		drainCoordinator.AddBeforeExit(ovpn.CloseForExit)
+	}
+
 	warmup := func(proxyClient *model.ProxyClient) error {
+		if ovpn != nil {
+			_ = ovpn.AddProxyClients(proxyClient)
+		}
 		return wg.AddProxyClients(proxyClient)
 	}
 
@@ -279,6 +291,12 @@ Options:
 		go server.HandleError(func() {
 			wg.AnnounceSecretCapability(quitEvent.Ctx)
 		})
+		// and the api may place OpenVPN proxies here
+		if ovpn != nil {
+			go server.HandleError(func() {
+				ovpn.AnnounceCapability(quitEvent.Ctx)
+			})
+		}
 		// Consume the drained instance's endpoint handoff and re-establish
 		// its wg sessions from the server side (PROXYDRAIN1.md §3.4).
 		// ApplyWgHandoff blocks until the old instance's generation-tagged
@@ -306,6 +324,10 @@ Options:
 	// host/block. A new proxy opens no device: its device opens on first use.
 	unwatchProxyClients := wg.WatchProxyClients(notif)
 	defer unwatchProxyClients()
+	if ovpn != nil {
+		unwatchOpenVpnProxyClients := ovpn.WatchProxyClients(notif)
+		defer unwatchOpenVpnProxyClients()
+	}
 
 	listenIpv4, _, listenPort := server.RequireListenIpPort(port)
 

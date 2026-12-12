@@ -304,8 +304,11 @@ func stCtfBuildCensus(ctx context.Context, cfg *StConfig, client StClient, setti
 	// X1, X4–X6: the shared eligibility rules, the extender pool's E1 and
 	// E3–E5, over every record of the epoch, so both pools judge an extender
 	// alike; X3 from the judged record's activations
+	// keyed as the providers' units are, as the census labels every unit of
+	// both roles together before it stores or encodes one
+	// (relabelCtfCensusUnits)
 	records := model.GetStExtenderCensusRecords(ctx, authority.StartTime, authority.EndTime)
-	rules, err := stExtenderEligibilityRules(ctx, cfg, client, authority, records)
+	rules, err := stExtenderEligibilityRules(ctx, cfg, client, authority, records, nil)
 	if err != nil {
 		stLedgerV2Alert(cfg, StCtfDataAlertCensus, fmt.Sprintf("epoch %d extender eligibility", epoch), "epoch %d's census waits: %s", epoch, err)
 		return stCtfCensusRetry(fmt.Sprintf("epoch %d: %s", epoch, err))
@@ -344,6 +347,9 @@ func stCtfBuildCensus(ctx context.Context, cfg *StConfig, client StClient, setti
 	facts.Coldkeys = coldkeys
 
 	decision := decideCtfCensus(facts)
+	// the census's units are labeled with a key of this build's own, never
+	// stored (owner decision, 2026-12-12: "Fresh key per build")
+	relabelCtfCensusUnits(decision, model.NewCensusUnitLabelKey())
 	encoded, err := encodeCtfCensus(cfg.NoId, epoch, &excused, decision, secret)
 	if err != nil {
 		// the rules give a canonical census; one that is not is a fault here
@@ -457,6 +463,22 @@ func ctfExtenderMoved(record *model.CtfExtenderBoundary) bool {
 		}
 	}
 	return false
+}
+
+// relabelCtfCensusUnits replaces each member's unit, a prefix hash under the
+// verify index's key, with its label under the build's label key
+// (model.CensusUnitLabelOfUnit), before the census is stored or encoded: the
+// census publishes the labels, its stored members keep them, and the draw's
+// awards carry them, as the draw takes its units from the census. The key
+// goes with the build. Every member of one unit, in either role, shares one
+// label, so the decision's units, pots and draws stay as they were decided.
+func relabelCtfCensusUnits(decision *ctfCensusDecision, key []byte) {
+	for _, member := range decision.Members {
+		if member.Unit != nil {
+			label := model.CensusUnitLabelOfUnit(*member.Unit, key)
+			member.Unit = &label
+		}
+	}
 }
 
 // encodeCtfCensus encodes a decided census in the sn ctf census format (§4.3):

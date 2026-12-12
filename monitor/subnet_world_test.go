@@ -385,16 +385,16 @@ func (self *subnetWorld) installValidationState() {
 		encoded, _ := json.Marshal(controller.GetVerifyKeysResult{Keys: self.verifyKeys})
 		return subnetWorldJsonResponse(request, encoded)
 	}
-	self.routes["/verify/proofs"] = func(request *http.Request) *http.Response {
+	self.routes["/verify/proofs"] = subnetWorldEvidenceRoute(func(request *http.Request) *http.Response {
 		self.proofs.PolicyHash = self.deployment.PolicyHash
 		encoded, _ := json.Marshal(self.proofs)
 		return subnetWorldJsonResponse(request, encoded)
-	}
-	self.routes["/verify/stats"] = func(request *http.Request) *http.Response {
+	})
+	self.routes["/verify/stats"] = subnetWorldEvidenceRoute(func(request *http.Request) *http.Response {
 		self.stats.PolicyHash = self.deployment.PolicyHash
 		encoded, _ := json.Marshal(self.stats)
 		return subnetWorldJsonResponse(request, encoded)
-	}
+	})
 }
 
 // The reserve read path, zero reserve takes and the zero-price deposit
@@ -974,7 +974,22 @@ func (self *subnetWorld) enrollment() *SubnetCorrectnessSettings {
 			{Hotkey: subnetWorldHex(subnetWorldKey("validator-1-hotkey")), Coldkey: subnetWorldHex(subnetWorldKey("validator-1-coldkey")), Vpk: subnetWorldHex(subnetWorldKey("validator-1-vpk"))},
 			{Hotkey: subnetWorldHex(subnetWorldKey("validator-2-hotkey")), Coldkey: subnetWorldHex(subnetWorldKey("validator-2-coldkey")), Vpk: subnetWorldHex(subnetWorldKey("validator-2-vpk"))},
 		},
-		Deployment: self.deployment,
+		Deployment:     self.deployment,
+		EvidenceSecret: subnetWorldEvidenceSecret,
+	}
+}
+
+// The operator secret the world's api origins read the evidence indexes with.
+const subnetWorldEvidenceSecret = "synthetic-monitor-evidence-secret"
+
+// An evidence index route that answers its reader only with the operator
+// secret, as the api does, 401 otherwise.
+func subnetWorldEvidenceRoute(route func(*http.Request) *http.Response) func(*http.Request) *http.Response {
+	return func(request *http.Request) *http.Response {
+		if request.Header.Get("X-UR-Operator-Secret") != subnetWorldEvidenceSecret {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Header: http.Header{}, Body: http.NoBody, Request: request}
+		}
+		return route(request)
 	}
 }
 
@@ -1351,7 +1366,7 @@ func subnetAlerts(alerts Alerts, class, target string) []Alert {
 // Every alert's rendered form must omit every synthetic private identity.
 func (self *subnetWorld) requirePrivate(t *testing.T, alerts Alerts) {
 	t.Helper()
-	forbidden := []string{subnetWorldNative1, subnetWorldNative2, subnetWorldEvm1, subnetWorldEvm2, "private.example.test", self.deployment.DeploymentId, self.deployment.Coordinator, self.deployment.SettlementVault, self.deployment.GenesisHash, self.deployment.PolicyHash, self.codeHash, self.metadataHash}
+	forbidden := []string{subnetWorldNative1, subnetWorldNative2, subnetWorldEvm1, subnetWorldEvm2, "private.example.test", self.deployment.DeploymentId, self.deployment.Coordinator, self.deployment.SettlementVault, self.deployment.GenesisHash, self.deployment.PolicyHash, self.codeHash, self.metadataHash, subnetWorldEvidenceSecret}
 	for _, validator := range self.settings.Validators {
 		forbidden = append(forbidden, validator.Hotkey, validator.Coldkey, validator.Vpk, validator.Hotkey[2:])
 	}

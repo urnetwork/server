@@ -6,8 +6,9 @@
 // excluded from the other in the same epoch for a rule the two share.
 //
 //   - E1, active: at the census the record is active and unrevoked, and one of
-//     its addresses is active. Only then has it a unit: the keyed hash of its
-//     active IPv4 address's /29, else of its active IPv6 address's /48.
+//     its addresses is active. Only then has it a unit: the label of its
+//     active IPv4 address's /29, else of its active IPv6 address's /48, under
+//     the census build's own key (census_unit_label.go).
 //   - E3, distinct: active records that share a provider client, an IPv4
 //     address or an IPv6 /64, directly or through other records, count once,
 //     for the record with the lowest (client id, extender id) pair. The others
@@ -47,8 +48,10 @@ import (
 // operator's own networks, and each provider client's payout coldkey and head
 // binding.
 type ExtenderEligibilityRules struct {
-	// the keyed /29 or /48 prefix hash of an address, §8.4's head unit under
-	// the same key and granularity (VerifyEgressIpHashWithSettings)
+	// the unit of an address: its /29 or /48 at §8.4's head unit
+	// granularity, labeled with the census build's own key
+	// (CensusUnitLabel), or keyed as the head's unit for a census that labels
+	// its units itself before it publishes them
 	Unit func(netip.Addr) [32]byte
 	// the gated, durable fleet (extender.yml directory.durable_network_ids)
 	DurableNetworkIds map[server.Id]bool

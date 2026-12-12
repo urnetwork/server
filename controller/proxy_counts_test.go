@@ -323,7 +323,9 @@ func TestStLedgerV2ExtenderCensusCountsAMarkedProxySlot(t *testing.T) {
 				continue
 			}
 			found = true
-			if !row.Eligible() || row.Coldkey != slotKey || row.Family != ledger.UnitIPv4 || row.Unit != model.VerifyEgressIpHashWithSettings(netip.MustParseAddr(slotIp), VerifySettings()) {
+			// its unit is the capture's own label, never the verify index's
+			// keyed prefix (model.CensusUnitLabel)
+			if !row.Eligible() || row.Coldkey != slotKey || row.Family != ledger.UnitIPv4 || row.Unit == ([32]byte{}) || row.Unit == model.VerifyEgressIpHashWithSettings(netip.MustParseAddr(slotIp), VerifySettings()) {
 				t.Fatalf("the marked slot's census row %+v, want eligible at its own unit", row)
 			}
 		}

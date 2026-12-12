@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -24,6 +25,12 @@ var (
 		Name:      "client_removed_device_closes_total",
 		Help:      "Installed devices closed because their client was removed through the api, by what found the removal",
 	}, []string{"trigger"})
+	clientRemovedHolderEndsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "proxy",
+		Name:      "client_removed_openvpn_session_ends_total",
+		Help:      "OpenVPN sessions ended because their proxy's client was removed through the api, by what found the removal",
+	}, []string{"trigger"})
 	clientRemovedReadFailuresCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "proxy",
@@ -35,6 +42,7 @@ var (
 func init() {
 	prometheus.MustRegister(
 		clientRemovedDeviceClosesCounter,
+		clientRemovedHolderEndsCounter,
 		clientRemovedReadFailuresCounter,
 	)
 }
@@ -87,7 +95,7 @@ func newClientRemovedSubscriber(
 	}
 	subscriber.notices = model.NewClientRemovedNotices(ctx, settings.Notices, &model.ClientRemovedNoticeHandler{
 		Removed:       subscriber.cancelClientDevices,
-		HeldClientIds: manager.deviceClientIds,
+		HeldClientIds: manager.clientRemovedHeldClientIds,
 	})
 	return subscriber
 }
@@ -137,6 +145,10 @@ func (self *clientRemovedSubscriber) readClientRemoved(ctx context.Context, clie
 // and logged only at V(1).
 func (self *clientRemovedSubscriber) cancelClientDevices(clientId server.Id, trigger model.ClientRemovedTrigger) model.ClientRemovedOutcome {
 	canceledCount, installedCount := self.manager.cancelClientDevices(clientId)
+	endedCount := self.manager.endClientRemovedHolders(clientId)
+	if 0 < endedCount {
+		clientRemovedHolderEndsCounter.WithLabelValues(string(trigger)).Add(float64(endedCount))
+	}
 	if 0 < canceledCount {
 		clientRemovedDeviceClosesCounter.WithLabelValues(string(trigger)).Add(float64(canceledCount))
 		if glog.V(1) {
@@ -144,8 +156,72 @@ func (self *clientRemovedSubscriber) cancelClientDevices(clientId server.Id, tri
 		}
 		return model.ClientRemovedClosed
 	}
+	if 0 < endedCount {
+		return model.ClientRemovedClosed
+	}
 	if 0 < installedCount {
 		return model.ClientRemovedAlreadyClosed
 	}
 	return model.ClientRemovedNotHeld
+}
+
+// Another holder of what a client's removal ends, beside the installed
+// devices: the OpenVPN bridge, whose sessions of a proxy outlive its device
+// (an idle device closes while its client stays connected) and which, unlike
+// a device, can tell the client to stop.
+type clientRemovedHolder interface {
+	// Ends what it holds of the client. Returns how many it ended.
+	endRemovedClient(clientId server.Id) int
+	// The clients it holds something of, whose removed flags a check reads.
+	removedHeldClientIds() []server.Id
+}
+
+// Adds a holder. Returns its removal.
+func (self *ProxyDeviceManager) addClientRemovedHolder(holder clientRemovedHolder) func() {
+	self.clientRemovedHoldersLock.Lock()
+	defer self.clientRemovedHoldersLock.Unlock()
+	self.clientRemovedHolders = append(self.clientRemovedHolders, holder)
+	return func() {
+		self.clientRemovedHoldersLock.Lock()
+		defer self.clientRemovedHoldersLock.Unlock()
+		self.clientRemovedHolders = slices.DeleteFunc(self.clientRemovedHolders, func(h clientRemovedHolder) bool {
+			return h == holder
+		})
+	}
+}
+
+func (self *ProxyDeviceManager) clientRemovedHolderList() []clientRemovedHolder {
+	self.clientRemovedHoldersLock.Lock()
+	defer self.clientRemovedHoldersLock.Unlock()
+	return slices.Clone(self.clientRemovedHolders)
+}
+
+func (self *ProxyDeviceManager) endClientRemovedHolders(clientId server.Id) int {
+	endedCount := 0
+	for _, holder := range self.clientRemovedHolderList() {
+		endedCount += holder.endRemovedClient(clientId)
+	}
+	return endedCount
+}
+
+// The clients with installed devices, and those the holders hold.
+func (self *ProxyDeviceManager) clientRemovedHeldClientIds() []server.Id {
+	clientIds := self.deviceClientIds()
+	holders := self.clientRemovedHolderList()
+	if len(holders) == 0 {
+		return clientIds
+	}
+	held := map[server.Id]bool{}
+	for _, clientId := range clientIds {
+		held[clientId] = true
+	}
+	for _, holder := range holders {
+		for _, clientId := range holder.removedHeldClientIds() {
+			if !held[clientId] {
+				held[clientId] = true
+				clientIds = append(clientIds, clientId)
+			}
+		}
+	}
+	return clientIds
 }
