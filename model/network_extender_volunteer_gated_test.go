@@ -39,6 +39,21 @@ func testVolunteerGatedRecordRows(ctx context.Context, extenderId server.Id) int
 	return count
 }
 
+// The tier the store keeps for an extender, -1 for none. Read here because
+// Testing_GetNetworkExtender does not read the tier.
+func testVolunteerGatedStoredTier(ctx context.Context, extenderId server.Id) int {
+	tier := -1
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT directory_tier FROM network_extender WHERE extender_id = $1`, extenderId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&tier))
+			}
+		})
+	})
+	return tier
+}
+
 // A signer safe to call from several activations at once.
 func testVolunteerGatedSigner(extender *NetworkExtender, addresses []*NetworkExtenderAddress, issueTime time.Time) ([]byte, error) {
 	return []byte("record"), nil
@@ -249,9 +264,9 @@ func TestVolunteerGatedConcurrentFamiliesNeverGateAPublishedKey(t *testing.T) {
 			if activated[0] == nil || activated[1] == nil || activated[0].Extender.ExtenderId != activated[1].Extender.ExtenderId {
 				t.Fatalf("round %d: the two families were not stored as one extender", round)
 			}
-			stored := Testing_GetNetworkExtender(ctx, activated[0].Extender.ExtenderId)
+			storedTier := testVolunteerGatedStoredTier(ctx, activated[0].Extender.ExtenderId)
 			rows := testVolunteerGatedRecordRows(ctx, activated[0].Extender.ExtenderId)
-			switch stored.Extender.DirectoryTier {
+			switch storedTier {
 			case connect.ExtenderDirectoryTierGated:
 				if rows != 0 {
 					t.Fatalf("round %d: a gated key has %d records queued for the mesh", round, rows)
@@ -260,10 +275,12 @@ func TestVolunteerGatedConcurrentFamiliesNeverGateAPublishedKey(t *testing.T) {
 				if rows == 0 {
 					t.Fatalf("round %d: an open key was never queued", round)
 				}
+			default:
+				t.Fatalf("round %d: the store keeps tier %d", round, storedTier)
 			}
 			for i, one := range activated {
-				if one.Extender.DirectoryTier != stored.Extender.DirectoryTier {
-					t.Fatalf("round %d: activation %d signed tier %d, the store keeps %d", round, i, one.Extender.DirectoryTier, stored.Extender.DirectoryTier)
+				if one.Extender.DirectoryTier != storedTier {
+					t.Fatalf("round %d: activation %d signed tier %d, the store keeps %d", round, i, one.Extender.DirectoryTier, storedTier)
 				}
 			}
 		}

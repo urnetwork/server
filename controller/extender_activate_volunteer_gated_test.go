@@ -67,8 +67,9 @@ func testVolunteerGatedPublishRows(ctx context.Context, extenderId server.Id) in
 }
 
 // Activates the fixture's key from loopback under the directory block and run
-// given, and returns the tier the store keeps and the records it queued.
-func testVolunteerGatedActivate(t testing.TB, ctx context.Context, runId string, directoryLines ...string) (int, int) {
+// given, and returns the tier the store keeps, the records it queued, and
+// whether the open sample (the activation bootstrap's) lists the extender.
+func testVolunteerGatedActivate(t testing.TB, ctx context.Context, runId string, directoryLines ...string) (int, int, bool) {
 	t.Helper()
 	fixture := newTestExtenderFixture(t)
 	installTestExtenderConfigWithDirectory(t, fixture.api, directoryLines...)
@@ -82,18 +83,37 @@ func testVolunteerGatedActivate(t testing.TB, ctx context.Context, runId string,
 	if !result.Activated {
 		t.Fatalf("the activation was refused: %s", result.Error)
 	}
-	extenderId := testExtenderIdForKey(ctx, t, fixture.publicKey)
-	stored := model.Testing_GetNetworkExtender(ctx, extenderId)
-	return stored.Extender.DirectoryTier, testVolunteerGatedPublishRows(ctx, extenderId)
+	if result.ExtenderId == nil {
+		t.Fatal("the activation names no extender")
+	}
+	extenderId := *result.ExtenderId
+	// the tier as the store keeps it; Testing_GetNetworkExtender does not read it
+	tier := -1
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT directory_tier FROM network_extender WHERE extender_id = $1`, extenderId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&tier))
+			}
+		})
+	})
+	sampled := false
+	for _, entry := range model.GetRandomActiveNetworkExtenders(ctx, 64, server.Id{}) {
+		if entry.Extender.ExtenderId == extenderId {
+			sampled = true
+		}
+	}
+	return tier, testVolunteerGatedPublishRows(ctx, extenderId), sampled
 }
 
 // With a share that selects every key, a new key from a build that names its
-// run is signed into the gated tier and queued for no open channel.
+// run is signed into the gated tier, queued for no open channel, and left out
+// of the open sample an activation hands out.
 func TestExtenderActivateVolunteerShareGatesABuildThatNamesItsRun(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		tier, rows := testVolunteerGatedActivate(t, context.Background(), testVolunteerGatedRunId, "  volunteer_gated_share: 1")
-		if tier != connect.ExtenderDirectoryTierGated || rows != 0 {
-			t.Fatalf("tier %d with %d records queued, want the gated tier and none", tier, rows)
+		tier, rows, sampled := testVolunteerGatedActivate(t, context.Background(), testVolunteerGatedRunId, "  volunteer_gated_share: 1")
+		if tier != connect.ExtenderDirectoryTierGated || rows != 0 || sampled {
+			t.Fatalf("tier %d with %d records queued, sampled %v; want the gated tier, none and not sampled", tier, rows, sampled)
 		}
 	})
 }
@@ -102,9 +122,9 @@ func TestExtenderActivateVolunteerShareGatesABuildThatNamesItsRun(t *testing.T) 
 // its own gated record in its feed sample: the key is signed open.
 func TestExtenderActivateVolunteerShareLeavesAnOlderBuildOpen(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		tier, rows := testVolunteerGatedActivate(t, context.Background(), "", "  volunteer_gated_share: 1")
-		if tier != connect.ExtenderDirectoryTierOpen || rows != 1 {
-			t.Fatalf("tier %d with %d records queued, want the open tier and one", tier, rows)
+		tier, rows, sampled := testVolunteerGatedActivate(t, context.Background(), "", "  volunteer_gated_share: 1")
+		if tier != connect.ExtenderDirectoryTierOpen || rows != 1 || !sampled {
+			t.Fatalf("tier %d with %d records queued, sampled %v; want the open tier, one and sampled", tier, rows, sampled)
 		}
 	})
 }
@@ -112,9 +132,9 @@ func TestExtenderActivateVolunteerShareLeavesAnOlderBuildOpen(t *testing.T) {
 // No share, the default, gates nothing: the directory as it was.
 func TestExtenderActivateWithoutAVolunteerShareIsOpen(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		tier, rows := testVolunteerGatedActivate(t, context.Background(), testVolunteerGatedRunId)
-		if tier != connect.ExtenderDirectoryTierOpen || rows != 1 {
-			t.Fatalf("tier %d with %d records queued, want the open tier and one", tier, rows)
+		tier, rows, sampled := testVolunteerGatedActivate(t, context.Background(), testVolunteerGatedRunId)
+		if tier != connect.ExtenderDirectoryTierOpen || rows != 1 || !sampled {
+			t.Fatalf("tier %d with %d records queued, sampled %v; want the open tier, one and sampled", tier, rows, sampled)
 		}
 	})
 }
