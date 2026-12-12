@@ -35,6 +35,11 @@ updated apps spread; published addresses stay open; no operator fleet.
 - **Gated volunteers earn** as open ones do. The pools' E5 marks the durable networks
   (`directory.durable_network_ids`), not the tier (`model/extender_eligibility.go`).
   The census row's `gated` flag means "on a durable network".
+- **The census hides their addresses.** A gated volunteer's census row carries a
+  label of its address prefix, as every row does. Each published census build keys
+  those labels with a fresh random key that is never stored (provider sweep Q4), so
+  no one, validators and the operator included, can test a /29 against a row, gated
+  or open.
 - **Clients** reach gated records only through a release. The sdk asks for releases
   in the official main space a build bundles, by default (sdk
   `extender_release_space.go`). Until an app release with that default reaches users,
