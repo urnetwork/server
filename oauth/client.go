@@ -280,7 +280,7 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 		return nil, err
 	}
 
-	return &Client{
+	client := &Client{
 		ClientId:        clientId,
 		ClientType:      ClientTypeCimd,
 		ClientName:      document.ClientName,
@@ -289,7 +289,12 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 		ApplicationType: applicationType,
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
-	}, nil
+	}
+	// a document names its client as it likes (client_trust.go)
+	if err := checkClientName(client); err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 // Registers a client dynamically (rfc 7591). Deprecated by the spec in favor
@@ -339,6 +344,10 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (clie
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
 		SecretHash:      secretHash,
+	}
+	// open registration: anyone may send any name (client_trust.go)
+	if err := checkClientName(client); err != nil {
+		return nil, "", err
 	}
 
 	saveClient(ctx, client, time.Time{})

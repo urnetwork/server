@@ -81,6 +81,12 @@ func ValidateAuthorizationRequest(
 	if err != nil {
 		return nil, err
 	}
+	// a client stored under a reserved name before registration refused them,
+	// or a cimd document served from the cache, is not shown to a user
+	// (client_trust.go)
+	if err := checkClientName(client); err != nil {
+		return nil, err
+	}
 
 	// oauth 2.1 requires pkce of every public client. A confidential client
 	// authenticates at the token endpoint instead (client_auth.go); when it
