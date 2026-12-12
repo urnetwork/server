@@ -224,6 +224,8 @@ const InternalHttpsPort = 8082
 const InternalApiPort = 8083
 const InternalWgPort = 8084
 
+// InternalOpenVpnPort is 8085 (openvpn_server.go).
+
 func DefaultProxySettings() *ProxySettings {
 	// HttpProxy interprets ProxyConnectTimeout as the first retry backoff and
 	// ProxyConnectBudget as the bound on all of a CONNECT's retries. Follow its
@@ -237,6 +239,7 @@ func DefaultProxySettings() *ProxySettings {
 		HttpPort:                 InternalHttpPort,
 		HttpsPort:                InternalHttpsPort,
 		WgPort:                   InternalWgPort,
+		OpenVpnPort:              InternalOpenVpnPort,
 		ProxyReadTimeout:         30 * time.Second,
 		ProxyWriteTimeout:        15 * time.Second,
 		ProxyIdleTimeout:         5 * time.Minute,
@@ -295,6 +298,8 @@ type ProxySettings struct {
 	HttpPort  int
 	HttpsPort int
 	WgPort    int
+	// udp and tcp, one number (openvpn_server.go)
+	OpenVpnPort int
 
 	ProxyReadTimeout         time.Duration
 	ProxyWriteTimeout        time.Duration

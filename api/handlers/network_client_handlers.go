@@ -74,6 +74,21 @@ func NetworkProxyWgConfig(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.CreateProxyWgConfig, w, r)
 }
 
+// NetworkProxyOpenVpnProfile makes a hosted proxy a new OpenVPN profile and
+// answers with it, the only time it is shown
+// (model/network_client_proxy_openvpn_model.go).
+func NetworkProxyOpenVpnProfile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(controller.CreateProxyOpenVpnProfile, w, r)
+}
+
+// NetworkProxyOpenVpnProfileRevoke revokes one or every OpenVPN profile of a
+// hosted proxy.
+func NetworkProxyOpenVpnProfileRevoke(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(model.RevokeProxyOpenVpnProfiles, w, r)
+}
+
 // NetworkProxyRotateExit moves a unique-exit proxy to a new unique exit
 // (model/proxy_unique_exit_model.go).
 func NetworkProxyRotateExit(w http.ResponseWriter, r *http.Request) {

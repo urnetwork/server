@@ -4,6 +4,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/go-playground/assert/v2"
@@ -75,7 +76,8 @@ func TestDeviceAdopt(t *testing.T) {
 
 		result3, err := DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{
-				AdoptCode: result1.AdoptCode,
+				AdoptCode:   result1.AdoptCode,
+				AdoptSecret: result1.AdoptSecret,
 			},
 			clientSessionNoAuth,
 		)
@@ -173,18 +175,20 @@ func TestDeviceConfirmAdoptWrongSecretRejected(t *testing.T) {
 		assert.Equal(t, err, nil)
 		assert.Equal(t, added.Error, nil)
 
-		// Step 4: unauthenticated adopt-status leaks the victim's network name.
+		// Step 4: adopt-status without the secret no longer names the victim's
+		// network (TestDeviceAdoptStatusRequiresAdoptSecret).
 		status, err := DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode},
 			noAuthSession,
 		)
 		assert.Equal(t, err, nil)
-		assert.Equal(t, status.Error, nil)
-		assert.Equal(t, status.AssociatedNetworkName, "a")
+		assert.NotEqual(t, status.Error, nil)
+		assert.Equal(t, status.AssociatedNetworkName, "")
 
-		// Step 5: confirm with the leaked network name but a DELIBERATELY WRONG
-		// secret. A legitimate device proves possession of adopt_secret here; an
-		// attacker who only eavesdropped the code does not have it.
+		// Step 5: confirm with the network name, which an attacker may learn
+		// elsewhere, but a DELIBERATELY WRONG secret. A legitimate device proves
+		// possession of adopt_secret here; an attacker who only eavesdropped the
+		// code does not have it.
 		wrongSecret := "00000000000000000000000000000000deadbeefdeadbeef"
 		assert.NotEqual(t, wrongSecret, created.AdoptSecret)
 
@@ -192,7 +196,7 @@ func TestDeviceConfirmAdoptWrongSecretRejected(t *testing.T) {
 			&DeviceConfirmAdoptArgs{
 				AdoptCode:             created.AdoptCode,
 				AdoptSecret:           wrongSecret,
-				AssociatedNetworkName: status.AssociatedNetworkName,
+				AssociatedNetworkName: "a",
 			},
 			noAuthSession,
 		)
@@ -215,6 +219,105 @@ func TestDeviceConfirmAdoptWrongSecretRejected(t *testing.T) {
 
 		// After the fix, confirm affects 0 rows and returns the generic error.
 		assert.NotEqual(t, confirmed.Error, nil)
+	})
+}
+
+// Only the exact stored secret matches; an empty one never does.
+func TestAdoptSecretMatches(t *testing.T) {
+	stored := strings.Repeat("ab", 128)
+	for _, test := range []struct {
+		presented string
+		stored    string
+		match     bool
+	}{
+		{stored, stored, true},
+		{"", stored, false},
+		{stored[:len(stored)-1], stored, false},
+		{stored + "0", stored, false},
+		{strings.Repeat("ba", 128), stored, false},
+		{"", "", false},
+	} {
+		if got := adoptSecretMatches(test.presented, test.stored); got != test.match {
+			t.Fatalf("adoptSecretMatches(%d chars, %d chars) = %t, want %t", len(test.presented), len(test.stored), got, test.match)
+		}
+	}
+}
+
+// The adopt code is shared by design (QR code, link), so adopt-status must not
+// answer to the code alone: it named the adopting network, the other input
+// confirm-adopt takes besides the secret. Only the device holding the adopt
+// secret sees the status; a missing or wrong secret reads as an unknown code.
+func TestDeviceAdoptStatusRequiresAdoptSecret(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+
+		networkIdA := server.NewId()
+		userIdA := server.NewId()
+		Testing_CreateNetwork(ctx, networkIdA, "a", userIdA)
+		adopterSession := session.Testing_CreateClientSession(
+			ctx,
+			session.NewByJwt(networkIdA, userIdA, "a", false, false),
+		)
+		noAuthSession := session.Testing_CreateClientSession(ctx, nil)
+
+		created, err := DeviceCreateAdoptCode(
+			&DeviceCreateAdoptCodeArgs{DeviceName: "devicec", DeviceSpec: "specc"},
+			noAuthSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, created.Error, nil)
+
+		requireRefused := func(label string, adoptSecret string) {
+			status, err := DeviceAdoptStatus(
+				&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode, AdoptSecret: adoptSecret},
+				noAuthSession,
+			)
+			if err != nil {
+				t.Fatalf("%s: %v", label, err)
+			}
+			if status.Error == nil || status.Pending || status.AssociatedNetworkName != "" {
+				t.Fatalf("%s: adopt-status answered without the adopt secret: %+v", label, status)
+			}
+		}
+		wrongSecret := strings.Repeat("0", len(created.AdoptSecret))
+		assert.NotEqual(t, wrongSecret, created.AdoptSecret)
+		// the secret of another device's adoption is not this one's
+		other, err := DeviceCreateAdoptCode(
+			&DeviceCreateAdoptCodeArgs{DeviceName: "deviced", DeviceSpec: "specd"},
+			noAuthSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, other.Error, nil)
+
+		// pending, before any network adopts it
+		requireRefused("no secret", "")
+		requireRefused("wrong secret", wrongSecret)
+		requireRefused("another adoption's secret", other.AdoptSecret)
+		status, err := DeviceAdoptStatus(
+			&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode, AdoptSecret: created.AdoptSecret},
+			noAuthSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, status.Error, nil)
+		assert.Equal(t, status.Pending, true)
+		assert.Equal(t, status.AssociatedNetworkName, "")
+
+		// adopted by network a: still only the device sees which network
+		added, err := DeviceAdd(&DeviceAddArgs{Code: created.AdoptCode}, adopterSession)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, added.Error, nil)
+		requireRefused("no secret after add", "")
+		requireRefused("wrong secret after add", wrongSecret)
+		requireRefused("another adoption's secret after add", other.AdoptSecret)
+		requireRefused("secret prefix after add", created.AdoptSecret[:len(created.AdoptSecret)-1])
+		status, err = DeviceAdoptStatus(
+			&DeviceAdoptStatusArgs{AdoptCode: created.AdoptCode, AdoptSecret: created.AdoptSecret},
+			noAuthSession,
+		)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, status.Error, nil)
+		assert.Equal(t, status.Pending, true)
+		assert.Equal(t, status.AssociatedNetworkName, "a")
 	})
 }
 
@@ -274,7 +377,8 @@ func TestDeviceAdoptPartialOfferRemove(t *testing.T) {
 
 		result3, err := DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{
-				AdoptCode: result1.AdoptCode,
+				AdoptCode:   result1.AdoptCode,
+				AdoptSecret: result1.AdoptSecret,
 			},
 			clientSessionNoAuth,
 		)
@@ -363,7 +467,8 @@ func TestDeviceAdoptPartialOwnerRemove(t *testing.T) {
 
 		result3, err := DeviceAdoptStatus(
 			&DeviceAdoptStatusArgs{
-				AdoptCode: result1.AdoptCode,
+				AdoptCode:   result1.AdoptCode,
+				AdoptSecret: result1.AdoptSecret,
 			},
 			clientSessionNoAuth,
 		)
