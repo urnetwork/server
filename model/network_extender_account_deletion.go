@@ -253,6 +253,7 @@ func retireDeletedNetworkExtendersInTx(
 					city_location_id = NULL,
 					region_location_id = NULL,
 					country_location_id = NULL,
+					accuracy_km = NULL,
 					directory_tier = DEFAULT,
 					canary_channel = NULL,
 					reality_public_key = NULL,

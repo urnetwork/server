@@ -1221,6 +1221,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the provider list's hourly transfer rollup, versioned by its
 		// position
 		[]snMainnetMigrationContract{providerTransferRollupMigrationContract()},
+		// the extender directory's activation radius, versioned by its
+		// position
+		[]snMainnetMigrationContract{extenderHistoryMigrationContract()},
 	))
 })
 

@@ -12297,6 +12297,17 @@ var migrations = []any{
 	// fills them, the backfill included. Apply before deploying the taskworker
 	// and the api that use them; the nightly's migrate does.
 	newSqlMigration(providerTransferRollupSchemaSql),
+
+	// An extender's history matched to its readers (extender_history_schema.go,
+	// owner 2026-12-12): network_extender.accuracy_km, a nullable column with no
+	// default added in the catalog under a two-second lock bound, then filled
+	// from each extender's latest activation in its own transaction; no other
+	// row is rewritten. The running release names its columns and leaves the
+	// new one null. Apply before deploying the api and taskworker that write
+	// and read it; once deployed, `bringyourctl db replace-kept-places` clears
+	// the address hashes and places the activation history kept, which the
+	// hourly extender sweep does from two days after this migration.
+	extenderHistoryMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

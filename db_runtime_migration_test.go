@@ -65,12 +65,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // SSO sign-in reads and writes the subject column. No service reads the
 // heartbeat table, but it takes no allowance: the running release never reads
 // it, so it is migrated before the release that writes it, like the others.
-// Binaries require the full head 1053.
-// Pinned to this list: whoever appends migration 1054 updates this test, and
+//
+// The provider records sweep's first migration follows (owner 2026-12-12): the
+// extender directory's activation radius, 1054 (extender_history_schema.go),
+// which every activation writes and the derive phase reads. Binaries require
+// the full head 1054.
+// Pinned to this list: whoever appends migration 1055 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1053 || required != 1053 {
-		t.Fatalf("%d migrations require head %d, want 1053 requiring 1053", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1054 || required != 1054 {
+		t.Fatalf("%d migrations require head %d, want 1054 requiring 1054", count, required)
 	}
 }
 

@@ -1861,14 +1861,6 @@ func (self *extenderActivateService) activate(
 		glog.Infof("[extender]no location for the activating address: %s\n", err)
 	}
 
-	// the privacy-preserving address key, kept with the activation history the
-	// way a connection keeps it (M1); an address that cannot be read stores
-	// none rather than failing a probe that passed
-	var clientAddressHash []byte
-	if hash, _, err := clientSession.ClientAddressHashPort(); err == nil {
-		clientAddressHash = hash[:]
-	}
-
 	// an owner who opted out of lag.dev measurement is withdrawn now, with the
 	// key proven by the probes, and before this activation signs its record,
 	// so the record already carries no measurement id (lag.dev/PLAN.md C9).
@@ -1924,8 +1916,7 @@ func (self *extenderActivateService) activate(
 			VolunteerGated:      volunteerGated,
 			VolunteerGatedBuild: runId != nil,
 
-			ClientAddressHash: clientAddressHash,
-			AccuracyKm:        activationAccuracyKm,
+			AccuracyKm: activationAccuracyKm,
 
 			RunId:        runId,
 			RunStartTime: runStartTime,

@@ -317,13 +317,11 @@ type NetworkExtenderActivation struct {
 	// off every open channel. The caller reads it from the activation: a build
 	// that names its run does (connect/EXTENDER.md G3, R1)
 	VolunteerGatedBuild bool
-	// the privacy-preserving hash of the activating address, kept with the
-	// activation history the way a connection keeps it (M1); nil when the
-	// address could not be read
-	ClientAddressHash []byte
 	// the accuracy radius in km of the lookup that placed the activating
 	// address, the extender's genesis confidence (connect/GEOMAP.md §5.1),
-	// kept on the history row; nil when the lookup gave none
+	// kept on the directory row beside the place it qualifies; nil when the
+	// lookup gave none. The history row keeps the country alone
+	// (insertNetworkExtenderActivationInTx).
 	AccuracyKm *float32
 	// the run of the extender process that sent the activation
 	// (connect/EXTENDER.md G3), kept on the history row: its id, when the
@@ -854,9 +852,10 @@ func ActivateNetworkExtender(
 				country_location_id,
 				directory_tier,
 				reality_public_key,
-				reality_public_key_network_id
+				reality_public_key_network_id,
+				accuracy_km
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, NULL, $11, $12, $13, $14, $15, $16, $17, $2)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, NULL, $11, $12, $13, $14, $15, $16, $17, $2, $18)
 			ON CONFLICT (public_key) DO UPDATE
 			SET
 				client_id = $3,
@@ -881,7 +880,8 @@ func ActivateNetworkExtender(
 					ELSE $16
 				END,
 				reality_public_key = $17,
-				reality_public_key_network_id = $2
+				reality_public_key_network_id = $2,
+				accuracy_km = $18
 			WHERE network_extender.network_id = $2
 			RETURNING
 				extender_id,
@@ -907,6 +907,7 @@ func ActivateNetworkExtender(
 			activation.CountryLocationId,
 			requestedTier,
 			activation.RealityPublicKey,
+			activation.AccuracyKm,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -965,7 +966,8 @@ func ActivateNetworkExtender(
 			activation.UdpPort,
 		))
 
-		// the history row: where this activation came from, as of now (M1)
+		// the history row: the country this activation came from, as of now
+		// (M1); the place and its radius are the directory row's
 		insertNetworkExtenderActivationInTx(ctx, tx, extenderId, activation, issueTime)
 
 		extender := &NetworkExtender{
