@@ -252,6 +252,13 @@ type NetworkRemoveResult struct {
 }
 
 func NetworkRemove(clientSession *session.ClientSession) (*NetworkRemoveResult, error) {
+	// Only the admin's sign-in deletes the account. A client token carries the
+	// admin's user id too, and every device of the network keeps one, so the
+	// admin check alone let any one device delete the account. The router
+	// refuses a client token on the route first (api/route_authz.go).
+	if clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil {
+		return nil, fmt.Errorf("403 Could not remove network")
+	}
 	// Authorize before the provider call. RemoveNetwork repeats this check while
 	// holding the deletion row lock, but moving Stripe cancellation ahead of
 	// deletion must not let a non-admin cancel the network's subscription.

@@ -51,8 +51,8 @@ the device.
 | G2 | A client token removed **any or all** clients (up to 1M per call) | Critical | `POST /network/remove-client`, `POST /network/remove-clients` | **Fixed**: remove-client is limited to its own client and children (model); remove-clients refuses a client token (router) |
 | G3 | Escalation to a network credential: an API key is a full network credential | Critical | `POST /account/api-key` (and `/remove`, `GET /account/api-keys`) | **Fixed** (router) |
 | G4 | Escalation through OAuth: a client token could approve a third-party OAuth client (dynamic registration is open) | Critical | `POST /oauth/authorize`, `POST /oauth/consent` | **Fixed** (router) |
-| G5 | Escalation through sign-in methods: `/auth/code-create` makes an auth code that `/auth/code-login` exchanges for a **network** token; add-auth and the seedphrase routes add a way to sign in as the network | Critical | `POST /auth/code-create`, `/auth/add-auth`, `/auth/generate-seedphrase`, `/auth/regenerate-seedphrase` | **Fixed for Embed networks.** Open for ordinary networks: the apps call these with their client token (decision 1) |
-| G6 | Account destruction and lockout | Critical | `POST /auth/network-delete`, `POST /auth/remove-auth` | **Fixed for Embed networks**; ordinary networks: decision 1 |
+| G5 | Escalation through sign-in methods: `/auth/code-create` makes an auth code that `/auth/code-login` exchanges for a **network** token; add-auth and the seedphrase routes add a way to sign in as the network | Critical | `POST /auth/code-create`, `/auth/add-auth`, `/auth/generate-seedphrase`, `/auth/regenerate-seedphrase` | **Fixed** (router, 2026-12-12): network only for every network (decision 1, step 1) |
+| G6 | Account destruction and lockout | Critical | `POST /auth/network-delete`, `POST /auth/remove-auth` | **Fixed** (router, 2026-12-12): network only for every network (decision 1, step 1); `controller.NetworkRemove` refuses a client token too |
 | G7 | Money movement and payout redirection | High | `POST /wallet/circle-transfer-out`, `/wallet/circle-init`, `GET /wallet/balance` (**fixed**, router); `/account/payout-wallet`, `/account/wallet`, `/account/wallets/remove`, `/account/wallets/verify-seeker` (Embed fixed; decision 1) | see routes |
 | G8 | Billing | High | `POST /subscription/cancel`, `/subscription/resume`, `GET /subscription/details` (**fixed**, router); `POST /stripe/customer-portal` (Embed fixed; decision 1) | see routes |
 | G9 | Device sharing and adoption into the network | High | `/device/add`, `/device/create-share-code`, share status/confirm/QR, associations | **Fixed** (router) |
@@ -68,7 +68,8 @@ G3 to G5 matter more than their routes suggest. While any route hands out a
 network credential, or a way to sign in as the network, a client token can
 become the network, and every other refusal is moot. On an Embed network all
 of them are now closed. On an ordinary network the API key and OAuth routes
-are closed, and the sign-in routes stay open until decision 1 is made.
+are closed, and since 2026-12-12 the sign-in routes are too (decision 1,
+step 1).
 
 ## 3. The rule
 
@@ -187,6 +188,18 @@ apps. What is implemented now is option (a).
 **Owner (2026-10-09):** (a) now, then (c): the SDK makes its admin calls with
 the network credential (sdk branch `fix/admin-jwt-for-account-calls`), and
 once that SDK is widely installed the App admin routes become Network only.
+
+**Step 1, 2026-12-12 (owner: fix every security report).** The six G5 and G6
+routes are Network only for every network: `/auth/network-delete`,
+`/auth/remove-auth`, `/auth/add-auth`, `/auth/code-create` and both seedphrase
+routes. A security report showed what they left open: a client token carries
+the admin's user id and every device of the network keeps one, so any one
+device could delete the account, or sign in as the network through a method,
+an auth code or a seed phrase of its own. The SDK has sent the network
+credential on them since 2026-10-09; an app build from before that gets the
+403 on these six and updates, or uses ur.io. The flip came ahead of the
+counter AUTHZ-CLIENT.md describes. The other 21 App admin routes keep their
+class until the owner decides (step 2).
 
 **Decision 2: an Embed disable re-opens the App admin routes.** The Embed
 flag has landed, and this branch is merged with it. `GET /network/embed` is
@@ -442,16 +455,16 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /auth/password-set` | `handlers.AuthPasswordSet` → `controller.AuthPasswordSet` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/network-check` | `handlers.NetworkCheck` → `model.NetworkCheck` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/network-create` | `handlers.NetworkCreate` → `controller.NetworkCreate` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `POST /auth/network-delete` | `handlers.RemoveNetwork` → `controller.NetworkRemove` | WrapRequireAuth | yes | App admin | apple UrApiService.swift:1250, android SettingsViewModel.kt:303 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/code-create` | `handlers.AuthCodeCreate` → `model.AuthCodeCreate` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:882, android SettingsViewModel.kt:499 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
+| `POST /auth/network-delete` | `handlers.RemoveNetwork` → `controller.NetworkRemove` | WrapRequireAuth | yes | Network only | apple UrApiService.swift:1250, android SettingsViewModel.kt:303 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/code-create` | `handlers.AuthCodeCreate` → `model.AuthCodeCreate` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:882, android SettingsViewModel.kt:499 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
 | `POST /auth/code-login` | `handlers.AuthCodeLogin` → `model.AuthCodeLogin` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/apple/callback` | `handlers.AuthAppleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
 | `GET /auth/apple/callback` | `handlers.AuthAppleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
 | `GET /auth/google/callback` | `handlers.AuthGoogleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
-| `POST /auth/add-auth` | `handlers.AuthAdd` → `controller.AddAuth` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:702, android SettingsViewModel.kt:343 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/remove-auth` | `handlers.AuthRemove` → `controller.RemoveAuth` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:775, android SettingsViewModel.kt:377 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/regenerate-seedphrase` | `handlers.AuthRegenerateSeedphrase` → `controller.RegenerateSeedphrase` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:668, android SettingsViewModel.kt:434 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/generate-seedphrase` | `handlers.AuthGenerateSeedphrase` → `controller.GenerateSeedphrase` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:639, android SettingsViewModel.kt:410 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
+| `POST /auth/add-auth` | `handlers.AuthAdd` → `controller.AddAuth` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:702, android SettingsViewModel.kt:343 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/remove-auth` | `handlers.AuthRemove` → `controller.RemoveAuth` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:775, android SettingsViewModel.kt:377 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/regenerate-seedphrase` | `handlers.AuthRegenerateSeedphrase` → `controller.RegenerateSeedphrase` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:668, android SettingsViewModel.kt:434 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/generate-seedphrase` | `handlers.AuthGenerateSeedphrase` → `controller.GenerateSeedphrase` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:639, android SettingsViewModel.kt:410 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
 | `POST /network/auth-client` | `handlers.AuthNetworkClient` → `controller.AuthNetworkClient` | WrapWithInputRequireAuth | yes: top-level mint, child of ANY client, reissue of ANY client | Own client | connect ip_remote_multi_client_api.go:812 (own children); apps/sn mint top-level with the ROOT token | **FIXED** (model): own client and its children only |
 | `POST /network/register-client-v1` | `handlers.RegisterNetworkClient` → `controller.RegisterNetworkClient` | WrapWithInputRequireAuth | model refuses | Network only | sdk api_client_registration.go (root token) | **FIXED** at the router (403); the model already refused |
 | `POST /network/remove-client` | `handlers.RemoveNetworkClient` → `model.RemoveNetworkClient` | WrapWithInputRequireAuth | yes: ANY client | Own client | connect ip_remote_multi_client_api.go:969, sn validator/transport_client.go:240 (own children) | **FIXED** (model): own client and its children only |
@@ -646,12 +659,12 @@ refuses it after an Embed disable, and its documented 403 by
 | `POST /stats/providers-overview-last-n` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `GET /stats/providers-overview-last-90` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /stats/provider-last-90` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/network-delete` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/code-create` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential`, `TestNetworkCredentialAdministersTheNetwork` (root token + API key, state checked) |
-| `POST /auth/add-auth` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/remove-auth` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/regenerate-seedphrase` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/generate-seedphrase` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/network-delete` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute`, `TestNetworkRemoveRefusesTheAdminsClientToken` (controller) | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/code-create` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential`, `TestNetworkCredentialAdministersTheNetwork` (root token + API key, state checked) |
+| `POST /auth/add-auth` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/remove-auth` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/regenerate-seedphrase` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/generate-seedphrase` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /network/auth-client` | Own client | `TestAuthNetworkClientClientTokenCreatesOnlyItsOwnChildren`, `TestAuthNetworkClientClientTokenReissuesOnlyItsOwnClients` | `TestRealClientTokenActsOnlyForItsOwnClients` | `TestNetworkCredentialAdministersTheNetwork` (reissue of another client) |
 | `POST /network/register-client-v1` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /network/remove-client` | Own client | `TestRemoveNetworkClientClientTokenRemovesOnlyItsOwnClients` | `TestRealClientTokenActsOnlyForItsOwnClients` | `TestRemoveNetworkClientClientTokenRemovesOnlyItsOwnClients` (network session) |
