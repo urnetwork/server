@@ -375,7 +375,8 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		// the cascade of network's delete
 		"network_client_registration": true,
 		// the cascade of proxy_client's delete
-		"proxy_client_wg_peer": true,
+		"proxy_client_wg_peer":         true,
+		"proxy_client_openvpn_profile": true,
 		// the cleanup's own statements
 		"network_client":             true,
 		"device":                     true,

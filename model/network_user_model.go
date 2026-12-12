@@ -45,6 +45,9 @@ type NetworkUserSsoAuth struct {
 	// token.
 	AuthJwt  string  `json:"auth_jwt"`
 	UserAuth *string `json:"user_auth,omitempty"`
+	// the provider's stable id of the account (AuthJwt.Subject), nil until
+	// recorded. Only the sign-in lookups read it; never answered.
+	ProviderSub *string `json:"-"`
 }
 
 type NetworkUserWalletAuth struct {
@@ -591,18 +594,21 @@ func addSsoAuthInTx(
 	// user's concurrent link of the same identity commits after this
 	// transaction's snapshot and meets the insert on UNIQUE (user_auth,
 	// auth_type); the rerun's availability check then refuses it.
+	// the row keeps the verified token's subject, which later sign-ins with
+	// this provider and email must present (handleLoginParsedAuthJwtWithStore)
 	result := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			INSERT INTO network_user_auth_sso
-			(user_id, auth_type, user_auth, auth_jwt)
-			VALUES ($1, $2, $3, $4)
+			(user_id, auth_type, user_auth, auth_jwt, provider_sub)
+			VALUES ($1, $2, $3, $4, NULLIF($5, ''))
 			ON CONFLICT (user_id, auth_type) DO NOTHING;
 		`,
 		args.UserId,
 		parsedAuthJwt.AuthType,
 		normalJwtUserAuth,
 		args.AuthJwt,
+		ssoProviderSub(parsedAuthJwt.Subject),
 	))
 
 	if result.RowsAffected() <= 0 {
@@ -678,7 +684,8 @@ func getSsoAuthsByUserAuth(
 				SELECT
 					user_id,
 					auth_type,
-					user_auth
+					user_auth,
+					provider_sub
 				FROM network_user_auth_sso
 				WHERE user_auth = $1
 			`,
@@ -695,6 +702,7 @@ func getSsoAuthsByUserAuth(
 					&ssoAuth.UserId,
 					&ssoAuth.AuthType,
 					&ssoAuth.UserAuth,
+					&ssoAuth.ProviderSub,
 				))
 				ssoAuths = append(ssoAuths, ssoAuth)
 			}

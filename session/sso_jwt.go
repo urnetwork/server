@@ -109,3 +109,12 @@ func ssoEmailVerified(claims gojwt.MapClaims) bool {
 		return false
 	}
 }
+
+// ssoSubject is the `sub` claim of a verified id token: the provider's own
+// stable id of the account, which unlike the email the provider never gives
+// to another account. Google's is the same for every client, and Apple's for
+// every app of one developer team. "" when the token has none.
+func ssoSubject(claims gojwt.MapClaims) string {
+	subject, _ := claims["sub"].(string)
+	return subject
+}

@@ -12228,6 +12228,22 @@ var migrations = []any{
 	// never reads them. Apply before deploying the api and taskworker that
 	// read and write them; the nightly's migrate does.
 	newSqlMigration(cryptoPaymentRefundSchemaSql),
+
+	// SSO sign-ins keyed by the provider's subject (sso_provider_sub_schema.go,
+	// model/auth_sso_subject.go): one nullable column with no default on
+	// network_user_auth_sso, added only when absent, which rewrites no row,
+	// and a partial index over the rows that keep a subject, under a
+	// five-second lock bound. The running release never reads it. Apply before
+	// deploying the api that reads and writes it; the nightly's migrate does.
+	newSqlMigration(ssoProviderSubSchemaSql),
+
+	// The OpenVPN profiles of hosted proxies
+	// (proxy_client_openvpn_profile_schema.go): one new empty table and its two
+	// indexes, created only when absent, under a five-second lock bound. The
+	// foreign key takes a short lock on proxy_client and scans nothing. The
+	// running release never reads it. Apply before deploying the api and the
+	// proxy that read and write it; the nightly's migrate does.
+	newSqlMigration(proxyClientOpenVpnProfileSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

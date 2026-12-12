@@ -24,8 +24,13 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the crypto payment refund columns, 1047
-// (crypto_payment_refund_schema.go), after the non-provider data's six, 1041
+// The real list: its last migration is the OpenVPN profiles of hosted
+// proxies, 1049 (proxy_client_openvpn_profile_schema.go): a new empty table
+// the api and the proxy hosts that ship with it read and write, so it takes no
+// allowance. Before it come the SSO sign-ins' provider subject column, 1048
+// (sso_provider_sub_schema.go), the crypto payment refund columns, 1047
+// (crypto_payment_refund_schema.go), and the non-provider data's
+// six, 1041
 // to 1046: a client's connect facts (network_client_connect_facts_schema.go),
 // the address-keyed account action index
 // (account_action_address_retention_schema.go), and the outcomes kept in place
@@ -47,15 +52,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // reads and writes its tables, every keyed request to a money route claims its
 // key in the record table, every Gamma or crypto purchase for an account
 // writes its reuse slot, and every crypto invoice and Solana Pay intent the
-// api makes, and every credit, reads and writes the refund columns. No
-// service reads the heartbeat table, but it takes no allowance: the running
-// release never reads it, so it is migrated before the release that writes
-// it, like the others. Binaries require the full head 1047.
-// Pinned to this list: whoever appends migration 1048 updates this test, and
+// api makes, and every credit, reads and writes the refund columns, and every
+// SSO sign-in reads and writes the subject column. No service reads the
+// heartbeat table, but it takes no allowance: the running release never reads
+// it, so it is migrated before the release that writes it, like the others.
+// Binaries require the full head 1049.
+// Pinned to this list: whoever appends migration 1050 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1047 || required != 1047 {
-		t.Fatalf("%d migrations require head %d, want 1047 requiring 1047", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1049 || required != 1049 {
+		t.Fatalf("%d migrations require head %d, want 1049 requiring 1049", count, required)
 	}
 }
 
