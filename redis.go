@@ -158,7 +158,9 @@ type RedisDeadlinePoolSettings struct {
 	PoolTimeout time.Duration
 	// Idle connections each node's pool keeps dialed (go-redis MinIdleConns),
 	// so that the callers after a burst or a stall find connections rather than
-	// dial them under their own deadlines. Non-positive keeps none.
+	// dial them under their own deadlines. go-redis handshakes each on its
+	// first use, under that caller's deadline, and a handshake that comes
+	// after it still closes the connection. Non-positive keeps none.
 	MinIdleConnections int
 	// How long a connection whose read deadline passed before any reply it is
 	// owed arrived waits for those replies, discarding them, before it closes

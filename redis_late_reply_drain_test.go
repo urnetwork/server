@@ -357,6 +357,10 @@ func warmLateReplyPool(t *testing.T, peer *lateReplyPeer, turns int, call func(k
 // failed at the one-second pool timeout or redialed.
 func TestRedisWithDeadlinePoolRidesOutStall(t *testing.T) {
 	options := lateReplyTestOptions(t, deadlineTestPool(), 16)
+	// go-redis dials the floor's connections ahead but handshakes each on its
+	// first use; with the floor, which connections the warm calls handshake
+	// would depend on scheduling (TestRedisDeadlinePoolsKeepAnIdleFloor)
+	options.MinIdleConns = 0
 	synctest.Test(t, func(t *testing.T) {
 		peer := newLateReplyPeer(t)
 		options.Dialer = peer.dial
@@ -368,7 +372,6 @@ func TestRedisWithDeadlinePoolRidesOutStall(t *testing.T) {
 		call := func(key string) lateReplyResult {
 			return lateReplyDeadlineGet(t.Context(), budget, []string{key})
 		}
-		synctest.Wait()
 		warmLateReplyPool(t, peer, turns, call)
 		if stats := client.PoolStats(); int(stats.TotalConns) != turns || int(stats.IdleConns) != turns {
 			t.Fatalf("warm pool: conns=%d idle=%d, want %d of each", stats.TotalConns, stats.IdleConns, turns)
@@ -419,6 +422,8 @@ func TestRedisWithDeadlinePoolRidesOutStall(t *testing.T) {
 // next callers redialed each one.
 func TestRedisAuthPoolRidesOutStall(t *testing.T) {
 	options := lateReplyTestOptions(t, authTestPool(), 16)
+	// see TestRedisWithDeadlinePoolRidesOutStall
+	options.MinIdleConns = 0
 	synctest.Test(t, func(t *testing.T) {
 		peer := newLateReplyPeer(t)
 		options.Dialer = peer.dial
@@ -430,7 +435,6 @@ func TestRedisAuthPoolRidesOutStall(t *testing.T) {
 		call := func(key string) lateReplyResult {
 			return lateReplyAuthGet(t.Context(), budget, key)
 		}
-		synctest.Wait()
 		warmLateReplyPool(t, peer, turns, call)
 		if stats := client.PoolStats(); int(stats.TotalConns) != turns || int(stats.IdleConns) != turns {
 			t.Fatalf("warm pool: conns=%d idle=%d, want %d of each", stats.TotalConns, stats.IdleConns, turns)
@@ -558,6 +562,36 @@ func TestRedisWithDeadlineClusterLateReplyIsNeverAnotherCallersReply(t *testing.
 		}
 		if dials, gets := peer.dials.Load(), peer.gets.Load(); dials != 1 || gets != 2 {
 			t.Fatalf("dials=%d gets=%d, want the one node connection and both GETs", dials, gets)
+		}
+	})
+}
+
+// The production cluster client drains a node's late pipeline replies the
+// same way, as the lease rechecks' pipelines need.
+func TestRedisWithDeadlineClusterLatePipelineRepliesAreNeverAnotherCallersReplies(t *testing.T) {
+	clusterOptions := deadlineTestClusterPolicyOptions(t, deadlineTestPool())
+	clusterOptions.PoolSize, clusterOptions.MaxIdleConns, clusterOptions.MinIdleConns, clusterOptions.MaxActiveConns = 1, 1, 0, 0
+	clusterOptions.PipelinePoolSize = 1
+	synctest.Test(t, func(t *testing.T) {
+		const late = 300 * time.Millisecond
+		peer := newLateReplyPeer(t)
+		peer.lateKeys["first-0"] = late
+		clusterOptions.Dialer = peer.dial
+		installDeadlineTestClient(t, redis.NewClusterClient(clusterOptions))
+
+		first := lateReplyDeadlineGet(t.Context(), 100*time.Millisecond, []string{"first-0", "first-1", "first-2"})
+		if !errors.Is(first.err, context.DeadlineExceeded) {
+			t.Fatalf("late pipeline: %v, want its deadline", first.err)
+		}
+		// the late replies come, and the drain puts the connection back
+		time.Sleep(late - first.elapsed)
+		synctest.Wait()
+		next := lateReplyDeadlineGet(t.Context(), time.Second, []string{"next-0", "next-1"})
+		if next.err != nil || len(next.values) != 2 || next.values[0] != "value-next-0" || next.values[1] != "value-next-1" {
+			t.Fatalf("next pipeline read %v (%v), want its own values", next.values, next.err)
+		}
+		if dials, gets := peer.dials.Load(), peer.gets.Load(); dials != 1 || gets != 5 {
+			t.Fatalf("dials=%d gets=%d, want the one node connection and all five GETs", dials, gets)
 		}
 	})
 }
