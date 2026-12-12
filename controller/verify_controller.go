@@ -235,7 +235,7 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 			CohortLifetimeLimit             *int `yaml:"cohort_lifetime_limit"`
 			HopLatencyFromAttributedAttempt bool `yaml:"hop_latency_from_attributed_attempt"`
 			// the per-epoch egress keys (model/verify_egress_epoch_key_model.go,
-			// keys-and-ledger.md §1.4): the settlement epoch the subnet's
+			// provider sweep Q5): the settlement epoch the subnet's
 			// egress hash scheme amendment takes effect, and the scheme's id.
 			// Absent: the static egress_hash_key keys every window
 			EgressEpochKeysFromEpoch *uint64 `yaml:"egress_epoch_keys_from_epoch"`
@@ -256,7 +256,7 @@ func parseVerifySettings(res *server.SimpleResource) *model.VerifySettings {
 		panic(fmt.Errorf("verify.yml egress_epoch_keys_from_epoch needs egress_epoch_key_scheme_id"))
 	}
 	// once windows have their own keys the static key may be deleted
-	// (keys-and-ledger.md §1.6): nothing hashes under it after the switch
+	// (provider sweep Q5): nothing hashes under it after the switch
 	var key []byte
 	var err error
 	if conf.EgressHashKey != "" || v.EgressEpochKeysFromEpoch == nil {
@@ -1319,7 +1319,7 @@ type GetVerifyStatsResult struct {
 	PolicyHash      string `json:"policy_hash"`
 	EgressHashKeyId string `json:"egress_hash_key_id"`
 	// the egress hash scheme in effect once the window in effect is keyed
-	// with its own key (keys-and-ledger.md §1.4-1.5): the scheme the
+	// with its own key (provider sweep Q5): the scheme the
 	// subnet's amendment names, which keys each settlement epoch's hashes
 	// with a key of its own. Absent before.
 	EgressHashSchemeId string                  `json:"egress_hash_scheme_id,omitempty"`

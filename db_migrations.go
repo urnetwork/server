@@ -12335,7 +12335,7 @@ var migrations = []any{
 
 	// The egress hash key of each scoring window
 	// (db_verify_egress_epoch_key_schema.go,
-	// model/verify_egress_epoch_key_model.go; keys-and-ledger.md §1.4): a new
+	// model/verify_egress_epoch_key_model.go; provider sweep Q5): a new
 	// UNLOGGED table, created only when absent; nothing existing is locked or
 	// rewritten. Apply before deploying the api, connect and taskworker that
 	// read it: the taskworker's trail sweep deletes from it whatever

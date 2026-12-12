@@ -152,7 +152,7 @@ func SweepVerifyTrails(
 		now,
 		controller.VerifySettings(),
 	)
-	// the egress keys of windows past their grace (keys-and-ledger.md §1.4):
+	// the egress keys of windows past their grace (provider sweep Q5):
 	// once a key's row is gone, no hash of its window can be traced to an
 	// address
 	model.SweepVerifyEgressEpochKeys(clientSession.Ctx, now)

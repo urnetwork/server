@@ -218,7 +218,7 @@ type VerifySettings struct {
 	EgressHashKeyId string
 	// EgressEpochKeysFromEpoch, when set, keys every egress hash of a scoring
 	// window from this settlement epoch on with the window's own random key
-	// (verify_egress_epoch_key_model.go, keys-and-ledger.md §1.4), deleted
+	// (verify_egress_epoch_key_model.go, provider sweep Q5), deleted
 	// after the window, in place of EgressHashKey. Nil keeps the static key
 	// for every window. It is the epoch the subnet's egress hash scheme
 	// amendment takes effect, which every validator reads before it.

@@ -1,6 +1,6 @@
 package model
 
-// The egress hash key per scoring window (keys-and-ledger.md §1.4; owner,
+// The egress hash key per scoring window (provider sweep Q5; owner,
 // 2026-12-12: "Per-epoch key, deleted"). From the switch epoch
 // (VerifySettings.EgressEpochKeysFromEpoch) every egress hash of a scoring
 // window is keyed with that window's own key: the egress index's address, /64
@@ -87,7 +87,7 @@ func (self *VerifySettings) EgressWindow() string {
 // Whether the static key may still hash: it is configured, or no key is
 // configured at all and the hash falls back to the address pepper, as before
 // any key existed. Once the scheme is configured and the static key deleted
-// (keys-and-ledger.md §1.6), nothing may hash under it.
+// (provider sweep Q5), nothing may hash under it.
 func (self *VerifySettings) egressStaticKeyUsable() bool {
 	return 0 < len(self.EgressHashKey) || self.EgressEpochKeysFromEpoch == nil
 }

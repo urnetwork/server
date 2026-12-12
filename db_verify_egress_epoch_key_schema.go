@@ -1,7 +1,7 @@
 package server
 
 // The egress hash key of each scoring window (model/verify_egress_epoch_key_model.go,
-// keys-and-ledger.md §1.4): 32 bytes of crypto/rand per window, the settlement
+// provider sweep Q5): 32 bytes of crypto/rand per window, the settlement
 // epoch's ("e<epoch>") or, without an epoch mirror, a UTC hour's ("h<hour>"),
 // drawn by the first process that needs it and shared through this table. A
 // row is deleted once its expire_time passes, about eight days after an epoch
