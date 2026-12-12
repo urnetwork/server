@@ -25,7 +25,8 @@ import (
 
 // Connects count providers in city on networkId, each with five URL runs in
 // the general catalog: the first succeeded of them passed every run, and the
-// rest failed every one.
+// rest failed every one. Each has a completed reliability check, its hour
+// score, which serving needs once any provider has one.
 func onlineOutlierTestConnect(
 	ctx context.Context,
 	t testing.TB,
@@ -43,6 +44,7 @@ func onlineOutlierTestConnect(
 			failed = 0
 		}
 		egressTestHealth(ctx, provider.clientId, server.NowUtc(), 5, failed)
+		egressTestReliability(ctx, provider.clientId, providerReliabilityWitnessLookbackIndex, 1, 1)
 		providers = append(providers, provider)
 	}
 	return providers
