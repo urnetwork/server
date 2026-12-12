@@ -131,6 +131,10 @@ type SubnetReplaySettings struct {
 	EvidenceFromBlock uint64
 	// Enrolled validator hotkeys in ss58 form; never rendered.
 	Validators []string
+	// The operator secret the monitor reads the anchored attempt payloads
+	// with at the two api origins (subnet_evidence_credential.go), from the
+	// vault, never from monitor.yml, and never rendered.
+	EvidenceSecret string
 	// Signed steering policy weight cap; zero leaves the cap check unknown.
 	MaximumWeightLimitU16 uint16
 	// Blocks after an epoch end within which its census anchor is required;

@@ -47740,8 +47740,12 @@ derived with `protocol.ValidatorEvidenceHeader.SlotKey`, so absence is decided
 without trusting any listing. A missing anchor warns inside
 `AnchorAtRiskBlocks` of the enrolled `anchor_deadline_blocks` and pages after
 it; an enrolled validator without an activation warns. Anchored payloads are
-read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins and
-must be exactly the anchored length and sha256.
+read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins, with
+the operator secret (`X-UR-Operator-Secret`, vault `provider_egress.yml`
+`ingest_secret`), and must be exactly the anchored length and sha256. The api
+answers the attempt objects only to the operator's monitor and admitted
+validators once st.yml `attempt_artifact_reads` is `sign-in` (owner decision 51,
+2026-12-12); the secret goes to the two enrolled origins and nowhere else.
 
 A 404 at every enrolled origin is definitive loss: PAGE for a finalized
 entitlement's artifact or any anchored payload, WARN for an artifact no claim
