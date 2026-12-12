@@ -319,12 +319,18 @@ func stripeCardHoldRefusalMessage(remaining time.Duration) string {
 }
 
 // The holds and the origins in Redis: a hold is a key that expires with the
-// hold, an origin a sorted set whose members each expire a retention after
-// they were last added, scored with the millisecond they expire. A network's
-// origin used to be a set kept a retention past its last add, so an address
-// that started one purchase stayed while the network started another at least
-// every 48 hours (owner, 2026-12-10: an address hash is kept no longer than
-// its window needs).
+// hold, an origin a hash whose fields, its members, each expire a retention
+// after they were last added (HPEXPIRE, Redis 7.4 and later), and the hash
+// with its last field. A network's origin used to be a set kept a retention
+// past its last add, so an address that started one purchase stayed while the
+// network started another at least every 48 hours (owner, 2026-12-10: an
+// address hash is kept no longer than its window needs). It then was a sorted
+// set whose members were scored with their expiry, which reads filtered, but
+// a member past its expiry stayed in Redis until the next add or the set's own
+// expiry, a retention after its newest member: up to about 96 hours after the
+// member's last add, where the threat model says 48 (owner decision 43,
+// 2026-12-12: "Tighten to 48 h"). A field's own expiry removes it at its 48
+// hours.
 type stripeCardHoldRedisStore struct{}
 
 // The Redis key of a subject's hold.
@@ -332,8 +338,18 @@ func stripeCardHoldRedisKey(subject string) string {
 	return fmt.Sprintf("stripe-card-hold:{%s}", subject)
 }
 
-// The Redis key of an origin: a sorted set of its members, each scored with
-// the unix millisecond it expires.
+// The Redis key of an origin: a hash of its members, each a field that
+// expires a retention after it was last added.
+func stripeCardOriginFieldsRedisKey(key string) string {
+	return fmt.Sprintf("stripe-card-origin-fields:{%s}", key)
+}
+
+// The Redis key of an origin as the release before 2026-12-12 kept it, a
+// sorted set of its members scored with the unix millisecond each expires.
+// It is read, never added to, so the origins that release recorded are found
+// until they expire; each add to the origin removes its members past their
+// expiry, and the set itself expires within 48 hours of its last add, so
+// within 48 hours of this release. A later release drops the read.
 func stripeCardOriginMembersRedisKey(key string) string {
 	return fmt.Sprintf("stripe-card-origin-members:{%s}", key)
 }
@@ -402,20 +418,20 @@ func (self stripeCardHoldRedisStore) addOrigin(
 	}
 	server.HandleError(func() {
 		server.Redis(ctx, func(r server.RedisClient) {
-			originKey := stripeCardOriginMembersRedisKey(key)
-			nowMillis := server.NowUtc().UnixMilli()
-			expireScore := float64(nowMillis + retention.Milliseconds())
-			scoredMembers := []redis.Z{}
+			originKey := stripeCardOriginFieldsRedisKey(key)
+			values := make([]any, 0, 2*len(members))
 			for _, member := range members {
-				scoredMembers = append(scoredMembers, redis.Z{Score: expireScore, Member: member})
+				values = append(values, member, "1")
 			}
-			// one key, so one slot. A member added again expires a retention
-			// after its last add; the members already expired are removed, and
-			// the key expires with its newest member
+			// the origin's keys share its hash tag, so one slot. A member
+			// added again expires a retention after its last add, and the
+			// hash expires with its newest member. The members the release
+			// before kept in a sorted set that are past their expiry go too
 			_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.ZAdd(ctx, originKey, scoredMembers...)
-				pipe.ZRemRangeByScore(ctx, originKey, "-inf", strconv.FormatInt(nowMillis, 10))
+				pipe.HSet(ctx, originKey, values...)
+				pipe.HPExpire(ctx, originKey, retention, members...)
 				pipe.PExpire(ctx, originKey, retention)
+				pipe.ZRemRangeByScore(ctx, stripeCardOriginMembersRedisKey(key), "-inf", strconv.FormatInt(server.NowUtc().UnixMilli(), 10))
 				return nil
 			})
 			server.Raise(err)
@@ -429,10 +445,12 @@ func (self stripeCardHoldRedisStore) addOrigin(
 func (self stripeCardHoldRedisStore) origin(ctx context.Context, key string) (members []string, returnErr error) {
 	server.HandleError(func() {
 		server.Redis(ctx, func(r server.RedisClient) {
+			var fieldsCmd *redis.StringSliceCmd
 			var scoredCmd *redis.StringSliceCmd
 			var legacyCmd *redis.StringSliceCmd
-			// both keys share the origin's hash tag, so one slot
+			// the keys share the origin's hash tag, so one slot
 			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+				fieldsCmd = pipe.HKeys(ctx, stripeCardOriginFieldsRedisKey(key))
 				scoredCmd = pipe.ZRangeByScore(ctx, stripeCardOriginMembersRedisKey(key), &redis.ZRangeBy{
 					Min: "(" + strconv.FormatInt(server.NowUtc().UnixMilli(), 10),
 					Max: "+inf",
@@ -441,8 +459,8 @@ func (self stripeCardHoldRedisStore) origin(ctx context.Context, key string) (me
 				return nil
 			})
 			server.Raise(err)
-			members = scoredCmd.Val()
-			for _, member := range legacyCmd.Val() {
+			members = fieldsCmd.Val()
+			for _, member := range slices.Concat(scoredCmd.Val(), legacyCmd.Val()) {
 				if !slices.Contains(members, member) {
 					members = append(members, member)
 				}
