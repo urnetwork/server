@@ -44,7 +44,8 @@ const proxyUniqueExitNetworkIndexSql = `
 
 // One row per exit a unique-exit proxy is pinned to. The assignment id is the
 // customer's opaque exit_id. Released rows are the audit trail for an abuse
-// report about an exit, kept for UniqueExitSettings.ReleasedRetention.
+// report about an exit, stripped of the exit's key and place by the sweep
+// after their release and kept for UniqueExitSettings.ReleasedRetention.
 const proxyExitAssignmentTableSql = `
     CREATE TABLE IF NOT EXISTS proxy_exit_assignment (
         assignment_id              uuid NOT NULL PRIMARY KEY,
