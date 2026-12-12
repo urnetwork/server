@@ -939,12 +939,25 @@ func TestHandlerCacheRenewingLastGoodOutlastsHoursOfFailingFills(t *testing.T) {
 
 		const failing = 5 * time.Hour
 		overBudget := renewingCacheTestFillTaking(&fills, 3*time.Minute, "never")
+		var unavailable *handlerCacheUnavailableError
+		polls, unanswered, refused := 0, 0, 0
+		var firstUnanswered time.Duration
 		for at := time.Minute; at <= failing; at += time.Minute {
 			time.Sleep(at - time.Since(published))
 			value, err, elapsed := renewingCacheTestPoll(store, key, overBudget)
+			polls += 1
 			if err != nil || value == nil || value.Message != "published" || handlerCacheFillWaitLimit < elapsed {
-				t.Fatalf("poll %v after the list was published, every fill running out its budget = (%v,%v) after %v; want the published list within the wait limit", at, value, err, elapsed)
+				if unanswered == 0 {
+					firstUnanswered = at
+				}
+				unanswered += 1
+				if errors.As(err, &unavailable) {
+					refused += 1
+				}
 			}
+		}
+		if 0 < unanswered {
+			t.Fatalf("%d of %d once-a-minute polls from %v after the list was published, every fill running out its budget, were not answered the published list: %d with 503 %q, the rest past the caller's 30s", unanswered, polls, firstUnanswered, refused, (&handlerCacheUnavailableError{}).Error())
 		}
 		budgetFence := renewingHandlerCacheBudgetFenceTtl(30*time.Second, 2*time.Minute)
 		if most := 2 + int64(failing/(2*time.Minute+budgetFence)); most < fills.Load() {
