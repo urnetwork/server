@@ -277,3 +277,68 @@ func TestRouteMetricsForwardFlushErrorsThroughRun(t *testing.T) {
 		t.Fatal("mounted recorder lost an implicit or explicit status")
 	}
 }
+
+// A transparent writer delegates optional operations to its wrapped writer.
+type routeTestTransparentWriter struct {
+	http.ResponseWriter
+}
+
+func (self routeTestTransparentWriter) Unwrap() http.ResponseWriter {
+	return self.ResponseWriter
+}
+
+// A flush behind transparent writers still commits the implicit status. A later header or transport
+// abort must not replace that status in metrics.
+func TestRouteMetricsObserveFlushThroughUnwrap(t *testing.T) {
+	plain := httptest.NewRecorder()
+	reporter := &routeTestResponse{ResponseRecorder: httptest.NewRecorder(), flushErr: os.ErrDeadlineExceeded}
+	intercept := httptest.NewRecorder()
+	// The nearer plain Flush owns the operation even though Unwrap reaches a reporting writer.
+	interposed := struct {
+		routeTestTransparentWriter
+		http.Flusher
+	}{routeTestTransparentWriter{reporter}, intercept}
+	unsupported := struct{ http.ResponseWriter }{httptest.NewRecorder()}
+	for _, test := range []struct {
+		name      string
+		writer    http.ResponseWriter
+		canFlush  bool
+		reporting bool
+		wantErr   error
+		wantCode  string
+	}{
+		{"plain", plain, true, false, nil, "200"},
+		{"reporting", reporter, true, true, os.ErrDeadlineExceeded, "200"},
+		{"interposed", interposed, true, false, nil, "200"},
+		{"unsupported", unsupported, false, false, http.ErrNotSupported, "201"},
+	} {
+		metrics, _, clock := newRouteTestMetrics(t)
+		handler := newRouteMetrics(metrics, "test", clock).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := w.(http.Flusher); ok != test.canFlush {
+				t.Errorf("%s reported Flush capability %t", test.name, ok)
+			}
+			if _, ok := w.(interface{ FlushError() error }); ok != test.reporting {
+				t.Errorf("%s reported FlushError capability %t", test.name, ok)
+			}
+			if err := http.NewResponseController(w).Flush(); !errors.Is(err, test.wantErr) {
+				t.Errorf("%s flush returned %v, want %v", test.name, err, test.wantErr)
+			}
+			if !test.reporting {
+				w.WriteHeader(http.StatusCreated)
+			}
+			panic(http.ErrAbortHandler)
+		}))
+		wrapped := routeTestTransparentWriter{routeTestTransparentWriter{test.writer}}
+		var aborted any
+		func() {
+			defer func() { aborted = recover() }()
+			handler.ServeHTTP(wrapped, httptest.NewRequest(http.MethodGet, "/synthetic", nil))
+		}()
+		if aborted != http.ErrAbortHandler || routeRequests(metrics, unmatchedRoute, test.wantCode) != 1 {
+			t.Errorf("%s lost abort or implicit status, panic %v, want status %s", test.name, aborted, test.wantCode)
+		}
+	}
+	if !plain.Flushed || !intercept.Flushed || reporter.Flushed || reporter.flushCount != 1 {
+		t.Fatal("flush escaped its first capable writer")
+	}
+}
