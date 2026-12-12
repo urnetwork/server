@@ -147,8 +147,10 @@ func TestOpenVpnServerFollowsDeliveries(t *testing.T) {
 	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 2)
 
 	// a full sync without the other proxy removes its profile; an empty full
-	// set removes nothing
-	syncStart := time.Now().Add(time.Second)
+	// set removes nothing. The sync starts after every read delivered so far,
+	// as a real one does: the host stamps both reads, and a read already
+	// applied that is newer than the sync's keeps its proxy out of it
+	syncStart := readTime.Add(time.Second)
 	s.SyncProxyClients([]*model.ProxyClient{proxyClient(proxyId, syncStart, openVpnTestProfileKey(second, nil))}, syncStart)
 	connect.AssertEqual(t, s.openVpnProxy.ClientCount(), 1)
 	s.SyncProxyClients(nil, syncStart.Add(time.Second))
