@@ -7,52 +7,19 @@ import (
 
 // The api's side of its table of idempotent routes (routeidempotency): the
 // table's records in front of the routes it keys, and the guard that holds
-// each policy to its route's credential (routeAccessFor) and body.
-
-// The public routes whose handler reads a credential when one is sent
-// (router.WrapWithInputOptionalAuth and its kin, model.AuthVerify): their
-// keys are scoped by router.IdempotencyScopeCallerOrRoute, so a signed-out
-// request and a caller's never share a record, and a caller's answer never
-// goes to a request without its credential.
-var routeIdempotencyOptionalBearer = map[string]bool{
-	"POST /auth/verify":              true,
-	"POST /pay/crypto/quote":         true,
-	"POST /pay/gift/checkout":        true,
-	"POST /pay/gift/crypto-intent":   true,
-	"POST /stats/points-leaderboard": true,
-	"POST /network/find-providers2":  true,
-}
-
-// The public routes whose request body holds a secret (a password, a code, a
-// seedphrase, a sign-in provider's token, an oauth client's secret or grant)
-// and whose answer is a credential (a session token, a minted client's token,
-// an oauth token). Their keys fold the body into the record key
-// (FingerprintInRecordKey), so neither a 422 nor a replay tells whoever holds
-// a key whether a guessed body is the one that ran, without the handler's own
-// limits, and their answers are kept no longer than
-// router.DefaultCredentialIdempotencySettings keeps them.
-var routeIdempotencySecretBodies = map[string]bool{
-	"POST /auth/login":               true,
-	"POST /auth/login-with-password": true,
-	"POST /auth/verify":              true,
-	"POST /auth/password-set":        true,
-	"POST /auth/network-create":      true,
-	"POST /auth/code-login":          true,
-	"POST /device/confirm-adopt":     true,
-	"POST /oauth/token":              true,
-	// a drift test's token, and the run's signed tickets
-	"POST /lag/drift-test/start": true,
-}
+// each policy to its route's credential (routeAccessFor) and to the facts the
+// table states of the route.
 
 // What is wrong with a route's idempotency policy, against the route's
-// credential (routeAccessFor) and its body; nothing for a policy that fits.
+// credential (routeAccessFor) and the facts of its entry in the table;
+// nothing for a policy that fits.
 //   - Scope: the route scope only on a public route that reads no credential,
 //     the caller scope never on a public route, and the caller-or-route scope
-//     on a public route whose credential is optional.
-//   - A secret body whose answer is a credential folds the body into the
-//     record key, and its answers are kept no longer than the credential
-//     settings keep them.
-func routeIdempotencyPolicyErrors(key string, access routeAccess, policy *router.IdempotencyPolicy) []string {
+//     on a public route whose credential is optional (OptionalCredential).
+//   - A secret body whose answer is a credential (SecretBody) folds the body
+//     into the record key, and its answers are kept no longer than the
+//     credential settings keep them.
+func routeIdempotencyPolicyErrors(entry routeidempotency.Entry, access routeAccess, policy *router.IdempotencyPolicy) []string {
 	if policy.Store == nil || policy.Scope == 0 || policy.Settings == nil {
 		return []string{"an incomplete policy"}
 	}
@@ -62,7 +29,7 @@ func routeIdempotencyPolicyErrors(key string, access routeAccess, policy *router
 	case router.IdempotencyScopeRoute:
 		if !public {
 			errors = append(errors, "the route scope on a route that reads a credential")
-		} else if routeIdempotencyOptionalBearer[key] {
+		} else if entry.OptionalCredential {
 			errors = append(errors, "the route scope on a route whose credential is optional; it takes the caller-or-route scope")
 		}
 	case router.IdempotencyScopeCaller:
@@ -70,13 +37,13 @@ func routeIdempotencyPolicyErrors(key string, access routeAccess, policy *router
 			errors = append(errors, "the caller scope on a public route")
 		}
 	case router.IdempotencyScopeCallerOrRoute:
-		if !public || !routeIdempotencyOptionalBearer[key] {
+		if !public || !entry.OptionalCredential {
 			errors = append(errors, "the caller-or-route scope on a route whose credential is not optional")
 		}
 	default:
 		errors = append(errors, "an unknown scope")
 	}
-	if routeIdempotencySecretBodies[key] {
+	if entry.SecretBody {
 		if !policy.FingerprintInRecordKey {
 			errors = append(errors, "a secret body whose answer is a credential, without FingerprintInRecordKey")
 		}
@@ -89,8 +56,8 @@ func routeIdempotencyPolicyErrors(key string, access routeAccess, policy *router
 }
 
 // Puts the record of idempotency keys in front of the handler of every route
-// the table of idempotent routes keys (routeidempotency.Policy). Apply it
-// before the credential gates (applyRouteAccess), so they run first.
+// the table keys (routeidempotency.Policy). Apply it before the credential
+// gates (applyRouteAccess), so they run first.
 func applyRouteIdempotency(routes []*router.Route) []*router.Route {
 	applied := make([]*router.Route, 0, len(routes))
 	for _, route := range routes {

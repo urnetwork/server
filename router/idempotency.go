@@ -316,8 +316,8 @@ type IdempotencyPolicy struct {
 	// Folds the request's fingerprint into its record key: a different request
 	// under a key is its own operation, run and recorded apart, instead of a
 	// 422. Required of a route whose body holds a secret and whose answer is a
-	// credential (api/route_idempotency.go), where a 422 or a replay would tell
-	// whoever holds a key whether a guessed body is the one it ran.
+	// credential (routeidempotency Entry.SecretBody), where a 422 or a replay
+	// would tell whoever holds a key whether a guessed body is the one it ran.
 	FingerprintInRecordKey bool
 	// The handler records its final answer in its own transaction
 	// (IdempotencyRecordInTx), so a holder that ended without an answer

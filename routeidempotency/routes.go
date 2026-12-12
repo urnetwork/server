@@ -1,10 +1,11 @@
 // Package routeidempotency is the api's table of idempotent routes: the
 // routes that take idempotency keys (router/idempotency.go), each with its
-// policy. The api puts each keyed route's record in front of its handler (api
-// applyRouteIdempotency), and a hosted device's local api runs its in-process
-// mints through the record of the same route (localclient), so both read the
-// policy here. It is a package of its own because importing the api would link
-// every api handler into the proxy.
+// policy, and the facts of a route's credential and body that decide which
+// policy fits it. The api puts each keyed route's record in front of its
+// handler (api applyRouteIdempotency), and a hosted device's local api runs
+// its in-process mints through the record of the same route (localclient), so
+// both read the policy here. It is a package of its own because importing the
+// api would link every api handler into the proxy.
 package routeidempotency
 
 import (
@@ -15,51 +16,82 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-// The routes that take idempotency keys (router/idempotency.go), by "METHOD
-// pattern" (Key). A keyed request to one of them runs at most once per caller
-// and key, and its repeats get its first answer; a request without a key runs
-// as before. The api's TestEveryIdempotentRouteIsServed fails for an entry
-// with no route, and for a policy that does not fit its route (api
-// routeIdempotencyPolicyErrors).
+// One route of the table: the policy of its keys, and the facts of its
+// credential and body. The facts are the route's, keyed or not: the api's
+// guard (api routeIdempotencyPolicyErrors) holds the policy to them, so a key
+// added to a route that is listed for its facts alone takes the policy they
+// call for.
+type Entry struct {
+	// A new instance of the route's policy on every call. Nil for a route that
+	// takes no keys, listed for its facts alone.
+	Policy func() *router.IdempotencyPolicy
+	// The route is public, and its handler reads a credential when a request
+	// carries one (router.WrapWithInputOptionalAuth and its kin,
+	// model.AuthVerify). Its keys are scoped by
+	// router.IdempotencyScopeCallerOrRoute, so a signed-out request and a
+	// caller's never share a record, and a caller's answer never goes to a
+	// request without its credential.
+	OptionalCredential bool
+	// The route is public, its request body holds a secret (a password, a
+	// code, a seedphrase, a sign-in provider's token, an oauth client's secret
+	// or grant), and its answer is a credential (a session token, a minted
+	// client's token, an oauth token). Its keys fold the body into the record
+	// key (FingerprintInRecordKey), so neither a 422 nor a replay tells
+	// whoever holds a key whether a guessed body is the one that ran, without
+	// the handler's own limits, and its answers are kept no longer than
+	// router.DefaultCredentialIdempotencySettings keeps them.
+	SecretBody bool
+}
+
+// The table, by "METHOD pattern" (Key). A keyed request to a route with a
+// policy runs at most once per caller and key, and its repeats get its first
+// answer; a request without a key runs as before. The api's
+// TestEveryIdempotentRouteIsServed fails for an entry with no route, and for
+// a policy that does not fit its route or its facts.
 //
 // The store follows the route's stakes: Redis, which a request runs without
 // when it is unavailable, for a message, a code or a mint; Postgres, which
 // refuses with 503 when it is unavailable, for money. The scope follows the
 // route's credential (api routeAccessFor): a route that reads no credential is
 // scoped by the route alone, and a repeat must then present the same request
-// content; a public route whose credential is optional (api
-// routeIdempotencyOptionalBearer) is scoped by the route without one and by
-// the caller with one; every other route by its caller. A route whose body
-// holds a secret and whose answer is a credential (api
-// routeIdempotencySecretBodies) folds the body into its record key and keeps
-// its answers briefly.
-var byRoute = map[string]func() *router.IdempotencyPolicy{
+// content; a public route whose credential is optional (OptionalCredential)
+// is scoped by the route without one and by the caller with one; every other
+// route by its caller. A route whose body holds a secret and whose answer is
+// a credential (SecretBody) folds the body into its record key and keeps its
+// answers briefly.
+var byRoute = map[string]Entry{
 	// mails or texts a verification code, and voids the code sent before it
-	"POST /auth/verify-send": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /auth/verify-send": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// mints a client and its token; may settle an x402 payment first. A
 	// hosted device's local mints run through this route's record too
 	// (localclient Authority.idempotentAuthNetworkClient).
-	"POST /network/auth-client": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:              router.RedisIdempotencyStore(),
-			Scope:              router.IdempotencyScopeCaller,
-			FingerprintHeaders: router.X402FingerprintHeaders(),
-			Settings:           router.DefaultIdempotencySettings(),
-		}
+	"POST /network/auth-client": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:              router.RedisIdempotencyStore(),
+				Scope:              router.IdempotencyScopeCaller,
+				FingerprintHeaders: router.X402FingerprintHeaders(),
+				Settings:           router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// credits a balance code's data or Pro year to the caller's network
-	"POST /subscription/redeem-balance-code": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.PgIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultDurableIdempotencySettings(),
-		}
+	"POST /subscription/redeem-balance-code": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.PgIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultDurableIdempotencySettings(),
+			}
+		},
 	},
 
 	// group A: messages and codes (api route_idempotency_messages_db_test.go).
@@ -78,95 +110,111 @@ var byRoute = map[string]func() *router.IdempotencyPolicy{
 	// mails or texts a password reset code, and voids the code sent before
 	// it. A second operation mails a second code, which voids the first, and
 	// spends a second of the address's daily code sends.
-	"POST /auth/password-reset": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /auth/password-reset": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// a verified account: a new session and its token. An unverified one: a
 	// verification code mailed or texted, which voids the code before it. The
 	// body holds the password and the answer a session token, so the body is
-	// folded into the record key and the answer kept briefly
-	// (routeIdempotencySecretBodies). A second operation starts a second
-	// session, under the network's session cap, or mails a second code, which
-	// voids the first.
-	"POST /auth/login-with-password": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:                  router.RedisIdempotencyStore(),
-			Scope:                  router.IdempotencyScopeRoute,
-			FingerprintInRecordKey: true,
-			Settings:               router.DefaultCredentialIdempotencySettings(),
-		}
+	// folded into the record key and the answer kept briefly (SecretBody). A
+	// second operation starts a second session, under the network's session
+	// cap, or mails a second code, which voids the first.
+	"POST /auth/login-with-password": {
+		SecretBody: true,
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:                  router.RedisIdempotencyStore(),
+				Scope:                  router.IdempotencyScopeRoute,
+				FingerprintInRecordKey: true,
+				Settings:               router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// mails a code to the current and the new email, voids the codes of the
 	// change before it, owes a security notice, and spends one of the
 	// account's three changes a day. A second operation is a second change: it
 	// replaces the first, whose codes stop working, owes a second notice and
 	// spends a second change.
-	"POST /auth/email-change": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /auth/email-change": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// mails the payout wallet disconnect code to every sign-in email, voids
 	// the code before it, and spends one of five codes a day. A second
 	// operation mails a second code, which voids the first, and spends a
 	// second code.
-	"POST /sn/wallet/disconnect-code": func() *router.IdempotencyPolicy {
-		settings := router.DefaultIdempotencySettings()
-		// one send after another to as many as 8 sign-in emails
-		// (model securityNoticeMaxRecipients), each bounded by the default 15 s
-		// send timeout (controller DefaultAccountMessageSendTimeout): two
-		// minutes when every send times out, which the claim outlasts
-		settings.ClaimTimeout = 3 * time.Minute
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: settings,
-		}
+	"POST /sn/wallet/disconnect-code": {
+		Policy: func() *router.IdempotencyPolicy {
+			settings := router.DefaultIdempotencySettings()
+			// one send after another to as many as 8 sign-in emails
+			// (model securityNoticeMaxRecipients), each bounded by the default 15
+			// s send timeout (controller DefaultAccountMessageSendTimeout): two
+			// minutes when every send times out, which the claim outlasts
+			settings.ClaimTimeout = 3 * time.Minute
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: settings,
+			}
+		},
 	},
 	// mints a bearer auth code; an answer lost leaves a live code nobody
 	// holds, counted against the network's 500 active codes. A second
 	// operation mints a second code, within the 500. The answer is a
 	// credential, so it is kept as briefly as the credential settings keep
 	// one (owner decision, 2026-12-11).
-	"POST /auth/code-create": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultCredentialIdempotencySettings(),
-		}
+	"POST /auth/code-create": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// stores a sales lead and posts it to the sales Slack channel. A second
 	// operation is a second lead, stored and posted.
-	"POST /services/contact-sales": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /services/contact-sales": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// posts a Friends of the Network application to the sales Slack channel.
 	// A second operation is a second application, posted again.
-	"POST /friends/apply": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /friends/apply": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// stores a feedback, whose id names the log upload that follows it. A
 	// second operation is a second feedback, with an id of its own.
-	"POST /feedback/send-feedback": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /feedback/send-feedback": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// end of group A
 
@@ -179,180 +227,215 @@ var byRoute = map[string]func() *router.IdempotencyPolicy{
 	// the first answer handed out (owner decision, 2026-12-11). A
 	// route-scoped answer that holds a credential, and an answer in Postgres,
 	// is kept as briefly as DefaultCredentialIdempotencySettings keeps one.
-	// Each entry
-	// names its second effect: what a second operation of the same request,
-	// under another key or none, does. Each leaves the model's invariants
-	// intact (api route_idempotency_group_b_model_db_test.go).
+	// Each entry names its second effect: what a second operation of the same
+	// request, under another key or none, does. Each leaves the model's
+	// invariants intact (api route_idempotency_group_b_model_db_test.go).
 
 	// a network API key, of which only the digest is stored: a lost answer
 	// left a live key nobody holds. A second operation mints a second key;
 	// both are live until removed.
-	"POST /account/api-key": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /account/api-key": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// the user's first seedphrase, shown once. A second operation is answered
 	// that a seedphrase exists, and makes none.
-	"POST /auth/generate-seedphrase": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /auth/generate-seedphrase": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// a new seedphrase, shown once. A second operation replaces it again, so
 	// the phrase in the first answer stops signing in, and spends another of
 	// the day's five; one phrase is live at a time. In Postgres: a record
 	// Redis lost in a failover, or a Redis outage, let a repeat of the key run
 	// again and destroy the phrase its first answer handed out.
-	"POST /auth/regenerate-seedphrase": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.PgIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultDurableCredentialIdempotencySettings(),
-		}
+	"POST /auth/regenerate-seedphrase": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.PgIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultDurableCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// a proxy's new WireGuard key pair, address and shared secret, shown once.
 	// A second operation is refused by the minute's limit, or past it makes
 	// another config and demotes the first; one config is current at a time.
 	// In Postgres, as regenerate-seedphrase: a repeat that ran again lost the
 	// config the first answer handed out.
-	"POST /network/proxy/wg-config": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.PgIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultDurableCredentialIdempotencySettings(),
-		}
+	"POST /network/proxy/wg-config": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.PgIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultDurableCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// a proxy's new OpenVPN profile: its key pair, certificate and tls-crypt-v2
 	// key, shown once. A second operation is refused by the minute's limit,
 	// or past it makes another profile, and with revoke_previous revokes the
 	// one the first answer handed out. In Postgres, as wg-config.
-	"POST /network/proxy/openvpn-profile": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.PgIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultDurableCredentialIdempotencySettings(),
-		}
+	"POST /network/proxy/openvpn-profile": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.PgIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultDurableCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// a proxy's new unique exit. A second operation is refused by the
 	// minute's limit, or past it moves the proxy again and spends another of
 	// the day's rotations; the proxy holds one exit, whose egress no other
 	// unique-exit proxy of the network holds.
-	"POST /network/proxy/rotate-exit": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /network/proxy/rotate-exit": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// the calling device's new unique exit, with the proxy's limits and second
 	// effect
-	"POST /network/client-exit/rotate": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /network/client-exit/rotate": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// a share code for one of the network's devices. A second operation mints
 	// a second code; both are live until a network adds one.
-	"POST /device/create-share-code": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /device/create-share-code": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// an adopt code and its secret, for anyone, without a limit. A second
 	// operation mints a second code and secret; both are live for their 15
 	// minutes.
-	"POST /device/create-adopt-code": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultCredentialIdempotencySettings(),
-		}
+	"POST /device/create-adopt-code": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// mints the adopted device's client and token once for the code and
 	// secret in the body: a resend was answered "Invalid code.", and the
 	// minted client's token was lost. A second operation is answered
 	// "Invalid code." and mints nothing.
-	"POST /device/confirm-adopt": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:                  router.RedisIdempotencyStore(),
-			Scope:                  router.IdempotencyScopeRoute,
-			FingerprintInRecordKey: true,
-			Settings:               router.DefaultCredentialIdempotencySettings(),
-		}
+	"POST /device/confirm-adopt": {
+		SecretBody: true,
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:                  router.RedisIdempotencyStore(),
+				Scope:                  router.IdempotencyScopeRoute,
+				FingerprintInRecordKey: true,
+				Settings:               router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// a lag.dev guest network, client and token, against the caller's /24
 	// (/48) limit. A second operation makes a second guest, or is refused by
 	// the limit.
-	"POST /lag/session": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeRoute,
-			Settings: router.DefaultCredentialIdempotencySettings(),
-		}
+	"POST /lag/session": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeRoute,
+				Settings: router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// a track and its signed tickets, against the client's and the caller's
 	// /24 (/48) limits. A second operation makes a second track, or is
 	// refused by a limit; a reissue of one track is refused once its dots
 	// reconnected.
-	"POST /lag/track": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /lag/track": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// a drift test and its token, against the network's limit. A second
 	// operation allocates a second test, or is refused by the limit.
-	"POST /lag/drift-test": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: router.DefaultIdempotencySettings(),
-		}
+	"POST /lag/drift-test": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
 	},
 	// a drift test's next run and its tickets, for the token in the body,
 	// against its runs and the caller's /24 (/48) limits. A second operation
 	// is answered busy while the run is under way, and starts the next run
-	// after it.
-	"POST /lag/drift-test/start": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:                  router.RedisIdempotencyStore(),
-			Scope:                  router.IdempotencyScopeRoute,
-			FingerprintInRecordKey: true,
-			Settings:               router.DefaultCredentialIdempotencySettings(),
-		}
+	// after it. The body holds the drift test's token, and the answer the
+	// run's signed tickets (SecretBody).
+	"POST /lag/drift-test/start": {
+		SecretBody: true,
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:                  router.RedisIdempotencyStore(),
+				Scope:                  router.IdempotencyScopeRoute,
+				FingerprintInRecordKey: true,
+				Settings:               router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// an SSO, wallet or seedphrase sign-in mints a session per request
 	// against the network's session cap. A second operation mints a second
 	// session within the cap; a wallet's is refused, its challenge spent.
-	"POST /auth/login": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:                  router.RedisIdempotencyStore(),
-			Scope:                  router.IdempotencyScopeRoute,
-			FingerprintInRecordKey: true,
-			Settings:               router.DefaultCredentialIdempotencySettings(),
-		}
+	"POST /auth/login": {
+		SecretBody: true,
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:                  router.RedisIdempotencyStore(),
+				Scope:                  router.IdempotencyScopeRoute,
+				FingerprintInRecordKey: true,
+				Settings:               router.DefaultCredentialIdempotencySettings(),
+			}
+		},
 	},
 	// probes the caller back and spends the client's, the address's and the
 	// account's activation budgets; its handler runs as long as its probe
-	// (extender_activate.go). A second operation probes again and
-	// spends each budget once more, or is refused by one, and stores the same
-	// extender and address again.
-	"POST /network/extender-activate": func() *router.IdempotencyPolicy {
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: extenderActivateIdempotencySettings(),
-		}
+	// (extender_activate.go). A second operation probes again and spends each
+	// budget once more, or is refused by one, and stores the same extender and
+	// address again.
+	"POST /network/extender-activate": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: extenderActivateIdempotencySettings(),
+			}
+		},
 	},
 	// end of group B
 
@@ -368,83 +451,93 @@ var byRoute = map[string]func() *router.IdempotencyPolicy{
 	// answer commits with the purchase (gammaPurchaseStart.issue): a copy that
 	// ends after its commit leaves its answer, and one that ended before it
 	// committed nothing, so a repeat takes its claim over once it ends
-	"POST /pay/gamma/intent": func() *router.IdempotencyPolicy {
-		policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
-		policy.RecordsInTransaction = true
-		return policy
+	"POST /pay/gamma/intent": {
+		Policy: func() *router.IdempotencyPolicy {
+			policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
+			policy.RecordsInTransaction = true
+			return policy
+		},
 	},
 	// claims a payer hotkey's direct payments, as data or a plan period.
 	// Second operation: one signed challenge claims once for each plan, and
 	// the claim it made answers it again; a new challenge claims what is left
-	"POST /pay/gamma/claim": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /pay/gamma/claim": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a gift order paid from the account's Gamma deposit. Second operation: a
 	// second order, which voids the first order's unpaid intent, so the
 	// deposit pays one
-	"POST /pay/gift/gamma-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /pay/gift/gamma-intent": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// two Stripe subscriptions, each with its first invoice's payment intent,
 	// and an ephemeral key. Second operation: another incomplete pair; the
 	// app confirms the one it shows, and Stripe expires the rest unpaid
-	"POST /stripe/payment-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /stripe/payment-intent": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a payable Stripe Checkout Session. Second operation: another open
 	// session; one paid session is one purchase, and an unpaid one expires
-	"POST /stripe/create-checkout-session": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /stripe/create-checkout-session": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a Stripe subscription for the payment sheet. Second operation: a new
 	// subscription, and the first, still pending, is canceled: one sheet to pay
-	"POST /subscription/stripe/payment-sheet": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /subscription/stripe/payment-sheet": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a data pack's Checkout Session; reads no credential. Second operation:
 	// another open session; each paid session is one code
-	"POST /pay/data/checkout": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/data/checkout": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeRoute)},
 	// a gift order and its Checkout Session; an optional bearer names the
 	// referring network. Second operation: a second order and session; each
 	// paid session is one order
-	"POST /pay/gift/checkout": moneyIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	"POST /pay/gift/checkout": {
+		OptionalCredential: true,
+		Policy:             moneyIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	},
 	// a Circle user token and the challenge that sets up the user's wallet.
 	// Second operation: another token and challenge for the same Circle user,
 	// whose one wallet the challenge the app completes sets up
-	"POST /wallet/circle-init": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /wallet/circle-init": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a crypto invoice for the caller's network. Second operation: the open
 	// invoice of the purchase handed out again (crypto_payment_intent_reusable)
-	"POST /pay/crypto/intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /pay/crypto/intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a crypto invoice for a named network or a code; reads no credential.
 	// Second operation: a named network's open invoice again; a code is a
 	// second invoice and pool address, and an unpaid one expires
-	"POST /pay/data/crypto-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/data/crypto-intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute)},
 	// a gift order and its crypto invoice; an optional bearer names the
 	// referring network. Second operation: a second order and invoice; each
 	// paid invoice is one order
-	"POST /pay/gift/crypto-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	"POST /pay/gift/crypto-intent": {
+		OptionalCredential: true,
+		Policy:             refundCodeIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	},
 	// re-prices an invoice, named by its status token; reads no credential.
 	// Second operation: the same invoice re-priced again
-	"POST /pay/crypto/requote": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/crypto/requote": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute)},
 	// a Solana Pay intent and its unique amount. Second operation: the
 	// client's reference is the intent's key, so the same reference is
 	// refused and makes nothing
-	"POST /solana/payment-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /solana/payment-intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// the same for a data pack, without signing in; reads no credential
-	"POST /pay/data/solana-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/data/solana-intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute)},
 	// a payment id. Second operation: another payment id, within the
 	// network's five an hour
-	"POST /subscription/create-payment-id": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /subscription/create-payment-id": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// verify a store or card purchase and credit it. Second operation: the
 	// purchase token, transaction or invoice credits once, and a repeat is
 	// answered already_credited
-	"POST /subscription/verify-play-purchase":     moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
-	"POST /subscription/verify-apple-transaction": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
-	"POST /subscription/verify-stripe-checkout":   moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /subscription/verify-play-purchase":     {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
+	"POST /subscription/verify-apple-transaction": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
+	"POST /subscription/verify-stripe-checkout":   {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// settles an x402 payment and grants it; the payment headers are part of
 	// the request. Second operation: a signed authorization settles once, so
 	// the same payment grants nothing more
-	"POST /x402/purchase": func() *router.IdempotencyPolicy {
-		policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
-		policy.FingerprintHeaders = router.X402FingerprintHeaders()
-		return policy
+	"POST /x402/purchase": {
+		Policy: func() *router.IdempotencyPolicy {
+			policy := moneyIdempotencyPolicy(router.IdempotencyScopeCaller)()
+			policy.FingerprintHeaders = router.X402FingerprintHeaders()
+			return policy
+		},
 	},
 	// queues the network's one TAO transfer to its fleet deployment. Second
 	// operation: refused, and queues nothing
-	"POST /sn/fleet/top-up": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /sn/fleet/top-up": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// queues a claim of the coldkey's relay payout now. Second operation:
 	// answered as requested, and queues nothing
-	"POST /sn/claim-relay/claim-now": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /sn/claim-relay/claim-now": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// end of group C
 
 	// ----- group D: analytics and reports -----
@@ -485,24 +578,51 @@ var byRoute = map[string]func() *router.IdempotencyPolicy{
 	// large as the route takes is keyed too. A second removal, under another
 	// key or none, removes nothing more and reserves again; reservations take
 	// turns (model.ReserveBulkClientRemovalSlot), so the hourly budget holds.
-	"POST /network/remove-clients": func() *router.IdempotencyPolicy {
-		settings := router.DefaultIdempotencySettings()
-		settings.MaxRequestBodyByteCount = router.MaxJsonRequestBytes
-		return &router.IdempotencyPolicy{
-			Store:    router.RedisIdempotencyStore(),
-			Scope:    router.IdempotencyScopeCaller,
-			Settings: settings,
-		}
+	"POST /network/remove-clients": {
+		Policy: func() *router.IdempotencyPolicy {
+			settings := router.DefaultIdempotencySettings()
+			settings.MaxRequestBodyByteCount = router.MaxJsonRequestBytes
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: settings,
+			}
+		},
 	},
 	// ----- end group D -----
+
+	// The routes that take no keys, listed for their facts: a key added to
+	// one of them takes the policy they call for.
+
+	// a live network token of the verified network renews its own session;
+	// any other bearer is served signed out (model.AuthVerify). The body holds
+	// the code, and the answer the network's token.
+	"POST /auth/verify": {OptionalCredential: true, SecretBody: true},
+	// the caller's network's tier and welcome offer
+	"POST /pay/crypto/quote": {OptionalCredential: true},
+	// the caller's own row
+	"POST /stats/points-leaderboard": {OptionalCredential: true},
+	// a request with exit_class is answered for its caller, and the Quality
+	// pool follows the plan of the network the credential names
+	"POST /network/find-providers2": {OptionalCredential: true},
+	// the body holds the reset code and the new password
+	"POST /auth/password-set": {SecretBody: true},
+	// the body holds a password, a seedphrase or a sign-in provider's token,
+	// and the answer the new network's token
+	"POST /auth/network-create": {SecretBody: true},
+	// the body holds an auth code, and the answer the network's token
+	"POST /auth/code-login": {SecretBody: true},
+	// the body holds an oauth client's secret or grant, and the answer an
+	// oauth token
+	"POST /oauth/token": {SecretBody: true},
 }
 
 // The policy of a money route: records in Postgres, refused with 503 when
 // Postgres is unavailable, and kept a day, as long as Stripe keeps the
 // provider keys a handler derives from its request's
-// (router.IdempotencyProviderKey). The scope follows the route's credential
-// (api routeIdempotencyPolicyErrors): a route that reads none is scoped by the
-// route, a route whose credential is optional by the caller or the route.
+// (router.IdempotencyProviderKey). The scope follows the route's credential:
+// a route that reads none is scoped by the route, a route whose credential is
+// optional by the caller or the route.
 func moneyIdempotencyPolicy(scope router.IdempotencyScope) func() *router.IdempotencyPolicy {
 	return func() *router.IdempotencyPolicy {
 		return &router.IdempotencyPolicy{
@@ -553,14 +673,14 @@ func Key(route *router.Route) string {
 
 // A new instance of the route's policy; nil when the route takes no keys.
 func Policy(route *router.Route) *router.IdempotencyPolicy {
-	if policy := byRoute[Key(route)]; policy != nil {
-		return policy()
+	if entry := byRoute[Key(route)]; entry.Policy != nil {
+		return entry.Policy()
 	}
 	return nil
 }
 
-// A copy of the table, by "METHOD pattern" (Key): each route's policy, a new
-// instance on every call.
-func Entries() map[string]func() *router.IdempotencyPolicy {
+// A copy of the table, by "METHOD pattern" (Key): the routes that take keys,
+// and those listed for their facts alone.
+func Entries() map[string]Entry {
 	return maps.Clone(byRoute)
 }

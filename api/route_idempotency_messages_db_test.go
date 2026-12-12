@@ -786,7 +786,7 @@ func idempotencyMessageTestRoutes() []*idempotencyMessageTestRoute {
 // A key sent again with a different request runs nothing under it: it is
 // refused 422 idempotency_key_reused, and never answered with the first
 // request's answer. A sign-in, whose body holds the password, folds its body
-// into its record key instead (routeIdempotencySecretBodies): a different
+// into its record key instead (routeidempotency Entry.SecretBody): a different
 // body under the key is its own operation, which meets the route's own checks
 // (here a wrong password, which starts nothing), and is never answered with
 // the first sign-in's session.

@@ -18,7 +18,7 @@ func TestRefundCodeRoutesRecordNoRefundCode(t *testing.T) {
 		"POST /solana/payment-intent",
 		"POST /pay/data/solana-intent",
 	} {
-		policy := byRoute[key]()
+		policy := byRoute[key].Policy()
 		if policy.RecordedBody == nil {
 			t.Fatalf("%s records its answers with their refund codes", key)
 		}
@@ -34,7 +34,7 @@ func TestRefundCodeRoutesRecordNoRefundCode(t *testing.T) {
 		}
 	}
 	// a route whose answer holds no refund code keeps its answers whole
-	if byRoute["POST /pay/data/checkout"]().RecordedBody != nil {
+	if byRoute["POST /pay/data/checkout"].Policy().RecordedBody != nil {
 		t.Fatal("the data checkout's answers are rewritten")
 	}
 }
