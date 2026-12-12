@@ -308,6 +308,9 @@ func TestRequestMetricsWriterPreservesOptionalCapabilitiesAndUnwrap(t *testing.T
 	native := &metricsAllCapabilitiesWriter{ResponseRecorder: httptest.NewRecorder()}
 	base := &requestMetricsWriter{ResponseWriter: native}
 	wrapped := wrapRequestMetricsWriter(base)
+	if _, ok := wrapped.(interface{ FlushError() error }); ok {
+		t.Fatal("plain Flush falsely advertised FlushError")
+	}
 	flusher, flushOK := wrapped.(http.Flusher)
 	hijacker, hijackOK := wrapped.(http.Hijacker)
 	pusher, pushOK := wrapped.(http.Pusher)
@@ -333,5 +336,74 @@ func TestRequestMetricsWriterPreservesOptionalCapabilitiesAndUnwrap(t *testing.T
 	}
 	if err := http.NewResponseController(wrapped).Flush(); err != nil {
 		t.Fatalf("ResponseController Flush: %v", err)
+	}
+}
+
+// An error-reporting writer whose void Flush is independently observable.
+type metricsReportingWriter struct {
+	*metricsAllCapabilitiesWriter
+	flushCount int
+	flushErr   error
+}
+
+func (self *metricsReportingWriter) FlushError() error {
+	self.flushCount++
+	return self.flushErr
+}
+
+// The native response can report errors independently of the standard optional interfaces.
+type metricsReportingResponse interface {
+	http.ResponseWriter
+	FlushError() error
+}
+
+func metricsWriterCapabilities(w http.ResponseWriter) [4]bool {
+	_, flush := w.(http.Flusher)
+	_, hijack := w.(http.Hijacker)
+	_, push := w.(http.Pusher)
+	_, read := w.(io.ReaderFrom)
+	return [4]bool{flush, hijack, push, read}
+}
+
+// Preserve both native HTTP profiles, an error-only writer and a writer with every optional capability.
+func TestRequestMetricsWriterPreservesFlushError(t *testing.T) {
+	for _, want := range []error{nil, io.ErrClosedPipe, http.ErrNotSupported} {
+		native := &metricsReportingWriter{
+			metricsAllCapabilitiesWriter: &metricsAllCapabilitiesWriter{ResponseRecorder: httptest.NewRecorder()},
+			flushErr:                     want,
+		}
+		for _, response := range []http.ResponseWriter{
+			struct{ metricsReportingResponse }{native},
+			struct {
+				metricsReportingResponse
+				http.Flusher
+				http.Hijacker
+				io.ReaderFrom
+			}{native, native, native, native},
+			struct {
+				metricsReportingResponse
+				http.Flusher
+				http.Pusher
+			}{native, native, native},
+			native,
+		} {
+			base := &requestMetricsWriter{ResponseWriter: response}
+			wrapped := wrapRequestMetricsWriter(base)
+			if metricsWriterCapabilities(wrapped) != metricsWriterCapabilities(response) ||
+				wrapped.(interface{ Unwrap() http.ResponseWriter }).Unwrap() != response {
+				t.Fatalf("changed optional methods or Unwrap for %T", response)
+			}
+			if _, ok := wrapped.(interface{ FlushError() error }); !ok {
+				t.Fatalf("lost FlushError for %T", response)
+			}
+			wrapped.Header().Set("Set-Cookie", "discard=1")
+			before := native.flushCount
+			if got := http.NewResponseController(wrapped).Flush(); got != want || native.flushCount != before+1 || native.flushed {
+				t.Fatalf("flush on %T returned %v, want %v, calls %d, void flush %t", response, got, want, native.flushCount-before, native.flushed)
+			}
+			if base.status != http.StatusOK || !base.finalHeaderSent || base.bytes != 0 || native.Header().Get("Set-Cookie") != "" {
+				t.Fatalf("flush on %T skipped implicit header accounting or cookie removal", response)
+			}
+		}
 	}
 }

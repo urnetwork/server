@@ -2,8 +2,10 @@ package sidecarhost
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -173,4 +175,105 @@ func TestRouteMetricsThroughRun(t *testing.T) {
 	}
 	cancel()
 	awaitRunEnd(t, done)
+}
+
+// A synthetic transport distinguishes its plain flush from its error-reporting flush.
+type routeTestResponse struct {
+	*httptest.ResponseRecorder
+	deadline   time.Time
+	flushCount int
+	flushErr   error
+}
+
+func (self *routeTestResponse) SetWriteDeadline(at time.Time) error {
+	self.deadline = at
+	return nil
+}
+
+func (self *routeTestResponse) FlushError() error {
+	self.flushCount++
+	return self.flushErr
+}
+
+// Exercise Run's mounted router and route recorder together. The fake dependencies retain the handler
+// in memory, with no listener, service or registered compute route.
+func TestRouteMetricsForwardFlushErrorsThroughRun(t *testing.T) {
+	fixture := newRunFixture(t)
+	fixture.engine.ready.Store(true)
+	mux := http.NewServeMux()
+	deadline := fixture.clock.Now().Add(time.Second)
+	var flushErr error
+	mux.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(interface{ FlushError() error }); !ok {
+			t.Fatal("mounted handler lost FlushError")
+		}
+		w.Header().Set("Set-Cookie", "discard=1")
+		controller := http.NewResponseController(w)
+		if err := controller.SetWriteDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		flushErr = controller.Flush()
+		if flushErr != nil {
+			panic(http.ErrAbortHandler)
+		}
+	})
+	mux.HandleFunc("GET /plain", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.(http.Flusher).Flush()
+	})
+	mux.HandleFunc("GET /unsupported", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(interface{ FlushError() error }); ok {
+			t.Fatal("mounted handler advertised a fabricated FlushError")
+		}
+		flushErr = http.NewResponseController(w).Flush()
+	})
+	fixture.engine.handler = mux
+	ctx, cancel := context.WithCancel(t.Context())
+	options := fixture.httpOptions()
+	done := fixture.start(ctx, options)
+	defer func() {
+		cancel()
+		if err := awaitRunEnd(t, done); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := fixture.awaitLatch(); err != nil {
+		t.Fatal(err)
+	}
+	handler := *fixture.handler.Load()
+	for _, want := range []error{nil, os.ErrDeadlineExceeded, http.ErrNotSupported} {
+		response := &routeTestResponse{ResponseRecorder: httptest.NewRecorder(), flushErr: want}
+		var aborted any
+		func() {
+			defer func() { aborted = recover() }()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/report", nil))
+		}()
+		if flushErr != want || response.flushCount != 1 || response.Flushed || !response.deadline.Equal(deadline) {
+			t.Fatalf("flush returned %v, want %v, calls %d, void flush %t, deadline %v", flushErr, want, response.flushCount, response.Flushed, response.deadline)
+		}
+		if want == nil && aborted != nil || want != nil && aborted != http.ErrAbortHandler {
+			t.Fatalf("flush error %v led to panic %v", want, aborted)
+		}
+		if response.Header().Get("Set-Cookie") != "" {
+			t.Fatal("flush missed the router's cookie removal")
+		}
+	}
+	dual := &routeTestResponse{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(dual, httptest.NewRequest(http.MethodGet, "/plain", nil))
+	if !dual.Flushed || dual.flushCount != 0 || dual.Code != http.StatusCreated {
+		t.Fatal("plain Flush lost the original status or used the reporting path")
+	}
+	if response := fixture.request(http.MethodGet, "/unsupported"); !response.Flushed || flushErr != nil {
+		t.Fatalf("void-only Flush did not reach the recorder, error %v", flushErr)
+	}
+	plain := struct{ http.ResponseWriter }{httptest.NewRecorder()}
+	handler.ServeHTTP(plain, httptest.NewRequest(http.MethodGet, "/unsupported", nil))
+	if !errors.Is(flushErr, http.ErrNotSupported) {
+		t.Fatalf("writer without flush returned %v", flushErr)
+	}
+	metrics := options.Metrics.(*Metrics)
+	if routeRequests(metrics, "GET /report", "200") != 3 || routeRequests(metrics, "GET /plain", "201") != 1 ||
+		routeRequests(metrics, "GET /unsupported", "200") != 2 {
+		t.Fatal("mounted recorder lost an implicit or explicit status")
+	}
 }
