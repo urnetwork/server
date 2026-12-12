@@ -751,6 +751,61 @@ func RemoveCtfCensusMembersBefore(ctx context.Context, deploymentKey StDeploymen
 	return
 }
 
+// RemoveCtfDataAfterCensus is capture the flag's retention once an epoch's
+// census is built (controller stCtfCensusRetention): the presence samples of
+// that epoch and every one before go (owner 2026-12-12: presence deleted after
+// its census), since the census holds what it decided of every miner and an
+// earlier epoch whose census was never built has none to wait for; the
+// published census objects and the census members older than ctf.yml keeps
+// them, once a finalized root covers their epoch; and the census members of
+// deleted accounts as soon as one does.
+func RemoveCtfDataAfterCensus(ctx context.Context, deploymentKey StDeploymentKey, noId uint64, epoch uint64, settings *CtfDataConfig) {
+	before := func(keep uint64) uint64 {
+		if epoch+1 <= keep {
+			return 0
+		}
+		return epoch + 1 - keep
+	}
+	RemoveCtfPresenceBefore(ctx, deploymentKey, noId, epoch+1)
+	if keepFrom := before(settings.ObjectRetentionEpochs()); 0 < keepFrom {
+		RemoveCtfCensusObjectsBefore(ctx, deploymentKey, noId, keepFrom)
+	}
+	if keepFrom := before(settings.MemberRetentionEpochs()); 0 < keepFrom {
+		RemoveCtfCensusMembersBefore(ctx, deploymentKey, noId, keepFrom)
+	}
+	RemoveCoveredCtfCensusMembersOfDeletedNetworks(ctx, deploymentKey, noId)
+}
+
+// RemoveCoveredCtfCensusMembersOfDeletedNetworks deletes the census members
+// of every deleted account whose epoch a finalized CTF root covers (owner
+// 2026-12-12: deletion removes census rows at coverage). The account deletion
+// deletes those covered when it runs (removeDeletedNetworkCtfRows); the
+// weekly census retention takes the ones covered after. A member whose
+// network the census could not read stays its member retention.
+func RemoveCoveredCtfCensusMembersOfDeletedNetworks(ctx context.Context, deploymentKey StDeploymentKey, noId uint64) (removed int64) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		tag, err := tx.Exec(
+			ctx,
+			`
+			DELETE FROM ctf_census_member
+			WHERE
+				ctf_census_member.deployment_key = $1 AND ctf_census_member.no_id = $2 AND
+				ctf_census_member.network_id IS NOT NULL AND
+				NOT EXISTS (
+					SELECT 1 FROM network
+					WHERE network.network_id = ctf_census_member.network_id
+				) AND
+				`+ctfFinalizedRootCoversSql("ctf_census_member")+`
+			`,
+			key, int64(noId),
+		)
+		server.Raise(err)
+		removed = tag.RowsAffected()
+	})
+	return
+}
+
 // ---------------------------------------------------------------------------
 // Commitment and draw
 // ---------------------------------------------------------------------------
@@ -1032,8 +1087,10 @@ type CtfAward struct {
 	// the pot share is a pending award
 	Deferred bool
 	// The network the award was won for, fixed when it is written
-	// (CreateCtfEpochResult) and read back; nil when it was not known. A
-	// network's wins are selected by it, so they outlive the client's rows.
+	// (CreateCtfEpochResult) and read back; nil when it was not known, and
+	// once the account is deleted, whose cleanup clears it (owner
+	// 2026-12-12). A network's wins are selected by it, so they outlive the
+	// client's rows.
 	NetworkId *server.Id
 }
 

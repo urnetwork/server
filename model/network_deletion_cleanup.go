@@ -17,6 +17,10 @@
 //     log upload records, the email campaigns' state, where the sign-up came
 //     from and the app analytics events, device associations, reset and
 //     verification codes;
+//   - at once, its clients' capture the flag presence samples, and the link
+//     of its capture the flag awards to the account; its census members once
+//     a finalized root covers their epoch (removeDeletedNetworkRows,
+//     RemoveCoveredCtfCensusMembersOfDeletedNetworks);
 //   - at once, its extenders: each revoked with a signed revocation, its
 //     activation history, addresses, queued records and measurement probes
 //     deleted, and its directory row left as a key-only stub that no network
@@ -397,6 +401,10 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"network_points_leaderboard": true,
 		"lag_drift_run":              true,
 		"lag_result":                 true,
+		// capture the flag's presence at once and census members at their
+		// epoch's coverage; the awards stay, unlinked from the account
+		"ctf_presence":      true,
+		"ctf_census_member": true,
 		// the network's extenders' rows (retireDeletedNetworkExtendersInTx);
 		// the directory row itself stays, as a key-only stub
 		"network_extender_activation":        true,
@@ -487,6 +495,43 @@ const deletedNetworkLagDriftTestSql = `
 	)
 `
 
+// The presence samples of the networks' clients (owner 2026-12-12: deletion
+// removes presence at once), by their primary key: an epoch's census needs no
+// sample of a deleted account. The network's clients go inactive in the same
+// run, and the sampler writes only clients it finds present.
+const deletedNetworkCtfPresenceSql = `
+	DELETE FROM ctf_presence
+	WHERE (deployment_key, no_id, epoch, role, client_id, country_code) IN (
+		SELECT deployment_key, no_id, epoch, role, client_id, country_code
+		FROM ctf_presence
+		WHERE client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))
+		LIMIT $2
+	)
+`
+
+// The networks' census members whose epoch a finalized CTF root covers (owner
+// 2026-12-12: census rows at coverage); a first build of an epoch not yet
+// covered is paid from their coldkeys, and the census retention deletes them
+// once one is (RemoveCoveredCtfCensusMembersOfDeletedNetworks).
+var deletedNetworkCtfCensusMemberSql = `
+	DELETE FROM ctf_census_member
+	WHERE
+		(
+			ctf_census_member.network_id = ANY($1) OR
+			ctf_census_member.client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))
+		) AND
+		` + ctfFinalizedRootCoversSql("ctf_census_member")
+
+// The networks' awards lose their link to the account (owner 2026-12-12); the
+// award, the payout's record, stays.
+const deletedNetworkCtfAwardSql = `
+	UPDATE ctf_award SET network_id = NULL WHERE network_id = ANY($1)
+`
+
+// The counter label of the awards whose link to the account the cleanup
+// cleared, in RowCounts.
+const DeletedNetworkCleanupUnlinkedCtfAwards = "ctf_award_unlinked"
+
 // The network's rows in the points leaderboard snapshots, by the snapshots'
 // primary key. A new snapshot leaves a gone network out (it joins network),
 // and old snapshots are pruned, so this only ends them sooner.
@@ -503,7 +548,7 @@ const deletedNetworkPointsLeaderboardSql = `
 // Rows deleted by the account deletion cleanup, by table.
 var deletedNetworkCleanupRowsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_deleted_network_cleanup_rows_total",
-	Help: "Rows the account deletion cleanup deleted, by table, and clients it deactivated (network_client_deactivated)",
+	Help: "Rows the account deletion cleanup deleted, by table, and the clients it deactivated (network_client_deactivated), extenders it revoked and retired (network_extender_revoked, network_extender_retired) and capture the flag awards it unlinked (ctf_award_unlinked)",
 }, []string{"table"})
 
 // Cleanup runs, by outcome: complete, waiting (clients wait to become due),
@@ -936,6 +981,9 @@ func removeDeletedNetworkRows(
 				&deletedNetworkStatement{table: "lag_result", sql: deletedNetworkLagResultSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
 				&deletedNetworkStatement{table: "lag_drift_run", sql: deletedNetworkLagDriftRunSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
 				&deletedNetworkStatement{table: "network_points_leaderboard", sql: deletedNetworkPointsLeaderboardSql, args: []any{networkIdStrings}},
+				&deletedNetworkStatement{table: "ctf_presence", sql: deletedNetworkCtfPresenceSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
+				&deletedNetworkStatement{table: "ctf_census_member", sql: deletedNetworkCtfCensusMemberSql, args: []any{networkIdStrings}},
+				&deletedNetworkStatement{table: DeletedNetworkCleanupUnlinkedCtfAwards, sql: deletedNetworkCtfAwardSql, args: []any{networkIdStrings}},
 			)
 			for _, table := range deletedNetworkTables {
 				statements = append(statements, &deletedNetworkStatement{
@@ -1539,6 +1587,9 @@ func CountDeletedNetworkData(
 		count("network_client_connection", fmt.Sprintf(`SELECT count(*) FROM network_client_connection WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
 		count("proxy_device_config", fmt.Sprintf(`SELECT count(*) FROM proxy_device_config WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
 		count("proxy_unique_exit", fmt.Sprintf(`SELECT count(*) FROM proxy_unique_exit WHERE proxy_client_id IN (%s)`, clientIdsSql), networkIdStrings)
+		count("ctf_presence", `SELECT count(*) FROM ctf_presence WHERE client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))`, networkIdStrings)
+		count("ctf_census_member", `SELECT count(*) FROM ctf_census_member WHERE network_id = ANY($1) OR client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))`, networkIdStrings)
+		count(DeletedNetworkCleanupUnlinkedCtfAwards, `SELECT count(*) FROM ctf_award WHERE network_id = ANY($1)`, networkIdStrings)
 		count("network_extender", `SELECT count(*) FROM network_extender WHERE network_id = ANY($1)`, networkIdStrings)
 		extenderIdsSql := `SELECT extender_id FROM network_extender WHERE network_id = ANY($1)`
 		for _, table := range []string{"network_extender_activation", "network_extender_address", "network_extender_publish", "network_extender_measurement_probe"} {

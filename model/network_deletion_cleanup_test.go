@@ -490,15 +490,15 @@ var deletedNetworkKeptTables = map[string]string{
 	"transfer_balance_code":            deletedNetworkKeepFinancial,
 	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
 
-	"audit_contract_event":                deletedNetworkKeepSettlement,
-	"audit_extender_event":                deletedNetworkKeepSettlement,
-	"client_reliability":                  deletedNetworkKeepSettlement,
-	"contract_close_report_evidence":      deletedNetworkKeepSettlement,
-	"contract_extender":                   deletedNetworkKeepSettlement,
-	"contract_participant":                deletedNetworkKeepSettlement,
+	"audit_contract_event":           deletedNetworkKeepSettlement,
+	"audit_extender_event":           deletedNetworkKeepSettlement,
+	"client_reliability":             deletedNetworkKeepSettlement,
+	"contract_close_report_evidence": deletedNetworkKeepSettlement,
+	"contract_extender":              deletedNetworkKeepSettlement,
+	"contract_participant":           deletedNetworkKeepSettlement,
+	// a capture the flag award, the payout's record, without its link to
+	// the account, which the cleanup clears (deletedNetworkCtfAwardSql)
 	"ctf_award":                           deletedNetworkKeepSettlement,
-	"ctf_census_member":                   deletedNetworkKeepSettlement,
-	"ctf_presence":                        deletedNetworkKeepSettlement,
 	"hotkey_network_delegation":           deletedNetworkKeepSettlement,
 	"hotkey_network_delegation_challenge": deletedNetworkKeepSettlement,
 	"hotkey_wallet_mapping_submitter":     deletedNetworkKeepSettlement,
