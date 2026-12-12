@@ -1083,7 +1083,7 @@ func (self providerCountFilter) egressFactsWithCounts(
 	return &providerEgressFacts{
 		arinRisk:                self.arinRisk[clientId],
 		arinNonQuality:          self.arinNonQuality[clientId],
-		reliabilityFailed:       self.reliabilityFailed[clientId],
+		reliabilityFailed:       self.failsReliability(clientId),
 		blackholed:              self.isBlackholed(clientId),
 		tlsAuthenticationFailed: self.tlsAuthenticationFailed[clientId],
 		zeroCarry:               self.zeroCarry[clientId],

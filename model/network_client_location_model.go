@@ -4111,14 +4111,14 @@ func providerEgressTestEnabledFromResource(resource *server.SimpleResource, err 
 // Bulk evidence for the shared provider decision. Publications load their own
 // cohort; request paths read through for candidates outside the cached cohort.
 type providerCountFilter struct {
-	now            time.Time
-	arinRisk       map[server.Id]bool
-	arinNonQuality map[server.Id]bool
-	// under a floor, or connected without a completed check
+	now               time.Time
+	arinRisk          map[server.Id]bool
+	arinNonQuality    map[server.Id]bool
 	reliabilityFailed map[server.Id]bool
 	// The connected, valid providers without a completed reliability check
-	// (providerReliabilityUncheckedSql), each also in reliabilityFailed, and
-	// whether the rule applies: some client has a witness score.
+	// (providerReliabilityUncheckedSql), held like a failed floor everywhere
+	// but the URL-success rule's country guard, and whether the rule applies:
+	// some client has a witness score.
 	reliabilityUnchecked       map[server.Id]bool
 	reliabilityWitnessRequired bool
 	healthCounts               map[server.Id]ProviderEgressHealthCounts
@@ -4220,7 +4220,6 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		})
 		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, nil)
 	})
-	maps.Copy(f.reliabilityFailed, f.reliabilityUnchecked)
 	return f
 }
 
@@ -4229,16 +4228,37 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 }
 
 // A hard exclusion: absent from every result and count, force_minimum and
-// an explicit client id included. The common gates, and a zero-carry verdict.
+// an explicit client id included. The common gates, a zero-carry verdict,
+// and a connected provider without a completed reliability check.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
-	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId]
+	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
-// The common gates alone: ARIN risk, reliability and the URL security
-// quarantine. The URL-success rule's country guard leaves out only these
-// (newProviderOnlineSuccessBaseline): a zero-carry provider still counts
+// Fails the reliability gate: under a floor, or connected without a
+// completed check. The decision's reliability reason reads it.
+func (self providerCountFilter) failsReliability(clientId server.Id) bool {
+	return self.reliabilityFailed[clientId] || self.reliabilityUnchecked[clientId]
+}
+
+// The providers the reliability gate holds: under a floor, or connected
+// without a completed check, each once.
+func (self providerCountFilter) reliabilityGateFailedCount() int {
+	count := len(self.reliabilityFailed)
+	for clientId := range self.reliabilityUnchecked {
+		if !self.reliabilityFailed[clientId] {
+			count += 1
+		}
+	}
+	return count
+}
+
+// The common gates alone: ARIN risk, the reliability floors and the URL
+// security quarantine. The URL-success rule's country guard leaves out only
+// these (newProviderOnlineSuccessBaseline): a zero-carry provider still counts
 // there as measured without a success, as it did before its verdict, so a
-// verdict changes no country's exemption and no other provider's place.
+// verdict changes no country's exemption and no other provider's place, and
+// a provider waiting for its first completed reliability check counts there
+// by its URLs, so a fleet's return moves no country either.
 func (self providerCountFilter) hasCommonGateFailure(clientId server.Id) bool {
 	return self.arinRisk[clientId] || self.reliabilityFailed[clientId] || self.tlsAuthenticationFailed[clientId]
 }
@@ -6341,7 +6361,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply.countryFloorFleet = countryFloor.fleetCounts()
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
-		reliabilityFailedCount: len(countFilter.reliabilityFailed),
+		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),
 	}
 	if err := writeClientScoreTargetManifest(ctx, targetManifest, ttl); err != nil {
 		return fmt.Errorf("publish client score target manifest: %w", err)

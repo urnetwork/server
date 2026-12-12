@@ -39,6 +39,9 @@ func TestFp2BucketMembershipAndCommonGates(t *testing.T) {
 		SetProviderEgressHealth(ctx, &ProviderEgressHealth{ClientId: tls.clientId, MeasuredAt: server.NowUtc(), OKCount: 3, Total: 3, TLSAuthenticationFailure: true})
 		egressTestReliability(ctx, unprobed.clientId, 1, 1, 1)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0.1, 1)
+		// every other gate's provider has passed its reliability check, which
+		// serving needs (providerReliabilityUncheckedSql)
+		egressTestChecked(ctx, passing, nonQuality, risk, failing, dark, mislocated, tls)
 		egressTestPasses(ctx, t)
 		common := []*egressTestProvider{passing, nonQuality, unprobed, failing, dark, mislocated}
 		cached := map[RankMode]map[server.Id]*ClientScore{}

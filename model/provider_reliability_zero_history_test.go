@@ -10,9 +10,10 @@ import (
 )
 
 // Exercise raw stats, running maintenance, score publication, both common
-// gates, published FP2 selection and paced URL admission. Missing history is
-// an independent healthy control for serving, while URL admission waits for
-// history; no score rows are manufactured by this test.
+// gates, published FP2 selection and paced URL admission. Missing history
+// passes every floor, but once the pass has judged an hour serving holds it
+// without a completed check (providerReliabilityUncheckedSql), as URL
+// admission waits for history; no score rows are manufactured by this test.
 func TestFp2ReliabilityWriterPreservesObservedZero(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -29,9 +30,10 @@ func TestFp2ReliabilityWriterPreservesObservedZero(t *testing.T) {
 			wantRawValid     int64
 			wantRawCount     int64
 			wantAdmission    bool
+			wantServed       bool
 			wantUrlAdmission bool
 		}{
-			{name: "healthy", wantRawValid: 721, wantRawCount: 721, wantAdmission: true, wantUrlAdmission: true},
+			{name: "healthy", wantRawValid: 721, wantRawCount: 721, wantAdmission: true, wantServed: true, wantUrlAdmission: true},
 			{name: "observed_zero", wantRawCount: 721},
 			{name: "one_valid", wantRawValid: 1, wantRawCount: 721},
 			{name: "missing", wantAdmission: true},
@@ -108,14 +110,14 @@ func TestFp2ReliabilityWriterPreservesObservedZero(t *testing.T) {
 					seen[provider.ClientId] = true
 				}
 				for _, provider := range providers {
-					if seen[provider.client] != provider.wantAdmission {
+					if seen[provider.client] != provider.wantServed {
 						t.Errorf("%s location admission: mode=%s forced=%t admitted=%t want=%t",
-							provider.name, mode, forced, seen[provider.client], provider.wantAdmission)
+							provider.name, mode, forced, seen[provider.client], provider.wantServed)
 					}
 					explicit := egressTestFind(ctx, t, []*ProviderSpec{{ClientId: &provider.client}}, mode, 1, forced, server.NewId())
-					if (len(explicit) > 0) != provider.wantAdmission {
+					if (len(explicit) > 0) != provider.wantServed {
 						t.Errorf("%s explicit admission: mode=%s forced=%t admitted=%t want=%t",
-							provider.name, mode, forced, len(explicit) > 0, provider.wantAdmission)
+							provider.name, mode, forced, len(explicit) > 0, provider.wantServed)
 					}
 				}
 			}

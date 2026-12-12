@@ -19,7 +19,6 @@ package model
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -569,7 +568,6 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		}
 		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, batches)
 	})
-	maps.Copy(f.reliabilityFailed, f.reliabilityUnchecked)
 	return f
 }
 

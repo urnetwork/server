@@ -221,6 +221,9 @@ func TestFindProviders2NamedQualityKeepsCommonExclusions(t *testing.T) {
 		for _, provider := range providers {
 			egressTestHealth(ctx, provider.clientId, server.NowUtc(), 5, 0)
 		}
+		// every provider has completed a reliability check, which serving
+		// needs; each unreliable one then fails one lookback's floor
+		egressTestChecked(ctx, providers...)
 		for lookbackIndex, provider := range unreliable {
 			egressTestReliability(ctx, provider.clientId, lookbackIndex, floors[lookbackIndex]-0.05, 1)
 		}

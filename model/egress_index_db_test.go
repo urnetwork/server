@@ -242,6 +242,17 @@ func egressTestReliability(ctx context.Context, clientId server.Id, lookbackInde
 	})
 }
 
+// Records a completed reliability check of each provider: its witness
+// score, the hour, passing at full weight, as the score pass writes it for a
+// provider steadily connected over the hour. Serving needs one once any
+// provider has one (providerReliabilityUncheckedSql). The hour alone ranks
+// the provider as no score did, at full weight.
+func egressTestChecked(ctx context.Context, providers ...*egressTestProvider) {
+	for _, provider := range providers {
+		egressTestReliability(ctx, provider.clientId, providerReliabilityWitnessLookbackIndex, 1, 1)
+	}
+}
+
 // Runs the rollup, the client-score export and the count pass, in the order
 // the taskworker runs them.
 func egressTestPasses(ctx context.Context, t testing.TB) {
@@ -836,8 +847,9 @@ func TestEgressCountsAreTheGatePassingSet(t *testing.T) {
 }
 
 // Common-gate passes stay online without probe or client performance evidence.
-// Reliability floors still apply; missing speed and latency cannot exclude an
-// otherwise eligible provider or prevent online fallback.
+// Reliability floors still apply, and so does the completed check serving
+// needs; missing speed and latency cannot exclude an otherwise eligible
+// provider or prevent online fallback.
 func TestOnlineBucketMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -848,7 +860,7 @@ func TestOnlineBucketMembership(t *testing.T) {
 		egressTestReliability(ctx, reliable.clientId, 1, 0.99, 1)
 		unreliable := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0.5, 1)
-		// no reliability row reads as full weight, as it does for the natives
+		// no reliability row: no completed check, while the others have one
 		unscored := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
 		// no client sample of either kind: both penalties, 80 capped at
 		// MaxClientScore, against a maximum of 40
@@ -870,6 +882,7 @@ func TestOnlineBucketMembership(t *testing.T) {
 			CountryCode: "gb",
 			ObservedAt:  server.NowUtc(),
 		})
+		egressTestChecked(ctx, unsampled, halfSampled, slow, probed, stale, mislocated)
 		egressTestPasses(ctx, t)
 
 		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
@@ -880,7 +893,7 @@ func TestOnlineBucketMembership(t *testing.T) {
 			}
 			connect.AssertEqual(t, online(reliable), true)
 			connect.AssertEqual(t, online(unreliable), false)
-			connect.AssertEqual(t, online(unscored), true)
+			connect.AssertEqual(t, online(unscored), false)
 			connect.AssertEqual(t, online(unsampled), true)
 			connect.AssertEqual(t, online(halfSampled), true)
 			connect.AssertEqual(t, online(slow), true)
@@ -892,7 +905,8 @@ func TestOnlineBucketMembership(t *testing.T) {
 			connect.AssertEqual(t, online(mislocated), true)
 			// under a minimum it is in no non-forced sample at all
 			for name, provider := range map[string]*egressTestProvider{
-				"under the reliability floor": unreliable,
+				"under the reliability floor":           unreliable,
+				"without a completed reliability check": unscored,
 			} {
 				if _, ok := clientScores[provider.clientId]; ok {
 					t.Errorf("%s: a provider %s is in the sample", rankMode, name)
@@ -903,12 +917,12 @@ func TestOnlineBucketMembership(t *testing.T) {
 		// and in no answer, however short the location's buckets are
 		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
 			answeredClientIds := egressTestIds(egressTestFind(ctx, t, egressTestLocationSpec(city), rankMode, 20, false, server.NewId()))
-			for _, provider := range []*egressTestProvider{unreliable} {
+			for _, provider := range []*egressTestProvider{unreliable, unscored} {
 				if slices.Contains(answeredClientIds, provider.clientId) {
 					t.Errorf("%s: a provider outside the online minimums answered a short bucket", rankMode)
 				}
 			}
-			for _, provider := range []*egressTestProvider{reliable, unscored, slow, stale, probed, unsampled, halfSampled, mislocated} {
+			for _, provider := range []*egressTestProvider{reliable, slow, stale, probed, unsampled, halfSampled, mislocated} {
 				if !slices.Contains(answeredClientIds, provider.clientId) {
 					t.Errorf("%s: a provider within the minimums is missing from a short answer", rankMode)
 				}

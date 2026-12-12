@@ -233,8 +233,8 @@ func TestReliabilityCheckRuleWaitsForTheFleetsFirstWitness(t *testing.T) {
 
 // Both filters every serving reader loads, the fleet's and the one scoped to
 // a cohort, hold a connected, valid provider without a check as a failure of
-// the reliability gate, and nothing else: not a checked provider, nor a
-// disconnected one without scores.
+// the reliability gate and a hard exclusion, and nothing else: not a checked
+// provider, nor a disconnected one without scores.
 func TestReliabilityCheckFiltersHoldOnlyConnectedUncheckedProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -261,8 +261,9 @@ func TestReliabilityCheckFiltersHoldOnlyConnectedUncheckedProviders(t *testing.T
 				{unchecked.clientId, true},
 				{departed.clientId, false},
 			} {
-				if filter.reliabilityFailed[c.clientId] != c.held || filter.hasHardEgressFailure(c.clientId) != c.held {
-					t.Errorf("%s filter: %s held %t, want %t", name, c.clientId, filter.reliabilityFailed[c.clientId], c.held)
+				facts := filter.egressFacts(c.clientId, nil, nil, nil, egressIndexSettings())
+				if facts.reliabilityFailed != c.held || filter.hasHardEgressFailure(c.clientId) != c.held {
+					t.Errorf("%s filter: %s reliability failed %t, hard excluded %t, want %t", name, c.clientId, facts.reliabilityFailed, filter.hasHardEgressFailure(c.clientId), c.held)
 				}
 			}
 		}
@@ -300,5 +301,32 @@ func TestReliabilityCheckProviderStatusTellsTheWait(t *testing.T) {
 		if hour := testingProviderStatusNumber(status, ProviderStatusNumberReliability1h); hour == nil || hour.Passes || hour.HasValue {
 			t.Fatalf("the unchecked provider's hour = %+v, want no value and a hold", hour)
 		}
+	})
+}
+
+// The URL-success rule's country guard counts a provider waiting for its
+// check by its URLs, as it did before the hold: two unchecked providers whose
+// URLs load keep the probe judged working in their country, so the checked
+// provider there that never loaded one stays out, while the unchecked ones
+// are held. Left out of the guard, they would leave the country with no
+// measured success, which reads as a probe that fails there, and the dead
+// provider would be served.
+func TestReliabilityCheckCountryGuardCountsUncheckedProviders(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		egressTestCountryFloorOff(t)
+		city := egressTestCity(ctx, "Guard City", "Guard Region", "Guard Country", "qt")
+		resetCountryCodeLocationIds()
+
+		dead := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+		egressTestHealth(ctx, dead.clientId, server.NowUtc(), 5, 5)
+		reliabilityCheckTestCheckPasses(ctx, dead.clientId)
+		returning := reliabilityCheckTestConnect(ctx, t, server.NewId(), city)
+		returning2 := reliabilityCheckTestConnect(ctx, t, server.NewId(), city)
+		egressTestPasses(ctx, t)
+
+		reliabilityCheckTestServes(ctx, t, city, nil, []server.Id{dead.clientId, returning.clientId, returning2.clientId})
 	})
 }
