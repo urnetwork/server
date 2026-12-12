@@ -139,30 +139,38 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 		}
 		refusedWithTip("no service names agent_repos")
 		every := "sidecar:\n  auth_features: {api: [agent_repos], evs: [agent_repos], gkm: [agent_repos], mxedge: [agent_repos], compute: [agent_repos]}\n"
-		restoreConfig := server.Testing_PushSidecarConfig(every)
-		refusedWithTip("every service names it but api's release lacks it")
-		restoreConfig()
+		func() {
+			// Simulate an older API release even when the current verifier implements agent_repos.
+			defer server.Testing_SetSidecarAuthFeaturesImplemented(0)()
+			defer server.Testing_PushSidecarConfig(every)()
+			refusedWithTip("every service names it but api's release lacks it")
+		}()
 
-		// with api's release standing in as implementing it: the services serving the network decide
-		defer server.Testing_SetSidecarAuthFeaturesImplemented(sidecar.AuthFeatureAgentRepos)()
 		served := "sidecar:\n  auth_features: {api: [agent_repos], evs: [agent_repos]}\n  evs: {enabled: true, networks: [" + networkId.String() + "]}\n"
-		restoreConfig = server.Testing_PushSidecarConfig(served + "  mxedge: {enabled: true, networks: [" + networkId.String() + "]}\n")
-		refusedWithTip("mxedge serves the network and names nothing")
-		restoreConfig()
-		restoreConfig = server.Testing_PushSidecarConfig(served)
-		// gkm, mxedge and compute serve the network no gate's way, so api and evs decide: the check passes, and api's
-		// own verifier, whose real release lacks the feature, refuses the base as every reader of its release would
-		status, code, _ := testFeatureRefusal(publish())
-		if status != http.StatusForbidden || code != "config_refused" {
-			t.Fatalf("every service serving the network implementing agent_repos: %d %s", status, code)
-		}
-		restoreConfig()
+		func() {
+			defer server.Testing_PushSidecarConfig(served + "  mxedge: {enabled: true, networks: [" + networkId.String() + "]}\n")()
+			refusedWithTip("mxedge serves the network and names nothing")
+		}()
 
 		// a base turning nothing on lands
 		plainHeader := testFeatureBaseHeader(t, world, baseOneHeader, tip, baseOneRows)
 		plain, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: plainHeader, Rows: baseOneRows}, clientSession)
 		if err != nil || plain.N != 2 {
 			t.Fatalf("a base turning nothing on: %v %+v", err, plain)
+		}
+
+		// Only api and evs serve this network. Both implement agent_repos, so the gate lets
+		// the verifier judge the rows. A header over different rows still fails verification.
+		defer server.Testing_PushSidecarConfig(served)()
+		tip = &bridge.AuthPin{Version: plain.N, Chain: plain.Chain}
+		featureHeader = testFeatureBaseHeader(t, world, baseOneHeader, tip, baseOneRows)
+		if status, code, _ := testFeatureRefusal(publish()); status != http.StatusForbidden || code != "config_refused" {
+			t.Fatalf("feature rows not covered by the header: %d %s", status, code)
+		}
+		featureHeader = testFeatureBaseHeader(t, world, baseOneHeader, tip, featureRows)
+		enabled, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: featureHeader, Rows: featureRows}, clientSession)
+		if err != nil || enabled.N != 3 {
+			t.Fatalf("every serving service implements agent_repos: %v %+v", err, enabled)
 		}
 	})
 }
@@ -198,7 +206,7 @@ func testFeatureMemberDevice(t testing.TB, ctx context.Context, ownerSession *se
 		NetworkId:         sidecar.Id(networkId).Bytes(),
 		SidecarId:         sidecar.Id(keys.sidecarId).Bytes(),
 		IdentityPublicKey: keys.identityPublicKey(t),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          memberId.Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
 	})}, ownerSession)

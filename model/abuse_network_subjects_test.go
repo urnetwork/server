@@ -21,7 +21,7 @@ func testAbuseSidecar(t testing.TB, ctx context.Context, networkId server.Id, cl
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `
 			INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-			VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+			VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
 		`, sidecarId, networkId, make([]byte, 32), server.NowUtc()))
 		server.RaisePgResult(tx.Exec(ctx, `
 			INSERT INTO sidecar_identity_binding (sidecar_id, generation, client_id, client_public_key, signatures, create_time)

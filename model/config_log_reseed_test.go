@@ -103,7 +103,7 @@ func (self *reseedWorld) admit(sidecarId server.Id, memberId server.Id) {
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(sidecarId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 	}))
 }
@@ -431,7 +431,7 @@ func TestAdoptConfigRunCountsOnlyMembersThatMayUpload(t *testing.T) {
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(workerId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY),
 	}))

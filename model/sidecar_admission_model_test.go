@@ -81,7 +81,7 @@ func (self *testAdmissionLog) ownerDeviceAdmit(t testing.TB, sidecarId sidecar.I
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecarId.Bytes(),
 		IdentityPublicKey: testAdmissionIdentityKey(t),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 	})
 }
@@ -177,7 +177,7 @@ func TestConfigAdmissionCountSkipsTombstonesAndLapsedRows(t *testing.T) {
 			NetworkId:         sidecar.Id(self.networkId).Bytes(),
 			SidecarId:         ephemeral.Bytes(),
 			IdentityPublicKey: testAdmissionIdentityKey(t),
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       "mldsa65-ed25519",
 			MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 			Ephemeral:         true,
 			NotAfter:          notAfter,

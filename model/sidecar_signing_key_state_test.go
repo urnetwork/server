@@ -40,7 +40,7 @@ func TestSidecarSigningKeyFindsTheTipStatesKeys(t *testing.T) {
 			NetworkId:         sidecar.Id(self.networkId).Bytes(),
 			SidecarId:         sidecar.NewId().Bytes(),
 			IdentityPublicKey: deviceKey,
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       SidecarIdentityAlgDouble,
 			MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 		})
 		if _, err := self.post(admit); err != nil {

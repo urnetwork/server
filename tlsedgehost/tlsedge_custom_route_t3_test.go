@@ -1837,9 +1837,10 @@ func TestT3AScopeHostIsDeniedAtFindAndHeldByTheNegativeCache(t *testing.T) {
 	})
 }
 
-// The seam key of a sidecartest device's identity key, which sidecartest still holds as raw Ed25519.
+// The seam key of a sidecartest device's identity key, which sidecartest holds as an ed25519.PrivateKey of its seed:
+// the double key of that seed (sidecartest.SigningKeyOf), its signatures deterministic.
 func tlsEdgeSeamKey(identityKey ed25519.PrivateKey) *bridge.SigningSeamKey {
-	seamKey, err := bridge.SigningKeyFromSeed(identityKey.Seed())
+	seamKey, err := bridge.TestSigningKeyFromSeed(identityKey.Seed())
 	if err != nil {
 		panic(err)
 	}
