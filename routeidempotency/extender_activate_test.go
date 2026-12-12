@@ -1,4 +1,4 @@
-package api
+package routeidempotency
 
 import (
 	"testing"
@@ -9,7 +9,7 @@ import (
 	"github.com/urnetwork/server/controller"
 )
 
-// The extender activation's record fits the activation (route_idempotency_extender.go):
+// The extender activation's record fits the activation (extender_activate.go):
 //   - a resend that meets the activation probing waits past the probe's whole
 //     budget, and is answered inside the api's write timeout;
 //   - no activation outlives its claim, which outlasts the activator's request
@@ -24,7 +24,7 @@ func TestExtenderActivateRecordFitsTheActivation(t *testing.T) {
 	settings := extenderActivateIdempotencySettings()
 	activator := connect.DefaultExtenderActivatorSettings()
 	probeBudget := controller.DefaultExtenderActivateSettings().TcpChallengeTimeout + controller.ExtenderActivateProbeTimeout
-	// the api server's WriteTimeout (run.go)
+	// the api server's WriteTimeout (api run.go)
 	writeTimeout := 30 * time.Second
 	// the post's operation lasts its request budget unless the settings name
 	// another deadline

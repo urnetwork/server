@@ -4,7 +4,7 @@ package api
 // requests"): two copies of one request of a group A route sent together,
 // under two keys or none, are two operations, and leave every invariant
 // intact. Each does what the route says a second operation does
-// (route_idempotency.go): a second code voids the first, a second change
+// (routeidempotency/routes.go): a second code voids the first, a second change
 // replaces the first, a second lead is a second lead. Most tests park the
 // copies where they wait on a lock the test holds, directly or behind the
 // other copy, so neither has seen the other's write when the lock ends: a

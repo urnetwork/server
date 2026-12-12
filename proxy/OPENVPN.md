@@ -137,7 +137,7 @@ client (UDP or TCP, one external port per proxy block)
   answer that can hold a profile is sent `Cache-Control: no-store`.
 - **Idempotency.** `POST /network/proxy/openvpn-profile` takes an `Idempotency-Key` (or
   `X-UR-Idempotency-Key`) header, as a new WireGuard config does
-  (`server/api/route_idempotency.go:223`). A keyed request is recorded in Postgres, scoped
+  (`server/routeidempotency/routes.go`, its `POST /network/proxy/openvpn-profile` entry). A keyed request is recorded in Postgres, scoped
   by the caller, and its answer is kept sealed (AES-256-GCM) for 5 minutes
   (`server/router/idempotency.go:248`). The reason: running a repeat again could, with
   `revoke_previous`, revoke the profile the first answer handed out. A repeat of the key
@@ -508,7 +508,7 @@ one row per live profile:
 | server | `server/proxy/proxy_client_removed.go` | The removal holders (`:172`, `:180`) |
 | server | `model/network_client_proxy_openvpn_model.go` | Settings (`:46`), the vault (`:151`, `:181`, `:223`, `:921`), the capability (`:286`, `:299`), create with a proxy (`:355`), new (`:533`), revoke (`:716`), what hosts read (`:774`, `:810`, `:860`), the list (`:872`) |
 | server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2586`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
-| server | `api/api.go:232`, `api/route_authz.go:174`, `api/route_idempotency.go:223`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
+| server | `api/api.go:232`, `api/route_authz.go:174`, `routeidempotency/routes.go`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
 | server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12246` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:47`); binaries require the full head 1049 (`db_runtime_migration_test.go`) |
 | server | `monitor/migration_proxy_client_openvpn_profile.go`, `monitor/migration_current_suffix.go:1213` | The migration's monitor contract: the table, its columns, keys and both indexes, last in the current suffix |
 | server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2782` | The proxy command's wiring; the trust's keygen |

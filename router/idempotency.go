@@ -366,10 +366,11 @@ func IdempotentHandler(route *Route, policy *IdempotencyPolicy) http.HandlerFunc
 	return idempotencyGate(policy, route.id, route.handler)
 }
 
-// Panics for a policy no route can serve: one without a store or scope, or
-// one that records in the handler's transaction on a store that has none.
+// Panics for a policy no route can serve: none at all, one without a store or
+// scope, or one that records in the handler's transaction on a store that has
+// none.
 func (self *IdempotencyPolicy) check(routeId string) {
-	if self.Store == nil || self.Scope < IdempotencyScopeCaller || IdempotencyScopeCallerOrRoute < self.Scope {
+	if self == nil || self.Store == nil || self.Scope < IdempotencyScopeCaller || IdempotencyScopeCallerOrRoute < self.Scope {
 		panic(fmt.Errorf("%s: an idempotency policy without a store or a scope", routeId))
 	}
 	if self.RecordsInTransaction && self.Store.runsUnrecorded() {

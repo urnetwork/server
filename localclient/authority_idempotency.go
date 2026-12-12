@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server/routeidempotency"
 	"github.com/urnetwork/server/router"
 )
 
@@ -26,27 +27,20 @@ import (
 // otherwise rides, which a local mint does not have; the registration bound
 // admits a mint before the record is read (AuthNetworkClient).
 
-// The api route's policy, routeIdempotencyByRoute's "POST /network/auth-client"
-// (api/route_idempotency.go), so a local mint's record is the one the route's
-// HTTP request has. A copy: importing the api would link every api handler
-// into the proxy and register the api process's own gauges there.
-// TestAuthorityMintRecordIsTheApiRoutes reads the route's policy from
-// api.Routes and fails when the two differ.
-func localAuthNetworkClientIdempotencyPolicy() *router.IdempotencyPolicy {
-	return &router.IdempotencyPolicy{
-		Store:              router.RedisIdempotencyStore(),
-		Scope:              router.IdempotencyScopeCaller,
-		FingerprintHeaders: router.X402FingerprintHeaders(),
-		Settings:           router.DefaultIdempotencySettings(),
-	}
-}
-
 // The route, as the api serves it, for its id: the record's key derives from
 // it, so a local mint and an HTTP request of one key name one record.
 var localAuthNetworkClientRoute = router.NewRoute(http.MethodPost, "/network/auth-client", runLocalIdempotentDispatch)
 
+// The api route's policy, read from the api's table of idempotent routes
+// (routeidempotency), so a local mint's record is the one the route's HTTP
+// request has. The table is a package of its own because importing the api
+// would link every api handler into the proxy and register the api process's
+// own gauges there. TestAuthorityMintRecordIsTheApiRoutes holds it to the
+// route api.Routes serves.
+var localAuthNetworkClientIdempotencyPolicy = routeidempotency.Policy(localAuthNetworkClientRoute)
+
 // The route's dispatch behind its record of keys.
-var localAuthNetworkClientGate = router.IdempotentHandler(localAuthNetworkClientRoute, localAuthNetworkClientIdempotencyPolicy())
+var localAuthNetworkClientGate = router.IdempotentHandler(localAuthNetworkClientRoute, localAuthNetworkClientIdempotencyPolicy)
 
 // Runs a keyed mint, already admitted, behind the route's gate. The request the
 // gate reads is the route's, with args as its body; a mint the gate does not

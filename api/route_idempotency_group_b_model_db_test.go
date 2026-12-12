@@ -3,11 +3,11 @@ package api
 // Integrity lives in the model, not the key (CODESTYLE.md, "Idempotent API
 // requests"): two identical requests of a group B route sent together, under
 // two different idempotency keys or none, leave every invariant intact, and
-// the second has the effect its route declares (route_idempotency.go). Where
-// the model decides under a database lock, each test parks the copies where
-// they wait on a lock the test holds, directly or behind the other copy, so
-// neither has seen the other's write when the lock ends: a check-then-act both
-// copies pass shows its duplicate. Where a limit is decided in Redis, or
+// the second has the effect its route declares (routeidempotency/routes.go).
+// Where the model decides under a database lock, each test parks the copies
+// where they wait on a lock the test holds, directly or behind the other copy,
+// so neither has seen the other's write when the lock ends: a check-then-act
+// both copies pass shows its duplicate. Where a limit is decided in Redis, or
 // behind a process lock, the copies start at once. These go through the real
 // router and use only the routes and the existing seams, so they also run
 // against the server before the change.
