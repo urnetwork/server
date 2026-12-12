@@ -12244,6 +12244,30 @@ var migrations = []any{
 	// running release never reads it. Apply before deploying the api and the
 	// proxy that read and write it; the nightly's migrate does.
 	newSqlMigration(proxyClientOpenVpnProfileSchemaSql),
+
+	// The verify trails and original transitions are kept 30 days
+	// (verify_retention_schema.go, owner 2026-12-12: "30 days"). Builds
+	// verify_original_request_trail CONCURRENTLY, so the retention's deletes
+	// of transitions find the request index rows that name them; an
+	// interrupted build is dropped and built again by the rerun. The running
+	// release neither reads nor needs it.
+	verifyOriginalRequestTrailIndexMigration,
+
+	// The verify trails by their create time, built CONCURRENTLY, which the
+	// retention reads its oldest trails by and the proof index reads its
+	// window by (verify_retention_schema.go). An interrupted build is dropped
+	// and built again by the rerun. The running release reads its window
+	// without it, as before.
+	verifyTrailCreateTimeIndexMigration,
+
+	// The guards that keep the verify trails, the original transitions and
+	// their request indexes append-only now admit the retention's deletes
+	// alone: a DELETE in a transaction that sets urnetwork.verify_retention,
+	// of a row older than 30 days; every UPDATE and TRUNCATE is still refused
+	// (verify_retention_schema.go). New triggers and one new function, under a
+	// five-second lock bound; no row is read or rewritten. The running release
+	// never deletes. Apply before deploying the taskworker that deletes.
+	newSqlMigration(verifyRetentionSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
