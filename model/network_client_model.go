@@ -389,6 +389,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	// a mint refused in the transaction (409 session_limit_reached, ...) is
 	// the route's answer, not a 500
 	defer recoverSessionRefusal(&authClientResult, &authClientError)
+	// so is a hosted proxy the cap refuses on its recount, after the
+	// transaction rolled back what it wrote (lockNetworkProxyClientLimitInTx)
+	defer recoverProxyClientLimitRefusal(&authClientResult, &authClientError)
 	mintCredential := clientSession.ByJwt.Renew()
 	probe := len(internalProbe) > 0 && internalProbe[0]
 	// a new hosted proxy has a session of its own whatever creates it; a
@@ -621,9 +624,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// (network_client_proxy_limit.go): the network's active proxies are
 		// capped and its proxy creates are rated per minute. The Embed row and
 		// this create's count are read before the tx, like the concurrent limit;
-		// the active proxies are counted inside it, under the network's cap
-		// lock. The create is counted once per call, so a retried tx does not
-		// count it again.
+		// the active proxies are counted inside it, and counted again under the
+		// network's cap lock once the proxy is written. The create is counted
+		// once per call, so a retried tx does not count it again.
 		proxyLimitOverride, proxyLimitOverridden := 0, false
 		var proxyCreateCount int64
 		proxyCreateCounted := false
@@ -828,6 +831,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				authClientResult = proxyClientCreateRateRefusal(isPro)
 				return
 			}
+			// the network's hosted proxy cap, 0 for none or for a client that is
+			// not a proxy; recounted below once the proxy is written
+			proxyLimit := 0
 			if authClient.ProxyConfig != nil {
 				// a Pro network that holds Pro (Founder) keeps the cap of the
 				// cutoff (network_founder_model.go), read in this tx: one key
@@ -836,22 +842,15 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				if isPro && !proxyLimitOverridden {
 					founderProxyLimit = networkFounderProxyLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, isPro)
 				}
-				proxyLimit := proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
+				proxyLimit = proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
 				if 0 < proxyLimit {
-					// the count and the proxy's insert below are one step:
-					// the network's cap lock is held to the end of the tx
-					lockNetworkProxyClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
-					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit))
+					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit), server.Id{})
 					if proxyClientLimitCountedHook != nil {
 						proxyClientLimitCountedHook(clientSession.ByJwt.NetworkId, activeProxyCount)
 					}
 					if proxyClientLimitReached(proxyLimit, activeProxyCount) {
 						authClientResult = &AuthNetworkClientResult{
-							Error: &AuthNetworkClientError{
-								ClientLimitExceeded: true,
-								UpgradeRequired:     !isPro,
-								Message:             proxyClientLimitMessage(proxyLimit, isPro),
-							},
+							Error: proxyClientLimitRefusal(proxyLimit, isPro),
 						}
 						return
 					}
@@ -1167,6 +1166,26 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					proxyClientOptions,
 				)
 				server.Raise(err)
+			}
+
+			// creates at the same time can each find room in the count above,
+			// so with its proxy written, a create counts the network's other
+			// active proxies again under the network's cap lock, held to the end
+			// of the tx (lockNetworkProxyClientLimitInTx). At the cap the
+			// refusal is raised, which rolls back what this create wrote.
+			if 0 < proxyLimit {
+				lockNetworkProxyClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
+				otherProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit), clientId)
+				if proxyClientLimitRecountedHook != nil {
+					proxyClientLimitRecountedHook(clientSession.ByJwt.NetworkId, otherProxyCount)
+				}
+				if proxyClientLimitReached(proxyLimit, otherProxyCount) {
+					proxyDeviceConfigJson = nil
+					proxyClient = nil
+					server.Raise(&proxyClientLimitRefusalError{
+						refusal: proxyClientLimitRefusal(proxyLimit, isPro),
+					})
+				}
 			}
 
 			// re-derive Pro from the source of truth rather than copying the caller's

@@ -1,20 +1,18 @@
 package model
 
 // Hosted proxy creates of one network at the same time. A create counted the
-// network's active proxies and then inserted its own, with nothing held per
-// network between the two, so creates that counted at the same time each found
-// room under the cap and each inserted: free networks (cap 1) held 2 hosted
-// proxies created in the same second (2026-12-11). A create now holds the
-// network's cap lock from its count to the end of its transaction
-// (lockNetworkProxyClientLimitInTx).
+// network's active proxies before it wrote anything, and nothing held per
+// network between that count and its insert, so creates that counted at the
+// same time each found room under the cap and each inserted: free networks
+// (cap 1) held 2 hosted proxies created in the same second (2026-12-11). Now a
+// create counts the network's other proxies again under the network's cap
+// lock once its own proxy is written, and is refused there, rolling back what
+// it wrote, when they already reach the cap (lockNetworkProxyClientLimitInTx).
 //
-// The tests force the interleaving. A hook parks each create of the network
-// once it has counted, before it writes anything, and the creates go on only
-// once every one of them is held: parked after its count, or waiting for the
-// network's cap lock, which pg_locks shows. Neither can move while the gate is
-// closed, since a parked create holds the lock the others wait for. Before the
-// lock, every create counted while the others were parked, so all of them
-// counted the same proxies and all of them inserted.
+// The tests force the interleaving with the count hooks. The creates are held
+// after their first count until every one of them has counted, so all of them
+// count the same proxies, the race the recount must close. Before the
+// recount, every one of them was created.
 
 import (
 	"context"
@@ -31,38 +29,42 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The free cap's refusal, word for word as before the lock.
+// The free cap's refusal, word for word as before the recount.
 var testFreeProxyCapRefusal = AuthNetworkClientError{
 	ClientLimitExceeded: true,
 	UpgradeRequired:     true,
 	Message:             "Your plan's limit of 1 active proxy is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another, or upgrade to UR Pro for more.",
 }
 
-// The Pro cap's refusal, word for word as before the lock: no upgrade lifts it.
+// The Pro cap's refusal, word for word as before the recount: no upgrade lifts
+// it.
 var testProProxyCapRefusal = AuthNetworkClientError{
 	ClientLimitExceeded: true,
 	UpgradeRequired:     false,
 	Message:             "Your plan's limit of 20 active proxies is reached. Remove proxies you no longer use at https://ur.io/app/proxies to create another.",
 }
 
-// Holds the creates of one network between their count and their insert until
-// it opens. Safe for concurrent use.
+// Holds the creates of one network after their first count until it opens,
+// and records their counts and recounts. Safe for concurrent use.
 type testProxyCreateGate struct {
 	ctx       context.Context
 	networkId server.Id
 	release   chan struct{}
 	open      func()
-	// when set, the first create to count fails with it once the gate opens,
-	// before it writes anything
+	// one value for each create held after its count
+	parked chan struct{}
+	// when set, the first create to recount fails with it there, before the
+	// recount can refuse it
 	failFirst error
 
 	stateLock sync.Mutex
-	// the active proxies each create counted, in the order they counted
+	// the active proxies each create counted first, in order
 	counts []int
-	// what the creates did, in order
+	// the other active proxies each create counted again under the cap lock,
+	// in order
+	recounts []int
+	// what the creates did under the cap lock, in order
 	events []string
-	// the creates parked now
-	parked int
 }
 
 func newTestProxyCreateGate(ctx context.Context, networkId server.Id, failFirst error) *testProxyCreateGate {
@@ -72,33 +74,50 @@ func newTestProxyCreateGate(ctx context.Context, networkId server.Id, failFirst 
 		networkId: networkId,
 		release:   release,
 		open:      sync.OnceFunc(func() { close(release) }),
+		parked:    make(chan struct{}, 64),
 		failFirst: failFirst,
 	}
 }
 
-// The counted hook (Testing_SetProxyClientLimitCountedHook). A create of
-// another network goes on at once.
+// Sets the gate's hooks, and returns a function that restores them.
+func (self *testProxyCreateGate) hook() func() {
+	return Testing_SetProxyClientLimitHooks(self.counted, self.recounted)
+}
+
+// The counted hook: holds a create of the gate's network until the gate opens.
+// A create of another network, or one after the gate opened, goes on at once.
 func (self *testProxyCreateGate) counted(networkId server.Id, activeProxyCount int) {
 	if networkId != self.networkId {
 		return
 	}
-	first := func() bool {
+	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.counts = append(self.counts, activeProxyCount)
-		self.events = append(self.events, fmt.Sprintf("counted %d", activeProxyCount))
-		self.parked += 1
-		return len(self.counts) == 1
 	}()
+	select {
+	case <-self.release:
+		return
+	default:
+	}
+	self.parked <- struct{}{}
 	select {
 	case <-self.release:
 	case <-self.ctx.Done():
 	}
+}
+
+// The recounted hook, which runs under the network's cap lock.
+func (self *testProxyCreateGate) recounted(networkId server.Id, otherProxyCount int) {
+	if networkId != self.networkId {
+		return
+	}
 	fail := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.parked -= 1
-		if first && self.failFirst != nil {
+		self.recounts = append(self.recounts, otherProxyCount)
+		self.events = append(self.events, fmt.Sprintf("recounted %d", otherProxyCount))
+		if self.failFirst != nil && len(self.recounts) == 1 {
 			self.events = append(self.events, "failed")
 			return true
 		}
@@ -106,77 +125,28 @@ func (self *testProxyCreateGate) counted(networkId server.Id, activeProxyCount i
 	}()
 	if fail {
 		// the create's transaction rolls back, as on any error between its
-		// count and its insert
+		// recount and its commit
 		panic(self.failFirst)
 	}
 }
 
-func (self *testProxyCreateGate) countsSoFar() []int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.counts)
-}
-
-func (self *testProxyCreateGate) eventsSoFar() []string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.events)
-}
-
-// Waits until `creates` creates of the network are held: parked after their
-// count, or waiting for the network's cap lock. While the gate is closed
-// neither number falls, so the sum reaches `creates` only once all are held.
-// The context's deadline bounds a failed run; it is not part of the proof.
-func (self *testProxyCreateGate) waitHeld(creates int) error {
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for {
-		parked := func() int {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			return self.parked
-		}()
-		waiting, err := testProxyCapLockWaiters(self.ctx, self.networkId)
-		if err != nil {
-			return err
-		}
-		if parked+waiting == creates {
-			return nil
-		}
+// Waits until `creates` creates are held after their first count. The
+// context's deadline bounds a failed run; it is not part of the proof.
+func (self *testProxyCreateGate) waitParked(creates int) error {
+	for parked := 0; parked < creates; parked += 1 {
 		select {
+		case <-self.parked:
 		case <-self.ctx.Done():
-			return fmt.Errorf("%d of %d creates held (%d parked after their count, %d waiting for the cap lock): %w", parked+waiting, creates, parked, waiting, self.ctx.Err())
-		case <-ticker.C:
+			return fmt.Errorf("%d of %d creates held after their count: %w", parked, creates, self.ctx.Err())
 		}
 	}
+	return nil
 }
 
-// The sessions of this database that wait for the network's cap lock. An
-// advisory lock's bigint key shows as classid (its high 32 bits) and objid
-// (its low 32 bits), with objsubid 1.
-func testProxyCapLockWaiters(ctx context.Context, networkId server.Id) (waiting int, returnErr error) {
-	server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(
-				ctx,
-				`
-					SELECT count(*)
-					FROM pg_locks
-					WHERE
-						locktype = 'advisory' AND
-						NOT granted AND
-						database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND
-						classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295) AND
-						objid::bigint = (hashtextextended($1, 0) & 4294967295) AND
-						objsubid = 1
-				`,
-				proxyClientLimitLockKey(networkId),
-			).Scan(&waiting))
-		})
-	}, func(err error) {
-		returnErr = fmt.Errorf("read the cap lock's waiters: %w", err)
-	})
-	return
+func (self *testProxyCreateGate) countsSoFar() (counts []int, recounts []int, events []string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.counts), slices.Clone(self.recounts), slices.Clone(self.events)
 }
 
 type testProxyCreateOutcome struct {
@@ -238,6 +208,27 @@ func testAwaitProxyCreates(ctx context.Context, dones ...<-chan testProxyCreateO
 	return outcomes
 }
 
+// Starts `creates` creates at once, holds each after its first count until all
+// have counted, then lets them go on, and returns their outcomes. Every other
+// create is derived from sourceClientId when it is set.
+func testRaceProxyCreates(t testing.TB, gate *testProxyCreateGate, userSession *session.ClientSession, sourceClientId *server.Id, creates int) []testProxyCreateOutcome {
+	dones := []<-chan testProxyCreateOutcome{}
+	for i := range creates {
+		var createSourceClientId *server.Id
+		if i%2 == 1 {
+			createSourceClientId = sourceClientId
+		}
+		dones = append(dones, testStartProxyCreate(gate.ctx, userSession, createSourceClientId))
+	}
+	parkedErr := gate.waitParked(creates)
+	gate.open()
+	outcomes := testAwaitProxyCreates(gate.ctx, dones...)
+	if parkedErr != nil {
+		t.Fatal(parkedErr)
+	}
+	return outcomes
+}
+
 // The created proxies among the outcomes. Every other outcome must be the
 // cap's refusal, word for word, with nothing created.
 func testCreatedProxies(t testing.TB, outcomes []testProxyCreateOutcome, refusal AuthNetworkClientError) (created []*AuthNetworkClientResult, refused int) {
@@ -272,21 +263,46 @@ func testAssertProxyCapRefusal(t testing.TB, result *AuthNetworkClientResult, re
 	connect.AssertEqual(t, result.ByClientJwt == nil, true)
 }
 
-// Every client row of the network, active or not.
-func testNetworkClientRowCount(ctx context.Context, networkId server.Id) (count int) {
+// The network's rows a create writes, active or not: its clients, its devices,
+// and the proxy clients of its clients.
+func testNetworkCreateRowCounts(ctx context.Context, networkId server.Id) (clients int, devices int, proxies int) {
 	server.Db(ctx, func(conn server.PgConn) {
 		server.Raise(conn.QueryRow(
 			ctx,
-			`SELECT count(*) FROM network_client WHERE network_id = $1`,
+			`
+				SELECT
+					(SELECT count(*) FROM network_client WHERE network_id = $1),
+					(SELECT count(*) FROM device WHERE network_id = $1),
+					(
+						SELECT count(*)
+						FROM proxy_client
+						INNER JOIN network_client ON network_client.client_id = proxy_client.client_id
+						WHERE network_client.network_id = $1
+					)
+			`,
 			networkId,
-		).Scan(&count))
+		).Scan(&clients, &devices, &proxies))
 	})
 	return
 }
 
+// A client of the network that is not a proxy, to derive proxies from. Its
+// device has the spec and name the proxies send, so a derived create does not
+// rewrite the device row, which would hold each derived create on the one
+// before it.
+func testProxySourceClient(t testing.TB, userSession *session.ClientSession) server.Id {
+	result, err := AuthNetworkClient(
+		&AuthNetworkClientArgs{Description: "proxy", DeviceSpec: "proxy"},
+		userSession,
+	)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, result.Error == nil, true)
+	return *result.ClientId
+}
+
 // Each held create keeps its transaction's pooled connection, beside the
-// test's own reads. A pool smaller than that would hold a create before its
-// transaction, where the gate never sees it.
+// test's own reads. A smaller pool would hold a create before it counts, where
+// the gate never sees it.
 func testRequireProxyCreatePool(t testing.TB, connections int) {
 	stat, ok := server.DbPoolAcquireStats()
 	if !ok || stat.MaxConns < int32(connections) {
@@ -295,13 +311,12 @@ func testRequireProxyCreatePool(t testing.TB, connections int) {
 }
 
 // 6 creates of a free network at once, half top-level and half derived from
-// one of its clients: 1 is created, and the other 5 get the free cap's
-// refusal and write nothing. Each counted once the create ahead of it had
-// ended, the first 0 and every later one 1. A create at the cap after them,
-// top-level or derived, gets the same refusal as before the lock. The lock is
-// the network's own: another network creates a proxy while these are held.
-// Before the lock, all 6 counted 0 while the others were held between their
-// count and their insert, and all 6 were created.
+// one of its clients, each held after its first count until all 6 have
+// counted 0: 1 is created, and the other 5 are refused on their recount with
+// the free cap's refusal, and roll back every row they wrote. Under the cap
+// lock the first recount found no other proxy and each later one found the
+// first. A create at the cap after them, top-level or derived, gets the same
+// refusal from the first count. Before the recount, all 6 were created.
 func TestAuthNetworkClientConcurrentFreeProxyCreatesHoldTheCapOfOne(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
@@ -310,64 +325,48 @@ func TestAuthNetworkClientConcurrentFreeProxyCreatesHoldTheCapOfOne(t *testing.T
 		defer cancel()
 		networkId, userSession := testProxyLimitNetwork(ctx)
 		connect.AssertEqual(t, IsProFresh(ctx, &networkId), false)
-		device := testAuthDeviceClient(t, userSession)
-		connect.AssertEqual(t, device.Error == nil, true)
-		otherNetworkId, otherSession := testProxyLimitNetwork(ctx)
-		clientRows := testNetworkClientRowCount(ctx, networkId)
+		sourceClientId := testProxySourceClient(t, userSession)
+		clients, devices, proxies := testNetworkCreateRowCounts(ctx, networkId)
 
 		const creates = 6
-		testRequireProxyCreatePool(t, creates+2)
+		testRequireProxyCreatePool(t, creates+1)
 		gate := newTestProxyCreateGate(ctx, networkId, nil)
-		defer Testing_SetProxyClientLimitCountedHook(gate.counted)()
+		defer gate.hook()()
 		defer gate.open()
-		dones := []<-chan testProxyCreateOutcome{}
-		for i := range creates {
-			var sourceClientId *server.Id
-			if i%2 == 1 {
-				sourceClientId = device.ClientId
-			}
-			dones = append(dones, testStartProxyCreate(ctx, userSession, sourceClientId))
-		}
-		heldErr := gate.waitHeld(creates)
-		var other testProxyCreateOutcome
-		if heldErr == nil {
-			other = testAwaitProxyCreates(ctx, testStartProxyCreate(ctx, otherSession, nil))[0]
-		}
-		gate.open()
-		outcomes := testAwaitProxyCreates(ctx, dones...)
-		if heldErr != nil {
-			t.Fatal(heldErr)
-		}
-
-		if other.err != nil || other.result.Error != nil {
-			t.Fatalf("another network's create while this network's creates were held: %v %+v", other.err, other.result)
-		}
-		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, otherNetworkId), 1)
+		outcomes := testRaceProxyCreates(t, gate, userSession, &sourceClientId, creates)
 
 		created, refused := testCreatedProxies(t, outcomes, testFreeProxyCapRefusal)
 		active := testNetworkActiveProxyCount(ctx, networkId)
-		counts := gate.countsSoFar()
+		counts, recounts, _ := gate.countsSoFar()
 		if len(created) != 1 || active != 1 {
-			t.Fatalf("%d creates at once were %d created, %d active, under the free cap of 1; they counted %v: each counted while the others were between their count and their insert", creates, len(created), active, counts)
+			t.Fatalf("%d creates that each counted %v were %d created, %d active, under the free cap of 1; recounts under the cap lock %v", creates, counts, len(created), active, recounts)
 		}
 		connect.AssertEqual(t, refused, creates-1)
-		connect.AssertEqual(t, counts, []int{0, 1, 1, 1, 1, 1})
-		// the refused creates wrote no client
-		connect.AssertEqual(t, testNetworkClientRowCount(ctx, networkId), clientRows+1)
+		connect.AssertEqual(t, counts, []int{0, 0, 0, 0, 0, 0})
+		connect.AssertEqual(t, recounts, []int{0, 1, 1, 1, 1, 1})
+		// the refused creates rolled back their clients, devices and proxies
+		createdDevices := 0
+		if testNetworkClientSourceClientId(ctx, *created[0].ClientId) == nil {
+			createdDevices = 1
+		}
+		afterClients, afterDevices, afterProxies := testNetworkCreateRowCounts(ctx, networkId)
+		connect.AssertEqual(t, afterClients, clients+1)
+		connect.AssertEqual(t, afterDevices, devices+createdDevices)
+		connect.AssertEqual(t, afterProxies, proxies+1)
 
 		testAssertProxyCapRefusal(t, testAuthProxyClient(t, userSession), testFreeProxyCapRefusal)
-		testAssertProxyCapRefusal(t, testAuthDerivedClient(t, userSession, *device.ClientId, true), testFreeProxyCapRefusal)
+		testAssertProxyCapRefusal(t, testAuthDerivedClient(t, userSession, sourceClientId, true), testFreeProxyCapRefusal)
 		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, networkId), 1)
 	})
 }
 
-// A Pro network 2 below its cap of 20 gets 6 creates at once: 2 are created,
-// so it holds 20 and never more, and the other 4 get the Pro cap's refusal,
-// with no upgrade offered. A create at the cap after them gets the same
-// refusal as before the lock. The network starts near its cap so that the
-// creates the cap admits, which hold the lock one after another for a whole
-// create each, stay few: every wait is bounded by the lock timeout. Before the
-// lock, all 6 counted 18 and were created, 24 in all.
+// A Pro network 2 below its cap of 20 gets 6 creates at once, each held after
+// its first count until all 6 have counted 18: 2 are created, so it holds 20
+// and never more, and the other 4 are refused on their recount with the Pro
+// cap's refusal, with no upgrade offered. Under the cap lock the recounts
+// found 18, 19, and then 20. A create at the cap after them gets the same
+// refusal from the first count. Before the recount, all 6 were created, 24 in
+// all.
 func TestAuthNetworkClientConcurrentProProxyCreatesNeverPassTheCapOfTwenty(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
@@ -380,89 +379,79 @@ func TestAuthNetworkClientConcurrentProProxyCreatesNeverPassTheCapOfTwenty(t *te
 			connect.AssertEqual(t, testAuthProxyClient(t, userSession).Error == nil, true)
 		}
 		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, networkId), 18)
-		clientRows := testNetworkClientRowCount(ctx, networkId)
+		clients, _, proxies := testNetworkCreateRowCounts(ctx, networkId)
 
 		const creates = 6
 		testRequireProxyCreatePool(t, creates+1)
 		gate := newTestProxyCreateGate(ctx, networkId, nil)
-		defer Testing_SetProxyClientLimitCountedHook(gate.counted)()
+		defer gate.hook()()
 		defer gate.open()
-		dones := []<-chan testProxyCreateOutcome{}
-		for range creates {
-			dones = append(dones, testStartProxyCreate(ctx, userSession, nil))
-		}
-		heldErr := gate.waitHeld(creates)
-		gate.open()
-		outcomes := testAwaitProxyCreates(ctx, dones...)
-		if heldErr != nil {
-			t.Fatal(heldErr)
-		}
+		outcomes := testRaceProxyCreates(t, gate, userSession, nil, creates)
 
 		created, refused := testCreatedProxies(t, outcomes, testProProxyCapRefusal)
 		active := testNetworkActiveProxyCount(ctx, networkId)
-		counts := gate.countsSoFar()
+		counts, recounts, _ := gate.countsSoFar()
 		if len(created) != 2 || active != 20 {
-			t.Fatalf("%d creates at once with 18 held were %d created, %d active, under the Pro cap of 20; they counted %v: each counted while the others were between their count and their insert", creates, len(created), active, counts)
+			t.Fatalf("%d creates that each counted %v were %d created, %d active, under the Pro cap of 20; recounts under the cap lock %v", creates, counts, len(created), active, recounts)
 		}
 		connect.AssertEqual(t, refused, creates-2)
-		connect.AssertEqual(t, counts, []int{18, 19, 20, 20, 20, 20})
-		connect.AssertEqual(t, testNetworkClientRowCount(ctx, networkId), clientRows+2)
+		connect.AssertEqual(t, counts, []int{18, 18, 18, 18, 18, 18})
+		connect.AssertEqual(t, recounts, []int{18, 19, 20, 20, 20, 20})
+		afterClients, _, afterProxies := testNetworkCreateRowCounts(ctx, networkId)
+		connect.AssertEqual(t, afterClients, clients+2)
+		connect.AssertEqual(t, afterProxies, proxies+2)
 
 		testAssertProxyCapRefusal(t, testAuthProxyClient(t, userSession), testProProxyCapRefusal)
 		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, networkId), 20)
 	})
 }
 
-// A create that fails between its count and its insert rolls back, and the cap
-// lock ends with its transaction: the create waiting behind it then counts the
-// network without the failed create's proxy, and is created rather than
-// refused. A create at the cap after them gets the free cap's refusal. Before
-// the lock, the second create counted while the first was still between its
-// count and its insert.
-func TestAuthNetworkClientProxyCreateFailingAfterItsCountLeavesTheCapToTheNext(t *testing.T) {
+// Two creates of a free network at once, each held after its first count
+// until both have counted 0. The first to recount under the cap lock fails
+// there, before it commits: its transaction rolls back what it wrote, and the
+// cap lock ends with it. The other then recounts without the failed create's
+// proxy, finds none, and is created rather than refused. A create at the cap
+// after them gets the free cap's refusal. Before the recount, both were
+// created.
+func TestAuthNetworkClientProxyCreateFailingAfterItsRecountLeavesTheCapToTheNext(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
 		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		networkId, userSession := testProxyLimitNetwork(ctx)
-		clientRows := testNetworkClientRowCount(ctx, networkId)
+		clients, devices, proxies := testNetworkCreateRowCounts(ctx, networkId)
 
-		testRequireProxyCreatePool(t, 3)
-		failure := errors.New("synthetic failure between the count and the insert")
+		const creates = 2
+		testRequireProxyCreatePool(t, creates+1)
+		failure := errors.New("synthetic failure between the recount and the commit")
 		gate := newTestProxyCreateGate(ctx, networkId, failure)
-		defer Testing_SetProxyClientLimitCountedHook(gate.counted)()
+		defer gate.hook()()
 		defer gate.open()
-		firstDone := testStartProxyCreate(ctx, userSession, nil)
-		heldErr := gate.waitHeld(1)
-		var secondDone <-chan testProxyCreateOutcome
-		if heldErr == nil {
-			secondDone = testStartProxyCreate(ctx, userSession, nil)
-			heldErr = gate.waitHeld(2)
-		}
-		gate.open()
-		first := testAwaitProxyCreates(ctx, firstDone)[0]
-		var second testProxyCreateOutcome
-		if secondDone != nil {
-			second = testAwaitProxyCreates(ctx, secondDone)[0]
-		}
-		if heldErr != nil {
-			t.Fatal(heldErr)
-		}
+		outcomes := testRaceProxyCreates(t, gate, userSession, nil, creates)
 
-		if !errors.Is(first.err, failure) {
-			t.Fatalf("the first create: %v %+v; want the synthetic failure", first.err, first.result)
+		failed, created := 0, 0
+		for i, outcome := range outcomes {
+			switch {
+			case errors.Is(outcome.err, failure):
+				failed += 1
+			case outcome.err == nil && outcome.result.Error == nil:
+				created += 1
+			default:
+				t.Fatalf("create %d: %v %+v; want the synthetic failure or a proxy", i, outcome.err, outcome.result)
+			}
 		}
-		if events := gate.eventsSoFar(); !slices.Equal(events, []string{"counted 0", "failed", "counted 0"}) {
-			t.Fatalf("the creates went %v; want the second to count only once the first had failed", events)
+		active := testNetworkActiveProxyCount(ctx, networkId)
+		_, _, events := gate.countsSoFar()
+		if failed != 1 || created != 1 || active != 1 {
+			t.Fatalf("%d creates at once were %d failed and %d created, %d active, under the free cap of 1; under the cap lock they went %v", creates, failed, created, active, events)
 		}
-		connect.AssertEqual(t, second.err, nil)
-		if second.result.Error != nil {
-			t.Fatalf("the second create was refused %+v; want it created", *second.result.Error)
-		}
-		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, networkId), 1)
-		// the failed create wrote nothing
-		connect.AssertEqual(t, testNetworkClientRowCount(ctx, networkId), clientRows+1)
+		connect.AssertEqual(t, events, []string{"recounted 0", "failed", "recounted 0"})
+		// the failed create rolled back its client, device and proxy
+		afterClients, afterDevices, afterProxies := testNetworkCreateRowCounts(ctx, networkId)
+		connect.AssertEqual(t, afterClients, clients+1)
+		connect.AssertEqual(t, afterDevices, devices+1)
+		connect.AssertEqual(t, afterProxies, proxies+1)
 
 		testAssertProxyCapRefusal(t, testAuthProxyClient(t, userSession), testFreeProxyCapRefusal)
 		connect.AssertEqual(t, testNetworkActiveProxyCount(ctx, networkId), 1)
