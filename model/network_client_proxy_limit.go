@@ -24,7 +24,10 @@ import (
 // they do not wait for enforce_concurrent_clients, which turns the rest of the
 // client limits on with the app release. Only a new proxy is refused. A
 // network's existing proxies keep working, those over a lowered cap too, and
-// the network creates again once it holds fewer than its cap.
+// the network creates again once it holds fewer than its cap. A create counts
+// the network's proxies and inserts its own under the network's cap lock
+// (lockNetworkProxyClientLimitInTx), so creates at the same time cannot each
+// find the same room.
 //
 // Why: on 2026-11-04/05 the two proxy hosts ran at 99.6% CPU with 91,000
 // installed hosted devices. Every live hosted proxy is a device on a proxy
@@ -218,6 +221,62 @@ func countNetworkRecentProxyClientsInTx(ctx context.Context, tx server.PgTx, net
 		proxyClientLimitScanBudget,
 	).Scan(&count))
 	return
+}
+
+// Holds the network's cap lock to the end of a hosted proxy create's
+// transaction, so its count of the network's active proxies and the insert of
+// its own are one step: a create of the same network counts only once the one
+// holding the lock has committed or rolled back, and then sees its proxy.
+// Without it, creates that counted at the same time each found room under the
+// cap and each inserted (2026-12-11: free networks, cap 1, held 2 hosted
+// proxies created in the same second).
+//
+// A transaction advisory lock on the network's own key, taken only here, by
+// hosted proxy creates. Lock order: a create takes it after the session
+// lifecycle lock (shared) and its prober shard row (FOR SHARE), and before
+// every row it writes, its source client's FOR KEY SHARE and its session's
+// association. Revocation and prober drain take those first two in
+// conflicting modes before anything else, and never take this lock. Client
+// removal and provide writes lock network_client and provide_key rows, and
+// never take it either. A create that waits for it holds only shared locks
+// that no holder asks for in a conflicting mode, so it adds no cycle. A
+// holder can wait for a removal of its source client; the network's other
+// creates then wait behind it, each for at most the transaction's lock
+// timeout (server.PgLockTimeout). The create rate keeps the queue short.
+//
+// The count reads the network after the lock is granted only because the
+// transaction is read committed: each statement reads what committed before
+// it began. Under repeatable read the count would read the snapshot taken
+// before the wait.
+func lockNetworkProxyClientLimitInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		proxyClientLimitLockKey(networkId),
+	))
+}
+
+// The text of the network's cap lock key, which hashtextextended hashes into
+// the advisory lock's bigint.
+func proxyClientLimitLockKey(networkId server.Id) string {
+	return "network-client-proxy-limit/v1:" + networkId.String()
+}
+
+// Set only by tests (Testing_SetProxyClientLimitCountedHook). A hosted proxy
+// create runs it in its transaction once it has counted the network's active
+// proxies under the cap lock, before the cap refuses it and before it writes
+// any row.
+var proxyClientLimitCountedHook func(networkId server.Id, activeProxyCount int)
+
+// Sets the hook a hosted proxy create runs between its count and its insert,
+// and returns a function that restores it. Tests that use it must not run in
+// parallel.
+func Testing_SetProxyClientLimitCountedHook(hook func(networkId server.Id, activeProxyCount int)) func() {
+	prev := proxyClientLimitCountedHook
+	proxyClientLimitCountedHook = hook
+	return func() {
+		proxyClientLimitCountedHook = prev
+	}
 }
 
 // The ur.io page that lists a network's hosted proxies and removes them. The

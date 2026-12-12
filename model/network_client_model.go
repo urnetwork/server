@@ -621,8 +621,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// (network_client_proxy_limit.go): the network's active proxies are
 		// capped and its proxy creates are rated per minute. The Embed row and
 		// this create's count are read before the tx, like the concurrent limit;
-		// the active proxies are counted inside it. The create is counted once
-		// per call, so a retried tx does not count it again.
+		// the active proxies are counted inside it, under the network's cap
+		// lock. The create is counted once per call, so a retried tx does not
+		// count it again.
 		proxyLimitOverride, proxyLimitOverridden := 0, false
 		var proxyCreateCount int64
 		proxyCreateCounted := false
@@ -837,7 +838,13 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				}
 				proxyLimit := proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
 				if 0 < proxyLimit {
+					// the count and the proxy's insert below are one step:
+					// the network's cap lock is held to the end of the tx
+					lockNetworkProxyClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
 					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit))
+					if proxyClientLimitCountedHook != nil {
+						proxyClientLimitCountedHook(clientSession.ByJwt.NetworkId, activeProxyCount)
+					}
 					if proxyClientLimitReached(proxyLimit, activeProxyCount) {
 						authClientResult = &AuthNetworkClientResult{
 							Error: &AuthNetworkClientError{
