@@ -1230,6 +1230,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Top 200 claim's members without a prefix hash, versioned by its
 		// position
 		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
+		// registration v2's head columns and guards, which supersede the key
+		// history floor at 7 days, versioned by its position
+		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},
 	))
 })
 

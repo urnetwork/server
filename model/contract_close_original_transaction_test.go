@@ -58,7 +58,7 @@ func TestContractCloseOriginalHistoryUsesCallerTransactionWithoutSavepoint(t *te
 	env.Run(t, func(t testing.TB) {
 		f, input, previous, _ := originalCloseAvailabilityFixture(t)
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{71}, 32))
-		next := previous.Registration
+		next := protocol.ClientKeyRegistration(previous.Registration)
 		next.Generation++
 		var err error
 		next.PreviousHash, err = previous.Registration.ContentHash()
@@ -67,7 +67,8 @@ func TestContractCloseOriginalHistoryUsesCallerTransactionWithoutSavepoint(t *te
 		next.EffectiveBoundary.Block++
 		next.EffectiveBoundary.Hash[0]++
 		server.Raise(protocol.SignClientKeyRegistration(&next, input.RootKey))
-		server.Raise(next.Follows(&previous.Registration))
+		priorV1 := protocol.ClientKeyRegistration(previous.Registration)
+		server.Raise(next.Follows(&priorV1))
 		registration, err := next.Bytes()
 		server.Raise(err)
 		hash := sha256.Sum256(registration)

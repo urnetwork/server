@@ -12324,6 +12324,13 @@ var migrations = []any{
 	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
 	// retention does from two days after this migration.
 	newSqlMigration(snFleetAutoPrefixSql),
+
+	// Registration v2 (db_client_key_registration_v2.go): two nullable
+	// columns on st_client_key_head, a catalog change under a five-second lock
+	// bound, and the head and history guards replaced. Nothing existing is
+	// rewritten. The release that ships with it reads and writes the columns,
+	// so apply it before that deploy; the nightly's migrate does.
+	newSqlMigration(clientKeyRegistrationV2SchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

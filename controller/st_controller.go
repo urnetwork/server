@@ -221,6 +221,18 @@ type StConfig struct {
 	// CtfConfigError says why st.yml's ctf block was refused. A refused block
 	// turns capture the flag off, never the st subsystem.
 	CtfConfigError string
+	// Registration v2 (st_client_key_registration_v2.go): a registration whose
+	// effective boundary's epoch is at least this is v2, the re-issue steps
+	// every live v1 head to v2, and the history route serves v2 from each
+	// step. 0 is off. A client already on v2 stays on v2 either way.
+	ClientKeyRegistrationV2FromEpoch uint64
+	// The v1 purge deletes the v1 generations of histories stepped to v2 at
+	// least 22 days earlier. Off unless set, and only with the epoch above.
+	ClientKeyRegistrationV1Purge bool
+	// ClientKeyRegistrationV2ConfigError says why st.yml's registration v2 keys
+	// were refused. Refused keys turn registration v2 off, never the st
+	// subsystem.
+	ClientKeyRegistrationV2ConfigError string
 }
 
 // DeploymentKey is the exact chain/coordinator identity used to namespace
@@ -316,6 +328,9 @@ type stVaultFile struct {
 	PayoutHolds yaml.Node `yaml:"payout_holds"`
 	// The capture the flag block stays raw for the same reason (stCtfSelect).
 	Ctf yaml.Node `yaml:"ctf"`
+	// Registration v2's keys stay raw too (stClientKeyRegistrationV2Select).
+	ClientKeyRegistrationV2FromEpoch yaml.Node `yaml:"client_key_registration_v2_from_epoch"`
+	ClientKeyRegistrationV1Purge     yaml.Node `yaml:"client_key_registration_v1_purge"`
 
 	TestnetEnabled                bool                           `yaml:"testnet-enabled"`
 	TestnetAttemptUploadBudget    model.StAttemptUploadBudget    `yaml:"testnet-attempt-upload"`
@@ -357,6 +372,10 @@ type stVaultFile struct {
 	TestnetExtenderPool           yaml.Node                      `yaml:"testnet-extender-pool"`
 	TestnetPayoutHolds            yaml.Node                      `yaml:"testnet-payout-holds"`
 	TestnetCtf                    yaml.Node                      `yaml:"testnet-ctf"`
+
+	// registration v2's keys (stClientKeyRegistrationV2Select)
+	TestnetClientKeyRegistrationV2FromEpoch yaml.Node `yaml:"testnet-client-key-registration-v2-from-epoch"`
+	TestnetClientKeyRegistrationV1Purge     yaml.Node `yaml:"testnet-client-key-registration-v1-purge"`
 }
 
 // stConfigFromVault lazily loads `st.yml`. Unlike verify.yml the resource is
@@ -435,6 +454,7 @@ type stSelectedConfig struct {
 	V1SweepEpoch, V1SweepRecoveryEpochs                                                                            yaml.Node
 	Amendments, ExtenderPool, PayoutHolds                                                                          yaml.Node
 	Ctf                                                                                                            yaml.Node
+	ClientKeyRegistrationV2FromEpoch, ClientKeyRegistrationV1Purge                                                 yaml.Node
 }
 
 func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
@@ -467,6 +487,9 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			ExtenderPool:          f.TestnetExtenderPool,
 			PayoutHolds:           f.TestnetPayoutHolds,
 			Ctf:                   f.TestnetCtf,
+
+			ClientKeyRegistrationV2FromEpoch: f.TestnetClientKeyRegistrationV2FromEpoch,
+			ClientKeyRegistrationV1Purge:     f.TestnetClientKeyRegistrationV1Purge,
 		}, nil
 	case stconn.ProfileMainnet:
 		return stSelectedConfig{
@@ -494,6 +517,9 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			ExtenderPool:          f.ExtenderPool,
 			PayoutHolds:           f.PayoutHolds,
 			Ctf:                   f.Ctf,
+
+			ClientKeyRegistrationV2FromEpoch: f.ClientKeyRegistrationV2FromEpoch,
+			ClientKeyRegistrationV1Purge:     f.ClientKeyRegistrationV1Purge,
 		}, nil
 	default:
 		return stSelectedConfig{}, fmt.Errorf("st.yml unknown profile %q", profile)
@@ -590,8 +616,10 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 	// A refused sweep configuration disables only the sweep; settlement,
 	// v2 included, keeps running.
 	stV1SweepSelect(cfg, profile, &s.V1SweepEpoch, &s.V1SweepRecoveryEpochs)
-	// Likewise a refused capture the flag block turns only capture the flag off.
+	// Likewise a refused capture the flag block turns only capture the flag off,
+	// and refused registration v2 keys only registration v2.
 	stCtfSelect(cfg, profile, &s.Ctf)
+	stClientKeyRegistrationV2Select(cfg, profile, &s.ClientKeyRegistrationV2FromEpoch, &s.ClientKeyRegistrationV1Purge)
 	if cfg.GenesisHash, err = stParseHex32(s.GenesisHash); err != nil {
 		return nil, fmt.Errorf("st.yml genesis_hash: %w", err)
 	}

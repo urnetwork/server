@@ -151,6 +151,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.SweepProxyExits), schedule: work.ScheduleSweepProxyExits},
 		{target: task.NewTaskTarget(work.RetryHeldProxyExits), schedule: work.ScheduleRetryHeldProxyExits},
 		{target: task.NewTaskTarget(work.RemoveGoneStClientKeyHistory), schedule: work.ScheduleRemoveGoneStClientKeyHistory},
+		{target: task.NewTaskTarget(work.ReissueStClientKeyHistoryV2), schedule: work.ScheduleReissueStClientKeyHistoryV2},
+		{target: task.NewTaskTarget(work.PurgeStClientKeyHistoryV1), schedule: work.SchedulePurgeStClientKeyHistoryV1},
 		{target: task.NewTaskTarget(work.RemoveExpiredSessionState), schedule: work.ScheduleRemoveExpiredSessionState},
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
 		// the durable idempotency records, wherever the api writes them

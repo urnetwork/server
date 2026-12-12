@@ -146,6 +146,10 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleSweepProxyExits(clientSession, tx)
 		work.ScheduleRetryHeldProxyExits(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
+		// registration v2's re-issue and v1 purge, idle while st.yml keeps
+		// them off (controller/st_client_key_registration_v2.go)
+		work.ScheduleReissueStClientKeyHistoryV2(clientSession, tx)
+		work.SchedulePurgeStClientKeyHistoryV1(clientSession, tx)
 		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
 		// the lingering origins' side table past its prune time
 		// (model/contract_origin_linger.go)
@@ -529,6 +533,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,
 			work.RemoveGoneStClientKeyHistoryPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.ReissueStClientKeyHistoryV2,
+			work.ReissueStClientKeyHistoryV2Post,
+		),
+		task.NewTaskTargetWithPost(
+			work.PurgeStClientKeyHistoryV1,
+			work.PurgeStClientKeyHistoryV1Post,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveExpiredSessionState,
