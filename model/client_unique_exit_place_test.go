@@ -169,12 +169,15 @@ func TestKeptExitCountryElsewhereBecomesBestAvailable(t *testing.T) {
 		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, clientId), bestAvailable)
 
 		// a pick of the kept country, as a device that picked it sends on its
-		// next connect, draws a new exit there, and the row keeps the pick
+		// next connect, draws a new exit there, and the row keeps the pick,
+		// which a later run leaves, its exit in the picked country
+		providers = bestAvailableExitTestProviders(ctx, "de", "198.51.100.98", "198.51.100.99")
 		now = now.Add(time.Minute)
 		picked, err := SetClientExit(&ClientExitArgs{LocationId: &de}, deviceSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, picked.Error == nil, true)
 		connect.AssertEqual(t, picked.Exit.ExitId != set.Exit.ExitId, true)
+		connect.AssertEqual(t, picked.Exit.CountryCode, "de")
 		connect.AssertEqual(t, draws.last(t), germany)
 		connect.AssertEqual(t, bestAvailableExitTestKeptSpecs(t, ctx, clientId), germany)
 		connect.AssertEqual(t, ReplaceKeptExitCountries(ctx), int64(0))
