@@ -206,8 +206,9 @@ func TestRateLimitedRequestsSentTogetherKeepTheirBudgets(t *testing.T) {
 				}
 			}
 			attempts := idempotencyMessageTestAttempts(ctx, budgetId, c.action)
+			// every budget's case runs and reports
 			if passed != 1 || refused != 1 || attempts != c.limit {
-				t.Fatalf(
+				t.Errorf(
 					"%s: two copies sent together with one attempt left: %d passed the budget, %d refused by it, %d attempts, want 1, 1 and the limit %d",
 					c.name,
 					passed,
