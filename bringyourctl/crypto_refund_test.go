@@ -165,7 +165,7 @@ func TestRunCryptoRefundOutput(t *testing.T) {
 	run := func(commit bool, plan *controller.CryptoRefundPlan, err error, intentValue string, referenceValue string, address string, returnTx string) (int, string, string, bool) {
 		var stdout, stderr bytes.Buffer
 		ran := false
-		exit := runCryptoRefund(&stdout, &stderr, intentValue, referenceValue, address, returnTx, commit, func(target controller.CryptoRefundTarget) (*controller.CryptoRefundPlan, error) {
+		exit := runCryptoRefund(&stdout, &stderr, intentValue, referenceValue, "", address, returnTx, commit, func(target controller.CryptoRefundTarget) (*controller.CryptoRefundPlan, error) {
 			ran = true
 			return plan, err
 		})
@@ -178,7 +178,7 @@ func TestRunCryptoRefundOutput(t *testing.T) {
 	if exit, _, stderr, ran := run(false, plan, nil, "not-an-id", "", plan.PayoutAddress, ""); exit != 2 || ran || !strings.Contains(stderr, "--intent") {
 		t.Fatal("a bad intent id", exit, ran, stderr)
 	}
-	if exit, _, stderr, ran := run(false, plan, nil, intentValue, "SyntheticReference", plan.PayoutAddress, ""); exit != 2 || ran || !strings.Contains(stderr, "one of --intent and --reference") {
+	if exit, _, stderr, ran := run(false, plan, nil, intentValue, "SyntheticReference", plan.PayoutAddress, ""); exit != 2 || ran || !strings.Contains(stderr, "one of --refund-code, --intent and --reference") {
 		t.Fatal("two targets", exit, ran, stderr)
 	}
 	if exit, _, stderr, ran := run(false, plan, nil, intentValue, "", " ", ""); exit != 2 || ran || !strings.Contains(stderr, "--address is empty") {
@@ -215,7 +215,7 @@ func TestRunCryptoRefundOutput(t *testing.T) {
 	over.ReturnTx = "SyntheticReturnTx"
 	over.Renewals[0].EndTime = over.Time.Add(-time.Hour)
 	_, stdout, _, _ = run(false, over, nil, over.Target.IntentId.String(), "", over.PayoutAddress, over.ReturnTx)
-	if !strings.Contains(stdout, "  past the 30-day unlink: what it bought is found by its unlink pointer\n") ||
+	if !strings.Contains(stdout, "  unlinked: what it bought is found by its unlink pointer\n") ||
 		!strings.Contains(stdout, "  sent in SyntheticReturnTx\n") ||
 		!strings.Contains(stdout, ": over: marked refunded only\n") ||
 		!strings.HasSuffix(stdout, " --return-tx=SyntheticReturnTx --commit --expect="+over.Digest+"\n") {
@@ -267,6 +267,38 @@ func TestRunCryptoRefundOutput(t *testing.T) {
 	exit, _, stderr, _ = run(true, nil, errors.New("synthetic failure"), intentValue, "", plan.PayoutAddress, "")
 	if exit != 1 || !strings.Contains(stderr, "synthetic failure") {
 		t.Fatal("failure", exit, stderr)
+	}
+
+	// by the buyer's refund code: the command names the code to commit with,
+	// and the plan and the audit name the invoice it found, never the code
+	refundCode := model.FormatCryptoRefundCode(bytes.Repeat([]byte{7}, 20))
+	byCode := testCryptoRefundPlan(controller.CryptoRefundStateRefund)
+	byCode.Target.RefundCode = refundCode
+	byCode.NetworkId = nil
+	byCode.PastUnlink = true
+	var codeOut, codeErr bytes.Buffer
+	var ranWith controller.CryptoRefundTarget
+	exit = runCryptoRefund(&codeOut, &codeErr, "", "", refundCode, byCode.PayoutAddress, "", false, func(target controller.CryptoRefundTarget) (*controller.CryptoRefundPlan, error) {
+		ranWith = target
+		return byCode, nil
+	})
+	if exit != 0 || ranWith.RefundCode != refundCode || ranWith.IntentId != nil ||
+		!strings.Contains(codeOut.String(), "  unlinked once final: what it bought is found by its refund code\n") ||
+		!strings.HasSuffix(codeOut.String(), "bringyourctl crypto refund --refund-code="+refundCode+" --address="+byCode.PayoutAddress+" --commit --expect="+byCode.Digest+"\n") {
+		t.Fatal("by refund code", exit, codeOut.String(), codeErr.String())
+	}
+	if strings.Contains(cryptoRefundAuditLine(byCode), refundCode) || !strings.Contains(cryptoRefundAuditLine(byCode), "target=\"invoice "+byCode.Target.IntentId.String()+" by its refund code\"") {
+		t.Fatal("audit by refund code", cryptoRefundAuditLine(byCode))
+	}
+	// a code that is not one runs nothing, and is not echoed
+	codeOut.Reset()
+	codeErr.Reset()
+	exit = runCryptoRefund(&codeOut, &codeErr, "", "", "REFUND-NOT-A-CODE", byCode.PayoutAddress, "", false, func(target controller.CryptoRefundTarget) (*controller.CryptoRefundPlan, error) {
+		t.Fatal("ran with a bad code")
+		return nil, nil
+	})
+	if exit != 2 || !strings.Contains(codeErr.String(), "--refund-code is not a refund code") || strings.Contains(codeErr.String(), "NOT-A-CODE") {
+		t.Fatal("bad code", exit, codeErr.String())
 	}
 }
 

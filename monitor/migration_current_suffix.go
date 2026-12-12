@@ -1203,6 +1203,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the extender ledger's client rows without a country and its country
 		// counts without a client, versioned by its position
 		[]snMainnetMigrationContract{extenderLedgerSplitMigrationContract()},
+		// crypto payments unlinked with a refund hash,
+		// versioned by its position
+		[]snMainnetMigrationContract{cryptoPaymentRefundMigrationContract()},
 		// the OpenVPN profiles of hosted proxies, versioned by its position
 		[]snMainnetMigrationContract{proxyClientOpenVpnProfileMigrationContract()},
 	))

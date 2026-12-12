@@ -497,13 +497,14 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
-	yearly := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-yearly", ExpectedAmountUsd: 40.000123, SubscriptionPlan: model.SolanaPlanYearly}
+	// bought by clients that showed the refund code
+	yearly := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-yearly", ExpectedAmountUsd: 40.000123, SubscriptionPlan: model.SolanaPlanYearly, ShowsRefundCode: true}
 	for range 3 {
 		_, err := solanaCreditPlanIntentInTx(tx, clientSession, yearly, "sig-1", 40.000123, start, start.Add(395*24*time.Hour))
 		connect.AssertEqual(t, err, nil)
 	}
 
-	data := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-data", ExpectedAmountUsd: 95.000017, SubscriptionPlan: StripeItemData1Tib}
+	data := &model.PaymentIntentSearchResult{NetworkId: &networkId, PaymentReference: "ref-data", ExpectedAmountUsd: 95.000017, SubscriptionPlan: StripeItemData1Tib, ShowsRefundCode: true}
 	for range 2 {
 		_, err := solanaCreditDataPackInTx(tx, clientSession, data, "sig-2", 95.000017, networkId, model.Tib, start, 365*24*time.Hour, model.UsdToNanoCents(95))
 		connect.AssertEqual(t, err, nil)
@@ -512,6 +513,13 @@ func TestSolanaCreditPostsOncePerIntent(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "solana_intent/ref-yearly")
+	// the notice of a payment whose client showed the refund code holds no
+	// network: it is unlinked once final. Like every notice, it names none,
+	// and it is no data code
+	connect.AssertEqual(t, got[0].NetworkId == nil, true)
+	connect.AssertEqual(t, got[0].Unlinked, true)
+	connect.AssertEqual(t, got[1].NetworkId == nil, true)
+	connect.AssertEqual(t, got[1].Unlinked, true)
 	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (one-time)", "40.000123 USDC", "USDC on Solana (Solana Pay)"))
 	connect.AssertEqual(t, salesNoticeLines(got[1]), salesNoticeText("1 TiB data (one-time)", "95.000017 USDC", "USDC on Solana (Solana Pay)"))
 }
@@ -527,6 +535,7 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
+	// bought by a client that showed the refund code
 	yearly := &model.CryptoPaymentIntent{
 		IntentId:          server.NewId(),
 		Asset:             model.CryptoAssetXmr,
@@ -535,6 +544,7 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 		Item:              model.SolanaPlanYearly,
 		PriceUsdNanoCents: model.UsdToNanoCents(40),
 		AmountAtomic:      123_456_789_000,
+		RefundSecret:      model.NewCryptoRefundSecret(),
 	}
 	credit := &cryptoCredit{usdNanoCents: model.UsdToNanoCents(40)}
 	for range 3 {
@@ -559,6 +569,8 @@ func TestCryptoCreditPostsOncePerInvoice(t *testing.T) {
 	got := notices()
 	connect.AssertEqual(t, len(got), 2)
 	connect.AssertEqual(t, got[0].RecordKey, "crypto_intent/"+yearly.IntentId.String())
+	connect.AssertEqual(t, got[0].NetworkId == nil, true)
+	connect.AssertEqual(t, got[0].Unlinked, true)
 	connect.AssertEqual(t, salesNoticeLines(got[0]), salesNoticeText("Pro yearly (one-time)", "0.123456789 XMR invoice (credited as 40.00 USD)", "Monero"))
 	connect.AssertEqual(t, got[1].NetworkId == nil, true)
 	connect.AssertEqual(t, salesNoticeLines(got[1]), salesDataCodeNoticeText("1 TiB data (one-time)", "2.5 ZEC invoice (credited as 94.50 USD), paid late", "Zcash (shielded)"))

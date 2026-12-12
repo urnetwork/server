@@ -785,6 +785,21 @@ func (self *paymentReconcileRun) isolatePurchase(
 	return step()
 }
 
+// paymentReconcileEventNetwork is the network a reconcile event names: none
+// on a crypto rail's store (model.CryptoPaymentReconcileStores). A crypto
+// payment whose refund code was shown is unlinked from the account it paid
+// for once final (model/crypto_payment_refund_model.go), so the rail's audit
+// rows name the payment, by their evidence, and never the network, whichever
+// payment it is: an invoice or intent still linked names it, until it is
+// final or for the 30 days any other payment stays linked, and an unlinked
+// one does not.
+func paymentReconcileEventNetwork(store string, networkId *server.Id) *server.Id {
+	if slices.Contains(model.CryptoPaymentReconcileStores, store) {
+		return nil
+	}
+	return networkId
+}
+
 func (self *paymentReconcileRun) record(
 	store string,
 	action string,
@@ -792,6 +807,7 @@ func (self *paymentReconcileRun) record(
 	evidence string,
 	details map[string]any,
 ) bool {
+	networkId = paymentReconcileEventNetwork(store, networkId)
 	switch action {
 	case model.PaymentReconcileActionCredited, model.PaymentReconcileActionWouldCredit:
 		self.credited += 1
@@ -906,6 +922,7 @@ func (self *paymentReconcileRun) recordOnce(
 	evidence string,
 	details map[string]any,
 ) (recorded bool) {
+	networkId = paymentReconcileEventNetwork(store, networkId)
 	if self.dryRun {
 		return self.record(store, action, networkId, evidence, details)
 	}
@@ -3356,10 +3373,13 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 	// Helius' full-history lookup cannot find means the credited transaction
 	// never landed (dropped or rolled back) -- entitlement without payment.
 	//
-	// Only payments credited within the retention window are verified: once
-	// unlink_after has passed since the credit, the renewal no longer names
-	// its intent, nor the intent its network (RunCryptoPaymentUnlink), and a
-	// transaction that was on-chain for a month does not leave it.
+	// Only payments still linked are verified, within unlink_after: a payment
+	// whose refund code was shown is unlinked once final, a minute after its
+	// credit (model.CryptoPaymentFinality), so a payment that leaves the chain
+	// before then is still ended; after, its renewal no longer names the
+	// intent, nor the intent its network, and its credit stands, as every
+	// unlinked credit does. Any other payment stays linked for unlink_after,
+	// as before refund codes, and is verified as before.
 	linkedSince := run.now.Add(-cryptoPayConfigFunc().UnlinkAfter)
 	renewals := model.GetReconcileSubscriptionRenewalsInConn(run.connOwner,
 		ctx,
@@ -4053,6 +4073,25 @@ func cryptoReconcileOrphan(
 		if !run.dryRun {
 			model.SetCryptoPaymentReceiptsStateInConn(run.connOwner, ctx, receipt.IntentId, []model.CryptoPaymentReceiptKey{receipt.Key()}, model.CryptoReceiptStateOrphaned, "")
 		}
+		return
+	}
+	if intent.UnlinkedAt != nil {
+		// unlinked, once final when its refund code was shown
+		// (model/crypto_payment_refund_model.go; decision 31), or 30 days on:
+		// the reconcile does not follow an unlinked invoice to what it bought
+		// (only the buyer's refund code finds what a payment unlinked with its
+		// code bought), so the credit stands, as every Bitcoin credit does over
+		// a reorg. A payment that leaves the chain before it is final is still
+		// linked, and ended below. The transaction is recorded once, a disposition for an
+		// operator, who checks the wallet; then the receipt is marked
+		// orphaned, out of the re-verification, so later runs neither report
+		// it again nor hold the coin's watermark for it
+		details["error"] = "a credited payment is no longer on the chain; its credit stands: the invoice was unlinked from what it bought, so the reconcile ends nothing (check the wallet)"
+		if !run.recordOnce(store, model.PaymentReconcileActionError, nil, evidence, details) || run.dryRun {
+			return
+		}
+		model.SetCryptoPaymentReceiptsStateInConn(run.connOwner, ctx, receipt.IntentId, []model.CryptoPaymentReceiptKey{receipt.Key()}, model.CryptoReceiptStateOrphaned, "")
+		glog.Errorf("[reconcile]%s: a credited payment of invoice %s is no longer on the chain; its credit stands\n", store, intent.IntentId)
 		return
 	}
 	if run.dryRun {

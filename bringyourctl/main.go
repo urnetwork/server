@@ -133,7 +133,7 @@ Usage:
     bringyourctl crypto credit-usdc --intent=<intent_id> --tx=<signature> [(--commit --expect=<digest>)]
     bringyourctl payouts close-attempted [--forfeit=<payment_ids>] [(--commit --expect=<digest>)]
     bringyourctl crypto void --intent=<intent_id>
-    bringyourctl crypto refund (--intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
+    bringyourctl crypto refund (--refund-code=<refund_code> | --intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
     bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
     bringyourctl payins status
@@ -443,7 +443,8 @@ Options:
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.
     --address=<payout_address>  The address the account holder gave for a refund or a return, in the payment's coin.
-    --reference=<reference>  With crypto refund, the Solana Pay reference of a payment of the old endpoints (POST /solana/payment-intent, POST /pay/data/solana-intent), which no crypto invoice names.
+    --reference=<reference>  With crypto refund, the Solana Pay reference of a payment of the old endpoints (POST /solana/payment-intent, POST /pay/data/solana-intent), which no crypto invoice names, that has no refund code (its client did not show one, or it was made before them).
+    --refund-code=<refund_code>  With crypto refund, the refund code the buyer received with the invoice (REFUND-XXXX-...), which they present to claim a refund: the only way to what a payment unlinked with its refund code bought.
     --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
     --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
@@ -963,21 +964,26 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // the countries the purchases kept, with their outcomes
 // (model.ReplaceKeptPurchaseCountries), the countries the purchases' price
 // tier evidence kept, with its tiers alone
-// (model.ReplaceKeptPriceTierEvidenceCountries), and the caller's country a
-// device's unique exit kept as what it is drawn from, with best available
-// placed by its exit's country (model.ReplaceKeptExitCountries), and the
+// (model.ReplaceKeptPriceTierEvidenceCountries), and the country a device's
+// unique exit kept as what it is drawn from, with best available unless its
+// live exit is in that country (model.ReplaceKeptExitCountries), and the
 // countries the gated tier's ledger kept beside a client, with the split's
 // per-country counts (model.ReplaceKeptExtenderCountries), and the languages
 // the mail programs kept, each as the template locale it resolves to
 // (controller.ReplaceKeptMailLanguages), and the city, region and country the
 // session uses kept in Redis, left empty (session.ReplaceKeptSessionUsePlaces,
-// a paced scan of every master). Run once after the deploy that brings the
-// outcomes, when no service of the release before runs; the nightly
+// a paced scan of every master). Then, once, it sends each onboarding
+// contact's Brevo LOCALE as its row's template locale
+// (controller.ResyncBrevoOnboardingLocales): paced at two contacts a second,
+// so it takes about an hour for every 7,200 contacts, and resumed by a rerun
+// after the last contact it finished. Run once after the deploy that brings
+// the outcomes, when no service of the release before runs; the nightly
 // onboarding results job does the same for the mail, the purchases, the price
 // tier evidence and the languages, and the hourly extender sweep for the
 // ledger and, once, the session uses, from two days after the migrations (the
-// languages at once), and only this command rewrites the exits. Idempotent,
-// and safe to re-run any time once the release before is gone.
+// languages at once), and only this command rewrites the exits and sends the
+// LOCALE. Idempotent, and safe to re-run any time once the release before is
+// gone.
 func dbReplaceKeptPlaces(opts docopt.Opts) {
 	ctx := context.Background()
 	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
@@ -1001,6 +1007,21 @@ func dbReplaceKeptPlaces(opts docopt.Opts) {
 	fmt.Printf("Removing the places the session uses kept in Redis ...\n")
 	replacedCount, err := session.ReplaceKeptSessionUsePlaces(ctx, session.DefaultSessionUsePlacesSettings())
 	fmt.Printf("Replaced the places of %d session use(s).\n", replacedCount)
+	server.Raise(err)
+	fmt.Printf("Sending each onboarding contact's Brevo LOCALE as its template locale, once ...\n")
+	settings := controller.DefaultBrevoLocaleResyncSettings()
+	settings.Progress = func(result *controller.BrevoLocaleResyncResult) {
+		fmt.Printf("  %d contact(s) updated, %d skipped so far.\n", result.Updated, result.Skipped)
+	}
+	resync, err := controller.ResyncBrevoOnboardingLocales(ctx, settings)
+	switch {
+	case resync.Waiting:
+		fmt.Printf("Not yet: the release before may still run. Run this again two days after the migrations.\n")
+	case resync.AlreadyDone:
+		fmt.Printf("Sent already by an earlier run.\n")
+	default:
+		fmt.Printf("Updated %d contact(s) and skipped %d; done: %t.\n", resync.Updated, resync.Skipped, resync.Done)
+	}
 	server.Raise(err)
 }
 

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	"github.com/urnetwork/glog"
 
@@ -81,30 +82,29 @@ func playRecordOnboardingInTx(tx server.PgTx, clientSession *session.ClientSessi
 	}
 }
 
-// solanaRecordOnboarding: the tier recovered from the quoted price (an intent
-// carries a price, not a tier), and the offer when the plan was the welcome
-// offer.
+// solanaRecordOnboarding was the record, after an old endpoint's plan
+// credit committed, of the tier recovered from the quoted price and of the
+// welcome offer. The credit records both in its own transaction now
+// (solanaRecordOnboardingInTx), before it unlinks the payment from its
+// network: after the unlink the renewal no longer carries the reference this
+// record found it by. Nothing is left to record after the credit.
 func solanaRecordOnboarding(clientSession *session.ClientSession, paymentSearchResult *model.PaymentIntentSearchResult) {
 	solanaRecordOnboardingInConn(nil, clientSession, paymentSearchResult)
 }
 
-// Reuse the caller's PostgreSQL session; nil selects the outer acquisition
-// boundary. The payment reconcile's legs record on the run's session, which
-// they hold for the whole pass. The tier and the offer are written in one
-// transaction.
+// The callers after a credit (the webhook, the reconcile's legs, the status
+// check) keep calling it; it records nothing (solanaRecordOnboarding).
 func solanaRecordOnboardingInConn(connOwner server.PgConn, clientSession *session.ClientSession, paymentSearchResult *model.PaymentIntentSearchResult) {
-	defer func() {
-		if r := recover(); r != nil {
-			glog.Errorf("[onboarding]solana record failed for reference %s: %v\n", paymentSearchResult.PaymentReference, r)
-		}
-	}()
+}
+
+// solanaRecordOnboardingInTx records, in an old endpoint's plan credit's
+// transaction and before its unlink, the tier recovered from the quoted price
+// (an intent carries a price, not a tier) on the renewal the credit wrote,
+// and the welcome offer's redemption when the plan was the welcome offer.
+// Never the network beside the payment in the log: a log line would outlive
+// the unlink.
+func solanaRecordOnboardingInTx(tx server.PgTx, ctx context.Context, paymentSearchResult *model.PaymentIntentSearchResult, now time.Time) {
 	if paymentSearchResult == nil || paymentSearchResult.NetworkId == nil {
-		return
-	}
-	ctx := clientSession.Ctx
-	// an intent of the generic crypto API recorded its tier and offer inside
-	// its credit (crypto_pay_credit.go)
-	if cryptoLinkedSolanaIntentLookup(connOwner, clientSession, paymentSearchResult.PaymentReference) != nil {
 		return
 	}
 	networkId := *paymentSearchResult.NetworkId
@@ -118,19 +118,12 @@ func solanaRecordOnboardingInConn(connOwner server.PgConn, clientSession *sessio
 		basePlan = model.PlanYearly
 	}
 	tier := model.Pro().PriceTierForPrice(basePlan, paymentSearchResult.ExpectedAmountUsd, model.Onboarding().Offer.PercentOff)
-	if tier == "" && !offerApplied {
-		return
+	if tier != "" {
+		model.SetSubscriptionRenewalPriceTierByTransactionInTx(
+			tx, ctx, networkId, model.SubscriptionMarketSolana, paymentSearchResult.PaymentReference, tier,
+		)
 	}
-	redeemed := false
-	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		if tier != "" {
-			model.SetSubscriptionRenewalPriceTierByTransactionInTx(
-				tx, ctx, networkId, model.SubscriptionMarketSolana, paymentSearchResult.PaymentReference, tier,
-			)
-		}
-		redeemed = offerApplied && model.RedeemOnboardingOfferInTx(tx, ctx, networkId, model.OnboardingStoreSolana, server.NowUtc())
-	}, server.TxReadCommitted)
-	if redeemed {
-		glog.Infof("[onboarding]offer redeemed on solana by network %s (reference %s)\n", networkId, paymentSearchResult.PaymentReference)
+	if offerApplied && model.RedeemOnboardingOfferInTx(tx, ctx, networkId, model.OnboardingStoreSolana, now) {
+		glog.Infof("[onboarding]offer redeemed on solana (reference %s)\n", paymentSearchResult.PaymentReference)
 	}
 }

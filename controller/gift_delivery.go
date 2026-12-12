@@ -182,6 +182,31 @@ func GiftRenderCardsPost(
 	return nil
 }
 
+// A paid order is owed its buyer's cards email by the print's post
+// (GiftRenderCardsPost), with its own copy of the buyer's address, this soon
+// after its payment, or never: past it, an order with no such email in the
+// outbox had it removed (a week after it was added) or has a print that
+// keeps failing, which an operator handles.
+const giftBuyerCardsOwedWithin = 7 * 24 * time.Hour
+
+// Whether a paid order's buyer is not owed their cards email yet: paid in the
+// last giftBuyerCardsOwedWithin (a time the unlink keeps only as its day, so
+// at least six days), and no email to its buyer in the outbox. Until the
+// print's post owes it, the order's own address is the only one its cards can
+// go to, so the gift retention leaves it (F8 of the second review: an order
+// whose payment was held past 30 days, then credited and unlinked once final,
+// could lose it before its cards were printed).
+func giftOrderBuyerCardsUnowed(ctx context.Context, giftOrderId server.Id, now time.Time) bool {
+	order := model.GetGiftOrder(ctx, giftOrderId)
+	if order == nil || order.Status != model.GiftOrderStatusPaid || order.PaidTime == nil {
+		return false
+	}
+	if order.PaidTime.Before(now.Add(-giftBuyerCardsOwedWithin)) {
+		return false
+	}
+	return model.GetAccountMessageByKey(ctx, giftCardsBuyerTemplateName, giftBuyerEmailKey(giftOrderId)) == nil
+}
+
 // Owes the buyer's email now and, for delivery "them", each friend's at its
 // time. Each key is the order's, so owing them again adds nothing.
 func addGiftOrderEmailsInTx(ctx context.Context, tx server.PgTx, order *model.GiftOrder, now time.Time) {
@@ -545,13 +570,13 @@ func (self *GiftCardFriendTemplate) LoadAccountMessage(ctx context.Context) erro
 	return fmt.Errorf("gift order %s has no code for recipient %d", self.GiftOrderId, self.RecipientIndex)
 }
 
-// Once the friend's email is sent or given up, an order whose crypto invoice
-// or Gamma intent the 30-day unlink has passed forgets its buyer's address,
-// kept as the friends' reply-to, when no friend's email still needs it
-// (accountMessageFinisher; model.ClearUnlinkedGiftOrderBuyerEmail does
-// nothing for any other order), and an order whose emails all went out
-// forgets the buyer's zone (giftOrderEmailFinished). The daily retention
-// covers a missed one.
+// Once the friend's email is sent or given up, an order unlinked from its
+// crypto invoice (once final, or 30 days on) or its Gamma intent (30 days
+// on) forgets its buyer's address, kept as the friends' reply-to, when no
+// friend's email still needs it (accountMessageFinisher;
+// model.ClearUnlinkedGiftOrderBuyerEmail does nothing for any other order),
+// and an order whose emails all went out forgets the buyer's zone
+// (giftOrderEmailFinished). The daily retention covers a missed one.
 func (self *GiftCardFriendTemplate) AccountMessageFinished(ctx context.Context) {
 	model.ClearUnlinkedGiftOrderBuyerEmail(ctx, self.GiftOrderId)
 	giftOrderEmailFinished(ctx, self.GiftOrderId)
@@ -762,7 +787,7 @@ type GiftRetentionResult struct {
 	// orders never paid (pending, or refunded before payment) whose personal
 	// data was removed
 	UnpaidRemovedCount int `json:"unpaid_removed_count"`
-	// crypto and Gamma orders the 30-day unlink passed that forgot their
+	// crypto and Gamma orders unlinked from their payment that forgot their
 	// buyer's address, kept until no friend's email needed it
 	UnlinkedBuyerEmailClearedCount int `json:"unlinked_buyer_email_cleared_count"`
 	// Gamma orders the 30-day unlink passed in this run: each forgot its Pay
@@ -825,18 +850,23 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 		}
 	}
 
-	// crypto and Gamma orders the 30-day unlink passed (rail crypto with no
+	// crypto and Gamma orders unlinked from their payment (rail crypto with no
 	// invoice, rail gamma with no intent) that kept their buyer's address as
 	// the friends' reply-to: the delivery forgets it after the last friend's
 	// email, and this covers one it missed. First, while the order's cards are
 	// still stored: an order of delivery "them" without them reads as one
-	// whose emails are still owed. Only orders made before the cutoff, as
+	// whose emails are still owed, and an order paid in the last week whose
+	// buyer's cards email is not owed yet keeps the address it will be owed
+	// to (giftOrderBuyerCardsUnowed). Only orders made before the cutoff, as
 	// every unlinked one was: an order is made before its invoice or intent is
 	// linked to it.
 	var afterOrderId *server.Id
 	for running() {
 		giftOrderIds := listUnlinkedGiftOrderBuyerEmails(ctx, cutoff, afterOrderId, giftRetentionBatchSize)
 		for _, giftOrderId := range giftOrderIds {
+			if giftOrderBuyerCardsUnowed(ctx, giftOrderId, now) {
+				continue
+			}
 			if model.ClearUnlinkedGiftOrderBuyerEmail(ctx, giftOrderId) {
 				result.UnlinkedBuyerEmailClearedCount += 1
 			}
@@ -939,9 +969,11 @@ func runGiftRetention(ctx context.Context, now time.Time) (*GiftRetentionResult,
 	return result, nil
 }
 
-// The crypto and Gamma orders the 30-day unlink may have passed that still
-// hold their buyer's address: rail crypto with no invoice, or rail gamma with
-// no intent, made before `cutoff`, by id after `afterOrderId`.
+// The crypto and Gamma orders unlinked from their payment (a crypto invoice
+// once final with its refund code shown, else 30 days on; a Gamma intent 30
+// days on) that may still hold their buyer's address: rail crypto with no
+// invoice, or rail gamma with no intent, made before `cutoff`, by id after
+// `afterOrderId`.
 //
 // TODO(part 1): this listing belongs in model/gift_order_model.go too.
 func listUnlinkedGiftOrderBuyerEmails(ctx context.Context, cutoff time.Time, afterOrderId *server.Id, limit int) (giftOrderIds []server.Id) {

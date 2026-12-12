@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/urnetwork/server/router"
@@ -392,24 +393,24 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	"POST /wallet/circle-init": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
 	// a crypto invoice for the caller's network. Second operation: the open
 	// invoice of the purchase handed out again (crypto_payment_intent_reusable)
-	"POST /pay/crypto/intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /pay/crypto/intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller),
 	// a crypto invoice for a named network or a code; reads no credential.
 	// Second operation: a named network's open invoice again; a code is a
 	// second invoice and pool address, and an unpaid one expires
-	"POST /pay/data/crypto-intent": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/data/crypto-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
 	// a gift order and its crypto invoice; an optional bearer names the
 	// referring network. Second operation: a second order and invoice; each
 	// paid invoice is one order
-	"POST /pay/gift/crypto-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
+	"POST /pay/gift/crypto-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCallerOrRoute),
 	// re-prices an invoice, named by its status token; reads no credential.
 	// Second operation: the same invoice re-priced again
-	"POST /pay/crypto/requote": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/crypto/requote": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
 	// a Solana Pay intent and its unique amount. Second operation: the
 	// client's reference is the intent's key, so the same reference is
 	// refused and makes nothing
-	"POST /solana/payment-intent": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
+	"POST /solana/payment-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller),
 	// the same for a data pack, without signing in; reads no credential
-	"POST /pay/data/solana-intent": moneyIdempotencyPolicy(router.IdempotencyScopeRoute),
+	"POST /pay/data/solana-intent": refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute),
 	// a payment id. Second operation: another payment id, within the
 	// network's five an hour
 	"POST /subscription/create-payment-id": moneyIdempotencyPolicy(router.IdempotencyScopeCaller),
@@ -499,6 +500,39 @@ func moneyIdempotencyPolicy(scope router.IdempotencyScope) func() *router.Idempo
 			Settings: router.DefaultDurableIdempotencySettings(),
 		}
 	}
+}
+
+// refundCodeIdempotencyPolicy is moneyIdempotencyPolicy for a route whose
+// answer may carry a payment's refund code (refund_code): the record keeps
+// the answer without it (withoutRefundCode), so the code is never kept a day
+// beside the caller its record is scoped by, which would tie the payment to
+// the account again. The first request gets the code; a repeat of a lost
+// answer gets the rest, and the client reads the code from the invoice's
+// status, which shows it while the invoice is open (the sdk's invoice does).
+func refundCodeIdempotencyPolicy(scope router.IdempotencyScope) func() *router.IdempotencyPolicy {
+	return func() *router.IdempotencyPolicy {
+		policy := moneyIdempotencyPolicy(scope)()
+		policy.RecordedBody = withoutRefundCode
+		return policy
+	}
+}
+
+// withoutRefundCode is a JSON answer without its top-level refund_code; any
+// other body as it is.
+func withoutRefundCode(body []byte) []byte {
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return body
+	}
+	if _, ok := fields["refund_code"]; !ok {
+		return body
+	}
+	delete(fields, "refund_code")
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return encoded
 }
 
 // The public routes whose handler reads a credential when one is sent

@@ -31,10 +31,10 @@ package model
 //     caller's own country where best-available discovery draws from it
 //     first, else the US, read from the live session; the sweeper, which no
 //     caller asks, redraws it in the country of the exit it replaces. A row
-//     the release before kept as its caller's country is rewritten after the
-//     deploy to best available placed by its exit's country, the country it
-//     kept, and the device reads, rotates and sets it as before until its
-//     next set rewrites it (ReplaceKeptExitCountries);
+//     the release before kept as its caller's country is left as it is after
+//     the deploy while its live exit is in that country, and becomes plain
+//     best available otherwise; the device's next set, which every connect
+//     sends, restores a pick (ReplaceKeptExitCountries);
 //   - each new exit, a first one or a move to another location or exit
 //     class, counts toward the device's own limit
 //     (UniqueExitSettings.ClientExitSetMinInterval, ClientExitSetsPerDay), so
@@ -229,11 +229,12 @@ func clientExitDrawSpecs(specs []*ProviderSpec, clientSession *session.ClientSes
 }
 
 // The specs a device's row is read as while the device asks (a set's
-// comparison, a rotate's draw): as kept, or for a row that kept its caller's
-// country and was rewritten to best available (SpecsInExitCountry), the
-// country of its live exit, which is the country it kept, until the device's
-// next set rewrites it. Without a live exit, or for an exit whose country has
-// no location, best available as kept.
+// comparison, a rotate's draw): as kept, or for a row the first version of
+// ReplaceKeptExitCountries rewrote to best available placed by its exit's
+// country (SpecsInExitCountry; the rewrite marks none now), the country of
+// its live exit, until the device's next set rewrites it. Without a live
+// exit, or for an exit whose country has no location, best available as
+// kept.
 func clientExitKeptSpecs(config *proxyUniqueExitConfig, current *proxyExitAssignment) []*ProviderSpec {
 	if !config.SpecsInExitCountry || current == nil {
 		return config.Specs
@@ -246,8 +247,9 @@ func clientExitKeptSpecs(config *proxyUniqueExitConfig, current *proxyExitAssign
 // place, a provider's, so a device in another country gets a new exit there;
 // an exit whose country is not known is kept. A row kept before best
 // available was kept as itself holds the country it was drawn in as its
-// specs, and a rewritten one is read as that country (clientExitKeptSpecs).
-// Every other set keeps the exit for the same specs.
+// specs, and one the first version of the rewrite marked is read as its
+// exit's country (clientExitKeptSpecs). Every other set keeps the exit for
+// the same specs.
 func sameClientExitDraw(kept []*ProviderSpec, specs []*ProviderSpec, drawSpecs []*ProviderSpec, current *proxyExitAssignment) bool {
 	if !clientExitBestAvailable(specs) {
 		return sameClientExitSpecs(kept, specs)

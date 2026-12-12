@@ -118,6 +118,10 @@ func cryptoCommand(opts docopt.Opts, out io.Writer) int {
 			} else {
 				fmt.Fprintf(out, "  unlinked from its network %s\n", intent.UnlinkedAt.Format("2006-01-02 15:04:05"))
 			}
+			if intent.RefundHash != nil {
+				// the code is the buyer's: only it finds what the invoice bought
+				fmt.Fprintf(out, "  keeps a refund hash: a refund needs the buyer's refund code (crypto refund --refund-code)\n")
+			}
 		}
 		for _, receipt := range invoice.Receipts {
 			height := "mempool"

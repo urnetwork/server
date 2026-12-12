@@ -74,15 +74,18 @@ type CryptoPaymentScanResult struct {
 	Asset string `json:"asset"`
 	// false: the coin's wallet daemon is not configured (or its vault file
 	// is unreadable), and the chain backs off before it tries again
-	Configured    bool   `json:"configured"`
-	Error         string `json:"error,omitempty"`
-	WalletHeight  uint64 `json:"wallet_height"`
-	Receipts      int    `json:"receipts"`
-	NewReceipts   int    `json:"new_receipts"`
-	Credited      int    `json:"credited"`
-	Reviewed      int    `json:"reviewed"`
-	Orphaned      int    `json:"orphaned"`
-	MarkedFinal   int64  `json:"marked_final"`
+	Configured   bool   `json:"configured"`
+	Error        string `json:"error,omitempty"`
+	WalletHeight uint64 `json:"wallet_height"`
+	Receipts     int    `json:"receipts"`
+	NewReceipts  int    `json:"new_receipts"`
+	Credited     int    `json:"credited"`
+	Reviewed     int    `json:"reviewed"`
+	Orphaned     int    `json:"orphaned"`
+	MarkedFinal  int64  `json:"marked_final"`
+	// credited invoices whose clients showed the refund code, unlinked once
+	// their payments reached the coin's final depth in this scan
+	Unlinked      int    `json:"unlinked"`
 	ScanInterval  int64  `json:"scan_interval_seconds"`
 	OpenInvoices  int    `json:"open_invoices"`
 	MinHeight     uint64 `json:"min_height"`
@@ -453,6 +456,16 @@ func cryptoScan(
 	}
 
 	result.MarkedFinal = model.MarkCryptoPaymentReceiptsFinalInConn(nil, ctx, asset, finalKeys, now)
+	// a payment whose client showed the refund code is unlinked as soon as it
+	// is final: until then one that leaves the chain still loses what it
+	// bought (owner decision 31, 2026-12-11; model.CryptoPaymentFinality)
+	for range cryptoUnlinkMaxBatches {
+		unlinked := model.UnlinkFinalCryptoPaymentIntents(ctx, asset, cryptoUnlinkBatchSize, now)
+		result.Unlinked += unlinked
+		if unlinked < cryptoUnlinkBatchSize {
+			break
+		}
+	}
 
 	// a block reader's kept chain is written with the cursor, only now that
 	// the scan is complete
@@ -759,7 +772,7 @@ func cryptoRegisterAddresses(ctx context.Context, asset string, registrar crypto
 	cryptoPayWebhookRegistrations.WithLabelValues(asset, "registered").Add(float64(len(addresses)))
 }
 
-// ----- the retention unlink (decision 9) -----
+// ----- the unlink job (decision 9; once final with the code shown, decision 31) -----
 
 // One unlink batch.
 const cryptoUnlinkBatchSize = 500
@@ -776,23 +789,37 @@ type CryptoPaymentUnlinkResult struct {
 	SolanaUnfulfilledUnlinked int `json:"solana_unfulfilled_unlinked"`
 }
 
-// RunCryptoPaymentUnlink drops the link between invoices and their networks
-// once unlink_after has passed since the credit, or since the invoice was
-// made when it was never credited (decision 9, mmm/ZCASH-CONTRACT.md §3.13.6;
-// model.UnlinkCryptoPaymentIntents has the steps). Transaction ids, amounts
-// and days stay. A gift order's invoice that was never credited but received
-// a payment (a receipt not credited yet or held for review, or a recorded
-// USDC payment that names it) is not unlinked while the payment is
-// unresolved, so the scan or `bringyourctl crypto credit` can still credit it
-// and deliver the order's cards; once it is credited, voided or refunded, the
-// first run past its due time unlinks it (owner, 2026-11-16). Network
-// invoices unlink as before, paid or not.
+// RunCryptoPaymentUnlink is the unlink job (owner, 2026-12-10: a crypto
+// payment stops being linked to the account it paid for, when its client
+// showed the buyer its refund code; decision 31, 2026-12-11: credit as fast
+// as now, keep the link until the chain is final, then unlink). The scanner
+// unlinks a coin's invoices in the scan their payments reach the coin's final
+// depth (model.UnlinkFinalCryptoPaymentIntents); this job clears the rest:
+//   - every credited invoice still linked that has a refund secret and is
+//     final (model.CryptoPaymentFinality): one the scanner's pass missed (an
+//     older build's credit during a deploy, a receipt the reconcile marked
+//     final), and a USDC invoice, final a minute after its credit;
+//   - every paid intent of the old Solana Pay endpoints (POST
+//     /solana/payment-intent, POST /pay/data/solana-intent) still linked that
+//     has a refund secret, final a minute after its credit;
+//   - every credited invoice and paid intent still linked that has none,
+//     unlink_after (30 days) after its credit: its client did not show a
+//     refund code (shows_refund_code), or it was made before refund codes, so
+//     it stays linked as before them, and is unlinked with the old pointer
+//     keyed by its id (model/crypto_payment_refund_model.go);
+//   - every invoice never credited, unlink_after past its creation: until
+//     then a late payment still credits the account it was for. A gift
+//     order's invoice that received a payment it was not credited for yet
+//     stays linked until the payment is resolved (owner, 2026-11-16);
+//   - the code of every unlinked data code invoice that its buyer no longer
+//     needs to read with the status token: redeemed, or credited
+//     unlink_after ago;
+//   - every unfulfilled Solana payment recorded unlink_after ago loses its
+//     network (model.UnlinkSolanaUnfulfilledPayments), and so does every
+//     crypto store's reconciliation event older than that.
 //
-// The USDC paid through the old Solana Pay endpoints (POST
-// /solana/payment-intent, POST /pay/data/solana-intent), which older apps and
-// the SDK still use, is unlinked after the same unlink_after
-// (model.UnlinkSolanaPaymentIntents), and so is every unfulfilled Solana
-// payment recorded before then (model.UnlinkSolanaUnfulfilledPayments).
+// Transaction ids, amounts and days stay. It runs hourly, and a minute after
+// a taskworker starts (work.ScheduleCryptoPaymentUnlink).
 func RunCryptoPaymentUnlink(clientSession *session.ClientSession) (*CryptoPaymentUnlinkResult, error) {
 	config := cryptoPayConfigFunc()
 	now := server.NowUtc()
@@ -820,7 +847,7 @@ func RunCryptoPaymentUnlink(clientSession *session.ClientSession) (*CryptoPaymen
 		}
 	}
 	if 0 < result.Unlinked {
-		glog.Infof("[cryptopay]unlinked %d paid invoices from their networks\n", result.Unlinked)
+		glog.Infof("[cryptopay]unlinked %d invoices from their networks\n", result.Unlinked)
 	}
 	if 0 < result.SolanaUnlinked || 0 < result.SolanaUnfulfilledUnlinked {
 		glog.Infof(

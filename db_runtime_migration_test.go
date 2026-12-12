@@ -25,38 +25,40 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 }
 
 // The real list: its last migration is the OpenVPN profiles of hosted
-// proxies, 1047 (proxy_client_openvpn_profile_schema.go): a new empty table
+// proxies, 1048 (proxy_client_openvpn_profile_schema.go): a new empty table
 // the api and the proxy hosts that ship with it read and write, so it takes no
-// allowance. Before it come the non-provider data's six, 1041 to 1046: a
-// client's connect facts (network_client_connect_facts_schema.go),
+// allowance. Before it come the crypto payment refund columns, 1047
+// (crypto_payment_refund_schema.go), and the non-provider data's six, 1041
+// to 1046: a client's connect facts (network_client_connect_facts_schema.go),
 // the address-keyed account action index
-// (account_action_address_retention_schema.go), and the outcomes kept in
-// place of countries and places by the mail programs
+// (account_action_address_retention_schema.go), and the outcomes kept in place
+// of countries and places by the mail programs
 // (mail_policy_outcomes_schema.go), purchases (purchase_outcomes_schema.go),
 // unique exits (unique_exit_place_schema.go) and the extender ledger
-// (extender_ledger_split_schema.go). Each adds only what the release after it
-// reads and writes, the running release naming its columns beside it, so it
-// takes no allowance. Before them come the purchases' reuse slots, 1040
-// (purchase_reuse_schema.go), the durable idempotency record table, 1039
-// (http_idempotency_schema.go), the monitor's write heartbeat table, 1038
-// (monitor_heartbeat_schema.go), the weekly pay-in sweep's tables, 1037
-// (payin_sweep_schema.go), the confidential oauth clients' secret column,
+// (extender_ledger_split_schema.go). Each of those six adds only what the
+// release after it reads and writes, the running release naming its columns
+// beside it, so it takes no allowance. Before them come the purchases' reuse
+// slots, 1040 (purchase_reuse_schema.go), the durable idempotency record
+// table, 1039 (http_idempotency_schema.go), the monitor's write heartbeat
+// table, 1038 (monitor_heartbeat_schema.go), the weekly pay-in sweep's tables,
+// 1037 (payin_sweep_schema.go), the confidential oauth clients' secret column,
 // 1036 (oauth_client_secret_schema.go), the fronts' server key table, 1035
 // (platform_auth_schema.go), and the one-click unsubscribe table, 1034
 // (email_unsubscribe_schema.go). Every mint reads the bans
 // (session.RegisterAndSignInTx refuses a banned network's), every send of a
 // stream a recipient can stop reads the unsubscribes, the taskworker's sweep
-// reads and writes its tables, every keyed request to a money route claims
-// its key in the record table, and every Gamma or crypto purchase for an
-// account writes its reuse slot. No service reads the heartbeat table, but it
-// takes no allowance: the running release never reads it, so it is migrated
-// before the release that writes it, like the others. Binaries require the
-// full head 1047.
-// Pinned to this list: whoever appends migration 1048 updates this test, and
+// reads and writes its tables, every keyed request to a money route claims its
+// key in the record table, every Gamma or crypto purchase for an account
+// writes its reuse slot, and every crypto invoice and Solana Pay intent the
+// api makes, and every credit, reads and writes the refund columns. No
+// service reads the heartbeat table, but it takes no allowance: the running
+// release never reads it, so it is migrated before the release that writes
+// it, like the others. Binaries require the full head 1048.
+// Pinned to this list: whoever appends migration 1049 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1047 || required != 1047 {
-		t.Fatalf("%d migrations require head %d, want 1047 requiring 1047", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1048 || required != 1048 {
+		t.Fatalf("%d migrations require head %d, want 1048 requiring 1048", count, required)
 	}
 }
 

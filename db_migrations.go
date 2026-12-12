@@ -12201,7 +12201,8 @@ var migrations = []any{
 	// the running release would move a rewritten row's exit. Apply before
 	// deploying the api and taskworker that read it; once deployed,
 	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
-	// country to best available, placed by their exits' country.
+	// country their live exit is not in to best available, and leaves those
+	// whose exit is in it.
 	uniqueExitPlaceMigration,
 
 	// The gated tier's ledger keeps a client's rows without a country and a
@@ -12217,6 +12218,16 @@ var migrations = []any{
 	// count the split rows; once deployed, `bringyourctl db replace-kept-places`
 	// replaces at once.
 	extenderLedgerSplitMigration,
+
+	// Crypto payments unlinked with a refund hash
+	// (crypto_payment_refund_schema.go, model/crypto_payment_refund_model.go;
+	// owner, 2026-12-10): four nullable columns with no default on
+	// crypto_payment_intent and solana_payment_intent, added only when
+	// absent, which rewrite no row, and three partial indexes on those two
+	// small tables, under a five-second lock bound. The running release
+	// never reads them. Apply before deploying the api and taskworker that
+	// read and write them; the nightly's migrate does.
+	newSqlMigration(cryptoPaymentRefundSchemaSql),
 
 	// The OpenVPN profiles of hosted proxies
 	// (proxy_client_openvpn_profile_schema.go): one new empty table and its two

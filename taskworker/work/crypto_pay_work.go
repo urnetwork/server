@@ -2,7 +2,7 @@ package work
 
 // The crypto payment rail's tasks (mmm/ZCASH-CONTRACT.md §3.8): a
 // scan chain and an address refill chain per scanned coin (Zcash, Monero),
-// and the daily retention unlink. Thin shells: the work is in
+// and the hourly unlink job. Thin shells: the work is in
 // controller/crypto_pay_scan.go.
 //
 // A coin's chains always run: the kill switch gates selling only, and payments
@@ -30,8 +30,17 @@ const cryptoPayTaskMaxTime = 10 * time.Minute
 // The pool is topped up this often.
 const cryptoAddressRefillInterval = 1 * time.Minute
 
-// The retention unlink runs this often.
-const cryptoPaymentUnlinkInterval = 24 * time.Hour
+// The unlink job runs this often: it unlinks a payment whose client showed the
+// refund code once it is final (one the scanner did not unlink in the scan
+// that marked it final, and every USDC and Solana Pay payment), and any other
+// payment 30 days after its credit (controller.RunCryptoPaymentUnlink).
+const cryptoPaymentUnlinkInterval = 1 * time.Hour
+
+// A taskworker that starts runs the unlink job this soon, whenever the
+// pending run was due: the first run of a build that unlinks once final
+// clears the links an older build's credits kept of final payments whose
+// refund code was shown.
+const cryptoPaymentUnlinkStartDelay = 1 * time.Minute
 
 // The longest a chain waits while its coin's daemon is not configured.
 const cryptoPayIdleMaxDelay = 10 * time.Minute
@@ -153,25 +162,40 @@ type CryptoPaymentUnlinkArgs struct{}
 
 type CryptoPaymentUnlinkResult = controller.CryptoPaymentUnlinkResult
 
-// ScheduleCryptoPaymentUnlink starts the daily retention unlink. It runs
-// whatever coins are on: paid invoices outlive a kill switch.
+// ScheduleCryptoPaymentUnlink starts the unlink job at a taskworker's start,
+// a minute on: a run already pending later is brought forward (a RunOnce
+// task keeps the earlier time). It runs whatever coins are on: paid invoices
+// outlive a kill switch.
+//
+// The job runs as CryptoPaymentUnlinkFinal, under a RunOnce key of its own,
+// which a build before the unlink once final does not know, so a worker of
+// such a build still polling during a deploy never takes the first run and
+// pushes it back a day (F10 of the second review). Such a build's own
+// crypto_payment_unlink task ends at its next run here
+// (CryptoPaymentUnlinkPost).
 func ScheduleCryptoPaymentUnlink(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleCryptoPaymentUnlink(clientSession, tx, server.NowUtc().Add(cryptoPaymentUnlinkStartDelay))
+}
+
+// The unlink job's RunOnce key.
+const cryptoPaymentUnlinkRunOnceKey = "crypto_payment_unlink_final"
+
+func scheduleCryptoPaymentUnlink(clientSession *session.ClientSession, tx server.PgTx, runAt time.Time) {
 	task.ScheduleTaskInTx(
 		tx,
-		CryptoPaymentUnlink,
+		CryptoPaymentUnlinkFinal,
 		&CryptoPaymentUnlinkArgs{},
 		clientSession,
-		task.RunOnce("crypto_payment_unlink"),
-		task.RunAt(server.NowUtc().Add(cryptoPaymentUnlinkInterval)),
+		task.RunOnce(cryptoPaymentUnlinkRunOnceKey),
+		task.RunAt(runAt),
 		task.MaxTime(cryptoPayTaskMaxTime),
 	)
 }
 
-// CryptoPaymentUnlink drops the link between invoices paid more than
-// unlink_after ago and their networks (decision 9), and between the old
-// Solana Pay endpoints' payments and theirs. An invoice never credited goes
-// unlink_after past its creation, except a gift order's invoice whose payment
-// is still unresolved (controller.RunCryptoPaymentUnlink).
+// CryptoPaymentUnlink is the unlink job as a build before the unlink once
+// final scheduled it (crypto_payment_unlink): a pending one still runs here
+// (controller.RunCryptoPaymentUnlink), and its post hands the job to
+// CryptoPaymentUnlinkFinal.
 func CryptoPaymentUnlink(
 	args *CryptoPaymentUnlinkArgs,
 	clientSession *session.ClientSession,
@@ -179,12 +203,33 @@ func CryptoPaymentUnlink(
 	return controller.RunCryptoPaymentUnlink(clientSession)
 }
 
+// The post of a task an older build scheduled (crypto_payment_unlink): it
+// hands the job to CryptoPaymentUnlinkFinal, and its own key ends here.
 func CryptoPaymentUnlinkPost(
 	args *CryptoPaymentUnlinkArgs,
 	result *CryptoPaymentUnlinkResult,
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleCryptoPaymentUnlink(clientSession, tx)
+	scheduleCryptoPaymentUnlink(clientSession, tx, server.NowUtc().Add(cryptoPaymentUnlinkInterval))
+	return nil
+}
+
+// CryptoPaymentUnlinkFinal is the unlink job (controller.RunCryptoPaymentUnlink),
+// under its own name and RunOnce key (ScheduleCryptoPaymentUnlink).
+func CryptoPaymentUnlinkFinal(
+	args *CryptoPaymentUnlinkArgs,
+	clientSession *session.ClientSession,
+) (*CryptoPaymentUnlinkResult, error) {
+	return controller.RunCryptoPaymentUnlink(clientSession)
+}
+
+func CryptoPaymentUnlinkFinalPost(
+	args *CryptoPaymentUnlinkArgs,
+	result *CryptoPaymentUnlinkResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	scheduleCryptoPaymentUnlink(clientSession, tx, server.NowUtc().Add(cryptoPaymentUnlinkInterval))
 	return nil
 }

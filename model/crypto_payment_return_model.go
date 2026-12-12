@@ -18,14 +18,17 @@ package model
 //     returned reason, with a returned event. Neither counts as uncredited nor
 //     alerts again.
 //
-// The unlink pointer. The 30-day unlinks (UnlinkCryptoPaymentIntents,
-// UnlinkSolanaPaymentIntents) give what a payment bought a new id in place of
-// the payment's own: a plan's renewal a new transaction id, a data code a new
-// purchase event, a gift order's codes a new purchase event base, a data pack's
-// balance a purchase token. That id is an HMAC of the payment's id under the
-// server's pepper (password.yml), so a refund past the unlink finds exactly
-// what that payment bought, and nobody who reads only the database can tie it
-// to the payment. Payments unlinked before the pointer have random ids, which
+// The unlink pointer. The unlinks (once final with the refund code shown, or
+// 30 days on; crypto_payment_refund_model.go) give what a
+// payment bought a new id in place of the payment's own: a plan's renewal a new
+// transaction id, a data code a new purchase event, a gift order's codes a new
+// purchase event base, a data pack's balance a purchase token. That id is an
+// HMAC under the server's pepper (password.yml) of the payment's refund secret,
+// which only its buyer's refund code carries once it is credited
+// (cryptoRefundPointer), or, for a payment with no refund code (its client
+// did not show one, or it was made before them), of the payment's id (cryptoUnlinkPointer, below), so a refund finds exactly what
+// that payment bought, and nobody who reads only the database can tie it to
+// the payment. Payments unlinked before the pointer have random ids, which
 // nothing can find again: their refund ends nothing and says so.
 //
 // A refund names both the payment and what it bought (the payment's event, the
@@ -70,7 +73,7 @@ const (
 	PaymentReconcileActionReturned = "returned"
 	// A renewal window a crypto refund covers, ended by it or over already.
 	// Store is the window's market and evidence its transaction id as the
-	// window holds it; the 30-day unlinks carry it to the window's new id. The
+	// window holds it; the unlinks carry it to the window's new id. The
 	// revenue counts nothing for the window.
 	PaymentReconcileActionRefundedRenewal = "refunded_renewal"
 	// A data balance a crypto refund covers (a data pack's, a redeemed data
@@ -103,17 +106,19 @@ const (
 const cryptoUnlinkedPurchasePrefix = "crypto/unlinked/"
 
 // The purchase token of a data pack bought through POST
-// /pay/data/solana-intent: this prefix and the payment's reference. After the
-// 30-day unlink the prefix and an unlink pointer.
+// /pay/data/solana-intent: this prefix and the payment's reference. Once
+// unlinked, the prefix and an unlink pointer.
 const (
 	solanaDataPackPurchasePrefix         = "solana_data_pack/"
 	solanaDataPackUnlinkedPurchasePrefix = "solana_data_pack/unlinked/"
 )
 
-// The id the unlinks write in place of a payment's own on one thing it bought:
-// HMAC-SHA256 of the purpose and the payment's id under the server's pepper,
-// truncated to an id. Deterministic, so a refund computes it again; keyed, so
-// the database alone does not.
+// The id the unlinks write in place of a payment's own on one thing it bought,
+// for a payment with no refund code: HMAC-SHA256 of the purpose and the
+// payment's id under the server's pepper, truncated to an id. Deterministic,
+// so a refund computes it again; keyed, so the database alone does not. A
+// payment with a refund secret uses cryptoRefundPointer instead, which the
+// server cannot compute again.
 func cryptoUnlinkPointer(purpose string, paymentId string) server.Id {
 	mac := hmac.New(sha256.New, passwordPepper())
 	for _, part := range []string{"urnetwork/crypto-unlink-pointer/v1", purpose, paymentId} {
@@ -127,9 +132,10 @@ func cryptoUnlinkPointer(purpose string, paymentId string) server.Id {
 	return pointer
 }
 
-// The transaction id the 30-day unlink gives a crypto invoice's plan renewal,
-// for every coin: its pointer, with the SOL prefix for a SOL year (a SOL year
-// shares the solana market with USDC, CryptoRenewalAsset).
+// The transaction id the unlink gives the plan renewal of a crypto invoice made
+// before refund codes, for every coin: its pointer, with the SOL prefix for a
+// SOL year (a SOL year shares the solana market with USDC,
+// CryptoRenewalAsset). CryptoUnlinkKeys has every pointer of either kind.
 func CryptoPaymentUnlinkedRenewalTransactionId(asset string, intentId server.Id) string {
 	transactionId := cryptoUnlinkPointer(cryptoUnlinkPointerRenewal, intentId.String()).String()
 	if asset == CryptoAssetSol {
@@ -138,26 +144,27 @@ func CryptoPaymentUnlinkedRenewalTransactionId(asset string, intentId server.Id)
 	return transactionId
 }
 
-// The purchase event the 30-day unlink gives a crypto invoice's data code.
+// The purchase event the unlink gives the data code of a crypto invoice made
+// before refund codes.
 func CryptoPaymentUnlinkedPurchaseEventId(intentId server.Id) string {
 	return cryptoUnlinkedPurchasePrefix + cryptoUnlinkPointer(cryptoUnlinkPointerCode, intentId.String()).String()
 }
 
-// The purchase event base the 30-day unlink gives the codes of the gift order a
-// crypto invoice paid (unlinkGiftOrderPaymentInTx), which the order takes as
-// its own.
+// The purchase event base the unlink gives the codes of the gift order a
+// crypto invoice with no refund code paid (unlinkGiftOrderPaymentInTx),
+// which the order takes as its own.
 func CryptoPaymentUnlinkedGiftPurchaseEventBase(intentId server.Id) string {
 	return cryptoUnlinkedPurchasePrefix + cryptoUnlinkPointer(cryptoUnlinkPointerGift, intentId.String()).String()
 }
 
-// The purchase token the 30-day unlink gives the data balance a crypto
-// invoice delivered to a network.
+// The purchase token the unlink gives the data balance a crypto invoice made
+// before refund codes delivered to a network.
 func CryptoPaymentUnlinkedBalancePurchaseToken(intentId server.Id) string {
 	return cryptoUnlinkedPurchasePrefix + cryptoUnlinkPointer(cryptoUnlinkPointerBalance, intentId.String()).String()
 }
 
-// The transaction id the 30-day unlink gives the renewal of a plan bought
-// through POST /solana/payment-intent, by its reference.
+// The transaction id the unlink gives the renewal of a plan bought through
+// POST /solana/payment-intent before refund codes, by its reference.
 func SolanaPaymentUnlinkedRenewalTransactionId(reference string) string {
 	return cryptoUnlinkPointer(solanaUnlinkPointerRenewal, reference).String()
 }

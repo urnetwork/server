@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -65,6 +64,12 @@ type PayDataSolanaIntentArgs struct {
 	// the Solana Pay reference the client generated (a base58 public key). It is
 	// also the transfer memo for a payment sent by hand.
 	Reference string `json:"reference"`
+	// true from a client that shows the payment's refund code to its buyer
+	// (refund_code): only then does the intent get one, and only then is the
+	// payment unlinked from the network, once final. Absent or false, it
+	// stays linked until the 30-day unlink, as before refund codes, and an
+	// operator refunds it by its reference
+	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
 type PayDataSolanaIntentResult struct {
@@ -82,9 +87,16 @@ type PayDataSolanaIntentResult struct {
 	// base58, the same as a plan intent's. Empty from a server that predates
 	// them, and then a client has nowhere to pay: it must not substitute an
 	// address of its own.
-	Recipient    string                `json:"recipient,omitempty"`
-	SplTokenMint string                `json:"spl_token_mint,omitempty"`
-	Error        *PayDataCheckoutError `json:"error,omitempty"`
+	Recipient    string `json:"recipient,omitempty"`
+	SplTokenMint string `json:"spl_token_mint,omitempty"`
+	// the payment's refund code, the value its buyer presents to claim a
+	// refund once it is paid, which names no account: once the payment is
+	// credited and final the server unlinks it from the network and keeps only
+	// the code's keyed hash (model/crypto_payment_refund_model.go), so it
+	// cannot show the code again. Only for an intent made with
+	// shows_refund_code; left out for any other. Older clients ignore it
+	RefundCode string                `json:"refund_code,omitempty"`
+	Error      *PayDataCheckoutError `json:"error,omitempty"`
 }
 
 // payDataSolanaIntentError is a refused intent: a `PurchaseErrorCode*` and its
@@ -184,9 +196,12 @@ func PayDataSolanaIntent(
 	}
 
 	// the quote carries a reserved sub-cent suffix, so a payment sent without
-	// the memo is still identified by its exact amount
+	// the memo is still identified by its exact amount; the refund code is the
+	// buyer's, made only when the client shows it, and the credit then keeps
+	// only its keyed hash (model/crypto_payment_refund_model.go)
 	expiresAt := server.NowUtc().Add(payDataSolanaIntentDuration)
-	amountUsd, err := model.CreateSolanaPaymentIntentWithUniqueAmount(
+	refundSecret := cryptoNewRefundSecret(args.ShowsRefundCode)
+	amountUsd, err := model.CreateSolanaPaymentIntentWithRefundSecret(
 		clientSession.Ctx,
 		reference,
 		*networkId,
@@ -194,6 +209,8 @@ func PayDataSolanaIntent(
 		itemId,
 		expiresAt,
 		solanaPickAmountSuffixMicro,
+		"",
+		refundSecret,
 	)
 	if err != nil {
 		// a duplicate reference or a failed insert must not send the buyer off to
@@ -202,9 +219,11 @@ func PayDataSolanaIntent(
 		return payDataSolanaIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
 
+	// never the network beside the reference, which the payment puts on the
+	// chain: a log line must not link the two
 	glog.Infof(
-		"[paydata]solana intent %s: %s for network %s, %.6f USDC\n",
-		reference, itemId, *networkId, amountUsd,
+		"[paydata]solana intent %s: %s, %.6f USDC\n",
+		reference, itemId, amountUsd,
 	)
 
 	return &PayDataSolanaIntentResult{
@@ -216,6 +235,7 @@ func PayDataSolanaIntent(
 		NetworkId:    networkId,
 		Recipient:    solanaPaymentRecipient(),
 		SplTokenMint: solanaUsdcMint,
+		RefundCode:   model.FormatCryptoRefundCode(refundSecret),
 	}, nil
 }
 
@@ -401,7 +421,8 @@ func solanaCreditDataPackInConn(connOwner server.PgConn,
 
 	networkId := *paymentSearchResult.NetworkId
 	now := server.NowUtc()
-	netRevenue := model.UsdToNanoCents(tokenAmountReceivedUsd)
+	// whole cents, without the quote's unique suffix (solanaRevenueNanoCents)
+	netRevenue := solanaRevenueNanoCents(tokenAmountReceivedUsd)
 
 	server.TxInConn(clientSession.Ctx, connOwner, func(tx server.PgTx) {
 		credited, returnErr = solanaCreditDataPackInTx(
@@ -424,9 +445,10 @@ func solanaCreditDataPackInConn(connOwner server.PgConn,
 		return false, nil
 	}
 
+	// never the network beside the payment: the credit unlinked the two
 	glog.Infof(
-		"[paydata]solana data pack %s applied to network %s (%s, %.2f USDC, %s)\n",
-		itemId, networkId, model.ByteCountHumanReadable(byteCount), tokenAmountReceivedUsd, signature,
+		"[paydata]solana data pack %s applied (%s, %.2f USDC, %s)\n",
+		itemId, model.ByteCountHumanReadable(byteCount), tokenAmountReceivedUsd, signature,
 	)
 	return true, nil
 }
@@ -466,44 +488,29 @@ func solanaCreditDataPackInTx(
 		return false, nil
 	}
 	// pro = false: a data pack is DATA ONLY, exactly like a redeemed code
-	model.AddTransferBalanceInTx(
-		clientSession.Ctx,
-		tx,
-		&model.TransferBalance{
-			NetworkId:             networkId,
-			StartTime:             now,
-			EndTime:               now.Add(duration),
-			StartBalanceByteCount: byteCount,
-			BalanceByteCount:      byteCount,
-			NetRevenue:            netRevenue,
-			PurchaseToken:         model.SolanaDataPackPurchaseToken(paymentSearchResult.PaymentReference),
-			Pro:                   false,
-		},
-	)
-	addSolanaDataAppliedNoteInTx(
-		clientSession.Ctx,
-		tx,
-		networkId,
-		byteCount,
-		paymentSearchResult.PaymentReference,
-	)
+	transferBalance := &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now,
+		EndTime:               now.Add(duration),
+		StartBalanceByteCount: byteCount,
+		BalanceByteCount:      byteCount,
+		NetRevenue:            netRevenue,
+		PurchaseToken:         model.SolanaDataPackPurchaseToken(paymentSearchResult.PaymentReference),
+		Pro:                   false,
+	}
+	model.AddTransferBalanceInTx(clientSession.Ctx, tx, transferBalance)
+	// keyed by the balance the network holds, never by the reference
+	addDataAppliedNoteInTx(clientSession.Ctx, tx, networkId, byteCount, model.CryptoDataAppliedNoteKey(transferBalance.BalanceId))
+	// the intent stays linked until the payment is final (owner decision 31,
+	// 2026-12-11); then, when its client showed the refund code, the unlink
+	// job gives the balance's purchase token an id only the buyer's refund
+	// code derives and the intent forgets the network
+	// (model.UnlinkSolanaPaymentIntents), else 30 days on, as before refund
+	// codes.
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount)
+		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, byteCount, paymentSearchResult.ShowsRefundCode)
 	})
 	return true, nil
-}
-
-// Adds the note that the data is on the network for the network's admin, when
-// their login is an email, in the credit's transaction. One note per intent: a
-// credit that runs again adds none.
-func addSolanaDataAppliedNoteInTx(
-	ctx context.Context,
-	tx server.PgTx,
-	networkId server.Id,
-	byteCount model.ByteCount,
-	paymentReference string,
-) {
-	addDataAppliedNoteInTx(ctx, tx, networkId, byteCount, fmt.Sprintf("solana_data_pack/%s", paymentReference))
 }

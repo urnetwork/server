@@ -1,10 +1,13 @@
 // `bringyourctl crypto refund` (controller/crypto_pay_operator_refund.go;
 // owner decision 3, 2026-12-10: "Add them"): records the owner's refund of a
-// crypto purchase and ends what it bought that still runs: a crypto invoice
-// (--intent), linked or past its 30-day unlink, or a payment of the old Solana
-// Pay endpoints (--reference). It records the refund whether what the payment
-// bought still runs or is over already. The coins are the owner's to send by
-// hand; a refund starts only when the customer asks (owner, 2026-11-11).
+// crypto purchase and ends what it bought that still runs: a payment by the
+// refund code its buyer presents (--refund-code), which is the only way to
+// what a payment unlinked with its refund code bought, or, for a payment with
+// no refund code (its client did not show one, or it was made before them), a
+// crypto invoice (--intent) or a payment of the old Solana Pay endpoints
+// (--reference). It records the refund whether what the payment bought still
+// runs or is over already. The coins are the owner's to send by hand; a
+// refund starts only when the customer asks (owner, 2026-11-11).
 //
 // Without --commit the command is a dry run in a read-only process, so
 // PostgreSQL refuses any write on its path. It prints the payment, what it
@@ -34,6 +37,7 @@ import (
 func cryptoRefundCommand(opts docopt.Opts, stdout io.Writer, stderr io.Writer) int {
 	intentIdValue, _ := opts.String("--intent")
 	referenceValue, _ := opts.String("--reference")
+	refundCodeValue, _ := opts.String("--refund-code")
 	address, _ := opts.String("--address")
 	returnTx, _ := opts.String("--return-tx")
 	commit, _ := opts.Bool("--commit")
@@ -50,6 +54,7 @@ func cryptoRefundCommand(opts docopt.Opts, stdout io.Writer, stderr io.Writer) i
 		stderr,
 		intentIdValue,
 		referenceValue,
+		refundCodeValue,
 		address,
 		returnTx,
 		commit,
@@ -72,6 +77,7 @@ func runCryptoRefund(
 	stderr io.Writer,
 	intentIdValue string,
 	referenceValue string,
+	refundCodeValue string,
 	address string,
 	returnTx string,
 	commit bool,
@@ -80,18 +86,26 @@ func runCryptoRefund(
 	target := controller.CryptoRefundTarget{}
 	intentIdValue = strings.TrimSpace(intentIdValue)
 	referenceValue = strings.TrimSpace(referenceValue)
+	refundCodeValue = strings.TrimSpace(refundCodeValue)
 	switch {
-	case intentIdValue != "" && referenceValue == "":
+	case intentIdValue != "" && referenceValue == "" && refundCodeValue == "":
 		intentId, err := server.ParseId(intentIdValue)
 		if err != nil {
 			fmt.Fprintf(stderr, "crypto refund: --intent %q: %s\n", intentIdValue, err)
 			return 2
 		}
 		target.IntentId = &intentId
-	case intentIdValue == "" && referenceValue != "":
+	case intentIdValue == "" && referenceValue != "" && refundCodeValue == "":
 		target.SolanaReference = referenceValue
+	case intentIdValue == "" && referenceValue == "" && refundCodeValue != "":
+		if _, ok := model.ParseCryptoRefundCode(refundCodeValue); !ok {
+			// the code is the buyer's secret: never echoed
+			fmt.Fprintf(stderr, "crypto refund: --refund-code is not a refund code\n")
+			return 2
+		}
+		target.RefundCode = refundCodeValue
 	default:
-		fmt.Fprintf(stderr, "crypto refund: name one of --intent and --reference\n")
+		fmt.Fprintf(stderr, "crypto refund: name one of --refund-code, --intent and --reference\n")
 		return 2
 	}
 	if strings.TrimSpace(address) == "" {
@@ -115,9 +129,12 @@ func runCryptoRefund(
 	case controller.CryptoRefundStateRefund:
 		if !commit {
 			command := "bringyourctl crypto refund"
-			if plan.Target.IntentId != nil {
+			switch {
+			case plan.Target.RefundCode != "":
+				command += " --refund-code=" + plan.Target.RefundCode
+			case plan.Target.IntentId != nil:
 				command += " --intent=" + plan.Target.IntentId.String()
-			} else {
+			default:
 				command += " --reference=" + plan.Target.SolanaReference
 			}
 			command += " --address=" + plan.PayoutAddress
@@ -197,8 +214,10 @@ func cryptoRefundText(plan *controller.CryptoRefundPlan, commit bool) string {
 		}
 	}
 	switch {
+	case plan.PastUnlink && plan.Target.RefundCode != "":
+		fmt.Fprintf(b, "  unlinked once final: what it bought is found by its refund code\n")
 	case plan.PastUnlink:
-		fmt.Fprintf(b, "  past the 30-day unlink: what it bought is found by its unlink pointer\n")
+		fmt.Fprintf(b, "  unlinked: what it bought is found by its unlink pointer\n")
 	case plan.NetworkId != nil:
 		fmt.Fprintf(b, "  linked to network %s\n", *plan.NetworkId)
 	case plan.Asset != "":

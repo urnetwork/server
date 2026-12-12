@@ -1375,3 +1375,32 @@ func TestIdempotentJunkApiKeyWritesNoClaim(t *testing.T) {
 		}
 	})
 }
+
+// A policy's RecordedBody is what a repeat is answered: the first request
+// gets the handler's whole answer, and the record keeps the body as
+// RecordedBody makes it.
+func TestIdempotentRepeatGetsTheRecordedBody(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		for _, policy := range idempotencyTestPolicies() {
+			policy.RecordedBody = func(body []byte) []byte {
+				return []byte(`{"recorded":true}`)
+			}
+			route := newIdempotencyTestRoute(ctx, policy)
+			key := server.NewId().String()
+			first := route.serve(ctx, "", key, `{"a":1}`)
+			repeat := route.serve(ctx, "", key, `{"a":1}`)
+			if first.Code != http.StatusOK || !strings.Contains(first.Body.String(), `"run":1`) {
+				t.Fatalf("%s: first %d %q", policy.Store.name(), first.Code, first.Body.String())
+			}
+			if repeat.Code != http.StatusOK || repeat.Body.String() != `{"recorded":true}` {
+				t.Fatalf("%s: repeat %d %q", policy.Store.name(), repeat.Code, repeat.Body.String())
+			}
+			if runs := route.runs.Load(); runs != 1 {
+				t.Fatalf("%s: a repeated key ran %d times", policy.Store.name(), runs)
+			}
+		}
+	})
+}

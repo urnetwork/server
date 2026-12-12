@@ -1052,17 +1052,19 @@ func RestoreCryptoGiftOrderInTx(
 }
 
 // ClearUnlinkedGiftOrderBuyerEmail blanks the buyer's email of a gift order
-// whose crypto invoice or Pay with Gamma intent the 30-day retention unlink has
-// passed (rail crypto with no invoice id, or rail gamma with no intent id), once
-// no friend email of the order is owed any more: none of its
-// gift_card_friend messages is unsent and not given up, and for delivery
-// "them" its cards are rendered (until then its friend emails are still to be
-// owed). The unlink blanks it itself when nothing is owed then; while a
-// friend's email is owed the address stays, as that email's reply-to, until
-// this runs. The delivery calls it after an order's friend email is sent or
-// given up, and the daily retention may call it for any order; it does
-// nothing for any other order, and is idempotent. cleared is true when it
-// blanked the address.
+// unlinked from its payment (rail crypto with no invoice id: once final with
+// its refund code shown, else 30 days after its credit, or 30 days on when
+// never credited; rail gamma with no intent id: 30 days on), once no friend
+// email of the order is owed any more: none of its gift_card_friend messages
+// is unsent and not given up, and for delivery "them" its cards are rendered
+// (until then its friend emails are still to be owed). A 30-day unlink blanks
+// it itself when nothing is owed then, and the unlink once final never does,
+// since the order's cards are owed to it; while a friend's email is owed the
+// address stays, as that email's reply-to, until this runs. The delivery
+// calls it after an order's friend email is sent or given up, and the daily
+// retention calls it for an order whose buyer's cards email is owed or past
+// owing (controller.giftOrderBuyerCardsUnowed); it does nothing for any other
+// order, and is idempotent. cleared is true when it blanked the address.
 func ClearUnlinkedGiftOrderBuyerEmail(ctx context.Context, giftOrderId server.Id) (cleared bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		cleared = clearUnlinkedGiftOrderBuyerEmailInTx(tx, ctx, giftOrderId)

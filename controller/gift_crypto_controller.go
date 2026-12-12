@@ -54,6 +54,12 @@ type GiftCryptoIntentArgs struct {
 	Asset string `json:"asset"`
 	// "Made with Bittensor" on the cards and the friend emails
 	BittensorFooter bool `json:"bittensor_footer,omitempty"`
+	// as POST /pay/crypto/intent's: true from a client that shows the
+	// invoice's refund code to its buyer. Only then does the invoice get one,
+	// and only then is it unlinked from its order, once final; absent or
+	// false, the order keeps its invoice until the 30-day unlink, as before
+	// refund codes
+	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
 // GiftCryptoIntentResult is POST /pay/gift/crypto-intent: the crypto invoice
@@ -152,12 +158,13 @@ func giftCryptoIntent(
 	// credit never emails a code (the delivery does)
 	priceUsd := float64(order.TotalCents) / 100.0
 	invoice := cryptoStartIntent(clientSession, config, &cryptoIntentRequest{
-		asset:         asset,
-		item:          giftCryptoItem,
-		delivery:      model.CryptoDeliveryCode,
-		priceUsd:      priceUsd,
-		regularUsd:    priceUsd,
-		maxInvoiceUsd: giftConfig.CryptoMaxInvoiceUsd,
+		asset:           asset,
+		item:            giftCryptoItem,
+		delivery:        model.CryptoDeliveryCode,
+		priceUsd:        priceUsd,
+		regularUsd:      priceUsd,
+		maxInvoiceUsd:   giftConfig.CryptoMaxInvoiceUsd,
+		showsRefundCode: args.ShowsRefundCode,
 	})
 	if invoice.Error != nil {
 		return &GiftCryptoIntentResult{CryptoPaymentIntentResult: *invoice}, nil
@@ -187,8 +194,9 @@ func giftCryptoIntent(
 		return giftCryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
 
-	// The log never names an invoice and its gift order together: the 30-day
-	// unlink forgets which order an invoice paid for (model.UnlinkCryptoPaymentIntents),
+	// The log never names an invoice and its gift order together: the unlink
+	// forgets which order an invoice paid for, once final or 30 days on
+	// (model.UnlinkFinalCryptoPaymentIntents, model.UnlinkCryptoPaymentIntents),
 	// and a log line must not remember it
 	glog.Infof(
 		"[gift]invoice %s (%s) started for a gift order: %d gifts, %d cents\n",
@@ -234,10 +242,17 @@ func cryptoCreditGiftIntentInConn(
 		return false, fmt.Errorf("USDC invoice %s needs its Solana reference and the paying signature", intent.IntentId)
 	}
 	// read before the transaction: the link is written before the invoice is
-	// handed out and never changes. On the caller's session: the reconciler's
-	// crypto legs hold their run lock on it
+	// handed out, and only its unlink drops it, once the credited payment is
+	// final (or 30 days on), or 30 days after an invoice never credited was
+	// made. On the caller's session: the reconciler's crypto legs hold their
+	// run lock on it
 	giftOrderId := model.GetGiftOrderIdForCryptoIntentInConn(connOwner, ctx, intent.IntentId)
 	if giftOrderId == nil {
+		// another credit won the invoice, which was unlinked since the caller
+		// read it: this credit lost, as its one-shot would have
+		if current := model.GetCryptoPaymentIntentInConn(connOwner, ctx, intent.IntentId); current != nil && current.CreditedAt != nil {
+			return false, nil
+		}
 		// the invoice stays open, and the credit failures put it in review
 		return false, fmt.Errorf("gift invoice %s has no gift order", intent.IntentId)
 	}
@@ -351,11 +366,17 @@ func cryptoCreditGiftIntentInTx(
 	firstCodeId := codes[0].BalanceCodeId
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, nil, &firstCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
+	// the order keeps its invoice until the payment is final (owner decision
+	// 31); then, when its client showed the refund code, the order forgets the
+	// invoice and its codes move to a base only the refund code derives
+	// (model.UnlinkFinalCryptoPaymentIntents), keeping its codes, its buyer's
+	// address and its delivery. Without the code, the order keeps its invoice
+	// until the 30-day unlink, as before.
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	quantity := len(codes)
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		notice := cryptoSalesNotice(intent, credit, false, 0)
+		notice := cryptoSalesNotice(intent, credit, false, 0, intent.RefundSecret != nil)
 		notice.Item = giftSalesItem(quantity)
 		return notice
 	})
@@ -386,9 +407,10 @@ func (self *giftOrderHiddenError) Unwrap() error {
 
 // giftHideOrderId is err without the gift order's id, for what a coin's or
 // Gamma's credit returns: its caller logs it beside the payment's id, and a
-// log line must never name both (the 30-day unlink forgets which order a
-// payment paid for). Whatever the credit raised is covered, a raise from
-// deep in the fulfilment included. nil for nil.
+// log line must never name both (the unlink forgets which order a payment paid
+// for: a coin's once final when its refund code was shown, else 30 days on,
+// as Gamma's). Whatever the credit raised is covered, a raise from deep in
+// the fulfilment included. nil for nil.
 func giftHideOrderId(err error, giftOrderId server.Id) error {
 	if err == nil {
 		return nil
