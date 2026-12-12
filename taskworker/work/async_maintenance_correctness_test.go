@@ -141,6 +141,16 @@ func TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence(t *testing.T) {
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredWalletNonces, RemoveExpiredWalletNoncesPost, &RemoveExpiredWalletNoncesArgs{}),
 				seed:   `INSERT INTO auth_wallet_nonce(nonce,expire_time) VALUES($1::text,'2000-01-01'),($2::text,'2099-01-01')`,
 				verify: `SELECT count(*)=1 AND bool_and(nonce=$2::text) FROM auth_wallet_nonce WHERE nonce IN ($1::text,$2::text)`},
+			// a replaced OpenVPN profile goes once it has expired, and one still
+			// in its 30 days stays (a current profile, which has no expire_time,
+			// is in the model's test)
+			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredProxyOpenVpnProfiles, RemoveExpiredProxyOpenVpnProfilesPost, &RemoveExpiredProxyOpenVpnProfilesArgs{}),
+				seed: `WITH proxies AS (INSERT INTO proxy_client(proxy_id,client_id,instance_id,proxy_host,block,proxy_client_json)
+					VALUES($1,$1,$1,'synthetic','synthetic','{}'),($2,$2,$2,'synthetic','synthetic','{}') RETURNING proxy_id)
+					INSERT INTO proxy_client_openvpn_profile(profile_id,proxy_id,proxy_host,block,transport,certificate_sha256,create_time,expire_time)
+					SELECT proxy_id,proxy_id,'synthetic','synthetic','udp',sha256(proxy_id::text::bytea),'2000-01-01',
+						CASE WHEN proxy_id=$1 THEN timestamp '2000-01-02' ELSE timestamp '2099-01-01' END FROM proxies`,
+				verify: `SELECT count(*)=1 AND bool_and(profile_id=$2) FROM proxy_client_openvpn_profile WHERE proxy_id IN ($1,$2)`},
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredProviderEgressLocations, RemoveExpiredProviderEgressLocationsPost, &RemoveExpiredProviderEgressLocationsArgs{}),
 				seed: `WITH locations AS (INSERT INTO provider_egress_location(client_id,location_id,country_code,observed_at,update_time)
 					VALUES($1,$1,'US','2000-01-01','2000-01-01'),($2,$2,'US','2099-01-01','2099-01-01'))
