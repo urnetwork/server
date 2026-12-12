@@ -5,7 +5,6 @@ package sourcegraph
 import (
 	"go/parser"
 	"go/token"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -14,8 +13,9 @@ import (
 	"testing"
 )
 
-// Resolve every direct service-layer import offline. A stale SN checkout with
-// an API YAML directory but no Go package must fail before a lengthy build.
+// Resolve every direct service-layer import offline, from the SN commit the
+// lock pins wherever the SN checkout stands. A stale SN pin with an API YAML
+// directory but no Go package must fail before a lengthy build.
 func TestReleaseSourceGraphResolvesActualSnServiceImports(t *testing.T) {
 	root := serverDirectory(t)
 	fileSet := token.NewFileSet()
@@ -49,11 +49,16 @@ func TestReleaseSourceGraphResolvesActualSnServiceImports(t *testing.T) {
 		paths = append(paths, path)
 	}
 	slices.Sort(paths)
-	arguments := append([]string{"list", "-mod=readonly"}, paths...)
+	// the SN commit the lock pins, not whatever the SN checkout holds
+	modFile, siblingTrees, err := lockedGraph(t.Context(), root, readSourceLock(t), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	arguments := append([]string{"list", "-modfile=" + modFile, "-mod=readonly"}, paths...)
 	command := exec.CommandContext(t.Context(), "go", arguments...)
 	command.Dir = root
-	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOENV=off", "CGO_ENABLED=0", "GOFLAGS=-mod=readonly", "GOPROXY=off", "GOSUMDB=off")
+	command.Env = offlineGoEnvironment()
 	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("reviewed SN cannot satisfy actual service imports: %v\n%s", err, output)
+		t.Fatalf("reviewed SN cannot satisfy actual service imports (%s): %v\n%s", siblingTrees, err, output)
 	}
 }
