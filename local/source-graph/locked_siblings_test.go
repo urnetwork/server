@@ -173,14 +173,15 @@ func lockedSiblingTree(ctx context.Context, repository, export, sibling, revisio
 	if canonicalTop != canonicalRepository {
 		return "", "", fmt.Errorf("%s must be its own checkout, not a directory of %s", repository, top)
 	}
-	if _, err := offlineGit(ctx, repository, "rev-parse", "--verify", "--quiet", revision+"^{commit}"); err != nil {
+	commit, err := offlineGit(ctx, repository, "rev-parse", "--verify", "--quiet", revision+"^{commit}")
+	if err != nil {
 		return "", "", fmt.Errorf("the source lock pins %s at %s, which %s does not hold; fetch it there, as this check never fetches", sibling, revision, repository)
 	}
 	head, err := offlineGit(ctx, repository, "rev-parse", "HEAD")
 	if err != nil {
 		return "", "", err
 	}
-	if head == revision {
+	if head == commit {
 		status, err := offlineGit(ctx, repository, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
 		if err != nil {
 			return "", "", err
@@ -189,7 +190,7 @@ func lockedSiblingTree(ctx context.Context, repository, export, sibling, revisio
 			return repository, fmt.Sprintf("%s %.10s, its checkout", sibling, revision), nil
 		}
 	}
-	if err := exportCommit(ctx, repository, revision, export); err != nil {
+	if err := exportCommit(ctx, repository, commit, export); err != nil {
 		return "", "", fmt.Errorf("export %s at %s: %w", sibling, revision, err)
 	}
 	return export, fmt.Sprintf("%s %.10s, exported beside its checkout at %.10s", sibling, revision, head), nil
