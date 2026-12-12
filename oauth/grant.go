@@ -243,9 +243,17 @@ type ExchangeCodeArgs struct {
 	Resource string
 	// the client proved a secret at the token endpoint (client_auth.go)
 	ClientAuthenticated bool
+	// the request's client address (ip:port, session.ResolveClientAddress):
+	// an exact resend from the same network is answered with the exchange's
+	// answer (code_replay.go). Empty when unknown, which nothing matches.
+	ClientAddress string
 }
 
-// Exchanges an authorization code for tokens.
+// Exchanges an authorization code for tokens. The tokens are issued in the
+// transaction that redeems the code, so the code is spent with its grant or
+// not at all: an exchange that fails before its commit leaves the code
+// redeemable. An exact resend of an exchange whose answer was lost is
+// answered with that answer (code_replay.go).
 func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, error) {
 	resource := ""
 	if args.Resource != "" {
@@ -261,31 +269,55 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
 	}
 
-	code, err := RedeemAuthorizationCode(
-		ctx,
-		args.Code,
-		args.ClientId,
-		args.RedirectUri,
-		args.CodeVerifier,
-		resource,
-		args.ClientAuthenticated,
+	replay := newCodeReplay(ctx, args)
+	var (
+		code       *AuthorizationCode
+		redemption *codeRedemption
+		redeemErr  error
+		response   *TokenResponse
+		issueErr   error
 	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
+	server.Tx(ctx, func(tx server.PgTx) {
+		// Tx may rerun the callback
+		response, issueErr = nil, nil
+		code, redemption, redeemErr = redeemAuthorizationCodeInTx(
+			ctx,
+			tx,
+			args.Code,
+			args.ClientId,
+			args.RedirectUri,
+			args.CodeVerifier,
+			resource,
+			args.ClientAuthenticated,
+			func(code *AuthorizationCode) error {
+				response, issueErr = issueTokensInTx(ctx, tx, &issueTokensArgs{
+					ClientId:   code.ClientId,
+					UserId:     code.UserId,
+					NetworkId:  code.NetworkId,
+					Resource:   code.Resource,
+					Scopes:     code.Scopes,
+					Principal:  code.Principal,
+					Roles:      code.Roles,
+					AuthTime:   code.AuthTime,
+					Nonce:      code.Nonce,
+					NewRefresh: true,
+				})
+				return issueErr
+			},
+		)
+	})
+	if issueErr != nil {
+		return nil, issueErr
+	}
+	if redemption != nil && replay.find(ctx, redemption) {
+		return replay.replayedResponse(), nil
+	}
+	if redeemErr != nil {
+		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, redeemErr)
 	}
 
-	return issueTokens(ctx, &issueTokensArgs{
-		ClientId:   code.ClientId,
-		UserId:     code.UserId,
-		NetworkId:  code.NetworkId,
-		Resource:   code.Resource,
-		Scopes:     code.Scopes,
-		Principal:  code.Principal,
-		Roles:      code.Roles,
-		AuthTime:   code.AuthTime,
-		Nonce:      code.Nonce,
-		NewRefresh: true,
-	})
+	replay.keep(ctx, code, response)
+	return response, nil
 }
 
 type RefreshArgs struct {
@@ -355,7 +387,67 @@ type issueTokensArgs struct {
 	NewRefresh bool
 }
 
+// Issues a grant's tokens: an access token, an id token when the grant has
+// openid, and with NewRefresh a refresh token in a new family when it has
+// offline_access.
 func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, error) {
+	response, err := mintTokens(args, func() string {
+		return networkNameForNetwork(ctx, args.NetworkId)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
+		refreshToken, err := CreateRefreshToken(ctx, args.refreshToken())
+		if err != nil {
+			return nil, err
+		}
+		response.RefreshToken = refreshToken
+	}
+
+	return response, nil
+}
+
+// Issues a grant's tokens as issueTokens does, in the caller's transaction.
+// An error writes nothing.
+func issueTokensInTx(ctx context.Context, tx server.PgTx, args *issueTokensArgs) (*TokenResponse, error) {
+	response, err := mintTokens(args, func() string {
+		return networkNameForNetworkInTx(ctx, tx, args.NetworkId)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// last, so an error before it writes nothing
+	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
+		refreshToken, err := createRefreshTokenInTx(ctx, tx, args.refreshToken())
+		if err != nil {
+			return nil, err
+		}
+		response.RefreshToken = refreshToken
+	}
+
+	return response, nil
+}
+
+// The refresh token a grant's tokens include, before its family is made.
+func (self *issueTokensArgs) refreshToken() *RefreshToken {
+	return &RefreshToken{
+		ClientId:  self.ClientId,
+		UserId:    self.UserId,
+		NetworkId: self.NetworkId,
+		Resource:  self.Resource,
+		Scopes:    self.Scopes,
+		Principal: self.Principal,
+		Roles:     self.Roles,
+		AuthTime:  self.AuthTime,
+	}
+}
+
+// Signs a grant's access token, and its id token when the grant has openid.
+// networkName reads the name of the grant's network, for the id token.
+func mintTokens(args *issueTokensArgs, networkName func() string) (*TokenResponse, error) {
 	accessToken, expiry, err := MintAccessToken(&MintAccessTokenArgs{
 		UserId:    args.UserId,
 		NetworkId: args.NetworkId,
@@ -377,11 +469,10 @@ func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, er
 	}
 
 	if HasScope(args.Scopes, ScopeOpenid) {
-		networkName := networkNameForNetwork(ctx, args.NetworkId)
 		idToken, err := MintIdToken(&MintIdTokenArgs{
 			UserId:      args.UserId,
 			NetworkId:   args.NetworkId,
-			NetworkName: networkName,
+			NetworkName: networkName(),
 			ClientId:    args.ClientId,
 			Nonce:       args.Nonce,
 			AuthTime:    args.AuthTime,
@@ -391,23 +482,6 @@ func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, er
 			return nil, err
 		}
 		response.IdToken = idToken
-	}
-
-	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
-		refreshToken, err := CreateRefreshToken(ctx, &RefreshToken{
-			ClientId:  args.ClientId,
-			UserId:    args.UserId,
-			NetworkId: args.NetworkId,
-			Resource:  args.Resource,
-			Scopes:    args.Scopes,
-			Principal: args.Principal,
-			Roles:     args.Roles,
-			AuthTime:  args.AuthTime,
-		})
-		if err != nil {
-			return nil, err
-		}
-		response.RefreshToken = refreshToken
 	}
 
 	return response, nil
@@ -439,6 +513,28 @@ func networkNameForNetwork(ctx context.Context, networkId server.Id) string {
 				server.Raise(result.Scan(&networkName))
 			}
 		})
+	})
+
+	return networkName
+}
+
+// As networkNameForNetwork, in the caller's transaction.
+func networkNameForNetworkInTx(ctx context.Context, tx server.PgTx, networkId server.Id) string {
+	networkName := ""
+
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT network_name
+		FROM network
+		WHERE network_id = $1
+		`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkName))
+		}
 	})
 
 	return networkName

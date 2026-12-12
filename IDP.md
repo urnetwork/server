@@ -141,6 +141,17 @@ of a retired token is treated as theft — the entire token family is revoked.
 This is the OAuth 2.1 recommendation for public clients, which Claude Desktop
 and the CLI are.
 
+An authorization code is **single use**: a second presentation is refused with
+`invalid_grant`. The one exception is an exact resend of the exchange that
+redeemed it, as a client sends when the answer was lost: the same client,
+redirect URI, resource and PKCE verifier, from the same /29 (IPv4) or /56
+(IPv6) network, within 60 seconds, while the account's credentials are
+unchanged and the refresh token in the answer is unused. That resend gets the
+first answer again, the same tokens, never new ones (`oauth/code_replay.go`).
+A code minted without a PKCE challenge is never answered twice. The tokens are
+issued in the transaction that redeems the code, so an exchange that fails
+before it commits leaves the code redeemable.
+
 ID tokens are addressed to the client and are never presented to a resource
 server. They carry `at_hash` binding them to the access token issued alongside
 (OpenID Connect Core 3.1.3.6).
@@ -320,6 +331,11 @@ settled before the first token is issued.
   it, so clients can defend against mix-up attacks.
 - **CIMD fetching is SSRF-exposed** (§8) and hardened accordingly.
 - **Refresh reuse is treated as theft** — the family is revoked.
+- **A code is single use** — only an exact resend of the exchange that
+  redeemed it, which proves the same PKCE verifier from the same network within
+  a minute, is answered, and with the tokens already issued (§4). A code taken
+  without its verifier is refused as before; the answer kept for the resend is
+  sealed under the code and the verifier, which no store keeps.
 - **Consent is never silently granted** to a client that has not been approved
   for the requested scopes.
 - **A client's name proves nothing** — a DCR or CIMD client names itself, so

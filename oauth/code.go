@@ -10,7 +10,10 @@ package oauth
 // oauth 2.1 it means the code leaked, so the redemption is recorded and the
 // replay is detectable. Refresh tokens rotate for the same reason: each use
 // issues a successor in the same family and retires its predecessor, and
-// presenting a retired token revokes the entire family.
+// presenting a retired token revokes the entire family. An exact resend of the
+// request that redeemed a code or rotated a token, made briefly after it from
+// its network, is answered with that request's answer instead (code_replay.go,
+// refresh_replay.go).
 
 import (
 	"context"
@@ -147,159 +150,218 @@ func RedeemAuthorizationCode(
 	// challenge be redeemed
 	clientAuthenticated bool,
 ) (code *AuthorizationCode, returnErr error) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		code, _, returnErr = redeemAuthorizationCodeInTx(
+			ctx,
+			tx,
+			codeStr,
+			clientId,
+			redirectUri,
+			codeVerifier,
+			resource,
+			clientAuthenticated,
+			nil,
+		)
+	})
+	return
+}
+
+// A redeemed code presented again by a request that would have redeemed it:
+// the same client, redirect uri and resource, with the verifier of the code's
+// pkce challenge (or the client's authentication, for a code minted without
+// one), while the account's credentials are still those the code was
+// approved under. Only such a presentation can be an exact resend of the
+// redeeming request, which is answered with that request's answer
+// (code_replay.go).
+type codeRedemption struct {
+	RedeemTime time.Time
+	// minted with a pkce challenge, which the presentation's verifier matched
+	Challenged bool
+}
+
+// Redeems a code in the caller's transaction, as RedeemAuthorizationCode
+// does. `issue`, when set, runs once the code has passed every check and
+// before it is marked redeemed: an error from it redeems nothing, and what it
+// writes in the transaction commits with the redemption or not at all.
+//
+// A code already redeemed is refused. When the presentation would have
+// redeemed it, the refusal comes with the redemption, which the caller may
+// answer an exact resend from.
+func redeemAuthorizationCodeInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	codeStr string,
+	clientId string,
+	redirectUri string,
+	codeVerifier string,
+	resource string,
+	clientAuthenticated bool,
+	issue func(code *AuthorizationCode) error,
+) (code *AuthorizationCode, redemption *codeRedemption, returnErr error) {
 	codeHash := tokenHash(codeStr)
 
-	server.Tx(ctx, func(tx server.PgTx) {
-		var (
-			storedClientId    string
-			userId            server.Id
-			networkId         server.Id
-			storedRedirectUri string
-			codeChallenge     string
-			challengeMethod   string
-			storedResource    string
-			scope             string
-			nonce             *string
-			principal         *string
-			rolesJson         *string
-			authTime          time.Time
-			expireTime        time.Time
-			redeemTime        *time.Time
-		)
+	var (
+		storedClientId    string
+		userId            server.Id
+		networkId         server.Id
+		storedRedirectUri string
+		codeChallenge     string
+		challengeMethod   string
+		storedResource    string
+		scope             string
+		nonce             *string
+		principal         *string
+		rolesJson         *string
+		authTime          time.Time
+		expireTime        time.Time
+		redeemTime        *time.Time
+	)
 
-		result, err := tx.Query(
-			ctx,
-			`
-			SELECT
-				client_id,
-				user_id,
-				network_id,
-				redirect_uri,
-				code_challenge,
-				code_challenge_method,
-				resource,
-				scope,
-				nonce,
-				principal,
-				roles_json,
-				auth_time,
-				expire_time,
-				redeem_time
-			FROM oauth_authorization_code
-			WHERE code_hash = $1
-			FOR UPDATE
-			`,
-			codeHash,
-		)
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT
+			client_id,
+			user_id,
+			network_id,
+			redirect_uri,
+			code_challenge,
+			code_challenge_method,
+			resource,
+			scope,
+			nonce,
+			principal,
+			roles_json,
+			auth_time,
+			expire_time,
+			redeem_time
+		FROM oauth_authorization_code
+		WHERE code_hash = $1
+		FOR UPDATE
+		`,
+		codeHash,
+	)
 
-		found := false
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				found = true
-				server.Raise(result.Scan(
-					&storedClientId,
-					&userId,
-					&networkId,
-					&storedRedirectUri,
-					&codeChallenge,
-					&challengeMethod,
-					&storedResource,
-					&scope,
-					&nonce,
-					&principal,
-					&rolesJson,
-					&authTime,
-					&expireTime,
-					&redeemTime,
-				))
-			}
-		})
-
-		if !found {
-			returnErr = ErrInvalidCode
-			return
+	found := false
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			found = true
+			server.Raise(result.Scan(
+				&storedClientId,
+				&userId,
+				&networkId,
+				&storedRedirectUri,
+				&codeChallenge,
+				&challengeMethod,
+				&storedResource,
+				&scope,
+				&nonce,
+				&principal,
+				&rolesJson,
+				&authTime,
+				&expireTime,
+				&redeemTime,
+			))
 		}
+	})
 
-		if redeemTime != nil {
-			// oauth 2.1: a replayed code means it leaked. Nothing is issued,
-			// and the caller is expected to revoke anything already derived
-			// from it.
-			returnErr = fmt.Errorf("%w: already redeemed", ErrInvalidCode)
-			return
-		}
-		if server.NowUtc().After(expireTime) {
-			returnErr = fmt.Errorf("%w: expired", ErrInvalidCode)
-			return
-		}
+	if !found {
+		return nil, nil, ErrInvalidCode
+	}
+
+	// what the presentation must match to redeem the code, its expiry aside;
+	// checked of a redeemed code too
+	presentationErr := func() error {
 		if storedClientId != clientId {
-			returnErr = fmt.Errorf("%w: client mismatch", ErrInvalidCode)
-			return
+			return fmt.Errorf("%w: client mismatch", ErrInvalidCode)
 		}
 		if storedRedirectUri != redirectUri {
-			returnErr = fmt.Errorf("%w: redirect_uri mismatch", ErrInvalidCode)
-			return
+			return fmt.Errorf("%w: redirect_uri mismatch", ErrInvalidCode)
 		}
 		// the resource the token is minted for must be the one consent was
 		// given for, or the audience binding means nothing
 		if resource != "" && storedResource != resource {
-			returnErr = fmt.Errorf("%w: resource mismatch", ErrInvalidCode)
-			return
+			return fmt.Errorf("%w: resource mismatch", ErrInvalidCode)
 		}
 		if codeChallenge == "" {
 			// minted only for a confidential client (grant.go), so it is
 			// redeemed only by one that authenticated
 			if !clientAuthenticated {
-				returnErr = ErrPkceFailed
-				return
+				return ErrPkceFailed
 			}
 		} else if !verifyPkce(codeChallenge, codeVerifier) {
-			returnErr = ErrPkceFailed
-			return
+			return ErrPkceFailed
 		}
 		// a credential rotation after the approval (a password reset, a
 		// sign-out-all) ends it
 		if !credentialCurrentInTx(ctx, tx, userId, authTime) {
-			returnErr = fmt.Errorf("%w: the account's credentials changed after the approval", ErrInvalidCode)
-			return
+			return fmt.Errorf("%w: the account's credentials changed after the approval", ErrInvalidCode)
 		}
+		return nil
+	}
 
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			UPDATE oauth_authorization_code
-			SET redeem_time = $2
-			WHERE code_hash = $1
-			`,
-			codeHash,
-			server.NowUtc(),
-		))
+	if redeemTime != nil {
+		// oauth 2.1: a replayed code means it leaked, and nothing is issued.
+		// Only a presentation that would have redeemed the code can be an
+		// exact resend of the redeeming request, whose answer it may be given
+		// again; anything already derived from the code stays as it is.
+		if presentationErr() == nil {
+			redemption = &codeRedemption{
+				RedeemTime: *redeemTime,
+				Challenged: codeChallenge != "",
+			}
+		}
+		return nil, redemption, fmt.Errorf("%w: already redeemed", ErrInvalidCode)
+	}
+	if server.NowUtc().After(expireTime) {
+		return nil, nil, fmt.Errorf("%w: expired", ErrInvalidCode)
+	}
+	if err := presentationErr(); err != nil {
+		return nil, nil, err
+	}
 
-		roles := []string{}
-		if rolesJson != nil {
-			json.Unmarshal([]byte(*rolesJson), &roles)
-		}
+	roles := []string{}
+	if rolesJson != nil {
+		json.Unmarshal([]byte(*rolesJson), &roles)
+	}
 
-		code = &AuthorizationCode{
-			ClientId:            storedClientId,
-			UserId:              userId,
-			NetworkId:           networkId,
-			RedirectUri:         storedRedirectUri,
-			CodeChallenge:       codeChallenge,
-			CodeChallengeMethod: challengeMethod,
-			Resource:            storedResource,
-			Scopes:              ParseScope(scope),
-			AuthTime:            authTime,
-		}
-		if nonce != nil {
-			code.Nonce = *nonce
-		}
-		if principal != nil {
-			code.Principal = *principal
-		}
-		code.Roles = roles
-	})
+	code = &AuthorizationCode{
+		ClientId:            storedClientId,
+		UserId:              userId,
+		NetworkId:           networkId,
+		RedirectUri:         storedRedirectUri,
+		CodeChallenge:       codeChallenge,
+		CodeChallengeMethod: challengeMethod,
+		Resource:            storedResource,
+		Scopes:              ParseScope(scope),
+		AuthTime:            authTime,
+	}
+	if nonce != nil {
+		code.Nonce = *nonce
+	}
+	if principal != nil {
+		code.Principal = *principal
+	}
+	code.Roles = roles
 
-	return
+	if issue != nil {
+		if err := issue(code); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE oauth_authorization_code
+		SET redeem_time = $2
+		WHERE code_hash = $1
+		`,
+		codeHash,
+		server.NowUtc(),
+	))
+
+	return code, nil, nil
 }
 
 // The grant a refresh token carries forward.
@@ -319,6 +381,13 @@ type RefreshToken struct {
 func CreateRefreshToken(ctx context.Context, refreshToken *RefreshToken) (string, error) {
 	refreshToken.FamilyId = server.NewId()
 	return insertRefreshToken(ctx, refreshToken)
+}
+
+// Issues a refresh token in a new family, in the caller's transaction, as
+// CreateRefreshToken does.
+func createRefreshTokenInTx(ctx context.Context, tx server.PgTx, refreshToken *RefreshToken) (string, error) {
+	refreshToken.FamilyId = server.NewId()
+	return insertRefreshTokenInTx(ctx, tx, refreshToken)
 }
 
 // Rotates a refresh token: verifies the presented one, retires it, and issues
@@ -526,7 +595,17 @@ func rotateRefreshToken(
 	return refreshToken, nextTokenStr, nil
 }
 
-func insertRefreshToken(ctx context.Context, refreshToken *RefreshToken) (string, error) {
+// Draws and stores a refresh token of the family, in a transaction of its own,
+// and returns its raw value.
+func insertRefreshToken(ctx context.Context, refreshToken *RefreshToken) (tokenStr string, returnErr error) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		tokenStr, returnErr = insertRefreshTokenInTx(ctx, tx, refreshToken)
+	})
+	return
+}
+
+// As insertRefreshToken, in the caller's transaction. An error writes nothing.
+func insertRefreshTokenInTx(ctx context.Context, tx server.PgTx, refreshToken *RefreshToken) (string, error) {
 	tokenStr, err := newOpaqueToken()
 	if err != nil {
 		return "", err
@@ -539,40 +618,38 @@ func insertRefreshToken(ctx context.Context, refreshToken *RefreshToken) (string
 
 	now := server.NowUtc()
 
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO oauth_refresh_token (
-				token_hash,
-				family_id,
-				client_id,
-				user_id,
-				network_id,
-				resource,
-				scope,
-				principal,
-				roles_json,
-				auth_time,
-				create_time,
-				expire_time
-			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-			`,
-			tokenHash(tokenStr),
-			refreshToken.FamilyId,
-			refreshToken.ClientId,
-			refreshToken.UserId,
-			refreshToken.NetworkId,
-			refreshToken.Resource,
-			FormatScope(refreshToken.Scopes),
-			refreshToken.Principal,
-			string(rolesJson),
-			refreshToken.AuthTime,
-			now,
-			now.Add(RefreshTokenDuration),
-		))
-	})
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO oauth_refresh_token (
+			token_hash,
+			family_id,
+			client_id,
+			user_id,
+			network_id,
+			resource,
+			scope,
+			principal,
+			roles_json,
+			auth_time,
+			create_time,
+			expire_time
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`,
+		tokenHash(tokenStr),
+		refreshToken.FamilyId,
+		refreshToken.ClientId,
+		refreshToken.UserId,
+		refreshToken.NetworkId,
+		refreshToken.Resource,
+		FormatScope(refreshToken.Scopes),
+		refreshToken.Principal,
+		string(rolesJson),
+		refreshToken.AuthTime,
+		now,
+		now.Add(RefreshTokenDuration),
+	))
 
 	return tokenStr, nil
 }
