@@ -494,24 +494,16 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 	if !model.GetNetworkLogLocalSettings().CommunityLocal {
 		return computeservice.ComputeAuthUnknown
 	}
-	answer := computeservice.ComputeAuthUnknown
+	var billing model.ComputeNetworkBilling
 	if r := server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			answer = computeservice.ComputeAuthUnknown
-			if model.ReadNetworkTier(ctx, server.Id(networkId), tx) != model.NetworkTierFree {
-				return
-			}
-			currentOwner, ok := hostPersonalNetworkOwner(ctx, tx, server.Id(networkId))
-			if !ok || currentOwner != server.Id(*communityOwner) {
-				answer = computeservice.ComputeAuthDenied
-				return
-			}
-			answer = computeservice.ComputeAuthAllowed
-		}, server.TxRepeatableRead)
-	}); r != nil {
+		billing = model.ReadComputeNetworkBilling(ctx, server.Id(networkId))
+	}); r != nil || !billing.Community {
 		return computeservice.ComputeAuthUnknown
 	}
-	return answer
+	if billing.OwnerId == nil || *billing.OwnerId != server.Id(*communityOwner) {
+		return computeservice.ComputeAuthDenied
+	}
+	return computeservice.ComputeAuthAllowed
 }
 
 // A Community network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a

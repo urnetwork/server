@@ -146,8 +146,8 @@ var computeApiMemberRole = func(ctx context.Context, networkId server.Id, member
 	return role.BridgeRole(), true
 }
 
-// Whether networkId is a team, whose credentials each name a member. Tests replace it.
-var computeApiNetworkIsTeam = model.NetworkIsTeam
+// A network credential without a membership gets its tier, Team status and payer together. Tests replace it.
+var computeApiNetworkBilling = model.ReadComputeNetworkBilling
 
 // Whether networkId is Community's as the compute routes and the compute block's broker judge it (D-CACL-9; owner
 // decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a
@@ -157,15 +157,6 @@ var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) 
 		return false
 	}
 	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
-}
-
-// A personal network's owner, network.admin_user_id, its one member; false for a network with no row. Tests replace
-// it.
-var computeApiNetworkOwner = func(ctx context.Context, networkId server.Id) (ownerId server.Id, ok bool) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		ownerId, ok = model.GetNetworkAdminUserIdInTx(tx, ctx, networkId)
-	})
-	return
 }
 
 // A refusal the mount answers before the frame: its status, code and retry.
@@ -298,19 +289,19 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 // none where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
 	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
-	caller.Community = computeApiNetworkCommunity(ctx, byJwt.NetworkId)
 	if byJwt.MemberId == nil {
-		if !computeApiNetworkIsTeam(ctx, byJwt.NetworkId) {
+		billing := computeApiNetworkBilling(ctx, byJwt.NetworkId)
+		caller.Community = billing.Community
+		if !billing.Team {
 			caller.Role = bridge.MemberRole_MEMBER_ROLE_OWNER
-			if caller.Community {
-				if ownerId, ok := computeApiNetworkOwner(ctx, byJwt.NetworkId); ok {
-					caller.MemberId = &ownerId
-					caller.CommunityOwnerSignedIn = signedIn && byJwt.ApiKeyId == nil && byJwt.UserId == ownerId
-				}
+			if billing.Community && billing.OwnerId != nil {
+				caller.MemberId = billing.OwnerId
+				caller.CommunityOwnerSignedIn = signedIn && byJwt.ApiKeyId == nil && byJwt.UserId == *billing.OwnerId
 			}
 		}
 		return caller
 	}
+	caller.Community = computeApiNetworkCommunity(ctx, byJwt.NetworkId)
 	memberId := *byJwt.MemberId
 	caller.MemberId = &memberId
 	if role, ok := computeApiMemberRole(ctx, byJwt.NetworkId, memberId); ok {

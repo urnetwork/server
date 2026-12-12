@@ -43,14 +43,15 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		}
 		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
 	})
-	setComputeApiRead(t, &computeApiNetworkIsTeam, func(ctx context.Context, teamNetworkId server.Id) bool {
-		return team
-	})
 	setComputeApiRead(t, &computeApiNetworkCommunity, func(ctx context.Context, communityNetworkId server.Id) bool {
 		return community && communityNetworkId == networkId
 	})
-	setComputeApiRead(t, &computeApiNetworkOwner, func(ctx context.Context, ownerNetworkId server.Id) (server.Id, bool) {
-		return ownerId, ownerRead && ownerNetworkId == networkId
+	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+		billing := model.ComputeNetworkBilling{Community: community && billingNetworkId == networkId, Team: team}
+		if billing.Community && !team && ownerRead {
+			billing.OwnerId = &ownerId
+		}
+		return billing
 	})
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	callerOf := func(byJwt *session.ByJwt, edit func(clientSession *session.ClientSession)) (*handler.ComputeApiCaller, *computeApiMountRefusal) {

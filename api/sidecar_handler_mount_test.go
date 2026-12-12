@@ -129,8 +129,8 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 		}
 		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
 	})
-	setComputeApiRead(t, &computeApiNetworkIsTeam, func(ctx context.Context, teamNetworkId server.Id) bool {
-		return team
+	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+		return model.ComputeNetworkBilling{Team: team}
 	})
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	callerOf := func(byJwt *session.ByJwt, edit func(clientSession *session.ClientSession)) (*handler.ComputeApiCaller, *computeApiMountRefusal) {
