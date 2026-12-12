@@ -39,6 +39,8 @@ func applyBlobRetention(ctx context.Context, streamStore, feedbackStore, crashRe
 		streamRules = append(streamRules, extenderSeedHistoryLifecycleRules(streamStore)...)
 		// and the settlement v2 usage checkpoints (st_ledger_v2_epoch_read.go)
 		streamRules = append(streamRules, stLedgerV2UsageCheckpointLifecycleRules(streamStore)...)
+		// and the validators' attempt objects (st_attempt_object_retention.go)
+		streamRules = append(streamRules, stAttemptObjectLifecycleRules(streamStore)...)
 	}
 	if feedbackStore != nil {
 		feedbackRules = feedbackLogLifecycleRules(feedbackStore)

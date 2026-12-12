@@ -47745,7 +47745,12 @@ the operator secret (`X-UR-Operator-Secret`, vault `provider_egress.yml`
 `ingest_secret`), and must be exactly the anchored length and sha256. The api
 answers the attempt objects only to the operator's monitor and admitted
 validators once st.yml `attempt_artifact_reads` is `sign-in` (owner decision 51,
-2026-12-12); the secret goes to the two enrolled origins and nowhere else.
+2026-12-12); the secret goes to the two enrolled origins and nowhere else. Once
+st.yml `attempt_object_expiry` is `on`, the operator deletes attempt objects 44
+days after their upload, at least 36 days after an anchor of their epoch. So a
+payload is retired `PayloadRetiredBlocks` (30 days of 12-second blocks) after its
+anchor: it is not read, and its absence is neither `payload-lost` nor an audit
+gap.
 
 A 404 at every enrolled origin is definitive loss: PAGE for a finalized
 entitlement's artifact or any anchored payload, WARN for an artifact no claim

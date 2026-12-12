@@ -36,3 +36,33 @@ func TestStAttemptArtifactReadsSwitch(t *testing.T) {
 		}
 	}
 }
+
+// st.yml attempt_object_expiry keeps the attempt objects by default and
+// deletes them only when on, per profile; any other value keeps them, since a
+// validator that cannot read an old epoch's objects stalls at its restart
+// (owner decision 51, 2026-12-12).
+func TestStAttemptObjectExpirySwitch(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		yaml    string
+		mainnet bool
+		testnet bool
+	}{
+		{yaml: ""},
+		{yaml: "attempt_object_expiry: off\ntestnet-attempt-object-expiry: off\n"},
+		{yaml: "attempt_object_expiry: on\n", mainnet: true},
+		{yaml: "testnet-attempt-object-expiry: on\n", testnet: true},
+		{yaml: "attempt_object_expiry: yes-please\n"},
+	} {
+		var file stVaultFile
+		if err := yaml.Unmarshal([]byte(c.yaml), &file); err != nil {
+			t.Fatal(err)
+		}
+		for profile, want := range map[string]bool{stconn.ProfileMainnet: c.mainnet, stconn.ProfileTestnet: c.testnet} {
+			cfg, err := stConfigForProfile(profile, file, nil)
+			if err != nil || cfg.AttemptObjectsExpire != want {
+				t.Fatalf("%q %s: expire %v, want %t (%v)", c.yaml, profile, cfg != nil && cfg.AttemptObjectsExpire, want, err)
+			}
+		}
+	}
+}

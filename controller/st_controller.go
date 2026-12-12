@@ -227,6 +227,11 @@ type StConfig struct {
 	// until validators run the reader that signs in (owner decision 51,
 	// 2026-12-12). Any value but open signs in.
 	AttemptArtifactReadsSignIn bool
+	// AttemptObjectsExpire turns on the attempt objects' deletion
+	// (st_attempt_object_retention.go; st.yml attempt_object_expiry: on). Off,
+	// the default, keeps them: the validators re-read every closed epoch's
+	// objects at each restart until their release stops doing so.
+	AttemptObjectsExpire bool
 }
 
 // DeploymentKey is the exact chain/coordinator identity used to namespace
@@ -324,6 +329,8 @@ type stVaultFile struct {
 	Ctf yaml.Node `yaml:"ctf"`
 	// open (the default) or sign-in: StConfig.AttemptArtifactReadsSignIn
 	AttemptArtifactReads string `yaml:"attempt_artifact_reads"`
+	// off (the default) or on: StConfig.AttemptObjectsExpire
+	AttemptObjectExpiry string `yaml:"attempt_object_expiry"`
 
 	TestnetEnabled                bool                           `yaml:"testnet-enabled"`
 	TestnetAttemptUploadBudget    model.StAttemptUploadBudget    `yaml:"testnet-attempt-upload"`
@@ -366,6 +373,7 @@ type stVaultFile struct {
 	TestnetPayoutHolds            yaml.Node                      `yaml:"testnet-payout-holds"`
 	TestnetCtf                    yaml.Node                      `yaml:"testnet-ctf"`
 	TestnetAttemptArtifactReads   string                         `yaml:"testnet-attempt-artifact-reads"`
+	TestnetAttemptObjectExpiry    string                         `yaml:"testnet-attempt-object-expiry"`
 }
 
 // stConfigFromVault lazily loads `st.yml`. Unlike verify.yml the resource is
@@ -439,7 +447,7 @@ type stSelectedConfig struct {
 	TreasuryHotkey, DepositHotkey                                                                                  string
 	DepositKey, RootKey, ArtifactKey                                                                               string
 	DepositTiers                                                                                                   []StDepositTier
-	DepositZeroRateAction, AttemptArtifactReads                                                                    string
+	DepositZeroRateAction, AttemptArtifactReads, AttemptObjectExpiry                                               string
 	ValidatorHotkeys                                                                                               []string
 	V1SweepEpoch, V1SweepRecoveryEpochs                                                                            yaml.Node
 	Amendments, ExtenderPool, PayoutHolds                                                                          yaml.Node
@@ -468,6 +476,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositEpochCapRao:     f.TestnetDepositEpochCapRao, ReliabilityAMin: f.TestnetReliabilityAMin,
 			DepositZeroRateAction: f.TestnetDepositZeroRateAction,
 			AttemptArtifactReads:  f.TestnetAttemptArtifactReads,
+			AttemptObjectExpiry:   f.TestnetAttemptObjectExpiry,
 			BlockSeconds:          f.TestnetBlockSeconds, DeployBlock: f.TestnetDeployBlock,
 			PruneAlertPositions:   f.TestnetPruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.TestnetValidatorHotkeys...),
@@ -496,6 +505,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositEpochCapRao: f.DepositEpochCapRao, ReliabilityAMin: f.ReliabilityAMin,
 			DepositZeroRateAction: f.DepositZeroRateAction,
 			AttemptArtifactReads:  f.AttemptArtifactReads,
+			AttemptObjectExpiry:   f.AttemptObjectExpiry,
 			BlockSeconds:          f.BlockSeconds, DeployBlock: f.DeployBlock,
 			PruneAlertPositions:   f.PruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.ValidatorHotkeys...),
@@ -539,6 +549,15 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 	default:
 		glog.Infof("[st]st.yml %s attempt_artifact_reads %q is not open or sign-in; reads sign in\n", profile, s.AttemptArtifactReads)
 		cfg.AttemptArtifactReadsSignIn = true
+	}
+	// only on deletes: a validator that cannot read an old epoch's objects
+	// stalls at its restart
+	switch s.AttemptObjectExpiry {
+	case "", "off":
+	case "on":
+		cfg.AttemptObjectsExpire = true
+	default:
+		glog.Infof("[st]st.yml %s attempt_object_expiry %q is not off or on; attempt objects are kept\n", profile, s.AttemptObjectExpiry)
 	}
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
