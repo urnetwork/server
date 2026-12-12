@@ -327,6 +327,14 @@ func TestReliabilityCheckCountryGuardCountsUncheckedProviders(t *testing.T) {
 		returning2 := reliabilityCheckTestConnect(ctx, t, server.NewId(), city)
 		egressTestPasses(ctx, t)
 
-		reliabilityCheckTestServes(ctx, t, city, nil, []server.Id{dead.clientId, returning.clientId, returning2.clientId})
+		reliabilityCheckTestServes(ctx, t, city, nil, []server.Id{returning.clientId, returning2.clientId})
+		// the URL-success rule keeps the dead provider out of every answer
+		// and the count, though it is no hard exclusion: a redial that names
+		// it still reaches it
+		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
+			if slices.Contains(reliabilityCheckTestFind(ctx, t, city, rankMode), dead.clientId) {
+				t.Fatalf("%s answered the provider that never loaded a URL", rankMode)
+			}
+		}
 	})
 }
