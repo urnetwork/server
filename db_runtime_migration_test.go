@@ -66,15 +66,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // heartbeat table, but it takes no allowance: the running release never reads
 // it, so it is migrated before the release that writes it, like the others.
 //
-// The provider records sweep's first migration follows (owner 2026-12-12): the
+// The provider records sweep's migrations follow (owner 2026-12-12): the
 // extender directory's activation radius, 1054 (extender_history_schema.go),
-// which every activation writes and the derive phase reads. Binaries require
-// the full head 1054.
-// Pinned to this list: whoever appends migration 1055 updates this test, and
+// which every activation writes and the derive phase reads; and the unused
+// provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
+// which no release reads. Binaries require the full head 1055.
+// Pinned to this list: whoever appends migration 1056 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1054 || required != 1054 {
-		t.Fatalf("%d migrations require head %d, want 1054 requiring 1054", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1055 || required != 1055 {
+		t.Fatalf("%d migrations require head %d, want 1055 requiring 1055", count, required)
 	}
 }
 

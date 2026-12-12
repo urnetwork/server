@@ -1224,6 +1224,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the extender directory's activation radius, versioned by its
 		// position
 		[]snMainnetMigrationContract{extenderHistoryMigrationContract()},
+		// the unused provider exit day record dropped, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerEgressExitDayDropMigrationContract()},
 	))
 })
 

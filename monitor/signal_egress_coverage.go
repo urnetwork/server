@@ -856,6 +856,13 @@ const egressCoverageDeadlineCTEs = `,
 // consecutive-failure rule of connect/GEOMAP.md §11.3, the same fragment the
 // dark set and the full due heads use (model.ProviderBlackholeDarkSql), so
 // the deferred-dark accounting here cannot drift from the scheduler's.
+//
+// A probed location is kept ProviderEgressLocationMaxAge, 7 days, and the
+// hourly egress sweep deletes it then (owner 2026-12-12), so a location past
+// its 7 days counts as none: the provider is in the no-location lane, as it
+// is once the sweep has run, and no stale location is ever past its deadline
+// (stale_location_expired_due is zero). A stale location's deadline can still
+// be at risk, which its deadline-prefix slack reports.
 func egressCoverageActivityQuery(shardCount int, rules model.ProviderEgressRules) string {
 	query := fmt.Sprintf(`
 		WITH lifecycle_clock AS MATERIALIZED (
@@ -882,10 +889,10 @@ func egressCoverageActivityQuery(shardCount int, rules model.ProviderEgressRules
 		        (pbc.client_id IS NOT NULL AND
 		          NOT (pbc.ok = false AND pbc.failure = 'not_measured' AND pbc.consecutive_failures = 0)
 		        ) AS blackhole_measured,
-		        pel.client_id IS NULL AS no_location,
+		        (pel.client_id IS NULL OR pel.observed_at < lifecycle_clock.now_utc - interval '7 days') AS no_location,
 		        COALESCE({{current_dark}}, false) AS current_dark,
 		        CASE
-		          WHEN pel.client_id IS NULL THEN 'no-location'
+		          WHEN pel.client_id IS NULL OR pel.observed_at < lifecycle_clock.now_utc - interval '7 days' THEN 'no-location'
 		          WHEN peh.client_id IS NULL THEN 'missing-health'
 		          WHEN pel.observed_at < lifecycle_clock.now_utc - interval '84 hours' AND
 		            (
@@ -910,11 +917,7 @@ func egressCoverageActivityQuery(shardCount int, rules model.ProviderEgressRules
 		        count(c.client_id) FILTER (WHERE c.no_location AND c.attempt_due AND NOT c.current_dark) AS no_location_due,
 		        count(c.client_id) FILTER (WHERE c.urgent_lane = 'stale-location' AND c.attempt_due AND NOT c.current_dark) AS stale_location_due,
 		        count(c.client_id) FILTER (WHERE c.urgent_lane = 'stale-health' AND c.attempt_due AND NOT c.current_dark) AS stale_health_due,
-		        count(c.client_id) FILTER (WHERE
-		          c.urgent_lane = 'stale-location' AND c.attempt_due AND
-		          NOT c.current_dark AND
-		          c.observed_at < c.now_utc - interval '7 days'
-		        ) AS stale_location_expired_due,
+		        0::bigint AS stale_location_expired_due,
 		        count(c.client_id) FILTER (WHERE
 		          c.urgent_lane = 'stale-health' AND c.attempt_due AND
 		          NOT c.current_dark AND

@@ -4085,6 +4085,10 @@ func init() {
 // not: the announce loop counts each as a provide change for reliability
 // (connect/transport_announce.go), and that policy is not a key write.
 //
+// A provide that removes the Public key deletes the client's probed egress
+// row (provider_egress_location) in the same transaction: the prober probes
+// only Public providers, and a provider that stops providing keeps no egress.
+//
 // It declares no capabilities; see SetProvideWithCapabilities.
 func SetProvide(
 	ctx context.Context,
@@ -4192,6 +4196,17 @@ func SetProvideWithCapabilities(
 					clientId,
 					difference.removedProvideModes,
 				))
+				// a provider that stops providing publicly keeps no probed
+				// egress: its location, keyed egress, class and carrier go
+				// with its Public key (owner 2026-12-12), rather than at
+				// their retention
+				if slices.Contains(difference.removedProvideModes, ProvideModePublic) {
+					server.RaisePgResult(tx.Exec(
+						ctx,
+						`DELETE FROM provider_egress_location WHERE client_id = $1`,
+						clientId,
+					))
+				}
 			}
 			if 0 < len(difference.writeSecretKeys) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {

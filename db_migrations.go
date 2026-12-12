@@ -12308,6 +12308,12 @@ var migrations = []any{
 	// the address hashes and places the activation history kept, which the
 	// hourly extender sweep does from two days after this migration.
 	extenderHistoryMigration,
+
+	// The unused record of probed exits that differed from a provider's
+	// networks, unread and unwritten since 2026-11-21
+	// (provider_egress_exit_day_schema.go, owner 2026-12-12): dropped under a
+	// two-second lock bound. The running release never touches it.
+	newSqlMigration(providerEgressExitDayDropSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
