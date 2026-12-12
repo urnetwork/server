@@ -421,13 +421,17 @@ func createRefreshTokenInTx(ctx context.Context, tx server.PgTx, refreshToken *R
 // before the token is marked rotated. Checking it afterwards would consume the
 // token on a request that then fails, leaving the caller holding a dead token
 // and tripping reuse detection on its next honest attempt.
+//
+// The successor is written in the transaction that marks the token rotated,
+// so a rotation commits with its successor or not at all: a request that ends
+// before the commit leaves the token usable.
 func RotateRefreshToken(
 	ctx context.Context,
 	tokenStr string,
 	clientId string,
 	requestedScopes []string,
 ) (refreshToken *RefreshToken, nextTokenStr string, returnErr error) {
-	return rotateRefreshToken(ctx, tokenStr, clientId, requestedScopes, nil)
+	return rotateRefreshToken(ctx, tokenStr, clientId, requestedScopes, nil, nil)
 }
 
 // Rotates as RotateRefreshToken does, and asks replayRotation, when set, about
@@ -435,12 +439,20 @@ func RotateRefreshToken(
 // true answers errRefreshTokenReplayed and keeps the family, for an exact
 // resend of the request that rotated it (refresh_replay.go). It is asked
 // outside the transaction, which holds the token's row only while it is read.
+//
+// `issue`, when set, runs in the rotation's transaction once the token has
+// passed every check, before anything is written, with the grant the
+// successor carries: an error from it rotates nothing and leaves the token
+// usable, and what it reads in the transaction is read under the token's row
+// lock. Refresh signs the rotation's tokens there, so a rotation commits with
+// its whole answer.
 func rotateRefreshToken(
 	ctx context.Context,
 	tokenStr string,
 	clientId string,
 	requestedScopes []string,
 	replayRotation func(familyId server.Id, rotateTime time.Time) bool,
+	issue func(tx server.PgTx, grant *RefreshToken) error,
 ) (refreshToken *RefreshToken, nextTokenStr string, returnErr error) {
 	tokenHashValue := tokenHash(tokenStr)
 
@@ -454,6 +466,10 @@ func rotateRefreshToken(
 	)
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		// Tx may rerun the callback
+		refreshToken, nextTokenStr, returnErr = nil, "", nil
+		reuseFamily, revokeFamily, replayRotateTime = false, false, nil
+
 		var (
 			storedClientId string
 			userId         server.Id
@@ -561,6 +577,40 @@ func rotateRefreshToken(
 		}
 		scope = FormatScope(grantedScopes)
 
+		roles := []string{}
+		if rolesJson != nil {
+			json.Unmarshal([]byte(*rolesJson), &roles)
+		}
+
+		grant := &RefreshToken{
+			FamilyId:  familyId,
+			ClientId:  storedClientId,
+			UserId:    userId,
+			NetworkId: networkId,
+			Resource:  resource,
+			Scopes:    ParseScope(scope),
+			AuthTime:  authTime,
+			Roles:     roles,
+		}
+		if principal != nil {
+			grant.Principal = *principal
+		}
+
+		if issue != nil {
+			if err := issue(tx, grant); err != nil {
+				returnErr = err
+				return
+			}
+		}
+
+		// the successor slides the window forward from now, and is written
+		// with the rotation: the token is never retired without it
+		successorStr, err := insertRefreshTokenInTx(ctx, tx, grant)
+		if err != nil {
+			returnErr = err
+			return
+		}
+
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -572,24 +622,8 @@ func rotateRefreshToken(
 			server.NowUtc(),
 		))
 
-		roles := []string{}
-		if rolesJson != nil {
-			json.Unmarshal([]byte(*rolesJson), &roles)
-		}
-
-		refreshToken = &RefreshToken{
-			FamilyId:  familyId,
-			ClientId:  storedClientId,
-			UserId:    userId,
-			NetworkId: networkId,
-			Resource:  resource,
-			Scopes:    ParseScope(scope),
-			AuthTime:  authTime,
-			Roles:     roles,
-		}
-		if principal != nil {
-			refreshToken.Principal = *principal
-		}
+		refreshToken = grant
+		nextTokenStr = successorStr
 	})
 
 	if reuseFamily && replayRotateTime != nil && replayRotation != nil && replayRotation(familyId, *replayRotateTime) {
@@ -602,12 +636,6 @@ func rotateRefreshToken(
 	}
 	if returnErr != nil {
 		return nil, "", returnErr
-	}
-
-	// the successor slides the window forward from now
-	nextTokenStr, err := insertRefreshToken(ctx, refreshToken)
-	if err != nil {
-		return nil, "", err
 	}
 
 	return refreshToken, nextTokenStr, nil

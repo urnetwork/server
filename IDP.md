@@ -139,7 +139,10 @@ with no database read, which keeps the stateless MCP hot path free of a lookup.
 Refresh tokens **rotate**: each use issues a new one and retires the old. Reuse
 of a retired token is treated as theft — the entire token family is revoked.
 This is the OAuth 2.1 recommendation for public clients, which Claude Desktop
-and the CLI are.
+and the CLI are. A rotation writes the successor and signs its tokens in the
+transaction that retires the old token, so a refresh that fails, or whose
+client hangs up, before it commits leaves the old token usable, and one that
+commits keeps its answer for the client's exact resend.
 
 An authorization code is **single use**: a second presentation is refused with
 `invalid_grant`. The one exception is an exact resend of the exchange that

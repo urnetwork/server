@@ -339,11 +339,20 @@ type RefreshArgs struct {
 	ClientAddress string
 }
 
-// Exchanges a refresh token for tokens, rotating the refresh token. An exact
+// Exchanges a refresh token for tokens, rotating the refresh token. The
+// rotation's tokens are signed in the transaction that retires the token and
+// writes its successor, so a refresh commits with its whole answer or changes
+// nothing: one that ends before its commit, because its client hung up or its
+// tokens could not be signed, leaves the token usable for the client's retry,
+// and one that ends after keeps its answer for the client's resend. An exact
 // resend of a refresh whose answer was lost is answered with that answer
 // instead of revoking the grant (refresh_replay.go).
 func Refresh(ctx context.Context, args *RefreshArgs) (*TokenResponse, error) {
 	replay := newRefreshReplay(ctx, args)
+	var (
+		response *TokenResponse
+		issueErr error
+	)
 	// the narrowing is applied and validated inside the rotation, so a
 	// rejected scope does not consume the token
 	grant, nextRefreshToken, err := rotateRefreshToken(
@@ -354,26 +363,32 @@ func Refresh(ctx context.Context, args *RefreshArgs) (*TokenResponse, error) {
 		func(familyId server.Id, rotateTime time.Time) bool {
 			return replay.find(ctx, familyId, rotateTime)
 		},
+		func(tx server.PgTx, grant *RefreshToken) error {
+			response, issueErr = mintTokens(&issueTokensArgs{
+				ClientId:  grant.ClientId,
+				UserId:    grant.UserId,
+				NetworkId: grant.NetworkId,
+				Resource:  grant.Resource,
+				Scopes:    grant.Scopes,
+				Principal: grant.Principal,
+				Roles:     grant.Roles,
+				AuthTime:  grant.AuthTime,
+			}, func() string {
+				return networkNameForNetworkInTx(ctx, tx, grant.NetworkId)
+			})
+			return issueErr
+		},
 	)
 	if errors.Is(err, errRefreshTokenReplayed) {
 		return replay.replayedResponse(), nil
 	}
+	// an issue error ends the rotation's transaction with nothing written,
+	// so the transaction never reruns past it
+	if err != nil && issueErr != nil {
+		return nil, issueErr
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
-	}
-
-	response, err := issueTokens(ctx, &issueTokensArgs{
-		ClientId:  grant.ClientId,
-		UserId:    grant.UserId,
-		NetworkId: grant.NetworkId,
-		Resource:  grant.Resource,
-		Scopes:    grant.Scopes,
-		Principal: grant.Principal,
-		Roles:     grant.Roles,
-		AuthTime:  grant.AuthTime,
-	})
-	if err != nil {
-		return nil, err
 	}
 
 	response.RefreshToken = nextRefreshToken
@@ -394,31 +409,10 @@ type issueTokensArgs struct {
 	NewRefresh bool
 }
 
-// Issues a grant's tokens: an access token, an id token when the grant has
-// openid, and with NewRefresh a refresh token in a new family when it has
-// offline_access.
-func issueTokens(ctx context.Context, args *issueTokensArgs) (*TokenResponse, error) {
-	response, err := mintTokens(args, func() string {
-		return networkNameForNetwork(ctx, args.NetworkId)
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	if args.NewRefresh && HasScope(args.Scopes, ScopeOfflineAccess) {
-		refreshToken, err := CreateRefreshToken(ctx, args.refreshToken())
-		if err != nil {
-			return nil, err
-		}
-		response.RefreshToken = refreshToken
-	}
-
-	return response, nil
-}
-
-// Issues a grant's tokens as issueTokens does, in the caller's transaction,
-// and returns the family of the refresh token it issued, nil for none. An
-// error writes nothing.
+// Issues a grant's tokens in the caller's transaction: an access token, an id
+// token when the grant has openid, and with NewRefresh a refresh token in a
+// new family when it has offline_access. Returns the family of the refresh
+// token it issued, nil for none. An error writes nothing.
 func issueTokensInTx(ctx context.Context, tx server.PgTx, args *issueTokensArgs) (*TokenResponse, *server.Id, error) {
 	response, err := mintTokens(args, func() string {
 		return networkNameForNetworkInTx(ctx, tx, args.NetworkId)
