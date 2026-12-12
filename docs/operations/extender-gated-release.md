@@ -5,6 +5,147 @@ Nothing here changes production. It is the read-only evidence the rollout
 gates ask for before clients prefer gated records: that the release has a
 fleet to draw from, and that the blocked state's inputs are recorded.
 
+Updated 2026-12-12 for the volunteer share (owner, "Half gated, then more"):
+where gated records come from now, how to turn the share on, the kill switch,
+the gossip guard, the checks after turning it on, and the rollback.
+
+## Where gated records come from (2026-12-12)
+
+The owner's goal: "segment some of the extenders to slow release them, so not
+every extender would be released to the open extenders by default." The owner
+chose "Half gated, then more": half of new volunteer activations, on fresh
+addresses never published, go gated now; the share is a config value, raised as
+updated apps spread; published addresses stay open; no operator fleet.
+
+- **The share** is `directory.volunteer_gated_share` in vault `extender.yml`, from 0
+  to 1. Unset is 0, which gates nothing. A key's place in the share depends on the
+  key alone (`controller/extender_config.go`), so nothing but the share moves an
+  extender.
+- **What the store gates** (`model/network_extender_volunteer_gated.go`): a key it
+  already holds keeps its tier, so a published extender stays open however the
+  share grows. A new key the share selects is gated only on an address no open
+  record listed (an address row of an open extender or a canary, any network, active
+  or not; IPv6 by its /64), and only from a build that sends a run id (every
+  extender build since connect a90821a0, 2026-11-02). Lowering the share signs a
+  gated key it no longer selects open at its next activation, which publishes it.
+- **Existing extenders keep their tier.** Only new identities on unpublished
+  addresses join the gated tier, as volunteers start, move or restart without their
+  state.
+- **Gated volunteers earn** as open ones do. The pools' E5 marks the durable networks
+  (`directory.durable_network_ids`), not the tier (`model/extender_eligibility.go`).
+  The census row's `gated` flag means "on a durable network".
+- **Clients** reach gated records only through a release. The sdk asks for releases
+  in the official main space a build bundles, by default (sdk
+  `extender_release_space.go`). Until an app release with that default reaches users,
+  gated volunteers carry no client traffic.
+
+## Turning the share on
+
+In this order:
+
+1. **The ledger's transaction-id patch lands first** (owner, 2026-12-12). It is
+   another developer's change: the release ledger and block reports write their
+   country counts in transactions of their own. Confirm it is deployed.
+2. **This server change is deployed**: the share, the store's rule, the kill switch
+   and the E5 fix. The release builder rolls server main to production about daily
+   (xops `builder/BUILD.md`).
+3. **The public record list matches** (mmm `ur.io/docs/THREAT-MODEL.md`): the 31-day
+   device link, the per-extender country counts, the block reports kept a day, and
+   the volunteer gated tier.
+4. **Vault:** set the share in `main/extender.yml`:
+
+   ```yaml
+   directory:
+     volunteer_gated_share: 0.5
+   ```
+
+   The resource is read once per process.
+5. **Restart** the api, the taskworker and connect, in waves. The api signs
+   activations and answers releases. The taskworker drips and publishes dns. Connect
+   serves the api names over h3 and whodis since alt was folded into the lb (LBALT
+   D14).
+6. **Extenders gain the gated tier as they activate.** New identities activate on
+   unpublished addresses within minutes to a day. Existing extenders stay open.
+
+## The kill switch
+
+`directory.release_disabled: true` in vault `extender.yml`, then the restarts of step
+5. Every release answers `unavailable` with a six-hour retry time, which the sdk
+keeps, and every block report is answered not recorded. Neither route reads or writes
+the ledger. Clients fall back to open records within their bounded gated attempt.
+The gated volunteers stay gated and carry no client until the switch is off again.
+
+## Gossip
+
+The gossip service withholds every record that is not an ordinary open one, gated
+or channel-restricted, whatever queued it (`gossip/publish.go`, `openChannelMessage`,
+since server e10358b3b, 2026-11-01). The activation never queues a gated record in
+the first place. The release builder deploys gossip once per run, at the end of the
+100% wave (xops `builder/BUILD.md`), so every gossip build since that date carries
+the guard. Before raising the share, confirm with warpctl that the gossip blocks run
+a version built after 2026-11-01. The guard logs
+`carries a gated or channel restricted record and is withheld` when it withholds
+one; the count should stay 0, since nothing queues one.
+
+## Checks after turning the share on
+
+Run read-only, bucketed, as in the battery below.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '15s';
+SET LOCAL lock_timeout = '1s';
+
+WITH raw(metric, n) AS (
+	SELECT * FROM (VALUES
+		-- volunteers in the gated tier: rises as new identities activate
+		('gated_active_extenders', (
+			SELECT COUNT(*) FROM network_extender
+			WHERE active AND directory_tier = 1 AND canary_channel IS NULL
+		)),
+		-- must stay 0: a gated extender with a record queued for the mesh
+		('gated_with_publish_rows', (
+			SELECT COUNT(*) FROM network_extender AS e
+			WHERE e.directory_tier = 1 AND EXISTS (
+				SELECT 1 FROM network_extender_publish AS p
+				WHERE p.extender_id = e.extender_id AND p.kind = 1
+			)
+		))
+	) AS v(metric, n)
+)
+SELECT metric, CASE
+	WHEN n = 0 THEN '0'
+	WHEN n < 10 THEN '1-9'
+	WHEN n < 100 THEN '10-99'
+	WHEN n < 1000 THEN '100-999'
+	ELSE '>=1000'
+END AS bucket
+FROM raw;
+
+ROLLBACK;
+```
+
+- `gated_with_publish_rows` must read `0`. Anything else means a gated record was
+  queued for the mesh: turn the share to 0 and look before going on. An extender an
+  operator moved by hand is the one expected exception.
+- The gated addresses never appear in `dig A`, `dig AAAA` or `dig TXT` of
+  `extender.<host>`, or in a feed sample.
+- Releases: `urnetwork_extender_releases_total` by outcome on the extenders
+  dashboard ("gated release" row). `empty` falls as the gated tier grows and clients
+  update. Watch `country_capacity` against the cap of 10 identities per record per
+  country.
+- The battery below: `gated_active_addresses` is no longer `0`, and `probed_1h` stays
+  at `100%` for the gated tier.
+
+## Rollback
+
+- **Stop releases, keep gated records hidden:** the kill switch.
+- **Stop gating new identities:** `volunteer_gated_share: 0`. This also signs each
+  gated volunteer open at its next activation, within a day, which publishes it.
+  Prefer the kill switch unless publishing them is intended.
+- **Release and report rows** age out on their own: 31 days for releases and country
+  counts, an hour for requests, a day for block reports.
+
 ## How the blocked state decides
 
 A record is skipped in a country when both hold:
