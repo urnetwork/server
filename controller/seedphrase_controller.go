@@ -80,6 +80,9 @@ func seedphraseExistsResult() *GenerateSeedphraseResult {
 	}
 }
 
+// The model reads the day's limit, makes the phrase and records the attempt
+// in one transaction under the limit's lock (model.GenerateSeedphrase), so a
+// generation never passes a limit that another spent while it ran.
 func GenerateSeedphrase(
 	args GenerateSeedphraseArgs,
 	session *session.ClientSession,
@@ -92,33 +95,24 @@ func GenerateSeedphrase(
 		return seedphraseExistsResult(), nil
 	}
 
-	if err := model.CheckAccountActionRateLimit(
-		session.Ctx,
-		session.ByJwt.UserId,
-		model.AccountActionGenerateSeedphrase,
-		model.AccountActionGenerateSeedphraseDailyLimit,
-		model.AccountActionDailyWindow,
-	); err != nil {
+	if generateSeedphraseAfterCheck != nil {
+		generateSeedphraseAfterCheck()
+	}
+	seedphrase, err := model.GenerateSeedphrase(session.Ctx, session.ByJwt.UserId)
+	var limitErr *model.SeedphraseGenerateLimitError
+	switch {
+	case errors.Is(err, model.ErrSeedphraseAuthExists):
+		// a concurrent generate won: the same answer as the check above
+		return seedphraseExistsResult(), nil
+	case errors.As(err, &limitErr):
 		return &GenerateSeedphraseResult{
 			Error: &GenerateSeedphraseError{
 				Message: err.Error(),
 			},
 		}, nil
-	}
-
-	if generateSeedphraseAfterCheck != nil {
-		generateSeedphraseAfterCheck()
-	}
-	seedphrase, err := model.GenerateSeedphrase(session.Ctx, session.ByJwt.UserId)
-	if errors.Is(err, model.ErrSeedphraseAuthExists) {
-		// a concurrent generate won: the same answer as the check above
-		return seedphraseExistsResult(), nil
-	}
-	if err != nil {
+	case err != nil:
 		return nil, err
 	}
-
-	model.RecordAccountActionAttempt(session.Ctx, session.ByJwt.UserId, model.AccountActionGenerateSeedphrase)
 
 	return &GenerateSeedphraseResult{
 		Seedphrase: seedphrase,

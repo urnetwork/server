@@ -285,8 +285,12 @@ func CheckAccountActionRateLimit(
 	return nil
 }
 
-// RecordAccountActionAttempt records one attempt of `action` by userId.
-// Call this only once the action it is guarding has actually succeeded.
+// RecordAccountActionAttempt records one attempt of `action` by userId, in a
+// transaction of its own, which is how tests spend a budget ahead of a
+// request. An action whose budget must hold records its attempt in the
+// transaction that reads the budget under the budget's lock instead
+// (lockAccountActionBudgetsInTx): a check, the action and a record here are
+// three steps that copies of a request sent together all pass.
 func RecordAccountActionAttempt(ctx context.Context, userId server.Id, action string) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		recordAccountActionAttemptInTx(ctx, tx, userId, action)
