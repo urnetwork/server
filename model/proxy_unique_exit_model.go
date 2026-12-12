@@ -375,7 +375,7 @@ const (
 	uniqueExitKeyDomainV6 = "urnetwork/unique-exit-ipv6-64/v1"
 )
 
-// The secrets unique exits are keyed with (keys-and-ledger.md §1.3), in their
+// The secrets unique exits are keyed with (provider sweep Q5), in their
 // own scoped vault file, which only the services that key exits hold: those
 // that store a probe's key and the proxy, which confirms its exit:
 //
@@ -1626,7 +1626,7 @@ func ConfirmProxyExit(
 // ConfirmProxyExitKeys is ConfirmProxyExit with the address the device saw
 // keyed under every listed secret (UniqueExitEgressKeys), the primary first.
 // A stored key equal to any of them is the same address: during a key
-// cutover (keys-and-ledger.md §1.3) an exit stored under the other secret
+// cutover (provider sweep Q5) an exit stored under the other secret
 // matches, and moves to the primary key when the network does not hold it.
 // A new address is judged, and stored, by its primary key.
 func ConfirmProxyExitKeys(
@@ -3117,7 +3117,7 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 
 			if current, ok := currentKeys[assignment.ProviderClientId]; ok && current.altKey != nil && !bytes.Equal(current.key, assignment.EgressKey) && bytes.Equal(current.altKey, assignment.EgressKey) {
 				// the probed address under a cutover's other secret
-				// (keys-and-ledger.md §1.3): no address change, so no strict
+				// (provider sweep Q5): no address change, so no strict
 				// exit is held for it. The exit moves to the probe's key
 				updated, collision := updateProxyExitKey(ctx, assignment, current.key)
 				if updated {

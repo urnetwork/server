@@ -12326,7 +12326,7 @@ var migrations = []any{
 	newSqlMigration(snFleetAutoPrefixSql),
 
 	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
-	// model/proxy_unique_exit_model.go; keys-and-ledger.md §1.3):
+	// model/proxy_unique_exit_model.go; provider sweep Q5):
 	// provider_egress_location.egress_key_alt, a probe's address under a
 	// cutover's second secret. Nullable with no default, added only when
 	// absent, under a two-second lock bound; no row is rewritten. Apply

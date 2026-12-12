@@ -11,7 +11,7 @@ import (
 // the containers that compute with it, at /srv/warp/secrets/<name> (warp's
 // secret_files, sourced from the host's vault-scoped directory), and is kept
 // out of the shared vault that every other container mounts
-// (keys-and-ledger.md §1.2):
+// (provider sweep Q5):
 //   - client.yml, the connection pepper (ip.go);
 //   - verify.yml, the verify signing seeds and egress hash key
 //     (controller/verify_controller.go);

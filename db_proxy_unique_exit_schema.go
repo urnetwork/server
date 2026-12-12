@@ -23,7 +23,7 @@ const proxyUniqueExitEgressKeyColumnsSql = `
 `
 
 // The same probe's address keyed with the second secret a key cutover lists
-// (model/proxy_unique_exit_model.go, keys-and-ledger.md §1.3), NULL outside a
+// (model/proxy_unique_exit_model.go, provider sweep Q5), NULL outside a
 // cutover. The allocator and the sweeper read a stored key of either secret
 // as that address. Nullable with no default, so no row is rewritten; the lock
 // timeout bounds the wait for the table's lock as above.

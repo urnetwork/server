@@ -151,7 +151,7 @@ func SetProviderEgressKeyAndClass(
 // and dropped. A probe that sees the same key again counts it stable; a new
 // key restarts the count. Older probes never overwrite newer ones.
 //
-// During a key cutover (keys-and-ledger.md §1.3) the address is also keyed
+// During a key cutover (provider sweep Q5) the address is also keyed
 // under the second secret, kept as egress_key_alt, so the allocator and the
 // sweeper know a stored key of either secret as this address; and a key the
 // last probe stored under either secret is the same address, so the count
