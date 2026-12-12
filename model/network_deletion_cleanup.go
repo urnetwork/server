@@ -17,6 +17,10 @@
 //     log upload records, the email campaigns' state, where the sign-up came
 //     from and the app analytics events, device associations, reset and
 //     verification codes;
+//   - at once, its extenders: each revoked with a signed revocation, its
+//     activation history, addresses, queued records and measurement probes
+//     deleted, and its directory row left as a key-only stub that no network
+//     can claim (network_extender_account_deletion.go);
 //   - its active clients are deactivated (deactivateLockedNetworkClientsInTx:
 //     the revocation records, the provide keys, and the connect, proxy and
 //     contract closes that follow);
@@ -105,6 +109,10 @@ type DeletedNetworkCleanupSettings struct {
 	RetryInterval time.Duration
 	// bounds a stranded claim of the cleanup task; well over RunBudget
 	TaskMaxTime time.Duration
+	// signs the revocation of each of the network's extenders not yet revoked
+	// (network_extender_account_deletion.go). The run that must revoke one
+	// without it fails, and leaves the extender for a run that has it.
+	ExtenderRevocationSigner NetworkExtenderRevocationSigner
 }
 
 func DefaultDeletedNetworkCleanupSettings() *DeletedNetworkCleanupSettings {
@@ -388,6 +396,13 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"auth_code":                  true,
 		"network_points_leaderboard": true,
 		"lag_drift_run":              true,
+		"lag_result":                 true,
+		// the network's extenders' rows (retireDeletedNetworkExtendersInTx);
+		// the directory row itself stays, as a key-only stub
+		"network_extender_activation":        true,
+		"network_extender_address":           true,
+		"network_extender_publish":           true,
+		"network_extender_measurement_probe": true,
 	}
 	for _, table := range deletedNetworkTables {
 		tables[table.table] = true
@@ -681,6 +696,19 @@ func RemoveDeletedNetworkData(
 		}
 	}
 
+	// the network's extenders, revoked and stubbed at once, so the drip and
+	// the geo dns sets stop serving them now rather than when their probes fail
+	for {
+		if !budgetLeft() {
+			cleanupResult.More = true
+			return
+		}
+		full := removeDeletedNetworkExtenders(ctx, networkId, now, settings, cleanupResult)
+		if !full {
+			break
+		}
+	}
+
 	// the active clients go inactive first
 	for {
 		if !budgetLeft() {
@@ -747,9 +775,9 @@ func RemoveDeletedNetworkData(
 	return
 }
 
-// The deleted networks among networkIds that still have a client or a device,
-// which need RemoveDeletedNetworkData one at a time. A network that exists is
-// never among them. Reads only.
+// The deleted networks among networkIds that still have a client, a device or
+// an extender, which need RemoveDeletedNetworkData one at a time. A network
+// that exists is never among them. Reads only.
 func DeletedNetworksWithClientsOrDevices(ctx context.Context, networkIds []server.Id) map[server.Id]bool {
 	networkIdSet := map[server.Id]bool{}
 	if len(networkIds) == 0 {
@@ -773,6 +801,9 @@ func DeletedNetworksWithClientsOrDevices(ctx context.Context, networkIds []serve
 						) OR EXISTS (
 							SELECT 1 FROM device
 							WHERE device.network_id = candidate.network_id
+						) OR EXISTS (
+							SELECT 1 FROM network_extender
+							WHERE network_extender.network_id = candidate.network_id
 						)
 					)
 			`,
@@ -1508,6 +1539,11 @@ func CountDeletedNetworkData(
 		count("network_client_connection", fmt.Sprintf(`SELECT count(*) FROM network_client_connection WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
 		count("proxy_device_config", fmt.Sprintf(`SELECT count(*) FROM proxy_device_config WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
 		count("proxy_unique_exit", fmt.Sprintf(`SELECT count(*) FROM proxy_unique_exit WHERE proxy_client_id IN (%s)`, clientIdsSql), networkIdStrings)
+		count("network_extender", `SELECT count(*) FROM network_extender WHERE network_id = ANY($1)`, networkIdStrings)
+		extenderIdsSql := `SELECT extender_id FROM network_extender WHERE network_id = ANY($1)`
+		for _, table := range []string{"network_extender_activation", "network_extender_address", "network_extender_publish", "network_extender_measurement_probe"} {
+			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE extender_id IN (%s)`, table, extenderIdsSql), networkIdStrings)
+		}
 		deviceIdsSql := `SELECT device_id FROM device WHERE network_id = ANY($1) UNION SELECT device_id FROM network_client WHERE network_id = ANY($1) AND device_id IS NOT NULL`
 		for _, table := range deletedDeviceTables {
 			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE device_id IN (%s) AND network_id = ANY($1)`, table.table, deviceIdsSql), networkIdStrings)
@@ -1530,6 +1566,9 @@ type deletedNetworkAnchor struct {
 	table  string
 	column string
 	small  bool
+	// a condition on the anchor's rows, for a small anchor: the rows that
+	// name no deleted network
+	exclude string
 }
 
 // Every table the cleanup deletes from by network, so a network that left
@@ -1561,6 +1600,14 @@ var deletedNetworkAnchors = func() []*deletedNetworkAnchor {
 		})
 	}
 	anchors = append(anchors, &deletedNetworkAnchor{table: "auth_code", column: "network_id", small: true})
+	// no index leads with its network; a retired extender's stub names the
+	// sentinel, which is no deleted network
+	anchors = append(anchors, &deletedNetworkAnchor{
+		table:   "network_extender",
+		column:  "network_id",
+		small:   true,
+		exclude: fmt.Sprintf(`network_extender.network_id <> '%s'`, NetworkExtenderRetiredId),
+	})
 	return anchors
 }()
 
@@ -1613,12 +1660,17 @@ func (self *deletedNetworkAnchor) loosePageSql() string {
 }
 
 func (self *deletedNetworkAnchor) smallSql() string {
+	exclude := "true"
+	if self.exclude != "" {
+		exclude = self.exclude
+	}
 	return fmt.Sprintf(
 		`
 			SELECT DISTINCT %[1]s.%[2]s
 			FROM %[1]s
 			WHERE
 				%[1]s.%[2]s IS NOT NULL AND
+				%[3]s AND
 				NOT EXISTS (
 					SELECT 1 FROM network
 					WHERE network.network_id = %[1]s.%[2]s
@@ -1626,6 +1678,7 @@ func (self *deletedNetworkAnchor) smallSql() string {
 		`,
 		self.table,
 		self.column,
+		exclude,
 	)
 }
 
