@@ -193,6 +193,12 @@ func productUpdatesEmailRateLimitedNow(ctx context.Context, settings *ProductUpd
 	return productUpdatesEmailRateLimited(settings, networkSends, addressSends, row.ConfirmSentTime, now)
 }
 
+// productUpdatesEmailRateLimitedNow in the caller's transaction.
+func productUpdatesEmailRateLimitedNowInTx(tx server.PgTx, ctx context.Context, settings *ProductUpdatesEmailSettings, row *model.ProductUpdatesEmail, now time.Time) bool {
+	networkSends, addressSends := model.ProductUpdatesEmailSendsSinceInTx(tx, ctx, row.NetworkId, row.Email, now.Add(-settings.SendWindow))
+	return productUpdatesEmailRateLimited(settings, networkSends, addressSends, row.ConfirmSentTime, now)
+}
+
 // AccountPreferencesSetBySettings is the settings screen's change: the user
 // chose, so the preference's source becomes settings, or the opt-in when the
 // tick turned on with an address (the campaigns' consent evidence). Sign-up
@@ -252,7 +258,10 @@ func setPlainProductUpdates(
 // with no email login. The address waiting for its confirmation sends the
 // confirmation again; any other address records a new consent, which replaces
 // the one on file, and sends its confirmation. Over the limits the consent
-// still holds and the result says rate_limited: a later try sends.
+// still holds and the result says rate_limited: a later try sends. A
+// network's changes take turns (model.LockNetworkProductUpdatesEmailInTx), so
+// of two copies of one change sent together the later finds the earlier's
+// consent waiting, as a change sent after it does.
 func setProductUpdatesEmail(
 	preferencesSet *model.AccountPreferencesSetArgs,
 	clientSession *session.ClientSession,
@@ -270,27 +279,28 @@ func setProductUpdatesEmail(
 		return result, nil
 	}
 
-	// every way the tick turns off ends the live address, so a live address
-	// means the tick is on with it
-	latest := model.GetLatestProductUpdatesEmail(ctx, networkId)
-	if latest != nil && latest.Live() && strings.EqualFold(latest.Email, consent.Email) {
-		if latest.ConfirmTime == nil {
-			// the same address, still waiting: send its confirmation again
-			if productUpdatesEmailRateLimitedNow(ctx, settings, latest, now) {
-				result.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorRateLimited}
-			} else {
-				server.Tx(ctx, func(tx server.PgTx) {
-					scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, latest.ConsentId)
-				})
-			}
-		}
-		// confirmed already: nothing to change
-		result.Preferences = accountPreferences(clientSession)
-		return result, nil
-	}
-
-	rateLimited := productUpdatesEmailRateLimitedNow(ctx, settings, consent, now)
+	recorded := false
+	rateLimited := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		recorded = false
+		rateLimited = false
+		model.LockNetworkProductUpdatesEmailInTx(tx, ctx, networkId)
+		// every way the tick turns off ends the live address, so a live
+		// address means the tick is on with it
+		latest := model.GetLatestProductUpdatesEmailInTx(tx, ctx, networkId)
+		if latest != nil && latest.Live() && strings.EqualFold(latest.Email, consent.Email) {
+			if latest.ConfirmTime == nil {
+				// the same address, still waiting: send its confirmation again
+				rateLimited = productUpdatesEmailRateLimitedNowInTx(tx, ctx, settings, latest, now)
+				if !rateLimited {
+					scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, latest.ConsentId)
+				}
+			}
+			// confirmed already: nothing to change
+			return
+		}
+		rateLimited = productUpdatesEmailRateLimitedNowInTx(tx, ctx, settings, consent, now)
 		if latest != nil && latest.Live() && latest.ConfirmTime != nil {
 			// the replaced address may be on Brevo's list
 			scheduleRemoveProductUpdatesEmailFromListsInTx(tx, clientSession, latest.Email)
@@ -300,11 +310,14 @@ func setProductUpdatesEmail(
 			scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, consent.ConsentId)
 		}
 		ScheduleSyncProductUpdatesForUser(clientSession, clientSession.ByJwt.UserId, tx)
-	})
+		recorded = true
+	}, server.TxReadCommitted)
 	if rateLimited {
 		result.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorRateLimited}
 	}
-	glog.Infof("[product_updates]consent %s for network %s (%s, %s)\n", consent.ConsentId, networkId, consent.ConsentPlatform, consent.ConsentSurface)
+	if recorded {
+		glog.Infof("[product_updates]consent %s for network %s (%s, %s)\n", consent.ConsentId, networkId, consent.ConsentPlatform, consent.ConsentSurface)
+	}
 	result.Preferences = accountPreferences(clientSession)
 	return result, nil
 }

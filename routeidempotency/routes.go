@@ -591,6 +591,83 @@ var byRoute = map[string]Entry{
 	},
 	// ----- end group D -----
 
+	// routes no group covered (owner decision 12, 2026-12-11; api
+	// route_idempotency_uncovered_db_test.go). A resend ran again, and its
+	// answer told the caller something false: a confirmation or a disconnect
+	// that had completed was answered "start again", a seedphrase sign-up made
+	// a second network whose phrase only the resend's answer held, and a
+	// product-updates address whose confirmation had just gone out was
+	// answered rate_limited. Redis: a run again destroys no secret and spends
+	// no money. Scoped by the caller, but network-create, which reads no
+	// credential, by the route alone. Each entry says what a second operation
+	// does, under a new key or none; the model keeps its invariants then too.
+
+	// confirms the waiting email change with one or both of its codes; with
+	// both, makes the change, which ends it, and signs out the account's other
+	// sessions. A second operation confirms a right code again and spends
+	// another try with a wrong one; once the change is made it is answered
+	// no_change. The change is made once, and its sign-out runs once, under
+	// the change's own operation id (model.EmailChangeSignOutOperationId).
+	"POST /auth/email-change/confirm": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
+	},
+	// uses up the emailed code and removes the payout wallets connected
+	// without a consent, owing the payout wallet notice. A second operation
+	// is answered code_expired: the code is used up before the change, so it
+	// disconnects once.
+	"POST /sn/wallet/disconnect": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
+	},
+	// a network and its admin for the sign-in the body names, with the new
+	// network's token, and for a seedphrase sign-up its phrase, shown once.
+	// Reads no credential. The body holds a password, a sign-in provider's
+	// token or a wallet's signature, and the answer is a credential, so the
+	// body is part of the record key and the answer is kept briefly
+	// (SecretBody). A second operation of a seedphrase sign-up makes a second
+	// network and phrase within its source's daily budget, which copies sent
+	// together cannot pass (server.CheckNetworkCreateIpRateLimit); of an
+	// email, sign-in provider or wallet sign-up it is refused: the name or
+	// the account is taken, or the wallet's challenge spent.
+	"POST /auth/network-create": {
+		SecretBody: true,
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:                  router.RedisIdempotencyStore(),
+				Scope:                  router.IdempotencyScopeRoute,
+				FingerprintInRecordKey: true,
+				Settings:               router.DefaultCredentialIdempotencySettings(),
+			}
+		},
+	},
+	// sets the product updates tick; with an address, records its consent
+	// and has its confirmation mailed. A second operation with the address
+	// still waiting has the confirmation mailed again, or within a minute of
+	// it, or past the day's limit, is answered rate_limited; one consent of
+	// the address is recorded, as copies sent together take turns
+	// (model.LockNetworkProductUpdatesEmailInTx).
+	"POST /preferences/set-preferences": {
+		Policy: func() *router.IdempotencyPolicy {
+			return &router.IdempotencyPolicy{
+				Store:    router.RedisIdempotencyStore(),
+				Scope:    router.IdempotencyScopeCaller,
+				Settings: router.DefaultIdempotencySettings(),
+			}
+		},
+	},
+	// end of the routes no group covered
+
 	// The routes that take no keys, listed for their facts: a key added to
 	// one of them takes the policy they call for.
 
@@ -607,9 +684,6 @@ var byRoute = map[string]Entry{
 	"POST /network/find-providers2": {OptionalCredential: true},
 	// the body holds the reset code and the new password
 	"POST /auth/password-set": {SecretBody: true},
-	// the body holds a password, a seedphrase or a sign-in provider's token,
-	// and the answer the new network's token
-	"POST /auth/network-create": {SecretBody: true},
 	// the body holds an auth code, and the answer the network's token
 	"POST /auth/code-login": {SecretBody: true},
 	// the body holds an oauth client's secret or grant, and the answer an

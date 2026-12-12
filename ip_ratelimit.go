@@ -509,7 +509,11 @@ const networkCreateIpRateLimitWindowSQL = `
 			`
 
 // Atomically checks and records a seedphrase account creation. PostgreSQL owns
-// the rolling-window history; excluded callers return before opening it.
+// the rolling-window history; excluded callers return before opening it. The
+// checks of one address bucket take turns, each counting the attempt the one
+// before it recorded: two sign-ups sent together, such as two copies of one
+// request, used to count the window before either recorded, and both passed a
+// window with room for one.
 func CheckNetworkCreateIpRateLimit(
 	ctx context.Context,
 	client *RateLimitClient,
@@ -527,6 +531,14 @@ func CheckNetworkCreateIpRateLimit(
 		// a rerun of the transaction starts over: only the committed run's
 		// insert is the recorded attempt
 		result = NetworkCreateIpRateLimitResult{}
+		// the bucket's lock, held to the commit. Read committed: a check that
+		// waited for it counts what the check before it recorded, which a
+		// repeatable read snapshot, taken before the wait, would miss.
+		RaisePgResult(tx.Exec(
+			ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"network-create-attempt/v1:"+client.clientIpHashHex,
+		))
 		queryResult, err := tx.Query(
 			ctx,
 			networkCreateIpRateLimitWindowSQL,
@@ -554,7 +566,7 @@ func CheckNetworkCreateIpRateLimit(
 			NowUtc(),
 		))
 		result.AttemptId = attemptId
-	})
+	}, TxReadCommitted)
 	return
 }
 
