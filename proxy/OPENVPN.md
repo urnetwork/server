@@ -511,7 +511,7 @@ goes at the sweep's next hourly run (section 6).
 | server | `server/proxy/openvpn_server.go` | The bridge on a proxy host: start (`:124`), the plan check (`:231`), use marks (`:252`), deliveries and views (`:294`, `:325`, `:340`), removal (`:377`, `:402`), the capability (`:440`), metrics (`:43`, `:464`), the device (`:498`) |
 | server | `server/proxy/proxy_client_removed.go` | The removal holders (`:172`, `:180`) |
 | server | `model/network_client_proxy_openvpn_model.go` | Settings (`:48`), the vault (`:153`, `:183`, `:225`, `:975`), the capability (`:288`, `:301`), create with a proxy (`:357`), new (`:535`), revoke (`:718`), the sweep of expired profiles (`:783`), what hosts read (`:828`, `:864`, `:914`), the list (`:926`) |
-| server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:149`, `taskworker/workload_profile.go:154`, `model/retention_metrics.go:46` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
+| server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:150`, `taskworker/workload_profile.go:155`, `model/retention_metrics.go:47` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
 | server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2586`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
 | server | `api/api.go:232`, `api/route_authz.go:174`, `api/route_idempotency.go:223`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
 | server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12246` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:48`); binaries require the full head 1049 (`db_runtime_migration_test.go`) |
@@ -545,7 +545,7 @@ goes at the sweep's next hourly run (section 6).
 | Deliveries, syncs and their races | `server/proxy/openvpn_server_test.go:99`, `server/proxy/openvpn_server_test.go:182` |
 | The removal notice ends sessions, also after a resubscription | `server/proxy/openvpn_server_removed_test.go:52` |
 | Create, new, revoke, refusals, the plan default, the vault files | `server/model/network_client_proxy_openvpn_model_test.go:160`, `:269`, `:342`, `:408`, `:470`, `:652`, `:673` |
-| The sweep: a replaced profile goes at its `expire_time` and not before, its hosts read a change and no longer get it, a batch takes at most its limit, a current profile never goes, the deletes are counted; the task through the queue, rearming once; both workload profiles | `server/model/network_client_proxy_openvpn_model_test.go:539`, `server/taskworker/work/async_maintenance_correctness_test.go:147`, `server/taskworker/proxy_openvpn_profile_registration_test.go:14` |
+| The sweep: a replaced profile goes at its `expire_time` and not before, its hosts read a change and no longer get it, a batch takes at most its limit, a current profile never goes, the deletes are counted; the task through the queue, rearming once; both workload profiles | `server/model/network_client_proxy_openvpn_model_test.go:539`, `server/taskworker/work/async_maintenance_correctness_test.go:147`, `server/taskworker/proxy_credential_sweep_registration_test.go:16` |
 | The routes: the network credential only, `no-store`, refusals, the spec and the idempotency entry | `server/api/openvpn_profile_route_db_test.go:20`, `server/api/route_authz_db_test.go`, `server/api/spec_conformance_test.go`, `server/api/route_idempotency_test.go:17` |
 | The migration's place and contract | `server/db_runtime_migration_test.go`, `server/schema_migration_version_test.go`, and the monitor's current-suffix and catalog-authority tests |
 | Every metric is on a dashboard | `server/grafana/grafana_test.go` (`TestInternalDashboardsCoverEveryApplicationMetric`) |
@@ -565,7 +565,7 @@ OPENVPN_DOCKER_IMAGE=urnetwork-openvpn-test:alpine-3.23,urnetwork-openvpn-test:d
 # server, in a test environment (test-env.sh); the device NAT test needs docker,
 # the end-to-end test an openvpn client 2.6 or later on the host
 OPENVPN_DOCKER_TEST=1 OPENVPN_DOCKER_IMAGE=urnetwork-openvpn-test:alpine-3.23 \
-  go test -count=1 -run 'OpenVpn|ClientRemoved|RealClientToken|SpecRoutesImplemented|EveryIdempotentRouteIsServed|EveryAccountTableIsClassified' \
+  go test -count=1 -run 'OpenVpn|ClientRemoved|RealClientToken|SpecRoutesImplemented|EveryIdempotentRouteIsServed|EveryAccountTableIsClassified|ExpiredProxyCredentialSweeps' \
   ./proxy ./model ./api ./taskworker
 # the sweep's task through the queue, with the other maintenance tasks
 go test -count=1 -run TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence ./taskworker/work

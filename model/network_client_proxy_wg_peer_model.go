@@ -23,11 +23,15 @@ package model
 // ProxyWgSettings.PreviousPeerTimeout, or until the next new config, or not at
 // all when the caller revokes it. proxy_client's own address and public key are
 // always the current peer's, so one unique index keeps the addresses in use
-// apart, and the addresses of replaced peers are excluded from a new draw.
+// apart, and the addresses of replaced peers are excluded from a new draw. A
+// replaced peer's row, with its sealed secret and its address, goes at the
+// first run after it expires of the taskworker's hourly sweep
+// (RemoveExpiredProxyWgPeers).
 //
 // What a proxy host of an older release sees: the json, unchanged until a
-// proxy's second new config, so a replaced config without a secret still works
-// there; and no peer of this table, so none is ever added without its secret.
+// proxy's second new config or until the sweep removes the replaced config's
+// peer, so a replaced config without a secret still works there until then; and
+// no peer of this table, so none is ever added without its secret.
 
 import (
 	"context"
@@ -1058,6 +1062,139 @@ func replaceProxyWgPeerInTx(
 	))
 	insertProxyWgPeerInTx(ctx, tx, proxyId, proxyHost, block, wgConfig, sealedPresharedKey, now)
 	insertProxyClientChangeInTx(ctx, tx, proxyHost, block, proxyId)
+	return
+}
+
+// RemoveExpiredProxyWgPeers deletes up to limit replaced peers whose
+// expire_time is at or before now, with the sealed secrets and the tunnel
+// addresses they kept, so a new config can draw those addresses again. No
+// proxy host adds a peer once it has expired (ProxyWgPeer.live), so its row
+// goes now rather than at the proxy's next new config or its removal. When the
+// peer is the config its proxy's json still holds from before the table, the
+// json's config goes with it, as at the proxy's second new config: the json's
+// config ends with its peer. Each proxy that lost a peer gets a change row, so
+// its hosts detach the peer at their next poll too. A current peer, which has
+// no expire_time, never goes here.
+//
+// The proxies' rows are locked first, in order, as a new config locks its
+// proxy's row before its peers, so the two never deadlock. Returns how many
+// rows went; a full batch may leave more.
+func RemoveExpiredProxyWgPeers(ctx context.Context, now time.Time, limit int) (removedCount int64) {
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		// reset in case the tx is retried
+		removedCount = 0
+		var expiredProxyIds []string
+		var expiredClientPublicKeys []string
+		result, err := tx.Query(
+			ctx,
+			`
+			SELECT proxy_id, client_public_key
+			FROM proxy_client_wg_peer
+			WHERE expire_time <= $1
+			ORDER BY expire_time
+			LIMIT $2
+			`,
+			now.UTC(),
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var clientPublicKey string
+				server.Raise(result.Scan(&proxyId, &clientPublicKey))
+				expiredProxyIds = append(expiredProxyIds, proxyId.String())
+				expiredClientPublicKeys = append(expiredClientPublicKeys, clientPublicKey)
+			}
+		})
+		if len(expiredClientPublicKeys) == 0 {
+			return
+		}
+
+		// the proxies' rows first, in order
+		proxyClientJsons := map[server.Id]string{}
+		result, err = tx.Query(
+			ctx,
+			`
+			SELECT proxy_id, proxy_client_json
+			FROM proxy_client
+			WHERE proxy_id = ANY($1::uuid[])
+			ORDER BY proxy_id
+			FOR UPDATE
+			`,
+			expiredProxyIds,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var proxyClientJson string
+				server.Raise(result.Scan(&proxyId, &proxyClientJson))
+				proxyClientJsons[proxyId] = proxyClientJson
+			}
+		})
+
+		// then the peers that are still expired
+		type proxyBlock struct {
+			proxyHost string
+			block     string
+		}
+		proxyBlocks := map[server.Id]proxyBlock{}
+		removedClientPublicKeys := map[server.Id][]string{}
+		result, err = tx.Query(
+			ctx,
+			`
+			DELETE FROM proxy_client_wg_peer
+			USING unnest($1::uuid[], $2::text[]) AS expired (proxy_id, client_public_key)
+			WHERE
+				proxy_client_wg_peer.proxy_id = expired.proxy_id AND
+				proxy_client_wg_peer.client_public_key = expired.client_public_key AND
+				proxy_client_wg_peer.expire_time <= $3
+			RETURNING
+				proxy_client_wg_peer.proxy_id,
+				proxy_client_wg_peer.client_public_key,
+				proxy_client_wg_peer.proxy_host,
+				proxy_client_wg_peer.block
+			`,
+			expiredProxyIds,
+			expiredClientPublicKeys,
+			now.UTC(),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var clientPublicKey string
+				var removed proxyBlock
+				server.Raise(result.Scan(&proxyId, &clientPublicKey, &removed.proxyHost, &removed.block))
+				proxyBlocks[proxyId] = removed
+				removedClientPublicKeys[proxyId] = append(removedClientPublicKeys[proxyId], clientPublicKey)
+				removedCount += 1
+			}
+		})
+
+		// the json's config ends with its peer
+		for proxyId, clientPublicKeys := range removedClientPublicKeys {
+			proxyClientJson, ok := proxyClientJsons[proxyId]
+			if !ok {
+				continue
+			}
+			proxyClient, err := parseProxyClientJson(proxyClientJson)
+			if err != nil || proxyClient.WgConfig == nil || !slices.Contains(clientPublicKeys, proxyClient.WgConfig.ClientPublicKey) {
+				continue
+			}
+			proxyClient.WgConfig = nil
+			proxyClientJsonBytes, err := proxyClientStoredJson(proxyClient)
+			server.Raise(err)
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE proxy_client SET proxy_client_json = $2 WHERE proxy_id = $1`,
+				proxyId,
+				proxyClientJsonBytes,
+			))
+		}
+		for proxyId, removed := range proxyBlocks {
+			insertProxyClientChangeInTx(ctx, tx, removed.proxyHost, removed.block, proxyId)
+		}
+	})
+	countRetentionDeletedRows(RetentionTableProxyClientWgPeer, removedCount)
 	return
 }
 

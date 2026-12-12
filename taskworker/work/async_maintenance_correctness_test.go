@@ -151,6 +151,15 @@ func TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence(t *testing.T) {
 					SELECT proxy_id,proxy_id,'synthetic','synthetic','udp',sha256(proxy_id::text::bytea),'2000-01-01',
 						CASE WHEN proxy_id=$1 THEN timestamp '2000-01-02' ELSE timestamp '2099-01-01' END FROM proxies`,
 				verify: `SELECT count(*)=1 AND bool_and(profile_id=$2) FROM proxy_client_openvpn_profile WHERE proxy_id IN ($1,$2)`},
+			// so does a replaced WireGuard peer, with its sealed secret and its
+			// address, and one still in its 30 days stays
+			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredProxyWgPeers, RemoveExpiredProxyWgPeersPost, &RemoveExpiredProxyWgPeersArgs{}),
+				seed: `WITH proxies AS (INSERT INTO proxy_client(proxy_id,client_id,instance_id,proxy_host,block,proxy_client_json)
+					VALUES($1,$1,$1,'synthetic','synthetic','{}'),($2,$2,$2,'synthetic','synthetic','{}') RETURNING proxy_id)
+					INSERT INTO proxy_client_wg_peer(proxy_id,client_public_key,proxy_host,block,client_ipv4,proxy_public_key,preshared_key_sealed,create_time,expire_time)
+					SELECT proxy_id,'synthetic-'||proxy_id::text,'synthetic','synthetic',CASE WHEN proxy_id=$1 THEN 1 ELSE 2 END,'synthetic','synthetic-sealed','2000-01-01',
+						CASE WHEN proxy_id=$1 THEN timestamp '2000-01-02' ELSE timestamp '2099-01-01' END FROM proxies`,
+				verify: `SELECT count(*)=1 AND bool_and(proxy_id=$2) FROM proxy_client_wg_peer WHERE proxy_id IN ($1,$2)`},
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveExpiredProviderEgressLocations, RemoveExpiredProviderEgressLocationsPost, &RemoveExpiredProviderEgressLocationsArgs{}),
 				seed: `WITH locations AS (INSERT INTO provider_egress_location(client_id,location_id,country_code,observed_at,update_time)
 					VALUES($1,$1,'US','2000-01-01','2000-01-01'),($2,$2,'US','2099-01-01','2099-01-01'))
