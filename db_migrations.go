@@ -12288,6 +12288,15 @@ var migrations = []any{
 	// five-second lock bound; no row is read or rewritten. The running release
 	// never deletes. Apply before deploying the taskworker that deletes.
 	newSqlMigration(verifyRetentionSchemaSql),
+
+	// The address a password reset code was sent to, kept as a keyed hash
+	// while the code lives (user_auth_reset_address_schema.go, owner
+	// 2026-12-12). Adds the nullable user_auth_reset.user_auth_hash in the
+	// catalog and a partial index that no row matches yet, under a two-second
+	// lock bound; no row is rewritten. The running release neither reads nor
+	// writes the column, and its codes keep no address. Apply before deploying
+	// the api and taskworker that set and clear it; the nightly's migrate does.
+	newSqlMigration(userAuthResetAddressSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

@@ -16,8 +16,8 @@ Security notices (owner decision 2026-10-29, `model/security_notice_model.go`): 
 
 | Template | Sent when | Subject today | Brand and links | Images |
 | --- | --- | --- | --- | --- |
-| auth_verify | Network create or sign-in needs a verified address. Email or SMS. 6-digit numeric or 8-char hex code, valid 4h (`model.VerifyCodeTimeout`). | Verify your email | UR. ur.io, security@ur.io | UR wordmark JPG (5 KB) |
-| auth_password_reset | Password reset requested. Email or SMS. 128-hex reset code in URL. | Reset your password | UR. ur.io/?resetCode= | UR wordmark JPG |
+| auth_verify | Network create or sign-in needs a verified address. Email or SMS. 6-digit numeric or 8-char hex code, valid 4h (`model.UserAuthCodeSettings.VerifyCodeTimeout`); asked for again for the same address and kind with an hour or more of it left, it is sent again (`model/auth_code_resend.go`). | Verify your email | UR. ur.io, security@ur.io | UR wordmark JPG (5 KB) |
+| auth_password_reset | Password reset requested. Email or SMS. 128-hex reset code in URL, valid 4h (`model.UserAuthCodeSettings.ResetCodeTimeout`); asked for again for the same address with an hour or more of it left, it is sent again. | Reset your password | UR. ur.io/?resetCode= | UR wordmark JPG |
 | auth_password_set | After a password change. | Your password was changed | UR. security@ur.io | UR wordmark JPG |
 | network_welcome | Network created, or verified after signup. | Welcome | UR. ur.io, docs.ur.io, brien@ur.io | Header JPG (177 KB), wordmark, animated GIF (4.9 MB) |
 | subscription_send_payment | Provider payout sent on-chain. | You received a payment! | UR. ur.io, docs.ur.io, Google Play, Solana dApp Store, bringyour.com/discord | Wordmark, animated GIF (2.6 MB) |

@@ -4,11 +4,12 @@ package api
 // requests"): two copies of one request of a group A route sent together,
 // under two keys or none, are two operations, and leave every invariant
 // intact. Each does what the route says a second operation does
-// (route_idempotency.go): a second code voids the first, a second change
-// replaces the first, a second lead is a second lead. Most tests park the
-// copies where they wait on a lock the test holds, directly or behind the
-// other copy, so neither has seen the other's write when the lock ends: a
-// check-then-insert that both copies can pass then shows its duplicate.
+// (route_idempotency.go): a second code request mails the live code again, a
+// second change replaces the first, a second lead is a second lead. Most
+// tests park the copies where they wait on a lock the test holds, directly or
+// behind the other copy, so neither has seen the other's write when the lock
+// ends: a check-then-insert that both copies can pass then shows its
+// duplicate.
 //
 // These go through the real router and use only the routes and the existing
 // seams (the message sender, the test network), so they also run against the
@@ -198,11 +199,13 @@ func idempotencyMessageTestAttempts(ctx context.Context, budgetId server.Id, act
 }
 
 // Two copies of one password reset sent together, under two keys or none, are
-// two operations. With room in the address's day for both, each mails a code
-// and the later voids the earlier, so one of the two is live. With room for
-// one, one code is mailed and live, and the other copy is refused. Each copy
-// used to read the codes and the budget before either wrote, so both codes
-// stayed live, and both copies passed a budget with room for one.
+// two operations. With room in the address's day for both, each mails the one
+// live code: the later sends the earlier's code again (model
+// auth_code_resend.go). With room for one, one code is mailed and live, and
+// the other copy is refused. Each copy used to read the codes and the budget
+// before either wrote, so both minted a code and both codes stayed live, and
+// both copies passed a budget with room for one. Before codes were sent again,
+// the later voided the earlier, whose message carried a dead code.
 func TestPasswordResetsSentTogetherKeepOneLiveCode(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -282,13 +285,14 @@ func TestPasswordResetsSentTogetherKeepOneLiveCode(t *testing.T) {
 				if live := idempotencyTestCount(ctx, `SELECT count(*) FROM user_auth_reset WHERE user_id = $1 AND NOT used`, fixture.userId); live != 1 {
 					t.Fatalf("keyed %t, room %d: two copies sent together left %d live codes, want one", c.keyed, c.room, live)
 				}
+				// every message carries the one live code
 				mailedLive := 0
 				for _, message := range sent {
 					template := message.template.(*controller.AuthPasswordResetTemplate)
 					mailedLive += idempotencyTestCount(ctx, `SELECT count(*) FROM user_auth_reset WHERE user_id = $1 AND reset_code = $2 AND NOT used`, fixture.userId, template.ResetCode)
 				}
-				if mailedLive != 1 {
-					t.Fatalf("keyed %t, room %d: %d of the mailed codes are live, want the later one", c.keyed, c.room, mailedLive)
+				if mailedLive != len(sent) {
+					t.Fatalf("keyed %t, room %d: %d of the %d mailed codes are live, want each the live code", c.keyed, c.room, mailedLive, len(sent))
 				}
 			}()
 		}
@@ -298,9 +302,11 @@ func TestPasswordResetsSentTogetherKeepOneLiveCode(t *testing.T) {
 // Two copies of one password sign-in sent together, under two keys or none,
 // are two operations. A verified account starts two sessions, each answered
 // with its own token, under the network's session cap. An unverified one is
-// mailed two verification codes, and the later voids the earlier, so one is
-// live. Each copy used to void the codes it read before either wrote, so both
-// stayed live.
+// mailed the one live verification code twice: the later sends the earlier's
+// code again (model auth_code_resend.go). Each copy used to void the codes it
+// read before either wrote, so both minted a code and both stayed live. Before
+// codes were sent again, the later voided the earlier, whose message carried a
+// dead code.
 func TestLoginWithPasswordsSentTogetherKeepOneLiveCode(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -370,13 +376,14 @@ func TestLoginWithPasswordsSentTogetherKeepOneLiveCode(t *testing.T) {
 				if live := idempotencyTestCount(ctx, `SELECT count(*) FROM user_auth_verify WHERE user_id = $1 AND NOT used`, fixture.userId); live != 1 {
 					t.Fatalf("keyed %t: two sign-ins sent together left %d live verification codes, want one", c.keyed, live)
 				}
+				// every message carries the one live code
 				mailedLive := 0
 				for _, message := range sent {
 					template := message.template.(*controller.AuthVerifyTemplate)
 					mailedLive += idempotencyTestCount(ctx, `SELECT count(*) FROM user_auth_verify WHERE user_id = $1 AND verify_code = $2 AND NOT used`, fixture.userId, template.VerifyCode)
 				}
-				if mailedLive != 1 {
-					t.Fatalf("keyed %t: %d of the mailed verification codes are live, want the later one", c.keyed, mailedLive)
+				if mailedLive != len(sent) {
+					t.Fatalf("keyed %t: %d of the %d mailed verification codes are live, want each the live code", c.keyed, mailedLive, len(sent))
 				}
 			}()
 		}

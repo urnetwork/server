@@ -1218,6 +1218,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
+		// the address a password reset code was sent to, kept while it lives,
+		// versioned by its position
+		[]snMainnetMigrationContract{userAuthResetAddressMigrationContract()},
 	))
 })
 

@@ -951,7 +951,9 @@ func TestAddingSameUserAuthToNetworkShouldFail(t *testing.T) {
 
 // Creating a new verify code invalidates the user's previous codes (only the
 // latest code verifies), and the invalidation update touches only live
-// (used = false) rows. Expired rows are reaped by RemoveExpiredVerifyCodes.
+// (used = false) rows. Expired rows are reaped by RemoveExpiredVerifyCodes. A
+// new code is created once the live code is in its last ResendMinRemaining;
+// before that the live code is sent again (auth_code_resend_db_test.go).
 func TestAuthVerifyCodeInvalidation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -979,6 +981,9 @@ func TestAuthVerifyCodeInvalidation(t *testing.T) {
 		// stay within AttemptFailedCountThreshold: each create/verify consumes
 		// auth attempt budget
 		code1 := createCode()
+		// code1 into its last ResendMinRemaining, so the next is a new code
+		settings := DefaultUserAuthCodeSettings()
+		authCodeResendTestAge(ctx, "user_auth_verify", userId, settings.VerifyCodeTimeout-settings.ResendMinRemaining+time.Minute)
 		code2 := createCode()
 		connect.AssertNotEqual(t, code1, code2)
 
@@ -1282,9 +1287,9 @@ func TestRemoveExpiredAuthCodesBatched(t *testing.T) {
 
 // RemoveExpiredVerifyCodes preserves the predicate
 // `(used AND verify_time < minTime) OR verify_time < now-VerifyCodeTimeout`:
-// anything older than VerifyCodeTimeout is removed (used or not), while codes
-// within VerifyCodeTimeout are kept (used or not). The drain runs across
-// batches; a small batch size forces iteration.
+// anything older than VerifyCodeTimeout (UserAuthCodeSettings) is removed
+// (used or not), while codes within VerifyCodeTimeout are kept (used or not).
+// The drain runs across batches; a small batch size forces iteration.
 func TestRemoveExpiredVerifyCodesBatched(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1296,6 +1301,7 @@ func TestRemoveExpiredVerifyCodesBatched(t *testing.T) {
 		userId := server.NewId()
 		now := server.NowUtc()
 		minTime := now.Add(-24 * time.Hour)
+		verifyCodeTimeout := DefaultUserAuthCodeSettings().VerifyCodeTimeout
 
 		codeSeq := 0
 		seed := func(verifyTime time.Time, used bool) server.Id {
@@ -1313,7 +1319,7 @@ func TestRemoveExpiredVerifyCodesBatched(t *testing.T) {
 
 		// older than VerifyCodeTimeout, unused => removed (verify_time < $2 arm)
 		for i := 0; i < 4; i += 1 {
-			seed(now.Add(-VerifyCodeTimeout-time.Duration(i+1)*time.Hour), false)
+			seed(now.Add(-verifyCodeTimeout-time.Duration(i+1)*time.Hour), false)
 		}
 		// older than VerifyCodeTimeout, used => also removed
 		for i := 0; i < 3; i += 1 {

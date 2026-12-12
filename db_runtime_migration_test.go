@@ -24,10 +24,14 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last three migrations are the verification originals'
-// 30-day retention (verify_retention_schema.go): the request index by its
-// transition, 1050, and the trails by their create time, 1051, both built
-// concurrently, and the guards that admit the retention's deletes alone, 1052.
+// The real list: its last migration is the address a password reset code was
+// sent to, 1053 (user_auth_reset_address_schema.go), a nullable column and a
+// partial index that every reset code the api sends, uses or replaces reads
+// or writes, which the running release neither reads nor writes, so it takes
+// no allowance. Before it come the verification originals' 30-day retention
+// (verify_retention_schema.go): the request index by its transition, 1050,
+// and the trails by their create time, 1051, both built concurrently, and the
+// guards that admit the retention's deletes alone, 1052.
 // The taskworker that ships with them deletes through the guards, which refuse
 // it on a head without them, so they take no allowance. Before them come the
 // OpenVPN profiles of hosted proxies, 1049
@@ -58,16 +62,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // reads and writes its tables, every keyed request to a money route claims its
 // key in the record table, every Gamma or crypto purchase for an account
 // writes its reuse slot, and every crypto invoice and Solana Pay intent the
-// api makes, and every credit, reads and writes the refund columns, and every
-// SSO sign-in reads and writes the subject column. No service reads the
+// api makes, and every credit, reads and writes the refund columns, every SSO
+// sign-in reads and writes the subject column, and every reset code the api
+// sends, uses or replaces reads or writes its address. No service reads the
 // heartbeat table, but it takes no allowance: the running release never reads
 // it, so it is migrated before the release that writes it, like the others.
-// Binaries require the full head 1052.
-// Pinned to this list: whoever appends migration 1053 updates this test, and
+// Binaries require the full head 1053.
+// Pinned to this list: whoever appends migration 1054 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1052 || required != 1052 {
-		t.Fatalf("%d migrations require head %d, want 1052 requiring 1052", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1053 || required != 1053 {
+		t.Fatalf("%d migrations require head %d, want 1053 requiring 1053", count, required)
 	}
 }
 
