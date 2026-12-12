@@ -1114,8 +1114,13 @@ var (
 
 // Drops the request, release, report and count rows past their tables'
 // retentions from `now`, which the extender latency sweep runs hourly: oldest
-// first, in bounded batches, each table for at most retentionRunBudget.
+// first, in bounded batches, each table for at most retentionRunBudget. Since
+// receipts (owner, 2026-12-12) it also drops the release rows of every epoch
+// before the current one, which only a device's first release with receipts
+// reads (GetNetworkExtenderReleaseLink), and the epoch keys past their time.
 func RemoveExpiredNetworkExtenderReleases(ctx context.Context, now time.Time) (removedCount int64) {
+	removedCount += removeNetworkExtenderReleasesBeforeTheEpoch(ctx, now, connect.ExtenderReleaseEpochTimeout)
+	removedCount += RemoveExpiredExtenderReleaseEpochKeys(ctx, now)
 	for _, cut := range []struct {
 		removeBefore func(ctx context.Context, minTime time.Time, batchSize int, deadline time.Time) (int64, bool)
 		keep         time.Duration

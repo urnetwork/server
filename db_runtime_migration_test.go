@@ -24,8 +24,11 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the crypto payment refund columns, 1047
-// (crypto_payment_refund_schema.go), after the non-provider data's six, 1041
+// The real list: its last migration is the gated release's epoch keys, 1048
+// (extender_release_epoch_key_schema.go), a new table only the release that
+// reads it touches, so it takes no allowance. Before it come the crypto
+// payment refund columns, 1047 (crypto_payment_refund_schema.go), after the
+// non-provider data's six, 1041
 // to 1046: a client's connect facts (network_client_connect_facts_schema.go),
 // the address-keyed account action index
 // (account_action_address_retention_schema.go), and the outcomes kept in place
@@ -50,12 +53,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // api makes, and every credit, reads and writes the refund columns. No
 // service reads the heartbeat table, but it takes no allowance: the running
 // release never reads it, so it is migrated before the release that writes
-// it, like the others. Binaries require the full head 1047.
-// Pinned to this list: whoever appends migration 1048 updates this test, and
+// it, like the others. Binaries require the full head 1048.
+// Pinned to this list: whoever appends migration 1049 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1047 || required != 1047 {
-		t.Fatalf("%d migrations require head %d, want 1047 requiring 1047", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1048 || required != 1048 {
+		t.Fatalf("%d migrations require head %d, want 1048 requiring 1048", count, required)
 	}
 }
 

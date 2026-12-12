@@ -185,10 +185,50 @@ type ExtenderDirectoryConfig struct {
 	// (connect/EXTENDER-UPDATE2.md §3.2, extender_capability.go). Unset
 	// requires nothing, which is the directory as it was.
 	CapabilityCohorts []ExtenderCapabilityCohortConfig `yaml:"capability_cohorts"`
+	// The secrets the release's receipts are sealed under, hex, 32 bytes or
+	// more each (connect ExtenderReleaseReceiptSealer; owner, 2026-12-12): the
+	// first seals and every one opens, so a replaced secret is kept second for
+	// the client window. Unset, they are sealed under one derived from the
+	// root seed (ReceiptSealer).
+	ReceiptSecretsHex []string `yaml:"receipt_secrets_hex"`
 }
 
 // The hmac domain the directory secret is derived under.
 const extenderDirectorySecretDomain = "ur-extender-directory-secret-v1"
+
+// The hmac domain the fallback receipt secret is derived under.
+const extenderReceiptSecretDomain = "ur-extender-receipt-secret-v1"
+
+// ReceiptSealer seals and opens the release's receipts (connect
+// ExtenderReleaseReceiptSealer) under the configured secrets
+// (directory.receipt_secrets_hex). A secret derived from the root seed under
+// a fixed domain always opens, last, and seals while none is configured, so
+// nothing new need be stored to start and the receipts sealed before ops sets
+// secrets still open. A root key's rotation replaces the derived secret, so
+// configured secrets are the ones that outlive it.
+func (self *ExtenderConfig) ReceiptSealer() (*connect.ExtenderReleaseReceiptSealer, error) {
+	secrets := [][]byte{}
+	for _, secretHex := range self.Directory.ReceiptSecretsHex {
+		secret, err := hex.DecodeString(strings.TrimSpace(secretHex))
+		if err != nil || len(secret) < connect.ExtenderReleaseReceiptMinSecretSize {
+			return nil, &extenderConfigError{message: "a receipt secret is not readable"}
+		}
+		secrets = append(secrets, secret)
+	}
+	if strings.TrimSpace(self.RootPrivateKeyHex) != "" {
+		seed, err := connect.ParseExtenderKeySeedHex(self.RootPrivateKeyHex)
+		if err != nil {
+			return nil, &extenderConfigError{message: "the extender root key is not readable", cause: err}
+		}
+		mac := hmac.New(sha256.New, seed)
+		mac.Write([]byte(extenderReceiptSecretDomain))
+		secrets = append(secrets, mac.Sum(nil))
+	}
+	if len(secrets) == 0 {
+		return nil, &extenderConfigError{message: "the extender network has no receipt secret"}
+	}
+	return connect.NewExtenderReleaseReceiptSealer(secrets...)
+}
 
 // DirectorySecret keys every partition of the directory the operator serves
 // (connect/EXTENDER.md R2, R3): the dns sets' locations and the gated tier's

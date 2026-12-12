@@ -12228,6 +12228,15 @@ var migrations = []any{
 	// never reads them. Apply before deploying the api and taskworker that
 	// read and write them; the nightly's migrate does.
 	newSqlMigration(cryptoPaymentRefundSchemaSql),
+
+	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
+	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
+	// table of one random key for each release epoch, which names a device's
+	// counts in Redis and is deleted a day after its epoch, under a two-second
+	// lock bound. The running release never reads it. Apply before deploying
+	// the api and taskworker that read it; the database archive leaves its rows
+	// out.
+	newSqlMigration(extenderReleaseEpochKeySchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
