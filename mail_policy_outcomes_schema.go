@@ -66,7 +66,7 @@ const mailPolicyOutcomesColumnsSql = `
 
 const mailPolicyOutcomesMigrationId = "20261210_mail_policy_outcomes"
 
-var mailPolicyOutcomesMigration = newCodeMigration(mailPolicyOutcomesMigrationId, migration_20261210_MailPolicyOutcomes)
+var mailPolicyOutcomesMigration = newSchemaCodeMigration(mailPolicyOutcomesMigrationId, mailPolicyOutcomesColumnsSql, migration_20261210_MailPolicyOutcomes)
 
 // Adds the columns, then replaces the kept countries and zones, keeping a
 // no-marketing network's country for the release running beside it.

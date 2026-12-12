@@ -82,15 +82,35 @@ func executeOnlineSqlMigration(
 }
 
 // important these migration functions must be idempotent
+//
+// The schema audit (db_audit.go) never runs a callback: it builds the expected
+// public catalog from the SQL migrations. A code migration whose callback also
+// adds or changes tables, columns, indexes or constraints declares that DDL as
+// auditSql (newSchemaCodeMigration), and the audit replays it in the
+// callback's place. auditSql is not part of the migration's identity, which is
+// its id.
 type CodeMigration struct {
 	id       string
 	callback func(context.Context)
+	auditSql string
 }
 
 func newCodeMigration(id string, callback func(context.Context)) *CodeMigration {
 	return &CodeMigration{
 		id:       id,
 		callback: callback,
+	}
+}
+
+// newSchemaCodeMigration is a code migration whose callback runs auditSql, the
+// transaction-safe catalog DDL, besides its data work. Pass the callback's own
+// statement, so the two cannot differ; the schema audit tests compare a
+// migrated database with the replay.
+func newSchemaCodeMigration(id string, auditSql string, callback func(context.Context)) *CodeMigration {
+	return &CodeMigration{
+		id:       id,
+		callback: callback,
+		auditSql: auditSql,
 	}
 }
 
