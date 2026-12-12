@@ -42,6 +42,9 @@ type RemoveOldExtenderLatenciesResult struct {
 	// the session uses whose kept place this run removed
 	// (session.ReplaceKeptSessionUsePlacesAfterTheMigration)
 	ReplacedSessionUseCount int64 `json:"replaced_session_uses"`
+	// what the extender directory's history retention cut
+	// (model.RemoveExpiredNetworkExtenderHistory)
+	ExtenderHistory *model.NetworkExtenderHistoryCuts `json:"extender_history,omitempty"`
 }
 
 // Schedules the next sweep one run timeout from now, once per chain.
@@ -56,10 +59,11 @@ func ScheduleRemoveOldExtenderLatencies(clientSession *session.ClientSession, tx
 	)
 }
 
-// Removes the attestations older than the latency report's retention, and the
-// gated tier's release ledger rows past their tables' windows, and replaces
-// the ledger rows that keep a client's country, and the places the session
-// uses kept in Redis.
+// Removes the attestations older than the latency report's retention, the
+// gated tier's release ledger rows past their tables' windows and the
+// extender directory's history past its readers' (owner 2026-12-12), and
+// replaces the ledger rows that keep a client's country, and the places the
+// session uses kept in Redis.
 func RemoveOldExtenderLatencies(
 	_ *RemoveOldExtenderLatenciesArgs,
 	clientSession *session.ClientSession,
@@ -73,6 +77,10 @@ func RemoveOldExtenderLatencies(
 	// and its rows the release before kept with a client's country, replaced
 	// by the split's counts once that release may no longer run
 	model.ReplaceKeptExtenderCountriesAfterTheMigration(clientSession.Ctx)
+	// the directory's history: activations, inactive addresses, the publish
+	// queue and revoked extenders' places, each past its readers' window, and
+	// what the history rows of the release before kept beyond their country
+	extenderHistory := model.RemoveExpiredNetworkExtenderHistory(clientSession.Ctx, now)
 	// and, once, the places the release before kept with the session uses in
 	// Redis, a bounded slice each run until every master is done (owner
 	// decision 27, 2026-12-11). A failed slice is retried by the next run,
@@ -84,6 +92,7 @@ func RemoveOldExtenderLatencies(
 	return &RemoveOldExtenderLatenciesResult{
 		RemovedCount:            removedCount,
 		ReplacedSessionUseCount: replacedSessionUseCount,
+		ExtenderHistory:         extenderHistory,
 	}, nil
 }
 

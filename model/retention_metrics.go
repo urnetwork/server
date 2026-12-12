@@ -23,6 +23,10 @@ const (
 	// and its per-country counts, which name no client
 	RetentionTableNetworkExtenderReleaseCountry = "network_extender_release_country"
 	RetentionTableNetworkExtenderBlockCountry   = "network_extender_block_country"
+	// the extender directory's history (network_extender_history_retention.go)
+	RetentionTableNetworkExtenderActivation = "network_extender_activation"
+	RetentionTableNetworkExtenderAddress    = "network_extender_address"
+	RetentionTableNetworkExtenderPublish    = "network_extender_publish"
 	// gone clients' signed key history
 	RetentionTableStClientKeyHistory = "st_client_key_history"
 	RetentionTableStClientKeyHead    = "st_client_key_head"
@@ -56,6 +60,9 @@ var retentionTables = []string{
 	RetentionTableNetworkExtenderBlockReport,
 	RetentionTableNetworkExtenderReleaseCountry,
 	RetentionTableNetworkExtenderBlockCountry,
+	RetentionTableNetworkExtenderActivation,
+	RetentionTableNetworkExtenderAddress,
+	RetentionTableNetworkExtenderPublish,
 	RetentionTableStClientKeyHistory,
 	RetentionTableStClientKeyHead,
 	RetentionTableStClientKeyGone,

@@ -489,7 +489,7 @@ func networkCreateWithSeedphraseSettings(
 	// would otherwise create an account.
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	if networkCreate.UserAuth != nil {

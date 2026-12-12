@@ -77,7 +77,7 @@ const extenderLedgerSplitSql = `
 
 const extenderLedgerSplitMigrationId = "20261211_extender_ledger_split"
 
-var extenderLedgerSplitMigration = newCodeMigration(extenderLedgerSplitMigrationId, migration_20261211_ExtenderLedgerSplit)
+var extenderLedgerSplitMigration = newSchemaCodeMigration(extenderLedgerSplitMigrationId, extenderLedgerSplitSql, migration_20261211_ExtenderLedgerSplit)
 
 // Adds the columns and the count tables. The rows that keep a country are
 // replaced after (model.ReplaceKeptExtenderCountries).

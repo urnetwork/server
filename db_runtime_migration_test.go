@@ -24,15 +24,20 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the gated release's epoch keys, 1053
+// The real list: its last migration is the gated release's epoch keys, 1057
 // (extender_release_epoch_key_schema.go), a new table only the release that
-// reads it touches, so it takes no allowance. Before it come the verification
-// originals' 30-day retention (verify_retention_schema.go): the request index
-// by its transition, 1050, and the trails by their create time, 1051, both
-// built concurrently, and the guards that admit the retention's deletes alone,
-// 1052. The taskworker that ships with them deletes through the guards, which
-// refuse it on a head without them, so they take no allowance. Before them
-// come the OpenVPN profiles of hosted proxies, 1049
+// reads it touches, so it takes no allowance; the provider records sweep's
+// three come before it, 1054 to 1056 (below). Before them is the provider
+// list's hourly transfer rollup, 1053 (provider_transfer_rollup_schema.go):
+// new empty tables the taskworker that ships with it fills and the api reads,
+// so it takes no allowance. Before it come the verification originals' 30-day
+// retention (verify_retention_schema.go): the request index by its
+// transition, 1050, and
+// the trails by their create time, 1051, both built concurrently, and the
+// guards that admit the retention's deletes alone, 1052. The taskworker that
+// ships with them deletes through the guards, which refuse it on a head
+// without them, so they take no allowance. Before them come the
+// OpenVPN profiles of hosted proxies, 1049
 // (proxy_client_openvpn_profile_schema.go): a new empty table the api and the
 // proxy hosts that ship with it read and write, so it takes no allowance.
 // Before it come the SSO sign-ins' provider subject column, 1048
@@ -64,12 +69,20 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // SSO sign-in reads and writes the subject column. No service reads the
 // heartbeat table, but it takes no allowance: the running release never reads
 // it, so it is migrated before the release that writes it, like the others.
-// Binaries require the full head 1053.
-// Pinned to this list: whoever appends migration 1054 updates this test, and
+//
+// The provider records sweep's migrations follow (owner 2026-12-12): the
+// extender directory's activation radius, 1054 (extender_history_schema.go),
+// which every activation writes and the derive phase reads; the unused
+// provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
+// which no release reads; and the Top 200 members' prefix hash made nullable,
+// 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
+// the release before is gone. Then the gated release's epoch keys, 1057.
+// Binaries require the full head 1057.
+// Pinned to this list: whoever appends migration 1058 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1053 || required != 1053 {
-		t.Fatalf("%d migrations require head %d, want 1053 requiring 1053", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1057 || required != 1057 {
+		t.Fatalf("%d migrations require head %d, want 1057 requiring 1057", count, required)
 	}
 }
 

@@ -353,6 +353,8 @@ func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
 
 		kept := []*egressTestProvider{working, probedEmpty, idle, fresh, honest, probeOnly, stale}
 		everyone := append(append([]*egressTestProvider{}, kept...), zombie)
+		// each has passed its reliability check, which serving needs
+		egressTestChecked(ctx, kept...)
 
 		// before the judge: the exemption keeps the zombie in every answer
 		// and the count, as on Main

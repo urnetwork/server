@@ -1861,14 +1861,6 @@ func (self *extenderActivateService) activate(
 		glog.Infof("[extender]no location for the activating address: %s\n", err)
 	}
 
-	// the privacy-preserving address key, kept with the activation history the
-	// way a connection keeps it (M1); an address that cannot be read stores
-	// none rather than failing a probe that passed
-	var clientAddressHash []byte
-	if hash, _, err := clientSession.ClientAddressHashPort(); err == nil {
-		clientAddressHash = hash[:]
-	}
-
 	// an owner who opted out of lag.dev measurement is withdrawn now, with the
 	// key proven by the probes, and before this activation signs its record,
 	// so the record already carries no measurement id (lag.dev/PLAN.md C9).
@@ -1886,6 +1878,13 @@ func (self *extenderActivateService) activate(
 	// the run of the extender process that posted, kept with the history row
 	// so a restart shows as a new run id (connect/EXTENDER.md G3)
 	runId, runStartTime, previousExit := extenderActivationRun(args, server.NowUtc())
+
+	// the operator's policy, by the activating network (R1), and whether the
+	// volunteer share selects this key for the gated tier (R1, owner
+	// 2026-12-12). The store decides with what it holds: a published extender
+	// stays open whatever the share says
+	directoryTier := config.DirectoryTierForNetwork(clientSession.ByJwt.NetworkId)
+	volunteerGated := directoryTier == connect.ExtenderDirectoryTierOpen && config.VolunteerGatedSelects(publicKey)
 
 	var record *protocol.ExtenderRecord
 	var expireTime time.Time
@@ -1907,10 +1906,17 @@ func (self *extenderActivateService) activate(
 			Carriers: outcome.carriers,
 			DnsPorts: outcome.dnsPorts,
 			// the operator's policy, by the activating network (R1)
-			DirectoryTier: config.DirectoryTierForNetwork(clientSession.ByJwt.NetworkId),
+			DirectoryTier: directoryTier,
+			// the volunteer share's choice, which the store applies to a new
+			// key only on an address no open record listed, and only from a
+			// build that names its run. Every build since connect a90821a0
+			// (2026-11-02) does, and each keeps a gated record, its own
+			// included, off every open channel (connect 269c8e54, 2026-10-07);
+			// an older one would serve its own in its feed sample
+			VolunteerGated:      volunteerGated,
+			VolunteerGatedBuild: runId != nil,
 
-			ClientAddressHash: clientAddressHash,
-			AccuracyKm:        activationAccuracyKm,
+			AccuracyKm: activationAccuracyKm,
 
 			RunId:        runId,
 			RunStartTime: runStartTime,

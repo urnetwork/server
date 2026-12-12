@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -447,4 +448,47 @@ func TestWalletChallengeIpRateLimitIgnoresSourcePort(t *testing.T) {
 			t.Fatal("an unrelated address inherited the limit")
 		}
 	})
+}
+
+// The lookup budget keeps the no-storage exclusion contract of every caller-ip
+// limit: an excluded infrastructure caller is admitted uncounted without
+// touching Redis. Running outside a test environment is deliberate, as above.
+// Settings that would count every caller in one history are refused.
+func TestExcludedIpRateLimitLookupDoesNotTouchRedis(t *testing.T) {
+	settings := IpRateLimitLookupSettings{
+		KeyPrefix:      "ip_ratelimit_test.",
+		Lookback:       time.Minute,
+		Limit:          1,
+		Ipv4PrefixBits: 32,
+		Ipv6PrefixBits: 64,
+	}
+	for i := 0; i < 3; i += 1 {
+		redisKey, allowed, err := CheckIpRateLimitLookup(
+			context.Background(),
+			&RateLimitClient{excluded: true},
+			fmt.Sprintf("identity_%d", i),
+			NowUtc(),
+			settings,
+		)
+		if err != nil || !allowed || redisKey != "" {
+			t.Fatalf("excluded lookup %d: key=%q allowed=%t err=%v, want an uncounted admission", i+1, redisKey, allowed, err)
+		}
+	}
+
+	for _, invalid := range []IpRateLimitLookupSettings{
+		{KeyPrefix: "", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: 0, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 0, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 0, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 33, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 0},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 129},
+	} {
+		if _, allowed, err := CheckIpRateLimitLookup(context.Background(), &RateLimitClient{excluded: true}, "identity", NowUtc(), invalid); err == nil || allowed {
+			t.Errorf("settings %+v: allowed=%t err=%v, want refused with an error", invalid, allowed, err)
+		}
+	}
+	if _, allowed, err := CheckIpRateLimitLookup(context.Background(), &RateLimitClient{excluded: true}, "", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty identity: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
 }

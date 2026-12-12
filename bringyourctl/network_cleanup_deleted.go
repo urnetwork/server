@@ -2,7 +2,13 @@
 // 2026-11-16 left behind, by the rules the account deletion now follows
 // (model.RemoveDeletedNetworkData, whose tables say what goes and what
 // stays): until then a deletion removed the network, its users and their
-// sign-ins, and nothing else.
+// sign-ins, and nothing else. A deletion's cleanup has revoked and stubbed the
+// network's extenders since 2026-12-12 (model
+// network_extender_account_deletion.go); the accounts deleted before keep
+// theirs until this command runs again after the deploy that brought it: the
+// discovery finds them by network_extender.network_id, and the commit revokes
+// them under the directory's root key (controller
+// DefaultDeletedNetworkCleanupSettings).
 //
 // The dry run (the default) runs in a read-only process. It finds the deleted
 // networks, the network ids that rows still name with no network row
@@ -118,7 +124,9 @@ func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeleted
 		pageCount:  10000,
 		countChunk: 200,
 		pause:      200 * time.Millisecond,
-		cleanup:    model.DefaultDeletedNetworkCleanupSettings(),
+		// with the deployment's extender revocation signer: a deleted
+		// network's extenders are revoked and stubbed
+		cleanup: controller.DefaultDeletedNetworkCleanupSettings(),
 	}
 	networkIdsStr, _ := opts.String("--network_ids")
 	for _, part := range strings.Split(networkIdsStr, ",") {

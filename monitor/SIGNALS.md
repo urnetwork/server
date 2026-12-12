@@ -18171,6 +18171,12 @@ The category-local fairness check is narrower. For stale-location,
 stale-health, and missing-health separately, export due count, count past the
 category's absolute deadline, oldest deadline-anchor age, and minimum
 deadline-prefix slack in each shard.
+Since 2026-12-12 a probed location is kept 7 days, its absolute deadline, and
+the hourly egress sweep deletes it then (owner: probed egresses 7 days). The
+coverage counts a location past its 7 days as none, so the provider is in the
+no-location lane as it is once the sweep has run, and the stale-location count
+past its deadline is zero by construction; the category still pages on a
+negative deadline-prefix slack.
 When both existing location and health are due, classify the provider under
 the earlier absolute deadline rather than hiding an earlier health miss behind
 location priority. Missing health uses the accepted location as its anchor and

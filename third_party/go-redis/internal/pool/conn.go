@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,8 @@ var (
 	errHandoffStateChanged      = errors.New("handoff state changed during marking")
 	errConnectionNotAvailable   = errors.New("redis: connection not available")
 	errConnNotAvailableForWrite = errors.New("redis: connection not available for write operation")
+	// URNETWORK: a command or read on a connection that owes late replies
+	errLateRepliesOwed = errors.New("redis: connection owes late replies")
 )
 
 // getCachedTimeNs returns the current time in nanoseconds.
@@ -205,6 +208,35 @@ type Conn struct {
 	// lastCscPeriodicProbeNs throttles bounded fallback reads on platforms and
 	// opaque transports without a non-consuming readiness mechanism.
 	lastCscPeriodicProbeNs atomic.Int64
+
+	// URNETWORK (third_party/go-redis/URNETWORK.md): the replies the last
+	// write owes, set by a client that drains late replies (SetOwedReplies);
+	// zero is unknown. The next WithReader takes it.
+	owedReplies atomic.Int64
+	// URNETWORK: the replies still owed when WithReader's deadline passed
+	// before the first byte of any of them arrived (TakeLateReplies). Only the
+	// goroutine that holds a request/response connection sets either; they
+	// are atomic because a pub/sub connection reads and writes from two
+	// goroutines, both of which check them.
+	lateReplies atomic.Int64
+}
+
+// URNETWORK: n replies are owed for the commands the last WithWriter wrote
+// in full. Only a write that every one of its commands answers with exactly
+// one reply may set it.
+func (cn *Conn) SetOwedReplies(n int) {
+	cn.owedReplies.Store(int64(n))
+}
+
+// URNETWORK: the replies still owed after a read whose deadline passed before
+// any of them began to arrive, or zero; clears them. While they are owed the
+// connection must not serve another caller: the client either reads them off
+// or removes the connection.
+func (cn *Conn) TakeLateReplies() int {
+	if cn.lateReplies.Load() == 0 {
+		return 0
+	}
+	return int(cn.lateReplies.Swap(0))
 }
 
 func NewConn(netConn net.Conn) *Conn {
@@ -1185,7 +1217,33 @@ func (cn *Conn) WithReader(
 		// deadline-free path; harmless on a nil netConn.
 		cn.SetUsedAtNs(getCachedTimeNs())
 	}
+	if cn.lateReplies.Load() != 0 {
+		// URNETWORK: this read would take a late reply as its own
+		cn.MarkCloseOnPut(errLateRepliesOwed.Error())
+		return errLateRepliesOwed
+	}
+	// URNETWORK: a read whose deadline passes before the first byte of any
+	// reply the last write owes leaves every one of them owed and none in
+	// part, so the client can read them off rather than close the connection
+	// (Options.LateReplyDrainTimeout). Peek consumes nothing, and fn then
+	// meets the same expired deadline at its first read and handles it as it
+	// always has.
+	if owed := cn.owedReplies.Load(); 0 < owed {
+		cn.owedReplies.Store(0)
+		if _, err := cn.rd.Peek(1); err != nil && isDeadlineErr(err) {
+			cn.lateReplies.Store(owed)
+		}
+	}
 	return fn(cn.rd)
+}
+
+// URNETWORK: whether err is a socket deadline's.
+func isDeadlineErr(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 // WithReaderHardDeadline runs fn under a HARD read deadline of now+timeout,
@@ -1214,6 +1272,15 @@ func (cn *Conn) WithReaderHardDeadline(
 func (cn *Conn) WithWriter(
 	ctx context.Context, timeout time.Duration, fn func(wr *proto.Writer) error,
 ) error {
+	// URNETWORK: a write's owed replies are its own (SetOwedReplies), and a
+	// connection that owes late replies takes no command until they are read
+	if cn.lateReplies.Load() != 0 {
+		cn.MarkCloseOnPut(errLateRepliesOwed.Error())
+		return errLateRepliesOwed
+	}
+	if cn.owedReplies.Load() != 0 {
+		cn.owedReplies.Store(0)
+	}
 	if timeout >= 0 {
 		// Use relaxed timeout if set, otherwise use provided timeout
 		effectiveTimeout := cn.getEffectiveWriteTimeout(timeout)

@@ -746,30 +746,18 @@ func stCtfCensusMetrics(census *model.CtfCensus, decision *ctfCensusDecision, ex
 	ctfDataMetrics.censusLag.Set(lag.Seconds())
 }
 
-// stCtfCensusRetention prunes, once an epoch's census is built, the samples,
-// published census objects and census members older than ctf.yml keeps them.
+// stCtfCensusRetention prunes, once an epoch's census is built, the presence
+// samples of that epoch and every one before (owner 2026-12-12: presence
+// deleted after its census), the published census objects and census members
+// older than ctf.yml keeps them once a finalized root covers their epoch, and
+// the census members of deleted accounts as soon as one does.
 func stCtfCensusRetention(ctx context.Context, cfg *StConfig, settings *model.CtfDataConfig, epoch uint64) {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[ctf]retention after epoch %d's census failed: %v\n", epoch, r)
 		}
 	}()
-	deploymentKey := cfg.DeploymentKey()
-	before := func(keep uint64) uint64 {
-		if epoch+1 <= keep {
-			return 0
-		}
-		return epoch + 1 - keep
-	}
-	if keepFrom := before(settings.PresenceRetentionEpochs()); 0 < keepFrom {
-		model.RemoveCtfPresenceBefore(ctx, deploymentKey, cfg.NoId, keepFrom)
-	}
-	if keepFrom := before(settings.ObjectRetentionEpochs()); 0 < keepFrom {
-		model.RemoveCtfCensusObjectsBefore(ctx, deploymentKey, cfg.NoId, keepFrom)
-	}
-	if keepFrom := before(settings.MemberRetentionEpochs()); 0 < keepFrom {
-		model.RemoveCtfCensusMembersBefore(ctx, deploymentKey, cfg.NoId, keepFrom)
-	}
+	model.RemoveCtfDataAfterCensus(ctx, cfg.DeploymentKey(), cfg.NoId, epoch, settings)
 }
 
 // The longest outage one declaration may excuse: a day. A longer gap is a

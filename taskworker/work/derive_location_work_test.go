@@ -418,8 +418,8 @@ func TestDeriveGenesisRadius(t *testing.T) {
 	accuracy := func(km float32) *float32 {
 		return &km
 	}
-	activation := func(accuracyKm *float32, locationIds ...*server.Id) *model.NetworkExtenderActivationRecord {
-		record := &model.NetworkExtenderActivationRecord{AccuracyKm: accuracyKm}
+	activation := func(accuracyKm *float32, locationIds ...*server.Id) *model.NetworkExtenderGenesis {
+		record := &model.NetworkExtenderGenesis{AccuracyKm: accuracyKm}
 		record.LocationId = locationIds[0]
 		if 1 < len(locationIds) {
 			record.CityLocationId = locationIds[1]

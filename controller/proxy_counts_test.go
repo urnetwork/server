@@ -5,13 +5,13 @@ package controller
 // (2026-11-20), the SN25 exit rule from epoch 7 (2026-11-20) and the
 // proxied-egress mark (2026-11-19). State the reverted code wrote before the
 // release outlives it: a judgement per client ({pexit_<client>}), the mark
-// ({vproxy_<client>}), the connect announce's record of a probed provider's
-// network systems ({pnet_<client>}), and provider_egress_exit_day, a table
-// Main keeps, unread. These tests write that state as the reverted code did
-// and check that nothing reads it, and that a probe writes none of it:
+// ({vproxy_<client>}) and the connect announce's record of a probed provider's
+// network systems ({pnet_<client>}). Its table of differing days,
+// provider_egress_exit_day, was dropped on 2026-12-12. These tests write that
+// state as the reverted code did and check that nothing reads it, and that a
+// probe writes none of it:
 //   - a probe stores the probed location and nothing else, and leaves the
 //     provider's live connections as they were;
-//   - a provider with a differing day in an epoch's window earns its usage;
 //   - an extender whose provider client is marked is active in the census.
 //
 // Each test fails on the code before the revert. Addresses are RFC 5737
@@ -24,14 +24,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urfoundation/sn/amendment"
 	"github.com/urfoundation/sn/ledger"
-	"github.com/urfoundation/sn/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -83,20 +81,6 @@ func proxyCountsConnectionLocation(t testing.TB, ctx context.Context, connection
 	return row
 }
 
-// The days provider_egress_exit_day holds for the client.
-func proxyCountsExitDays(t testing.TB, ctx context.Context, clientId server.Id) int {
-	t.Helper()
-	var count int
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`SELECT count(*) FROM provider_egress_exit_day WHERE client_id = $1`,
-			clientId,
-		).Scan(&count))
-	})
-	return count
-}
-
 // Writes the mark as the reverted MarkVerifyProxiedEgress wrote it.
 func proxyCountsWriteMark(ctx context.Context, clientId server.Id) {
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -108,8 +92,8 @@ func proxyCountsWriteMark(ctx context.Context, clientId server.Id) {
 // Canada as a verified subscriber, and the probe sees its users' traffic leave
 // from another country. The connect announce of the reverted connect build
 // recorded the system of the network it connects from. Two probes store the
-// probed location, and nothing else: no judgement, no mark and no recorded
-// day, and the live connection keeps its own facts and place.
+// probed location, and nothing else: no judgement and no mark, and the live
+// connection keeps its own facts and place.
 func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
 	requireGeoLite2Database(t)
 
@@ -183,81 +167,8 @@ func TestSubmitProviderEgressLocationJudgesNoExit(t *testing.T) {
 				}
 			}
 		})
-		if days := proxyCountsExitDays(t, ctx, clientId); days != 0 {
-			t.Fatalf("the probe recorded %d differing days", days)
-		}
 		if after := proxyCountsConnectionLocation(t, ctx, connectionId); after != before {
 			t.Fatalf("the probe rewrote the live connection: %+v, was %+v", after, before)
-		}
-	})
-}
-
-// A provider alone in its network, connected from one address, whose network
-// consents to a coldkey of its own. The caller flushes the consents.
-func (self *ledgerV2BuildFixture) proxyCountsProvider(ip string, seed uint32) (server.Id, server.Id, [32]byte) {
-	t := self.t
-	t.Helper()
-	clientId, networkId := server.NewId(), server.NewId()
-	model.Testing_CreateDevice(self.ctx, networkId, server.NewId(), clientId, "proxy-counts-provider", "test")
-	if _, _, _, _, err := model.ConnectNetworkClient(self.ctx, clientId, net.JoinHostPort(ip, "40000"), model.CreateNetworkClientHandler(self.ctx)); err != nil {
-		t.Fatal(err)
-	}
-	self.consents.networkChain(t, networkId, seed, 1)
-	return clientId, networkId, self.consents.public(t, seed)
-}
-
-// A slot whose probed exit the reverted ingest judged different, inside epoch
-// 7's window, as provider_egress_exit_day recorded it, earns its usage in
-// epoch 7: its row keeps its selected coldkey, the epoch's amount splits by
-// usage, both resolutions are retained, and the validator's audit approves the
-// root.
-func TestStLedgerV2ProviderWhoseExitDifferedEarnsItsUsage(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		f := newLedgerV2BuildFixture(t)
-		slot, slotNetwork, slotKey := f.proxyCountsProvider("198.51.100.8", 21)
-		direct, directNetwork, directKey := f.proxyCountsProvider("192.0.2.17", 22)
-		f.consents.flush(t)
-		seven := ledgerV2BuildAuthority(7)
-
-		// the day the reverted ingest recorded, as recordProviderEgressExitDay wrote it
-		observedAt := seven.StartTime.Add(time.Minute)
-		day := time.Date(observedAt.Year(), observedAt.Month(), observedAt.Day(), 0, 0, 0, 0, time.UTC)
-		server.Tx(f.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(
-				f.ctx,
-				`
-				INSERT INTO provider_egress_exit_day (
-					day, client_id, network_id, differs_count, cross_family_count, first_observed_at, last_observed_at
-				) VALUES ($1, $2, $3, 2, 0, $4, $5)
-				`,
-				day, slot, slotNetwork, observedAt, observedAt.Add(time.Minute),
-			))
-		})
-		f.contract(seven.StartTime.Add(2*time.Minute),
-			ledgerV2BuildUsage{clientId: slot, networkId: slotNetwork, bytes: 300},
-			ledgerV2BuildUsage{clientId: direct, networkId: directNetwork, bytes: 100})
-
-		input := &StLedgerV2BuildInput{NoId: 1, Epoch: 7, Epochs: []*StLedgerV2CoveredEpoch{ledgerV2Covered(7, 1_000, nil)}}
-		build, err := stLedgerV2Builder{}.Build(f.ctx, input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		root := f.publish(input, build, 0)
-		if got, want := f.rows(build.Epochs[0]), ledgerV2SortedRows(ledgerV2Row(slot, slotKey, 300, false), ledgerV2Row(direct, directKey, 100, false)); !reflect.DeepEqual(got, want) {
-			t.Fatalf("epoch 7 rows %+v\nwant %+v", got, want)
-		}
-		want := map[string]uint64{
-			fmt.Sprintf("7 %x", slotKey[:4]):   750,
-			fmt.Sprintf("7 %x", directKey[:4]): 250,
-		}
-		if got := ledgerV2Amounts(build.Amounts); !reflect.DeepEqual(got, want) {
-			t.Fatalf("amounts %v, want %v", got, want)
-		}
-		if got, want := f.resolutionModes(7), map[server.Id]string{slot: protocol.EarningWalletModeNetwork, direct: protocol.EarningWalletModeNetwork}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("retained resolutions %v, want %v", got, want)
-		}
-		if result := f.audit(input, root, ledgerV2Heads{7: {}}); result.Check != ledger.CheckNone || result.Action() != ledger.ActionApprove {
-			t.Fatalf("audit %s: %v", result.Check, result.Err)
 		}
 	})
 }

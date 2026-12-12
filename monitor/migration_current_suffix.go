@@ -1218,6 +1218,18 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
 		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
+		// the provider list's hourly transfer rollup, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerTransferRollupMigrationContract()},
+		// the extender directory's activation radius, versioned by its
+		// position
+		[]snMainnetMigrationContract{extenderHistoryMigrationContract()},
+		// the unused provider exit day record dropped, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerEgressExitDayDropMigrationContract()},
+		// the Top 200 claim's members without a prefix hash, versioned by its
+		// position
+		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
 		// the gated release's epoch keys, versioned by its position
 		[]snMainnetMigrationContract{extenderReleaseEpochKeyMigrationContract()},
 	))
