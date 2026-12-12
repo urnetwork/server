@@ -59,7 +59,7 @@ func TestConfigLogVerifierFindsIdentityRowKeysPastRetention(t *testing.T) {
 		for deviceId, deviceKey := range map[sidecar.Id]*bridge.SigningSeamKey{boundId: boundKey, unboundId: unboundKey} {
 			if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 				Header: self.world.Header(), NetworkId: sidecar.Id(self.networkId).Bytes(), SidecarId: deviceId.Bytes(),
-				IdentityPublicKey: deviceKey.PublicKey(), IdentityAlg: "ed25519", MemberId: sidecar.Id(self.ownerUserId).Bytes(),
+				IdentityPublicKey: deviceKey.PublicKey(), IdentityAlg: SidecarIdentityAlgDouble, MemberId: sidecar.Id(self.ownerUserId).Bytes(),
 			})); err != nil {
 				t.Fatalf("the admission: %v", err)
 			}
@@ -68,8 +68,8 @@ func TestConfigLogVerifierFindsIdentityRowKeysPastRetention(t *testing.T) {
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(self.ctx, `
 				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-				VALUES ($1, $2, $3, 'ed25519', 'active', $4)
-			`, server.Id(boundId), self.networkId, boundKey.PublicKey(), server.NowUtc()))
+				VALUES ($1, $2, $3, $4, 'active', $5)
+			`, server.Id(boundId), self.networkId, boundKey.PublicKey(), SidecarIdentityAlgDouble, server.NowUtc()))
 		})
 		admittedAt := self.world.Header().GetAt().GetVersion()
 

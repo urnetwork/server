@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
@@ -24,11 +25,12 @@ func testNetworkLogLocalSidecar(t testing.TB, ctx context.Context, networkId ser
 			ctx,
 			`
 				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-				VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+				VALUES ($1, $2, $3, $4, 'active', $5)
 			`,
 			server.NewId(),
 			networkId,
-			make([]byte, 32),
+			bridge.TestSigningKey("network log local").PublicKey(),
+			SidecarIdentityAlgDouble,
 			createTime,
 		))
 	})

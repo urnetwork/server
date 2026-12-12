@@ -187,7 +187,7 @@ func newTestProductionWorld(t testing.TB, ctx context.Context) *testProductionWo
 			ctx,
 			`
 				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-				VALUES ($1, $2, $3, 'ed25519', 'active', now())
+				VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', now())
 			`,
 			world.sidecarId, world.networkId, capture.Canary("identity key"),
 		))

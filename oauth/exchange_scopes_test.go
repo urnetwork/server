@@ -176,7 +176,7 @@ func (self *exchangeScopesWorld) admitOwnerDevice(sidecarId server.Id, ephemeral
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(sidecarId).Bytes(),
 		IdentityPublicKey: exchangeScopesIdentityKey(self.t),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.ownerMemberId).Bytes(),
 		Ephemeral:         ephemeral,
 		NotAfter:          notAfter,
@@ -968,7 +968,7 @@ func (self *exchangeScopesWorld) admitDevice(signer *exchangeScopesDevice, devic
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(device.sidecarId).Bytes(),
 		IdentityPublicKey: device.key.PublicKey(),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 		Capabilities:      capabilities,
 	}))

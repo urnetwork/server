@@ -158,7 +158,7 @@ func TestCommunityEnrollmentWaitsForNoGenesisAndTakesNoAdmission(t *testing.T) {
 			Body:      admitBody,
 			SignerId:  delegationId[:],
 			KeyId:     delegationId[:],
-			Signature: make([]byte, ed25519.SignatureSize),
+			Signature: make([]byte, bridge.SigningSignatureSize),
 		})
 		server.Raise(err)
 		requireCommunityT3Refusal(t, "an admission", self.communityEnroll(t, bearer, admission), http.StatusConflict, model.NetworkEnrollCodeLocalStore)
@@ -391,6 +391,7 @@ func (self *communityT3Device) sidecarRevoke(t testing.TB, networkId server.Id, 
 		Body:      body,
 		SignerId:  self.sidecarId.Bytes(),
 		Signature: self.identityKey.Sign(bridge.SignedPurposeAuthority, bridge.SignedType_SIGNED_SIDECAR_REVOKE, body),
+		PublicKey: self.identityKey.PublicKey(),
 	})
 	server.Raise(err)
 	return signed

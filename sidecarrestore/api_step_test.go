@@ -109,7 +109,7 @@ func (self *testLogWorld) admit() server.Id {
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(sidecarId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 	}))
 	return sidecarId
