@@ -47,6 +47,16 @@ package oauth
 // cannot end the client's grant. A code whose exchange issued no refresh token
 // has nothing to revoke; its access token expires within the hour.
 //
+// The store decides only when it can be read. A presentation that proves as
+// much while the store cannot be read (a Redis error or timeout when its wait
+// for the answer ends) is refused and revokes nothing (owner, 2026-12-12):
+// whether it is the client's exact resend is unknown, and a store outage would
+// otherwise turn every client's resend into a second use of its code. One that
+// is not an exact resend whatever the store holds (no verifier or address,
+// past the window, a code without a challenge) still revokes. So does a copy
+// that finds the store readable and the answer still not kept when its wait
+// ends, as when its first copy could not keep the answer.
+//
 // A replay and a revocation of one code can run at once. The replay checks
 // that the answer's refresh token is live after it opens the answer, so it
 // either finds the family revoked and is refused, or answers first and the
@@ -75,9 +85,9 @@ package oauth
 // request is stored beside it. A copy of the database or of Redis reads
 // nothing without both the code, which the database keeps only as a hash, and
 // the verifier, which nothing keeps. When Redis is unavailable no answer is
-// kept or found, and a resend is refused, as before. A resend that meets the
-// exchange still in flight (committed, answer not kept yet) waits for the
-// answer up to PendingWaitTimeout, then is refused.
+// kept or found, and a resend is refused, as before, revoking nothing. A
+// resend that meets the exchange still in flight (committed, answer not kept
+// yet) waits for the answer up to PendingWaitTimeout, then is refused.
 
 import (
 	"context"
@@ -179,11 +189,11 @@ func Testing_WithCodeReplayLiveCheck(ctx context.Context, beforeLiveCheck func()
 
 var codeReplayCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork", Subsystem: "oauth", Name: "code_replays_total",
-	Help: "The replay of authorization code exchanges to exact resends, and the revocation of a code used twice (oauth/code_replay.go), by outcome: kept and keep_failed, an exchange's answer kept for its resends or not; replayed, a redeemed code presented again by an exact resend of the redeeming request, answered with its answer; revoked, a presentation that proved what the redeeming request proved but was not an exact resend, refused with invalid_grant, which revoked the refresh family the code issued; refused, one such presentation of a code that issued no refresh family, refused with invalid_grant and revoking nothing.",
+	Help: "The replay of authorization code exchanges to exact resends, and the revocation of a code used twice (oauth/code_replay.go), by outcome: kept and keep_failed, an exchange's answer kept for its resends or not; replayed, a redeemed code presented again by an exact resend of the redeeming request, answered with its answer; revoked, a presentation that proved what the redeeming request proved but was not an exact resend, refused with invalid_grant, which revoked the refresh family the code issued; refused, one such presentation of a code that issued no refresh family, refused with invalid_grant and revoking nothing; read_failed, one such presentation while the store of answers could not be read, refused with invalid_grant and revoking nothing.",
 }, []string{"outcome"})
 
 func init() {
-	for _, outcome := range []string{"kept", "keep_failed", "replayed", "revoked", "refused"} {
+	for _, outcome := range []string{"kept", "keep_failed", "replayed", "revoked", "refused", "read_failed"} {
 		codeReplayCounter.WithLabelValues(outcome)
 	}
 	prometheus.MustRegister(codeReplayCounter)
@@ -343,12 +353,13 @@ func (self *codeReplay) keep(ctx context.Context, code *AuthorizationCode, respo
 // The kept answer of the presented code's redemption, nil when none is kept
 // or the request cannot open it. `kept` reports that an answer is kept under
 // the code, opened or not: one the request cannot open was the answer to a
-// request that differs from it.
-func (self *codeReplay) read(ctx context.Context) (answer *codeReplayAnswer, kept bool) {
+// request that differs from it. `storeErr` reports that the store could not be
+// read (a Redis error or timeout), when nothing is known about the answer.
+func (self *codeReplay) read(ctx context.Context) (answer *codeReplayAnswer, kept bool, storeErr error) {
 	var sealed []byte
 	storeCtx, cancel := context.WithTimeout(ctx, self.settings.StoreTimeout)
 	defer cancel()
-	err := server.RedisWithDeadline(storeCtx, func(r server.RedisClient) error {
+	storeErr = server.RedisWithDeadline(storeCtx, func(r server.RedisClient) error {
 		var err error
 		sealed, err = r.Get(storeCtx, self.redisKey()).Bytes()
 		if errors.Is(err, redis.Nil) {
@@ -357,53 +368,81 @@ func (self *codeReplay) read(ctx context.Context) (answer *codeReplayAnswer, kep
 		}
 		return err
 	}, server.OptRedisKeepLateReplies())
-	if err != nil || sealed == nil {
-		return nil, false
+	if storeErr != nil {
+		return nil, false, storeErr
+	}
+	if sealed == nil {
+		return nil, false, nil
 	}
 	aead := self.aead()
 	if len(sealed) < aead.NonceSize() {
-		return nil, true
+		return nil, true, nil
 	}
 	plaintext, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], self.binding)
 	if err != nil {
-		return nil, true
+		return nil, true, nil
 	}
 	answer = &codeReplayAnswer{}
 	if err := json.Unmarshal(plaintext, answer); err != nil || answer.Response == nil {
-		return nil, true
+		return nil, true, nil
 	}
-	return answer, true
+	return answer, true, nil
 }
 
-// Whether the presentation of a code redeemed as redemption describes, which
-// would have redeemed the code, is an exact resend of the redeeming request
-// whose answer can be given again (see the file comment). Called outside the
-// redemption's transaction. True keeps the answer for replayedResponse; false
-// leaves the presentation to revoke.
-func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) bool {
+// What find makes of a presentation of a redeemed code that would have
+// redeemed it.
+type codeReplayFinding int
+
+const (
+	// an exact resend of the redeeming request, answered with its answer
+	codeReplayExact codeReplayFinding = iota
+	// not an exact resend, which a second use of the code revokes: the store
+	// answered without the request's answer, or the presentation could never
+	// be one (no verifier or address, past the window, a code without a
+	// challenge)
+	codeReplayNotExact
+	// unknown: the store could not be read when the wait for the answer
+	// ended, so it is refused and revokes nothing
+	codeReplayStoreUnread
+)
+
+// What the presentation of a code redeemed as redemption describes, which
+// would have redeemed the code, is (see the file comment). Called outside the
+// redemption's transaction. codeReplayExact keeps the answer for
+// replayedResponse.
+func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) codeReplayFinding {
 	if !self.on() || !redemption.Challenged || self.settings.ReplayWindow <= server.NowUtc().Sub(redemption.RedeemTime) {
-		return false
+		return codeReplayNotExact
 	}
 	waitEnd := time.Now().Add(self.settings.PendingWaitTimeout)
 	pollInterval := self.settings.PendingPollInterval
 	var answer *codeReplayAnswer
 	for {
-		var kept bool
-		answer, kept = self.read(ctx)
+		var (
+			kept     bool
+			storeErr error
+		)
+		answer, kept, storeErr = self.read(ctx)
 		if answer != nil {
 			break
 		}
 		if kept {
 			// the answer to a request that differs from this one
-			return false
+			return codeReplayNotExact
 		}
 		if self.onPending != nil {
 			self.onPending()
 			self.onPending = nil
 		}
+		// the last read decides: an answer kept before it would have been
+		// found, and one it could not read may be there
+		notFound := codeReplayNotExact
+		if storeErr != nil {
+			notFound = codeReplayStoreUnread
+		}
 		remaining := time.Until(waitEnd)
 		if remaining <= 0 {
-			return false
+			return notFound
 		}
 		wait := remaining
 		if 0 < pollInterval {
@@ -412,7 +451,7 @@ func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) bo
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return notFound
 		case <-time.After(wait):
 		}
 	}
@@ -445,12 +484,12 @@ func (self *codeReplay) find(ctx context.Context, redemption *codeRedemption) bo
 			})
 		})
 		if !live {
-			return false
+			return codeReplayNotExact
 		}
 	}
 	self.replayed = answer
 	codeReplayCounter.WithLabelValues("replayed").Inc()
-	return true
+	return codeReplayExact
 }
 
 // Ends the presentation of a code redeemed as redemption describes, which

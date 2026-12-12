@@ -314,10 +314,17 @@ func ExchangeCode(ctx context.Context, args *ExchangeCodeArgs) (*TokenResponse, 
 	}
 	if redemption != nil {
 		// the replay is asked first, so an exact resend is never revoked
-		if replay.find(ctx, redemption) {
+		switch replay.find(ctx, redemption) {
+		case codeReplayExact:
 			return replay.replayedResponse(), nil
+		case codeReplayNotExact:
+			replay.revoke(ctx, redemption)
+		case codeReplayStoreUnread:
+			// whether this is the client's exact resend is unknown: refused,
+			// revoking nothing, or a store outage would turn every client's
+			// resend into a second use of its code
+			codeReplayCounter.WithLabelValues("read_failed").Inc()
 		}
-		replay.revoke(ctx, redemption)
 	}
 	if redeemErr != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, redeemErr)

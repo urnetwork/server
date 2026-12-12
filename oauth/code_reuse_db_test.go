@@ -322,3 +322,118 @@ func TestCodeReplayAndRevocationRacingEndConsistently(t *testing.T) {
 		connect.AssertEqual(t, testClientLiveRefreshTokenCount(t, ctx, client.ClientId), 0)
 	})
 }
+
+// Makes the store fail to read the code's kept answer, as every read fails
+// while Redis is down or slow: the answer's key holds a list, so a read of it
+// is answered with a Redis error (WRONGTYPE), which is not an answer about
+// the key. A later keep of the answer replaces the list.
+func testFailCodeReplayStore(t testing.TB, ctx context.Context, form url.Values) {
+	t.Helper()
+	key := testCodeReplayFor(ctx, form, "203.0.113.10:40000").redisKey()
+	server.Redis(ctx, func(r server.RedisClient) {
+		server.Raise(r.Del(ctx, key).Err())
+		server.Raise(r.RPush(ctx, key, "unreadable").Err())
+		server.Raise(r.Expire(ctx, key, time.Minute).Err())
+	})
+}
+
+// Settings whose wait for an answer not kept yet is short. A bound, not a
+// timing: in these tests the answer cannot be kept or read within it.
+func testShortCodeReplayWait() *CodeReplaySettings {
+	settings := DefaultCodeReplaySettings()
+	settings.PendingWaitTimeout = 200 * time.Millisecond
+	return settings
+}
+
+// A reuse of the code that proves the verifier, from another network, while
+// the store cannot be read is refused and revokes nothing: whether it is the
+// client's exact resend is unknown (owner, 2026-12-12). The same reuse while
+// the store is read revokes the grant. Before, the store's error read as no
+// answer kept, and the reuse revoked the grant either way.
+func TestCodeReuseWhileTheStoreFailsRevokesNothing(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installTestOauthSigner(t)
+		for _, c := range []struct {
+			store   string
+			fail    bool
+			revokes bool
+		}{
+			{store: "is read", fail: false, revokes: true},
+			{store: "fails", fail: true, revokes: false},
+		} {
+			_, _, form := testCodeExchangeGrant(t, ctx, testCodeExchangeScopes())
+			first := testExchangeAnswer(t, testPostCode(ctx, form, "203.0.113.10:40000"))
+			if c.fail {
+				testFailCodeReplayStore(t, ctx, form)
+			}
+
+			reuseCtx := Testing_WithCodeReplay(ctx, testShortCodeReplayWait(), nil, nil)
+			requireTestInvalidGrant(t, testPostCode(reuseCtx, form, "203.0.113.20:40001"), "a reuse of the code while the store "+c.store)
+			if live := testRefreshTokenLive(t, ctx, first.RefreshToken); live == c.revokes {
+				t.Fatalf("a reuse of the code while the store %s left the grant live %t", c.store, live)
+			}
+		}
+	})
+}
+
+// Two copies of one exchange at once, the copy that redeems held before it
+// keeps its answer until the other has been answered: the other waits for the
+// answer to its bound (PendingWaitTimeout, 5 s by default) and is refused.
+// When the store answered its reads without the answer, the waiting copy is a
+// second use, and revokes the grant the first copy holds; when the store could
+// not be read, it revokes nothing, and the first copy's grant lives. Before,
+// the waiting copy revoked the grant either way.
+func TestCodeExchangeCopyThatOutwaitsItsAnswerRevokesOnlyWhenTheStoreIsRead(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installTestOauthSigner(t)
+		for _, c := range []struct {
+			store   string
+			fail    bool
+			revokes bool
+		}{
+			{store: "is read", fail: false, revokes: true},
+			{store: "fails", fail: true, revokes: false},
+		} {
+			_, _, form := testCodeExchangeGrant(t, ctx, testCodeExchangeScopes())
+			redeemedC := make(chan struct{})
+			redeemed := sync.OnceFunc(func() { close(redeemedC) })
+			releaseC := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseC) })
+			firstCtx := Testing_WithCodeReplay(ctx, testShortCodeReplayWait(), nil, func() {
+				redeemed()
+				// a bound, not a timing: released once the other copy is answered
+				select {
+				case <-releaseC:
+				case <-time.After(time.Minute):
+				}
+			})
+			firstC := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				firstC <- testPostCode(firstCtx, form, "203.0.113.10:40000")
+			}()
+			select {
+			case <-redeemedC:
+			case <-time.After(time.Minute):
+				release()
+				t.Fatal("the first copy never redeemed the code")
+			}
+			if c.fail {
+				testFailCodeReplayStore(t, ctx, form)
+			}
+
+			waited := testPostCode(Testing_WithCodeReplay(ctx, testShortCodeReplayWait(), nil, nil), form, "203.0.113.10:40001")
+			release()
+			first := testExchangeAnswer(t, <-firstC)
+			requireTestInvalidGrant(t, waited, "the copy that outwaited its answer while the store "+c.store)
+			if live := testRefreshTokenLive(t, ctx, first.RefreshToken); live == c.revokes {
+				t.Fatalf("after a copy outwaited its answer while the store %s, the first copy's grant is live %t", c.store, live)
+			}
+		}
+	})
+}

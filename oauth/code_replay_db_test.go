@@ -424,7 +424,8 @@ func TestCodeExchangeReplayKeepsNoSecretInTheClear(t *testing.T) {
 		if ttl <= 0 || DefaultCodeReplaySettings().ReplayWindow < ttl {
 			t.Fatalf("the kept answer lives %s", ttl)
 		}
-		answer, _ := replay.read(ctx)
+		answer, _, err := replay.read(ctx)
+		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, answer != nil, true)
 
 		withoutVerifier := maps.Clone(form)
@@ -437,7 +438,8 @@ func TestCodeExchangeReplayKeepsNoSecretInTheClear(t *testing.T) {
 			testCodeReplayFor(ctx, form, "203.0.113.20:40001"),
 		} {
 			connect.AssertEqual(t, other.redisKey(), replay.redisKey())
-			answer, kept := other.read(ctx)
+			answer, kept, err := other.read(ctx)
+			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, answer == nil, true)
 			connect.AssertEqual(t, kept, true)
 		}

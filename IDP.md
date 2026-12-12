@@ -164,7 +164,10 @@ and its successors stop working. The exact-resend check comes first, so an
 exact resend is never revoked. A presentation that does not prove as much,
 such as a code taken without its verifier, is refused and revokes nothing. The
 code records its family in `oauth_authorization_code.refresh_family_id`; a
-code whose exchange issued no refresh token has nothing to revoke.
+code whose exchange issued no refresh token has nothing to revoke. While the
+store of kept answers cannot be read, whether a presentation is the client's
+exact resend is unknown, so one that proves the verifier is refused and
+revokes nothing.
 
 ID tokens are addressed to the client and are never presented to a resource
 server. They carry `at_hash` binding them to the access token issued alongside
