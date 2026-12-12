@@ -8,14 +8,23 @@
 // sweep closed it at zero.
 //
 // The record lives in Redis under the client and the id, on one key, and is
-// claimed, recorded and given back through the claim primitive
-// (server/redis_claim.go):
+// claimed, recorded and given back through the Redis claim primitive
+// (server/redis_claim.go), the one the API's idempotency keys use
+// (router/idempotency.go), so the two keep one rule:
 //   - A request claims the id with one SET NX GET before anything is read or
 //     escrowed, for ClaimTimeout. A claimed request creates as before, then
 //     replaces its claim with the created contract's facts for RecordTimeout,
 //     right after the model committed it and before anything can still refuse
-//     the response. A request that created nothing, refused, failed or
-//     panicked gives its claim back, so a retry runs again, as before.
+//     the response. The record is also written where nothing holds the id: a
+//     claim that ended while its request still created, and that no other
+//     request has taken since, so a repeat is answered with the contract
+//     instead of creating a second one.
+//   - A request that created nothing, refused, failed or panicked gives its
+//     claim back, so a retry runs again, as before. This is where contracts
+//     differ from the API's keys, which record a final refusal: a contract
+//     refusal (too little balance, no permission) depends on state that
+//     changes between the retries of one contract need, so a retry is decided
+//     again (CODESTYLE, idempotent API requests; owner decision, 2026-12-11).
 //   - From the escrow commit on, the work that completes the contract (its
 //     stream join in newContract, and the record write) runs to its end when
 //     the request ends first, for at least PostCommitTimeout: a request whose
@@ -380,7 +389,9 @@ func beginContractCreateRecord(
 	}
 }
 
-// Replaces the claim with the created contract, for repeats of the id. Runs
+// Replaces the claim with the created contract, for repeats of the id, or
+// writes the contract where nothing holds the id: a claim that ended while
+// the request created. Runs
 // right after the model committed the contract, even when the request has
 // ended since, so a repeat of a request whose answer is refused or lost from
 // here on is answered with this contract.
@@ -411,8 +422,9 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	defer cancel()
 	replaced, err := server.RedisRecordClaim(redisCtx, self.key, claimValue, value, self.settings.RecordTimeout)
 	if err != nil || !replaced {
-		// The claim stays until ClaimTimeout, or was taken over after it
-		// ended. A repeat then creates, as before the id.
+		// The claim stays until ClaimTimeout, and a repeat then creates, as
+		// before the id; or another request took the id after the claim
+		// ended, and answers its repeats.
 		if glog.V(1) {
 			glog.Infof("[contract][request]%s record of %s failed (replaced=%t) = %v\n", self.clientId, created.contractId, replaced, err)
 		}
@@ -423,7 +435,8 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 }
 
 // Gives back a claim this request holds without a created contract, so the
-// id's next request runs again. A recorded claim stays.
+// id's next request runs again; a refusal too (see the file comment). A
+// recorded claim stays.
 func (self *contractCreateRecord) finish(ctx context.Context) {
 	if self == nil || self.claimValue == nil {
 		return

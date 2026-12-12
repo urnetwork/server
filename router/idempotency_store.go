@@ -19,7 +19,9 @@ import (
 )
 
 // The Redis store. A request whose claim fails runs without a record
-// (runsUnrecorded): availability over deduplication.
+// (runsUnrecorded): availability over deduplication. Its claims, records and
+// releases are the Redis claim primitive's (server/redis_claim.go), which the
+// contract request id's record shares.
 type redisIdempotencyStore struct{}
 
 // Keeps records in Redis, one key each, with their time as the key's TTL.
@@ -40,59 +42,22 @@ func redisIdempotencyKey(recordKey [32]byte) string {
 	return "http_idempotency:{" + hex.EncodeToString(recordKey[:]) + "}"
 }
 
+// SET NX GET: claims an absent key for ClaimTimeout, or reads what holds it.
+func (self *redisIdempotencyStore) claim(ctx context.Context, recordKey [32]byte, claimValue []byte, settings *IdempotencySettings) (previous []byte, claimed bool, err error) {
+	return server.RedisClaim(ctx, redisIdempotencyKey(recordKey), claimValue, settings.ClaimTimeout)
+}
+
 // Replaces this request's claim with its answer, or writes the answer where
 // nothing holds the key: a claim that ended while its handler ran, or one
 // whose reply was lost and that never landed. A value another copy wrote
 // stays.
-var redisIdempotencyRecordScript = server.NewRedisScript("http_idempotency_record", `
-local value = redis.call('GET', KEYS[1])
-if value == ARGV[1] or value == false then
-	redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
-	return 1
-end
-return 0
-`)
+func (self *redisIdempotencyStore) record(ctx context.Context, recordKey [32]byte, claimValue []byte, value []byte, lifetime time.Duration) (bool, error) {
+	return server.RedisRecordClaim(ctx, redisIdempotencyKey(recordKey), claimValue, value, lifetime)
+}
 
 // Gives this request's claim back.
-var redisIdempotencyReleaseScript = server.NewRedisScript("http_idempotency_release", `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-	return redis.call('DEL', KEYS[1])
-end
-return 0
-`)
-
-// SET NX GET: claims an absent key for ClaimTimeout, or reads what holds it.
-func (self *redisIdempotencyStore) claim(ctx context.Context, recordKey [32]byte, claimValue []byte, settings *IdempotencySettings) (previous []byte, claimed bool, err error) {
-	err = server.RedisWithDeadline(ctx, func(r server.RedisClient) error {
-		value, err := r.SetArgs(ctx, redisIdempotencyKey(recordKey), claimValue, redis.SetArgs{
-			Mode: "NX",
-			TTL:  settings.ClaimTimeout,
-			Get:  true,
-		}).Bytes()
-		if errors.Is(err, redis.Nil) {
-			claimed = true
-			return nil
-		}
-		previous = value
-		return err
-	}, server.OptRedisKeepLateReplies())
-	return
-}
-
-func (self *redisIdempotencyStore) record(ctx context.Context, recordKey [32]byte, claimValue []byte, value []byte, lifetime time.Duration) (bool, error) {
-	var replaced int64
-	err := server.RedisWithDeadline(ctx, func(r server.RedisClient) error {
-		var err error
-		replaced, err = redisIdempotencyRecordScript.Run(ctx, r, []string{redisIdempotencyKey(recordKey)}, claimValue, value, max(1, lifetime.Milliseconds())).Int64()
-		return err
-	}, server.OptRedisKeepLateReplies())
-	return replaced == 1, err
-}
-
 func (self *redisIdempotencyStore) release(ctx context.Context, recordKey [32]byte, claimValue []byte) error {
-	return server.RedisWithDeadline(ctx, func(r server.RedisClient) error {
-		return redisIdempotencyReleaseScript.Run(ctx, r, []string{redisIdempotencyKey(recordKey)}, claimValue).Err()
-	}, server.OptRedisKeepLateReplies())
+	return server.RedisReleaseClaim(ctx, redisIdempotencyKey(recordKey), claimValue)
 }
 
 func (self *redisIdempotencyStore) read(ctx context.Context, recordKey [32]byte) (value []byte, err error) {
