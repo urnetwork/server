@@ -14,17 +14,45 @@ import (
 	"github.com/urnetwork/server/qualityprobe/egresshealth"
 )
 
-const (
-	// Distinct networks the window holds, and needs before it judges: the
-	// latest measured turn of each of the pass's most recently measured
-	// networks. A network's next turn, from any of its providers, replaces
-	// its last, so one broken network never counts twice.
-	providerUrlProbeCommonModeNetworkCount = 16
-	// Largest share of those turns that may pass. Normal URL failure is
-	// 35-55% of turns, so this is far below any working fleet; at sixteen
-	// networks it admits no pass at all.
-	providerUrlProbeCommonModePassShare = 0.02
-)
+// Tunables of one pass's common-mode guard. Every window reads the same
+// instance, which is not changed once the guard is made.
+type providerUrlProbeCommonModeSettings struct {
+	// Distinct networks each window holds, and needs before it judges: the
+	// latest measured turn, or leg, of each of the pass's most recently
+	// measured networks. A network's next turn, from any of its providers,
+	// replaces its last, so one broken network never counts twice. Sixteen
+	// networks are many operators, so a failure all of them share is the
+	// platform's. Must be positive.
+	NetworkCount int
+	// Largest share of a window's turns that may pass, or of a later-leg
+	// window's legs that may reach their sites, for it to be common-mode.
+	// Normal URL failure is 35-55% of turns, so this is far below any working
+	// fleet; at sixteen networks it admits no pass at all.
+	PassShare float64
+	// Smallest share of the window's networks whose latest turn failed
+	// resolving its URL's name through the provider (the dns step: dial_dns or
+	// request_dns_timeout) for the DNS window to be common-mode. A fault on the
+	// platform's DNS path need not fail every turn: from 2026-12-02 14:00Z the
+	// DNS step went from about half the loads to three quarters while one
+	// turn in seven still passed, so the window above, which admits no pass,
+	// never tripped. Three quarters, twelve networks of sixteen, is the share
+	// at which the extender probe's common-mode guard judges a failure the
+	// prober's. Normal hours fail a fifth to a half of the turns at DNS: with a
+	// third failing, a window of sixteen independent networks reaches twelve
+	// about once in a thousand judgments, with half about once in twenty-five,
+	// and a judgment past it holds only DNS failures, which are retried. Above
+	// 1 the DNS window never trips.
+	DnsFailureShare float64
+}
+
+// The settings every pass's guard uses.
+func defaultProviderUrlProbeCommonModeSettings() *providerUrlProbeCommonModeSettings {
+	return &providerUrlProbeCommonModeSettings{
+		NetworkCount:    16,
+		PassShare:       0.02,
+		DnsFailureShare: 0.75,
+	}
+}
 
 // A failed run that no destination answered: every counted load is a
 // no-contact failure (egresshealth.CheckResult.NoContactFailure), with no
@@ -47,6 +75,26 @@ func providerUrlProbePreResponseFailure(run *egresshealth.Result) bool {
 		countedLoadCount++
 	}
 	return countedLoadCount == run.Total
+}
+
+// A pre-response failure (providerUrlProbePreResponseFailure) whose every
+// counted load ended resolving its URL's name through the provider: the dns
+// step of urlProbeFailureStep, dial_dns or request_dns_timeout. A load that
+// resolved its name and then could not connect, or a dial that failed before
+// its DNS phase began (dial_dns_or_socket), is no DNS failure.
+func providerUrlProbeDnsFailure(run *egresshealth.Result) bool {
+	if !providerUrlProbePreResponseFailure(run) {
+		return false
+	}
+	for _, check := range run.Checks {
+		if check.NotMeasured || check.Canary {
+			continue
+		}
+		if urlProbeFailureStep(check.FailureStage) != urlProbeFailureStepDns {
+			return false
+		}
+	}
+	return true
 }
 
 // The one counted load of a run, or nil: the run is not one counted URL load.
@@ -154,6 +202,8 @@ func providerUrlProbeH3LegReachedSite(leg *egresshealth.CheckResult) bool {
 // next leg, from any of its providers, replaces its last; a batch's providers
 // of one network are one leg, which reached its site if any of theirs did.
 type providerUrlProbeLegWindow struct {
+	settings *providerUrlProbeCommonModeSettings
+
 	// oldest first
 	networks    []providerUrlProbeCommonModeNetwork
 	networkPass map[providerUrlProbeCommonModeNetwork]bool
@@ -162,8 +212,8 @@ type providerUrlProbeLegWindow struct {
 	heldCount   int
 }
 
-func newProviderUrlProbeLegWindow() *providerUrlProbeLegWindow {
-	return &providerUrlProbeLegWindow{networkPass: map[providerUrlProbeCommonModeNetwork]bool{}}
+func newProviderUrlProbeLegWindow(settings *providerUrlProbeCommonModeSettings) *providerUrlProbeLegWindow {
+	return &providerUrlProbeLegWindow{settings: settings, networkPass: map[providerUrlProbeCommonModeNetwork]bool{}}
 }
 
 // Starts a batch: its providers of one network are one leg.
@@ -184,7 +234,7 @@ func (self *providerUrlProbeLegWindow) record(network providerUrlProbeCommonMode
 	}
 	self.networks = append(self.networks, network)
 	self.networkPass[network] = pass
-	for providerUrlProbeCommonModeNetworkCount < len(self.networks) {
+	for self.settings.NetworkCount < len(self.networks) {
 		delete(self.networkPass, self.networks[0])
 		self.networks = slices.Delete(self.networks, 0, 1)
 	}
@@ -200,12 +250,12 @@ func (self *providerUrlProbeLegWindow) counts() (networkCount int, passCount int
 	return len(self.networks), passCount
 }
 
-// Whether the window is full and at most providerUrlProbeCommonModePassShare
-// of its legs reached their sites.
+// Whether the window is full and at most the settings' PassShare of its legs
+// reached their sites.
 func (self *providerUrlProbeLegWindow) commonMode() bool {
 	networkCount, passCount := self.counts()
-	return providerUrlProbeCommonModeNetworkCount <= networkCount &&
-		float64(passCount) <= providerUrlProbeCommonModePassShare*float64(networkCount)
+	return self.settings.NetworkCount <= networkCount &&
+		float64(passCount) <= self.settings.PassShare*float64(networkCount)
 }
 
 // Records the window's state change, and returns whether it entered or left
@@ -224,8 +274,8 @@ func (self *providerUrlProbeLegWindow) transition(commonMode bool) (entered bool
 
 // The latest measured turn of each of one pass's most recently measured
 // networks. The window is common-mode when it holds
-// providerUrlProbeCommonModeNetworkCount networks, at most
-// providerUrlProbeCommonModePassShare of them passed, and every failure among
+// the settings' NetworkCount networks, at most
+// their PassShare of them passed, and every failure among
 // them is pre-response: the fleet is failing before any destination answers,
 // which is the platform's tunnel path, not each provider's. A pre-response
 // failure judged in that window is held back through the run batch guard's
@@ -252,7 +302,7 @@ func (self *providerUrlProbeLegWindow) transition(commonMode bool) (entered bool
 // their HTTPS legs pass is failing on the platform's own QUIC path, not on
 // each provider's UDP: the provider path is the same one the HTTPS leg just
 // proved. When that window is full and at most
-// providerUrlProbeCommonModePassShare of its legs reached their sites (passed,
+// PassShare of its legs reached their sites (passed,
 // or answered by the site), a run whose only failure is a silent HTTP/3 leg
 // is held back the same way, so a prober-side HTTP/3 fault can never fail
 // every provider at once. A leg that reaches its site ends the episode as
@@ -269,7 +319,24 @@ func (self *providerUrlProbeLegWindow) transition(commonMode bool) (entered bool
 // are later legs -- a silent IPv4 HTTP/3 leg, a failed IPv6 HTTPS leg, a silent
 // IPv6 HTTP/3 leg -- is held back when the window of every leg it failed is
 // common-mode.
+//
+// The DNS window judges the first window's turns by their DNS step
+// (providerUrlProbeDnsFailure). It is common-mode when it holds NetworkCount
+// networks and at least DnsFailureShare of them last failed resolving their
+// URL's name through the provider, whatever the others did. A fault on the
+// platform's DNS path -- a resolver the probe tunnel asks that refuses the
+// probe's own requests, or probe tunnels too slow to finish their DNS phase
+// in time -- fails most networks at that step while some turns still get
+// through, and one turn that gets through keeps the first window from ever
+// judging. A run whose every counted load failed at DNS, judged in that
+// window, is held back the same way; a pass, any other failure and a run that
+// measured nothing never are. Its episode ends as soon as fewer than
+// DnsFailureShare of the window's networks last failed at DNS. One network
+// counts once here too, so a network whose providers all fail to resolve
+// cannot trip it alone, and a turn both windows judge common-mode is counted
+// as held by each.
 type providerUrlProbeCommonMode struct {
+	settings   *providerUrlProbeCommonModeSettings
 	shardIndex int
 	shardCount int
 
@@ -279,10 +346,15 @@ type providerUrlProbeCommonMode struct {
 	networkTurns map[providerUrlProbeCommonModeNetwork]providerUrlProbeCommonModeTurn
 	tripped      bool
 	heldCount    int
+	// the DNS window's state over the same networks
+	dnsTripped   bool
+	dnsHeldCount int
 	// the later legs' windows, by leg (providerUrlProbeLegH3 and the IPv6 legs)
 	legWindows map[string]*providerUrlProbeLegWindow
 	// counts a held run, once for each later leg it failed
 	observeLegHolds func(leg string)
+	// counts a run the DNS window held
+	observeDnsHold func()
 }
 
 // One network of the window: its id, or for a provider whose network is
@@ -296,18 +368,21 @@ type providerUrlProbeCommonModeNetwork struct {
 type providerUrlProbeCommonModeTurn struct {
 	ok          bool
 	preResponse bool
+	// every counted load failed at the DNS step (providerUrlProbeDnsFailure)
+	dnsFailure bool
 }
 
 // The later legs, in the order their windows are judged and logged.
 var providerUrlProbeLaterLegs = []string{providerUrlProbeLegH3, providerUrlProbeLegIpv6Tcp, providerUrlProbeLegIpv6Udp}
 
 // An empty window for one shard pass.
-func newProviderUrlProbeCommonMode(shardIndex int, shardCount int) *providerUrlProbeCommonMode {
+func newProviderUrlProbeCommonMode(settings *providerUrlProbeCommonModeSettings, shardIndex int, shardCount int) *providerUrlProbeCommonMode {
 	legWindows := map[string]*providerUrlProbeLegWindow{}
 	for _, leg := range providerUrlProbeLaterLegs {
-		legWindows[leg] = newProviderUrlProbeLegWindow()
+		legWindows[leg] = newProviderUrlProbeLegWindow(settings)
 	}
 	return &providerUrlProbeCommonMode{
+		settings:     settings,
 		shardIndex:   shardIndex,
 		shardCount:   shardCount,
 		networkTurns: map[providerUrlProbeCommonModeNetwork]providerUrlProbeCommonModeTurn{},
@@ -321,6 +396,9 @@ func newProviderUrlProbeCommonMode(shardIndex int, shardCount int) *providerUrlP
 			case providerUrlProbeLegIpv6Udp:
 				urlProbeIpv6CommonModeHeld.WithLabelValues("udp").Inc()
 			}
+		},
+		observeDnsHold: func() {
+			urlProbeDnsCommonModeHeld.Inc()
 		},
 	}
 }
@@ -360,22 +438,26 @@ type providerUrlProbeLegEpisode struct {
 // Records the batch's measured runs as turns of each provider's network, then
 // returns the window's failed share and whether the batch is held back: it
 // measured something, all of it pre-response failures, and the window is
-// common-mode; or all of it later-leg failures (providerUrlProbeLaterLegFailures)
-// each of whose windows is common-mode. A provider absent from
-// providerClientIdNetworkIds stands as its own network. A batch that measured
-// nothing changes nothing. The start and end of each episode are logged.
+// common-mode; or all of it DNS failures (providerUrlProbeDnsFailure) and the
+// DNS window is common-mode; or all of it later-leg failures
+// (providerUrlProbeLaterLegFailures) each of whose windows is common-mode. A
+// provider absent from providerClientIdNetworkIds stands as its own network.
+// A batch that measured nothing changes nothing. The start and end of each
+// episode are logged.
 func (self *providerUrlProbeCommonMode) judge(
 	providerClientIdRuns map[string]*egresshealth.Result,
 	providerClientIdNetworkIds map[string]string,
 ) (failureShare float64, held bool) {
 	entered, released := false, false
 	networkCount, passCount, preResponseCount, episodeHeldCount := 0, 0, 0, 0
+	dnsEntered, dnsReleased, dnsHeld := false, false, false
+	dnsFailureCount, dnsEpisodeHeldCount := 0, 0
 	episodes := []providerUrlProbeLegEpisode{}
 	heldLegs := []string{}
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		measuredCount, measuredPreResponseCount := 0, 0
+		measuredCount, measuredPreResponseCount, measuredDnsFailureCount := 0, 0, 0
 		measuredFailures := [][]string{}
 		batchNetworkTurns := map[providerUrlProbeCommonModeNetwork]providerUrlProbeCommonModeTurn{}
 		for _, window := range self.legWindows {
@@ -390,10 +472,14 @@ func (self *providerUrlProbeCommonMode) judge(
 			turn := providerUrlProbeCommonModeTurn{
 				ok:          0 < run.OkCount,
 				preResponse: providerUrlProbePreResponseFailure(run),
+				dnsFailure:  providerUrlProbeDnsFailure(run),
 			}
 			measuredCount++
 			if turn.preResponse {
 				measuredPreResponseCount++
+			}
+			if turn.dnsFailure {
+				measuredDnsFailureCount++
 			}
 			measuredFailures = append(measuredFailures, providerUrlProbeLaterLegFailures(run))
 			network := providerUrlProbeCommonModeNetwork{networkId: providerClientIdNetworkIds[providerClientId]}
@@ -411,6 +497,7 @@ func (self *providerUrlProbeCommonMode) judge(
 				// an answer from any of them is the network's
 				turn.ok = turn.ok || batchTurn.ok
 				turn.preResponse = turn.preResponse && batchTurn.preResponse
+				turn.dnsFailure = turn.dnsFailure && batchTurn.dnsFailure
 			}
 			batchNetworkTurns[network] = turn
 			if _, ok := self.networkTurns[network]; ok {
@@ -420,7 +507,7 @@ func (self *providerUrlProbeCommonMode) judge(
 			}
 			self.networks = append(self.networks, network)
 			self.networkTurns[network] = turn
-			for providerUrlProbeCommonModeNetworkCount < len(self.networks) {
+			for self.settings.NetworkCount < len(self.networks) {
 				delete(self.networkTurns, self.networks[0])
 				self.networks = slices.Delete(self.networks, 0, 1)
 			}
@@ -433,6 +520,9 @@ func (self *providerUrlProbeCommonMode) judge(
 			} else if turn.preResponse {
 				preResponseCount++
 			}
+			if turn.dnsFailure {
+				dnsFailureCount++
+			}
 		}
 		if 0 < networkCount {
 			failureShare = float64(networkCount-passCount) / float64(networkCount)
@@ -440,8 +530,8 @@ func (self *providerUrlProbeCommonMode) judge(
 		if measuredCount == 0 {
 			return
 		}
-		commonMode := providerUrlProbeCommonModeNetworkCount <= networkCount &&
-			float64(passCount) <= providerUrlProbeCommonModePassShare*float64(networkCount) &&
+		commonMode := self.settings.NetworkCount <= networkCount &&
+			float64(passCount) <= self.settings.PassShare*float64(networkCount) &&
 			preResponseCount == networkCount-passCount
 		held = commonMode && measuredPreResponseCount == measuredCount
 		if held {
@@ -453,6 +543,24 @@ func (self *providerUrlProbeCommonMode) judge(
 			episodeHeldCount = self.heldCount
 			if released {
 				self.heldCount = 0
+			}
+		}
+
+		// the same networks' turns, judged by their DNS step: passes and other
+		// failures beside the DNS failures do not keep this window from judging
+		dnsCommonMode := self.settings.NetworkCount <= networkCount &&
+			self.settings.DnsFailureShare*float64(networkCount) <= float64(dnsFailureCount)
+		dnsHeld = dnsCommonMode && measuredDnsFailureCount == measuredCount
+		if dnsHeld {
+			held = true
+			self.dnsHeldCount++
+		}
+		if dnsCommonMode != self.dnsTripped {
+			self.dnsTripped = dnsCommonMode
+			dnsEntered, dnsReleased = dnsCommonMode, !dnsCommonMode
+			dnsEpisodeHeldCount = self.dnsHeldCount
+			if dnsReleased {
+				self.dnsHeldCount = 0
 			}
 		}
 
@@ -501,6 +609,9 @@ func (self *providerUrlProbeCommonMode) judge(
 		for _, leg := range heldLegs {
 			self.observeLegHolds(leg)
 		}
+	}
+	if dnsHeld && self.observeDnsHold != nil {
+		self.observeDnsHold()
 	}
 	for _, episode := range episodes {
 		switch {
@@ -559,6 +670,27 @@ func (self *providerUrlProbeCommonMode) judge(
 			self.shardIndex,
 			self.shardCount,
 			episodeHeldCount,
+		)
+	}
+	if dnsEntered {
+		// alert class: most recent networks fail resolving their URL's name at
+		// once
+		glog.Errorf(
+			"[egress]URL DNS common-mode guard tripped: shard=%d/%d networks=%d dns_failures=%d passes=%d guard=%.2f; URL outcomes that failed resolving their URL's name through the provider are held back from provider history and their claims retried without measured credit until fewer than that share of the recent networks fail at DNS\n",
+			self.shardIndex,
+			self.shardCount,
+			networkCount,
+			dnsFailureCount,
+			passCount,
+			self.settings.DnsFailureShare,
+		)
+	}
+	if dnsReleased {
+		glog.Infof(
+			"[egress]URL DNS common-mode guard released: shard=%d/%d held=%d; DNS failures are published again\n",
+			self.shardIndex,
+			self.shardCount,
+			dnsEpisodeHeldCount,
 		)
 	}
 	return
