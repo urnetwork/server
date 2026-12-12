@@ -43,7 +43,9 @@ const (
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
 	// tokens to a third party (the Embed plan) is refused; for every other
-	// network this waits on the owner (AUTHZ1.md, decision 1)
+	// network this waits on the owner (AUTHZ1.md, decision 1). Account
+	// deletion and the sign-in method routes left this class for network only
+	// (decision 1, step 1)
 	routeAccessAppAdmin
 	// network or account administration: the network credential only. A client
 	// token is refused with 403
@@ -122,8 +124,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/password-set":                       routeAccessPublic,
 	"POST /auth/network-check":                      routeAccessPublic,
 	"POST /auth/network-create":                     routeAccessPublic,
-	"POST /auth/network-delete":                     routeAccessAppAdmin, // deletes the account
-	"POST /auth/code-create":                        routeAccessAppAdmin, // auth code → /auth/code-login returns a NETWORK token (escalation)
+	"POST /auth/network-delete":                     routeAccessNetwork, // deletes the account: the sign-in only, never one device's token (AUTHZ1.md G6)
+	"POST /auth/code-create":                        routeAccessNetwork, // auth code → /auth/code-login returns a NETWORK token (escalation, AUTHZ1.md G5)
 	"POST /auth/code-login":                         routeAccessPublic,
 	"POST /auth/apple/callback":                     routeAccessPublic,
 	"GET /auth/apple/callback":                      routeAccessPublic,
@@ -133,14 +135,14 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /auth/x/start":                             routeAccessPublic,
 	"GET /auth/x/callback":                          routeAccessPublic,
 	"GET /auth/sign-in-methods":                     routeAccessPublic,
-	"POST /auth/add-auth":                           routeAccessAppAdmin,  // adds a sign-in method (takeover)
-	"POST /auth/remove-auth":                        routeAccessAppAdmin,  // removes a sign-in method (takeover)
+	"POST /auth/add-auth":                           routeAccessNetwork,   // adds a sign-in method (takeover, AUTHZ1.md G5)
+	"POST /auth/remove-auth":                        routeAccessNetwork,   // removes a sign-in method (lockout, AUTHZ1.md G6)
 	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
 	"POST /auth/email-change":                       routeAccessNetwork,   // starts a verified email change (takeover)
 	"POST /auth/email-change/confirm":               routeAccessNetwork,   // completes it with both codes (takeover)
 	"POST /auth/email-change/cancel":                routeAccessNetwork,   // ends the waiting email change
-	"POST /auth/regenerate-seedphrase":              routeAccessAppAdmin,  // returns a sign-in seedphrase (escalation)
-	"POST /auth/generate-seedphrase":                routeAccessAppAdmin,  // returns a sign-in seedphrase (escalation)
+	"POST /auth/regenerate-seedphrase":              routeAccessNetwork,   // returns a sign-in seedphrase (escalation, AUTHZ1.md G5)
+	"POST /auth/generate-seedphrase":                routeAccessNetwork,   // returns a sign-in seedphrase (escalation, AUTHZ1.md G5)
 	"POST /network/auth-client":                     routeAccessOwnClient, // mint/reissue client tokens
 	"POST /network/register-client-v1":              routeAccessNetwork,   // top-level client registration
 	"POST /network/remove-client":                   routeAccessOwnClient, // deactivate a client

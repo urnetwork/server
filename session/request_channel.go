@@ -17,6 +17,40 @@ type RequestChannel struct {
 	BrowserOrigin string
 	// an API key, not a signed token, authenticated the request
 	ApiKey bool
+	// the kind of credential that authenticated the request
+	// (RequestCredential*), or "" when none did. Unlike the fields above, the
+	// server decides it, from the verified credential
+	Credential string
+}
+
+// The kinds of credential a request authenticates with, as a notice and an
+// audit record name them.
+const (
+	// the network's sign-in token: a password, SSO, wallet, seed phrase or
+	// auth code sign-in, with no client
+	RequestCredentialSignIn = "sign_in"
+	// the client token of one device of the network
+	RequestCredentialDevice = "device"
+	// an API key, which stands for the network
+	RequestCredentialApiKey = "api_key"
+	// an OAuth or MCP identity, which is not signed
+	RequestCredentialOAuth = "oauth"
+)
+
+// The kind of credential that authenticated clientSession, or "".
+func requestCredential(clientSession *ClientSession) string {
+	switch {
+	case clientSession.ApiKeyAuthenticated:
+		return RequestCredentialApiKey
+	case clientSession.ByJwt == nil:
+		return ""
+	case clientSession.UnsignedIdentity:
+		return RequestCredentialOAuth
+	case clientSession.ByJwt.ClientId != nil:
+		return RequestCredentialDevice
+	default:
+		return RequestCredentialSignIn
+	}
 }
 
 // The channel of the request whose session ctx belongs to, for work that runs
@@ -30,6 +64,7 @@ func RequestChannelFromContext(ctx context.Context) (RequestChannel, bool) {
 	channel := RequestChannel{
 		DeviceType: clientSession.ClientInfo.DeviceType,
 		ApiKey:     clientSession.ApiKeyAuthenticated,
+		Credential: requestCredential(clientSession),
 	}
 	if origins := http.Header(clientSession.Header).Values("Origin"); len(origins) == 1 {
 		channel.BrowserOrigin = origins[0]
