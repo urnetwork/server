@@ -211,6 +211,10 @@ type StConfig struct {
 	// refuses only the epochs whose rows need it.
 	Amendments   yaml.Node
 	ExtenderPool yaml.Node
+	// PayoutHolds is st.yml's payout_holds block, raw: the owner's holds on
+	// settlement v2 provider rows (st_ledger_v2_payout_hold.go), read there so
+	// a malformed one refuses only the epochs' new rows.
+	PayoutHolds yaml.Node
 	// Ctf is the capture the flag driver's configuration (st_ctf_config.go),
 	// off unless st.yml's ctf block turns it on.
 	Ctf StCtfConfig
@@ -308,6 +312,8 @@ type stVaultFile struct {
 	// too (st_ledger_v2_amendments.go).
 	Amendments   yaml.Node `yaml:"amendments"`
 	ExtenderPool yaml.Node `yaml:"extender_pool"`
+	// The owner's payout holds stay raw too (st_ledger_v2_payout_hold.go).
+	PayoutHolds yaml.Node `yaml:"payout_holds"`
 	// The capture the flag block stays raw for the same reason (stCtfSelect).
 	Ctf yaml.Node `yaml:"ctf"`
 
@@ -349,6 +355,7 @@ type stVaultFile struct {
 	TestnetV1SweepRecoveryEpochs  yaml.Node                      `yaml:"testnet-v1-sweep-recovery-epochs"`
 	TestnetAmendments             yaml.Node                      `yaml:"testnet-amendments"`
 	TestnetExtenderPool           yaml.Node                      `yaml:"testnet-extender-pool"`
+	TestnetPayoutHolds            yaml.Node                      `yaml:"testnet-payout-holds"`
 	TestnetCtf                    yaml.Node                      `yaml:"testnet-ctf"`
 }
 
@@ -426,7 +433,7 @@ type stSelectedConfig struct {
 	DepositZeroRateAction                                                                                          string
 	ValidatorHotkeys                                                                                               []string
 	V1SweepEpoch, V1SweepRecoveryEpochs                                                                            yaml.Node
-	Amendments, ExtenderPool                                                                                       yaml.Node
+	Amendments, ExtenderPool, PayoutHolds                                                                          yaml.Node
 	Ctf                                                                                                            yaml.Node
 }
 
@@ -458,6 +465,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			V1SweepRecoveryEpochs: f.TestnetV1SweepRecoveryEpochs,
 			Amendments:            f.TestnetAmendments,
 			ExtenderPool:          f.TestnetExtenderPool,
+			PayoutHolds:           f.TestnetPayoutHolds,
 			Ctf:                   f.TestnetCtf,
 		}, nil
 	case stconn.ProfileMainnet:
@@ -484,6 +492,7 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			V1SweepRecoveryEpochs: f.V1SweepRecoveryEpochs,
 			Amendments:            f.Amendments,
 			ExtenderPool:          f.ExtenderPool,
+			PayoutHolds:           f.PayoutHolds,
 			Ctf:                   f.Ctf,
 		}, nil
 	default:
@@ -505,7 +514,8 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 		DepositTiers:          append([]StDepositTier(nil), s.DepositTiers...),
 		DepositZeroRateAction: s.DepositZeroRateAction,
 		ReliabilityAMin:       s.ReliabilityAMin, BlockSeconds: s.BlockSeconds, DeployBlock: s.DeployBlock,
-		PruneAlertPositions: s.PruneAlertPositions, Amendments: s.Amendments, ExtenderPool: s.ExtenderPool}
+		PruneAlertPositions: s.PruneAlertPositions, Amendments: s.Amendments, ExtenderPool: s.ExtenderPool,
+		PayoutHolds: s.PayoutHolds}
 	if profile == "mainnet" {
 		cfg.LaunchReadinessSha256 = file.LaunchReadinessSha256
 	}

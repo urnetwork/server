@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -75,6 +76,12 @@ func stLedgerV2AmendedEpochRows(ctx context.Context, epoch uint64, amendment mod
 // Every other epoch and deployment ignores it.
 func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig, retain bool, slicing model.StEpochUsageSlices, relay *model.StEpochRelaySettings, releaseBlock uint64) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
 	cfg, client, err := stRequire()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	// the owner's payout holds (st_ledger_v2_payout_hold.go): a refused block
+	// refuses the rows before anything is read
+	holds, err := stLedgerV2PayoutHolds(cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -169,6 +176,15 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 		for i := range rows {
 			rows[i].HeadExcluded = excluded[rows[i].ClientID] != nil
 		}
+	}
+	// a held network's rows pay the hold's coldkey; the retained resolutions
+	// keep what the wallet selection picked
+	if holds.covers(epoch) {
+		networkIds := make(map[server.Id]server.Id, len(before)+len(usages))
+		for _, usage := range slices.Concat(before, usages) {
+			networkIds[usage.ClientId] = usage.NetworkId
+		}
+		stLedgerV2ReportHeldRows(epoch, stPayoutHoldKindProvider, stLedgerV2HoldRows(epoch, holds, networkIds, rows), retain)
 	}
 	if !retain {
 		return rows, extenders, relayed, nil
