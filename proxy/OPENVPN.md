@@ -508,6 +508,25 @@ expires:
 Closed: **a sweep of expired rows**, question 4 before, is built. An expired profile's row
 goes at the sweep's next hourly run (section 6).
 
+**For the bridge's owner (2026-12-13): the cost of a removal.**
+
+- **What happened.** After the 8085 turn-on, `endRemovedClient` read every view of the block for
+  each client removal. Every proxy process hears every removal of the platform, 300 to 500 a
+  second, and a block holds a view of each of its proxies.
+- **What it cost.** 38–54% of each block's CPU, about 45–53 proxy cores over the 70 blocks, with
+  no session anywhere. crisp and fireside also lost 18–19% of their removal notices.
+- **The fix.** A removal now reads only its client's views (`clientViewProxyIds`;
+  `proxy/openvpn_server_removal_index_test.go`). Keep every per-removal path in proportion to
+  the removed client's proxies.
+- **Still open:**
+  - **`removedClientTimes`** keeps a tombstone for every removal of the platform until the next
+    full sync. That is about 650,000 entries per block, 30–45 MB, which the GC scans because
+    `time.Time` holds a pointer. Pointer-free values, or a bound shorter than the full sync,
+    would shrink it.
+  - **In the proxy repo, `OpenVpnProxy.RemoveProxies` and `sessionsOfWithLock`** read every
+    profile and session on each call. Index them by proxy before blocks hold thousands of
+    sessions.
+
 ## 8. Implementation map
 
 | Repo | Files | What |
