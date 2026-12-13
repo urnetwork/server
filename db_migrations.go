@@ -12350,6 +12350,13 @@ var migrations = []any{
 	// release never reads it. Apply before deploying the taskworker and the
 	// api that use it.
 	newSqlMigration(stPayoutHoldExtenderSchemaSql),
+
+	// Registration v2 (db_client_key_registration_v2.go): two nullable
+	// columns on st_client_key_head, a catalog change under a five-second lock
+	// bound, and the head and history guards replaced. Nothing existing is
+	// rewritten. The release that ships with it reads and writes the columns,
+	// so apply it before that deploy; the nightly's migrate does.
+	newSqlMigration(clientKeyRegistrationV2SchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

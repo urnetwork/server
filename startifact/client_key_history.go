@@ -32,7 +32,7 @@ const (
 // routes, and /sn/evidence serves them by content hash. Since 2026-12-08 a
 // registration is stored only when an observation route answers with it, not
 // when it is registered (controller.StRegisterClientKey).
-var evidenceHistoryUnindexedKinds = []string{ClientKeyRegistrationEvidenceKind, ClientKeyObservationEvidenceKind}
+var evidenceHistoryUnindexedKinds = []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind}
 
 // EvidenceHistoryIndexed reports whether evidence of this kind is also written
 // under its history key. Kinds that are not are refused by the history routes.
@@ -132,6 +132,17 @@ func PrepareClientKeyEvidence(encoded []byte, contentHash string) (*PreparedClie
 		registration, err := protocol.DecodeClientKeyRegistration(envelope.Payload)
 		if err != nil {
 			return nil, err
+		}
+		domain = registration.Domain
+	case ClientKeyRegistrationV2EvidenceKind:
+		// registration v2 (client_key_registration_v2.go): its kind names its
+		// schema, so a v1 payload under it is refused
+		registration, err := DecodeClientKeyRegistration(envelope.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if !registration.IsV2() {
+			return nil, errors.New("client-key v2 registration evidence carries a v1 payload")
 		}
 		domain = registration.Domain
 	case ClientKeyObservationEvidenceKind:

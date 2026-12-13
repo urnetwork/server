@@ -59,6 +59,20 @@ func TestIdentityRetentionMigrationContracts(t *testing.T) {
 			},
 		},
 		{
+			contract: clientKeyRegistrationV2MigrationContract(),
+			version:  server.ClientKeyRegistrationV2MigrationVersion(),
+			pins: []string{
+				"st_client_key_history_truncate_guard",
+				"st_client_key_gone_gone_time",
+				"public.st_client_key_history_retention_floor()",
+				"('v2_generation','bigint','YES',NULL),('v2_time','timestamp without time zone','YES',NULL)",
+				strings.ReplaceAll(server.ClientKeyRegistrationV2HistoryGuardBodySql(), "'", "''"),
+				strings.ReplaceAll(server.ClientKeyRegistrationV2HeadGuardBodySql(), "'", "''"),
+				strings.ReplaceAll(server.ClientKeyHistoryRetentionSevenDayFloorBodySql(), "'", "''"),
+				strings.ReplaceAll(server.ClientKeyRetireDeletedClientBodySql(), "'", "''"),
+			},
+		},
+		{
 			contract: clientKeyHistoryRegistrationHashUniqueDropMigrationContract(),
 			version:  server.ClientKeyHistoryRegistrationHashUniqueDropMigrationVersion(),
 			pins: []string{
@@ -106,14 +120,44 @@ func TestClientKeyHistoryRetentionSevenDayFloorSupersedesTheFloorContract(t *tes
 	if removed := clientKeyHistoryRetentionFloorMigrationContract().artifact.removedVersion; removed != sevenDay {
 		t.Fatalf("the 30-day floor contract ends at %d, want the 7-day floor's %d", removed, sevenDay)
 	}
-	if removed := clientKeyHistoryRetentionSevenDayFloorMigrationContract().artifact.removedVersion; removed != 0 {
-		t.Fatalf("the 7-day floor contract ends at %d", removed)
+	if removed := clientKeyHistoryRetentionSevenDayFloorMigrationContract().artifact.removedVersion; removed != server.ClientKeyRegistrationV2MigrationVersion() {
+		t.Fatalf("the 7-day floor contract ends at %d, want registration v2's %d", removed, server.ClientKeyRegistrationV2MigrationVersion())
 	}
 	if strings.Replace(clientKeyHistoryRetentionFloorArtifactQuery(), strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''"), strings.ReplaceAll(server.ClientKeyHistoryRetentionSevenDayFloorBodySql(), "'", "''"), 1) != clientKeyHistoryRetentionSevenDayFloorArtifactQuery() {
 		t.Fatal("the 7-day floor contract changes more than the floor body")
 	}
 	if strings.Contains(clientKeyHistoryRetentionSevenDayFloorArtifactQuery(), strings.ReplaceAll(server.ClientKeyHistoryRetentionFloorBodySql(), "'", "''")) {
 		t.Fatal("the 7-day floor contract still accepts the 30-day floor body")
+	}
+}
+
+// Pure: registration v2 replaces the history guard body the 7-day floor's
+// contract pins, so that contract ends at registration v2's version, and
+// registration v2's contract keeps everything else it required, on the new
+// guard body only, with the head's v2 columns and guard.
+func TestClientKeyRegistrationV2SupersedesTheSevenDayFloorContract(t *testing.T) {
+	if removed := clientKeyRegistrationV2MigrationContract().artifact.removedVersion; removed != 0 {
+		t.Fatalf("the registration v2 contract ends at %d", removed)
+	}
+	sevenDay := clientKeyHistoryRetentionSevenDayFloorArtifactQuery()
+	floorBody := strings.ReplaceAll(server.ClientKeyHistoryFloorGuardBodySql(), "'", "''")
+	v2Body := strings.ReplaceAll(server.ClientKeyRegistrationV2HistoryGuardBodySql(), "'", "''")
+	if !strings.HasPrefix(clientKeyRegistrationV2ArtifactQuery(), strings.TrimSuffix(strings.ReplaceAll(sevenDay, floorBody, v2Body), ")")) {
+		t.Fatal("the registration v2 contract changes more of the 7-day floor's custody than its guard body")
+	}
+	if strings.Contains(clientKeyRegistrationV2ArtifactQuery(), floorBody) {
+		t.Fatal("the registration v2 contract still accepts the 7-day floor's guard body")
+	}
+	// the purge's opt-in and floor, and the head's kept first v2 generation
+	for _, pin := range []string{"urnetwork.client_key_history_v1_purge", "interval '22 days'", "OLD.generation < st_client_key_head.v2_generation"} {
+		if !strings.Contains(server.ClientKeyRegistrationV2HistoryGuardBodySql(), pin) {
+			t.Fatalf("the registration v2 history guard does not hold %q", pin)
+		}
+	}
+	for _, pin := range []string{"NOT OLD.is_current AND (NEW.is_current OR NEW.generation <> OLD.generation)", "OLD.v2_generation IS NOT NULL AND (NEW.v2_generation IS DISTINCT FROM OLD.v2_generation"} {
+		if !strings.Contains(server.ClientKeyRegistrationV2HeadGuardBodySql(), pin) {
+			t.Fatalf("the registration v2 head guard does not hold %q", pin)
+		}
 	}
 }
 
@@ -154,9 +198,9 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 // its own migration.
 func TestIdentityRetentionSchemaFaultsReachSignal(t *testing.T) {
 	indexVersion := server.RetiredChildNetworkClientIndexMigrationVersion()
-	// the 7-day floor migration's contract owns the key history custody from
-	// its version on, so a fault at the head is drift of its version
-	historyVersion := server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion()
+	// registration v2's contract owns the key history custody from its
+	// version on, so a fault at the head is drift of its version
+	historyVersion := server.ClientKeyRegistrationV2MigrationVersion()
 	faults := []struct {
 		name    string
 		version int

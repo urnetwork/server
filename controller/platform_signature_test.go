@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/startifact"
 )
 
 // A synthetic wrapping secret and root. Test only.
@@ -92,8 +93,8 @@ func TestKeyHistoryPostQuantumAttestsTheHead(t *testing.T) {
 	domain := snprotocol.ClientKeyHistoryDomain{ChainID: 945, GenesisHash: [32]byte{1}, Netuid: 521, Coordinator: common.Address{2}, SettlementVault: common.Address{3}, DeploymentIDHash: sha256.Sum256([]byte("key-history-test")), PolicyHash: [32]byte{4}, NoID: 1}
 	clientId := server.NewId()
 	records := []model.StClientKeyHistoryRecord{
-		{Registration: snprotocol.ClientKeyRegistration{Generation: 1}, RegistrationBytes: []byte(`{"generation":1}`)},
-		{Registration: snprotocol.ClientKeyRegistration{Generation: 2}, RegistrationBytes: []byte(`{"generation":2}`)},
+		{Registration: startifact.ClientKeyRegistration{Generation: 1}, RegistrationBytes: []byte(`{"generation":1}`)},
+		{Registration: startifact.ClientKeyRegistration{Generation: 2}, RegistrationBytes: []byte(`{"generation":2}`)},
 	}
 	if postQuantum := keyHistoryPostQuantum(domain, clientId, records, nil); postQuantum != nil {
 		t.Fatal("an attestation without a signer")

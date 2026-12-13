@@ -74,11 +74,35 @@ var clientKeyHistoryRetentionSevenDayFloorArtifactQuery = migrationCatalogValue(
 		snMainnetMigrationFunction("st_client_key_history_retention_floor()", "interval", "sql", "s", false, server.ClientKeyHistoryRetentionSevenDayFloorBodySql()) + `)`
 })
 
+// Registration v2 replaces the history guard body this pins, so registration
+// v2's contract republishes the rest from its version on.
 var clientKeyHistoryRetentionSevenDayFloorMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(
 		server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(),
 		"client key history retention floor at 7 days",
-		clientKeyHistoryRetentionSevenDayFloorArtifactQuery())
+		clientKeyHistoryRetentionSevenDayFloorArtifactQuery()).removedAt(server.ClientKeyRegistrationV2MigrationVersion())
+})
+
+// The 7-day floor contract's artifacts on registration v2's history guard
+// body, which also admits the v1 purge's deletes, and the head's first v2
+// generation and its time with the head guard that keeps them. The 7-day
+// floor's guard body is drift from here on.
+var clientKeyRegistrationV2ArtifactQuery = migrationCatalogValue(func() string {
+	return `(` +
+		clientKeyGoneArtifactQuery() + ` AND ` +
+		financialGuardArtifact("st_client_key_history", "st_client_key_history_immutable", "st_client_key_history_immutable_guard", server.ClientKeyRegistrationV2HistoryGuardBodySql(), 27) + ` AND ` +
+		financialGuardArtifact("st_client_key_history", "st_client_key_history_truncate_guard", "st_client_key_history_immutable_guard", server.ClientKeyRegistrationV2HistoryGuardBodySql(), 34) + ` AND ` +
+		financialGuardArtifact("network_client", "st_client_key_retire_on_client_delete", "st_client_key_retire_deleted_client", server.ClientKeyRetireDeletedClientBodySql(), 9) + ` AND ` +
+		snMainnetMigrationFunction("st_client_key_history_retention_floor()", "interval", "sql", "s", false, server.ClientKeyHistoryRetentionSevenDayFloorBodySql()) + ` AND ` +
+		financialColumnsArtifact("st_client_key_head", `('v2_generation','bigint','YES',NULL),('v2_time','timestamp without time zone','YES',NULL)`) + ` AND ` +
+		financialGuardArtifact("st_client_key_head", "st_client_key_head_identity", "st_client_key_head_identity_guard", server.ClientKeyRegistrationV2HeadGuardBodySql(), 19) + `)`
+})
+
+var clientKeyRegistrationV2MigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ClientKeyRegistrationV2MigrationVersion(),
+		"client key history registration v2 step and v1 purge",
+		clientKeyRegistrationV2ArtifactQuery())
 })
 
 // The redundant unique registration hash constraint of the key history stays
