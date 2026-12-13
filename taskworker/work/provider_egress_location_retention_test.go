@@ -1,6 +1,7 @@
 package work
 
 import (
+	"bytes"
 	"net/netip"
 	"testing"
 	"time"
@@ -110,6 +111,51 @@ func TestProbedEgressIsKeptAsLongAsItsReadersTrustIt(t *testing.T) {
 		model.SetProviderEgressKeyClassAndCarrier(ctx, dayAndHour, netip.MustParseAddr("192.0.2.112"), "residential", 1, &model.ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}, now)
 		if row := readEgressRetentionRow(t, dayAndHour); !row.keyed {
 			t.Fatalf("a probe after the clearing stored %+v", row)
+		}
+	})
+}
+
+// The address under a unique-exit cutover's second key goes with the key, 24
+// hours after its probe: it names the same exit (provider sweep Q5, Q9).
+func TestProbedEgressSecondKeyIsClearedWithTheKey(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer model.Testing_SetUniqueExitKeySecrets(bytes.Repeat([]byte{0x61}, 32), bytes.Repeat([]byte{0x62}, 32))()
+		now := server.NowUtc()
+		location := &model.Location{LocationType: model.LocationTypeCountry, Country: "Australia", CountryCode: "au"}
+		model.CreateLocation(ctx, location)
+		probed := func(observedAt time.Time, ip string) server.Id {
+			clientId := server.NewId()
+			model.SetProviderEgressLocation(ctx, &model.ProviderEgressLocation{ClientId: clientId, LocationId: location.LocationId, CountryCode: "au", ObservedAt: observedAt})
+			model.SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(ip), "residential", 1, &model.ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}, observedAt)
+			return clientId
+		}
+		secondKeyed := func(clientId server.Id) (keyed bool, alt bool) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT egress_key IS NOT NULL, egress_key_alt IS NOT NULL FROM provider_egress_location WHERE client_id = $1`, clientId).Scan(&keyed, &alt))
+			})
+			return
+		}
+		old := probed(now.Add(-25*time.Hour), "192.0.2.120")
+		fresh := probed(now.Add(-23*time.Hour), "192.0.2.121")
+		for _, clientId := range []server.Id{old, fresh} {
+			if keyed, alt := secondKeyed(clientId); !keyed || !alt {
+				t.Fatalf("a probe during a cutover stored key %t and second key %t", keyed, alt)
+			}
+		}
+
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		if _, err := RemoveExpiredProviderEgressLocations(&RemoveExpiredProviderEgressLocationsArgs{}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+		if keyed, alt := secondKeyed(old); keyed || alt {
+			t.Fatalf("the row probed 25 hours ago kept key %t and second key %t", keyed, alt)
+		}
+		if keyed, alt := secondKeyed(fresh); !keyed || !alt {
+			t.Fatalf("the row probed 23 hours ago lost key %t or second key %t", !keyed, !alt)
 		}
 	})
 }
