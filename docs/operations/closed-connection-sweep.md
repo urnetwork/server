@@ -39,6 +39,10 @@ a new connection id, so it keeps nothing of the old connection's rows.
 - Each slice is its own read-committed transaction with a 1 second lock bound.
 - It deletes only rows whose connection has no row, and it takes those rows
   `FOR UPDATE SKIP LOCKED`.
+- A lock it cannot skip, such as a schema change's, ends the run early; the next
+  run reads that slice again.
+- Each slice reads only its own keys under custom and generic plans
+  (`TestClosedConnectionDependentsSlicePlansStayInsidePage`).
 - The weekly orphan sweep (`SweepOrphanNetworkClientData`) still pages the same
   tables as a safety net, and `bringyourctl db sweep-orphans` still runs it on
   demand.
@@ -46,14 +50,21 @@ a new connection id, so it keeps nothing of the old connection's rows.
 **Watch.**
 - `urnetwork_taskworker_closed_connection_dependents_deleted_total{table}`: rows
   deleted, by table. In steady state it follows the disconnect rate.
-- `urnetwork_taskworker_closed_connection_dependents_sweep_lag_seconds`: how long
-  the pass in progress had run at the latest run's end. It is about how long a
-  closed connection's rows have waited. It should stay under a minute. A steady
-  climb means the sweep is not keeping up or not running: look for the
-  `SweepClosedConnectionDependents` task in `pending_task` and the taskworker
-  logs.
+- `urnetwork_taskworker_closed_connection_dependents_sweep_lag_seconds`: the
+  longest a closed connection's row can have waited for the sweep, at the latest
+  run's end. It is the time since the last complete pass began, because that
+  pass deleted every row it reached whose connection had closed. In steady state
+  it is about 30 to 40 seconds: the 30 seconds between runs and about two
+  passes. It should stay under a minute. A climb means the passes are slowing,
+  because the tables grew or the database is slow.
 - `urnetwork_taskworker_closed_connection_dependents_sweep_pass_seconds`: the
   length of the last complete pass.
+- `urnetwork_taskworker_closed_connection_dependents_sweep_last_run_timestamp_seconds`:
+  when the latest run on each taskworker ended. The two gauges above change only
+  when a run ends, so this one shows a sweep that stopped. If
+  `time() - max(...)` passes two minutes, the sweep is not running. Look for the
+  `SweepClosedConnectionDependents` task in `pending_task` (a
+  `has_reschedule_error` row) and in the taskworker logs.
 
 **Check after deploy.**
 - The task runs:
