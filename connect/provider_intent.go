@@ -210,7 +210,8 @@ func DefaultProviderIntentCheckSettings() *ProviderIntentCheckSettings {
 // The model calls of the provider intent check, a seam for deterministic tests.
 type providerIntentStore interface {
 	// starts or resumes the client's qualification for a new intent connection
-	connect(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) model.ProviderIntentConnectResult
+	// that reported `appVersion` (empty for none)
+	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
 	// refreshes the client's presence and reads its live state
 	observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState
 	// counts the admitted connection toward the client limit of a network whose
@@ -227,8 +228,8 @@ type providerIntentStore interface {
 type modelProviderIntentStore struct{}
 
 // See ConnectProviderIntent.
-func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
-	return model.ConnectProviderIntent(ctx, networkId, clientId, presenceTimeout)
+func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
+	return model.ConnectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout)
 }
 
 // See ObserveProviderIntent.
@@ -264,9 +265,13 @@ type providerIntentCheck struct {
 	ctx       context.Context
 	networkId server.Id
 	clientId  server.Id
-	transport string
-	settings  *ProviderIntentCheckSettings
-	store     providerIntentStore
+	// the connection's app version as its client info reports it, empty when
+	// unknown: another version than the client's last ends a DNS back-off
+	// (model.ConnectProviderIntent)
+	appVersion string
+	transport  string
+	settings   *ProviderIntentCheckSettings
+	store      providerIntentStore
 	// the observation timer waits here, off the runtime's timer heaps
 	// (CPUOPT7 §11). Nil gives the timer a sweep of its own.
 	timerSweep *timersweep.Sweep
@@ -280,16 +285,20 @@ type providerIntentCheck struct {
 }
 
 // A check for one connection, on the production store. `ctx` is the
-// connection's lifetime, and timerSweep the process's sweep.
+// connection's lifetime, `appVersion` the app version its client info reports,
+// and timerSweep the process's sweep.
 func newProviderIntentCheck(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
+	appVersion string,
 	transport string,
 	settings *ProviderIntentCheckSettings,
 	timerSweep *timersweep.Sweep,
 ) *providerIntentCheck {
-	return newProviderIntentCheckWithStore(ctx, networkId, clientId, transport, settings, modelProviderIntentStore{}, timerSweep)
+	check := newProviderIntentCheckWithStore(ctx, networkId, clientId, transport, settings, modelProviderIntentStore{}, timerSweep)
+	check.appVersion = appVersion
+	return check
 }
 
 // A check on a given store, for tests.
@@ -342,7 +351,7 @@ func (self *providerIntentCheck) guard(do func()) (ok bool) {
 func (self *providerIntentCheck) Start() bool {
 	var result model.ProviderIntentConnectResult
 	if !self.guard(func() {
-		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.settings.PresenceTimeout)
+		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.settings.PresenceTimeout)
 	}) {
 		return true
 	}

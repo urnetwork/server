@@ -109,7 +109,7 @@ func TestProviderIntentGraceOutlivesProbeMisses(t *testing.T) {
 		testingProviderIntentUrlTurn(t, ctx, clientId, extended.Add(-5*time.Minute), prober.FailureTunnel)
 		failedCheckTime := checkProviderIntentAt(ctx, networkId, clientId, *extended)
 		connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, *extended).Status.Failed(), true)
-		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(ProviderIntentAttemptAllowance)), true)
+		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)
 	})
 }
 

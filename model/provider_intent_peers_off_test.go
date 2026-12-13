@@ -59,7 +59,7 @@ func TestCountProviderIntentConnectionOnlyWithPeersOff(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, now)
 		pendingId := server.NewId()
 		Testing_CreateDevice(ctx, networkId, server.NewId(), pendingId, "synthetic", "synthetic")
@@ -112,7 +112,7 @@ func TestPeersOffGatesCheckOnlyProviders(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, now)
 		connect.AssertEqual(t, CountProviderIntentConnection(ctx, networkId, failedId, time.Hour), true)
 		connect.AssertEqual(t, GetNetworkEnforceableConnectedCount(ctx, networkId), 1)

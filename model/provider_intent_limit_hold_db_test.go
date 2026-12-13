@@ -31,7 +31,7 @@ type providerIntentLoopTimeline struct {
 func newProviderIntentLoopTimeline(recheck time.Time) *providerIntentLoopTimeline {
 	graceEndB := recheck.Add(-providerIntentRecheckTimeout)
 	attemptB := graceEndB.Add(-providerIntentGraceTimeout)
-	attemptA := attemptB.Add(-ProviderIntentAttemptAllowance)
+	attemptA := attemptB.Add(-DefaultProviderIntentSettings().AttemptAllowance)
 	return &providerIntentLoopTimeline{
 		attemptA:  attemptA,
 		graceEndA: attemptA.Add(providerIntentGraceTimeout),
@@ -225,7 +225,7 @@ func TestProviderIntentLimitStillHoldsUntestedAndUnreliableProviders(t *testing.
 			state := getProviderIntentStateAt(ctx, provider.networkId, provider.clientId, timeline.graceEndB)
 			connect.AssertEqual(t, state.Status, ProviderIntentStatusOverLimit)
 			// the next attempt waits a full allowance from attempt B
-			connect.AssertEqual(t, checkTime.Equal(timeline.attemptB.Add(ProviderIntentAttemptAllowance)), true)
+			connect.AssertEqual(t, checkTime.Equal(timeline.attemptB.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)
 			result := connectProviderIntentAt(ctx, provider.networkId, provider.clientId, providerIntentLoopPresenceTimeout, timeline.graceEndB.Add(20*time.Minute))
 			connect.AssertEqual(t, result.State.Status, ProviderIntentStatusOverLimit)
 		}
