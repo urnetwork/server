@@ -371,6 +371,7 @@ func TestOpenVpnTrafficGoesThroughTheDeviceNat(t *testing.T) {
 			}
 			bridge.AddClients(&proxy.OpenVpnClient{
 				ProfileId:         proxy.OpenVpnProfileId(profileId.Bytes()),
+				Transport:         transport,
 				CertificateSha256: profile.CertificateSha256,
 				ProxyKey:          "proxy",
 				Tun: func() (proxy.WgTun, error) {
