@@ -897,8 +897,9 @@ func networkCreateWalletAuth(
 		}
 
 		// NetworkCreate checked the name before this transaction (see
-		// networkNameHeldInTx)
-		if networkNameHeldInTx(ctx, tx, validatedNetworkName) {
+		// networkNameHeldInTx), and a name in its reclaim cooldown is refused
+		// as a held one
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -1027,8 +1028,9 @@ func networkCreateAuthJwt(
 		}
 
 		// NetworkCreate checked the name before this transaction (see
-		// networkNameHeldInTx)
-		if networkNameHeldInTx(ctx, tx, validatedNetworkName) {
+		// networkNameHeldInTx), and a name in its reclaim cooldown is refused
+		// as a held one
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -1158,8 +1160,9 @@ func networkCreateUserAuth(
 		}
 
 		// the name as it is stored. NetworkCreate checked it before this
-		// transaction (see networkNameHeldInTx).
-		if networkNameHeldInTx(ctx, tx, validatedNetworkName) {
+		// transaction (see networkNameHeldInTx), and a name in its reclaim
+		// cooldown is refused as a held one.
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -1241,18 +1244,20 @@ func networkCreateUserAuth(
 
 }
 
-// Every name a seedphrase sign-up drew was held by another network.
+// Every name a seedphrase sign-up drew was held by another network or in its
+// reclaim cooldown.
 var errSeedphraseNetworkNamesTaken = errors.New("every drawn network name is taken")
 
 /**
  * network create seedphrase
  */
 // Creates the network under a drawn name, drawing again while another
-// network holds it: the name is written through RaiseNetworkNameWrite, so a
-// collision rolls the attempt back whole (user, seedphrase, network, referral
-// code and balance code) rather than failing the sign-up, and the next
-// attempt draws a new name. Returns the name created, the draw's error, or
-// errSeedphraseNetworkNamesTaken after settings.NameAttempts draws.
+// network holds it or it is in its reclaim cooldown: the name is written
+// through RaiseNetworkNameWrite, so a collision rolls the attempt back whole
+// (user, seedphrase, network, referral code and balance code) rather than
+// failing the sign-up, and the next attempt draws a new name. Returns the name
+// created, the draw's error, or errSeedphraseNetworkNamesTaken after
+// settings.NameAttempts draws.
 func networkCreateSeedphrase(
 	ctx context.Context,
 	networkCreate *NetworkCreateArgs,
@@ -1265,6 +1270,8 @@ func networkCreateSeedphrase(
 		}
 
 		created := false
+		// the drawn name is in its reclaim cooldown
+		reclaimed := false
 		var createdNetworkId server.Id
 		var createdUserId server.Id
 		var seedphrase string
@@ -1277,6 +1284,13 @@ func networkCreateSeedphrase(
 			giftRedemption = nil
 			createdUserId = server.NewId()
 			createdNetworkId = server.NewId()
+
+			// a name another network just released is drawn again, as a
+			// held one is
+			reclaimed = networkNameInReclaimCooldown(ctx, tx, networkName)
+			if reclaimed {
+				return
+			}
 
 			// generate seedphrase
 			entropy, err := bip39.NewEntropy(256)
@@ -1310,7 +1324,7 @@ func networkCreateSeedphrase(
 
 			created = true
 		})
-		if taken {
+		if taken || reclaimed {
 			continue
 		}
 
@@ -1445,20 +1459,8 @@ func auditNetworkCreate(
 	AddAuditEvent(clientSession.Ctx, auditNetworkEvent)
 }
 
-type NetworkUpdateArgs struct {
-	NetworkName string
-}
-
-type NetworkUpdateError struct {
-	Message string `json:"message"`
-}
-
-type NetworkUpdateResult struct {
-	Error *NetworkUpdateError `json:"error,omitempty"`
-}
-
-// The refusal of a name another network holds, from the name checks and the
-// endpoints that answer them as is.
+// The refusal of a name another network holds or that is in its reclaim
+// cooldown, from network create's name checks.
 const networkNameNotAvailableMessage = "Network name not available"
 
 // The unique constraint on network.network_name (postgres's name for the
@@ -1531,6 +1533,9 @@ func IndexNetworkNameInTx(ctx context.Context, tx server.PgTx, networkId server.
 	return networkNameSearch().AddInTxPost(ctx, networkName, networkId, 0, tx)
 }
 
+// Whether network create may take the name: the fuzzy name search, then the
+// exact name and its reclaim cooldown (networkNameUnavailableInTx), which each
+// create repeats in its own transaction.
 func checkNetworkNameAvailability(
 	networkName string,
 	clientSession *session.ClientSession,
@@ -1551,82 +1556,12 @@ func checkNetworkNameAvailability(
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		err = nil
-		if networkNameHeldInTx(clientSession.Ctx, tx, validatedNetworkName) {
+		if networkNameUnavailableInTx(clientSession.Ctx, tx, validatedNetworkName) {
 			err = errors.New(networkNameNotAvailableMessage)
 		}
 	})
 
 	return err
-}
-
-// Test-only scheduling hook between NetworkUpdate's availability check and its
-// write, in the write's transaction. Production leaves it nil; tests use it to
-// commit the name for another network in between, without sleeps or scheduler
-// luck.
-var networkUpdateBeforeWrite func()
-
-// Renames the session's network to the validated (normalized) form of the
-// name, as network create stores it. A name that fails validation, or that
-// the fuzzy name search or the exact name check finds taken, is refused before
-// anything is written. The exact check is repeated in the write's own
-// transaction, and a write that meets another network holding the name on the
-// unique index (committed after that transaction's snapshot) is refused the
-// same way, instead of failing the call. The rename's transaction also
-// replaces the network's entry in the network name search, and this process's
-// in-memory index follows once it has committed.
-func NetworkUpdate(
-	networkUpdate NetworkUpdateArgs,
-	clientSession *session.ClientSession,
-) (*NetworkUpdateResult, error) {
-	refusal := func(message string) (*NetworkUpdateResult, error) {
-		return &NetworkUpdateResult{
-			Error: &NetworkUpdateError{
-				Message: message,
-			},
-		}, nil
-	}
-
-	validatedNetworkName, err := ValidateNetworkName(networkUpdate.NetworkName)
-	if err != nil {
-		return refusal(err.Error())
-	}
-	if err := checkNetworkNameAvailability(validatedNetworkName, clientSession); err != nil {
-		return refusal(err.Error())
-	}
-
-	held := false
-	var posts []server.PostFunction
-	taken := NetworkNameTx(clientSession.Ctx, func(tx server.PgTx) {
-		// a rerun starts over
-		posts = nil
-		held = networkNameHeldInTx(clientSession.Ctx, tx, validatedNetworkName)
-		if held {
-			return
-		}
-		if networkUpdateBeforeWrite != nil {
-			networkUpdateBeforeWrite()
-		}
-		tag := RaiseNetworkNameWrite(tx.Exec(
-			clientSession.Ctx,
-			`
-				UPDATE network
-				SET network_name = $2
-				WHERE network_id = $1
-			`,
-			clientSession.ByJwt.NetworkId,
-			validatedNetworkName,
-		))
-		if tag.RowsAffected() == 1 {
-			posts = append(posts, IndexNetworkNameInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, validatedNetworkName))
-		}
-	})
-	if held || taken {
-		return refusal(networkNameNotAvailableMessage)
-	}
-	// the rename committed
-	server.RunPosts(clientSession.Ctx, posts...)
-
-	return &NetworkUpdateResult{}, nil
 }
 
 type Network struct {
