@@ -39,6 +39,13 @@ const idempotencyTestKeyHeader = "X-UR-Idempotency-Key"
 
 // Serves a keyed POST through the real router.
 func (self *routeAccessDbFixture) serveKeyed(ctx context.Context, path string, authorization string, key string, body any) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	self.router.ServeHTTP(w, idempotencyTestRequest(ctx, path, authorization, key, body))
+	return w
+}
+
+// Builds the same POST for a test that observes the first response write.
+func idempotencyTestRequest(ctx context.Context, path string, authorization string, key string, body any) *http.Request {
 	bodyBytes, err := json.Marshal(body)
 	server.Raise(err)
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(bodyBytes)).WithContext(ctx)
@@ -50,9 +57,7 @@ func (self *routeAccessDbFixture) serveKeyed(ctx context.Context, path string, a
 	if key != "" {
 		r.Header.Set(idempotencyTestKeyHeader, key)
 	}
-	w := httptest.NewRecorder()
-	self.router.ServeHTTP(w, r)
-	return w
+	return r
 }
 
 func idempotencyTestCount(ctx context.Context, sql string, args ...any) int {

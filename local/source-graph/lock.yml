@@ -24,7 +24,7 @@ siblings:
     ref: 1bd7cdb4ddd8ba5c74cf00343aba2ae2e7c012fc
   - repository: urnetwork/proxy
     path: proxy
-    ref: 865c4acc86dc579b536f92b552a0d4214abf5756
+    ref: fbc51b4dacff560ee81423b87e3cdfd365b6c404
   - repository: urnetwork/goidenticons
     path: goidenticons
     ref: 5cba223fd3e379cbce0174bae42a1c1bd24c0c5c
