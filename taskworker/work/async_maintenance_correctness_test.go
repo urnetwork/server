@@ -184,6 +184,15 @@ func TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence(t *testing.T) {
 					VALUES($2,$2,'2099-01-01','synthetic','synthetic','synthetic'))
 					INSERT INTO network_client_speed(connection_id,bytes_per_second) VALUES($1,1),($2,1)`,
 				verify: `SELECT count(*)=1 AND bool_and(connection_id=$2) FROM network_client_speed WHERE connection_id IN ($1,$2)`},
+			// a closed connection's rows, which its disconnect leaves (owner
+			// decision 65): the 30 s closed-connection sweep takes them
+			{asyncMaintenanceCase: newAsyncMaintenanceCase(SweepClosedConnectionDependents, SweepClosedConnectionDependentsPost, &SweepClosedConnectionDependentsArgs{}),
+				seed: `WITH parent AS (INSERT INTO network_client_connection(connection_id,client_id,connect_time,connection_host,connection_service,connection_block)
+					VALUES($2,$2,'2099-01-01','synthetic','synthetic','synthetic')),
+					latency AS (INSERT INTO network_client_latency(connection_id,latency_ms) VALUES($1,1),($2,1))
+					INSERT INTO network_client_speed(connection_id,bytes_per_second) VALUES($1,1),($2,1)`,
+				verify: `SELECT (SELECT count(*)=1 AND bool_and(connection_id=$2) FROM network_client_speed WHERE connection_id IN ($1,$2))
+					AND (SELECT count(*)=1 AND bool_and(connection_id=$2) FROM network_client_latency WHERE connection_id IN ($1,$2))`},
 			{asyncMaintenanceCase: newAsyncMaintenanceCase(RemoveOldAuditEvents, RemoveOldAuditEventsPost, &RemoveOldAuditEventsArgs{}),
 				seed: `WITH providers AS (INSERT INTO audit_provider_event(event_id,event_time,network_id,device_id,event_type,country_name,region_name,city_name)
 					VALUES($1,'2000-01-01',$1,$1,'provider_online','','',''),($2,'2099-01-01',$2,$2,'provider_online','','','')),

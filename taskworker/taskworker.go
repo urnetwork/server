@@ -162,6 +162,9 @@ func initTaskSchedule(ctx context.Context) {
 		// (model/http_idempotency_record_retention.go)
 		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
+		// the location, latency and speed rows of closed connections, every
+		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
+		work.ScheduleSweepClosedConnectionDependents(clientSession, tx)
 		work.ScheduleSweepOrphanContractData(clientSession, tx)
 		task.ScheduleTaskCleanup(clientSession, tx)
 		work.ScheduleBackfillInitialTransferBalance(clientSession, tx)
@@ -569,6 +572,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,
 			work.SweepOrphanNetworkClientDataPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.SweepClosedConnectionDependents,
+			work.SweepClosedConnectionDependentsPost,
 		),
 		model.NewLegacyProviderTotalsTaskTarget(),
 		// armed by work.ScheduleSettlementAccountingTasks

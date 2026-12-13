@@ -162,6 +162,9 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		// the durable idempotency records, wherever the api writes them
 		{target: task.NewTaskTarget(work.RemoveExpiredHttpIdempotencyRecords), schedule: work.ScheduleRemoveExpiredHttpIdempotencyRecords},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
+		// a closed connection's location, latency and speed rows, which its
+		// disconnect leaves (owner decision 65)
+		{target: task.NewTaskTarget(work.SweepClosedConnectionDependents), schedule: work.ScheduleSweepClosedConnectionDependents},
 		{target: task.NewTaskTarget(model.RemoveNetworkClientsTask)},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},
 		// armed by work.ScheduleSettlementAccountingTasks, as in production
