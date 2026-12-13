@@ -5334,6 +5334,8 @@
                     "legendFormat": "p99"
                 }
             ]
-        }
+        },
+        {"id": 152, "type": "row", "title": "key histories of child clients (controller/st_client_key_history_public.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 557}, "panels": []},
+        {"id": 153, "type": "timeseries", "title": "key history reads of child clients refused (404) / h by service", "description": "GET /key/<client_id>/history reads of a child client, one whose network_client.source_client_id is set (an app's window clients and the clients a hosted proxy mints), answered 404 since the owner's decision of 2026-12-12 (controller/st_client_key_history_public.go, docs/operations/client-key-history-children.md), per hour by service: api answers the route, and proxy counts the local authority of its hosted devices, which answers the same. Nothing should read a child's history: providers never resolve their peers' histories, a Required session resolves only its destination, a provider, and validators observe provider bindings. Near zero is expected; a steady count means something reads children's histories, so find the caller. The block and host filters do not apply.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 558}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service) (increase(urnetwork_client_key_history_child_refusals_total{env=\"$env\",service=~\"api|proxy\",instance!=\"\"}[1h]))", "legendFormat": "{{service}}"}]}
     ]
 }
