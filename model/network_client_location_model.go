@@ -7263,6 +7263,21 @@ func findProviders2Answer(
 			incapableClientIds := map[server.Id]bool{}
 			exclusionReadClientIds := map[server.Id]bool{}
 			qualityReadClientIds := map[server.Id]bool{}
+			// the candidates the request's exit class refused, among
+			// incapableClientIds: a union read counts no row of theirs toward
+			// its row allowance (clientScoreCursor.allowanceReadCount)
+			exitClassRefusedClientIds := map[server.Id]bool{}
+			// counts the rows of a cursor's last read, before filterPool, that
+			// the exit class refused
+			noteExitClassRefused := func(cursor *clientScoreCursor, scores map[server.Id]*ClientScore) {
+				refused := 0
+				for clientId := range scores {
+					if exitClassRefusedClientIds[clientId] {
+						refused += 1
+					}
+				}
+				cursor.noteExitClassRefused(refused)
+			}
 			var nativeClientScores map[server.Id]*ClientScore
 			var clientIds, borrowedClientIds []server.Id
 			// each borrowed provider's modern flag, and those the Online fallback
@@ -7370,10 +7385,13 @@ func findProviders2Answer(
 				// A residential-locked request's candidates the lock does not
 				// admit leave every draw the same way, read once
 				// (proxy_exit_class_model.go).
-				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				exitClassRefused := map[server.Id]bool{}
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, exitClassRefused, exclusionReadClientIds, requestTime)
 				if err != nil {
 					return err
 				}
+				maps.Copy(incapableClientIds, exitClassRefused)
+				maps.Copy(exitClassRefusedClientIds, exitClassRefused)
 				// So do a carrier-filtered request's discovered candidates on
 				// another network; a named provider is never filtered
 				// (provider_carrier_model.go).
@@ -7460,6 +7478,7 @@ func findProviders2Answer(
 			if err := readExclusions(clientScores, rankMode, true, specClientIds); err != nil {
 				return nil, err
 			}
+			noteExitClassRefused(primaryCursor, clientScores)
 			namedExcludedClientIds := maps.Clone(hardExcludedClientIds)
 			if rankMode == RankModeQuality {
 				maps.Copy(namedExcludedClientIds, qualityExcludedClientIds)
@@ -7700,15 +7719,9 @@ func findProviders2Answer(
 					if native && cursor.nativeOnly {
 						additionalRows = loadCount
 					} else {
-						// each phase of a union read has an allowance of its own
-						phaseReadCount := cursor.readCount
-						if modernFirst {
-							if modernPhase {
-								phaseReadCount = cursor.modernReadCount
-							} else {
-								phaseReadCount = cursor.readCount - cursor.modernReadCount
-							}
-						}
+						// each phase of a union read has an allowance of its own,
+						// of the rows the request's exit class admits
+						phaseReadCount := cursor.allowanceReadCount(modernFirst, modernPhase)
 						discardedRows := max(0, phaseReadCount-uniqueCount(modernPhase))
 						limit := findProviders2RefillLoadCount(count, len(excludeFinalDestinations()), discardedRows)
 						additionalRows = limit - phaseReadCount
@@ -7745,6 +7758,7 @@ func findProviders2Answer(
 					if err := readExclusions(extraScores, mode, native, nil); err != nil {
 						return err
 					}
+					noteExitClassRefused(cursor, extraScores)
 					filterPool(extraScores, mode, knownHardExclusions)
 					if native && cursor.nativeOnly {
 						retainNativeClientScores(extraScores, mode)
@@ -7920,6 +7934,7 @@ func findProviders2Answer(
 						if err := readExclusions(pool, RankModeOnline, false, nil); err != nil {
 							return err
 						}
+						noteExitClassRefused(cursor, pool)
 						filterPool(pool, RankModeOnline, hardExcludedClientIds)
 						priorScores := maps.Clone(answeredClientScores)
 						maps.Copy(priorScores, onlineClientScores)
@@ -7994,6 +8009,7 @@ func findProviders2Answer(
 						if err := readExclusions(otherClientScores, otherRankMode, true, nil); err != nil {
 							return nil, err
 						}
+						noteExitClassRefused(otherCursor, otherClientScores)
 						filterPool(otherClientScores, otherRankMode, hardExcludedClientIds)
 						if otherCursor != nil && otherCursor.nativeOnly {
 							retainNativeClientScores(otherClientScores, otherRankMode)
@@ -8078,6 +8094,7 @@ func findProviders2Answer(
 								if err := readExclusions(pool, source.mode, false, nil); err != nil {
 									return nil, err
 								}
+								noteExitClassRefused(cursor, pool)
 								filterPool(pool, source.mode, hardExcludedClientIds)
 							}
 							priorScores := maps.Clone(answeredClientScores)
