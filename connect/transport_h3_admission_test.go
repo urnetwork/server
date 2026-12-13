@@ -459,7 +459,9 @@ func TestConnectQuicSpoofedSourceSpendsNoRateLimit(t *testing.T) {
 		if err := waitForConnectQuicTestServed(ctx, t, served); err == nil || err.Error() != connectQuicTestNonAuthFrameError {
 			t.Fatalf("victim connectQuic = %v, want %q", err, connectQuicTestNonAuthFrameError)
 		}
-		want := map[string]int64{"burst": 1, "total_" + handlerId.String(): 0}
+		// the release of the address's last connection deletes its total
+		// counter (39b8b066f), so no total is left
+		want := map[string]int64{"burst": 1}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("victim charges = %v, want %v", charges, want)
 		}
@@ -518,7 +520,9 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 		if err := waitForConnectQuicTestServed(ctx, t, firstServed); err == nil || err.Error() != connectQuicTestNonAuthFrameError {
 			t.Fatalf("first connectQuic = %v, want %q", err, connectQuicTestNonAuthFrameError)
 		}
-		want = map[string]int64{"burst": 1, totalKey: 0}
+		// the release of the address's last connection deletes its total
+		// counter (39b8b066f)
+		want = map[string]int64{"burst": 1}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}
@@ -530,7 +534,7 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 		if err := waitForConnectQuicTestServed(ctx, t, thirdServed); err == nil || err.Error() != connectQuicTestNonAuthFrameError {
 			t.Fatalf("third connectQuic = %v, want %q", err, connectQuicTestNonAuthFrameError)
 		}
-		want = map[string]int64{"burst": 2, totalKey: 0}
+		want = map[string]int64{"burst": 2}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}
@@ -540,7 +544,7 @@ func TestConnectQuicValidatedSourceIsChargedAsBefore(t *testing.T) {
 		if err := waitForConnectQuicTestServed(ctx, t, served); err == nil || err.Error() != "Burst connection count exceeded." {
 			t.Fatalf("fourth connectQuic = %v, want the burst limit", err)
 		}
-		want = map[string]int64{"burst": 2, totalKey: 0}
+		want = map[string]int64{"burst": 2}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges = %v, want %v", charges, want)
 		}
@@ -702,7 +706,8 @@ func TestConnectH3ListenerBoundsUnvalidatedHandshakeFlood(t *testing.T) {
 
 		stop()
 		waitForConnectQuicTestHandshakeCount(ctx, t, limit, 0)
-		want := map[string]int64{"burst": 2, totalKey: 0}
+		// the releases delete the address's total counter (39b8b066f)
+		want := map[string]int64{"burst": 2}
 		if charges := connectQuicTestCharges(ctx, t, "127.0.0.1"); !maps.Equal(charges, want) {
 			t.Fatalf("charges after the listener closed = %v, want %v", charges, want)
 		}
