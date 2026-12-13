@@ -600,6 +600,13 @@ netstack, as the WireGuard rows' client does, and shares that netstack's packet,
 readiness diagnostics. Its link trace counts control, ack, data and keepalive envelopes, and
 its session state carries the server's `AUTH_FAILED`, `HALT` or `RESTART` when one ends it.
 
+**Before setting `tls13_cipher_suite`.** Production's `openvpn.yml` sets none, so its profiles
+carry no `tls-ciphersuites` line and the acceptance client's refusal of that line never fires.
+Setting `TLS_AES_256_GCM_SHA384` writes the line into every new profile, and the acceptance
+client refuses such a profile: Go's TLS 1.3 client cannot offer one suite alone, and a bridge
+that pins a suite refuses the one Go negotiates. The OpenVPN rows would then fail until the
+client can meet the pin.
+
 ## 10. Operations
 
 ### What to add
