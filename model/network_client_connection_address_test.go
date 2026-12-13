@@ -280,9 +280,10 @@ func TestIsIpNetworkExitOnlyForProviders(t *testing.T) {
 	})
 }
 
-// No closed connection keeps a row (owner, 2026-12-10): a disconnect, the
-// handler's reconcile and the reaper each leave none, nor the connection's
-// location, latency or speed.
+// No closed connection keeps a row (owner, 2026-12-10): a disconnect and the
+// handler's reconcile each leave none, and the connection's location, latency
+// and speed rows go at the closed-connection sweep's next pass (owner decision
+// 65, 2026-12-13); the reaper leaves none at all.
 func TestClosedConnectionLeavesNoRow(t *testing.T) {
 	useSyntheticIpDb(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -310,11 +311,22 @@ func TestClosedConnectionLeavesNoRow(t *testing.T) {
 				}
 			}
 		}
+		// the connection's row is gone, its dependents wait for the sweep
+		requireClosed := func(name string, connectionId server.Id) {
+			t.Helper()
+			connect.AssertEqual(t, connectionRowCountForTest(ctx, "network_client_connection", connectionId), 0)
+			for _, table := range []string{"network_client_location", "network_client_latency", "network_client_speed"} {
+				if count := connectionRowCountForTest(ctx, table, connectionId); count != 1 {
+					t.Fatalf("%s: %d rows of %s before the sweep, want 1", name, count, table)
+				}
+			}
+		}
 
 		// the transport's disconnect
 		clientId, connectionId := measuredConnection("192.0.2.40:1000")
+		disconnectedId := connectionId
 		connect.AssertEqual(t, DisconnectNetworkClient(ctx, connectionId), nil)
-		requireGone("disconnect", connectionId)
+		requireClosed("disconnect", connectionId)
 		if err := DisconnectNetworkClient(ctx, connectionId); err == nil {
 			t.Fatalf("a second disconnect of a closed connection succeeded")
 		}
@@ -327,7 +339,8 @@ func TestClosedConnectionLeavesNoRow(t *testing.T) {
 		retired, deferred := RetireNetworkClientHandlerConnection(ctx, handlerId, connectionId, server.NowUtc())
 		connect.AssertEqual(t, retired, true)
 		connect.AssertEqual(t, deferred, false)
-		requireGone("reconcile", connectionId)
+		requireClosed("reconcile", connectionId)
+		reconciledId := connectionId
 
 		// a closed row an earlier release left is gone at the reaper's next
 		// run, which passes its own time
@@ -343,5 +356,11 @@ func TestClosedConnectionLeavesNoRow(t *testing.T) {
 		now := server.NowUtc()
 		RemoveDisconnectedNetworkClients(ctx, now, now.Add(-NetworkClientReapAfterDeactivate), now.Add(-TopLevelClientIdleExpiration))
 		requireGone("reaper", connectionId)
+
+		// the sweep's pass takes what the disconnect and the reconcile left
+		sweep := SweepClosedConnectionDependents(ctx, ClosedConnectionDependentsCursor{}, DefaultClosedConnectionDependentsSweepSettings(), server.NowUtc)
+		connect.AssertEqual(t, sweep.PassDone, true)
+		requireGone("disconnect, after the sweep", disconnectedId)
+		requireGone("reconcile, after the sweep", reconciledId)
 	})
 }

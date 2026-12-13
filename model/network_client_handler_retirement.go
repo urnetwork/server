@@ -229,7 +229,7 @@ func retireNetworkClientHandlerPageInTx(ctx context.Context, tx server.PgTx, cli
 	if len(ownedAddresses) == 0 {
 		return
 	}
-	deleteClosedConnectionsInTx(ctx, tx, networkClientOrphanConnectionRetireSql, []any{ownedAddresses}, connectionIds)
+	deleteClosedConnectionsInTx(ctx, tx, networkClientOrphanConnectionRetireSql, []any{ownedAddresses})
 	providerWorkRetainSessionEventsInTx(ctx, tx, clientId)
 }
 
