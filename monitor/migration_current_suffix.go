@@ -1235,6 +1235,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the verify egress key of each scoring window, versioned by its
 		// position
 		[]snMainnetMigrationContract{verifyEgressEpochKeyMigrationContract()},
+		// the payout holds' record of their networks' extenders, versioned by
+		// its position
+		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
 		// the gated release's epoch keys, versioned by its position
 		[]snMainnetMigrationContract{extenderReleaseEpochKeyMigrationContract()},
 	))

@@ -12343,6 +12343,14 @@ var migrations = []any{
 	// egress_epoch_keys_from_epoch is set.
 	newSqlMigration(verifyEgressEpochKeyTableSql),
 
+	// The extender ids each payout hold's network had while the hold named it
+	// (st_payout_hold_extender_schema.go, owner decision 56, 2026-12-12): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked, read or rewritten, and the running
+	// release never reads it. Apply before deploying the taskworker and the
+	// api that use it.
+	newSqlMigration(stPayoutHoldExtenderSchemaSql),
+
 	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
 	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
 	// table of one random key for each release epoch, which names a device's

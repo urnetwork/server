@@ -24,11 +24,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the gated release's epoch keys, 1059
+// The real list: its last migration is the gated release's epoch keys, 1060
 // (extender_release_epoch_key_schema.go), a new table only the release that
-// reads it touches, so it takes no allowance; the unique exits' second key and
-// the verify egress keys, 1057 and 1058, and the provider records sweep's
-// three, 1054 to 1056, come before it (below). Before them is the provider
+// reads it touches, so it takes no allowance; the payout holds' extenders,
+// 1059, the unique exits' second key and the verify egress keys, 1057 and
+// 1058, and the provider records sweep's three, 1054 to 1056, come before it
+// (below). Before them is the provider
 // list's hourly transfer rollup, 1053 (provider_transfer_rollup_schema.go):
 // new empty tables the taskworker that ships with it fills and the api reads,
 // so it takes no allowance. Before it come the verification originals' 30-day
@@ -81,15 +82,18 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
 // allocator and sweeper read, the verify egress keys per scoring window,
 // 1058 (db_verify_egress_epoch_key_schema.go), which the trail sweep empties
-// whether or not the keys are switched on, and the gated release's epoch
-// keys, 1059 (extender_release_epoch_key_schema.go), which every gated
-// release and the taskworker's release sweep read and write. Binaries require
-// the full head 1059.
-// Pinned to this list: whoever appends migration 1060 updates this test, and
+// whether or not the keys are switched on. The payout holds' record of their
+// networks' extenders follows (owner decision 56, 2026-12-12), 1059
+// (st_payout_hold_extender_schema.go), which the taskworker writes and the
+// ledger build reads, and then the gated release's epoch keys, 1060
+// (extender_release_epoch_key_schema.go), which every gated release and the
+// taskworker's release sweep read and write. Binaries require the full head
+// 1060.
+// Pinned to this list: whoever appends migration 1061 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1059 || required != 1059 {
-		t.Fatalf("%d migrations require head %d, want 1059 requiring 1059", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1060 || required != 1060 {
+		t.Fatalf("%d migrations require head %d, want 1060 requiring 1060", count, required)
 	}
 }
 
