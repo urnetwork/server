@@ -12,6 +12,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -475,14 +476,17 @@ func TestSweepProxyExitsKeepsIdleStrictAndManualExits(t *testing.T) {
 	})
 }
 
-// The slot count every allocation, confirm and reopen makes reads the live
-// provider index, in a custom plan and in the generic plan a cached statement
-// can switch to: never a scan of the table, which keeps a day of released
+// The slot count every allocation, confirm and reopen makes reads the provider
+// indexes, the live one for pending and active pins and the held one for held
+// exits, in a custom plan and in the generic plan a cached statement can
+// switch to: never a scan of the table, which keeps a day of released
 // assignments. Here 20,000 released and 3,000 live assignments sit on 1,000
 // other providers, and the provider counted holds 3 confirmed pins, 2 pending
-// pins within their hold, 4 past it on hosted proxies, 1 device's own exit
-// and 2 held exits: 6 slots.
-func TestProxyExitSlotPinCountsReadTheLiveProviderIndex(t *testing.T) {
+// pins within their hold, 4 past it on hosted proxies, 1 device's own exit, a
+// strict proxy's confirmed exit held within the day, and 5 held exits that
+// keep no slot: an auto one, a manual one, a strict one held past the day, a
+// strict one never confirmed and one without a proxy row: 7 slots.
+func TestProxyExitSlotCountsReadTheProviderIndexes(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -490,6 +494,7 @@ func TestProxyExitSlotPinCountsReadTheLiveProviderIndex(t *testing.T) {
 		now := server.NowUtc()
 		settings := DefaultUniqueExitSettings()
 		provider := server.NewId()
+		var keptAssignmentId server.Id
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
 				INSERT INTO proxy_exit_assignment (assignment_id, network_id, proxy_client_id, provider_client_id, egress_key, state, assigned_at, released_at)
@@ -500,6 +505,13 @@ func TestProxyExitSlotPinCountsReadTheLiveProviderIndex(t *testing.T) {
 					$1::timestamp - n * interval '1 second',
 					CASE WHEN n <= 20000 THEN $1::timestamp END
 				FROM generate_series(1, 23000) n`, now))
+			// 20,000 other proxies' modes, two in a hundred strict
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO proxy_unique_exit (proxy_client_id, network_id, replace_mode, specs_json, state, create_time, update_time)
+				SELECT gen_random_uuid(), gen_random_uuid(),
+					CASE WHEN n % 50 = 0 THEN 'strict' WHEN n % 2 = 0 THEN 'manual' ELSE 'auto' END,
+					'[]', 'assigned', $1, $1
+				FROM generate_series(1, 20000) n`, now))
 			pin := func(state string, assignedAt time.Time, hosted bool) {
 				proxyClientId := server.NewId()
 				server.RaisePgResult(tx.Exec(ctx, `
@@ -511,6 +523,30 @@ func TestProxyExitSlotPinCountsReadTheLiveProviderIndex(t *testing.T) {
 						server.NewId(), proxyClientId, server.NewId()))
 				}
 			}
+			// a held exit of a hosted proxy in replaceMode, empty for one
+			// without a proxy row
+			held := func(replaceMode string, confirmed bool, failingSince time.Time) (assignmentId server.Id) {
+				assignmentId = server.NewId()
+				proxyClientId := server.NewId()
+				networkId := server.NewId()
+				var confirmedAt *time.Time
+				if confirmed {
+					confirmedAt = &failingSince
+				}
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO proxy_exit_assignment (assignment_id, network_id, proxy_client_id, provider_client_id, egress_key, state, assigned_at, confirmed_at, failing_since, failing_reason)
+					VALUES ($1, $2, $3, $4, $5, 'replacing', $6, $7, $8, 'offline')`,
+					assignmentId, networkId, proxyClientId, provider, proxyClientId.Bytes(), now.Add(-30*24*time.Hour).UTC(), confirmedAt, failingSince.UTC()))
+				if replaceMode != "" {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO proxy_unique_exit (proxy_client_id, network_id, replace_mode, specs_json, state, create_time, update_time)
+						VALUES ($1, $2, $3, '[]', 'replacing', $4, $4)`,
+						proxyClientId, networkId, replaceMode, now.UTC()))
+				}
+				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO proxy_device_config (proxy_id, client_id, instance_id, config_json) VALUES ($1, $2, $3, '{}')`,
+					server.NewId(), proxyClientId, server.NewId()))
+				return
+			}
 			for range 3 {
 				pin(proxyExitAssignmentActive, now.Add(-30*24*time.Hour), true)
 			}
@@ -521,47 +557,99 @@ func TestProxyExitSlotPinCountsReadTheLiveProviderIndex(t *testing.T) {
 				pin(proxyExitAssignmentPending, now.Add(-settings.PendingPinHold-time.Minute), true)
 			}
 			pin(proxyExitAssignmentPending, now.Add(-30*24*time.Hour), false)
-			for range 2 {
-				pin(proxyExitAssignmentReplacing, now, true)
-			}
+			keptAssignmentId = held(UniqueExitReplaceStrict, true, now.Add(-settings.StrictHeldReserve+time.Hour))
+			held(UniqueExitReplaceAuto, true, now.Add(-time.Hour))
+			held(UniqueExitReplaceManual, true, now.Add(-time.Hour))
+			held(UniqueExitReplaceStrict, true, now.Add(-settings.StrictHeldReserve-time.Hour))
+			held(UniqueExitReplaceStrict, false, now.Add(-time.Hour))
+			held("", true, now.Add(-time.Hour))
 		})
 		server.Db(ctx, func(conn server.PgConn) {
-			server.RaisePgResult(conn.Exec(ctx, `ANALYZE proxy_exit_assignment`))
-			connect.AssertEqual(t, proxyExitSlotPinCountsInConn(ctx, conn, []server.Id{provider}, server.Id{}, settings, now)[provider], 6)
+			server.RaisePgResult(conn.Exec(ctx, `ANALYZE proxy_exit_assignment, proxy_unique_exit`))
+			connect.AssertEqual(t, proxyExitSlotPinCountsInConn(ctx, conn, []server.Id{provider}, server.Id{}, settings, now)[provider], 7)
+			// a reserve that is not positive keeps nothing
+			noReserve := DefaultUniqueExitSettings()
+			noReserve.StrictHeldReserve = 0
+			connect.AssertEqual(t, proxyExitSlotPinCountsInConn(ctx, conn, []server.Id{provider}, server.Id{}, noReserve, now)[provider], 6)
+		})
+		// the count in a transaction is the same, and leaves out the exit
+		// asked to be
+		server.Tx(ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, proxyExitSlotPinCountInTx(ctx, tx, provider, server.Id{}, settings, now), 7)
+			connect.AssertEqual(t, proxyExitSlotPinCountInTx(ctx, tx, provider, keptAssignmentId, settings, now), 6)
+			connect.AssertEqual(t, proxyExitSlotPinCountInTx(ctx, tx, server.NewId(), server.Id{}, settings, now), 0)
 		})
 
-		heldSince := uniqueExitPendingPinHeldSince(settings, now).Format("2006-01-02 15:04:05")
+		heldSince := uniqueExitPendingPinHeldSince(settings, now).Format("2006-01-02 15:04:05.999999")
+		reservedSince := uniqueExitStrictHeldReservedSince(settings, now).Format("2006-01-02 15:04:05.999999")
 		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 			var raw []byte
 			server.Db(ctx, func(conn server.PgConn) {
 				defer func() {
 					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 					defer cancel()
-					_, _ = conn.Exec(cleanup, `DEALLOCATE slot_pins`)
+					_, _ = conn.Exec(cleanup, `DEALLOCATE slot_counts`)
 					_, _ = conn.Exec(cleanup, `RESET plan_cache_mode`)
 				}()
 				server.RaisePgResult(conn.Exec(ctx, `SET plan_cache_mode = `+mode))
-				server.RaisePgResult(conn.Exec(ctx, `
-					PREPARE slot_pins(uuid[], uuid, timestamp) AS
-					SELECT provider_client_id, count(*)
-					FROM proxy_exit_assignment
-					WHERE
-						provider_client_id = ANY($1) AND
-						assignment_id <> $2 AND
-				`+proxyExitSlotPinsSql("$3")+`
-					GROUP BY provider_client_id`))
-				execute := `EXECUTE slot_pins(ARRAY['` + provider.String() + `']::uuid[], '` + server.NewId().String() + `', '` + heldSince + `')`
+				server.RaisePgResult(conn.Exec(ctx, `PREPARE slot_counts(uuid[], uuid, timestamp, timestamp) AS `+proxyExitSlotCountsSql))
+				execute := `EXECUTE slot_counts(ARRAY['` + provider.String() + `']::uuid[], '` + server.NewId().String() + `', '` + heldSince + `', '` + reservedSince + `')`
 				server.Raise(conn.QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) `+execute, pgx.QueryExecModeSimpleProtocol).Scan(&raw))
 			})
 			indexes, _, scans := networkLiveExitPlan(raw)
-			if !indexes["proxy_exit_assignment_provider_client_id_live"] {
-				t.Fatalf("%s: the slot count read %v, want proxy_exit_assignment_provider_client_id_live", mode, scans)
+			for _, index := range []string{"proxy_exit_assignment_provider_client_id_live", "proxy_exit_assignment_provider_client_id_held"} {
+				if !indexes[index] {
+					t.Fatalf("%s: the slot count read %v, want %s", mode, scans, index)
+				}
 			}
 			for _, scan := range scans {
 				if strings.HasPrefix(scan, "Seq Scan") {
 					t.Fatalf("%s: the slot count scans the table: %v", mode, scans)
 				}
 			}
+			// a held exit's proxy mode is read by its key: never every proxy's
+			modeScans := testPlanScans(raw, "proxy_unique_exit")
+			if len(modeScans) == 0 {
+				t.Fatalf("%s: the slot count read no held exit's proxy mode", mode)
+			}
+			for _, scan := range modeScans {
+				if scan != "Index Scan proxy_unique_exit_pkey" {
+					t.Fatalf("%s: the slot count read the proxies' modes by %v, want proxy_unique_exit_pkey", mode, modeScans)
+				}
+			}
 		}
 	})
+}
+
+// The scans of relation in a plan of EXPLAIN (FORMAT JSON), each its node type
+// and index, sub plans included.
+func testPlanScans(raw []byte, relation string) (scans []string) {
+	var plans []struct{ Plan networkLiveExitPlanNode }
+	server.Raise(json.Unmarshal(raw, &plans))
+	var visit func(node networkLiveExitPlanNode)
+	visit = func(node networkLiveExitPlanNode) {
+		if node.Relation == relation {
+			scans = append(scans, strings.TrimSpace(node.NodeType+" "+node.Index))
+		}
+		for _, child := range node.Plans {
+			visit(child)
+		}
+	}
+	for _, plan := range plans {
+		visit(plan.Plan)
+	}
+	return
+}
+
+// Pure: a strict proxy's held confirmed exit keeps its slot for a day from
+// when it went down (owner decision, 2026-12-13: "Reserve for 24 h"), and a
+// reserve that is not positive keeps nothing.
+func TestUniqueExitStrictHeldReserveDefault(t *testing.T) {
+	settings := DefaultUniqueExitSettings()
+	connect.AssertEqual(t, settings.StrictHeldReserve, 24*time.Hour)
+	connect.AssertEqual(t, settings.StrictHeldReserve, testStrictHeldReserve)
+	now := server.NowUtc()
+	connect.AssertEqual(t, *uniqueExitStrictHeldReservedSince(settings, now), now.Add(-24*time.Hour))
+	settings.StrictHeldReserve = 0
+	connect.AssertEqual(t, uniqueExitStrictHeldReservedSince(settings, now) == nil, true)
 }

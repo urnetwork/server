@@ -12366,6 +12366,14 @@ var migrations = []any{
 	// the api and taskworker that read it; the database archive leaves its rows
 	// out.
 	newSqlMigration(extenderReleaseEpochKeySchemaSql),
+
+	// A provider's held unique-exit assignments (db_proxy_unique_exit_schema.go;
+	// owner, 2026-12-13: a held strict exit keeps its slot for a day): every
+	// count of a provider's slots reads its held exits through it. Online, with
+	// a recovery drop of an interrupted build, over a table of about 48 MB. The
+	// running release never reads it; apply it before deploying the api, proxy
+	// and taskworker whose slot counts do.
+	proxyExitAssignmentProviderHeldIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

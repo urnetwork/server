@@ -174,10 +174,11 @@ type ProxyExit struct {
 type UniqueExitSettings struct {
 	// live unique-exit pins one provider may carry across all networks: its
 	// slots. A confirmed (active) pin holds one, and so does a pending pin for
-	// PendingPinHold after it was assigned
+	// PendingPinHold after it was assigned, and a strict proxy's held
+	// confirmed exit for StrictHeldReserve after it went down
 	PinsPerProvider int
 	// how long a pending pin, which its device has not confirmed, holds one
-	// of its provider's slots (proxyExitSlotPinsSql). Past it the pin holds
+	// of its provider's slots (proxyExitSlotCountsSql). Past it the pin holds
 	// none, so proxies that never load their device cannot keep a scarce
 	// provider full; the pin stays the proxy's, and its device's first
 	// confirm takes a slot then if the provider has one, or loses the exit
@@ -194,6 +195,18 @@ type UniqueExitSettings struct {
 	// nothing confirms, holds its slot while it is pending. Non-positive: a
 	// pending pin always holds its slot
 	PendingPinHold time.Duration
+	// how long a strict proxy's confirmed exit, held while it is down
+	// (offline, unreachable, a bad verdict, a changed address, ...), keeps
+	// its slot on its provider, from when it went down (failing_since): other
+	// networks' draws cannot take the slot, so the same address reopens for
+	// the proxy when it answers again (owner decision, 2026-12-13: "Reserve
+	// for 24 h"). Past it the held exit takes no slot. It still reopens if its
+	// address answers while its provider has a slot free, which another
+	// network usually takes first, and otherwise stays held, with its failure
+	// as the reason, until the customer rotates it. A held exit that was never
+	// confirmed, and a held auto or manual exit, take no slot.
+	// Non-positive reserves nothing
+	StrictHeldReserve time.Duration
 	// an auto proxy that carried no traffic and had no connect for this long
 	// is idle: when its exit fails, the sweep parks it (holds its exit, with
 	// no pin and no draw) instead of pinning it a new exit, and the held lane
@@ -320,6 +333,7 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 	return &UniqueExitSettings{
 		PinsPerProvider:                      3,
 		PendingPinHold:                       15 * time.Minute,
+		StrictHeldReserve:                    24 * time.Hour,
 		IdleParkAfter:                        24 * time.Hour,
 		ReplacementGrace:                     120 * time.Second,
 		MaxReplacementsPerProxyPerHour:       6,
@@ -871,28 +885,62 @@ func networkLiveExitProviderIds(ctx context.Context, networkId server.Id) []serv
 	return clientIds
 }
 
-// The live pins that hold one of their provider's PinsPerProvider slots, as a
-// predicate on proxy_exit_assignment, with heldSince the placeholder of
-// uniqueExitPendingPinHeldSince: an active (confirmed) pin; a pending pin
-// assigned at or after heldSince; and a device's own pending exit
-// (client_unique_exit_model.go), which nothing confirms, known by having no
-// hosted device (no proxy_device_config row). A held (replacing) or released
-// exit holds none. The state list repeats the live provider index's
-// predicate, so the index serves every count; the hosted device is read by
-// its (client_id, instance_id) index, for pending pins past the hold only.
-func proxyExitSlotPinsSql(heldSince string) string {
-	return `
-		proxy_exit_assignment.state IN ('pending', 'active') AND (
-			proxy_exit_assignment.state = 'active' OR
-			` + heldSince + ` <= proxy_exit_assignment.assigned_at OR
-			NOT EXISTS (
-				SELECT 1
-				FROM proxy_device_config
-				WHERE proxy_device_config.client_id = proxy_exit_assignment.proxy_client_id
+// The slots each provider of $1 (uuid[]) has taken, by provider, leaving out
+// the assignment $2 (the zero id for none). A provider's PinsPerProvider
+// slots are taken by:
+//   - an active (confirmed) pin;
+//   - a pending pin assigned at or after $3 (uniqueExitPendingPinHeldSince);
+//   - a device's own pending exit (client_unique_exit_model.go), which nothing
+//     confirms, known by having no hosted device (no proxy_device_config row);
+//   - a strict proxy's held (replacing) exit that its device had confirmed,
+//     down (failing_since) at or after $4 (uniqueExitStrictHeldReservedSince):
+//     another network's draw cannot take the slot, so the same address reopens
+//     for the proxy (owner decision, 2026-12-13: "Reserve for 24 h").
+//
+// Any other held exit, and a released one, takes none. Each half is read by
+// the provider index whose predicate its states repeat: pending and active
+// pins by the live provider index, and held exits by the held provider index
+// (server db_proxy_unique_exit_schema.go), whose few rows per provider are
+// checked for their kind: the hosted device by its (client_id, instance_id)
+// index, for pending pins past the hold only, and the proxy's mode by its
+// primary key. The mode is a scalar subquery, which the planner never turns
+// into a join, so the plan holds whatever the proxies' statistics say: as an
+// EXISTS over a small proxy table, a generic plan read every proxy's mode to
+// find the strict ones and their exits.
+const proxyExitSlotCountsSql = `
+	SELECT provider_client_id, count(*)
+	FROM (
+		SELECT provider_client_id
+		FROM proxy_exit_assignment
+		WHERE
+			provider_client_id = ANY($1) AND
+			assignment_id <> $2 AND
+			state IN ('pending', 'active') AND (
+				state = 'active' OR
+				$3 <= assigned_at OR
+				NOT EXISTS (
+					SELECT 1
+					FROM proxy_device_config
+					WHERE proxy_device_config.client_id = proxy_exit_assignment.proxy_client_id
+				)
 			)
-		)
-	`
-}
+		UNION ALL
+		SELECT provider_client_id
+		FROM proxy_exit_assignment
+		WHERE
+			provider_client_id = ANY($1) AND
+			assignment_id <> $2 AND
+			state = 'replacing' AND
+			confirmed_at IS NOT NULL AND
+			$4 <= failing_since AND
+			(
+				SELECT proxy_unique_exit.replace_mode
+				FROM proxy_unique_exit
+				WHERE proxy_unique_exit.proxy_client_id = proxy_exit_assignment.proxy_client_id
+			) = 'strict'
+	) AS slots
+	GROUP BY provider_client_id
+`
 
 // The oldest assigned_at at which a pending pin still holds its slot at now:
 // PendingPinHold before now, or the zero time, before every pin, when the hold
@@ -904,9 +952,20 @@ func uniqueExitPendingPinHeldSince(settings *UniqueExitSettings, now time.Time) 
 	return now.UTC().Add(-settings.PendingPinHold)
 }
 
-// The slots each of providerClientIds has taken at now (proxyExitSlotPinsSql),
-// leaving out the assignment exceptAssignmentId, the zero id for none.
-// Providers without a pin are absent.
+// The oldest failing_since at which a strict proxy's held confirmed exit still
+// holds its slot at now: StrictHeldReserve before now. Nil when the reserve is
+// not positive: compared with NULL, no held exit holds a slot.
+func uniqueExitStrictHeldReservedSince(settings *UniqueExitSettings, now time.Time) *time.Time {
+	if settings.StrictHeldReserve <= 0 {
+		return nil
+	}
+	reservedSince := now.UTC().Add(-settings.StrictHeldReserve)
+	return &reservedSince
+}
+
+// The slots each of providerClientIds has taken at now
+// (proxyExitSlotCountsSql), leaving out the assignment exceptAssignmentId, the
+// zero id for none. Providers without a pin are absent.
 func proxyExitSlotPinCountsInConn(
 	ctx context.Context,
 	conn server.PgConn,
@@ -921,18 +980,11 @@ func proxyExitSlotPinCountsInConn(
 	}
 	result, err := conn.Query(
 		ctx,
-		`
-			SELECT provider_client_id, count(*)
-			FROM proxy_exit_assignment
-			WHERE
-				provider_client_id = ANY($1) AND
-				assignment_id <> $2 AND
-		`+proxyExitSlotPinsSql("$3")+`
-			GROUP BY provider_client_id
-		`,
+		proxyExitSlotCountsSql,
 		providerClientIds,
 		exceptAssignmentId,
 		uniqueExitPendingPinHeldSince(settings, now),
+		uniqueExitStrictHeldReservedSince(settings, now),
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
@@ -956,19 +1008,20 @@ func proxyExitSlotPinCountInTx(
 	settings *UniqueExitSettings,
 	now time.Time,
 ) (count int) {
-	server.Raise(tx.QueryRow(
+	result, err := tx.Query(
 		ctx,
-		`
-			SELECT count(*)
-			FROM proxy_exit_assignment
-			WHERE
-				provider_client_id = $1 AND
-				assignment_id <> $2 AND
-		`+proxyExitSlotPinsSql("$3"),
-		providerClientId,
+		proxyExitSlotCountsSql,
+		[]server.Id{providerClientId},
 		exceptAssignmentId,
 		uniqueExitPendingPinHeldSince(settings, now),
-	).Scan(&count))
+		uniqueExitStrictHeldReservedSince(settings, now),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var clientId server.Id
+			server.Raise(result.Scan(&clientId, &count))
+		}
+	})
 	return
 }
 
@@ -983,7 +1036,7 @@ type providerEgressKeyRow struct {
 
 // filterUniqueExitCandidates keeps, in the given order, the providers with a
 // fresh key the network does not hold, with a free slot under the pin cap
-// (proxyExitSlotPinsSql), either stable or not slot-like, and admitted by the
+// (proxyExitSlotCountsSql), either stable or not slot-like, and admitted by the
 // residential lock when exitClass asks for it.
 // The lock is read here whatever the source answered, so a source that
 // returns a hosting exit can never pin a residential-locked proxy to it; a
@@ -1274,7 +1327,7 @@ func tryLockUniqueExitProviderInTx(ctx context.Context, tx server.PgTx, provider
 
 // insertProxyExitAssignmentInTx pins proxyClientId to the first candidate it
 // can take. A candidate is lost to the pin cap (its provider has no free
-// slot, proxyExitSlotPinsSql), or to a concurrent allocation of its key, which
+// slot, proxyExitSlotCountsSql), or to a concurrent allocation of its key, which
 // the unique index refuses (ON CONFLICT DO NOTHING).
 func insertProxyExitAssignmentInTx(
 	ctx context.Context,
@@ -1780,7 +1833,7 @@ const (
 // claimProxyExitPinSlotInTx decides, for a confirm about to activate
 // assignment, whether the pin holds one of its provider's slots. An active
 // pin, and a pending pin within PendingPinHold, hold one already. A pending
-// pin past the hold holds none (proxyExitSlotPinsSql), so its first confirm
+// pin past the hold holds none (proxyExitSlotCountsSql), so its first confirm
 // takes one now if the provider has one free, under the provider's lock, which
 // every pin takes: an allocation cannot fill the slot between the count and
 // the activation. The lock is tried, never waited for.
@@ -2111,8 +2164,11 @@ func reactivateStrictProxyExit(ctx context.Context, held *proxyExitAssignment, e
 
 // reactivateStrictProxyExitInTx returns a held strict exit to active: its key
 // must still be free in the network and the provider must have a free slot
-// under its pin cap (proxyExitSlotPinsSql). The writers' locks are tried,
-// never waited for; a busy one leaves the exit held for the next confirm.
+// under its pin cap (proxyExitSlotCountsSql). The count leaves the exit itself
+// out: a confirmed exit held for under StrictHeldReserve keeps its own slot,
+// so other networks' pins cannot fill the provider meanwhile. The writers'
+// locks are tried, never waited for; a busy one leaves the exit held for the
+// next confirm.
 func reactivateStrictProxyExitInTx(ctx context.Context, tx server.PgTx, assignment *proxyExitAssignment, now time.Time) bool {
 	settings := GetUniqueExitSettings()
 	if !tryLockUniqueExitProviderInTx(ctx, tx, assignment.ProviderClientId) ||
@@ -2243,7 +2299,9 @@ func recentlyReleasedProviderIds(ctx context.Context, proxyClientId server.Id, s
 
 // holdProxyExit keeps the proxy pinned to its failing exit, in the replacing
 // state, with the reason the customer sees. The exit no longer holds the
-// network's key.
+// network's key, and takes no slot of its provider, except a strict proxy's
+// confirmed exit for StrictHeldReserve from when it went down
+// (proxyExitSlotCountsSql).
 func holdProxyExit(ctx context.Context, assignment *proxyExitAssignment, failingReason string, state string, stateReason string, now time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -2308,7 +2366,8 @@ func replaceProxyExit(
 		case UniqueExitReplaceStrict:
 			// held like manual, with the failure the customer needs to know:
 			// offline, unreachable, verdict, collision, exit_class or
-			// ip_changed
+			// ip_changed. A confirmed exit keeps its slot for
+			// StrictHeldReserve, for its same address to reopen on
 			holdProxyExit(ctx, current, reason, ProxyExitStateReplacing, reason, now)
 			return nil, false
 		}

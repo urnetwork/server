@@ -244,6 +244,8 @@ Before the change of 2026-12-04, every open strict device confirmed once a minut
 
 A read that fails leaves the exit held. The reads hold no database connection and no row. Before the fix of 2026-12-04, a held exit reopened whatever it was held for, except its class: an exit held for a bad verdict was open again 15 to 19 s later, until the next pass of the sweep.
 
+**A held exit keeps its slot for a day** (owner decision, 2026-12-13: "Reserve for 24 h"; HOSTED-PROXY-UNIQUE-EXIT.md §16). A confirmed exit that is held keeps its place among its provider's K pins for 24 hours from when it went down. No other network's draw can take that place, so the pin cap never stops the reopen. After the day the place is free. The exit still reopens if its address answers while the provider has room; otherwise it stays held, with its failure as the reason, until the proxy is rotated. Before this, other networks could fill the provider while the exit was down, and the same address then could not reopen.
+
 **A strict exit never takes a new address.**
 - A confirm that sees one marks it `ip_changed`.
 - A probe that sees one makes the sweeper hold it `ip_changed`.

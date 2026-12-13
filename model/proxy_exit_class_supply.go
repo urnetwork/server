@@ -201,10 +201,12 @@ func setUniqueExitSupplyClassGauge(ctx context.Context, now time.Time, settings 
 //   - a key stable across StableProbeCount probes, or a connection address
 //     that is not slot-like (filterUniqueExitCandidates).
 //
-// The slots are the pin cap's (proxyExitSlotPinsSql). What it cannot see is a
-// draw's own: its location's match (by connection, not egress, location), its
-// network's held keys and contract rule, and the pages a draw samples. So it
-// is the most a draw could find in a region, not what every draw finds.
+// The slots are the pin cap's (proxyExitSlotCountsSql), so the slot a held
+// strict exit keeps (UniqueExitSettings.StrictHeldReserve) is taken: a draw
+// cannot have it. What it cannot see is a draw's own: its location's match (by
+// connection, not egress, location), its network's held keys and contract
+// rule, and the pages a draw samples. So it is the most a draw could find in a
+// region, not what every draw finds.
 //
 // The decision reads each cohort provider's evidence window, as the provider
 // inspection does (InspectProviderEgress), and the lock admits a few thousand

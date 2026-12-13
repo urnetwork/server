@@ -1243,6 +1243,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},
 		// the gated release's epoch keys, versioned by its position
 		[]snMainnetMigrationContract{extenderReleaseEpochKeyMigrationContract()},
+		// a provider's held unique-exit assignments, built online, versioned by
+		// its position
+		[]snMainnetMigrationContract{proxyExitAssignmentProviderHeldIndexMigrationContract()},
 	))
 })
 
