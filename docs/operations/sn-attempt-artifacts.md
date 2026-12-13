@@ -100,7 +100,7 @@ only to the operator's api origins:
   reads.
 - **The sn economic monitor.** It reads the attempt objects behind the provider
   originals. Its policy's `provider_measurements` needs two keys (sn main, from
-  `099bdeaf`):
+  `2b5b2719`):
   - `attempt_operator_secret`, the path of a private file of the monitor's own
     (regular, one link, mode 0600 or narrower) holding the secret;
   - `attempt_operator_origins`, the api origins it goes to.
