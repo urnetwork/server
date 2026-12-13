@@ -92,6 +92,21 @@ type IpRateLimitLookupSettings struct {
 	Ipv6PrefixBits int
 }
 
+// Configures a sliding history of the distinct identities looked up under one
+// key that the caller owns and names (CheckRateLimitLookup), such as the
+// addresses one account names. It counts as IpRateLimitLookupSettings does,
+// each identity once per window, but by its key rather than by a caller's
+// network.
+type RateLimitLookupSettings struct {
+	// How long an identity stays counted after it was last looked up. At
+	// least a millisecond.
+	Lookback time.Duration
+	// The distinct identities the key may look up within Lookback. A lookup
+	// of one more is refused, and so is every lookup while the window holds
+	// more than this. Positive.
+	Limit int
+}
+
 // Reports the database state of a seedphrase account-creation check.
 type NetworkCreateIpRateLimitResult struct {
 	Count             int
@@ -542,7 +557,44 @@ func CheckIpRateLimitLookup(
 		return "", true, nil
 	}
 	redisKey = client.lookupRedisKey(settings)
+	allowed, returnErr = runRateLimitLookup(ctx, redisKey, identity, now, settings.Lookback, settings.Limit)
+	return redisKey, allowed, returnErr
+}
 
+// Records one lookup of an identity in the history at redisKey, a key the
+// caller owns and names, and reports whether it is within the history's budget
+// (RateLimitLookupSettings). It is the history CheckIpRateLimitLookup keeps
+// for a caller's network, kept for another owner, such as an account: the
+// identity must be a stable keyed hash, never the raw value; a repeat of an
+// identity already counted spends nothing more; a refused lookup is recorded
+// too; and nothing clears the history early. The key names no address, so no
+// exclusion applies.
+func CheckRateLimitLookup(
+	ctx context.Context,
+	redisKey string,
+	identity string,
+	now time.Time,
+	settings RateLimitLookupSettings,
+) (allowed bool, returnErr error) {
+	if redisKey == "" || settings.Lookback < time.Millisecond || settings.Limit <= 0 {
+		return false, fmt.Errorf("invalid rate-limit lookup settings")
+	}
+	if identity == "" {
+		return false, fmt.Errorf("a rate-limit lookup needs an identity")
+	}
+	return runRateLimitLookup(ctx, redisKey, identity, now, settings.Lookback, settings.Limit)
+}
+
+// The lookup history of CheckIpRateLimitLookup and CheckRateLimitLookup, after
+// their checks of the settings.
+func runRateLimitLookup(
+	ctx context.Context,
+	redisKey string,
+	identity string,
+	now time.Time,
+	lookback time.Duration,
+	limit int,
+) (allowed bool, returnErr error) {
 	var allowedInt int64
 	Redis(ctx, func(r RedisClient) {
 		// the attempt script's address history alone, with the identity as
@@ -557,16 +609,16 @@ func CheckIpRateLimitLookup(
 			1,
 			0,
 			now.UnixMilli(),
-			now.Add(settings.Lookback).UnixMilli(),
+			now.Add(lookback).UnixMilli(),
 			0,
 			identity,
-			settings.Limit+1,
+			limit+1,
 			0,
-			settings.Lookback.Milliseconds(),
+			lookback.Milliseconds(),
 			0,
 		).Int64()
 	})
-	return redisKey, allowedInt == 1, returnErr
+	return allowedInt == 1, returnErr
 }
 
 // Increments one caller-owned Redis counter unless its subnet is excluded.
