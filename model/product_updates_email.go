@@ -8,6 +8,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -181,21 +182,20 @@ const ProductUpdatesEmailMailableSql = `
 	)
 `
 
+// The network's newest consent ($1), live or ended.
+const productUpdatesEmailLatestSql = `
+	SELECT ` + productUpdatesEmailColumns + `
+	FROM network_product_updates_email
+	WHERE network_id = $1
+	ORDER BY consent_time DESC, consent_id
+	LIMIT 1
+`
+
 // GetLatestProductUpdatesEmail is the network's newest consent, live or
 // ended, or nil.
 func GetLatestProductUpdatesEmail(ctx context.Context, networkId server.Id) (row *ProductUpdatesEmail) {
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT `+productUpdatesEmailColumns+`
-				FROM network_product_updates_email
-				WHERE network_id = $1
-				ORDER BY consent_time DESC, consent_id
-				LIMIT 1
-			`,
-			networkId,
-		)
+		result, err := conn.Query(ctx, productUpdatesEmailLatestSql, networkId)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				row = scanProductUpdatesEmail(result)
@@ -203,6 +203,37 @@ func GetLatestProductUpdatesEmail(ctx context.Context, networkId server.Id) (row
 		})
 	})
 	return
+}
+
+// GetLatestProductUpdatesEmailInTx is GetLatestProductUpdatesEmail in the
+// caller's transaction.
+func GetLatestProductUpdatesEmailInTx(tx server.PgTx, ctx context.Context, networkId server.Id) (row *ProductUpdatesEmail) {
+	result, err := tx.Query(ctx, productUpdatesEmailLatestSql, networkId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			row = scanProductUpdatesEmail(result)
+		}
+	})
+	return
+}
+
+// LockNetworkProductUpdatesEmailInTx takes the lock of the network's
+// product-updates address until the caller's transaction ends, so the
+// network's changes of its address take turns and each reads the consent the
+// one before it recorded: two copies of one change sent together used to read
+// the consents before either recorded one, and both recorded theirs. That
+// takes read committed isolation: a repeatable read transaction keeps the
+// snapshot of its first statement, which precedes the wait.
+func LockNetworkProductUpdatesEmailInTx(tx server.PgTx, ctx context.Context, networkId server.Id) {
+	var isolation string
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT current_setting('transaction_isolation') FROM pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"product-updates-email/v1:"+networkId.String(),
+	).Scan(&isolation))
+	if isolation != "read committed" {
+		panic(fmt.Errorf("the product-updates address lock requires read committed isolation, not %s", isolation))
+	}
 }
 
 // GetProductUpdatesEmail is one consent, or nil.
@@ -388,21 +419,7 @@ func EndLiveProductUpdatesEmailInTx(tx server.PgTx, ctx context.Context, network
 // little and never under.
 func ProductUpdatesEmailSendsSince(ctx context.Context, networkId server.Id, email string, since time.Time) (networkSends int, addressSends int) {
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT
-					COALESCE(SUM(confirm_send_count) FILTER (WHERE network_id = $1), 0),
-					COALESCE(SUM(confirm_send_count) FILTER (WHERE lower(email) = lower($2)), 0)
-				FROM network_product_updates_email
-				WHERE
-					(network_id = $1 OR lower(email) = lower($2)) AND
-					$3 <= confirm_sent_time
-			`,
-			networkId,
-			email,
-			since,
-		)
+		result, err := conn.Query(ctx, productUpdatesEmailSendsSinceSql, networkId, email, since)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&networkSends, &addressSends))
@@ -411,6 +428,29 @@ func ProductUpdatesEmailSendsSince(ctx context.Context, networkId server.Id, ema
 	})
 	return
 }
+
+// ProductUpdatesEmailSendsSinceInTx is ProductUpdatesEmailSendsSince in the
+// caller's transaction.
+func ProductUpdatesEmailSendsSinceInTx(tx server.PgTx, ctx context.Context, networkId server.Id, email string, since time.Time) (networkSends int, addressSends int) {
+	result, err := tx.Query(ctx, productUpdatesEmailSendsSinceSql, networkId, email, since)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkSends, &addressSends))
+		}
+	})
+	return
+}
+
+// The confirmation emails of network $1 and of address $2 sent since $3.
+const productUpdatesEmailSendsSinceSql = `
+	SELECT
+		COALESCE(SUM(confirm_send_count) FILTER (WHERE network_id = $1), 0),
+		COALESCE(SUM(confirm_send_count) FILTER (WHERE lower(email) = lower($2)), 0)
+	FROM network_product_updates_email
+	WHERE
+		(network_id = $1 OR lower(email) = lower($2)) AND
+		$3 <= confirm_sent_time
+`
 
 // MarkProductUpdatesEmailConfirmSent records a confirmation email sent now
 // with the token whose hash is tokenHash: only its link confirms from now on.

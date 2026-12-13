@@ -279,6 +279,54 @@ func DefaultNetworkCreateSeedphraseSettings() *NetworkCreateSeedphraseSettings {
 	}
 }
 
+// A sign-up's work after its network committed: the audit, the name search,
+// the auth attempt's success, a wallet sign-up's wallet and the session's
+// token. It runs on a context the request's end does not cancel, bounded by
+// server.TxPostCommitTimeout, so a client that left, such as one whose
+// transport resent the sign-up on another route, does not cut it short. The
+// network is committed whatever that work does, so a step that fails is
+// logged and the sign-up is still answered with the network: failing it would
+// give its idempotency key back, and a retry would make a second network, or
+// be refused as one that exists. A failed mint leaves the answer without a
+// token; the sign-in the body names, or a seedphrase sign-up's phrase in the
+// answer, signs in to the network.
+type networkCreateCommitted struct {
+	networkId   server.Id
+	postSession *session.ClientSession
+}
+
+// The committed network's work, and the end of its context.
+func newNetworkCreateCommitted(clientSession *session.ClientSession, networkId server.Id) (*networkCreateCommitted, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(clientSession.Ctx), server.TxPostCommitTimeout)
+	postSession := *clientSession
+	postSession.Ctx = ctx
+	postSession.Cancel = cancel
+	return &networkCreateCommitted{
+		networkId:   networkId,
+		postSession: &postSession,
+	}, cancel
+}
+
+// Runs one step of the work, and logs its failure.
+func (self *networkCreateCommitted) run(step string, do func(postSession *session.ClientSession)) {
+	server.HandleError(func() {
+		do(self.postSession)
+	}, func(err error) {
+		glog.Errorf("[network]create %s: %s failed after the network committed: %s\n", self.networkId, step, err)
+	})
+}
+
+// The network's session token, nil when its mint failed.
+func (self *networkCreateCommitted) mint(byJwt *session.ByJwt) (byJwtSigned *string) {
+	self.run("the session's mint", func(postSession *session.ClientSession) {
+		signed, err := session.MintNetworkSession(postSession.Ctx, byJwt, "signup")
+		server.Raise(err)
+		byJwtSigned = &signed
+		postSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
+	})
+	return
+}
+
 func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
@@ -343,7 +391,11 @@ func networkCreateWithSeedphraseSettings(
 		validatedNetworkName := resultNetworkCreate.NetworkName
 
 		if resultNetworkCreate.Created {
-			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+			})
 
 			// Pro only with a gift code redeemed at sign-up
 			isPro := resultNetworkCreate.IsPro
@@ -354,15 +406,10 @@ func networkCreateWithSeedphraseSettings(
 				false,
 				isPro,
 			)
-			byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-			if mintErr != nil {
-				return nil, mintErr
-			}
-			clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 			result := &NetworkCreateResult{
 				Seedphrase: &resultNetworkCreate.Seedphrase,
 				Network: &NetworkCreateResultNetwork{
-					ByJwt:       &byJwtSigned,
+					ByJwt:       committed.mint(byJwt),
 					NetworkName: validatedNetworkName,
 					NetworkId:   resultNetworkCreate.NetworkId,
 					IsPro:       resultNetworkCreate.IsPro,
@@ -517,12 +564,19 @@ func networkCreateWithSeedphraseSettings(
 		)
 
 		if resultNetworkCreate.Created {
-			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
-
-			networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+			})
+			committed.run("the name search", func(postSession *session.ClientSession) {
+				networkNameSearch().Add(postSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+			})
 
 			if testAuthPolicy.BypassVerification {
-				SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+				committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+					SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+				})
 
 				byJwt := session.NewByJwt(
 					resultNetworkCreate.NetworkId,
@@ -531,14 +585,9 @@ func networkCreateWithSeedphraseSettings(
 					false,
 					resultNetworkCreate.IsPro,
 				)
-				byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-				if mintErr != nil {
-					return nil, mintErr
-				}
-				clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 				return &NetworkCreateResult{
 					Network: &NetworkCreateResultNetwork{
-						ByJwt:       &byJwtSigned,
+						ByJwt:       committed.mint(byJwt),
 						NetworkName: validatedNetworkName,
 						NetworkId:   resultNetworkCreate.NetworkId,
 						IsPro:       resultNetworkCreate.IsPro,
@@ -598,11 +647,17 @@ func networkCreateWithSeedphraseSettings(
 			)
 
 			if resultNetworkCreate.Created {
-				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
-
-				networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
-
-				SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+				committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+				defer endCommitted()
+				committed.run("the audit", func(postSession *session.ClientSession) {
+					auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+				})
+				committed.run("the name search", func(postSession *session.ClientSession) {
+					networkNameSearch().Add(postSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+				})
+				committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+					SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+				})
 
 				guestMode := false
 
@@ -614,14 +669,9 @@ func networkCreateWithSeedphraseSettings(
 					guestMode, // false
 					resultNetworkCreate.IsPro,
 				)
-				byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-				if mintErr != nil {
-					return nil, mintErr
-				}
-				clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 				result := &NetworkCreateResult{
 					Network: &NetworkCreateResultNetwork{
-						ByJwt:       &byJwtSigned,
+						ByJwt:       committed.mint(byJwt),
 						NetworkName: networkCreate.NetworkName,
 						NetworkId:   resultNetworkCreate.NetworkId,
 						IsPro:       resultNetworkCreate.IsPro,
@@ -735,31 +785,38 @@ func networkCreateWithSeedphraseSettings(
 		}
 
 		if networkCreateResult.Created {
-
-			auditNetworkCreate(networkCreate, networkCreateResult.NetworkId, clientSession)
-
-			networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, networkCreateResult.NetworkId, 0)
-
-			SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, networkCreateResult.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, networkCreateResult.NetworkId, postSession)
+			})
+			committed.run("the name search", func(postSession *session.ClientSession) {
+				networkNameSearch().Add(postSession.Ctx, validatedNetworkName, networkCreateResult.NetworkId, 0)
+			})
+			committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+				SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+			})
 
 			// the sign-in wallet of a Solana or Polygon sign-up is the
 			// network's first wallet
 			if networkCreate.WalletAuth.Blockchain == SOL.String() || networkCreate.WalletAuth.Blockchain == MATIC.String() {
-				walletId := CreateAccountWalletExternal(
-					clientSession,
-					&CreateAccountWalletExternalArgs{
-						NetworkId:        networkCreateResult.NetworkId,
-						Blockchain:       networkCreate.WalletAuth.Blockchain,
-						WalletAddress:    networkCreate.WalletAuth.PublicKey,
-						DefaultTokenType: "USDC",
-					},
-				)
-				// USDC provider payouts ended (owner decisions 2026-11-12 and
-				// 2026-11-13), so the wallet is recorded and never becomes
-				// the payout wallet
-				if walletId == nil {
-					glog.Errorf("[net]could not create the sign-in wallet for network %s\n", networkCreateResult.NetworkId)
-				}
+				committed.run("the sign-in wallet", func(postSession *session.ClientSession) {
+					walletId := CreateAccountWalletExternal(
+						postSession,
+						&CreateAccountWalletExternalArgs{
+							NetworkId:        networkCreateResult.NetworkId,
+							Blockchain:       networkCreate.WalletAuth.Blockchain,
+							WalletAddress:    networkCreate.WalletAuth.PublicKey,
+							DefaultTokenType: "USDC",
+						},
+					)
+					// USDC provider payouts ended (owner decisions 2026-11-12 and
+					// 2026-11-13), so the wallet is recorded and never becomes
+					// the payout wallet
+					if walletId == nil {
+						glog.Errorf("[net]could not create the sign-in wallet for network %s\n", networkCreateResult.NetworkId)
+					}
+				})
 			}
 
 			isGuest := false
@@ -772,14 +829,9 @@ func networkCreateWithSeedphraseSettings(
 				isGuest,
 				networkCreateResult.IsPro,
 			)
-			byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-			if mintErr != nil {
-				return nil, mintErr
-			}
-			clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 			result := &NetworkCreateResult{
 				Network: &NetworkCreateResultNetwork{
-					ByJwt:       &byJwtSigned,
+					ByJwt:       committed.mint(byJwt),
 					NetworkName: networkCreate.NetworkName,
 					NetworkId:   networkCreateResult.NetworkId,
 					IsPro:       networkCreateResult.IsPro,
