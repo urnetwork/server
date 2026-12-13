@@ -53,6 +53,8 @@ func TestEmailChangeRefusesAFloodedDomain(t *testing.T) {
 		}
 
 		settings := DefaultEmailChangeSettings()
+		clientSession := emailChangeTestSession(ctx)
+		defer clientSession.Cancel()
 		networkId, userId, currentUserAuth := emailChangeTestNetwork(t, ctx)
 		currentDomain, ok := userAuthCodeDomain(currentUserAuth)
 		if !ok {
@@ -75,7 +77,7 @@ func TestEmailChangeRefusesAFloodedDomain(t *testing.T) {
 		currentDomainCountBefore := currentDomainCount()
 
 		newUserAuth := fmt.Sprintf("changed-%s@catchall.example", emailClaimTestId())
-		start, err := StartEmailChange(ctx, settings, userId, networkId, newUserAuth)
+		start, err := StartEmailChange(clientSession, settings, userId, networkId, newUserAuth)
 		if err == nil {
 			t.Fatalf("the change to an address at the flooded domain was started (codes to %s and %s): %+v", start.CurrentEmail, start.NewEmail, start)
 		}
@@ -98,7 +100,7 @@ func TestEmailChangeRefusesAFloodedDomain(t *testing.T) {
 		}
 
 		clock.advance(time.Hour)
-		start, err = StartEmailChange(ctx, settings, userId, networkId, newUserAuth)
+		start, err = StartEmailChange(clientSession, settings, userId, networkId, newUserAuth)
 		if err != nil || start.NewEmail != newUserAuth || start.CurrentEmail != currentUserAuth {
 			t.Fatalf("the next hour's change: %+v %v", start, err)
 		}

@@ -1230,6 +1230,14 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Top 200 claim's members without a prefix hash, versioned by its
 		// position
 		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
+		// the unique exits' second key, versioned by its position
+		[]snMainnetMigrationContract{proxyUniqueExitEgressKeyAltMigrationContract()},
+		// the verify egress key of each scoring window, versioned by its
+		// position
+		[]snMainnetMigrationContract{verifyEgressEpochKeyMigrationContract()},
+		// the payout holds' record of their networks' extenders, versioned by
+		// its position
+		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
 		// registration v2's head columns and guards, which supersede the key
 		// history floor at 7 days, versioned by its position
 		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},

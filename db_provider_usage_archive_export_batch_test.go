@@ -1,16 +1,19 @@
 // The usage archive export's batches (usagearchive/export_batch.go): each
 // batch of a week is read in a transaction of its own, the export holds no
 // transaction between batches, pauses after a slow batch, and stops at its
-// deadline, leaving no file. These run against PostgreSQL.
+// deadline, leaving no file; and each batch's statements read the batch from
+// the key's index, not the rest of the week. These run against PostgreSQL.
 package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,7 +154,7 @@ func TestProviderUsageArchiveExportHoldsNoSnapshotBetweenBatches(t *testing.T) {
 		MaintenanceDb(ctx, func(conn PgConn) {
 			err = conn.QueryRow(
 				ctx,
-				fmt.Sprintf(`SELECT min(close_time)::text, max(close_time)::text, (SELECT contract_id::text FROM public.%[1]s ORDER BY contract_id LIMIT 1), (SELECT contract_id::text FROM public.%[1]s ORDER BY contract_id DESC LIMIT 1) FROM public.%[1]s`, quoteIdentifier(leaf)),
+				fmt.Sprintf(`SELECT min(close_time)::text, max(close_time)::text, (SELECT contract_id::text AS first_contract_id FROM public.%[1]s ORDER BY contract_id LIMIT 1), (SELECT contract_id::text AS last_contract_id FROM public.%[1]s ORDER BY contract_id DESC LIMIT 1) FROM public.%[1]s`, quoteIdentifier(leaf)),
 			).Scan(&minClose, &maxClose, &minId, &maxId)
 		})
 		connect.AssertEqual(t, err, nil)
@@ -320,5 +323,121 @@ func TestProviderUsageArchiveDropDigestReadsInBatches(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, rows, int64(7))
 		connect.AssertEqual(t, read.rows, int64(6))
+	})
+}
+
+// One node of a plan as EXPLAIN (ANALYZE, FORMAT JSON) prints it, with the
+// nodes under it.
+type testPlanNode struct {
+	NodeType           string         `json:"Node Type"`
+	ParentRelationship string         `json:"Parent Relationship"`
+	RelationName       string         `json:"Relation Name"`
+	SortKey            []string       `json:"Sort Key"`
+	ActualRows         float64        `json:"Actual Rows"`
+	ActualLoops        float64        `json:"Actual Loops"`
+	Plans              []testPlanNode `json:"Plans"`
+}
+
+// Visits the node and every node under it, depth first, with whether the
+// node runs inside an InitPlan.
+func (self testPlanNode) walk(initPlan bool, visit func(node testPlanNode, initPlan bool)) {
+	initPlan = initPlan || self.ParentRelationship == "InitPlan"
+	visit(self, initPlan)
+	for _, child := range self.Plans {
+		child.walk(initPlan, visit)
+	}
+}
+
+// The root cause of the export that read 2M rows in 126 s on 2026-12-02 and
+// left every later run unable to finish a week: BatchNextSql selected
+// contract_id::text, an output column that keeps the name contract_id, and a
+// bare ORDER BY name binds to an output column before an input column. So
+// ORDER BY contract_id sorted by the text, which no index gives, and each
+// batch's boundary scanned and sorted the whole rest of the week: on Main a
+// parallel scan of 203M to 525M rows at a planner cost of 9.2M to 23.4M,
+// where the key's index costs 56k. The batch's figures sorted the batch's
+// rows twice the same way for its first and last id, and the drop fence's
+// digest reads its batches' bounds with the same statement. Over the six rows
+// of a week, the boundary two rows on reads the three rows up to it from the
+// key's index, each end of the batch's figures reads one row, and no plan
+// sorts.
+func TestProviderUsageArchiveBatchStatementsReadOnlyTheBatch(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		leaf := testExportBatchWeek(t, ctx)
+		week := providerUsageArchivePartitionFamily.RangeAt(NowUtc().Add(-20 * testArchiveWeek))
+		lower, upper := ContractIdFloor(week.Lower).String(), ContractIdFloor(week.Upper).String()
+		table := "public." + quoteIdentifier(leaf)
+		var err error
+		MaintenanceDb(ctx, func(conn PgConn) {
+			_, err = conn.Exec(ctx, "ANALYZE "+table)
+		})
+		connect.AssertEqual(t, err, nil)
+		// runs the statement under EXPLAIN ANALYZE where the plan alone
+		// decides: with no sequential, bitmap or parallel scan, the key's index
+		// is the one way to the leaf's rows, and a statement that wants them in
+		// another order than the index's must sort them
+		explain := func(sql string, args ...any) testPlanNode {
+			var output []byte
+			var explainErr error
+			MaintenanceDb(ctx, func(conn PgConn) {
+				tx, err := conn.Begin(ctx)
+				if err != nil {
+					explainErr = err
+					return
+				}
+				defer tx.Rollback(ctx)
+				for _, setting := range []string{
+					`SET LOCAL enable_seqscan = off`,
+					`SET LOCAL enable_bitmapscan = off`,
+					`SET LOCAL max_parallel_workers_per_gather = 0`,
+					`SET LOCAL jit = off`,
+				} {
+					if _, err := tx.Exec(ctx, setting); err != nil {
+						explainErr = err
+						return
+					}
+				}
+				explainErr = tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&output)
+			})
+			connect.AssertEqual(t, explainErr, nil)
+			var explained []struct {
+				Plan testPlanNode `json:"Plan"`
+			}
+			connect.AssertEqual(t, json.Unmarshal(output, &explained), nil)
+			connect.AssertEqual(t, len(explained), 1)
+			return explained[0].Plan
+		}
+
+		// the boundary of a batch of two rows from the week's lower bound
+		scans := 0
+		explain(usagearchive.BatchNextSql(table, lower), 2).walk(false, func(node testPlanNode, initPlan bool) {
+			if strings.Contains(node.NodeType, "Sort") {
+				t.Errorf("the batch boundary sorts the week's rows by %v", node.SortKey)
+			}
+			if node.RelationName == leaf {
+				scans++
+				if read := node.ActualRows * node.ActualLoops; 3 < read {
+					t.Errorf("the batch boundary's %s read %v rows of the week, not the 3 up to the boundary", node.NodeType, read)
+				}
+			}
+		})
+		connect.AssertEqual(t, scans, 1)
+
+		// the figures of a batch of the whole week: the aggregate reads the
+		// batch's rows, and each end of the batch one row
+		ends := 0
+		explain(usagearchive.StatsRangeSql(table, lower, upper)).walk(false, func(node testPlanNode, initPlan bool) {
+			if strings.Contains(node.NodeType, "Sort") {
+				t.Errorf("the batch's figures sort the batch's rows by %v", node.SortKey)
+			}
+			if node.RelationName == leaf && initPlan {
+				ends++
+				if read := node.ActualRows * node.ActualLoops; 1 < read {
+					t.Errorf("the batch's figures read %v rows of the week for one end of the batch", read)
+				}
+			}
+		})
+		connect.AssertEqual(t, ends, 2)
 	})
 }

@@ -19,7 +19,10 @@ package model
 //     out of the measurement zone and has the issuance chain revoke them;
 //   - its row becomes a key-only stub: the identity key, the revocation time
 //     and the record time stay, every other column goes back to its default,
-//     and the network and the client become NetworkExtenderRetiredId.
+//     and the network and the client become NetworkExtenderRetiredId;
+//   - when a payout hold names the network, its extender ids are recorded for
+//     the hold first (KeepHeldExtenders, owner decision 56), as the stubs
+//     will name no network.
 //
 // The extender's software may still run, and keeps posting activations. The
 // key stays registered so that no network can claim it: an activation stores
@@ -154,6 +157,11 @@ func retireDeletedNetworkExtendersInTx(
 	})
 	if len(extenderIds) == 0 {
 		return false
+	}
+	// a payout hold on the network keeps these ids, as the stubs will not
+	// name it
+	if settings.KeepHeldExtenders != nil {
+		settings.KeepHeldExtenders(ctx, tx, networkId, extenderIds)
 	}
 
 	for _, extenderId := range extenderIds {

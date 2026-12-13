@@ -1235,6 +1235,7 @@ const clearExpiredProviderEgressKeysSql = `
 	UPDATE provider_egress_location
 	SET
 		egress_key = NULL,
+		egress_key_alt = NULL,
 		egress_key_observed_at = NULL,
 		egress_key_stable_count = 0,
 		egress_class = DEFAULT,

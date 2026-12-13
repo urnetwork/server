@@ -137,11 +137,13 @@ func TestUniqueExitShareWithoutARateWritesAtOnce(t *testing.T) {
 }
 
 type testUniqueExitSource struct {
-	mutex     sync.Mutex
-	exit      *model.ProxyExitForDevice
-	confirms  [][]byte
-	failings  []string
-	confirmed []server.Id
+	mutex    sync.Mutex
+	exit     *model.ProxyExitForDevice
+	confirms [][]byte
+	// every key of each confirm, the primary first
+	confirmKeys [][][]byte
+	failings    []string
+	confirmed   []server.Id
 	// what a confirm answers; empty answers match
 	outcome string
 }
@@ -156,10 +158,11 @@ func (self *testUniqueExitSource) GetProxyExitForDevice(ctx context.Context, pro
 	return &exit
 }
 
-func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string {
+func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	self.confirms = append(self.confirms, observedKey)
+	self.confirms = append(self.confirms, observedKeys[0])
+	self.confirmKeys = append(self.confirmKeys, observedKeys)
 	self.confirmed = append(self.confirmed, assignmentId)
 	if self.outcome != "" {
 		return self.outcome

@@ -6,7 +6,10 @@
 // A row without an expire time is the proxy's current peer. One with an expire
 // time is the peer of the config before it, which goes on working until then;
 // its sealed secret is null when that config had none. The secret is sealed
-// (model/network_client_proxy_wg_secret.go) and no private key is kept.
+// (model/network_client_proxy_wg_secret.go) and no private key is kept. The row
+// of such a replaced peer, with its sealed secret and its address, is deleted
+// at the first hourly sweep after its expire time (model
+// RemoveExpiredProxyWgPeers).
 //
 // The rows go with their proxy_client row, by the foreign key, so every path
 // that removes a proxy, of this release or the one before it, removes them.

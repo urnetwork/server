@@ -1,5 +1,6 @@
-// The public typed endpoint streams exact immutable attempt bytes. Upload
-// authorization and complete validator-policy replay are separate boundaries.
+// The typed endpoint streams exact immutable attempt bytes to its readers
+// (admitSnAttemptArtifactReader). Upload authorization and complete
+// validator-policy replay are separate boundaries.
 package handlers
 
 import (
@@ -35,6 +36,9 @@ var snAttemptReaderSlots = make(chan struct{}, maximumSnAttemptReaders)
 
 // The same route is used by the production API and sim-testnet module runner.
 func SnAttemptArtifact(w http.ResponseWriter, r *http.Request) {
+	if !admitSnAttemptArtifactReader(snAttemptArtifactReadGet, snAttemptArtifactReadsSignIn(), w, r) {
+		return
+	}
 	serveSnAttemptArtifact(w, r, server.LoadBlobStore, startifact.AttemptObjectBounds{
 		MetadataBytes: maximumSnAttemptMetadataBytes,
 		RecordBytes:   maximumSnAttemptRecordBytes,
@@ -45,8 +49,12 @@ func SnAttemptArtifact(w http.ResponseWriter, r *http.Request) {
 // The same route's head: the stored object's typed content and exact length
 // at its content address, with no body, and the upload encodings this api
 // takes. An uploader asks for it before repeating an upload whose
-// acknowledgement it lost, instead of reading the whole object.
+// acknowledgement it lost, instead of reading the whole object. The same
+// readers as the route's GET.
 func SnAttemptArtifactHead(w http.ResponseWriter, r *http.Request) {
+	if !admitSnAttemptArtifactReader(snAttemptArtifactReadHead, snAttemptArtifactReadsSignIn(), w, r) {
+		return
+	}
 	serveSnAttemptArtifactHead(w, r, server.LoadBlobStore, startifact.AttemptObjectBounds{
 		MetadataBytes: maximumSnAttemptMetadataBytes,
 		RecordBytes:   maximumSnAttemptRecordBytes,
@@ -112,7 +120,7 @@ func serveSnAttemptArtifactHead(w http.ResponseWriter, r *http.Request, loadStor
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", `"`+contentHash+`"`)
-	w.Header().Set("Cache-Control", "public, immutable, max-age=31536000, no-transform")
+	w.Header().Set("Cache-Control", "private, no-store, no-transform")
 	w.Header().Set("Content-Length", strconv.FormatUint(size, 10))
 	w.WriteHeader(http.StatusOK)
 }
@@ -182,7 +190,7 @@ func serveSnAttemptArtifactWithReporter(w http.ResponseWriter, r *http.Request, 
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", `"`+contentHash+`"`)
-	w.Header().Set("Cache-Control", "public, immutable, max-age=31536000, no-transform")
+	w.Header().Set("Cache-Control", "private, no-store, no-transform")
 	started := time.Now()
 	count, err := startifact.ReadAttemptObjectTo(ctx, store, bounds, kind, contentHash, w)
 	if err == nil {
@@ -191,6 +199,16 @@ func serveSnAttemptArtifactWithReporter(w http.ResponseWriter, r *http.Request, 
 	// A reader may stop an immutable download after its owning operation ends.
 	// Preserve every independent deadline, storage, integrity or write failure.
 	canceled := snAttemptArtifactClientCanceled(ctx, err)
+	if count == 0 && !canceled && server.IsBlobNotFound(err) {
+		// an object never stored, or deleted after its retention, is a
+		// definitive absence, as the head answers it, not a storage failure
+		// a reader would retry (owner decision 55, 2026-12-12); nothing may
+		// cache it, since the object may be stored later
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "Artifact not found.", http.StatusNotFound)
+		return
+	}
 	if !canceled {
 		report(ctx, kind, contentHash, count, time.Since(started), err)
 	}

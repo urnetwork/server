@@ -145,6 +145,10 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
 		work.ScheduleRetryHeldProxyExits(clientSession, tx)
+		// the replaced OpenVPN profiles and WireGuard peers past their
+		// expire_time (hourly)
+		work.ScheduleRemoveExpiredProxyOpenVpnProfiles(clientSession, tx)
+		work.ScheduleRemoveExpiredProxyWgPeers(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
 		// registration v2's re-issue and v1 purge, idle while st.yml keeps
 		// them off (controller/st_client_key_registration_v2.go)
@@ -529,6 +533,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RetryHeldProxyExits,
 			work.RetryHeldProxyExitsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyOpenVpnProfiles,
+			work.RemoveExpiredProxyOpenVpnProfilesPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyWgPeers,
+			work.RemoveExpiredProxyWgPeersPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,

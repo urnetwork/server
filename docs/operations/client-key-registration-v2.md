@@ -52,7 +52,7 @@ On testnet, the keys are `testnet-client-key-registration-v2-from-epoch` and
    `registration=v2`.
 3. **Every admitted validator runs the sn release.** A validator without it
    fails its key observations of every client on v2.
-4. **Server release with migration 1057.** It is safe at any time, because the
+4. **Server release with migration 1060.** It is safe at any time, because the
    epoch key is unset. The migration adds two nullable columns to
    `st_client_key_head` and replaces the head and history guards. The release
    requires it, so migrate first, as for any release.

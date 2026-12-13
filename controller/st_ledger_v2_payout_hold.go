@@ -13,11 +13,17 @@ package controller
 // network that has a coldkey pays the hold's pay_to instead. Its usage and
 // head flag do not move, and a row without a coldkey stays without one, so
 // the hold never pays a row that would not be paid. The network's extender
-// census rows, found by their extender records' network, pay pay_to the same
-// way. Nothing else changes: the total usage, the allocation walk and every
-// other row are as before, so the root is tight and audits as any other, and
-// every other coldkey's share is the same. The retained wallet resolutions
-// keep what the consent chains selected. Recorded rows are fixed inputs
+// census rows pay pay_to the same way, matched by extender id (owner decision
+// 56, 2026-12-12, "Holds match extender ids"): the network's extenders now,
+// and every one it had while a hold named it, which the settlement turn
+// records (StLedgerV2KeepPayoutHoldExtenders) and the account deletion
+// records before it stubs them (StPayoutHoldKeepDeletedNetworkExtendersInTx),
+// as a stub names no network (model/st_payout_hold_extender.go). A deleted
+// account's extenders so stay in its hold. Nothing else changes: the total
+// usage, the allocation walk and every other row are as before, so the root
+// is tight and audits as any other, and every other coldkey's share is the
+// same. The retained wallet resolutions keep what the consent chains
+// selected. Recorded rows are fixed inputs
 // (VERSION2-FINAL.md §6.4), so a later root lists the held rows again
 // whatever the block then says, and a hold must be configured before the
 // first root that covers its epoch is built.
@@ -52,6 +58,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 	"unicode"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -153,6 +161,28 @@ func (self *stPayoutHolds) at(networkId server.Id, epoch uint64) *StPayoutHold {
 		return nil
 	}
 	return self.byKey[stPayoutHoldKey{networkId: networkId, epoch: epoch}]
+}
+
+// The networks held in epoch, in network order.
+func (self *stPayoutHolds) networks(epoch uint64) []server.Id {
+	networkIds := []server.Id{}
+	for _, hold := range self.list() {
+		if hold.Epoch == epoch {
+			networkIds = append(networkIds, hold.NetworkId)
+		}
+	}
+	return networkIds
+}
+
+// The networks a hold names in any epoch, in network order.
+func (self *stPayoutHolds) heldNetworks() []server.Id {
+	networkIds := []server.Id{}
+	for _, hold := range self.list() {
+		if len(networkIds) == 0 || networkIds[len(networkIds)-1] != hold.NetworkId {
+			networkIds = append(networkIds, hold.NetworkId)
+		}
+	}
+	return networkIds
 }
 
 // The holds in network then epoch order.
@@ -336,8 +366,8 @@ func stLedgerV2HoldRows(epoch uint64, holds *stPayoutHolds, networkIds map[serve
 }
 
 // A copy of an epoch's extender census in which every row of a client with a
-// row whose extender record extenderNetworkIds places in a network held for
-// the epoch, and that has a coldkey, names the hold's pay_to. Flags, units and
+// row whose extender id extenderNetworkIds places in a network held for the
+// epoch, and that has a coldkey, names the hold's pay_to. Flags, units and
 // every other row are unchanged, and a client's rows still name one coldkey
 // (ledger.CheckCensusRows). A client with rows in two held networks that pay
 // different coldkeys is refused. With no hold naming the epoch the census is
@@ -382,9 +412,10 @@ func stLedgerV2HoldCensusRows(epoch uint64, holds *stPayoutHolds, extenderNetwor
 }
 
 // Applies cfg's payout holds to an epoch's captured census as
-// stLedgerV2HoldCensusRows does, reading the network of each listed
-// extender record only when a hold names the epoch. A refused payout_holds
-// block refuses the census.
+// stLedgerV2HoldCensusRows does, with the extender ids of each network held in
+// the epoch, recorded while a hold named it or its now, read only when a hold
+// names the epoch (model.GetStPayoutHoldExtenderNetworks). A refused
+// payout_holds block refuses the census.
 func stLedgerV2HoldCensus(ctx context.Context, cfg *StConfig, epoch uint64, census []ledger.CensusRow) ([]ledger.CensusRow, error) {
 	holds, err := stLedgerV2PayoutHolds(cfg)
 	if err != nil {
@@ -393,11 +424,7 @@ func stLedgerV2HoldCensus(ctx context.Context, cfg *StConfig, epoch uint64, cens
 	if !holds.covers(epoch) {
 		return census, nil
 	}
-	extenderIds := make([]server.Id, len(census))
-	for i := range census {
-		extenderIds[i] = server.Id(census[i].ExtenderID)
-	}
-	held, tallies, err := stLedgerV2HoldCensusRows(epoch, holds, model.GetStExtenderNetworkIds(ctx, extenderIds), census)
+	held, tallies, err := stLedgerV2HoldCensusRows(epoch, holds, model.GetStPayoutHoldExtenderNetworks(ctx, holds.networks(epoch)), census)
 	if err != nil {
 		return nil, err
 	}
@@ -468,4 +495,72 @@ func stLedgerV2ObservePayoutHolds(cfg *StConfig) {
 	for _, hold := range list {
 		glog.Warningf("[st]v2 payout hold configured: network %s epoch %d pays %s instead of its selected wallet (%s)\n", hold.NetworkId, hold.Epoch, hold.PayToSs58(), hold.Reason)
 	}
+}
+
+// How often the settlement turn records the held networks' extenders: the
+// turn runs every few seconds, and the account deletion records a held
+// network's extenders itself before it stubs them.
+const stPayoutHoldExtendersKeepInterval = 5 * time.Minute
+
+// When this process last recorded the held networks' extenders, in unix
+// nanoseconds.
+var stPayoutHoldExtendersKeptAt atomic.Int64
+
+// StLedgerV2KeepPayoutHoldExtenders is the settlement turn's record of the
+// held networks' extenders (owner decision 56), at most once every
+// stPayoutHoldExtendersKeepInterval in this process: each network st.yml's
+// payout_holds names has its extenders recorded and every recorded one marked
+// held now, so a hold placed or extended records them from the next turn and
+// keeps them while it lasts. A network no hold names for
+// model.StPayoutHoldExtenderRetention loses its record. A refused block
+// records and removes nothing, and is returned.
+func StLedgerV2KeepPayoutHoldExtenders(ctx context.Context) error {
+	now := server.NowUtc()
+	if keptAt := stPayoutHoldExtendersKeptAt.Load(); keptAt != 0 && now.Sub(time.Unix(0, keptAt)) < stPayoutHoldExtendersKeepInterval {
+		return nil
+	}
+	cfg := stConfig()
+	if cfg == nil {
+		return nil
+	}
+	if err := stLedgerV2KeepPayoutHoldExtenders(ctx, cfg, now); err != nil {
+		return err
+	}
+	stPayoutHoldExtendersKeptAt.Store(now.UnixNano())
+	return nil
+}
+
+func stLedgerV2KeepPayoutHoldExtenders(ctx context.Context, cfg *StConfig, now time.Time) error {
+	holds, err := stLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		return err
+	}
+	recorded, removed := model.KeepStPayoutHoldExtenders(ctx, holds.heldNetworks(), now)
+	if 0 < recorded || 0 < removed {
+		glog.Infof("[st]v2 payout holds: recorded %d extenders of held networks, removed %d of networks no longer held\n", recorded, removed)
+	}
+	return nil
+}
+
+// StPayoutHoldKeepDeletedNetworkExtendersInTx is the account deletion's record
+// of a held network's extenders (model.DeletedNetworkCleanupSettings
+// KeepHeldExtenders), in the transaction that stubs them: when st.yml's
+// payout_holds names the network in any epoch, the hold keeps matching their
+// census rows by these ids once the stubs name no network (owner decision
+// 56). Without settlement configured there is no hold. A refused block cannot
+// tell which networks are held, so it refuses the run, which is retried,
+// rather than stub extenders a hold may name.
+func StPayoutHoldKeepDeletedNetworkExtendersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, extenderIds []server.Id) {
+	cfg := stConfig()
+	if cfg == nil {
+		return
+	}
+	holds, err := stLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		panic(err)
+	}
+	if !slices.Contains(holds.heldNetworks(), networkId) {
+		return
+	}
+	model.KeepStPayoutHoldExtendersInTx(ctx, tx, networkId, extenderIds, server.NowUtc())
 }

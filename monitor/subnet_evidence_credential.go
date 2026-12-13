@@ -41,6 +41,18 @@ func subnetCorrectnessSettingsWithEvidenceSecret(settings *SubnetCorrectnessSett
 	return settings
 }
 
+// Attaches the evidence secret to present replay settings, for the anchored
+// attempt payloads the api answers only to the operator's monitor and admitted
+// validators once its reads close (owner decision 51, 2026-12-12). Absent
+// settings stay absent.
+func subnetReplaySettingsWithEvidenceSecret(settings *SubnetReplaySettings, loadSecret func() string) *SubnetReplaySettings {
+	if settings == nil {
+		return nil
+	}
+	settings.EvidenceSecret = loadSecret()
+	return settings
+}
+
 // Reads one verification evidence index at an enrolled origin with the
 // operator secret. Without a secret nothing is sent, and the read is unknown
 // with its own reason; a refusal of the secret has another.

@@ -492,3 +492,30 @@ func TestExcludedIpRateLimitLookupDoesNotTouchRedis(t *testing.T) {
 		t.Errorf("empty identity: allowed=%t err=%v, want refused with an error", allowed, err)
 	}
 }
+
+// A lookup history under a caller's own key refuses settings that would count
+// nothing, or count everyone under no key, before it opens Redis, as the ip
+// history does. Running outside a test environment is deliberate: a check
+// that reached Redis would fail here rather than pass.
+func TestRateLimitLookupRefusesInvalidSettingsWithoutRedis(t *testing.T) {
+	settings := RateLimitLookupSettings{
+		Lookback: time.Minute,
+		Limit:    1,
+	}
+	for _, invalid := range []RateLimitLookupSettings{
+		{Lookback: 0, Limit: 1},
+		{Lookback: time.Microsecond, Limit: 1},
+		{Lookback: time.Minute, Limit: 0},
+		{Lookback: time.Minute, Limit: -1},
+	} {
+		if allowed, err := CheckRateLimitLookup(context.Background(), "ip_ratelimit_test.{lookup_owner}", "identity", NowUtc(), invalid); err == nil || allowed {
+			t.Errorf("settings %+v: allowed=%t err=%v, want refused with an error", invalid, allowed, err)
+		}
+	}
+	if allowed, err := CheckRateLimitLookup(context.Background(), "", "identity", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty key: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
+	if allowed, err := CheckRateLimitLookup(context.Background(), "ip_ratelimit_test.{lookup_owner}", "", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty identity: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
+}

@@ -12325,6 +12325,32 @@ var migrations = []any{
 	// retention does from two days after this migration.
 	newSqlMigration(snFleetAutoPrefixSql),
 
+	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
+	// model/proxy_unique_exit_model.go; provider sweep Q5):
+	// provider_egress_location.egress_key_alt, a probe's address under a
+	// cutover's second secret. Nullable with no default, added only when
+	// absent, under a two-second lock bound; no row is rewritten. Apply
+	// before deploying the api, taskworker and proxy that read and write it.
+	newSqlMigration(proxyUniqueExitEgressKeyAltColumnSql),
+
+	// The egress hash key of each scoring window
+	// (db_verify_egress_epoch_key_schema.go,
+	// model/verify_egress_epoch_key_model.go; provider sweep Q5): a new
+	// UNLOGGED table, created only when absent; nothing existing is locked or
+	// rewritten. Apply before deploying the api, connect and taskworker that
+	// read it: the taskworker's trail sweep deletes from it whatever
+	// verify.yml says, and every reader stays off it until
+	// egress_epoch_keys_from_epoch is set.
+	newSqlMigration(verifyEgressEpochKeyTableSql),
+
+	// The extender ids each payout hold's network had while the hold named it
+	// (st_payout_hold_extender_schema.go, owner decision 56, 2026-12-12): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked, read or rewritten, and the running
+	// release never reads it. Apply before deploying the taskworker and the
+	// api that use it.
+	newSqlMigration(stPayoutHoldExtenderSchemaSql),
+
 	// Registration v2 (db_client_key_registration_v2.go): two nullable
 	// columns on st_client_key_head, a catalog change under a five-second lock
 	// bound, and the head and history guards replaced. Nothing existing is
