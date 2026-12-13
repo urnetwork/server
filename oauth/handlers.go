@@ -110,6 +110,10 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
+		// the network an exact resend must come from to be answered with
+		// the exchange's answer (code_replay.go); unknown on an error, which
+		// answers no resend
+		clientAddress, _ := session.ResolveClientAddress(r)
 		response, err := ExchangeCode(r.Context(), &ExchangeCodeArgs{
 			Code:                r.PostFormValue("code"),
 			ClientId:            clientId,
@@ -117,6 +121,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 			CodeVerifier:        r.PostFormValue("code_verifier"),
 			Resource:            r.PostFormValue("resource"),
 			ClientAuthenticated: client.Confidential,
+			ClientAddress:       clientAddress,
 		})
 		if err != nil {
 			writeGrantError(w, err)

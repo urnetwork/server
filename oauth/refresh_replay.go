@@ -46,7 +46,12 @@ package oauth
 // The answer is kept in Redis for the window. When Redis is unavailable no
 // answer is kept or found, and a resend revokes the grant, as before. A resend
 // that meets the rotation still in flight (committed, answer not yet kept)
-// waits for the answer up to PendingWaitTimeout, then revokes, as before.
+// waits for the answer up to PendingWaitTimeout, then revokes, as before. The
+// rotation writes its successor and signs its tokens before it commits
+// (Refresh), so once it commits only keeping the answer is left, which runs
+// on a context the request's end does not cancel: a client that hangs up
+// after the commit finds the answer when it resends, and one that hangs up
+// before it finds its token still usable.
 
 import (
 	"context"
@@ -80,8 +85,8 @@ type RefreshReplaySettings struct {
 	ReplayWindow time.Duration
 	// How long a resend that finds its token rotated, and the rotation's
 	// answer not kept yet, waits for the rotation in flight to keep it, which
-	// it does once its successor is written and its tokens signed.
-	// Non-positive reads once.
+	// it does once the rotation, with its successor and its signed tokens,
+	// commits. Non-positive reads once.
 	PendingWaitTimeout time.Duration
 	// The first wait between a waiting resend's reads of the answer. It
 	// doubles per read up to PendingPollMaxInterval.
@@ -98,8 +103,8 @@ func DefaultRefreshReplaySettings() *RefreshReplaySettings {
 		// a lost answer is resent, with margin; an hour is what an access
 		// token lives
 		ReplayWindow: 60 * time.Second,
-		// the rotation's work after its commit is one insert and signing its
-		// tokens
+		// the rotation's only work after its commit is keeping its answer,
+		// one Redis write bounded by StoreTimeout
 		PendingWaitTimeout:     5 * time.Second,
 		PendingPollInterval:    10 * time.Millisecond,
 		PendingPollMaxInterval: 200 * time.Millisecond,

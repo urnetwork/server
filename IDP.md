@@ -139,7 +139,35 @@ with no database read, which keeps the stateless MCP hot path free of a lookup.
 Refresh tokens **rotate**: each use issues a new one and retires the old. Reuse
 of a retired token is treated as theft — the entire token family is revoked.
 This is the OAuth 2.1 recommendation for public clients, which Claude Desktop
-and the CLI are.
+and the CLI are. A rotation writes the successor and signs its tokens in the
+transaction that retires the old token, so a refresh that fails, or whose
+client hangs up, before it commits leaves the old token usable, and one that
+commits keeps its answer for the client's exact resend.
+
+An authorization code is **single use**: a second presentation is refused with
+`invalid_grant`. The one exception is an exact resend of the exchange that
+redeemed it, as a client sends when the answer was lost: the same client,
+redirect URI, resource and PKCE verifier, from the same /29 (IPv4) or /56
+(IPv6) network, within 60 seconds, while the account's credentials are
+unchanged and the refresh token in the answer is unused. That resend gets the
+first answer again, the same tokens, never new ones (`oauth/code_replay.go`).
+A code minted without a PKCE challenge is never answered twice. The tokens are
+issued in the transaction that redeems the code, so an exchange that fails
+before it commits leaves the code redeemable.
+
+A code used twice **revokes** what it issued (RFC 6749 §4.1.2): a second
+presentation that proves what the first proved (the same client, redirect URI
+and resource, and the PKCE verifier, or for a code minted without a challenge
+the confidential client's secret) but is not an exact resend revokes the
+refresh token family the exchange issued, so the first answer's refresh token
+and its successors stop working. The exact-resend check comes first, so an
+exact resend is never revoked. A presentation that does not prove as much,
+such as a code taken without its verifier, is refused and revokes nothing. The
+code records its family in `oauth_authorization_code.refresh_family_id`; a
+code whose exchange issued no refresh token has nothing to revoke. While the
+store of kept answers cannot be read, whether a presentation is the client's
+exact resend is unknown, so one that proves the verifier is refused and
+revokes nothing.
 
 ID tokens are addressed to the client and are never presented to a resource
 server. They carry `at_hash` binding them to the access token issued alongside
@@ -320,6 +348,13 @@ settled before the first token is issued.
   it, so clients can defend against mix-up attacks.
 - **CIMD fetching is SSRF-exposed** (§8) and hardened accordingly.
 - **Refresh reuse is treated as theft** — the family is revoked.
+- **A code is single use** — only an exact resend of the exchange that
+  redeemed it, which proves the same PKCE verifier from the same network within
+  a minute, is answered, and with the tokens already issued (§4). Any other
+  presentation that proves the verifier revokes the grant the code issued. A
+  code taken without its verifier is refused and revokes nothing; the answer
+  kept for the resend is sealed under the code and the verifier, which no store
+  keeps.
 - **Consent is never silently granted** to a client that has not been approved
   for the requested scopes.
 - **A client's name proves nothing** — a DCR or CIMD client names itself, so

@@ -1238,6 +1238,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the payout holds' record of their networks' extenders, versioned by
 		// its position
 		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
+		// an authorization code's refresh family, versioned by its position
+		[]snMainnetMigrationContract{oauthCodeRefreshFamilyMigrationContract()},
 	))
 })
 

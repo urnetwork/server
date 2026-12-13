@@ -7,9 +7,10 @@ import (
 )
 
 // The idempotency merge (289d12cfc) registered three counters with no panel,
-// which turned TestInternalDashboardsCoverEveryApplicationMetric red on main.
-// Each one is read on its own service's internal dashboard, broken out by the
-// label that says what its record did, so a retry storm, a store outage or a
+// which turned TestInternalDashboardsCoverEveryApplicationMetric red on main;
+// the code exchange's replay (oauth/code_replay.go) added a fourth. Each one
+// is read on its own service's internal dashboard, broken out by the label
+// that says what its record did, so a retry storm, a store outage or a
 // refused replay shows where an operator of that service looks.
 func TestIdempotencyCountersAreReadByWhatTheirRecordDid(t *testing.T) {
 	for _, c := range []struct {
@@ -19,6 +20,7 @@ func TestIdempotencyCountersAreReadByWhatTheirRecordDid(t *testing.T) {
 	}{
 		{"api.json", "urnetwork_http_idempotency_requests_total", "sum by (route, store, result) ("},
 		{"api.json", "urnetwork_oauth_refresh_replays_total", "sum by (service, outcome) ("},
+		{"api.json", "urnetwork_oauth_code_replays_total", "sum by (service, outcome) ("},
 		{"connect.json", "urnetwork_connect_contract_create_requests_total", "sum by (service, result) ("},
 	} {
 		dashboard := readTestDashboard(t, c.dashboard)
