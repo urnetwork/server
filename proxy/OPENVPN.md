@@ -277,7 +277,7 @@ Clients, as surveyed and tested:
   (`server/model/network_client_proxy_openvpn_model.go:192`). That includes
   `key_exchange`, so no file can seem to choose what is locked.
 - **One command makes the trust:** `bringyourctl proxy openvpn-keygen`
-  (`server/bringyourctl/main.go:2782`) prints both files. It makes:
+  (`server/bringyourctl/main.go:2793`) prints both files. It makes:
   - an ECDSA P-256 CA for 20 years (`proxy/openvpn_profile.go:214`);
   - a server certificate named `urnetwork-openvpn`, with the server-auth usage, for 5
     years (`proxy/openvpn_profile.go:239`);
@@ -364,7 +364,7 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
   14 days (`server/model/proxy_feature_use_model.go:58`,
   `server/model/proxy_feature_use_model.go:69`).
 - **The list names it.** `/network/proxies` lists `openvpn_proxy` in the `pro_features` of
-  a proxy used in that window (`server/model/network_client_model.go:2629`).
+  a proxy used in that window (`server/model/network_client_model.go:2854`).
 - **The sdk counts it** beside SOCKS and WireGuard for the apps' and ur.io's notice
   (`sdk/pro_features_status.go:118`, `sdk/pro_features_status.go:140`), and the notice's
   words name OpenVPN in every locale (localizations `keys/pro_features_stopped.yaml` and
@@ -435,7 +435,7 @@ expires:
     profile early if it is still live (`server/model/network_client_proxy_openvpn_model.go:637`);
   - a revoked profile's row at once (`server/model/network_client_proxy_openvpn_model.go:742`);
   - every row with its proxy, through the cascade; the account deletion's table list names
-    it (`server/model/network_deletion_cleanup.go:379`).
+    it (`server/model/network_deletion_cleanup.go:402`).
 - **Not kept:** no client address, no location, no traffic and no connection times. The
   client's private key and tls-crypt-v2 key are kept nowhere. A keyed new-profile request's
   answer, which holds them, is kept sealed for 5 minutes and then discarded (section 2).
@@ -511,12 +511,12 @@ goes at the sweep's next hourly run (section 6).
 | server | `server/proxy/openvpn_server.go` | The bridge on a proxy host: start (`:124`), the plan check (`:231`), use marks (`:252`), deliveries and views (`:294`, `:325`, `:340`), removal (`:377`, `:402`), the capability (`:440`), metrics (`:43`, `:464`), the device (`:498`) |
 | server | `server/proxy/proxy_client_removed.go` | The removal holders (`:172`, `:180`) |
 | server | `model/network_client_proxy_openvpn_model.go` | Settings (`:48`), the vault (`:153`, `:183`, `:225`, `:975`), the capability (`:288`, `:301`), create with a proxy (`:357`), new (`:535`), revoke (`:718`), the sweep of expired profiles (`:783`), what hosts read (`:828`, `:864`, `:914`), the list (`:926`) |
-| server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:150`, `taskworker/workload_profile.go:155`, `model/retention_metrics.go:47` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
-| server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2586`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
+| server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:150`, `taskworker/workload_profile.go:155`, `model/retention_metrics.go:51` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
+| server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2811`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
 | server | `api/api.go:232`, `api/route_authz.go:174`, `api/route_idempotency.go:223`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
-| server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12246` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:48`); binaries require the full head 1049 (`db_runtime_migration_test.go`) |
+| server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12266` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:48`); binaries require the full head of the list, 1058 since main's later migrations (`db_runtime_migration_test.go`) |
 | server | `monitor/migration_proxy_client_openvpn_profile.go`, `monitor/migration_current_suffix.go:1213` | The migration's monitor contract: the table, its columns, keys and both indexes, last in the current suffix |
-| server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2782` | The proxy command's wiring; the trust's keygen |
+| server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2793` | The proxy command's wiring; the trust's keygen |
 | server | `grafana/dashboards/proxy.json`, `grafana/dashboards/api.json` | The dashboards (section 10) |
 | connect | `api/bringyour.yml` | The spec: the routes, objects and fields (section 2) |
 | sdk | `pro_features_status.go`, `js/src/utils/pro_features.ts`, `js/test/pro_features_vectors.json`, `js/src/generated/` | The Pro features notice counts `openvpn_proxy`; the client generated from the spec |
@@ -602,9 +602,9 @@ go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
 
 1. Land the vault files and the new services.yml version.
 2. Render the proxy units (`create-units`). Each block gains only `8085:<ext>:<internal>`.
-3. Migrate the database to 1049, which adds the new, empty table. Deploy the proxy image.
-   The bridge stays off on a block without the port, so this is safe before the next
-   steps.
+3. Migrate the database to the release's head (1049 or later), which adds the new, empty
+   table. Deploy the proxy image. The bridge stays off on a block without the port, so
+   this is safe before the next steps.
 4. One edge at a time: converge it without restarting its services, then restart its proxy
    blocks one at a time, and check the units. Restarting them all at once has queued
    hundreds of clients.
