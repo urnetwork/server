@@ -1114,6 +1114,10 @@ func TestUpdateClientLocationReliabilitiesExcludesOrphanHandler(t *testing.T) {
 // The disconnected fallback exists to retain a first location sample for
 // historical scoring; it must not advertise that client as currently live for
 // the one update cycle before the normal missing-row pass corrects it.
+//
+// The fallback reads closed connection rows, which only an earlier release
+// leaves: a disconnect deletes its row since 02a12749d (owner, 2026-12-10). So
+// the closed row here is marked closed as such a release left it.
 func TestUpdateClientLocationReliabilitiesKeepsDisconnectedFallbackDisconnected(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1134,8 +1138,14 @@ func TestUpdateClientLocationReliabilitiesKeepsDisconnectedFallbackDisconnected(
 		connect.AssertEqual(t, err, nil)
 		err = SetConnectionLocation(ctx, connectionId, location.LocationId, &ConnectionLocationScores{})
 		connect.AssertEqual(t, err, nil)
-		err = DisconnectNetworkClient(ctx, connectionId)
-		connect.AssertEqual(t, err, nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_client_connection SET connected = false, disconnect_time = $2 WHERE connection_id = $1`,
+				connectionId,
+				server.NowUtc().Add(-time.Minute),
+			))
+		})
 
 		now := server.NowUtc()
 		UpdateClientLocationReliabilities(ctx, now.Add(-time.Hour), now.Add(time.Second))
