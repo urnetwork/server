@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/netip"
 	"strings"
 	"time"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -182,13 +185,29 @@ func CreateProxyWgConfig(
 	return result, nil
 }
 
-// CreateProxyOpenVpnProfile makes a hosted proxy a new OpenVPN profile
-// (model.CreateProxyOpenVpnProfile).
+// The download commits with its rotation. A refusal must also still own its
+// claim, since a repeat could have taken it over and issued a profile.
 func CreateProxyOpenVpnProfile(
 	args *model.ProxyOpenVpnProfileArgs,
 	clientSession *session.ClientSession,
 ) (*model.ProxyOpenVpnProfileResult, error) {
-	return model.CreateProxyOpenVpnProfile(args, clientSession, model.DefaultProxyOpenVpnSettings())
+	ctx := clientSession.Ctx
+	settings := model.DefaultProxyOpenVpnSettings()
+	if _, keyed := router.IdempotencyProviderKey(ctx); !keyed {
+		return model.CreateProxyOpenVpnProfile(args, clientSession, settings)
+	}
+	record := func(tx server.PgTx, result *model.ProxyOpenVpnProfileResult) {
+		body, err := json.Marshal(result)
+		server.Raise(err)
+		if !router.IdempotencyRecordInTx(ctx, tx, http.StatusOK, body) {
+			server.Raise(errors.New("another request took over the OpenVPN profile's idempotency key"))
+		}
+	}
+	result, err := model.CreateProxyOpenVpnProfileWithRecord(args, clientSession, settings, record)
+	if err == nil && result.Error != nil {
+		server.Tx(ctx, func(tx server.PgTx) { record(tx, result) })
+	}
+	return result, err
 }
 
 // ConnectNetworkClient records a legacy, family-agnostic connection (intent
