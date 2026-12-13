@@ -543,3 +543,17 @@ Past the hold, an unconfirmed pin stays its proxy's but holds no slot. Its devic
 - Only confirmed `strict` exits keep a slot. A `strict` exit that was never confirmed, and held `manual` and `auto` exits (parked ones too), take none, as before.
 
 **Reads.** The live provider index covers only pending and active pins, so the held half of the count reads a new partial index, `proxy_exit_assignment_provider_client_id_held` on `(provider_client_id) WHERE state = 'replacing'`. It is built online, with a recovery drop, and must be migrated before the deploy. The proxy's mode is read per held row by its primary key: a scalar subquery, which the planner never turns into a join.
+
+## 17. Unlocked draws prefer non-residential exits (2026-12-13)
+
+**What went wrong.** On Main, on 2026-12-13, every pin on the full reachable US residential providers belonged to an unlocked unique-exit proxy, one with no `exit_class`. An unlocked draw is class-blind, and find-providers2 ranks residential natives first. So unlocked proxies took the few exits that residential-locked proxies can use, and thousands of other unique exits stayed free.
+
+**The rule (owner decision, 2026-12-13: "Prefer non-residential").** An unlocked draw (`drawUniqueExitCandidates` with no `exitClass`) reads the residential lock over the candidates it kept, and ranks the exits the lock admits after every other one. Within each group the order is as before: stable keys first, then find-providers2's rank.
+- It takes a residential exit only when fewer non-residential exits qualify than it wants: none is drawn, or the others are at the pin cap or already the network's.
+- find-providers2's first page can be all residential, so the draw keeps drawing, up to `CandidateDraws`, until it has as many non-residential exits as it wants.
+- A failed read of the lock leaves that page in the order it was drawn.
+- A residential-locked draw is unchanged.
+
+Every unique exit draws through this one function, so the rule covers every path: creates, rotates, the sweep's replacements, a parked proxy's move as its device loads (`AllocateParkedProxyExit`, in the proxy process), and a device's own exits (§14). The order now also holds when a draw fails partway; until now that path returned its candidates unsorted.
+
+**Cost.** An unlocked draw reads the lock once per page, over the candidates it kept: two primary-key lookups each. Where the first page holds too few non-residential exits, it also makes up to two more find-providers2 calls.

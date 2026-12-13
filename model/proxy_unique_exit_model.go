@@ -781,12 +781,25 @@ type uniqueExitCandidate struct {
 	CountryCode             string
 	EstimatedBytesPerSecond int64
 	Stable                  bool
+	// the residential lock admits the provider: read for an unlocked draw
+	// only, which takes such an exit last (drawUniqueExitCandidates)
+	Residential bool
 }
 
 // drawUniqueExitCandidates returns up to want providers, in order of
 // preference, whose egress key the network does not hold, each with a distinct
-// key, and each of exitClass when one is given. Stable keys come first, then
-// find-providers2's rank.
+// key, and each of exitClass when one is given.
+//
+// An unlocked draw (no exitClass) takes the exits the residential lock admits
+// last, so they stay for the residential-locked proxies, which can take no
+// other (owner decision, 2026-12-13: "Prefer non-residential"). It draws on,
+// up to CandidateDraws, until it has want other exits, since find-providers2
+// ranks residential natives first, and it returns a residential exit only
+// when fewer than want others qualify. A failed read of the lock leaves the
+// batch's exits as drawn, unranked by class. A locked draw is unchanged.
+//
+// Then stable keys come first, then find-providers2's rank. The order holds
+// on every return, a draw's error included: the caller uses what was drawn.
 func drawUniqueExitCandidates(
 	ctx context.Context,
 	clientSession *session.ClientSession,
@@ -817,11 +830,16 @@ func drawUniqueExitCandidates(
 
 	source := getUniqueExitCandidateSource()
 	candidates := []*uniqueExitCandidate{}
+	// the candidates the draw prefers: all of a locked draw's, and an unlocked
+	// draw's that are not residential
+	preferredCount := 0
 	seenKeys := map[string]bool{}
-	for draw := 0; draw < settings.CandidateDraws && len(candidates) < want; draw += 1 {
+	var drawErr error
+	for draw := 0; draw < settings.CandidateDraws && preferredCount < want; draw += 1 {
 		providers, err := source(clientSession, specs, excludeList, settings.CandidateCount, exitClass)
 		if err != nil {
-			return candidates, err
+			drawErr = err
+			break
 		}
 		if len(providers) == 0 {
 			break
@@ -837,22 +855,42 @@ func drawUniqueExitCandidates(
 		if len(fresh) == 0 {
 			break
 		}
-		for _, candidate := range filterUniqueExitCandidates(ctx, networkId, fresh, exitClass, settings, now) {
+		batch := filterUniqueExitCandidates(ctx, networkId, fresh, exitClass, settings, now)
+		if exitClass == "" && 0 < len(batch) {
+			clientIds := make([]server.Id, 0, len(batch))
+			for _, candidate := range batch {
+				clientIds = append(clientIds, candidate.ProviderClientId)
+			}
+			if residential, err := ResidentialExitClientIds(ctx, clientIds, now); err == nil {
+				for _, candidate := range batch {
+					candidate.Residential = residential[candidate.ProviderClientId]
+				}
+			} else {
+				glog.Infof("[upe]residential read for unlocked network %s: %s\n", networkId, err)
+			}
+		}
+		for _, candidate := range batch {
 			keyString := string(candidate.EgressKey)
 			if seenKeys[keyString] {
 				continue
 			}
 			seenKeys[keyString] = true
 			candidates = append(candidates, candidate)
+			if !candidate.Residential {
+				preferredCount += 1
+			}
 		}
 	}
 	sort.SliceStable(candidates, func(i int, j int) bool {
+		if candidates[i].Residential != candidates[j].Residential {
+			return candidates[j].Residential
+		}
 		return candidates[i].Stable && !candidates[j].Stable
 	})
 	if want < len(candidates) {
 		candidates = candidates[:want]
 	}
-	return candidates, nil
+	return candidates, drawErr
 }
 
 // The providers of a network's assignments that are not released. It reads
