@@ -12374,6 +12374,15 @@ var migrations = []any{
 	// running release never reads it; apply it before deploying the api, proxy
 	// and taskworker whose slot counts do.
 	proxyExitAssignmentProviderHeldIndexMigration,
+
+	// The provider list's day rows keep a tenth of each page free, not half
+	// (provider_transfer_rollup_schema.go): provider_transfer_day's fillfactor
+	// from 50 to 90, a catalog change under a five-second lock bound that
+	// rewrites nothing. Later rows fill the pages already written to 90%, so
+	// the table stops growing until its rows outgrow them. The running release
+	// does not depend on it; apply it before, or with, the deploy whose
+	// taskworker keeps two days of the rollup instead of nine.
+	newSqlMigration(providerTransferDayFillfactorSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

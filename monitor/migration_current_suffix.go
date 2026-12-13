@@ -1246,6 +1246,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// a provider's held unique-exit assignments, built online, versioned by
 		// its position
 		[]snMainnetMigrationContract{proxyExitAssignmentProviderHeldIndexMigrationContract()},
+		// the provider list's day rows packed to 90%, which supersedes the
+		// rollup's contract and keeps its custody, versioned by its position
+		[]snMainnetMigrationContract{providerTransferDayFillfactorMigrationContract()},
 	))
 })
 

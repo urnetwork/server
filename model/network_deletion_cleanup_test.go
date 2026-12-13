@@ -555,7 +555,8 @@ var deletedNetworkKeptTables = map[string]string{
 	"provider_egress_h3_place":           deletedNetworkKeepRetention,
 	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
 	// the provider list's hourly transfer sums and the disputed contracts
-	// they counted, 9 days (provider_transfer_rollup.go)
+	// they counted, the current UTC day and the two before it
+	// (provider_transfer_rollup.go)
 	"provider_transfer_day":        deletedNetworkKeepRetention,
 	"provider_transfer_unresolved": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours

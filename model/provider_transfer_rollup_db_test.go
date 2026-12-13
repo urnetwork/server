@@ -515,9 +515,10 @@ func TestProviderTransferRollupTakesBackADisputeItsOutcomeMoves(t *testing.T) {
 }
 
 // The list's read declines what the rollup does not cover, so the list reads
-// the contracts instead: a window of part hours, one longer than MaxWindow,
-// one reaching before the rolled hours, a newest rolled hour older than
-// MaxFrontierAge, an hour of the window not rolled, and no rolled hour.
+// the contracts instead: a window of part hours, one longer than MaxWindow
+// even with every hour of it rolled, one reaching before the rolled hours, a
+// newest rolled hour older than MaxFrontierAge, an hour of the window not
+// rolled, and no rolled hour.
 func TestProviderTransferRollupReadDeclinesWhatItDoesNotCover(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -536,7 +537,8 @@ func TestProviderTransferRollupReadDeclinesWhatItDoesNotCover(t *testing.T) {
 			covered bool
 		}{
 			{24 * time.Hour, now, true},
-			{26 * time.Hour, now, true},
+			// every hour of it is rolled, back to the backfill's first
+			{26 * time.Hour, now, false},
 			{time.Hour, now, true},
 			{90 * time.Minute, now, false},
 			{27 * time.Hour, now, false},
@@ -596,6 +598,136 @@ func TestProviderTransferRollupRemovesWhatIsPastRetention(t *testing.T) {
 		} {
 			if count := providerTransferRollupCount(t, ctx, table.sql, cutoff); count != table.want {
 				t.Errorf("%s = %d, want %d", table.sql, count, table.want)
+			}
+		}
+	})
+}
+
+// The root cause of the rollup's disk cost (2026-12-13): the task kept nine
+// days of day rows, about 29 million a day on Main, for windows no caller
+// sends. It now keeps the current UTC day and the two before it, which hold
+// every window the list reads from the rollup, here at the end of the day,
+// and removes the older days' rows, hours and kept disputes in bounded
+// batches: one run deletes at most RetentionBatchCount statements of
+// RetentionBatchSize rows from each table, and the next run goes on where it
+// stopped. Before the change none of the ten days here was past retention.
+func TestProviderTransferRollupKeepsTheCallersDaysAndRemovesOlderInBoundedBatches(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		settings := DefaultProviderTransferRollupSettings()
+		settings.RetentionBatchSize = 2
+		settings.RetentionBatchCount = 3
+		now := time.Date(2026, 12, 10, 23, 30, 0, 0, time.UTC)
+		today := startOfUtcDay(now)
+		firstKept := today.Add(-48 * time.Hour)
+		// ten days, as nine days of retention kept them: three day rows and
+		// kept disputes a day, and the day's first hour
+		server.Tx(ctx, func(tx server.PgTx) {
+			for back := range 10 {
+				day := today.Add(-time.Duration(back) * 24 * time.Hour)
+				for range 3 {
+					clientId := server.NewId()
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_transfer_day (client_id, day, hour_byte_counts) VALUES ($1, $2, array_fill(1::bigint, ARRAY[24]))`, clientId, day))
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_transfer_unresolved (contract_id, hour_start, client_id, byte_count) VALUES ($1, $2, $3, 1)`, server.NewId(), day.Add(time.Hour), clientId))
+				}
+				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_transfer_hour (hour_start, roll_time, contract_count, byte_count) VALUES ($1, $1, 0, 0)`, day))
+			}
+		})
+		count := func(sql string) int64 {
+			return providerTransferRollupCount(t, ctx, sql, firstKept)
+		}
+
+		// the seven older days: 21 day rows, 7 hours and 21 kept disputes, at
+		// most three batches of two of each a run
+		for run, want := range []struct {
+			removedDays int
+			days        int64
+			hours       int64
+			disputes    int64
+		}{
+			{6, 15, 1, 15},
+			{6, 9, 0, 9},
+			{6, 3, 0, 3},
+			{3, 0, 0, 0},
+			{0, 0, 0, 0},
+		} {
+			removedDays := removeOldProviderTransferRollup(ctx, now, settings)
+			days := count(`SELECT count(*) FROM provider_transfer_day WHERE day < $1`)
+			hours := count(`SELECT count(*) FROM provider_transfer_hour WHERE hour_start < $1`)
+			disputes := count(`SELECT count(*) FROM provider_transfer_unresolved WHERE hour_start < $1`)
+			if removedDays != want.removedDays || days != want.days || hours != want.hours || disputes != want.disputes {
+				t.Fatalf(
+					"run %d removed %d day rows and left %d day rows, %d hours and %d kept disputes before %s; want %d removed and %d, %d and %d left",
+					run+1, removedDays, days, hours, disputes, firstKept.Format(time.DateOnly),
+					want.removedDays, want.days, want.hours, want.disputes,
+				)
+			}
+		}
+		// the current day and the two before it stay whole
+		for _, table := range []struct {
+			sql  string
+			want int64
+		}{
+			{`SELECT count(*) FROM provider_transfer_day WHERE $1 <= day`, 9},
+			{`SELECT count(*) FROM provider_transfer_hour WHERE $1 <= hour_start`, 3},
+			{`SELECT count(*) FROM provider_transfer_unresolved WHERE $1 <= hour_start`, 9},
+		} {
+			if got := count(table.sql); got != table.want {
+				t.Errorf("%s = %d, want %d", table.sql, got, table.want)
+			}
+		}
+	})
+}
+
+// The windows the provider list's callers send read the rollup at every hour
+// of three days of runs, across the retention's removals at each UTC midnight:
+// GET /stats/providers' day and POST /stats/providers-last-n's, by default and
+// as the explicit day. A longer window reads the contracts, as before the
+// rollup, whether or not its days are still kept, so the list never reports a
+// window the retention has cut: once the fixture's day is removed from the
+// rollup, a window over it shows its contracts. Before the change a window of
+// up to seven days read the rollup, and the rollup kept nine days for it.
+func TestProviderListReadsTheRollupForTheCallersWindowsAndTheContractsBeyond(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := seedProviderTransferRollupFixture(t, ctx, 1500)
+		settings := DefaultProviderTransferRollupSettings()
+		idStrs := fixture.allProviderIdStrs()
+
+		first := fixture.base.Add(24*time.Hour + 30*time.Minute)
+		var now time.Time
+		for hour := range 72 {
+			now = first.Add(time.Duration(hour) * time.Hour)
+			RollupProviderTransfer(ctx, now, true, settings)
+			for _, window := range providerTransferRollupCallerWindows() {
+				if providerTransferRollupRead(t, ctx, idStrs, window, now, settings) == nil {
+					t.Fatalf("at %s the callers' %v window did not read the rollup", now.Format(time.RFC3339), window)
+				}
+			}
+			for _, window := range []time.Duration{25 * time.Hour, 48 * time.Hour, 72 * time.Hour} {
+				if providerTransferRollupRead(t, ctx, idStrs, window, now, settings) != nil {
+					t.Fatalf("at %s a %v window read the rollup, which keeps what the callers' day needs", now.Format(time.RFC3339), window)
+				}
+			}
+		}
+
+		// the fixture's day is past retention: gone from the rollup, and a
+		// window over it shows its contracts
+		if rows := providerTransferRollupCount(t, ctx, `SELECT count(*) FROM provider_transfer_day WHERE day <= $1`, fixture.base); rows != 0 {
+			t.Fatalf("%d day rows of the fixture's day are kept past retention at %s", rows, now.Format(time.RFC3339))
+		}
+		windowStart := now.Add(-96 * time.Hour)
+		result, err := statsProviders(fixture.clientSession, windowStart, now, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := providerTransferRollupRawListBytes(t, ctx, providerStatsIdStrings(fixture.providerIds), windowStart)
+		if len(result.Providers) != len(fixture.providerIds) || len(raw) != len(fixture.providerIds) {
+			t.Fatalf("the list has %d providers and the contracts over the fixture's day %d, want %d each", len(result.Providers), len(raw), len(fixture.providerIds))
+		}
+		for _, provider := range result.Providers {
+			if want := bytesToGib(raw[provider.ClientId]); provider.TransferDataLast24h != want {
+				t.Fatalf("a window over the removed day shows %v GiB for a provider, want its contracts' %v", provider.TransferDataLast24h, want)
 			}
 		}
 	})

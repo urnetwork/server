@@ -12,8 +12,9 @@ package server
 // row.
 //
 // A day row is rewritten once an hour as the day's hours are rolled; its
-// table keeps half of each page free, so a rewrite stays on its page (HOT)
-// and adds no index entry.
+// table kept half of each page free, so a rewrite stays on its page (HOT)
+// and adds no index entry. The fillfactor migration below keeps a tenth:
+// most day rows are never rewritten.
 //
 // Three new tables and two indexes on them, created only when absent, under a
 // five-second lock bound. Nothing existing is locked, read or rewritten, and
@@ -51,4 +52,32 @@ const providerTransferRollupSchemaSql = `
 // The position of the migration, for its tests and the monitor's contract.
 func ProviderTransferRollupSchemaMigrationVersion() int {
 	return sqlMigrationVersion(providerTransferRollupSchemaSql)
+}
+
+// provider_transfer_day keeps a tenth of each page free, not half. On Main,
+// 2026-12-13, 95% of its rows had bytes in one hour of their day and were
+// written once, never rewritten; the half kept free doubled the table, which
+// grew 15 to 17 GiB a day. A tenth holds about three versions of a 264-byte
+// row per page, which keeps the hourly rewrites of the rows that have them
+// (one in twenty) on their page between prunes.
+//
+// A catalog change: ALTER TABLE SET (fillfactor) takes SHARE UPDATE
+// EXCLUSIVE, which reads and writes do not wait for, and rewrites nothing.
+// The lock_timeout keeps it from queueing behind a vacuum of the table; if
+// one holds the lock past it, the migration fails, nothing changes, and a
+// rerun of db migrate applies it. Later inserts fill each page to 90%, the
+// pages already written half full included, and the space retention frees is
+// reused the same way, so the table grows no more until its rows outgrow its
+// pages at 90%. The file keeps its size: only a rewrite (VACUUM FULL or
+// pg_repack) would return space to the operating system. The running release
+// does not depend on the setting.
+const providerTransferDayFillfactorSql = `
+	SET LOCAL lock_timeout = '5s';
+	ALTER TABLE provider_transfer_day SET (fillfactor = 90);
+`
+
+// The position of the fillfactor migration, for its tests and the monitor's
+// contract.
+func ProviderTransferDayFillfactorMigrationVersion() int {
+	return sqlMigrationVersion(providerTransferDayFillfactorSql)
 }

@@ -63,6 +63,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "SSO sign-ins keyed by the provider's subject", sql: ssoProviderSubSchemaSql, version: SsoProviderSubSchemaMigrationVersion},
 		{name: "the OpenVPN profiles of hosted proxies", sql: proxyClientOpenVpnProfileSchemaSql, version: ProxyClientOpenVpnProfileMigrationVersion},
 		{name: "the provider list's hourly transfer rollup", sql: providerTransferRollupSchemaSql, version: ProviderTransferRollupSchemaMigrationVersion},
+		{name: "the provider list's day rows packed to 90%", sql: providerTransferDayFillfactorSql, version: ProviderTransferDayFillfactorMigrationVersion},
 		{name: "the unused provider exit day record dropped", sql: providerEgressExitDayDropSql, version: ProviderEgressExitDayDropMigrationVersion},
 		{name: "Top 200 members without a prefix hash", sql: snFleetAutoPrefixSql, version: SnFleetAutoPrefixMigrationVersion},
 		{name: "the payout holds' extender ids", sql: stPayoutHoldExtenderSchemaSql, version: StPayoutHoldExtenderSchemaMigrationVersion},

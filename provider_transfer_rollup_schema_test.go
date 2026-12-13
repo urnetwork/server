@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"testing"
@@ -72,4 +73,77 @@ func TestProviderTransferRollupMigrationCreatesOnlyItsTablesAndIsBounded(t *test
 		strings.Count(sql, "CREATE ") != 5 {
 		t.Error("provider transfer rollup migration creates more than its three tables and two indexes")
 	}
+}
+
+// The fillfactor migration is a catalog change after the rollup's tables: the
+// lock bound first, then provider_transfer_day's fillfactor alone, which
+// rewrites nothing and locks out no read or write.
+func TestProviderTransferDayFillfactorMigrationIsCatalogOnly(t *testing.T) {
+	version := ProviderTransferDayFillfactorMigrationVersion()
+	if version <= ProviderTransferRollupSchemaMigrationVersion() || len(migrations) < version {
+		t.Fatalf("provider transfer day fillfactor migration version %d is not after the rollup's %d", version, ProviderTransferRollupSchemaMigrationVersion())
+	}
+	if sqlMigration, ok := migrations[version-1].(*SqlMigration); !ok || sqlMigration.sql != providerTransferDayFillfactorSql {
+		t.Fatalf("provider transfer day fillfactor migration version %d is not its position", version)
+	}
+	if sql := strings.Join(strings.Fields(providerTransferDayFillfactorSql), " "); sql != "SET LOCAL lock_timeout = '5s'; ALTER TABLE provider_transfer_day SET (fillfactor = 90);" {
+		t.Fatalf("provider transfer day fillfactor migration = %q, want the lock bound and the fillfactor alone", sql)
+	}
+}
+
+// The root cause of the rollup's disk cost (2026-12-13): provider_transfer_day
+// kept half of each page free for rewrites, but 95% of its rows on Main were
+// written once. After every migration its fillfactor is 90, and new rows fill
+// a page to 90%: 27 rows of the production width (a 24-hour array, 264 bytes,
+// and its 4-byte line pointer), where fillfactor 50 put 15.
+func TestProviderTransferDayFillfactorAfterMigrations(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		var reloptions []string
+		var blockSize int64
+		MaintenanceDb(ctx, func(conn PgConn) {
+			Raise(conn.QueryRow(
+				ctx,
+				`
+					SELECT coalesce(reloptions, ARRAY[]::text[]), current_setting('block_size')::bigint
+					FROM pg_class
+					WHERE oid = to_regclass('public.provider_transfer_day')
+				`,
+			).Scan(&reloptions, &blockSize))
+		}, OptReadOnly())
+		if strings.Join(reloptions, ",") != "fillfactor=90" {
+			t.Fatalf("provider_transfer_day options = %v, want fillfactor=90", reloptions)
+		}
+
+		const rowCount = 2700
+		Tx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO provider_transfer_day (client_id, day, hour_byte_counts)
+					SELECT md5('provider-transfer-day-fillfactor-' || g)::uuid, '2026-12-10', array_fill(1::bigint, ARRAY[24])
+					FROM generate_series(1, $1::integer) g
+				`,
+				rowCount,
+			))
+		})
+		var rowBytes int64
+		var pageCount int64
+		MaintenanceDb(ctx, func(conn PgConn) {
+			Raise(conn.QueryRow(
+				ctx,
+				`
+					SELECT
+						(SELECT max(pg_column_size(day_row.*)) FROM provider_transfer_day day_row),
+						pg_relation_size('public.provider_transfer_day') / current_setting('block_size')::bigint
+				`,
+			).Scan(&rowBytes, &pageCount))
+		}, OptReadOnly())
+		// the page past its 24-byte header, less the tenth kept free, holds the
+		// rows and their line pointers
+		rowsPerPage := (blockSize*90/100 - 24) / (rowBytes + 4)
+		if rowBytes != 264 || rowsPerPage != 27 || pageCount != (rowCount+rowsPerPage-1)/rowsPerPage {
+			t.Fatalf("%d day rows of %d bytes take %d pages, want %d rows a page", rowCount, rowBytes, pageCount, rowsPerPage)
+		}
+	})
 }
