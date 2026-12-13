@@ -139,8 +139,11 @@ ROLLBACK;
 ```
 
 - `gated_with_publish_rows` must read `0`. Anything else means a gated record was
-  queued for the mesh: turn the share to 0 and look before going on. An extender an
-  operator moved by hand is the one expected exception.
+  queued for the mesh. Use the kill switch: set `directory.release_disabled: true`
+  in vault `extender.yml`, restart the api, then investigate before going on. Never
+  lower the share for this: a share of 0 publishes every gated volunteer at its next
+  activation (Rollback, below). An extender an operator moved by hand is the one
+  expected exception.
 - The gated addresses never appear in `dig A`, `dig AAAA` or `dig TXT` of
   `extender.<host>`, or in a feed sample.
 - Releases: `urnetwork_extender_releases_total` by outcome on the extenders
