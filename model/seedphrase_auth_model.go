@@ -207,6 +207,31 @@ func RegenerateSeedphrase(ctx context.Context, userId server.Id, limit int, wind
 // The user already has a seedphrase auth: a concurrent generate won.
 var ErrSeedphraseAuthExists = errors.New("seedphrase auth already exists for user")
 
+// A generation refused by the day's limit: no seedphrase was made, and no
+// attempt was recorded. The message is the refusal the user reads.
+type SeedphraseGenerateLimitError struct {
+	Window time.Duration
+}
+
+func (self *SeedphraseGenerateLimitError) Error() string {
+	return maxAccountActionAttemptsError(AccountActionGenerateSeedphrase, self.Window).Error()
+}
+
+// Makes the user's seedphrase, when it has none, within the day's
+// generations (AccountActionGenerateSeedphraseDailyLimit in
+// AccountActionDailyWindow). One read committed transaction takes the lock of
+// the user's generate budget first, then reads whether the user has a
+// seedphrase, reads the budget, makes the phrase and records the attempt, so
+// the generations of a user run one after another, each reading the phrase
+// and the attempts the one before it left. A generation used to check the
+// budget, make the phrase and record its attempt in three steps, so another
+// generation and a removal of its phrase could run between one generation's
+// check and its record, and the day's five passed by one. A refusal records
+// nothing. The lock is the first the transaction takes, and nothing takes it
+// after another lock; its wait is bounded by the main pool's lock bound
+// (server.PgLockTimeout, 2 s), past which the generation raises with nothing
+// written. Returns ErrSeedphraseAuthExists when the user has a seedphrase, and
+// *SeedphraseGenerateLimitError when the day's generations are spent.
 func GenerateSeedphrase(ctx context.Context, userId server.Id) (string, error) {
 	entropy, err := bip39.NewEntropy(256)
 	if err != nil {
@@ -217,16 +242,24 @@ func GenerateSeedphrase(ctx context.Context, userId server.Id) (string, error) {
 		return "", err
 	}
 
-	// The user_id primary key makes a second generate a unique violation.
-	// That case must come back as an ERROR, not a panic: the controller
-	// pre-checks HasSeedphraseAuth, but the check-then-insert races with a
-	// concurrent generate for the same user, and the losing request must
-	// produce the same clean result as the pre-check
-	// ("already exists") rather than a 500. Check inside the tx: a SELECT
-	// keeps the tx healthy for the early return, where reading the insert's
-	// unique-violation error would leave the tx aborted and fail the commit.
+	// The user_id primary key makes a second phrase a unique violation, which
+	// must come back as the clean "already exists" answer rather than a 500.
+	// The generations of a user take turns on the budget's lock, and a phrase
+	// made another way meets the key, which server.Tx reruns. Check inside the
+	// tx: a SELECT keeps the tx healthy for the early return, where reading the
+	// insert's unique-violation error would leave the tx aborted and fail the
+	// commit.
 	alreadyExists := false
+	limited := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		alreadyExists = false
+		limited = false
+		now := server.NowUtc()
+		lockAccountActionBudgetsInTx(ctx, tx, accountActionBudgetLockKeys([]AccountActionBudget{{
+			Id:     userId,
+			Action: AccountActionGenerateSeedphrase,
+		}}))
 		result, err := tx.Query(
 			ctx,
 			`SELECT 1 FROM network_user_auth_seedphrase WHERE user_id = $1 FOR UPDATE`,
@@ -238,12 +271,28 @@ func GenerateSeedphrase(ctx context.Context, userId server.Id) (string, error) {
 		if alreadyExists {
 			return
 		}
+		if allow, _ := readAccountActionBudgetInTx(
+			ctx,
+			tx,
+			userId,
+			AccountActionGenerateSeedphrase,
+			AccountActionGenerateSeedphraseDailyLimit,
+			AccountActionDailyWindow,
+			now,
+		); !allow {
+			limited = true
+			return
+		}
 		watch := watchSignInMethodsInTx(ctx, tx, userId)
 		server.Raise(CreateSeedphraseAuthInTx(tx, ctx, userId, seedphrase))
 		watch.noticeInTx(ctx, tx, newSecuritySignInChange(ctx, SecuritySignInAdded, SecuritySignInMethodSeedphrase, ""))
-	})
+		insertAccountActionAttemptInTx(ctx, tx, userId, AccountActionGenerateSeedphrase, now)
+	}, server.TxReadCommitted)
 	if alreadyExists {
 		return "", ErrSeedphraseAuthExists
+	}
+	if limited {
+		return "", &SeedphraseGenerateLimitError{Window: AccountActionDailyWindow}
 	}
 
 	return seedphrase, nil
