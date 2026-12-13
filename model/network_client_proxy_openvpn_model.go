@@ -11,7 +11,9 @@ package model
 //
 // A proxy has a current profile and, for PreviousProfileTimeout after a new
 // one, the profile before it. Revoking deletes rows; the proxy's hosts read the
-// change and end the revoked profiles' sessions.
+// change and end the revoked profiles' sessions. A replaced profile's row goes
+// at the first run after it expires of the taskworker's hourly sweep
+// (RemoveExpiredProxyOpenVpnProfiles).
 //
 // OpenVPN is the plan feature openvpn_proxy (pro.yml), read live. The bridge
 // runs inside the operator, so its tunnel has no sealed session, as for the
@@ -768,6 +770,58 @@ func RevokeProxyOpenVpnProfiles(
 	}
 	countProxyOpenVpnProfileRequest(proxyOpenVpnOpRevoke, proxyOpenVpnResultOk)
 	return &ProxyOpenVpnRevokeResult{RevokedProfileIds: revoked}, nil
+}
+
+// RemoveExpiredProxyOpenVpnProfiles deletes up to limit replaced profiles whose
+// expire_time is at or before now. No proxy host serves a profile once it has
+// expired (ProxyOpenVpnProfileKey.live) and nothing else reads it, so its row
+// goes now rather than at the proxy's next new profile, a revoke or the proxy's
+// removal. Each proxy that lost a profile gets a change row, so its hosts also
+// drop the profile from memory at their next poll. A current profile, which has
+// no expire_time, never goes here. Returns how many rows went; a full batch may
+// leave more.
+func RemoveExpiredProxyOpenVpnProfiles(ctx context.Context, now time.Time, limit int) (removedCount int64) {
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		// reset in case the tx is retried
+		removedCount = 0
+		proxyBlocks := map[server.Id][2]string{}
+		result, err := tx.Query(
+			ctx,
+			`
+			DELETE FROM proxy_client_openvpn_profile
+			USING (
+				SELECT profile_id
+				FROM proxy_client_openvpn_profile
+				WHERE expire_time <= $1
+				ORDER BY expire_time
+				LIMIT $2
+			) expired
+			WHERE
+				proxy_client_openvpn_profile.profile_id = expired.profile_id AND
+				proxy_client_openvpn_profile.expire_time <= $1
+			RETURNING
+				proxy_client_openvpn_profile.proxy_id,
+				proxy_client_openvpn_profile.proxy_host,
+				proxy_client_openvpn_profile.block
+			`,
+			now.UTC(),
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var proxyId server.Id
+				var proxyHost, block string
+				server.Raise(result.Scan(&proxyId, &proxyHost, &block))
+				proxyBlocks[proxyId] = [2]string{proxyHost, block}
+				removedCount += 1
+			}
+		})
+		for proxyId, proxyBlock := range proxyBlocks {
+			insertProxyClientChangeInTx(ctx, tx, proxyBlock[0], proxyBlock[1], proxyId)
+		}
+	})
+	countRetentionDeletedRows(RetentionTableProxyClientOpenVpnProfile, removedCount)
+	return
 }
 
 // The profiles of the proxies, each proxy's current one first.

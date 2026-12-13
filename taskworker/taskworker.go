@@ -145,6 +145,10 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
 		work.ScheduleRetryHeldProxyExits(clientSession, tx)
+		// the replaced OpenVPN profiles and WireGuard peers past their
+		// expire_time (hourly)
+		work.ScheduleRemoveExpiredProxyOpenVpnProfiles(clientSession, tx)
+		work.ScheduleRemoveExpiredProxyWgPeers(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
 		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
 		// the lingering origins' side table past its prune time
@@ -525,6 +529,14 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RetryHeldProxyExits,
 			work.RetryHeldProxyExitsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyOpenVpnProfiles,
+			work.RemoveExpiredProxyOpenVpnProfilesPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyWgPeers,
+			work.RemoveExpiredProxyWgPeersPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,

@@ -1,10 +1,10 @@
 package model
 
 // The OpenVPN profiles of hosted proxies, against the database: a create with
-// a proxy, a new profile of a proxy that exists, revoking, what is stored and
-// listed, what a proxy host reads, and every refusal. The trust (CA, server
-// certificate, tls-crypt-v2 key) is made for each test and pushed into the
-// vault; no key is in the repository.
+// a proxy, a new profile of a proxy that exists, revoking, the sweep of
+// expired profiles, what is stored and listed, what a proxy host reads, and
+// every refusal. The trust (CA, server certificate, tls-crypt-v2 key) is made
+// for each test and pushed into the vault; no key is in the repository.
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/connect"
@@ -527,6 +528,110 @@ func TestRevokeProxyOpenVpnProfiles(t *testing.T) {
 		made, err = CreateProxyOpenVpnProfile(&ProxyOpenVpnProfileArgs{ClientId: *created.ClientId}, userSession, DefaultProxyOpenVpnSettings())
 		if err != nil || made.Error != nil || made.PreviousExpireTime != nil {
 			t.Fatalf("after revoking all: %v %+v", err, made.Error)
+		}
+	})
+}
+
+// The hourly sweep of replaced profiles past their expire_time: a replaced
+// profile stays until then and goes at it, its proxy's hosts read a change and
+// no longer get it, a batch takes at most its limit, and a current profile
+// never goes. Its deletes count under the retention counter's table.
+func TestRemoveExpiredProxyOpenVpnProfiles(t *testing.T) {
+	runTestOpenVpn(t, func(t testing.TB, ctx context.Context) {
+		_, userSession := authClientTestNetwork(ctx, "test")
+		settings := DefaultProxyOpenVpnSettings()
+		now := time.Now().UTC()
+		defer Testing_SetProxyOpenVpnNow(func() time.Time { return now })()
+
+		// two proxies, each with a current profile and the one it replaced
+		type testProxy struct {
+			proxyId   server.Id
+			proxyHost string
+			block     string
+			current   server.Id
+			replaced  server.Id
+		}
+		var createdProxies []*AuthNetworkClientResult
+		for range 2 {
+			createdProxies = append(createdProxies, createTestOpenVpnProxy(t, userSession, &ProxyConfig{EnableOpenVpn: true}))
+		}
+		now = now.Add(2 * time.Minute)
+		var proxies []testProxy
+		var expireTime time.Time
+		for _, created := range createdProxies {
+			made, err := CreateProxyOpenVpnProfile(&ProxyOpenVpnProfileArgs{ClientId: *created.ClientId}, userSession, settings)
+			if err != nil || made.Error != nil || made.OpenVpnProfile == nil || made.PreviousExpireTime == nil {
+				t.Fatalf("new: %v %+v", err, made)
+			}
+			expireTime = *made.PreviousExpireTime
+			proxies = append(proxies, testProxy{
+				proxyId:   created.ProxyConfigResult.ProxyId,
+				proxyHost: created.ProxyConfigResult.ProxyHost,
+				block:     created.ProxyConfigResult.Block,
+				current:   made.OpenVpnProfile.ProfileId,
+				replaced:  created.ProxyConfigResult.OpenVpnProfile.ProfileId,
+			})
+		}
+
+		// before the expire time, nothing goes
+		if removed := RemoveExpiredProxyOpenVpnProfiles(ctx, expireTime.Add(-time.Second), 100); removed != 0 {
+			t.Fatalf("removed %d before the expire time", removed)
+		}
+		for _, p := range proxies {
+			if rows := testOpenVpnRows(ctx, p.proxyId); len(rows) != 2 || rows[1].profileId != p.replaced {
+				t.Fatalf("rows = %+v", rows)
+			}
+		}
+
+		changeIds := map[server.Id]int64{}
+		for _, p := range proxies {
+			changeIds[p.proxyId] = testLatestProxyClientChangeId(ctx, p.proxyId)
+		}
+		deletedRows := func() float64 {
+			return testutil.ToFloat64(retentionDeletedRowsCounter.WithLabelValues(RetentionTableProxyClientOpenVpnProfile))
+		}
+		deletedBefore := deletedRows()
+
+		// at the expire time both go, a batch at most its limit
+		for i, want := range []int64{1, 1, 0} {
+			if removed := RemoveExpiredProxyOpenVpnProfiles(ctx, expireTime, 1); removed != want {
+				t.Fatalf("batch %d removed %d, want %d", i, removed, want)
+			}
+		}
+		if moved := deletedRows() - deletedBefore; moved != 2 {
+			t.Fatalf("the deleted row counter moved by %v, want 2", moved)
+		}
+		for _, p := range proxies {
+			rows := testOpenVpnRows(ctx, p.proxyId)
+			if len(rows) != 1 || rows[0].profileId != p.current || rows[0].expireTime != nil {
+				t.Fatalf("rows = %+v", rows)
+			}
+			// the hosts read the change, and no longer get the replaced
+			// profile, even at a time it was still live
+			if testLatestProxyClientChangeId(ctx, p.proxyId) <= changeIds[p.proxyId] {
+				t.Fatalf("no change row for the sweep")
+			}
+			proxyClients, _, err := GetProxyClientsSince(ctx, p.proxyHost, p.block, changeIds[p.proxyId]+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxyClient := proxyClients[p.proxyId]
+			if proxyClient == nil {
+				t.Fatalf("a host does not read the sweep's change")
+			}
+			if hostProfiles := proxyClient.HostOpenVpnProfiles(expireTime.Add(-time.Second)); len(hostProfiles) != 1 || hostProfiles[0].ProfileId != p.current {
+				t.Fatalf("host profiles = %+v", hostProfiles)
+			}
+		}
+
+		// a current profile never goes
+		if removed := RemoveExpiredProxyOpenVpnProfiles(ctx, expireTime.Add(365*24*time.Hour), 100); removed != 0 {
+			t.Fatalf("removed %d current profiles", removed)
+		}
+		for _, p := range proxies {
+			if rows := testOpenVpnRows(ctx, p.proxyId); len(rows) != 1 || rows[0].profileId != p.current {
+				t.Fatalf("rows = %+v", rows)
+			}
 		}
 	})
 }
