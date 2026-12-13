@@ -44,12 +44,18 @@ func GetVerifyEligibleClientIds(ctx context.Context) []server.Id {
 // GetVerifyLiveEgressHashes returns the live (unexpired) egress hash, as hex,
 // that each client scores by: one per provider (§8.1), its IPv4 address while
 // it has one, else its IPv6 /64, else a v2 entry, the least hash of the
-// family when there are several. Both reverse index versions are read.
-// Expired entries are skipped, not deleted; the feeder path owns cleanup.
-func GetVerifyLiveEgressHashes(ctx context.Context, clientIds []server.Id) map[server.Id][]string {
+// family when there are several. The read space's index is read
+// (verifyEgressSpaces; the static key's without settings), so every client's
+// hash is under one key. Expired entries are skipped, not deleted; the feeder
+// path owns cleanup.
+func GetVerifyLiveEgressHashes(ctx context.Context, clientIds []server.Id, settings *VerifySettings) map[server.Id][]string {
 	hashes := map[server.Id][]string{}
 	if len(clientIds) == 0 {
 		return hashes
+	}
+	var space *VerifySettings
+	if settings != nil {
+		space = verifyEgressSpacesNow(ctx, settings).read
 	}
 	nowMs := uint64(server.NowUtc().UnixMilli())
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -75,7 +81,7 @@ func GetVerifyLiveEgressHashes(ctx context.Context, clientIds []server.Id) map[s
 					live, _ := splitVerifyEgressFields(fields, nowMs)
 					versions = append(versions, live)
 				}
-				live := newVerifyLiveEgress(versions[0], versions[1])
+				live := newVerifyLiveEgress(verifySpaceEgressFields(space, versions), versions[1])
 				// each list is sorted: its first is the least
 				for _, egresses := range [][]string{live.networks(4), live.networks(6), live.legacy} {
 					if 0 < len(egresses) {
@@ -177,8 +183,10 @@ func GetVerifyTrailHeadWindow(ctx context.Context, trailId server.Id, settings *
 // else for its IPv6 address, the least when a /64 holds several, else the
 // hop's own source's. It is a rule of the provider's index, not of the family
 // a hop landed on, so no caller steers which prefix the provider scores.
+// settings are keyed for the window (VerifyEgressSettingsForWindow): the
+// window's own index and key decide the candidate.
 func verifyHeadHashCandidate(ctx context.Context, r server.RedisClient, clientId server.Id, sourceIp netip.Addr, settings *VerifySettings, nowMs uint64) [32]byte {
-	live := readVerifyLiveEgress(ctx, r, clientId, nowMs)
+	live := readVerifyLiveEgress(ctx, r, clientId, nowMs, settings)
 	for _, family := range []int{4, 6} {
 		if !verifyFamilyAttributes(ctx, r, clientId, live, family) {
 			continue
@@ -218,13 +226,19 @@ func decodeVerifyHeadHash(hashHex string, what string) [32]byte {
 func PinVerifyHopEgressIpHash(ctx context.Context, clientId server.Id, sourceIp netip.Addr, window string, poison bool, settings *VerifySettings) (pinned [32]byte) {
 	key := verifyHeadHashKey(clientId, window)
 	lifetime := verifyHeadHashLifetime(ctx, window, settings)
+	// the window's own key from the switch on: a trail seeded before a
+	// boundary pins under the window it was seeded in
+	windowSettings, ok := VerifyEgressSettingsForWindow(ctx, settings, window, true)
+	if !ok {
+		panic(fmt.Errorf("verify: window %s has no egress key", window))
+	}
 	setPin := "1"
 	if poison {
 		setPin = "0"
 	}
 	nowMs := uint64(server.NowUtc().UnixMilli())
 	server.Redis(ctx, func(r server.RedisClient) {
-		candidate := verifyHeadHashCandidate(ctx, r, clientId, sourceIp, settings, nowMs)
+		candidate := verifyHeadHashCandidate(ctx, r, clientId, sourceIp, windowSettings, nowMs)
 		pinnedHex, err := r.Eval(ctx, `
 local pinned = redis.call('GET', KEYS[1])
 if pinned then return pinned end
@@ -271,12 +285,21 @@ func GetSnTopPrefixPins(ctx context.Context, clientIds []server.Id, settings *Ve
 }
 
 // getVerifyHeadPrefixPins owns the Redis pipelines for one explicit window.
+// Live candidates are read from the window's own index, under its key; a
+// window whose key is gone takes none.
 func getVerifyHeadPrefixPins(ctx context.Context, clientIds []server.Id, settings *VerifySettings, window string, allowLive bool) (pins map[server.Id][32]byte) {
 	pins = map[server.Id][32]byte{}
 	if len(clientIds) == 0 {
 		return
 	}
 	lifetime := verifyHeadHashLifetime(ctx, window, settings)
+	var windowSettings *VerifySettings
+	if allowLive {
+		var ok bool
+		if windowSettings, ok = VerifyEgressSettingsForWindow(ctx, settings, window, true); !ok {
+			allowLive = false
+		}
+	}
 	nowMs := uint64(server.NowUtc().UnixMilli())
 	decode := func(cmd *redis.StringCmd) ([32]byte, bool) {
 		value, err := cmd.Result()
@@ -338,7 +361,7 @@ func getVerifyHeadPrefixPins(ctx context.Context, clientIds []server.Id, setting
 					live, _ := splitVerifyEgressFields(fields, nowMs)
 					versions = append(versions, live)
 				}
-				lives[i] = newVerifyLiveEgress(versions[0], versions[1])
+				lives[i] = newVerifyLiveEgress(verifySpaceEgressFields(windowSettings, versions), versions[1])
 				for _, family := range []int{4, 6} {
 					for _, egressHashHex := range lives[i].familyForwardHashes(family) {
 						forwardHashes[egressHashHex] = true

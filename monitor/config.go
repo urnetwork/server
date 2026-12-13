@@ -337,7 +337,7 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 		STDeploymentKey:           stConfiguration.deploymentKey,
 		SubnetCorrectness:         subnetCorrectnessSettingsWithEvidenceSecret(subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity), loadSubnetEvidenceSecret),
 		SubnetArtifacts:           subnetArtifactSettingsFromNode(y.SubnetArtifacts),
-		SubnetReplay:              subnetReplaySettingsFromNode(y.SubnetReplay),
+		SubnetReplay:              subnetReplaySettingsWithEvidenceSecret(subnetReplaySettingsFromNode(y.SubnetReplay), loadSubnetEvidenceSecret),
 		SubnetDeployment:          loadSubnetReplayPin(),
 		ContractDegradationConfig: loadContractDegradationConfig(),
 		SSHUser:                   y.Ssh.User,

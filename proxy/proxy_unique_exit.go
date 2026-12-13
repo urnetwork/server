@@ -229,7 +229,9 @@ func (self *uniqueExitShareConn) Write(b []byte) (int, error) {
 // The model calls the device makes, injectable for tests.
 type proxyUniqueExitSource interface {
 	GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice
-	ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string
+	// observedKeys is the echoed address under every listed key secret, the
+	// primary first (model.UniqueExitEgressKeys)
+	ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string
 	ReportProxyExitFailing(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, reason string, now time.Time)
 }
 
@@ -239,8 +241,8 @@ func (modelProxyUniqueExitSource) GetProxyExitForDevice(ctx context.Context, pro
 	return model.GetProxyExitForDevice(ctx, proxyClientId)
 }
 
-func (modelProxyUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string {
-	return model.ConfirmProxyExit(ctx, proxyClientId, assignmentId, observedKey, now)
+func (modelProxyUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
+	return model.ConfirmProxyExitKeys(ctx, proxyClientId, assignmentId, observedKeys, now)
 }
 
 func (modelProxyUniqueExitSource) ReportProxyExitFailing(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, reason string, now time.Time) {
@@ -333,7 +335,7 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 		return
 	}
 	self.confirmFailures = 0
-	outcome := self.source.ConfirmProxyExit(ctx, self.clientId, self.assignmentId, model.UniqueExitEgressKey(ip), now)
+	outcome := self.source.ConfirmProxyExit(ctx, self.clientId, self.assignmentId, model.UniqueExitEgressKeys(ip), now)
 	self.lastConfirm = now
 	if self.gate != nil {
 		if outcome == model.ProxyExitConfirmMatch {

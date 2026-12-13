@@ -616,6 +616,8 @@ func sampleVerifyCohortNextHop(
 	}
 	keys := newVerifyCohortKeys(settings.CohortDeploymentKey, epoch)
 	censusRequired := verifyCohortCensusRequired(ctx, settings.CohortDeploymentKey)
+	// the space whose index decides attribution now
+	space := verifyEgressSpacesNow(ctx, settings).read
 	var entered *server.Id
 	enteredRolling := false
 	defer func() {
@@ -728,7 +730,7 @@ func sampleVerifyCohortNextHop(
 				continue
 			}
 
-			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate)
+			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate, space)
 			if !ok {
 				excluded[candidate] = true
 				continue
