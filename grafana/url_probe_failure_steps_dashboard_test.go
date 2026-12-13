@@ -10,7 +10,7 @@ import (
 // step's share of every scored load, so one step breaking fleet-wide reads
 // apart from the rest. Until then the stage was only in the stored history.
 // Beside the steps, the DNS failures the common-mode guard held back, which
-// are in no step.
+// are in no step, and the two shares it holds them at.
 func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 	dashboard := readTestDashboard(t, "egress-probes.json")
 	const metric = "urnetwork_url_probe_failure_steps_total"
@@ -35,7 +35,7 @@ func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 		{"URL failed loads by step / min", "short", []string{
 			"sum by (step) (rate(" + metric + "{" + selector + "}[$__rate_interval])) * 60",
 			"sum(rate(urnetwork_url_probe_dns_common_mode_held_total{" + selector + "}[$__rate_interval])) * 60",
-		}, []string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage", "held", "three quarters", "in no step"}},
+		}, []string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage", "held", "three quarters", "half of the probes", "in no step"}},
 		{"URL loads failed by step, share of loads (1h)", "percentunit", []string{
 			"sum by (step) (increase(" + metric + "{" + selector + "}[1h])) / clamp_min(sum (increase(urnetwork_url_probe_outcomes_total{" + selector + "}[1h])), 1)",
 		}, []string{"passes included", "fleet-wide"}},

@@ -43,14 +43,29 @@ type providerUrlProbeCommonModeSettings struct {
 	// and a judgment past it holds only DNS failures, which are retried. Above
 	// 1 the DNS window never trips.
 	DnsFailureShare float64
+	// Smallest share of the probes behind the DNS window's networks -- every
+	// measured run since the oldest network's latest turn began, each
+	// provider's once, whatever its network -- that failed at DNS for the DNS
+	// window to be common-mode. A network counts once however many probes it
+	// makes, so small networks that each keep failing to resolve on their own
+	// can make most of the window while most probes go through larger
+	// networks and resolve: after the taskworker restart of 2026-12-13 07:45Z
+	// twelve of sixteen networks failed at DNS again and again while 21-24% of
+	// the probes did. A fault on the platform's DNS path fails most probes,
+	// whichever network they go through: on 2026-12-02 the DNS step took
+	// three quarters of the loads while six turns in seven failed. Half lies
+	// between the two. Zero or less judges the networks alone; above 1 the DNS
+	// window never trips.
+	DnsFailureProbeShare float64
 }
 
 // The settings every pass's guard uses.
 func defaultProviderUrlProbeCommonModeSettings() *providerUrlProbeCommonModeSettings {
 	return &providerUrlProbeCommonModeSettings{
-		NetworkCount:    16,
-		PassShare:       0.02,
-		DnsFailureShare: 0.75,
+		NetworkCount:         16,
+		PassShare:            0.02,
+		DnsFailureShare:      0.75,
+		DnsFailureProbeShare: 0.5,
 	}
 }
 
@@ -322,19 +337,34 @@ func (self *providerUrlProbeLegWindow) transition(commonMode bool) (entered bool
 //
 // The DNS window judges the first window's turns by their DNS step
 // (providerUrlProbeDnsFailure). It is common-mode when it holds NetworkCount
-// networks and at least DnsFailureShare of them last failed resolving their
-// URL's name through the provider, whatever the others did. A fault on the
-// platform's DNS path -- a resolver the probe tunnel asks that refuses the
-// probe's own requests, or probe tunnels too slow to finish their DNS phase
-// in time -- fails most networks at that step while some turns still get
-// through, and one turn that gets through keeps the first window from ever
-// judging. A run whose every counted load failed at DNS, judged in that
+// networks, at least DnsFailureShare of them last failed resolving their
+// URL's name through the provider, whatever the others did, and at least
+// DnsFailureProbeShare of the probes behind them failed that way too: every
+// measured run since the oldest network's latest turn began, each provider's
+// once, all of them runs of the window's networks. A fault on the platform's
+// DNS path -- a resolver the probe tunnel asks that refuses the probe's own
+// requests, or probe tunnels too slow to finish their DNS phase in time --
+// fails most networks and most probes at that step while some turns still
+// get through, and one turn that gets through keeps the first window from
+// ever judging. A run whose every counted load failed at DNS, judged in that
 // window, is held back the same way; a pass, any other failure and a run that
 // measured nothing never are. Its episode ends as soon as fewer than
-// DnsFailureShare of the window's networks last failed at DNS. One network
-// counts once here too, so a network whose providers all fail to resolve
-// cannot trip it alone, and a turn both windows judge common-mode is counted
-// as held by each.
+// DnsFailureShare of the window's networks last failed at DNS, or fewer than
+// DnsFailureProbeShare of the probes behind them did. A turn both windows
+// judge common-mode is counted as held by each.
+//
+// One network counts once here too, so a network whose providers all fail to
+// resolve cannot trip the DNS window alone. That makes the networks no sample
+// of the probes, which is why the window reads both: a small network that
+// fails to resolve on its own counts as much as a large one whose many
+// providers pass, and the scheduler measures a provider again about a minute
+// after a failure but twenty minutes after a pass. After a taskworker restart
+// it measures first the providers that failed last, and a held turn is a
+// local miss, retried after a minute with no quota credit
+// (model/provider_url_probe_local_retry.go). On 2026-12-13 that kept a dozen
+// small failing networks in most windows for an hour: the networks alone
+// tripped 483 times at exactly twelve of sixteen while 21-24% of the probes
+// failed at DNS, and each trip's holds came back first to trip it again.
 type providerUrlProbeCommonMode struct {
 	settings   *providerUrlProbeCommonModeSettings
 	shardIndex int
@@ -349,6 +379,16 @@ type providerUrlProbeCommonMode struct {
 	// the DNS window's state over the same networks
 	dnsTripped   bool
 	dnsHeldCount int
+	// every measured run since the oldest network's latest turn began, oldest
+	// first: the probes behind the DNS window, each one of its networks'. A
+	// pass claims at most providerEgressFullSelectedLimit turns, which bounds
+	// them.
+	probes               []providerUrlProbeCommonModeProbe
+	probeDnsFailureCount int
+	nextProbeOrdinal     int64
+	// the DNS window's networks are common-mode but the probes behind them
+	// are not, which is logged as it starts
+	dnsHeldOff bool
 	// the later legs' windows, by leg (providerUrlProbeLegH3 and the IPv6 legs)
 	legWindows map[string]*providerUrlProbeLegWindow
 	// counts a held run, once for each later leg it failed
@@ -368,6 +408,16 @@ type providerUrlProbeCommonModeNetwork struct {
 type providerUrlProbeCommonModeTurn struct {
 	ok          bool
 	preResponse bool
+	// every counted load failed at the DNS step (providerUrlProbeDnsFailure)
+	dnsFailure bool
+	// the ordinal of the turn's first probe, its batch's first run of the
+	// network
+	probeOrdinal int64
+}
+
+// One measured run behind the DNS window.
+type providerUrlProbeCommonModeProbe struct {
+	ordinal int64
 	// every counted load failed at the DNS step (providerUrlProbeDnsFailure)
 	dnsFailure bool
 }
@@ -443,15 +493,16 @@ type providerUrlProbeLegEpisode struct {
 // (providerUrlProbeLaterLegFailures) each of whose windows is common-mode. A
 // provider absent from providerClientIdNetworkIds stands as its own network.
 // A batch that measured nothing changes nothing. The start and end of each
-// episode are logged.
+// episode are logged, and the start of each stretch in which the DNS window's
+// networks alone would have tripped it.
 func (self *providerUrlProbeCommonMode) judge(
 	providerClientIdRuns map[string]*egresshealth.Result,
 	providerClientIdNetworkIds map[string]string,
 ) (failureShare float64, held bool) {
 	entered, released := false, false
 	networkCount, passCount, preResponseCount, episodeHeldCount := 0, 0, 0, 0
-	dnsEntered, dnsReleased, dnsHeld := false, false, false
-	dnsFailureCount, dnsEpisodeHeldCount := 0, 0
+	dnsEntered, dnsReleased, dnsHeld, dnsHeldOffEntered := false, false, false, false
+	dnsFailureCount, dnsEpisodeHeldCount, probeCount, probeDnsFailureCount := 0, 0, 0, 0
 	episodes := []providerUrlProbeLegEpisode{}
 	heldLegs := []string{}
 	func() {
@@ -470,9 +521,16 @@ func (self *providerUrlProbeCommonMode) judge(
 				continue
 			}
 			turn := providerUrlProbeCommonModeTurn{
-				ok:          0 < run.OkCount,
-				preResponse: providerUrlProbePreResponseFailure(run),
-				dnsFailure:  providerUrlProbeDnsFailure(run),
+				ok:           0 < run.OkCount,
+				preResponse:  providerUrlProbePreResponseFailure(run),
+				dnsFailure:   providerUrlProbeDnsFailure(run),
+				probeOrdinal: self.nextProbeOrdinal,
+			}
+			// each provider's run is a probe of its own, whatever its batch
+			self.probes = append(self.probes, providerUrlProbeCommonModeProbe{ordinal: self.nextProbeOrdinal, dnsFailure: turn.dnsFailure})
+			self.nextProbeOrdinal++
+			if turn.dnsFailure {
+				self.probeDnsFailureCount++
 			}
 			measuredCount++
 			if turn.preResponse {
@@ -498,6 +556,7 @@ func (self *providerUrlProbeCommonMode) judge(
 				turn.ok = turn.ok || batchTurn.ok
 				turn.preResponse = turn.preResponse && batchTurn.preResponse
 				turn.dnsFailure = turn.dnsFailure && batchTurn.dnsFailure
+				turn.probeOrdinal = batchTurn.probeOrdinal
 			}
 			batchNetworkTurns[network] = turn
 			if _, ok := self.networkTurns[network]; ok {
@@ -512,6 +571,20 @@ func (self *providerUrlProbeCommonMode) judge(
 				self.networks = slices.Delete(self.networks, 0, 1)
 			}
 		}
+		// the probes behind the window begin with its oldest network's latest
+		// turn: any later run is of a network at least as recent
+		if 0 < len(self.networks) {
+			firstOrdinal := self.networkTurns[self.networks[0]].probeOrdinal
+			dropCount := 0
+			for dropCount < len(self.probes) && self.probes[dropCount].ordinal < firstOrdinal {
+				if self.probes[dropCount].dnsFailure {
+					self.probeDnsFailureCount--
+				}
+				dropCount++
+			}
+			self.probes = self.probes[dropCount:]
+		}
+		probeCount, probeDnsFailureCount = len(self.probes), self.probeDnsFailureCount
 
 		networkCount = len(self.networks)
 		for _, turn := range self.networkTurns {
@@ -547,9 +620,16 @@ func (self *providerUrlProbeCommonMode) judge(
 		}
 
 		// the same networks' turns, judged by their DNS step: passes and other
-		// failures beside the DNS failures do not keep this window from judging
-		dnsCommonMode := self.settings.NetworkCount <= networkCount &&
+		// failures beside the DNS failures do not keep this window from judging,
+		// but the probes behind those networks must mostly have failed at DNS too
+		dnsNetworksCommonMode := self.settings.NetworkCount <= networkCount &&
 			self.settings.DnsFailureShare*float64(networkCount) <= float64(dnsFailureCount)
+		dnsCommonMode := dnsNetworksCommonMode &&
+			self.settings.DnsFailureProbeShare*float64(probeCount) <= float64(probeDnsFailureCount)
+		if heldOff := dnsNetworksCommonMode && !dnsCommonMode; heldOff != self.dnsHeldOff {
+			self.dnsHeldOff = heldOff
+			dnsHeldOffEntered = heldOff
+		}
 		dnsHeld = dnsCommonMode && measuredDnsFailureCount == measuredCount
 		if dnsHeld {
 			held = true
@@ -673,16 +753,31 @@ func (self *providerUrlProbeCommonMode) judge(
 		)
 	}
 	if dnsEntered {
-		// alert class: most recent networks fail resolving their URL's name at
-		// once
+		// alert class: most recent networks, and most of their probes, fail
+		// resolving their URL's name at once
 		glog.Errorf(
-			"[egress]URL DNS common-mode guard tripped: shard=%d/%d networks=%d dns_failures=%d passes=%d guard=%.2f; URL outcomes that failed resolving their URL's name through the provider are held back from provider history and their claims retried without measured credit until fewer than that share of the recent networks fail at DNS\n",
+			"[egress]URL DNS common-mode guard tripped: shard=%d/%d networks=%d dns_failures=%d passes=%d guard=%.2f probes=%d probe_dns_failures=%d probe_guard=%.2f; URL outcomes that failed resolving their URL's name through the provider are held back from provider history and their claims retried without measured credit until fewer than those shares of the recent networks and their probes fail at DNS\n",
 			self.shardIndex,
 			self.shardCount,
 			networkCount,
 			dnsFailureCount,
 			passCount,
 			self.settings.DnsFailureShare,
+			probeCount,
+			probeDnsFailureCount,
+			self.settings.DnsFailureProbeShare,
+		)
+	}
+	if dnsHeldOffEntered {
+		glog.Infof(
+			"[egress]URL DNS common-mode guard not tripped: shard=%d/%d networks=%d dns_failures=%d probes=%d probe_dns_failures=%d probe_guard=%.2f; most recent networks fail at DNS but most of their probes resolve, so each network's DNS failures are its own and are published\n",
+			self.shardIndex,
+			self.shardCount,
+			networkCount,
+			dnsFailureCount,
+			probeCount,
+			probeDnsFailureCount,
+			self.settings.DnsFailureProbeShare,
 		)
 	}
 	if dnsReleased {
