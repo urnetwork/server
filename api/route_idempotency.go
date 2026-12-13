@@ -462,9 +462,10 @@ var routeIdempotencyByRoute = map[string]func() *router.IdempotencyPolicy{
 	//     answered as done; a cut-off one uploads again under the network's one
 	//     row of the 5-minute bucket; another feedback's upload in that bucket is
 	//     refused, as before.
-	//   - POST /account/change-name, /account/claim-name: a rename to the name
-	//     held is answered as done and spends no attempt; renames take turns on
-	//     the network's row, so the day's budget holds.
+	//   - POST /account/change-name, /account/claim-name, /network/user/update
+	//     (one rename, model.NetworkUpdate): a rename to the name held is
+	//     answered as done and spends no attempt; renames take turns on the
+	//     network's row, so the day's budget holds.
 	//   - POST /client/crash-reports: by report_id, once per stored day and the
 	//     day before it (model.StoreCrashReport); a copy that crosses midnight
 	//     at the same time as its first send can be stored under both days.
