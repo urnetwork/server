@@ -77,10 +77,10 @@ func childTestResources(t testing.TB) (map[string]any, map[string]any) {
 		t.Cleanup(Config.PushSimpleResource(name, []byte("min_connections: 0\nmax_connections: 2\n")))
 	}
 	return map[string]any{
-			"authority": "127.0.0.1:5432", "user": "test", "password": "not-a-secret", "db": childTestDatabase,
-		}, map[string]any{
-			"authority": "redis.example:6379", "password": "", "db": 1, "cluster": false,
-		}
+		"authority": "127.0.0.1:5432", "user": "test", "password": "not-a-secret", "db": childTestDatabase,
+	}, map[string]any{
+		"authority": "redis.example:6379", "password": "", "db": 1, "cluster": false,
+	}
 }
 
 // Encode only synthetic resource data for the same parser used by the child.
