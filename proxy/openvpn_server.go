@@ -107,9 +107,13 @@ type openVpnServer struct {
 	// manager; tests give a stand-in
 	tunFactory func(proxyId server.Id) func() (proxy.WgTun, error)
 
-	// the profiles of each proxy in its newest read
-	viewLock sync.Mutex
-	views    map[server.Id]openVpnProxyView
+	// Serialize publication to the bridge. Its session teardown runs outside
+	// viewLock, so readers never wait for a device to detach.
+	publicationLock    sync.Mutex
+	viewLock           sync.Mutex
+	views              map[server.Id]openVpnProxyView
+	fullSyncTime       time.Time
+	removedClientTimes map[server.Id]time.Time
 }
 
 type openVpnProxyView struct {
@@ -255,113 +259,113 @@ func (self *openVpnServer) sessionEstablished(client *proxy.OpenVpnClient) {
 	}
 }
 
-// The OpenVPN clients of the proxies' profiles at now.
-func (self *openVpnServer) clientsOf(proxyClients []*model.ProxyClient, now time.Time) []*proxy.OpenVpnClient {
-	var clients []*proxy.OpenVpnClient
+// The clients and read time of a proxy's loaded profiles, ready to publish.
+type openVpnProxyRead struct {
+	view    openVpnProxyView
+	clients []*proxy.OpenVpnClient
+}
+
+// Carries each live profile's pin, transport, expiry and device into the bridge.
+func (self *openVpnServer) readProfiles(proxyClient *model.ProxyClient, now time.Time) openVpnProxyRead {
+	read := openVpnProxyRead{view: openVpnProxyView{clientId: proxyClient.ClientId, readTime: proxyClient.WgPeersReadTime()}}
+	for _, profile := range proxyClient.HostOpenVpnProfiles(now) {
+		client := &proxy.OpenVpnClient{
+			ProfileId:         proxy.OpenVpnProfileId(profile.ProfileId.Bytes()),
+			Transport:         profile.Transport,
+			CertificateSha256: profile.CertificateSha256,
+			ProxyKey:          proxyClient.ProxyId.String(),
+			Tun:               self.tunFactory(proxyClient.ProxyId),
+		}
+		if profile.ExpireTime != nil {
+			client.ExpireTime = *profile.ExpireTime
+		}
+		read.clients = append(read.clients, client)
+		read.view.profileIds = append(read.view.profileIds, client.ProfileId)
+	}
+	return read
+}
+
+// Prepares the profiles before taking the publication lock. A newer delivery
+// can finish first, so its read time is checked when the reads are applied.
+func (self *openVpnServer) publishProxyClients(proxyClients []*model.ProxyClient, syncStartTime time.Time, completeSnapshot bool) {
+	now := server.NowUtc()
+	reads := make(map[server.Id]openVpnProxyRead, len(proxyClients))
+	present := make(map[server.Id]bool, len(proxyClients))
 	for _, proxyClient := range proxyClients {
 		if proxyClient == nil {
 			continue
 		}
-		for _, profile := range proxyClient.HostOpenVpnProfiles(now) {
-			client := &proxy.OpenVpnClient{
-				ProfileId:         proxy.OpenVpnProfileId(profile.ProfileId.Bytes()),
-				CertificateSha256: profile.CertificateSha256,
-				ProxyKey:          proxyClient.ProxyId.String(),
-				Tun:               self.tunFactory(proxyClient.ProxyId),
-			}
-			if profile.ExpireTime != nil {
-				client.ExpireTime = *profile.ExpireTime
-			}
-			clients = append(clients, client)
-		}
-	}
-	return clients
-}
-
-// The ids of the proxy's profiles a host serves at now.
-func openVpnProfileIdsOf(proxyClient *model.ProxyClient, now time.Time) []proxy.OpenVpnProfileId {
-	var profileIds []proxy.OpenVpnProfileId
-	for _, profile := range proxyClient.HostOpenVpnProfiles(now) {
-		profileIds = append(profileIds, proxy.OpenVpnProfileId(profile.ProfileId.Bytes()))
-	}
-	return profileIds
-}
-
-// Takes the reads of the proxies that are not older than the reads already
-// applied as each proxy's view, and returns them, with the profiles the views
-// held that the newer reads no longer list. A read that did not load the
-// profiles says nothing about them.
-func (self *openVpnServer) applyViews(proxyClients []*model.ProxyClient, now time.Time) (current []*model.ProxyClient, ended []proxy.OpenVpnProfileId) {
-	self.viewLock.Lock()
-	defer self.viewLock.Unlock()
-	for _, proxyClient := range proxyClients {
-		if proxyClient == nil || !proxyClient.OpenVpnProfilesLoaded() {
-			continue
-		}
+		proxyId := proxyClient.ProxyId
+		present[proxyId] = true
 		readTime := proxyClient.WgPeersReadTime()
-		view := self.views[proxyClient.ProxyId]
-		if readTime.IsZero() || readTime.Before(view.readTime) {
-			// an older read than one already applied
+		if !proxyClient.OpenVpnProfilesLoaded() || readTime.IsZero() || readTime.Before(reads[proxyId].view.readTime) {
 			continue
 		}
-		current = append(current, proxyClient)
-		profileIds := openVpnProfileIdsOf(proxyClient, now)
-		for _, profileId := range view.profileIds {
-			if !slices.Contains(profileIds, profileId) {
-				ended = append(ended, profileId)
+		reads[proxyId] = self.readProfiles(proxyClient, now)
+	}
+
+	self.publicationLock.Lock()
+	defer self.publicationLock.Unlock()
+	if !syncStartTime.IsZero() && !completeSnapshot && len(reads) == 0 && self.openVpnProxy.ClientCount() > 0 {
+		// Only the reconciliation reader confirms that every host succeeded.
+		// An empty unconfirmed sync cannot remove the last profile.
+		return
+	}
+	var clients []*proxy.OpenVpnClient
+	var ended []proxy.OpenVpnProfileId
+	func() {
+		self.viewLock.Lock()
+		defer self.viewLock.Unlock()
+		for proxyId, read := range reads {
+			previous, ok := self.views[proxyId]
+			if read.view.readTime.Before(previous.readTime) || (!ok && read.view.readTime.Before(self.fullSyncTime)) {
+				continue
+			}
+			if removed, ok := self.removedClientTimes[read.view.clientId]; ok && !read.view.readTime.After(removed) {
+				continue
+			}
+			for _, profileId := range previous.profileIds {
+				if !slices.Contains(read.view.profileIds, profileId) {
+					ended = append(ended, profileId)
+				}
+			}
+			self.views[proxyId] = read.view
+			clients = append(clients, read.clients...)
+		}
+		if syncStartTime.After(self.fullSyncTime) {
+			// Once this snapshot retired a view, an older delivery cannot
+			// recreate it, even if it was the proxy's first delivery.
+			self.fullSyncTime = syncStartTime
+			for proxyId, view := range self.views {
+				if !present[proxyId] && view.readTime.Before(syncStartTime) {
+					ended = append(ended, view.profileIds...)
+					delete(self.views, proxyId)
+				}
+			}
+			for clientId, removed := range self.removedClientTimes {
+				if removed.Before(syncStartTime) {
+					delete(self.removedClientTimes, clientId)
+				}
 			}
 		}
-		self.views[proxyClient.ProxyId] = openVpnProxyView{
-			readTime:   readTime,
-			clientId:   proxyClient.ClientId,
-			profileIds: profileIds,
-		}
-	}
-	return
-}
-
-// A delivery of new and changed proxy clients: their profiles are added, and
-// the profiles a newer read no longer lists are revoked.
-func (self *openVpnServer) AddProxyClients(proxyClients ...*model.ProxyClient) error {
-	now := server.NowUtc()
-	current, ended := self.applyViews(proxyClients, now)
-	if clients := self.clientsOf(current, now); 0 < len(clients) {
+	}()
+	if len(clients) > 0 {
 		self.openVpnProxy.AddClients(clients...)
 	}
-	if 0 < len(ended) {
+	if len(ended) > 0 {
 		self.openVpnProxy.RemoveClients(ended...)
 	}
+}
+
+// Publishes a delivery of new and changed proxy clients.
+func (self *openVpnServer) AddProxyClients(proxyClients ...*model.ProxyClient) error {
+	self.publishProxyClients(proxyClients, time.Time{}, false)
 	return nil
 }
 
-// The full set of the block's proxy clients read at syncStartTime. A proxy
-// whose newer read a delivery already applied keeps that read: the sync does
-// not bring back a profile the delivery revoked.
+// Reconciles the block's full set with deliveries read since the sync began.
 func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncStartTime time.Time) {
-	now := server.NowUtc()
-	if len(self.clientsOf(proxyClients, now)) == 0 && 0 < self.openVpnProxy.ClientCount() {
-		// as for the WireGuard peers: an empty full set with live profiles is
-		// more likely a sync issue than a mass revocation
-		glog.Infof("[ovpn]sync returned no profiles with %d held; skipping removals\n", self.openVpnProxy.ClientCount())
-		return
-	}
-	current, _ := self.applyViews(proxyClients, now)
-	// a proxy left out (its read is older than one a delivery applied) had its
-	// profiles added after syncStartTime, by that delivery, and they stay
-	self.openVpnProxy.SyncClients(self.clientsOf(current, now), syncStartTime)
-	held := map[server.Id]bool{}
-	for _, proxyClient := range proxyClients {
-		if proxyClient != nil && proxyClient.OpenVpnProfilesLoaded() {
-			held[proxyClient.ProxyId] = true
-		}
-	}
-	self.viewLock.Lock()
-	defer self.viewLock.Unlock()
-	for proxyId, view := range self.views {
-		if !held[proxyId] && view.readTime.Before(syncStartTime) {
-			delete(self.views, proxyId)
-		}
-	}
+	self.publishProxyClients(proxyClients, syncStartTime, false)
 }
 
 // A removal of a client ends the sessions of its proxies (clientRemovedHolder),
@@ -375,11 +379,17 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 // before it queries (model GetProxyClientsSince), so a read stamped after now
 // saw the removal.
 func (self *openVpnServer) endRemovedClient(clientId server.Id) int {
+	self.publicationLock.Lock()
+	defer self.publicationLock.Unlock()
 	now := server.NowUtc()
 	var proxyKeys []string
 	func() {
 		self.viewLock.Lock()
 		defer self.viewLock.Unlock()
+		if self.removedClientTimes == nil {
+			self.removedClientTimes = map[server.Id]time.Time{}
+		}
+		self.removedClientTimes[clientId] = now
 		for proxyId, view := range self.views {
 			if view.clientId != clientId {
 				continue
@@ -426,7 +436,8 @@ func (self *openVpnServer) WatchProxyClients(notification *proxyClientNotificati
 		return self.AddProxyClients(proxyClients...)
 	})
 	unsubscribeFullSync := notification.AddProxyClientsFullSyncCallback(func(proxyClients []*model.ProxyClient, syncStartTime time.Time) {
-		self.SyncProxyClients(proxyClients, syncStartTime)
+		// The notification skips its full delivery if any host or alias failed.
+		self.publishProxyClients(proxyClients, syncStartTime, true)
 	})
 	return func() {
 		unsubscribe()
@@ -438,13 +449,34 @@ func (self *openVpnServer) WatchProxyClients(notification *proxyClientNotificati
 // OpenVPN with its trust. Started once the block takes new sessions, ended when
 // it drains, as for the WireGuard secret capability.
 func (self *openVpnServer) AnnounceCapability(ctx context.Context) {
+	self.announceCapability(ctx, model.AnnounceProxyOpenVpnCapability)
+}
+
+// Publishes only while both transports serve and this generation takes new
+// sessions. Ending either lifetime cancels an in-flight Redis write too.
+func (self *openVpnServer) announceCapability(ctx context.Context, announce func(context.Context, string, string, []string, time.Duration)) {
+	bridgeCtx := self.openVpnProxy.Ctx()
+	select {
+	case <-ctx.Done():
+		return
+	case <-bridgeCtx.Done():
+		return
+	case <-self.openVpnProxy.Ready():
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(bridgeCtx, cancel)
+	defer stop()
 	settings := model.DefaultProxyOpenVpnSettings()
 	block := server.RequireBlock()
 	hosts := proxyOwnHosts()
 	for {
 		for _, host := range hosts {
+			if ctx.Err() != nil || bridgeCtx.Err() != nil {
+				return
+			}
 			server.HandleError(func() {
-				model.AnnounceProxyOpenVpnCapability(ctx, host, block, self.fingerprints, settings.HostCapabilityTtl)
+				announce(ctx, host, block, self.fingerprints, settings.HostCapabilityTtl)
 			})
 		}
 		select {

@@ -162,7 +162,8 @@ func checkRemovableRegistration(hash string, headed ObjectInfo, read ObjectInfo,
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return time.Time{}, fmt.Sprintf("is not an evidence envelope: %v", err)
 	}
-	if envelope.Kind != startifact.ClientKeyRegistrationEvidenceKind {
+	// a registration of either schema (registration v2 has its own kind)
+	if envelope.Kind != startifact.ClientKeyRegistrationEvidenceKind && envelope.Kind != startifact.ClientKeyRegistrationV2EvidenceKind {
 		return time.Time{}, fmt.Sprintf("is %q evidence, not a client-key registration", envelope.Kind)
 	}
 	if !strings.EqualFold(envelope.ContentHash, "sha256:"+hash) {

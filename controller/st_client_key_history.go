@@ -42,6 +42,9 @@ type stClientKeyAuthorityOwner struct {
 	// endpoint rules (stClientKeyEndpoints)
 	endpointRules bool
 	store         server.BlobStore
+	// st.yml client_key_registration_v2_from_epoch, 0 when off
+	// (st_client_key_registration_v2.go)
+	registrationV2FromEpoch uint64
 }
 
 // This is a scoped request/domain disagreement, never a caller-selected domain
@@ -59,6 +62,7 @@ func newStClientKeyAuthorityOwner() (*stClientKeyAuthorityOwner, error) {
 	owner := &stClientKeyAuthorityOwner{
 		domain:       protocol.ClientKeyHistoryDomain{ChainID: cfg.ChainId, GenesisHash: cfg.GenesisHash, Netuid: uint16(cfg.Netuid), Coordinator: cfg.ContractAddress, SettlementVault: cfg.SettlementVault, DeploymentIDHash: sha256.Sum256([]byte(cfg.DeploymentId)), PolicyHash: cfg.PolicyHash, NoID: cfg.NoId},
 		deploymentID: cfg.DeploymentId, client: client, rpcURLs: cfg.clientKeyRpcUrls(), endpointRules: 0 < len(cfg.ClientKeyRpcUrls),
+		registrationV2FromEpoch: cfg.ClientKeyRegistrationV2FromEpoch,
 	}
 	if err := owner.domain.Validate(); err != nil {
 		return nil, err
@@ -205,7 +209,10 @@ func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publi
 	if operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
 		return failed(clientKeyFailureSignerMismatch, errors.New("client-key registration signer differs from the actual operator version"))
 	}
-	if _, _, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc()}); err != nil {
+	// registration v2 is on at this boundary from st.yml's epoch on; a client
+	// already on v2 stays on v2 either way
+	registrationV2 := stClientKeyRegistrationV2At(owner.registrationV2FromEpoch, boundary)
+	if _, _, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc(), RegistrationV2: registrationV2}); err != nil {
 		return failed(clientKeyFailureStore, err)
 	}
 	// the generation is committed; the observation routes publish it

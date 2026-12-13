@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/urfoundation/sn/protocol"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/startifact"
 )
 
 // One row's three stored values.
@@ -29,7 +29,7 @@ func newStClientKeyRecordCacheTestRows(t testing.TB, clientCount int) []stClient
 		clientId := server.Id{0x01, byte(i), 0xc1}
 		networkId := server.Id{0x02, byte(i), 0xc2}
 		input := newStClientKeyHistoryUnitTestInput(t, clientId)
-		var prior *protocol.ClientKeyRegistration
+		var prior *startifact.ClientKeyRegistration
 		for generation := range 3 {
 			next := input
 			next.Boundary.Block += uint64(generation)

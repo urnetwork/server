@@ -1238,6 +1238,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the payout holds' record of their networks' extenders, versioned by
 		// its position
 		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
+		// registration v2's head columns and guards, which supersede the key
+		// history floor at 7 days, versioned by its position
+		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},
 	))
 })
 

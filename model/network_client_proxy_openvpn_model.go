@@ -4,10 +4,10 @@ package model
 // proxy_client_openvpn_profile_schema.go, the table).
 //
 // A profile is a client certificate and a tls-crypt-v2 key, both made here and
-// shown once in the answer that makes the profile, with the .ovpn file that
-// holds them. Only the certificate's SHA-256 and the transport are kept, so
-// nothing can show a profile again: a lost file is a new profile. A proxy
-// carries WireGuard or OpenVPN, not both: its device takes one tunnel.
+// returned in the .ovpn file. The profile table keeps the certificate's
+// SHA-256 and public metadata. A keyed replacement also keeps the sealed
+// download for its retry window. After that, a lost file requires a new
+// profile. Each proxy device takes one WireGuard or OpenVPN tunnel.
 //
 // A proxy has a current profile and, for PreviousProfileTimeout after a new
 // one, the profile before it. Revoking deletes rows; the proxy's hosts read the
@@ -471,7 +471,7 @@ type ProxyOpenVpnProfileArgs struct {
 }
 
 type ProxyOpenVpnProfileResult struct {
-	// shown here and never again
+	// the download for this operation, including its keyed retries
 	OpenVpnProfile *OpenVpnProfile `json:"openvpn_profile,omitempty"`
 	// when the profile used until now stops; absent when it already did
 	PreviousExpireTime *time.Time                `json:"previous_expire_time,omitempty"`
@@ -536,6 +536,17 @@ func CreateProxyOpenVpnProfile(
 	args *ProxyOpenVpnProfileArgs,
 	clientSession *session.ClientSession,
 	settings *ProxyOpenVpnSettings,
+) (*ProxyOpenVpnProfileResult, error) {
+	return CreateProxyOpenVpnProfileWithRecord(args, clientSession, settings, nil)
+}
+
+// Records the fully issued profile in the same transaction as its rotation.
+// The caller can raise in record to roll the rotation back if it lost the key.
+func CreateProxyOpenVpnProfileWithRecord(
+	args *ProxyOpenVpnProfileArgs,
+	clientSession *session.ClientSession,
+	settings *ProxyOpenVpnSettings,
+	record func(server.PgTx, *ProxyOpenVpnProfileResult),
 ) (*ProxyOpenVpnProfileResult, error) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
@@ -612,17 +623,14 @@ func CreateProxyOpenVpnProfile(
 		}
 	}()
 
-	var previousExpireTime *time.Time
-	var profile *OpenVpnProfile
-	var returnErr error
+	var result *ProxyOpenVpnProfileResult
 	server.Tx(ctx, func(tx server.PgTx) {
-		// reset in case the tx is retried
-		previousExpireTime, profile, returnErr, found = nil, nil, nil, false
-		_, _, _, hasWg, found = findNetworkProxyInConn(ctx, tx, networkId, args.ClientId, true)
+		result = nil
+		_, _, _, hasWg, found := findNetworkProxyInConn(ctx, tx, networkId, args.ClientId, true)
 		if !found || hasWg {
-			found = false
 			return
 		}
+		var previousExpireTime *time.Time
 		current := currentProxyOpenVpnProfileInTx(ctx, tx, proxyId)
 		transport := args.Transport
 		if transport == "" {
@@ -655,7 +663,7 @@ func CreateProxyOpenVpnProfile(
 				))
 			}
 		}
-		profile, returnErr = insertProxyOpenVpnProfileInTx(
+		profile, err := insertProxyOpenVpnProfileInTx(
 			ctx,
 			tx,
 			issuer,
@@ -666,14 +674,18 @@ func CreateProxyOpenVpnProfile(
 			transport,
 			now,
 		)
-		server.Raise(returnErr)
+		server.Raise(err)
 		insertProxyClientChangeInTx(ctx, tx, proxyHost, block, proxyId)
+		result = &ProxyOpenVpnProfileResult{
+			OpenVpnProfile:     profile,
+			PreviousExpireTime: previousExpireTime,
+		}
+		if record != nil {
+			record(tx, result)
+		}
 	})
-	if !found {
+	if result == nil {
 		return proxyOpenVpnProfileRefusal(proxyOpenVpnResultNotFound, &ProxyOpenVpnProfileError{Message: proxyNotFoundMessage}), nil
-	}
-	if returnErr != nil {
-		return nil, returnErr
 	}
 	made = true
 	// the change row is the durable wakeup; the hosts also poll it
@@ -681,10 +693,7 @@ func CreateProxyOpenVpnProfile(
 		publishProxyClient(ctx, &ProxyClient{ProxyId: proxyId, ProxyHost: proxyHost, Block: block})
 	})
 	countProxyOpenVpnProfileRequest(proxyOpenVpnOpNew, proxyOpenVpnResultOk)
-	return &ProxyOpenVpnProfileResult{
-		OpenVpnProfile:     profile,
-		PreviousExpireTime: previousExpireTime,
-	}, nil
+	return result, nil
 }
 
 // The proxy's current profile, or nil.

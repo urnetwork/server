@@ -70,6 +70,13 @@ func stClientKeyHistoryDomain() (protocol.ClientKeyHistoryDomain, bool) {
 
 type GetClientKeyHistoryArgs struct {
 	ClientId server.Id `json:"client_id"`
+	// The request reads registration v2 (the query's registration=v2,
+	// connect ClientKeyHistoryRegistrationV2Query). A client on v2 is served
+	// only to such a request: a v1-only verifier refuses v2 bytes as a
+	// contradiction, so any other request for it is answered 410, which that
+	// verifier takes as unavailable evidence under its pin (connect
+	// DESIGNNOTES3 §5.3, §11).
+	RegistrationV2 bool `json:"-"`
 	// The request asks for the post-quantum attestation of the head (the
 	// query's post_quantum=v1, connect ParsePlatformSignatureRequest), and
 	// names the key-history signer certificates the client holds.
@@ -77,7 +84,8 @@ type GetClientKeyHistoryArgs struct {
 	HeldCertificateHashPrefixes [][connectprotocol.PlatformCertificateHashPrefixSize]byte `json:"-"`
 }
 
-// History is the ordered signed registrations, generation 1 first. Empty means
+// History is the ordered signed registrations, generation 1 first, or, for a
+// client on registration v2, from its v2 step. Empty means
 // this client has no signed history — a legacy client, or an operator that does
 // not run the signed path. A consumer treats that as the unsigned tier, which
 // is why it must be an empty list with HTTP 200 and never an error: an error is
@@ -155,7 +163,19 @@ func GetClientKeyHistory(
 		// this client", which is the unsigned tier and not a transport
 		// failure. The ratchet on the client side is what stops an operator
 		// using this branch as a silent downgrade.
+		stClientKeyHistoryAnswerCounter.WithLabelValues("none").Inc()
 		return empty, nil
+	}
+	// A client on registration v2 is served from its v2 step on
+	// (model.LoadStClientKeyHistory), and only to a request that reads v2.
+	if records[len(records)-1].Registration.IsV2() {
+		if !args.RegistrationV2 {
+			stClientKeyHistoryAnswerCounter.WithLabelValues("v2_unrequested").Inc()
+			return nil, errors.New("410 client key history is registration v2; request it with registration=v2")
+		}
+		stClientKeyHistoryAnswerCounter.WithLabelValues("v2").Inc()
+	} else {
+		stClientKeyHistoryAnswerCounter.WithLabelValues("v1").Inc()
 	}
 	history := make([][]byte, 0, len(records))
 	for _, record := range records {

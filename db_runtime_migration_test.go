@@ -79,12 +79,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // whether or not the keys are switched on. The payout holds' record of their
 // networks' extenders follows (owner decision 56, 2026-12-12), 1059
 // (st_payout_hold_extender_schema.go), which the taskworker writes and the
-// ledger build reads. Binaries require the full head 1059.
-// Pinned to this list: whoever appends migration 1060 updates this test, and
+// ledger build reads.
+//
+// Registration v2's key history head columns and guards follow, 1060
+// (db_client_key_registration_v2.go): the api and the taskworker that ship
+// with it read and write the columns, so it takes no allowance. Binaries
+// require the full head 1060.
+// Pinned to this list: whoever appends migration 1061 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1059 || required != 1059 {
-		t.Fatalf("%d migrations require head %d, want 1059 requiring 1059", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1060 || required != 1060 {
+		t.Fatalf("%d migrations require head %d, want 1060 requiring 1060", count, required)
 	}
 }
 
