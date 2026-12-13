@@ -19,7 +19,10 @@ import (
 // closed at every poll after, although its exit keeps answering from the pinned
 // address. The first poll after the hold used to open it again, and the proxy
 // carried traffic through the bad exit until the sweep came round to it again.
-// It opens at the first poll after the verdict clears.
+// It opens at the first poll after the verdict clears. Its provider is an
+// active client of a network of its own, as a provider is: the sweep scrubs the
+// key of a held exit whose provider is no active client, and a strict exit so
+// scrubbed stays held until it is rotated.
 func TestStrictUniqueExitDeviceStaysClosedWhileItsProviderHasABadVerdict(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -48,6 +51,9 @@ func TestStrictUniqueExitDeviceStaysClosedWhileItsProviderHasABadVerdict(t *test
 		} {
 			defer restore()
 		}
+		providerNetworkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, providerNetworkId, "strictdeviceholdprovider", server.NewId())
+		model.Testing_CreateDevice(ctx, providerNetworkId, server.NewId(), provider, "unique exit provider", "unique exit provider")
 		model.SetProviderEgressLocation(ctx, &model.ProviderEgressLocation{
 			ClientId:    provider,
 			LocationId:  server.NewId(),

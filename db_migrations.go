@@ -12325,6 +12325,24 @@ var migrations = []any{
 	// retention does from two days after this migration.
 	newSqlMigration(snFleetAutoPrefixSql),
 
+	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
+	// model/proxy_unique_exit_model.go; provider sweep Q5):
+	// provider_egress_location.egress_key_alt, a probe's address under a
+	// cutover's second secret. Nullable with no default, added only when
+	// absent, under a two-second lock bound; no row is rewritten. Apply
+	// before deploying the api, taskworker and proxy that read and write it.
+	newSqlMigration(proxyUniqueExitEgressKeyAltColumnSql),
+
+	// The egress hash key of each scoring window
+	// (db_verify_egress_epoch_key_schema.go,
+	// model/verify_egress_epoch_key_model.go; provider sweep Q5): a new
+	// UNLOGGED table, created only when absent; nothing existing is locked or
+	// rewritten. Apply before deploying the api, connect and taskworker that
+	// read it: the taskworker's trail sweep deletes from it whatever
+	// verify.yml says, and every reader stays off it until
+	// egress_epoch_keys_from_epoch is set.
+	newSqlMigration(verifyEgressEpochKeyTableSql),
+
 	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
 	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
 	// table of one random key for each release epoch, which names a device's

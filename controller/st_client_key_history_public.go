@@ -23,6 +23,8 @@ import (
 	"errors"
 	"math"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urfoundation/sn/protocol"
 
 	"github.com/urnetwork/connect"
@@ -87,10 +89,32 @@ type GetClientKeyHistoryResult struct {
 	PostQuantum *connect.ClientKeyHistoryPostQuantum `json:"post_quantum,omitempty"`
 }
 
+// Reads of a child client's history the route refused (404): app window
+// clients and other clients created on behalf of another client.
+var clientKeyHistoryChildRefusalCounter = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_client_key_history_child_refusals_total",
+	Help: "GET /key/<client_id>/history reads of a child client (network_client.source_client_id), answered 404",
+})
+
+func init() {
+	prometheus.MustRegister(clientKeyHistoryChildRefusalCounter)
+}
+
 // GetClientKeyHistory backs `GET /key/<client_id>/history`. Unauthenticated,
 // matching `GET /key/<client_id>`: every byte it returns is already-published
 // signed evidence, and authenticating the read would protect nothing while
 // costing the client a round trip.
+//
+// A child client's history is not served (owner, 2026-12-12; docs/operations/
+// client-key-history-children.md): it is answered 404. A v1 registration names
+// the client's network, and a provider sees its consumers' window client ids,
+// so the route let a provider look up a user's account and link the user's
+// sessions. No verifier reads a child's history: providers run Opportunistic
+// and never resolve their peers' histories, a Required session resolves only
+// its destination, a provider, and validators observe provider bindings. An
+// error, not an empty history, so a client that ever pinned one keeps the
+// contract key under its pin instead of refusing the peer (connect
+// DESIGNNOTES3 §5.3). The local authority reads the same.
 func GetClientKeyHistory(
 	args *GetClientKeyHistoryArgs,
 	clientSession *session.ClientSession,
@@ -101,6 +125,15 @@ func GetClientKeyHistory(
 	}
 	if clientSession == nil || clientSession.Ctx == nil {
 		return nil, errors.New("client key history lookup session is missing")
+	}
+	child, err := model.IsChildNetworkClient(clientSession.Ctx, args.ClientId)
+	if err != nil {
+		// unavailable, never "no signed evidence"
+		return nil, err
+	}
+	if child {
+		clientKeyHistoryChildRefusalCounter.Inc()
+		return nil, errors.New("404 client key history is not published for this client")
 	}
 	domain, ok := stClientKeyHistoryDomain()
 	if !ok {

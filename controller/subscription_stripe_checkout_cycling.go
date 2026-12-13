@@ -182,7 +182,7 @@ func stripeCardHoldCustomerSubject(customerId string) string {
 
 // The keyed hash of a normalized email, as hex. Replaceable only by tests.
 var stripeCardHoldEmailHashFunc = func(normalEmail string) string {
-	pepper := server.Vault.RequireSimpleResource("client.yml").RequireString("client_ip_hash_pepper")
+	pepper := server.ScopedVault.RequireSimpleResource("client.yml").RequireString("client_ip_hash_pepper")
 	h := sha256.New()
 	h.Write([]byte("stripe-card-hold-email\x00"))
 	h.Write([]byte(pepper))

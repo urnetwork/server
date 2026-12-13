@@ -2,7 +2,8 @@
 // proxy repo openvpn.go): one row per profile a proxy accepts. A row without an
 // expire time is the proxy's current profile; one with an expire time is the
 // profile a new one replaced, which goes on working until then. A revoked
-// profile's row is deleted.
+// profile's row is deleted, and so is a replaced one's at the first hourly
+// sweep after its expire time (model RemoveExpiredProxyOpenVpnProfiles).
 //
 // A row keeps what the proxy host checks: the SHA-256 of the profile's client
 // certificate and the transport its file names. The client's private key and

@@ -113,10 +113,17 @@ func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StCli
 	if err != nil {
 		return nil, err
 	}
+	// Labeled under the build's own key, a unit needs only the prefix lengths.
+	// Keyed as the head's egress prefix, units are under the census epoch's
+	// egress key (model/verify_egress_epoch_key_model.go), as the epoch's pins
+	// and presence samples are: capture the flag's census is captured within
+	// ctfCensusCaptureWindow of the epoch's end, well inside the key's grace.
+	// Past it, a fresh key serves this census alone.
 	settings := VerifySettings()
-	unit := func(ip netip.Addr) [32]byte { return model.VerifyEgressIpHashWithSettings(ip, settings) }
-	if unitKey != nil {
-		unit = func(ip netip.Addr) [32]byte { return model.CensusUnitLabel(ip, unitKey, settings) }
+	unit := func(ip netip.Addr) [32]byte { return model.CensusUnitLabel(ip, unitKey, settings) }
+	if unitKey == nil {
+		epochSettings := model.VerifyEgressSettingsForEpoch(ctx, settings, authority.Epoch)
+		unit = func(ip netip.Addr) [32]byte { return model.VerifyEgressIpHashWithSettings(ip, epochSettings) }
 	}
 	rules := &model.ExtenderEligibilityRules{
 		Unit:               unit,

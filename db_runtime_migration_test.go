@@ -24,10 +24,11 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the gated release's epoch keys, 1057
+// The real list: its last migration is the gated release's epoch keys, 1059
 // (extender_release_epoch_key_schema.go), a new table only the release that
-// reads it touches, so it takes no allowance; the provider records sweep's
-// three come before it, 1054 to 1056 (below). Before them is the provider
+// reads it touches, so it takes no allowance; the unique exits' second key and
+// the verify egress keys, 1057 and 1058, and the provider records sweep's
+// three, 1054 to 1056, come before it (below). Before them is the provider
 // list's hourly transfer rollup, 1053 (provider_transfer_rollup_schema.go):
 // new empty tables the taskworker that ships with it fills and the api reads,
 // so it takes no allowance. Before it come the verification originals' 30-day
@@ -76,13 +77,19 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
 // which no release reads; and the Top 200 members' prefix hash made nullable,
 // 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
-// the release before is gone. Then the gated release's epoch keys, 1057.
-// Binaries require the full head 1057.
-// Pinned to this list: whoever appends migration 1058 updates this test, and
+// the release before is gone. Then the unique exits' second key, 1057
+// (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
+// allocator and sweeper read, the verify egress keys per scoring window,
+// 1058 (db_verify_egress_epoch_key_schema.go), which the trail sweep empties
+// whether or not the keys are switched on, and the gated release's epoch
+// keys, 1059 (extender_release_epoch_key_schema.go), which every gated
+// release and the taskworker's release sweep read and write. Binaries require
+// the full head 1059.
+// Pinned to this list: whoever appends migration 1060 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1057 || required != 1057 {
-		t.Fatalf("%d migrations require head %d, want 1057 requiring 1057", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1059 || required != 1059 {
+		t.Fatalf("%d migrations require head %d, want 1059 requiring 1059", count, required)
 	}
 }
 

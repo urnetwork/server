@@ -13,7 +13,9 @@
 //     address). The per-account counts cannot bound that: looking up many
 //     different addresses is one attempt per address. So every attempt with
 //     a user auth is also charged to the caller ip's budget of distinct
-//     addresses, which is what bounds bulk lookups from one ip.
+//     addresses, which is what bounds bulk lookups from one ip. The signed-in
+//     routes that can tell the same, the email change and adding a sign-in,
+//     spend this budget too (auth_address_lookup.go).
 //
 // An attempt with no user auth (an SSO, wallet or seed phrase sign-in or
 // sign-up, a password set) names no address to look up, and is counted per
@@ -229,15 +231,9 @@ func userAuthAttemptAt(
 		panic("invalid user auth attempt settings")
 	}
 
-	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
-	if err != nil {
-		// Deferred sessions can carry only a persisted hash. They cannot be
-		// newly classified, but retain their original address budget.
-		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
-		if err != nil {
-			return
-		}
-		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
+	rateLimitClient, ok := userAuthRateLimitClient(clientSession)
+	if !ok {
+		return
 	}
 	return userAuthAttemptAtForClient(
 		userAuth,
@@ -246,6 +242,23 @@ func userAuthAttemptAt(
 		settings,
 		rateLimitClient,
 	)
+}
+
+// The caller as the ip limits count it: its address, or, for a deferred session
+// that kept only the hash of its bucket, that hash. False for a session with
+// neither, which the limits refuse.
+func userAuthRateLimitClient(clientSession *session.ClientSession) (*server.RateLimitClient, bool) {
+	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
+	if err == nil {
+		return rateLimitClient, true
+	}
+	// Deferred sessions can carry only a persisted hash. They cannot be
+	// newly classified, but retain their original address budget.
+	clientAddressHash, _, err := clientSession.ClientAddressHashPort()
+	if err != nil {
+		return nil, false
+	}
+	return server.NewStoredRateLimitClient(clientAddressHash), true
 }
 
 func userAuthAttemptAtForClient(

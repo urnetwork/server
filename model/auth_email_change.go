@@ -17,7 +17,10 @@ package model
 // The new address is claimed with the proof of its code (auth_user_auth_claim.go):
 // a pending hold of another account (an unverified sign-up or add) yields, and
 // a proven one refuses the change. The availability is checked when the
-// change is asked for, and again in the transaction that makes it.
+// change is asked for, and again in the transaction that makes it. The refusal
+// when it is asked for tells the caller that the address has an account, so
+// the new address is first charged to the caller's lookup budgets
+// (auth_address_lookup.go), before anything is read.
 //
 // Both steps owe the sign-in method security notice in their transactions
 // (security_notice_model.go): the request to the account's sign-in addresses,
@@ -34,6 +37,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // The purpose of the change's codes (account_code.go), and their slots.
@@ -103,6 +107,11 @@ type EmailChangeSettings struct {
 	// neither, as a verification code spends one at its domain: a domain
 	// whose budget sign-ups have spent is sent no change codes either.
 	CodeDomainLimit UserAuthCodeDomainLimitSettings
+	// the budgets of distinct new addresses, the account's and the caller
+	// ip's, that a request spends before it reads whether another account
+	// holds its address (auth_address_lookup.go). Adding a sign-in spends the
+	// same ones.
+	AddressLookup AddressLookupSettings
 }
 
 func DefaultEmailChangeSettings() *EmailChangeSettings {
@@ -114,6 +123,7 @@ func DefaultEmailChangeSettings() *EmailChangeSettings {
 		CodeSendLimit:   5,
 		CodeSendWindow:  24 * time.Hour,
 		CodeDomainLimit: *DefaultUserAuthCodeDomainLimitSettings(),
+		AddressLookup:   *DefaultAddressLookupSettings(),
 	}
 }
 
@@ -194,13 +204,22 @@ func normalEmailChangeAddress(newEmail string) (string, error) {
 	return normalUserAuth, nil
 }
 
-// Asks for the change of the network owner's email sign-in to newEmail: checks
-// the owner, the current sign-in and the new address, spends the budgets,
-// owes the request's security notice and stores the codes, which the caller
-// sends. A new request replaces the waiting one.
-func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId server.Id, networkId server.Id, newEmail string) (start *EmailChangeStart, returnErr error) {
+// Asks for the change of the network owner's email sign-in to newEmail, for
+// the signed-in caller clientSession: charges the new address to the lookup
+// budgets of userId and of the caller's ip, then checks the owner, the current
+// sign-in and the new address, spends the other budgets, owes the request's
+// security notice and stores the codes, which the caller sends. A new request
+// replaces the waiting one.
+func StartEmailChange(clientSession *session.ClientSession, settings *EmailChangeSettings, userId server.Id, networkId server.Id, newEmail string) (start *EmailChangeStart, returnErr error) {
+	ctx := clientSession.Ctx
 	newUserAuth, err := normalEmailChangeAddress(newEmail)
 	if err != nil {
+		return nil, err
+	}
+	// before anything is read: the refusal of an address another account
+	// holds tells the caller it has an account. On the limits' clock, which
+	// tests move (verifyCodeLimitNow).
+	if err := spendAddressLookup(clientSession, userId, newUserAuth, verifyCodeLimitNow(ctx), &settings.AddressLookup); err != nil {
 		return nil, err
 	}
 	defer func() {
