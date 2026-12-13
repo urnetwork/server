@@ -272,7 +272,12 @@ Options:
 	// instance can pre-warm them during a deploy (PROXYDRAIN1.md §3.3)
 	proxy.StartActivityFlusher(ctx, proxyDeviceManager, settings)
 
-	notif := proxy.NewProxyClientNotification(ctx, settings)
+	// Each ingress must be subscribed before the first change cursor advances.
+	watches := []proxy.ProxyClientWatch{wg.WatchProxyClients}
+	if ovpn != nil {
+		watches = append(watches, ovpn.WatchProxyClients)
+	}
+	notif := proxy.NewProxyClientNotification(ctx, settings, watches...)
 	// flip readiness once the initial sync has been applied (wg peers
 	// restored); until then /status returns 503 and warpctl will not flip
 	// traffic to this instance. Readiness is gated on the sync ONLY — the
@@ -319,16 +324,6 @@ Options:
 		// identity restoration, and only then runs pre-warm.
 		wg.CompleteDeploymentHandoff(ctx)
 	})
-	// add the wg clients of new and changed proxy clients, and periodically
-	// reconcile the wg peers against the full set of proxy clients for this
-	// host/block. A new proxy opens no device: its device opens on first use.
-	unwatchProxyClients := wg.WatchProxyClients(notif)
-	defer unwatchProxyClients()
-	if ovpn != nil {
-		unwatchOpenVpnProxyClients := ovpn.WatchProxyClients(notif)
-		defer unwatchOpenVpnProxyClients()
-	}
-
 	listenIpv4, _, listenPort := server.RequireListenIpPort(port)
 
 	glog.Infof(

@@ -73,9 +73,9 @@ client (UDP or TCP, one external port per proxy block)
   `openvpn.yml` (`server/proxy/openvpn_server.go:129`). Otherwise it logs one line and the
   rest of the proxy runs as before. The proxy command wires it beside the WireGuard server
   (`server/cli/proxy/main.go:245`): profiles from the proxy client deliveries
-  (`server/cli/proxy/main.go:328`), the capability announcement once the block takes
-  sessions (`server/cli/proxy/main.go:297`), and the drain's exit
-  (`server/cli/proxy/main.go:247`).
+  (`server/cli/proxy/main.go:276`), the capability announcement once the block takes
+  sessions and both OpenVPN transports are listening (`server/cli/proxy/main.go:302`),
+  and the drain's exit (`server/cli/proxy/main.go:247`).
 - **A session's tunnel goes into the proxy's hosted device** through the same `WgTun` calls
   as a WireGuard peer: `SetReceiveForAddress` attaches it (`proxy/openvpn.go:1351`) and
   `Send` carries its packets (`proxy/openvpn.go:1285`). The device comes from
@@ -109,17 +109,19 @@ client (UDP or TCP, one external port per proxy block)
   - a read older than the one applied changes nothing;
   - a read that did not load profiles, such as a warmup's WireGuard read, revokes nothing;
   - a newer read that no longer lists a profile revokes it;
-  - a full sync leaves out a proxy whose newer read a delivery has already applied, so a
-    sync read before a revocation cannot bring the revoked profile back
-    (`server/proxy/openvpn_server.go:340`).
+  - a full sync keeps any newer read a delivery has already applied. A successful read
+    from every watched host can retire missing proxies, including when the set is empty.
+    Deliveries and full syncs publish their views and bridge changes in the same order
+    (`server/proxy/openvpn_server.go`, `publishProxyClients`).
 - **The capability.** Each serving block announces in Redis that it serves OpenVPN, with
   the fingerprints of its CA and tls-crypt-v2 server key. It does this every minute, with a
   three-minute TTL, while it takes sessions (`server/proxy/openvpn_server.go:440`,
   `server/model/network_client_proxy_openvpn_model.go:288`). The api makes a profile only
   for a block whose announced fingerprints match its own issuer's
   (`server/model/network_client_proxy_openvpn_model.go:301`,
-  `proxy/openvpn_profile.go:106`). A profile is therefore never handed out where it cannot
-  connect, and a block whose trust differs gets none.
+  `proxy/openvpn_profile.go:106`). A block with different trust receives no profiles.
+  After an announcing instance stops, its last advertisement can remain valid until its
+  TTL expires.
 - **Client removal.** A removed client's proxies end their sessions through the same
   removal notice that closes their devices (section 5).
 
@@ -199,9 +201,9 @@ default groups, and the server picks.
 
 ### How a client that differs is refused
 
-- **No valid tls-crypt-v2 key, or a revoked, expired or unknown profile:** no answer at
-  all, before any TLS work. The client's own handshake timeout ends it
-  (`proxy/openvpn.go:934`, `proxy/openvpn.go:943`, `proxy/openvpn.go:945`).
+- **No valid tls-crypt-v2 key, a revoked, expired or unknown profile, or a different
+  transport from the one issued:** no answer before TLS. The client's own handshake
+  timeout ends it (`proxy/openvpn.go`, `clientWithLock`).
 - **TLS below 1.3, or a certificate we did not issue:** the TLS handshake fails
   (`proxy/openvpn_session.go:751`, `proxy/openvpn_session.go:756`).
 - **Anything else after TLS** (another data cipher, compression, `dev tap`, `fragment`, a
@@ -543,10 +545,13 @@ goes at the sweep's next hourly run (section 6).
 | Traffic reaches providers only from a reserved address, never the tunnel address | `server/proxy/openvpn_server_test.go:330` (a real client in a container, through a `connect.TunnelNat`) |
 | The api's profiles end to end: create over UDP and TCP, connect, revoke, a new profile switching transport, removal, Pro lost mid-session | `server/proxy/openvpn_server_profile_test.go:266` |
 | Deliveries, syncs and their races | `server/proxy/openvpn_server_test.go:99`, `server/proxy/openvpn_server_test.go:182` |
+| Publication ordering, initial subscriber registration, and capability stopping with the listeners | `server/proxy/openvpn_server_delivery_test.go` |
+| Issued transport, expiry of live sessions, and device attachment during handoff | `proxy/openvpn_lifecycle_test.go` |
 | The removal notice ends sessions, also after a resubscription | `server/proxy/openvpn_server_removed_test.go:52` |
 | Create, new, revoke, refusals, the plan default, the vault files | `server/model/network_client_proxy_openvpn_model_test.go:160`, `:269`, `:342`, `:408`, `:470`, `:652`, `:673` |
 | The sweep: a replaced profile goes at its `expire_time` and not before, its hosts read a change and no longer get it, a batch takes at most its limit, a current profile never goes, the deletes are counted; the task through the queue, rearming once; both workload profiles | `server/model/network_client_proxy_openvpn_model_test.go:539`, `server/taskworker/work/async_maintenance_correctness_test.go:147`, `server/taskworker/proxy_credential_sweep_registration_test.go:16` |
 | The routes: the network credential only, `no-store`, refusals, the spec and the idempotency entry | `server/api/openvpn_profile_route_db_test.go:20`, `server/api/route_authz_db_test.go`, `server/api/spec_conformance_test.go`, `server/api/route_idempotency_test.go:17` |
+| A profile rotation commits with its replayable download and survives an idempotency claim takeover | `server/api/openvpn_profile_route_db_test.go` |
 | The migration's place and contract | `server/db_runtime_migration_test.go`, `server/schema_migration_version_test.go`, and the monitor's current-suffix and catalog-authority tests |
 | Every metric is on a dashboard | `server/grafana/grafana_test.go` (`TestInternalDashboardsCoverEveryApplicationMetric`) |
 | The notice counts OpenVPN, the same in Go and TypeScript | `sdk/pro_features_status_test.go`, `sdk/js/test/pro_features.test.ts`, `sdk/js/test/pro_features_vectors.json` |
