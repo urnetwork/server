@@ -595,7 +595,13 @@ func SetProviderEgressKey(ctx context.Context, clientId server.Id, exitIp netip.
 // follows the plan of the proxy's network, as its device's discovery does
 // (FindProviders2WithQualityPool): without UR Pro or an Embed plan it starts
 // at Speed. Like every lookup it draws modern providers only
-// (FindProviders2ForLookup).
+// (FindProviders2ForLookup). The draw is strict: it answers only from the
+// locations its specs name. find-providers2's location fallback answers a
+// city or region published without supply from its region or country, which
+// suits a window that redraws, but an exit is pinned, and one from outside
+// the named states would carry the proxy's traffic from somewhere the
+// customer did not ask for (filterUniqueExitCandidates does not check the
+// place).
 type UniqueExitCandidateSource func(
 	clientSession *session.ClientSession,
 	specs []*ProviderSpec,
@@ -622,6 +628,7 @@ func findProvidersUniqueExitCandidates(
 			ExcludeClientIds: excludeClientIds,
 			RankMode:         RankModeQuality,
 			ExitClass:        exitClass,
+			Strict:           true,
 		}, clientSession, FindProviders2LookupHosted),
 		clientSession,
 	)
