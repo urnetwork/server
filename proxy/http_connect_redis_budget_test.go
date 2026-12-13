@@ -167,11 +167,10 @@ func (self *httpBudgetRedisPeer) releaseHeld() {
 }
 
 // Releases the held reply, closes the node's end of every connection, and
-// joins the node. The pools keep idle connections open, among them the
-// deadline pool's idle floor, which it dials at its first command since
-// 2026-12-12; a join that waited for the pools to close them hung until the
-// test binary's timeout, since the bubble's tickers kept its clock moving. A
-// join that still does not finish fails the test instead.
+// joins the node. The pools keep their idle connections open until they
+// close, so a join that waited for the pools hung until the test binary's
+// timeout, since the bubble's tickers kept its clock moving. A join that
+// still does not finish fails the test instead.
 func (self *httpBudgetRedisPeer) close(t *testing.T) {
 	t.Helper()
 	self.releaseHeld()
@@ -286,17 +285,14 @@ func TestHttpConnectBudgetIncludesRedisSocketRead(t *testing.T) {
 }
 
 // A Redis reply that comes after the CONNECT budget never reaches another
-// admission. The admission reader's deadline pool keeps the connection whose
-// reply timed out checked out, holding its pool turn, while it reads the late
-// reply off (server RedisDeadlinePoolSettings.LateReplyDrainTimeout,
-// third_party/go-redis URNETWORK.md), and pools it only then; a reply that
-// does not come within the window closes the connection. Here the late reply
-// is another proxy's configuration. It must be read off before the connection
-// serves anyone, and the next admission, served on that same connection, the
-// last one pooled, reads its own proxy's configuration. A connection pooled
-// while it still owed the reply would hand the next admission the other
-// proxy's, since a recently pooled connection skips the socket check that
-// could see the unread bytes (SkipConnCheckWithin).
+// admission. The admission reader's deadline pool puts the caller's deadline
+// on its socket, and a read that the deadline ends closes the connection, so
+// the reply that comes later, here another proxy's configuration, finds no
+// connection to arrive on. The next admission dials a connection of its own
+// and reads its own proxy's configuration. A connection pooled while it still
+// owed the reply would hand the next admission the other proxy's, since a
+// recently pooled connection skips the socket check that could see the
+// unread bytes (SkipConnCheckWithin).
 func TestHttpConnectLateRedisReplyIsNeverAnotherAdmissionsConfig(t *testing.T) {
 	configureHttpBudgetRedisTest(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -326,14 +322,14 @@ func TestHttpConnectLateRedisReplyIsNeverAnotherAdmissionsConfig(t *testing.T) {
 			t.Fatal("production Redis reader outlived the CONNECT budget")
 		}
 
-		// the late reply comes within the drain window
+		// the late reply comes after its connection closed
 		peer.releaseHeld()
 		synctest.Wait()
 		httpBudgetRedisWait(t, handlerDone, "the CONNECT handler to return")
-		if events := peer.heldConnectionEvents(); len(events) != 2 || !strings.HasPrefix(events[1], "late reply read ") {
-			// with no event after the GET, the reply waits unread in a
-			// connection the pool can hand out
-			t.Fatalf("the connection whose reply timed out did %v; want its GET, then the late reply read off", events)
+		if events := peer.heldConnectionEvents(); len(events) != 2 || events[1] != "closed before the late reply" {
+			// a late reply read means the pool kept the connection, and with
+			// no event after the GET the reply could wait unread in it
+			t.Fatalf("the connection whose reply timed out did %v; want its GET, then closed before the late reply", events)
 		}
 
 		ctx, cancel := context.WithTimeout(server.WithoutPostgres(t.Context()), 5*time.Second)
@@ -346,9 +342,8 @@ func TestHttpConnectLateRedisReplyIsNeverAnotherAdmissionsConfig(t *testing.T) {
 			}
 			t.Fatalf("the next admission read the configuration of proxy %s, want its own, %s (the late reply's is %s)", got, nextProxyId, lateProxyId)
 		}
-		events := peer.heldConnectionEvents()
-		if len(events) != 3 || !strings.Contains(events[2], nextProxyId.String()) {
-			t.Fatalf("the connection whose reply timed out did %v; want its GET, the late reply read off, then the next admission's GET", events)
+		if events := peer.heldConnectionEvents(); len(events) != 2 {
+			t.Fatalf("the connection whose reply timed out did %v; want it closed, and the next admission on a connection of its own", events)
 		}
 	})
 }
