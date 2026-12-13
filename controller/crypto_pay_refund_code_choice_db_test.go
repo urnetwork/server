@@ -108,8 +108,11 @@ func TestCryptoCreditAfterTheUnlinkMakesNothing(t *testing.T) {
 		plan, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, plan.Error, (*CryptoPaymentError)(nil))
-		// deep enough to be final at once: credited and unlinked in one scan
-		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-refund-choice-lost", 989)
+		// deep enough to be final at once (11 confirmations at the wallet's
+		// 1000), and inside the scanner's 10-block reorg window behind its
+		// cursor, which the rail left at 1000: credited and unlinked in one
+		// scan
+		cryptoUnlinkTestPayXmr(t, ctx, wallet, taskSession, plan.IntentId, "tx-refund-choice-lost", 990)
 
 		credited := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(plan.IntentId))
 		connect.AssertEqual(t, credited.NetworkId, (*server.Id)(nil))

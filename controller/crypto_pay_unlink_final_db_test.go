@@ -49,10 +49,16 @@ func TestCryptoPaymentLeavingTheChainBeforeItIsFinalLosesItsGrant(t *testing.T) 
 		connect.AssertEqual(t, result.Unlinked, 0)
 
 		// the payment leaves the chain before its depth; its receipt, never
-		// final, is due for re-verification
+		// final, is due for re-verification. The reconcile takes the wallet's
+		// "not found" as proof only once the chain is the final depth past
+		// the payment's block (block 1000, 10 blocks: 1010), as the scanner
+		// does, and the payment is still linked then: a receipt that left the
+		// chain is never marked final, so its invoice is never unlinked
 		wallet.drop("tx-unlink-final-drop")
+		wallet.setHeight(1010)
 		cryptoDbExec(ctx, `UPDATE crypto_payment_receipt SET update_time = now() - interval '3 hours' WHERE intent_id = $1`, intentId)
-		model.SetCryptoScanCursorSuccessInConn(nil, ctx, model.CryptoAssetXmr, 1000, 1000, 1000, 1000, server.NowUtc())
+		model.SetCryptoScanCursorSuccessInConn(nil, ctx, model.CryptoAssetXmr, 1010, 1010, 1010, 1010, server.NowUtc())
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intentId).UnlinkedAt, (*time.Time)(nil))
 		reconciled, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),
 			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketMonero}},
@@ -278,7 +284,14 @@ func TestCryptoCreditAfterTheUnlinkOfAnInvoiceNeverCreditedMakesNothing(t *testi
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		_, taskSession := cryptoUnlinkTestRail(t, ctx)
+		// the rail without its address pool refill: cryptoDbCreateIntent
+		// stores the invoice with its own pool address (901), which a refilled
+		// pool's first free address would take the place of
+		cryptoTestResetLimiters()
+		cryptoTestStandardRates(t)
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
+		cryptoTestSanctions(t, map[string]bool{}, nil)
+		taskSession := session.Testing_CreateClientSession(ctx, nil)
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "unlinkrace")
 		stale := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 901)
 		receipt := cryptoDbReceipt(t, ctx, stale, "tx-unlink-race", stale.AmountAtomic, 2)
