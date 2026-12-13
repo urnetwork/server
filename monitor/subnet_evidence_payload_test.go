@@ -35,17 +35,18 @@ func TestSubnetEvidencePayloadReadsSendTheSecretToEnrolledOriginsOnly(t *testing
 	}
 }
 
-// An anchored payload is retired 30 days of 12-second blocks after its
-// anchor: the operator deletes attempt objects 44 days after their upload
-// (owner decision 51, 2026-12-12), and a retired payload is neither read nor
-// lost. Zero retires none.
+// An anchored payload is retired 60 days of 12-second blocks after its
+// anchor: the operator deletes attempt objects 72 days after their upload,
+// once their epoch's claim window has closed (owner decisions 51 and 55,
+// 2026-12-12), and a retired payload is neither read nor lost. Zero retires
+// none.
 func TestSubnetEvidencePayloadRetiredAfterTheRetention(t *testing.T) {
 	settings := DefaultSubnetReplaySettings()
-	if settings.PayloadRetiredBlocks != 30*24*60*60/12 {
-		t.Fatalf("payloads retire after %d blocks, want 30 days of 12-second blocks", settings.PayloadRetiredBlocks)
+	if settings.PayloadRetiredBlocks != 60*24*60*60/12 {
+		t.Fatalf("payloads retire after %d blocks, want 60 days of 12-second blocks", settings.PayloadRetiredBlocks)
 	}
 	state := &subnetSettlementState{checkpoint: subnetReplayEvmCheckpoint{number: 1_000_000}}
-	for block, retired := range map[uint64]bool{1_000_000: false, 1_000_000 - 215_999: false, 1_000_000 - 216_000: true, 1: true} {
+	for block, retired := range map[uint64]bool{1_000_000: false, 1_000_000 - 431_999: false, 1_000_000 - 432_000: true, 1: true} {
 		if got := subnetEvidencePayloadRetired(subnetEvidenceAnchor{block: block}, state, settings); got != retired {
 			t.Fatalf("an anchor at block %d: retired %t, want %t", block, got, retired)
 		}

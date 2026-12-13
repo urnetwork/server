@@ -167,3 +167,22 @@ func TestSnAttemptArtifactAnswersAreNotCached(t *testing.T) {
 		t.Fatalf("get body %q", get.Body.Bytes())
 	}
 }
+
+// An object that is not stored, never stored or deleted after its
+// retention, answers 404 to the GET as to the head, which nothing may
+// cache, not the 502 of a storage failure that a reader retries (owner
+// decision 55, 2026-12-12).
+func TestSnAttemptArtifactMissingObjectIsNotFound(t *testing.T) {
+	t.Parallel()
+	store := server.NewLocalBlobStore(t.TempDir(), "attempt-api")
+	target := "https://operator.example/sn/attempt-artifact?kind=proofs&hash=" + snAttemptTestHash([]byte("{\"sequence\":9}\n"))
+	get := httptest.NewRecorder()
+	serveSnAttemptArtifact(get, httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil), func() (server.BlobStore, bool) { return store, true }, snAttemptTestBounds(), make(chan struct{}, 1))
+	head := httptest.NewRecorder()
+	serveSnAttemptArtifactHead(head, httptest.NewRequestWithContext(t.Context(), http.MethodHead, target, nil), func() (server.BlobStore, bool) { return store, true }, snAttemptTestBounds(), make(chan struct{}, 1))
+	for name, w := range map[string]*httptest.ResponseRecorder{"get": get, "head": head} {
+		if w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("ETag") != "" {
+			t.Fatalf("%s of a missing object: status %d, header %v", name, w.Code, w.Header())
+		}
+	}
+}

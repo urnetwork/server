@@ -199,6 +199,16 @@ func serveSnAttemptArtifactWithReporter(w http.ResponseWriter, r *http.Request, 
 	// A reader may stop an immutable download after its owning operation ends.
 	// Preserve every independent deadline, storage, integrity or write failure.
 	canceled := snAttemptArtifactClientCanceled(ctx, err)
+	if count == 0 && !canceled && server.IsBlobNotFound(err) {
+		// an object never stored, or deleted after its retention, is a
+		// definitive absence, as the head answers it, not a storage failure
+		// a reader would retry (owner decision 55, 2026-12-12); nothing may
+		// cache it, since the object may be stored later
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, "Artifact not found.", http.StatusNotFound)
+		return
+	}
 	if !canceled {
 		report(ctx, kind, contentHash, count, time.Since(started), err)
 	}

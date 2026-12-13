@@ -11,12 +11,12 @@ import (
 	"github.com/urnetwork/server/startifact"
 )
 
-// The attempt objects expire 44 days after their upload: 30 days past the
-// approval window of their epoch, which closes at the end of the next epoch,
-// with 7-day epochs. Their noncurrent versions go a day after that (owner
-// decision 51, 2026-12-12). The rule reaches every kind of attempt object and
-// nothing else of the store. Only a process with the st subsystem and st.yml
-// attempt_object_expiry on sets it.
+// The attempt objects expire 72 days after their upload, once their epoch's
+// 63-day claim window has closed: one 7-day epoch, the 48-hour finalize
+// offset and 8 + 1 epochs of claims. Their noncurrent versions go a day after
+// that (owner decisions 51 and 55, 2026-12-12). The rule reaches every kind
+// of attempt object and nothing else of the store. Only a process with the
+// st subsystem and st.yml attempt_object_expiry on sets it.
 func TestStAttemptObjectRuleCoversOnlyTheAttemptObjects(t *testing.T) {
 	SetStConfig(&StConfig{Enabled: true, AttemptObjectsExpire: true})
 	t.Cleanup(func() { SetStConfig(nil) })
@@ -27,8 +27,8 @@ func TestStAttemptObjectRuleCoversOnlyTheAttemptObjects(t *testing.T) {
 		t.Fatalf("rules = %+v, want one", rules)
 	}
 	rule := rules[0]
-	if rule.KeyPrefix != "blob/st/v2/attempt/" || rule.TTL != 44*24*time.Hour || rule.NoncurrentTTL != 24*time.Hour {
-		t.Fatalf("rule = %+v, want blob/st/v2/attempt/ for 44 days, noncurrent versions a day", rule)
+	if rule.KeyPrefix != "blob/st/v2/attempt/" || rule.TTL != 72*24*time.Hour || rule.NoncurrentTTL != 24*time.Hour {
+		t.Fatalf("rule = %+v, want blob/st/v2/attempt/ for 72 days, noncurrent versions a day", rule)
 	}
 	data := []byte("{\"sequence\":1}\n")
 	hash := fmt.Sprintf("0x%x", sha256.Sum256(data))

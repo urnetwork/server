@@ -89,10 +89,11 @@ type SubnetReplaySettings struct {
 	PayloadMaximumReads int
 	// Blocks after an anchor's block from which its payload is retired: not
 	// read, and its absence no loss. Once its deletion is on, the operator
-	// deletes attempt objects 44 days after their upload
-	// (controller/st_attempt_object_retention.go, owner decision 51), which is
-	// at least 36 days after an anchor of their epoch, so 30 days of 12-second
-	// blocks keeps every check before it. Zero retires none.
+	// deletes attempt objects 72 days after their upload, once their epoch's
+	// claim window has closed (controller/st_attempt_object_retention.go,
+	// owner decisions 51 and 55), which is at least 65 days after an anchor of
+	// their epoch, so 60 days of 12-second blocks keeps every check before it.
+	// Zero retires none.
 	PayloadRetiredBlocks uint64
 	// New write-once anchors read back per run.
 	AnchorMaximumChecks int
@@ -191,7 +192,7 @@ func DefaultSubnetReplaySettings() *SubnetReplaySettings {
 		HistoryPageObjects:             256,
 		ArtifactMaximumReads:           8,
 		PayloadMaximumReads:            8,
-		PayloadRetiredBlocks:           216000,
+		PayloadRetiredBlocks:           432000,
 		AnchorMaximumChecks:            256,
 		AnchorAtRiskBlocks:             300,
 		AuditReplaySloBlocks:           7200,

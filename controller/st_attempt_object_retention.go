@@ -1,8 +1,8 @@
 // The attempt objects the validators upload (startifact.AttemptObjectKey:
-// metadata, records and proofs) are deleted about 30 days after their
-// settlement's approval window (owner decision 51, 2026-12-12: "Sign-in,
-// 30-day delete"), through the code-owned bucket lifecycle that
-// ApplyBlobRetention sets.
+// metadata, records and proofs) are deleted once their epoch's claim window
+// has closed (owner decisions 51 and 55, 2026-12-12: "Sign-in, 30-day
+// delete", then "Fix validators, 63-day delete"), through the code-owned
+// bucket lifecycle that ApplyBlobRetention sets.
 package controller
 
 import (
@@ -16,14 +16,24 @@ import (
 // deploy/mainnet/policy-v1.yml, production_cadence).
 const stAttemptObjectEpochDuration = 7 * 24 * time.Hour
 
-// How long an attempt object is kept after its upload. An epoch's root may be
-// approved until the end of the next epoch (STSettlement2.approveDistribution
-// refuses from epochEndBlock(epoch + 1)), and an epoch's objects are uploaded
-// from its start, so 30 days past two epochs from the upload is at least 30
-// days past the approval window: 44 days with 7-day epochs, and an object
-// uploaded at its epoch's end goes 37 days after the window. The lifecycle
-// counts from the first upload, which a repeated upload keeps (PutIfAbsent).
-const stAttemptObjectRetention = 30*24*time.Hour + 2*stAttemptObjectEpochDuration
+// An epoch's root finalizes 14,400 blocks, 48 hours, after the epoch ends
+// (finalize_offset_blocks).
+const stAttemptObjectFinalizeOffset = 48 * time.Hour
+
+// Claims stay open 8 epochs plus 1 epoch of grace after the root finalizes
+// (claim_ttl_epochs, claim_grace_epochs): the 63-day claim window that
+// SIGNALS.md §22.8 asks the evidence's retention to cover.
+const stAttemptObjectClaimEpochs = 8 + 1
+
+// How long an attempt object is kept after its upload: through its epoch's
+// claim window. An epoch's objects are uploaded from its start, so an
+// object outlives the window when it is kept one epoch, the finalize offset
+// and the claim window: 72 days with 7-day epochs. One uploaded at its
+// epoch's end goes 7 days after the window, and every object goes well past
+// its approval window, which closes at the end of the next epoch
+// (STSettlement2.approveDistribution). The lifecycle counts from the first
+// upload, which a repeated upload keeps (PutIfAbsent).
+const stAttemptObjectRetention = stAttemptObjectEpochDuration + stAttemptObjectFinalizeOffset + stAttemptObjectClaimEpochs*stAttemptObjectEpochDuration
 
 // The bucket is versioned, so the versions an expiry leaves behind go a day
 // later, and the bytes are reclaimed.
