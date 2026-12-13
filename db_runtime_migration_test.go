@@ -82,13 +82,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // ledger build reads. Then an authorization code's refresh family, 1060
 // (oauth_code_refresh_family_schema.go), which every code exchange of the
 // release after it writes and every reuse of a code reads; the running release
-// never names it, so it takes no allowance. Binaries require the full head
-// 1060.
-// Pinned to this list: whoever appends migration 1061 updates this test, and
+// never names it, so it takes no allowance. Then the address a password reset
+// code was sent to, 1061 (user_auth_reset_address_schema.go), a nullable
+// column and a partial index that every reset code the api sends, uses or
+// replaces reads or writes, which the running release neither reads nor
+// writes, so it takes no allowance. Binaries require the full head 1061.
+// Pinned to this list: whoever appends migration 1062 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1060 || required != 1060 {
-		t.Fatalf("%d migrations require head %d, want 1060 requiring 1060", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1061 || required != 1061 {
+		t.Fatalf("%d migrations require head %d, want 1061 requiring 1061", count, required)
 	}
 }
 

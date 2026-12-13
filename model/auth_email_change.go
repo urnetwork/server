@@ -438,8 +438,9 @@ func completeEmailChange(ctx context.Context, userId server.Id, networkId server
 			state.NewEmail,
 			state.CurrentEmail,
 		))
-		// the codes still waiting for the old address stop working
-		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_reset SET used = true WHERE user_id = $1 AND NOT used`, userId))
+		// the codes still waiting for the old address stop working, and keep no
+		// address (auth_code_resend.go)
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_reset SET used = true, user_auth_hash = NULL WHERE user_id = $1 AND NOT used`, userId))
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_verify SET used = true WHERE user_id = $1 AND NOT used`, userId))
 		change := newSecuritySignInChange(ctx, SecuritySignInChanged, SecuritySignInMethodEmail, maskEmailAddress(state.CurrentEmail))
 		change.NewIdentity = maskEmailAddress(state.NewEmail)

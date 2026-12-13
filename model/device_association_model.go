@@ -697,10 +697,27 @@ type DeviceCreateAdoptCodeError struct {
 	Message string `json:"message"`
 }
 
+// Creates an adopt code and its secret for anyone, within the adopt code
+// budgets of the caller's client network and of all callers
+// (device_adopt_code_limit.go). A request over them is refused with a 429 and
+// stores nothing.
 func DeviceCreateAdoptCode(
 	createAdoptCode *DeviceCreateAdoptCodeArgs,
 	clientSession *session.ClientSession,
+) (*DeviceCreateAdoptCodeResult, error) {
+	return deviceCreateAdoptCode(createAdoptCode, clientSession, server.NowUtc(), DefaultDeviceAdoptCodeLimitSettings())
+}
+
+// DeviceCreateAdoptCode with the budgets' clock, now, and settings.
+func deviceCreateAdoptCode(
+	createAdoptCode *DeviceCreateAdoptCodeArgs,
+	clientSession *session.ClientSession,
+	now time.Time,
+	limitSettings *DeviceAdoptCodeLimitSettings,
 ) (createAdoptCodeResult *DeviceCreateAdoptCodeResult, returnErr error) {
+	if err := checkDeviceAdoptCodeLimit(clientSession, now, limitSettings); err != nil {
+		return nil, err
+	}
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		createTime := server.NowUtc()
 		expireTime := createTime.Add(AdoptCodeExpireTimeout)

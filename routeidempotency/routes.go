@@ -60,7 +60,11 @@ type Entry struct {
 // a credential (SecretBody) folds the body into its record key and keeps its
 // answers briefly.
 var byRoute = map[string]Entry{
-	// mails or texts a verification code, and voids the code sent before it
+	// mails or texts a verification code: the address's live code again, or a
+	// new one that voids the code sent before it (model auth_code_resend.go).
+	// A second operation mails the code again while it is live, which leaves
+	// the first message's code working, and spends a second of the address's
+	// daily code sends.
 	"POST /auth/verify-send": {
 		Policy: func() *router.IdempotencyPolicy {
 			return &router.IdempotencyPolicy{
@@ -107,9 +111,11 @@ var byRoute = map[string]Entry{
 	// operation does, under a new key or none; the model keeps its invariants
 	// then too.
 
-	// mails or texts a password reset code, and voids the code sent before
-	// it. A second operation mails a second code, which voids the first, and
-	// spends a second of the address's daily code sends.
+	// mails or texts a password reset code: the address's live code again, or
+	// a new one that voids the code sent before it (model auth_code_resend.go).
+	// A second operation mails the code again while it is live, which leaves
+	// the first message's code working, and spends a second of the address's
+	// daily code sends.
 	"POST /auth/password-reset": {
 		Policy: func() *router.IdempotencyPolicy {
 			return &router.IdempotencyPolicy{
@@ -120,11 +126,11 @@ var byRoute = map[string]Entry{
 		},
 	},
 	// a verified account: a new session and its token. An unverified one: a
-	// verification code mailed or texted, which voids the code before it. The
-	// body holds the password and the answer a session token, so the body is
-	// folded into the record key and the answer kept briefly (SecretBody). A
-	// second operation starts a second session, under the network's session
-	// cap, or mails a second code, which voids the first.
+	// verification code mailed or texted, the address's live code again or a
+	// new one that voids the code before it. The body holds the password and
+	// the answer a session token, so the body is folded into the record key and
+	// the answer kept briefly (SecretBody). A second operation starts a second
+	// session, under the network's session cap, or mails the live code again.
 	"POST /auth/login-with-password": {
 		SecretBody: true,
 		Policy: func() *router.IdempotencyPolicy {
@@ -330,9 +336,11 @@ var byRoute = map[string]Entry{
 			}
 		},
 	},
-	// an adopt code and its secret, for anyone, without a limit. A second
-	// operation mints a second code and secret; both are live for their 15
-	// minutes.
+	// an adopt code and its secret, for anyone, within the budget of the
+	// caller's client network and of all callers (model
+	// device_adopt_code_limit.go). A second operation mints a second code and
+	// secret, both live for their 15 minutes, and spends a second of the
+	// budgets, or is refused 429, which the record does not keep.
 	"POST /device/create-adopt-code": {
 		Policy: func() *router.IdempotencyPolicy {
 			return &router.IdempotencyPolicy{

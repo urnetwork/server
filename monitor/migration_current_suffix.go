@@ -1240,6 +1240,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
 		// an authorization code's refresh family, versioned by its position
 		[]snMainnetMigrationContract{oauthCodeRefreshFamilyMigrationContract()},
+		// the address a password reset code was sent to, kept while it lives,
+		// versioned by its position
+		[]snMainnetMigrationContract{userAuthResetAddressMigrationContract()},
 	))
 })
 

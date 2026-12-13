@@ -150,3 +150,59 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 		}
 	})
 }
+
+// The hourly account expiry clears the address a reset code keeps once the
+// code is past its timeout, used or not, and leaves it on a live code, which a
+// request for the same address is sent again (model auth_code_resend.go). The
+// rows themselves are kept for their retention.
+func TestRemoveExpiredAuthCodesClearsEndedResetCodeAddresses(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		userId := server.NewId()
+		timeout := model.DefaultUserAuthCodeSettings().ResetCodeTimeout
+
+		type reset struct {
+			id   server.Id
+			used bool
+			// the address is kept after the expiry
+			keep bool
+		}
+		resets := []reset{
+			{id: accountExpiryTestIdAt(now.Add(-timeout - time.Minute)), used: false, keep: false},
+			{id: accountExpiryTestIdAt(now.Add(-timeout - time.Minute)), used: true, keep: false},
+			{id: accountExpiryTestIdAt(now.Add(-timeout + time.Minute)), used: false, keep: true},
+		}
+		for _, r := range resets {
+			server.MaintenanceTx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO user_auth_reset (user_auth_reset_id, user_id, reset_time, reset_code, used, user_auth_hash)
+					VALUES ($1, $2, $3, $4, $5, $6)
+				`, r.id, userId, server.ContractIdTime(r.id), r.id.String(), r.used, server.NewId()))
+			})
+		}
+
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		if _, err := RemoveExpiredAuthCodes(&RemoveExpiredAuthCodesArgs{}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+
+		for i, r := range resets {
+			var kept, exists bool
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT COUNT(*) = 1, COALESCE(bool_or(user_auth_hash IS NOT NULL), false) FROM user_auth_reset WHERE user_auth_reset_id = $1`,
+					r.id,
+				).Scan(&exists, &kept))
+			})
+			if !exists {
+				t.Fatalf("reset code %d was removed before its retention", i)
+			}
+			if kept != r.keep {
+				t.Fatalf("reset code %d keeps its address %t after the account expiry, want %t", i, kept, r.keep)
+			}
+		}
+	})
+}

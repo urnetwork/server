@@ -67,6 +67,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "Top 200 members without a prefix hash", sql: snFleetAutoPrefixSql, version: SnFleetAutoPrefixMigrationVersion},
 		{name: "the payout holds' extender ids", sql: stPayoutHoldExtenderSchemaSql, version: StPayoutHoldExtenderSchemaMigrationVersion},
 		{name: "an authorization code's refresh family", sql: oauthCodeRefreshFamilySchemaSql, version: OauthCodeRefreshFamilySchemaMigrationVersion},
+		{name: "the address a password reset code was sent to", sql: userAuthResetAddressSchemaSql, version: UserAuthResetAddressSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {
