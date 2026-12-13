@@ -13,14 +13,14 @@ import (
 )
 
 // Signal http-idempotency implements SIGNALS.md §25.6. A POST route that opts
-// in to idempotency keys (router.Idempotent; api routeIdempotencyByRoute,
-// owner 2026-12-10) runs a keyed request at most once per caller and key, and
-// answers its repeats with the first answer, from a record in the route's
-// store: Redis, which a request runs without when it is unavailable, or
-// Postgres, which refuses with 503 then. Every process that serves such a
-// route counts its keyed requests by what the record did
-// (urnetwork_http_idempotency_requests_total{store,route,result}), each
-// result created at zero when the route opts in.
+// in to idempotency keys (router.Idempotent; the table of idempotent routes,
+// routeidempotency, owner 2026-12-10) runs a keyed request at most once per
+// caller and key, and answers its repeats with the first answer, from a record
+// in the route's store: Redis, which a request runs without when it is
+// unavailable, or Postgres, which refuses with 503 then. Every process that
+// serves such a route counts its keyed requests by what the record did
+// (urnetwork_http_idempotency_requests_total{store,route,result}), each result
+// created at zero when the route opts in.
 //
 // The signal reads the counts of every route the processes export in one
 // Mimir evaluation, with no route set of its own, and raises each class at
@@ -416,7 +416,7 @@ func httpIdempotencyUnobservable(target string, reasons string, coverage string,
 		baseline:  fmt.Sprintf("Every exported route has one valid count for each of its %d results over both windows, and a sample from the last %s.", len(httpIdempotencyResults), freshness),
 		observed:  "visibility_reason=" + reasons + " " + coverage + " metrics_gateway=" + gateway,
 		evidence:  "Only fixed structural reasons and route ids are exported; raw samples and process labels stay in Mimir.",
-		context:   "The routes are whatever the processes export (the api, and the proxy for a hosted device's in-process calls); the monitor keeps no route set. A route taken out of routeIdempotencyByRoute or renamed reads stale until its old series leave the window.",
+		context:   "The routes are whatever the processes export (the api, and the proxy for a hosted device's in-process calls); the monitor keeps no route set. A route taken out of the table of idempotent routes (routeidempotency/routes.go) or renamed reads stale until its old series leave the window.",
 		action:    "Check that the API build carries urnetwork_http_idempotency_requests_total with its route label, the stats push of the api blocks (§8.12, §11.20c), and the query shape. Until it is read, the API's [h][idempotency] log lines (glog -v 1) show store failures.",
 		verify:    "Every part reads fresh for two cadences.",
 		playbook:  "SIGNALS.md §25.6",
@@ -590,8 +590,8 @@ func httpIdempotencyFindings(frame httpIdempotencyFrame, settings *HttpIdempoten
 		baseline:  fmt.Sprintf("Fewer than %.0f a route in %s: every final answer fits the record.", settings.NotRetainedMinimum, longWindow),
 		observed:  notRetained + suffix(longWindow),
 		evidence:  "increase(urnetwork_http_idempotency_requests_total{result=\"not_retained\"}[" + longWindow + "]) by route, over every process that serves the routes.",
-		context:   "Answers of today's opted-in routes are far below the bound; a route whose answer grows with its data (a list) does not belong in routeIdempotencyByRoute.",
-		action:    "Raise MaxAnswerBodyByteCount in the route's policy settings (api/route_idempotency.go), or take the route out of routeIdempotencyByRoute. urnetwork_http_response_bytes_total (router/metrics.go) shows the route's answer sizes.",
+		context:   "Answers of today's opted-in routes are far below the bound; a route whose answer grows with its data (a list) does not belong in the table of idempotent routes (routeidempotency/routes.go).",
+		action:    "Raise MaxAnswerBodyByteCount in the route's policy settings (routeidempotency/routes.go), or take the route out of the table. urnetwork_http_response_bytes_total (router/metrics.go) shows the route's answer sizes.",
 		verify:    "No answer recorded without its body for two cadences after the deploy.",
 		playbook:  "SIGNALS.md §25.6",
 	})

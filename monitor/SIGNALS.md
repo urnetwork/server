@@ -49312,8 +49312,8 @@ Probe: `http-idempotency`
 
 The owner's direction (2026-12-10): "If our posts are not idempotent, the fix
 should be to make them idempotent on the server side." A POST route that opts
-in (`router.Idempotent`, listed in `routeIdempotencyByRoute` in
-`api/route_idempotency.go`) runs a keyed request at most once per caller and
+in (`router.Idempotent`, listed in the table of idempotent routes,
+`routeidempotency/routes.go`) runs a keyed request at most once per caller and
 key while its record lives, and answers every repeat of the key with the
 first answer. A client sends the key in `Idempotency-Key` or
 `X-UR-Idempotency-Key`; a request without a key runs as before. The record
@@ -49446,9 +49446,10 @@ the store answers. A deploy that stops processes without drain leaves their
 claims for one ClaimTimeout, so resends see 409s; the in-progress line needs
 a share, not a burst. One third-party client can hold `key_reused` over its
 floor alone; the alert names the routes, not the client, and one that repeats
-a key whose outcome is unknown counts each repeat. A route taken out of
-`routeIdempotencyByRoute` or renamed reads stale until its old series leave
-the 15-minute window, so one unobservable WARN can follow such a deploy.
+a key whose outcome is unknown counts each repeat. A route taken out of the
+table (`routeidempotency/routes.go`) or renamed reads stale until its old
+series leave the 15-minute window, so one unobservable WARN can follow such a
+deploy.
 
 False-negative qualifiers: requests without a key are not counted, so a
 client that drops its key runs every resend again unseen here (the keyed
@@ -49467,7 +49468,7 @@ record recovers when the store answers, and nothing is replayed by hand. In
 progress: the named routes' handler duration (§25.3) and API restarts (§8.2,
 §13). Key misuse: the client release or third-party client that changed its
 keys. Not retained: raise the route's MaxAnswerBodyByteCount in
-`api/route_idempotency.go`, or take the route out. Outcome unknown: what ended
+`routeidempotency/routes.go`, or take the route out. Outcome unknown: what ended
 the holders (API restarts or kills shortly before, `record_failed` on the same
 routes, a handler slower than ClaimTimeout), and the callers' effects in the
 window (their redeemed codes and balance) before support tells a customer to

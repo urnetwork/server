@@ -137,7 +137,7 @@ client (UDP or TCP, one external port per proxy block)
   answer that can hold a profile is sent `Cache-Control: no-store`.
 - **Idempotency.** `POST /network/proxy/openvpn-profile` takes an `Idempotency-Key` (or
   `X-UR-Idempotency-Key`) header, as a new WireGuard config does
-  (`server/api/route_idempotency.go:223`). A keyed request is recorded in Postgres, scoped
+  (`server/routeidempotency/routes.go`, its `POST /network/proxy/openvpn-profile` entry). A keyed request is recorded in Postgres, scoped
   by the caller, and its answer is kept sealed (AES-256-GCM) for 5 minutes
   (`server/router/idempotency.go:248`). The reason: running a repeat again could, with
   `revoke_previous`, revoke the profile the first answer handed out. A repeat of the key
@@ -513,7 +513,7 @@ goes at the sweep's next hourly run (section 6).
 | server | `model/network_client_proxy_openvpn_model.go` | Settings (`:48`), the vault (`:153`, `:183`, `:225`, `:975`), the capability (`:288`, `:301`), create with a proxy (`:357`), new (`:535`), revoke (`:718`), the sweep of expired profiles (`:783`), what hosts read (`:828`, `:864`, `:914`), the list (`:926`) |
 | server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:150`, `taskworker/workload_profile.go:155`, `model/retention_metrics.go:51` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
 | server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2811`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
-| server | `api/api.go:232`, `api/route_authz.go:174`, `api/route_idempotency.go:223`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
+| server | `api/api.go:232`, `api/route_authz.go:174`, `routeidempotency/routes.go`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
 | server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12266` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:48`); binaries require the full head of the list, 1058 since main's later migrations (`db_runtime_migration_test.go`) |
 | server | `monitor/migration_proxy_client_openvpn_profile.go`, `monitor/migration_current_suffix.go:1213` | The migration's monitor contract: the table, its columns, keys and both indexes, last in the current suffix |
 | server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2793` | The proxy command's wiring; the trust's keygen |

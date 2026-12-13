@@ -316,8 +316,8 @@ type IdempotencyPolicy struct {
 	// Folds the request's fingerprint into its record key: a different request
 	// under a key is its own operation, run and recorded apart, instead of a
 	// 422. Required of a route whose body holds a secret and whose answer is a
-	// credential (api/route_idempotency.go), where a 422 or a replay would tell
-	// whoever holds a key whether a guessed body is the one it ran.
+	// credential (routeidempotency Entry.SecretBody), where a 422 or a replay
+	// would tell whoever holds a key whether a guessed body is the one it ran.
 	FingerprintInRecordKey bool
 	// The handler records its final answer in its own transaction
 	// (IdempotencyRecordInTx), so a holder that ended without an answer
@@ -366,10 +366,11 @@ func IdempotentHandler(route *Route, policy *IdempotencyPolicy) http.HandlerFunc
 	return idempotencyGate(policy, route.id, route.handler)
 }
 
-// Panics for a policy no route can serve: one without a store or scope, or
-// one that records in the handler's transaction on a store that has none.
+// Panics for a policy no route can serve: none at all, one without a store or
+// scope, or one that records in the handler's transaction on a store that has
+// none.
 func (self *IdempotencyPolicy) check(routeId string) {
-	if self.Store == nil || self.Scope < IdempotencyScopeCaller || IdempotencyScopeCallerOrRoute < self.Scope {
+	if self == nil || self.Store == nil || self.Scope < IdempotencyScopeCaller || IdempotencyScopeCallerOrRoute < self.Scope {
 		panic(fmt.Errorf("%s: an idempotency policy without a store or a scope", routeId))
 	}
 	if self.RecordsInTransaction && self.Store.runsUnrecorded() {

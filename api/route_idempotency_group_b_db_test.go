@@ -1,11 +1,11 @@
 package api
 
-// Group B of the idempotency keys (route_idempotency.go): the routes that mint
-// a credential, a secret, a code or a session, or spend a quota a repeat must
-// not spend again. Each test sends one request twice with one key, as the
-// transport resends a request whose answer was lost, through the real router
-// against the database, and checks what the second copy did. Before the key
-// every copy ran: the second minted another key, seedphrase, config, code,
+// Group B of the idempotency keys (routeidempotency/routes.go): the routes
+// that mint a credential, a secret, a code or a session, or spend a quota a
+// repeat must not spend again. Each test sends one request twice with one key,
+// as the transport resends a request whose answer was lost, through the real
+// router against the database, and checks what the second copy did. Before the
+// key every copy ran: the second minted another key, seedphrase, config, code,
 // client or session, moved an exit again, or spent a budget and was refused,
 // and the first answer, which nothing can show again, was lost for good.
 //

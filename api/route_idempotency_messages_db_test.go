@@ -1,11 +1,11 @@
 package api
 
 // The routes that send a message or mint a code (group A of
-// route_idempotency.go). A POST whose answer is lost is sent again: by the
-// connect transport, with the same bytes and key, or by the app, as a retry of
-// the same operation. The server ran every copy. A resent password reset
-// mailed a second code and voided the first. A resent sign-in started a second
-// session, or mailed an unverified account a second code and voided the
+// routeidempotency/routes.go). A POST whose answer is lost is sent again: by
+// the connect transport, with the same bytes and key, or by the app, as a
+// retry of the same operation. The server ran every copy. A resent password
+// reset mailed a second code and voided the first. A resent sign-in started a
+// second session, or mailed an unverified account a second code and voided the
 // first. A resent email change mailed two more codes and voided the two the
 // user was reading, and a resent disconnect code did the same to its one. A
 // resent code-create minted a second bearer code that nobody holds. A resent
@@ -786,7 +786,7 @@ func idempotencyMessageTestRoutes() []*idempotencyMessageTestRoute {
 // A key sent again with a different request runs nothing under it: it is
 // refused 422 idempotency_key_reused, and never answered with the first
 // request's answer. A sign-in, whose body holds the password, folds its body
-// into its record key instead (routeIdempotencySecretBodies): a different
+// into its record key instead (routeidempotency Entry.SecretBody): a different
 // body under the key is its own operation, which meets the route's own checks
 // (here a wrong password, which starts nothing), and is never answered with
 // the first sign-in's session.
