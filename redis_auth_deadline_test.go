@@ -31,12 +31,9 @@ func authTestRedisOptions(t *testing.T, peer *deadlineRedisPeer) *redis.Options 
 	}
 	options := *client.Options()
 	pool.close()
-	if !options.ContextTimeoutEnabled || options.MaxRetries != 0 || options.DialerRetries != 1 || options.PoolSize != 32 || options.MaxActiveConns != 0 || options.MinIdleConns != 2 || !options.LazyMinIdleConns || options.ReadTimeout != 2*time.Second || options.WriteTimeout != 2*time.Second || options.PoolTimeout != 2*time.Second || options.DialTimeout != 2*time.Second || options.LateReplyDrainTimeout != 5*time.Second || !options.PoolTimeoutFromContext {
+	if !options.ContextTimeoutEnabled || options.MaxRetries != 0 || options.DialerRetries != 1 || options.PoolSize != 32 || options.MaxActiveConns != 32 || options.MinIdleConns != 0 || options.ReadTimeout != 2*time.Second || options.WriteTimeout != 2*time.Second || options.PoolTimeout != 2*time.Second || options.DialTimeout != 2*time.Second {
 		t.Fatal("authentication pool lost isolated normal capacity or finite policy")
 	}
-	// the floor's background dials would race the dial counts these tests
-	// make; TestRedisDeadlinePoolsKeepAnIdleFloor covers the floor
-	options.MinIdleConns = 0
 	options.Protocol, options.DisableIdentity, options.Password = 2, true, ""
 	options.MaxRetries = -1 // normalized zero would re-enable defaults on reconstruction
 	options.Addr, options.Dialer = deadlineTestRedisAddress, peer.dial
