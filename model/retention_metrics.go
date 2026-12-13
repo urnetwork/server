@@ -45,6 +45,11 @@ const (
 	// the durable idempotency records past their expiry
 	// (http_idempotency_record_retention.go)
 	RetentionTableHttpIdempotencyRecord = "http_idempotency_record"
+	// the replaced OpenVPN profiles and WireGuard peers past their expire_time
+	// (network_client_proxy_openvpn_model.go,
+	// network_client_proxy_wg_peer_model.go)
+	RetentionTableProxyClientOpenVpnProfile = "proxy_client_openvpn_profile"
+	RetentionTableProxyClientWgPeer         = "proxy_client_wg_peer"
 )
 
 var retentionTables = []string{
@@ -72,6 +77,8 @@ var retentionTables = []string{
 	RetentionTableContractOriginLinger,
 	RetentionTableFeedbackLogUpload,
 	RetentionTableHttpIdempotencyRecord,
+	RetentionTableProxyClientOpenVpnProfile,
+	RetentionTableProxyClientWgPeer,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

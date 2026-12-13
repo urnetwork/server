@@ -99,7 +99,7 @@ client (UDP or TCP, one external port per proxy block)
 
 - **Profiles live in `proxy_client_openvpn_profile`** (section 6). Each change writes a
   `proxy_client_change` row, which is the host's durable wakeup
-  (`server/model/network_client_proxy_openvpn_model.go:677`).
+  (`server/model/network_client_proxy_openvpn_model.go:679`).
 - **The host reads them as it reads WireGuard peers.** `GetProxyClientsSince` loads each
   proxy's profiles with its read (`server/model/network_client_proxy_model.go:1089`), and
   `openVpnServer` follows those deliveries (`server/proxy/openvpn_server.go:325`) and the
@@ -115,9 +115,9 @@ client (UDP or TCP, one external port per proxy block)
 - **The capability.** Each serving block announces in Redis that it serves OpenVPN, with
   the fingerprints of its CA and tls-crypt-v2 server key. It does this every minute, with a
   three-minute TTL, while it takes sessions (`server/proxy/openvpn_server.go:440`,
-  `server/model/network_client_proxy_openvpn_model.go:286`). The api makes a profile only
+  `server/model/network_client_proxy_openvpn_model.go:288`). The api makes a profile only
   for a block whose announced fingerprints match its own issuer's
-  (`server/model/network_client_proxy_openvpn_model.go:299`,
+  (`server/model/network_client_proxy_openvpn_model.go:301`,
   `proxy/openvpn_profile.go:106`). A profile is therefore never handed out where it cannot
   connect, and a block whose trust differs gets none.
 - **Client removal.** A removed client's proxies end their sessions through the same
@@ -127,10 +127,10 @@ client (UDP or TCP, one external port per proxy block)
 
 | Call | What it does | Code |
 |---|---|---|
-| `POST /network/auth-client` with `proxy_config.enable_openvpn` | Creates a proxy and its first profile | `server/model/network_client_proxy_openvpn_model.go:355` |
-| `POST /network/proxy/openvpn-profile` | Gives a proxy a new profile, also to switch transport | `server/api/api.go:232`, `server/api/handlers/network_client_handlers.go:80`, `server/model/network_client_proxy_openvpn_model.go:533` |
-| `POST /network/proxy/openvpn-profile/revoke` | Revokes one profile or all of a proxy's | `server/api/api.go:233`, `server/api/handlers/network_client_handlers.go:87`, `server/model/network_client_proxy_openvpn_model.go:716` |
-| `GET /network/proxies` | Lists each proxy's live profiles, public fields only | `server/model/network_client_proxy_openvpn_model.go:872` |
+| `POST /network/auth-client` with `proxy_config.enable_openvpn` | Creates a proxy and its first profile | `server/model/network_client_proxy_openvpn_model.go:357` |
+| `POST /network/proxy/openvpn-profile` | Gives a proxy a new profile, also to switch transport | `server/api/api.go:232`, `server/api/handlers/network_client_handlers.go:80`, `server/model/network_client_proxy_openvpn_model.go:535` |
+| `POST /network/proxy/openvpn-profile/revoke` | Revokes one profile or all of a proxy's | `server/api/api.go:233`, `server/api/handlers/network_client_handlers.go:87`, `server/model/network_client_proxy_openvpn_model.go:718` |
+| `GET /network/proxies` | Lists each proxy's live profiles, public fields only | `server/model/network_client_proxy_openvpn_model.go:926` |
 
 - **Access.** Both profile routes take the network's own credential only; a client token
   is refused (`server/api/route_authz.go:174`, `server/api/route_authz.go:175`). Every
@@ -171,7 +171,7 @@ client (UDP or TCP, one external port per proxy block)
 - the CA, the client certificate and key, and the tls-crypt-v2 client key, all inline.
 
 It has no `tls-groups` line, because the issuer is never given one
-(`server/model/network_client_proxy_openvpn_model.go:236`). The client offers its library's
+(`server/model/network_client_proxy_openvpn_model.go:238`). The client offers its library's
 default groups, and the server picks.
 
 ### Locked settings
@@ -183,7 +183,7 @@ default groups, and the server picks.
 | TLS | TLS 1.3 only, from Go's crypto/tls; the client certificate is required and verified against the CA; session tickets off | `proxy/openvpn.go:1089`, `proxy/openvpn.go:1092`, `proxy/openvpn.go:1095` |
 | Client certificate | Its common name must be the profile id, and its SHA-256 must be the one the profile row pins | `proxy/openvpn.go:1101`, `proxy/openvpn.go:1104` |
 | Key exchange | X25519MLKEM768 (hybrid post-quantum) first, X25519 from a client without it; each handshake counted by group | `proxy/openvpn.go:106`, `proxy/openvpn.go:1094`, `proxy/openvpn.go:618`, `server/proxy/openvpn_server.go:68` |
-| TLS 1.3 suite | Any of TLS 1.3's AEAD suites; `openvpn.yml` can pin `TLS_AES_256_GCM_SHA384`, which then goes in the profile and is enforced | `server/model/network_client_proxy_openvpn_model.go:214`, `proxy/openvpn_session.go:771` |
+| TLS 1.3 suite | Any of TLS 1.3's AEAD suites; `openvpn.yml` can pin `TLS_AES_256_GCM_SHA384`, which then goes in the profile and is enforced | `server/model/network_client_proxy_openvpn_model.go:216`, `proxy/openvpn_session.go:771` |
 | Data channel keys | Key method 2, with the keys from the TLS keying material exporter (`tls-ekm`, label `EXPORTER-OpenVPN-datakeys`) | `proxy/openvpn_session.go:44`, `proxy/openvpn_session.go:791` |
 | Data channel | AES-256-GCM only, `P_DATA_V2` with a peer id, a sliding replay window | `proxy/openvpn_session.go:57`, `proxy/openvpn_session.go:124`, `proxy/openvpn_packet.go:169`, `proxy/openvpn_session.go:66` |
 | Certificates | ECDSA P-256 throughout: CA, server certificate named `urnetwork-openvpn`, client certificates | `proxy/openvpn_profile.go:214`, `proxy/openvpn_profile.go:239`, `proxy/openvpn_profile.go:125`, `proxy/openvpn_profile.go:28` |
@@ -270,14 +270,14 @@ Clients, as surveyed and tested:
 
 | Vault file | Holds | Read by |
 |---|---|---|
-| `openvpn.yml` | `ca_cert`, `server_cert`, `server_key`, `tls_crypt_v2_server_keys` (a list), `tls13_cipher_suite` | the proxy hosts and the api (`server/model/network_client_proxy_openvpn_model.go:181`) |
-| `openvpn_issuer.yml` | `ca_key` | the api only (`server/model/network_client_proxy_openvpn_model.go:223`) |
+| `openvpn.yml` | `ca_cert`, `server_cert`, `server_key`, `tls_crypt_v2_server_keys` (a list), `tls13_cipher_suite` | the proxy hosts and the api (`server/model/network_client_proxy_openvpn_model.go:183`) |
+| `openvpn_issuer.yml` | `ca_key` | the api only (`server/model/network_client_proxy_openvpn_model.go:225`) |
 
 - **`openvpn.yml` is read strictly.** A key it does not know is refused, not ignored
-  (`server/model/network_client_proxy_openvpn_model.go:190`). That includes
+  (`server/model/network_client_proxy_openvpn_model.go:192`). That includes
   `key_exchange`, so no file can seem to choose what is locked.
 - **One command makes the trust:** `bringyourctl proxy openvpn-keygen`
-  (`server/bringyourctl/main.go:2782`) prints both files. It makes:
+  (`server/bringyourctl/main.go:2793`) prints both files. It makes:
   - an ECDSA P-256 CA for 20 years (`proxy/openvpn_profile.go:214`);
   - a server certificate named `urnetwork-openvpn`, with the server-auth usage, for 5
     years (`proxy/openvpn_profile.go:239`);
@@ -308,7 +308,7 @@ The issuer runs in the api (`proxy/openvpn_profile.go:112`). For each new profil
   `proxy/openvpn_profile.go:140`);
 - a tls-crypt-v2 client key whose metadata carries the profile id, wrapped by the first
   server key of the list (`proxy/openvpn_profile.go:151`,
-  `server/model/network_client_proxy_openvpn_model.go:240`).
+  `server/model/network_client_proxy_openvpn_model.go:242`).
 
 Only the certificate's SHA-256 is kept (`proxy/openvpn_profile.go:161`). The client's
 private key and its tls-crypt-v2 key go into the answer, the only place they are ever shown,
@@ -316,17 +316,17 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
 
 ### Revocation and replacement
 
-- **Revoke** (`server/model/network_client_proxy_openvpn_model.go:716`) deletes one
+- **Revoke** (`server/model/network_client_proxy_openvpn_model.go:718`) deletes one
   profile's row, or every row of the proxy, and writes a change row. The hosts take the
   revocation at their next delivery. A live session on the profile is told
   `AUTH_FAILED,this profile was revoked` and closed within seconds
   (`proxy/openvpn.go:488`). New connections get no answer.
-- **A new profile** (`server/model/network_client_proxy_openvpn_model.go:533`) ends any
-  profile replaced before it (`server/model/network_client_proxy_openvpn_model.go:635`).
+- **A new profile** (`server/model/network_client_proxy_openvpn_model.go:535`) ends any
+  profile replaced before it (`server/model/network_client_proxy_openvpn_model.go:637`).
   The profile used until now keeps working for 30 days
-  (`server/model/network_client_proxy_openvpn_model.go:646`), or ends at once with
+  (`server/model/network_client_proxy_openvpn_model.go:648`), or ends at once with
   `revoke_previous`, for a lost device or a leaked file
-  (`server/model/network_client_proxy_openvpn_model.go:639`).
+  (`server/model/network_client_proxy_openvpn_model.go:641`).
 - **No CRL.** The bridge uses no certificate revocation list. A profile exists while its
   row does, and the bridge accepts only the certificate whose hash the row pins.
 
@@ -344,8 +344,8 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
 
 ### The Pro gate
 
-- **Making a profile** needs Pro (`server/model/network_client_proxy_openvpn_model.go:376`,
-  `server/model/network_client_proxy_openvpn_model.go:564`). Without Pro the answer is
+- **Making a profile** needs Pro (`server/model/network_client_proxy_openvpn_model.go:378`,
+  `server/model/network_client_proxy_openvpn_model.go:566`). Without Pro the answer is
   `upgrade_required`, and nothing is made or spent.
 - **A live session** is checked against the plan at every key of every session, the first
   included (`server/proxy/openvpn_server.go:231`). A network that loses Pro keeps its
@@ -364,7 +364,7 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
   14 days (`server/model/proxy_feature_use_model.go:58`,
   `server/model/proxy_feature_use_model.go:69`).
 - **The list names it.** `/network/proxies` lists `openvpn_proxy` in the `pro_features` of
-  a proxy used in that window (`server/model/network_client_model.go:2629`).
+  a proxy used in that window (`server/model/network_client_model.go:2854`).
 - **The sdk counts it** beside SOCKS and WireGuard for the apps' and ur.io's notice
   (`sdk/pro_features_status.go:118`, `sdk/pro_features_status.go:140`), and the notice's
   words name OpenVPN in every locale (localizations `keys/pro_features_stopped.yaml` and
@@ -374,7 +374,7 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
 
 | Limit | Value | Code |
 |---|---|---|
-| New profiles of one proxy | one a minute, 20 a UTC day | `server/model/network_client_proxy_openvpn_model.go:61`, `server/model/network_client_proxy_openvpn_model.go:596` |
+| New profiles of one proxy | one a minute, 20 a UTC day | `server/model/network_client_proxy_openvpn_model.go:63`, `server/model/network_client_proxy_openvpn_model.go:598` |
 | New sessions, the whole bridge | 500 a second, a burst of 1000 | `proxy/openvpn.go:123` |
 | New sessions per source address, and per profile | 30 a minute each, a burst of 10 | `proxy/openvpn.go:125`, `proxy/openvpn.go:644` |
 | Sessions held | 100,000 | `proxy/openvpn.go:122`, `proxy/openvpn.go:1009` |
@@ -409,8 +409,9 @@ OpenVPN users are non-providers, so the owner's rule for non-providers applies: 
 location, anywhere (Decisions, items 16, 18 and 23 of the code decisions). The bridge keeps
 nothing about a client's connections beyond what serving them needs.
 
-**`proxy_client_openvpn_profile`** (`server/proxy_client_openvpn_profile_schema.go:26`) has
-one row per live profile:
+**`proxy_client_openvpn_profile`** (`server/proxy_client_openvpn_profile_schema.go:27`) has
+one row per live profile, and a replaced profile's row until the first hourly sweep after it
+expires:
 
 | Column | What | Why |
 |---|---|---|
@@ -422,15 +423,19 @@ one row per live profile:
 | `create_time`, `expire_time` | when it was made, and, for a replaced profile, when it stops | replacement |
 
 - **Kept:** a current profile until it is replaced or revoked. A replaced one is served
-  until its `expire_time`, 30 days on.
-- **Deleted:** a replaced profile's row at the proxy's next new profile, which also ends the
-  profile early if it is still live (`server/model/network_client_proxy_openvpn_model.go:635`).
-  A revoked one at once (`server/model/network_client_proxy_openvpn_model.go:740`). Every
-  row with its proxy, through the cascade; the account deletion's table list names it
-  (`server/model/network_deletion_cleanup.go:379`).
-- **Left behind:** a replaced row past its `expire_time` that none of those reach stays in
-  the table, unserved (`server/model/network_client_proxy_openvpn_model.go:119`). Nothing
-  sweeps it (section 7).
+  until its `expire_time`, 30 days on, and no host serves it after that
+  (`server/model/network_client_proxy_openvpn_model.go:121`).
+- **Deleted:**
+  - a replaced profile's row at the first run after its `expire_time` of the taskworker's
+    hourly sweep (`server/taskworker/work/proxy_openvpn_profile_work.go:46`,
+    `server/model/network_client_proxy_openvpn_model.go:783`). The sweep writes a change
+    row for each proxy it touches, so the proxy's hosts drop the profile from memory at
+    their next poll too. It counts its deletes, and names no profile or proxy in a log;
+  - a replaced profile's row sooner, at the proxy's next new profile, which also ends the
+    profile early if it is still live (`server/model/network_client_proxy_openvpn_model.go:637`);
+  - a revoked profile's row at once (`server/model/network_client_proxy_openvpn_model.go:742`);
+  - every row with its proxy, through the cascade; the account deletion's table list names
+    it (`server/model/network_deletion_cleanup.go:402`).
 - **Not kept:** no client address, no location, no traffic and no connection times. The
   client's private key and tls-crypt-v2 key are kept nowhere. A keyed new-profile request's
   answer, which holds them, is kept sealed for 5 minutes and then discarded (section 2).
@@ -446,7 +451,7 @@ one row per live profile:
 - **Logs:** the bridge logs nothing about clients. Its logger is a no-op, as the WireGuard
   device's is, and it names no client in any line (`server/proxy/openvpn_server.go:193`).
 - **Metrics** are aggregate counts per process, with no id or address as a label
-  (`server/proxy/openvpn_server.go:43`, `server/model/network_client_proxy_openvpn_model.go:247`).
+  (`server/proxy/openvpn_server.go:43`, `server/model/network_client_proxy_openvpn_model.go:249`).
 
 ## 7. Security analysis
 
@@ -491,10 +496,9 @@ one row per live profile:
    any address it names. The draw already stays out of 10.0.0.0/24, which holds the whole
    list, and the proxy repo's connect pin must have the function first.
 3. **Alerts**: the dashboards have no OpenVPN alerts yet (section 10).
-4. **A sweep of expired rows**: a replaced profile's row past its `expire_time` stays until
-   the proxy's next new profile, a revoke or the proxy's removal. It holds no personal data
-   (a certificate hash, the host block and times), but a periodic delete would keep the
-   table to the live set.
+
+Closed: **a sweep of expired rows**, question 4 before, is built. An expired profile's row
+goes at the sweep's next hourly run (section 6).
 
 ## 8. Implementation map
 
@@ -506,12 +510,13 @@ one row per live profile:
 | proxy | `openvpn_profile.go` | The issuer (`:63`, `:112`), the file (`:171`), the CA and server certificate (`:214`, `:239`), the trust (`:272`) |
 | server | `server/proxy/openvpn_server.go` | The bridge on a proxy host: start (`:124`), the plan check (`:231`), use marks (`:252`), deliveries and views (`:294`, `:325`, `:340`), removal (`:377`, `:402`), the capability (`:440`), metrics (`:43`, `:464`), the device (`:498`) |
 | server | `server/proxy/proxy_client_removed.go` | The removal holders (`:172`, `:180`) |
-| server | `model/network_client_proxy_openvpn_model.go` | Settings (`:46`), the vault (`:151`, `:181`, `:223`, `:921`), the capability (`:286`, `:299`), create with a proxy (`:355`), new (`:533`), revoke (`:716`), what hosts read (`:774`, `:810`, `:860`), the list (`:872`) |
-| server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2586`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
+| server | `model/network_client_proxy_openvpn_model.go` | Settings (`:48`), the vault (`:153`, `:183`, `:225`, `:975`), the capability (`:288`, `:301`), create with a proxy (`:357`), new (`:535`), revoke (`:718`), the sweep of expired profiles (`:783`), what hosts read (`:828`, `:864`, `:914`), the list (`:926`) |
+| server | `taskworker/work/proxy_openvpn_profile_work.go`, `taskworker/taskworker.go:150`, `taskworker/workload_profile.go:155`, `model/retention_metrics.go:51` | The sweep's hourly chain (`taskworker/work/proxy_openvpn_profile_work.go:32`, `:46`), started and registered in both workload profiles; its deletes count as `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}` |
+| server | `model/proxy_feature_use_model.go`, `model/network_client_model.go`, `model/pro.go` | The use marks and the `pro_features` list (`model/network_client_model.go:2811`); `openvpn_proxy` in the plan (`model/pro.go:824`) |
 | server | `api/api.go:232`, `api/route_authz.go:174`, `api/route_idempotency.go:223`, `api/handlers/network_client_handlers.go:80` | The routes, their access and their idempotency |
-| server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12246` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:47`); binaries require the full head 1049 (`db_runtime_migration_test.go`) |
+| server | `proxy_client_openvpn_profile_schema.go`, `db_migrations.go:12266` | The table, migration 1049, after main's 1048 (the SSO subject column); its version is looked up by its SQL (`proxy_client_openvpn_profile_schema.go:48`); binaries require the full head of the list, 1058 since main's later migrations (`db_runtime_migration_test.go`) |
 | server | `monitor/migration_proxy_client_openvpn_profile.go`, `monitor/migration_current_suffix.go:1213` | The migration's monitor contract: the table, its columns, keys and both indexes, last in the current suffix |
-| server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2782` | The proxy command's wiring; the trust's keygen |
+| server | `cli/proxy/main.go:245`, `bringyourctl/main.go:2793` | The proxy command's wiring; the trust's keygen |
 | server | `grafana/dashboards/proxy.json`, `grafana/dashboards/api.json` | The dashboards (section 10) |
 | connect | `api/bringyour.yml` | The spec: the routes, objects and fields (section 2) |
 | sdk | `pro_features_status.go`, `js/src/utils/pro_features.ts`, `js/test/pro_features_vectors.json`, `js/src/generated/` | The Pro features notice counts `openvpn_proxy`; the client generated from the spec |
@@ -539,7 +544,8 @@ one row per live profile:
 | The api's profiles end to end: create over UDP and TCP, connect, revoke, a new profile switching transport, removal, Pro lost mid-session | `server/proxy/openvpn_server_profile_test.go:266` |
 | Deliveries, syncs and their races | `server/proxy/openvpn_server_test.go:99`, `server/proxy/openvpn_server_test.go:182` |
 | The removal notice ends sessions, also after a resubscription | `server/proxy/openvpn_server_removed_test.go:52` |
-| Create, new, revoke, refusals, the plan default, the vault files | `server/model/network_client_proxy_openvpn_model_test.go:159`, `:268`, `:341`, `:407`, `:469`, `:547`, `:568` |
+| Create, new, revoke, refusals, the plan default, the vault files | `server/model/network_client_proxy_openvpn_model_test.go:160`, `:269`, `:342`, `:408`, `:470`, `:652`, `:673` |
+| The sweep: a replaced profile goes at its `expire_time` and not before, its hosts read a change and no longer get it, a batch takes at most its limit, a current profile never goes, the deletes are counted; the task through the queue, rearming once; both workload profiles | `server/model/network_client_proxy_openvpn_model_test.go:539`, `server/taskworker/work/async_maintenance_correctness_test.go:147`, `server/taskworker/proxy_credential_sweep_registration_test.go:16` |
 | The routes: the network credential only, `no-store`, refusals, the spec and the idempotency entry | `server/api/openvpn_profile_route_db_test.go:20`, `server/api/route_authz_db_test.go`, `server/api/spec_conformance_test.go`, `server/api/route_idempotency_test.go:17` |
 | The migration's place and contract | `server/db_runtime_migration_test.go`, `server/schema_migration_version_test.go`, and the monitor's current-suffix and catalog-authority tests |
 | Every metric is on a dashboard | `server/grafana/grafana_test.go` (`TestInternalDashboardsCoverEveryApplicationMetric`) |
@@ -559,8 +565,10 @@ OPENVPN_DOCKER_IMAGE=urnetwork-openvpn-test:alpine-3.23,urnetwork-openvpn-test:d
 # server, in a test environment (test-env.sh); the device NAT test needs docker,
 # the end-to-end test an openvpn client 2.6 or later on the host
 OPENVPN_DOCKER_TEST=1 OPENVPN_DOCKER_IMAGE=urnetwork-openvpn-test:alpine-3.23 \
-  go test -count=1 -run 'OpenVpn|ClientRemoved|RealClientToken|SpecRoutesImplemented|EveryIdempotentRouteIsServed|EveryAccountTableIsClassified' \
-  ./proxy ./model ./api
+  go test -count=1 -run 'OpenVpn|ClientRemoved|RealClientToken|SpecRoutesImplemented|EveryIdempotentRouteIsServed|EveryAccountTableIsClassified|ExpiredProxyCredentialSweeps' \
+  ./proxy ./model ./api ./taskworker
+# the sweep's task through the queue, with the other maintenance tasks
+go test -count=1 -run TestMaintenanceTasksCommitSelectiveCleanupAndRecurrence ./taskworker/work
 
 # sdk
 go test -count=1 -run ProFeatures . && (cd js && node --test test/pro_features.test.ts)
@@ -594,9 +602,9 @@ go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
 
 1. Land the vault files and the new services.yml version.
 2. Render the proxy units (`create-units`). Each block gains only `8085:<ext>:<internal>`.
-3. Migrate the database to 1049, which adds the new, empty table. Deploy the proxy image.
-   The bridge stays off on a block without the port, so this is safe before the next
-   steps.
+3. Migrate the database to the release's head (1049 or later), which adds the new, empty
+   table. Deploy the proxy image. The bridge stays off on a block without the port, so
+   this is safe before the next steps.
 4. One edge at a time: converge it without restarting its services, then restart its proxy
    blocks one at a time, and check the units. Restarting them all at once has queued
    hundreds of clients.
@@ -606,6 +614,10 @@ go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
    the tcp side only (`xops/router/smoke-proxy.bash:7`).
 7. Land `proxy.yml`, sync the vault, then deploy and restart the api, rolling. The api
    offers OpenVPN only on blocks that announce it with a matching trust.
+
+The taskworker starts the hourly sweep of expired profiles when it starts (section 6). Its
+place in this order does not matter: until it runs, an expired profile's row waits,
+unserved.
 
 ### Metrics and dashboards
 
@@ -627,7 +639,10 @@ go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
   - `urnetwork_proxy_openvpn_sessions`, `_profiles`, `_events`, `_refusals`,
     `_key_exchanges`, `_tls_suites` and `_packets`, from each proxy process;
   - `urnetwork_proxy_client_removed_openvpn_session_ends_total`;
-  - `urnetwork_proxy_openvpn_profile_requests_total`, from the api.
+  - `urnetwork_proxy_openvpn_profile_requests_total`, from the api;
+  - `urnetwork_retention_deleted_rows_total{table="proxy_client_openvpn_profile"}`, from the
+    taskworker: the expired profiles the sweep deleted, on the taskworker dashboard's
+    expired rows panel (`server/grafana/dashboards/taskworker.json:90`).
 - **Alerts:** none yet. A sustained rise in `unknown_profile` or `rate_limited` refusals is
   someone probing. `unavailable` answers on the api mean no block announces OpenVPN.
 
@@ -640,6 +655,8 @@ go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
 - **The migration only adds an empty table**, which the release before it never reads. A
   rollback leaves it in place.
 - **Profiles survive a rollback** in their rows, and work again once the bridge is back.
+- **A taskworker from before the sweep** does not delete expired rows; they wait, unserved,
+  as they did before it.
 - **Revoking everything:** revoke the profiles, or rotate the trust: a new CA and
   tls-crypt-v2 server key, after which every profile must be made again.
 

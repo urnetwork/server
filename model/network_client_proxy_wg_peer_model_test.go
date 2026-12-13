@@ -787,6 +787,156 @@ func TestProxyWgPeerAddressesAndCleanup(t *testing.T) {
 	})
 }
 
+// The hourly sweep of replaced peers past their expire_time: a replaced peer
+// stays until then and goes at it, with its sealed secret; its proxy's hosts
+// read a change and no longer get it; a batch takes at most its limit; a
+// current peer never goes; the json of a proxy from before the table loses the
+// replaced config with its peer; and the addresses the replaced peers held,
+// the pool's only free ones, are drawn by new peers. Its deletes count under
+// the retention counter's table.
+func TestRemoveExpiredProxyWgPeers(t *testing.T) {
+	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
+		ctx := context.Background()
+		defer Testing_LiftProxyClientLimits()()
+		// four addresses: each proxy's current and replaced peer
+		setTestProxyAliasIpv4Pool(t, ctx, "10.251.0.1", 4)
+		AnnounceProxyWgSecretCapability(ctx, hostBlock.host, hostBlock.block, time.Hour)
+		_, userSession := authClientTestNetwork(ctx, "test")
+
+		// a proxy with a secret, and one from before the table, whose json
+		// keeps its first config while that config's peer works
+		withSecret := createTestWgProxy(t, userSession, true)
+		plain := createTestWgProxyWithoutSecret(t, userSession)
+
+		now := server.NowUtc().Truncate(time.Second)
+		defer Testing_SetProxyWgConfigNow(func() time.Time { return now })()
+		type testProxy struct {
+			proxyId  server.Id
+			clientId server.Id
+			replaced *WgConfig
+			current  *WgConfig
+		}
+		var proxies []testProxy
+		var expireTime time.Time
+		for _, created := range []*AuthNetworkClientResult{withSecret, plain} {
+			made, err := CreateProxyWgConfig(&ProxyWgConfigArgs{ClientId: *created.ClientId}, userSession, DefaultProxyWgSettings())
+			if err != nil || made.Error != nil || made.WgConfig == nil || made.PreviousExpireTime == nil {
+				t.Fatalf("the new config: %v %+v", err, made)
+			}
+			expireTime = *made.PreviousExpireTime
+			proxies = append(proxies, testProxy{
+				proxyId:  created.ProxyConfigResult.ProxyId,
+				clientId: *created.ClientId,
+				replaced: created.ProxyConfigResult.WgConfig,
+				current:  made.WgConfig,
+			})
+		}
+		plainProxyId := plain.ProxyConfigResult.ProxyId
+		_, _, plainJson := testProxyClientRow(ctx, plainProxyId)
+		if stored, err := parseProxyClientJson(plainJson); err != nil || stored.WgConfig == nil ||
+			stored.WgConfig.ClientPublicKey != plain.ProxyConfigResult.WgConfig.ClientPublicKey {
+			t.Fatal("the json lost its first config before that config's peer ended")
+		}
+
+		// before the expire time, nothing goes
+		if removed := RemoveExpiredProxyWgPeers(ctx, expireTime.Add(-time.Second), 100); removed != 0 {
+			t.Fatalf("removed %d before the expire time", removed)
+		}
+		for _, p := range proxies {
+			if rows := testProxyWgRows(ctx, p.proxyId); len(rows) != 2 || rows[1].clientPublicKey != p.replaced.ClientPublicKey {
+				t.Fatalf("rows = %+v", rows)
+			}
+		}
+
+		changeIds := map[server.Id]int64{}
+		for _, p := range proxies {
+			changeIds[p.proxyId] = testLatestProxyClientChangeId(ctx, p.proxyId)
+		}
+		deletedRows := func() float64 {
+			return testutil.ToFloat64(retentionDeletedRowsCounter.WithLabelValues(RetentionTableProxyClientWgPeer))
+		}
+		deletedBefore := deletedRows()
+
+		// at the expire time both go, a batch at most its limit
+		for i, want := range []int64{1, 1, 0} {
+			if removed := RemoveExpiredProxyWgPeers(ctx, expireTime, 1); removed != want {
+				t.Fatalf("batch %d removed %d, want %d", i, removed, want)
+			}
+		}
+		if moved := deletedRows() - deletedBefore; moved != 2 {
+			t.Fatalf("the deleted row counter moved by %v, want 2", moved)
+		}
+		for _, p := range proxies {
+			rows := testProxyWgRows(ctx, p.proxyId)
+			if len(rows) != 1 || rows[0].clientPublicKey != p.current.ClientPublicKey || rows[0].expireTime != nil || rows[0].sealed == nil {
+				t.Fatalf("rows = %+v", rows)
+			}
+			// the hosts read the change, and no longer get the replaced peer,
+			// even at a time it still worked
+			if testLatestProxyClientChangeId(ctx, p.proxyId) <= changeIds[p.proxyId] {
+				t.Fatal("no change row for the sweep")
+			}
+			since, _, err := GetProxyClientsSince(ctx, hostBlock.host, hostBlock.block, changeIds[p.proxyId]+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if since[p.proxyId] == nil {
+				t.Fatal("a host does not read the sweep's change")
+			}
+			for name, peers := range map[string][]*ProxyWgPeer{
+				"the change": since[p.proxyId].HostWgPeers(expireTime.Add(-time.Second)),
+				"every read": testProxyWgHostPeers(t, ctx, hostBlock, p.proxyId, expireTime.Add(-time.Second)),
+			} {
+				if len(peers) != 1 || peers[0].ClientPublicKey != p.current.ClientPublicKey || peers[0].PresharedKey != p.current.PresharedKey {
+					t.Fatalf("%s reads %v", name, peers)
+				}
+			}
+		}
+		// the json's first config went with its peer, private key and all
+		_, _, plainJson = testProxyClientRow(ctx, plainProxyId)
+		if stored, err := parseProxyClientJson(plainJson); err != nil || stored.WgConfig != nil {
+			t.Fatal("the json kept its first config after that config's peer ended")
+		}
+		requireNoTestSecrets(t, "the stored json", plainJson, plain.ProxyConfigResult.WgConfig)
+		// and the list shows the current config, without one that stops
+		for _, p := range proxies {
+			listed, listJson := testListedWgProxy(t, userSession, p.clientId)
+			requireNoTestSecrets(t, "the list", listJson, p.replaced, p.current)
+			if listed.WgConfig == nil || listed.WgConfig.ClientPublicKey != p.current.ClientPublicKey || listed.WgConfig.PreviousExpireTime != nil {
+				t.Fatalf("the list shows %v", listed.WgConfig)
+			}
+		}
+
+		// a current peer never goes
+		if removed := RemoveExpiredProxyWgPeers(ctx, expireTime.Add(365*24*time.Hour), 100); removed != 0 {
+			t.Fatalf("removed %d current peers", removed)
+		}
+		for _, p := range proxies {
+			if rows := testProxyWgRows(ctx, p.proxyId); len(rows) != 1 || rows[0].clientPublicKey != p.current.ClientPublicKey {
+				t.Fatalf("rows = %+v", rows)
+			}
+		}
+
+		// the addresses the replaced peers held, the pool's only free ones, are
+		// drawn by new peers
+		freed := map[string]bool{}
+		for _, p := range proxies {
+			freed[p.replaced.ClientIpv4.String()] = true
+		}
+		for range 2 {
+			drawn := createTestWgProxy(t, userSession, true)
+			if drawn.Error != nil || drawn.ProxyConfigResult == nil || drawn.ProxyConfigResult.WgConfig == nil {
+				t.Fatalf("a new peer found no address: %+v", drawn.Error)
+			}
+			address := drawn.ProxyConfigResult.WgConfig.ClientIpv4.String()
+			if !freed[address] {
+				t.Fatalf("a new peer drew %s, not a freed address", address)
+			}
+			delete(freed, address)
+		}
+	})
+}
+
 // Everything the process writes to stderr while f runs, at the most verbose log
 // level.
 func captureTestProxyWgStderr(t testing.TB, f func()) string {
