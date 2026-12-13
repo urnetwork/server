@@ -2882,6 +2882,13 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
+// Testing_NetworkClientListRowRead, when set, runs for each row the client
+// list's role and connection reads return (getNetworkClientList), before the
+// row is matched to a listed client, with the read ("roles" or "connections")
+// and the row's client. It exists so a test can see whose rows a list reads.
+// Test only, and never set in production.
+var Testing_NetworkClientListRowRead func(read string, clientId server.Id)
+
 func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind) (*NetworkClientsResult, error) {
 	var clientsResult *NetworkClientsResult
 	var clientsErr error
@@ -2993,6 +3000,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 				var clientId server.Id
 				var role string
 				server.Raise(result.Scan(&clientId, &role))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("roles", clientId)
+				}
 				if clientInfo, ok := clientInfos[clientId]; ok {
 					clientInfo.Roles = append(clientInfo.Roles, role)
 				}
@@ -3032,6 +3042,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					&clientConnection.ConnectionService,
 					&clientConnection.ConnectionBlock,
 				))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("connections", clientConnection.ClientId)
+				}
 				if clientInfo, ok := clientInfos[clientConnection.ClientId]; ok {
 					clientInfo.Connections = append(clientInfo.Connections, clientConnection)
 				}
