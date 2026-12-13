@@ -141,15 +141,29 @@ func newWireGuardTransport(ctx context.Context, proxyHost string, config *wireGu
 	return transport, closeClient, nil
 }
 
+// wireGuardStack is a client netstack behind a userspace tunnel, with its
+// packet, DNS and readiness diagnostics. WireGuard's client and the OpenVPN
+// client (openvpn.go) both carry their traffic through one.
 type wireGuardStack struct {
-	stack       *stack.Stack
-	nicID       tcpip.NICID
-	clientIPv4  netip.Addr
-	dnsServer   netip.Addr
-	resolver    *net.Resolver
+	stack      *stack.Stack
+	nicID      tcpip.NICID
+	clientIPv4 netip.Addr
+	dnsServer  netip.Addr
+	resolver   *net.Resolver
+	// tunnel names the tunnel in diagnostics; empty is WireGuard
+	tunnel      string
 	statsLock   sync.Mutex
 	stats       wireGuardPacketStats
 	dnsRequests [wireGuardDNSCap]*wireGuardDNSRequest
+}
+
+// tunnelName is the tunnel the netstack carries, as diagnostics name it:
+// WireGuard, or the OpenVPN client's "OpenVPN UDP" or "OpenVPN TCP".
+func (s *wireGuardStack) tunnelName() string {
+	if s == nil || s.tunnel == "" {
+		return "WireGuard"
+	}
+	return s.tunnel
 }
 
 // The provisioned wg-quick profile specifies the resolver used by a real
@@ -253,7 +267,7 @@ func (s *wireGuardStack) dialDNSContext(ctx context.Context, network, _ string) 
 	case "tcp", "tcp4":
 		connection, err = gonet.DialContextTCP(ctx, s.stack, address, ipv4.ProtocolNumber)
 	default:
-		return nil, fmt.Errorf("unsupported WireGuard DNS network %q", network)
+		return nil, fmt.Errorf("unsupported %s DNS network %q", s.tunnelName(), network)
 	}
 	if err != nil {
 		return nil, err
@@ -507,17 +521,46 @@ type wireGuardTCPPacket struct {
 
 type wireGuardDiagnosticTransport struct {
 	*http.Transport
-	stack        *wireGuardStack
-	bind         *wireGuardTrackingBind
+	stack *wireGuardStack
+	bind  *wireGuardTrackingBind
+	// link is the encrypted link below the netstack when the stack carries
+	// another tunnel than WireGuard: the OpenVPN client's UDP or TCP link.
+	link         tunnelLinkTrace
 	roundTripper http.RoundTripper
+}
+
+// tunnelLinkTrace is the encrypted boundary below a userspace tunnel's
+// netstack. A mark formats the link's activity after it was taken, from
+// aggregate envelope metadata only: no endpoint, key or payload.
+type tunnelLinkTrace interface {
+	markLink() tunnelLinkMark
+}
+
+// tunnelLinkMark formats one request's window of link activity.
+type tunnelLinkMark func(now time.Time) string
+
+// markLink snapshots the encrypted boundary below the netstack for one
+// request: WireGuard's UDP bind, or the OpenVPN client's link. nil when the
+// transport has neither.
+func (t *wireGuardDiagnosticTransport) markLink() tunnelLinkMark {
+	if t.bind != nil {
+		bind := t.bind
+		before := bind.packetStats()
+		return func(now time.Time) string {
+			return "WireGuard outer UDP trace " + wireGuardOuterPacketStatsDelta(before, bind.packetStats(), now)
+		}
+	}
+	if t.link != nil {
+		return t.link.markLink()
+	}
+	return nil
 }
 
 type wireGuardDiagnosticBody struct {
 	io.ReadCloser
 	stack       *wireGuardStack
 	before      wireGuardPacketStats
-	bind        *wireGuardTrackingBind
-	outer       wireGuardOuterPacketStats
+	link        tunnelLinkMark
 	dialAttempt *atomic.Uint64
 	dnsTrace    string
 }
@@ -546,7 +589,7 @@ func (b *wireGuardDiagnosticBody) Close() error {
 }
 
 func (b *wireGuardDiagnosticBody) wrapError(err error) error {
-	if foreignErr := wireGuardForeignReturnError(b.stack.packetStats(), time.Now()); foreignErr != nil {
+	if foreignErr := wireGuardForeignReturnError(b.stack.tunnelName(), b.stack.packetStats(), time.Now()); foreignErr != nil {
 		return foreignErr
 	}
 	if err == nil || errors.Is(err, io.EOF) {
@@ -555,7 +598,7 @@ func (b *wireGuardDiagnosticBody) wrapError(err error) error {
 	return fmt.Errorf(
 		"%w; %s%s",
 		err,
-		wireGuardPacketTrace(b.before, wireGuardRequestPacketStats(b.stack.packetStats(), b.dialAttempt), b.bind, b.outer, time.Now()),
+		wireGuardPacketTrace(b.stack.tunnelName(), b.before, wireGuardRequestPacketStats(b.stack.packetStats(), b.dialAttempt), b.link, time.Now()),
 		wireGuardDNSSuffix(b.dnsTrace),
 	)
 }
@@ -568,11 +611,8 @@ func (t *wireGuardDiagnosticTransport) RoundTrip(request *http.Request) (*http.R
 	dnsTrace.providerMetadata, _ = request.Context().Value(flowTraceDnsContextKey{}).(bool)
 	request = request.WithContext(context.WithValue(request.Context(), wireGuardDNSContextKey{}, dnsTrace))
 	before := t.stack.packetStats()
-	outerBefore := wireGuardOuterPacketStats{}
-	if t.bind != nil {
-		outerBefore = t.bind.packetStats()
-	}
-	if err := wireGuardForeignReturnError(before, time.Now()); err != nil {
+	link := t.markLink()
+	if err := wireGuardForeignReturnError(t.stack.tunnelName(), before, time.Now()); err != nil {
 		dnsTrace.freeze()
 		return nil, err
 	}
@@ -592,7 +632,7 @@ func (t *wireGuardDiagnosticTransport) RoundTrip(request *http.Request) (*http.R
 		}
 	}
 	if err == nil {
-		if foreignErr := wireGuardForeignReturnError(after, time.Now()); foreignErr != nil {
+		if foreignErr := wireGuardForeignReturnError(t.stack.tunnelName(), after, time.Now()); foreignErr != nil {
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
 			}
@@ -603,37 +643,39 @@ func (t *wireGuardDiagnosticTransport) RoundTrip(request *http.Request) (*http.R
 				ReadCloser:  response.Body,
 				stack:       t.stack,
 				before:      before,
-				bind:        t.bind,
-				outer:       outerBefore,
+				link:        link,
 				dialAttempt: dialAttempt,
 				dnsTrace:    dnsSummary,
 			}
 		}
 		return response, nil
 	}
-	return response, fmt.Errorf("%w; %s%s", err, wireGuardPacketTrace(before, wireGuardRequestPacketStats(after, dialAttempt), t.bind, outerBefore, time.Now()), wireGuardDNSSuffix(dnsSummary))
+	return response, fmt.Errorf("%w; %s%s", err, wireGuardPacketTrace(t.stack.tunnelName(), before, wireGuardRequestPacketStats(after, dialAttempt), link, time.Now()), wireGuardDNSSuffix(dnsSummary))
 }
 
+// wireGuardPacketTrace formats one request's inner packet trace and, when the
+// transport has one, its encrypted link's.
 func wireGuardPacketTrace(
+	tunnel string,
 	innerBefore wireGuardPacketStats,
 	innerAfter wireGuardPacketStats,
-	bind *wireGuardTrackingBind,
-	outerBefore wireGuardOuterPacketStats,
+	link tunnelLinkMark,
 	now time.Time,
 ) string {
-	detail := "WireGuard inner packet trace " + wireGuardPacketStatsDelta(innerBefore, innerAfter, now)
-	if bind != nil {
-		detail += "; WireGuard outer UDP trace " + wireGuardOuterPacketStatsDelta(outerBefore, bind.packetStats(), now)
+	detail := tunnel + " inner packet trace " + wireGuardPacketStatsDelta(innerBefore, innerAfter, now)
+	if link != nil {
+		detail += "; " + link(now)
 	}
 	return detail
 }
 
-func wireGuardForeignReturnError(stats wireGuardPacketStats, now time.Time) error {
+func wireGuardForeignReturnError(tunnel string, stats wireGuardPacketStats, now time.Time) error {
 	if stats.Inbound.ForeignAddrPackets == 0 {
 		return nil
 	}
 	return fmt.Errorf(
-		"WireGuard return stream received a packet for another proxy protocol: %s",
+		"%s return stream received a packet for another proxy protocol: %s",
+		tunnel,
 		wireGuardPacketStatsDelta(wireGuardPacketStats{}, stats, now),
 	)
 }
@@ -1138,7 +1180,7 @@ func (s *wireGuardStack) DialContext(ctx context.Context, network, address strin
 	}
 	s.statsLock.Unlock()
 	if !strings.HasPrefix(network, "tcp") {
-		return nil, fmt.Errorf("unsupported WireGuard dial network %q", network)
+		return nil, fmt.Errorf("unsupported %s dial network %q", s.tunnelName(), network)
 	}
 	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
@@ -1152,7 +1194,7 @@ func (s *wireGuardStack) DialContext(ctx context.Context, network, address strin
 	ip := net.ParseIP(host)
 	if ip == nil {
 		if s.resolver == nil {
-			return nil, fmt.Errorf("WireGuard tunnel DNS is not configured")
+			return nil, fmt.Errorf("%s tunnel DNS is not configured", s.tunnelName())
 		}
 		// Treat target names as absolute, without the host's DNS search suffixes.
 		dnsTrace, _ := ctx.Value(wireGuardDNSContextKey{}).(*wireGuardDNSRequest)
