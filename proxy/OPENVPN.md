@@ -398,6 +398,12 @@ client's devices (`server/proxy/proxy_client_removed.go:148`).
   would otherwise have served on until the next full sync.
 - **A delivery read before the removal and applied after it** cannot bring the profiles
   back: each removed proxy keeps its view, with no profiles and the removal as its read.
+- **A removal reads only its client's views**, through an index of the views by client
+  (`server/proxy/openvpn_server.go`, `clientViewProxyIds`). Every proxy process hears
+  every removal of the platform, 300 to 500 a second, nearly all of clients it holds
+  nothing of, and a block holds a view of every one of its proxies, OpenVPN or not:
+  about 37,000 on an edge block and 92,000 on crisp and fireside on 2026-12-13. Reading
+  every view for each removal took 38–54% of each block's CPU, with no session anywhere.
 - **The check after a resubscription** also reads the removed flags of the clients the
   bridge holds sessions of (`server/proxy/openvpn_server.go:402`).
 - **A device open that finds the client gone for good** ends the session the same way
@@ -501,6 +507,25 @@ expires:
 
 Closed: **a sweep of expired rows**, question 4 before, is built. An expired profile's row
 goes at the sweep's next hourly run (section 6).
+
+**For the bridge's owner (2026-12-13): the cost of a removal.**
+
+- **What happened.** After the 8085 turn-on, `endRemovedClient` read every view of the block for
+  each client removal. Every proxy process hears every removal of the platform, 300 to 500 a
+  second, and a block holds a view of each of its proxies.
+- **What it cost.** 38–54% of each block's CPU, about 45–53 proxy cores over the 70 blocks, with
+  no session anywhere. crisp and fireside also lost 18–19% of their removal notices.
+- **The fix.** A removal now reads only its client's views (`clientViewProxyIds`;
+  `proxy/openvpn_server_removal_index_test.go`). Keep every per-removal path in proportion to
+  the removed client's proxies.
+- **Still open:**
+  - **`removedClientTimes`** keeps a tombstone for every removal of the platform until the next
+    full sync. That is about 650,000 entries per block, 30–45 MB, which the GC scans because
+    `time.Time` holds a pointer. Pointer-free values, or a bound shorter than the full sync,
+    would shrink it.
+  - **In the proxy repo, `OpenVpnProxy.RemoveProxies` and `sessionsOfWithLock`** read every
+    profile and session on each call. Index them by proxy before blocks hold thousands of
+    sessions.
 
 ## 8. Implementation map
 
