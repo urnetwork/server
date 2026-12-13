@@ -1241,6 +1241,11 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// registration v2's head columns and guards, which supersede the key
 		// history floor at 7 days, versioned by its position
 		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},
+		// the gated release's epoch keys, versioned by its position
+		[]snMainnetMigrationContract{extenderReleaseEpochKeyMigrationContract()},
+		// a provider's held unique-exit assignments, built online, versioned by
+		// its position
+		[]snMainnetMigrationContract{proxyExitAssignmentProviderHeldIndexMigrationContract()},
 	))
 })
 

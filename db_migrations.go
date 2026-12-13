@@ -12357,6 +12357,23 @@ var migrations = []any{
 	// rewritten. The release that ships with it reads and writes the columns,
 	// so apply it before that deploy; the nightly's migrate does.
 	newSqlMigration(clientKeyRegistrationV2SchemaSql),
+
+	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
+	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
+	// table of one random key for each release epoch, which names a device's
+	// counts in Redis and is deleted a day after its epoch, under a two-second
+	// lock bound. The running release never reads it. Apply before deploying
+	// the api and taskworker that read it; the database archive leaves its rows
+	// out.
+	newSqlMigration(extenderReleaseEpochKeySchemaSql),
+
+	// A provider's held unique-exit assignments (db_proxy_unique_exit_schema.go;
+	// owner, 2026-12-13: a held strict exit keeps its slot for a day): every
+	// count of a provider's slots reads its held exits through it. Online, with
+	// a recovery drop of an interrupted build, over a table of about 48 MB. The
+	// running release never reads it; apply it before deploying the api, proxy
+	// and taskworker whose slot counts do.
+	proxyExitAssignmentProviderHeldIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

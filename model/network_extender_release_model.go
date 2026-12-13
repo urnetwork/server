@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
 
@@ -673,33 +675,23 @@ var Testing_NetworkExtenderBlockReportBarrier func()
 // probe failed or is older than the probe window: then the extender is down,
 // or partly down on a family the report cannot name, and the report describes
 // that rather than a block. The tables keep only each address's latest probe,
-// so a failed probe also sets aside every report made before it
+// so a failed probe also sets aside every count made before it
 // (DiscountNetworkExtenderBlockReports): a report sent between an outage's
 // start and the first probe that saw it would otherwise count again once the
 // extender answers.
 //
-// The probe rows are read under a share lock held until the report commits.
-// A failed probe that commits first refuses the report; one that commits
-// after waits for it, and its discount then sees the report and sets it aside.
-//
-// A report keeps no country beside its client, and a country's count keeps no
-// client (owner, 2026-12-11): network_extender_block_report keeps the client,
-// the record and the time of each report, for the report window's dedup of a
-// network's reports, and network_extender_block_country keeps one row for
-// each network counted for a record, with the record, the country and the
-// hour, under a random id. A network is counted for a record once in the
-// report window, in the country of its first report there, by the
-// operator's own row for the report's client (network_client); a report
-// whose client that table does not hold is kept and counts for nothing.
-//
-// The two are written in transactions of their own (owner, 2026-12-12), so
-// no transaction id (xmin) joins a report's client to its country: the
-// report, which decides whether it counts, and then the country's count. The
-// count's transaction reads the probe rows again under the same share lock,
-// so a probe that failed in between leaves the report uncounted, and one
-// failing after it waits and then sets the count aside with the report. A
-// crash in between leaves a counted report with no count, which errs toward
-// no block.
+// A report keeps nothing of its client (owner, 2026-12-12). A network is
+// counted for a record once in the report window, in the country of its first
+// report there, by the operator's own row for the report's client
+// (network_client), and a report whose client that table does not hold counts
+// for nothing. Which networks a record has counted is a key in Redis for each
+// network and record for the report window, named by an HMAC under the release
+// epoch's key (networkExtenderBlockReportFirst); the count is a row of the
+// record, the country and the hour, under a random id, in
+// network_extender_block_country, written in a transaction that writes nothing
+// else. That transaction reads the probe rows under a share lock held until it
+// commits: a failed probe that commits first refuses the count, and one that
+// commits after waits for it, and its discount then sets the count aside.
 func RecordNetworkExtenderBlockReport(
 	ctx context.Context,
 	extenderId server.Id,
@@ -710,18 +702,17 @@ func RecordNetworkExtenderBlockReport(
 	settings := connect.DefaultExtenderBlockedStateSettings()
 	probeWindow := settings.ProbeWindow
 	countryCode = strings.ToLower(strings.TrimSpace(countryCode))
-	counted := false
+	var networkId server.Id
+	networkKnown := false
+	heldBefore := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		recorded = false
-		counted = false
+		networkKnown = false
+		heldBefore = false
 		if !networkExtenderProbeReachesInTx(ctx, tx, extenderId, reportTime.Add(-probeWindow)) {
 			return
 		}
-		if Testing_NetworkExtenderBlockReportBarrier != nil {
-			Testing_NetworkExtenderBlockReportBarrier()
-		}
-		var networkId server.Id
-		networkKnown := false
+		recorded = true
 		result, err := tx.Query(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, clientId)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -730,40 +721,29 @@ func RecordNetworkExtenderBlockReport(
 			}
 		})
 		if networkKnown {
-			// a network's reports of the record serialize, so its first in the
-			// window is the one that counts it
-			lockSum := sha256.Sum256([]byte("extender-block-report\x00" + extenderId.String() + "\x00" + networkId.String()))
-			server.RaisePgResult(tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", int64(binary.BigEndian.Uint64(lockSum[:8]))))
-			held := false
+			// a report a release before this one kept counts the network
+			// until the report window passes
 			server.Raise(tx.QueryRow(
 				ctx,
 				`SELECT EXISTS (`+networkExtenderBlockReportHeldSql+`)`,
 				extenderId,
 				networkId,
 				reportTime.Add(-settings.ReportWindow).UTC(),
-			).Scan(&held))
-			counted = !held
+			).Scan(&heldBefore))
 		}
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO network_extender_block_report (report_id, extender_id, client_id, country_code, report_time, counted)
-			VALUES ($1, $2, $3, '', $4, $5)
-			`,
-			server.NewId(),
-			extenderId,
-			clientId,
-			reportTime.UTC(),
-			counted,
-		))
-		recorded = true
 	}, server.TxReadCommitted)
-	if !recorded || !counted {
+	if !recorded || !networkKnown || heldBefore {
+		return
+	}
+	if !networkExtenderBlockReportFirst(ctx, extenderId, networkId, reportTime, settings.ReportWindow) {
 		return
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		if !networkExtenderProbeReachesInTx(ctx, tx, extenderId, reportTime.Add(-probeWindow)) {
 			return
+		}
+		if Testing_NetworkExtenderBlockReportBarrier != nil {
+			Testing_NetworkExtenderBlockReportBarrier()
 		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
@@ -776,6 +756,67 @@ func RecordNetworkExtenderBlockReport(
 			reportTime.UTC(),
 		))
 	}, server.TxReadCommitted)
+	return
+}
+
+// The name of a record's discount generation in Redis: a failed probe sets
+// aside the counts made before it and advances it, so the networks it set
+// aside are counted again by their next reports.
+func networkExtenderBlockReportGenerationName(extenderId server.Id) string {
+	return "{extender_block_generation}" + extenderId.String()
+}
+
+func networkExtenderBlockReportGeneration(ctx context.Context, extenderId server.Id) (generation int64) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		value, err := r.Get(ctx, networkExtenderBlockReportGenerationName(extenderId)).Int64()
+		if errors.Is(err, redis.Nil) {
+			generation = 0
+			return
+		}
+		server.Raise(err)
+		generation = value
+	})
+	return
+}
+
+// Whether this is the network's first report of the record in the report
+// window, which is the one that counts it: a Redis key for the network, the
+// record and its discount generation, named by an HMAC under the release
+// epoch's key and set if absent for the report window. The key of the epoch
+// before is looked up too, which is kept a day past its epoch, so a report
+// near an epoch's start does not count a network the epoch before counted.
+func networkExtenderBlockReportFirst(ctx context.Context, extenderId server.Id, networkId server.Id, reportTime time.Time, reportWindow time.Duration) (first bool) {
+	epochTimeout := connect.ExtenderReleaseEpochTimeout
+	epoch := connect.ExtenderEpoch(reportTime, epochTimeout)
+	value := slices.Concat(
+		networkId.Bytes(),
+		extenderId.Bytes(),
+		binary.BigEndian.AppendUint64(nil, uint64(networkExtenderBlockReportGeneration(ctx, extenderId))),
+	)
+	epochKey := ExtenderReleaseEpochKey(ctx, epoch, epochTimeout)
+	if epochKey == nil {
+		return false
+	}
+	name := extenderReleaseCountName(epochKey, "block_report", value)
+	previousName := ""
+	if 0 < epoch {
+		if previousKey := ExtenderReleaseEpochKeyIfAny(ctx, epoch-1); previousKey != nil {
+			previousName = extenderReleaseCountName(previousKey, "block_report", value)
+		}
+	}
+	server.Redis(ctx, func(r server.RedisClient) {
+		first = false
+		if previousName != "" {
+			exists, err := r.Exists(ctx, previousName).Result()
+			server.Raise(err)
+			if 0 < exists {
+				return
+			}
+		}
+		set, err := r.SetNX(ctx, name, "1", reportWindow).Result()
+		server.Raise(err)
+		first = set
+	})
 	return
 }
 
@@ -864,31 +905,40 @@ func networkExtenderBlockReportCountSql(extenderIdSql string) string {
 // probe fails (RecordNetworkExtenderBlockReport), so what this removes is what
 // was said before the probe saw the outage. The probe task calls it after the
 // failed result commits, at the time it does so, so every report that result
-// did not refuse is already visible here. Returns how many were set aside.
+// did not refuse is already visible here. Returns how many counts were set
+// aside: the country's counts, and the reports a release before receipts kept
+// with their country.
 //
 // A country's count keeps the hour, not the report, so the counts of every
-// hour up to the failure's go with them. A report recorded after the failure
-// in the failure's hour, which only a later success lets in, loses its count
-// with them: it is kept uncounted, and its network is counted again by its
-// next report, which errs toward no block.
+// hour up to the failure's go with them. A count made after the failure in the
+// failure's hour, which only a later success lets in, goes with them too, and
+// its network is counted again by its next report, which errs toward no
+// block. The record's discount generation advances once the counts are gone
+// (networkExtenderBlockReportGenerationName), so every network it set aside is
+// counted again by its next report; the reports a release before receipts
+// kept are set aside as they were.
 func DiscountNetworkExtenderBlockReports(
 	ctx context.Context,
 	extenderId server.Id,
 	failureTime time.Time,
 ) (discountedCount int64) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		tag, err := tx.Exec(
+		discountedCount = 0
+		var keptCount int64
+		server.Raise(tx.QueryRow(
 			ctx,
 			`
-			DELETE FROM network_extender_block_report
-			WHERE extender_id = $1 AND report_time <= $2
+			WITH removed AS (
+				DELETE FROM network_extender_block_report
+				WHERE extender_id = $1 AND report_time <= $2
+				RETURNING country_code
+			)
+			SELECT COUNT(*) FROM removed WHERE country_code != ''
 			`,
 			extenderId,
 			failureTime.UTC(),
-		)
-		server.Raise(err)
-		discountedCount = tag.RowsAffected()
-		server.RaisePgResult(tx.Exec(
+		).Scan(&keptCount))
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 			DELETE FROM network_extender_block_country
@@ -897,6 +947,7 @@ func DiscountNetworkExtenderBlockReports(
 			extenderId,
 			failureTime.UTC(),
 		))
+		discountedCount = keptCount + tag.RowsAffected()
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -908,6 +959,26 @@ func DiscountNetworkExtenderBlockReports(
 			failureTime.UTC(),
 		))
 	}, server.TxReadCommitted)
+	// after the counts are gone, so a report that finds the new generation
+	// is never set aside by this discount. A failure keeps the networks it
+	// set aside counted until their keys expire, which errs toward no block,
+	// and does not fail the discount, which has committed.
+	func() {
+		defer func() {
+			if err := recover(); err != nil {
+				glog.Infof("[extender]block report generation not advanced: %v\n", err)
+			}
+		}()
+		server.Redis(ctx, func(r server.RedisClient) {
+			name := networkExtenderBlockReportGenerationName(extenderId)
+			_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Incr(ctx, name)
+				pipe.Expire(ctx, name, connect.DefaultExtenderBlockedStateSettings().ReportWindow+time.Hour)
+				return nil
+			})
+			server.Raise(err)
+		})
+	}()
 	return
 }
 
@@ -1114,8 +1185,13 @@ var (
 
 // Drops the request, release, report and count rows past their tables'
 // retentions from `now`, which the extender latency sweep runs hourly: oldest
-// first, in bounded batches, each table for at most retentionRunBudget.
+// first, in bounded batches, each table for at most retentionRunBudget. Since
+// receipts (owner, 2026-12-12) it also drops the release rows of every epoch
+// before the current one, which only a device's first release with receipts
+// reads (GetNetworkExtenderReleaseLink), and the epoch keys past their time.
 func RemoveExpiredNetworkExtenderReleases(ctx context.Context, now time.Time) (removedCount int64) {
+	removedCount += removeNetworkExtenderReleasesBeforeTheEpoch(ctx, now, connect.ExtenderReleaseEpochTimeout)
+	removedCount += RemoveExpiredExtenderReleaseEpochKeys(ctx, now)
 	for _, cut := range []struct {
 		removeBefore func(ctx context.Context, minTime time.Time, batchSize int, deadline time.Time) (int64, bool)
 		keep         time.Duration

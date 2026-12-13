@@ -169,9 +169,19 @@ func TestExtenderReleaseDisabledAnswersUnavailableAndKeepsNothing(t *testing.T) 
 			}
 		}
 
+		// a build with receipts gets the same answer while the switch is on
+		released, err = ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if released.Outcome != connect.ExtenderReleaseOutcomeUnavailable || len(released.Records) != 0 ||
+			released.Error != ExtenderReleaseDisabledMessage {
+			t.Fatalf("a release with receipts with the switch on = %+v", released)
+		}
+
 		// the switch off: the same identity is released the record
 		installTestReleaseConfig(t)
-		released, err = ExtenderRelease(&ExtenderReleaseArgs{}, clientSession)
+		released, err = ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
 		if err != nil {
 			t.Fatal(err)
 		}

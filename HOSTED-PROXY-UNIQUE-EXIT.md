@@ -506,3 +506,40 @@ The answer is `{exit, error}`:
 **Pro.** A set checks Pro fresh. A read or rotate checks the cached entitlement, and a network that lost Pro reads `error.upgrade_required` with no exit; the device then drops its pin and releases. A device left idle for `TopLevelClientIdleExpiration` is deactivated, and the sweeper releases its exit as it releases a removed proxy's.
 
 **Deferred:** a device confirm through its own tunnel (the hosted device's `ConfirmProxyExit`), with the unreachable report it allows; the throughput share, which a hosted device enforces in the proxy; and a carrier constraint on the draw.
+
+## 15. Idle proxies and supply (2026-12-13)
+
+**What went wrong.** On Main, on 2026-12-13, about 45 US exits passed the residential lock and find-providers2's gates, and 36 of them were at the pin cap. Every pin on those full providers belonged to an unlocked `auto` proxy, nearly all idle for over a day and never confirmed, each placed by the sweep after the exit before it failed. Fleet-wide there were about 19,000 pins that no device had confirmed, and about 10,500 idle `auto` proxies held for supply, searched for again every 5 to 30 minutes.
+- A pending pin counted toward K whether or not a device would ever confirm it. An idle proxy's device is never loaded, so its pins never confirmed.
+- The sweep re-pinned an idle `auto` proxy at every failure, onto the best-ranked candidates first.
+
+**Pins (`proxyExitSlotCountsSql`).** A provider's K slots are taken by:
+- a confirmed (active) pin, however old;
+- a pending pin, for `PendingPinHold` (15 minutes) after it was assigned. A loaded device's pending exit is confirmed, or reported unreachable and moved or held, within about 5 minutes; the slowest first confirms seen took 4;
+- a device's own exit (§14), which nothing confirms: it has no hosted device, so its pending pin always holds its slot;
+- a `strict` proxy's held, confirmed exit, for a day after it went down (§16).
+
+Past the hold, an unconfirmed pin stays its proxy's but holds no slot. Its device's first confirm takes a free slot then. If the provider filled meanwhile, the confirm answers `full` and marks the exit failing `cap`: the sweep moves an `auto` proxy at once, and holds a `manual` or `strict` one, which reopens on the same exit when a slot frees. The rule needs no migration: pins already stuck stopped counting with the deploy.
+
+**Parking (`UniqueExitSettings.IdleParkAfter`).** An `auto` proxy whose client had no traffic and no connect for a day (`network_client.contract_time` and `auth_time`, each written at most hourly) is idle.
+- When an idle proxy's exit fails, the sweep parks it: the exit is held (`proxy_unique_exit.state` `parked`, the api's `replacing` with the failure as `state_reason`), with no pin and no draw.
+- The held lane parks an idle proxy held for a cap or for supply at its next retry, also without a draw, and leaves a parked proxy alone while it stays idle.
+- A parked proxy gets a new exit when it is used again: its device asks as it loads (`AllocateParkedProxyExit`, in the proxy, which already runs find-providers2 for hosted discovery), or the held lane sees its markers move. The move skips the replacement caps, and its release (`parked`) counts toward none. Without supply it is held for supply, with its back-off restarted.
+- `strict` and `manual` proxies are never parked, idle or not. A proxy in use is replaced as before.
+
+**Draws.**
+- A unique exit's draw is strict (`FindProviders2Args.Strict`): find-providers2's location fallback never answers a city or state published without supply from its region or country, since the exit would be pinned there.
+- Under the residential lock, the rows the lock refuses take none of the Online union's row allowance (`clientScoreCursor.allowanceReadCount`). Before, a draw of 128 read about 2,500 rows of a union where the lock admits a few in a hundred, and the residential members in the pages it never read were never offered. A locked draw now reads on until it has its count or has read its targets' union.
+
+**Supply gauge.** `urnetwork_proxy_unique_exit_supply_class_keys` and `…_supply_keys` count raw keys, before the gates and pins (2,422 US residential keys when about 10 were free). `urnetwork_proxy_unique_exit_residential_usable_keys{country,region,slots}` counts the residential keys a locked draw could take now: the lock, the client-score job's bucket decision (the Online URL ratio included, modern only), the hard exclusions, liveness and the slot-like rule; `slots` is `free` or `full`. The taskworker dashboard shows it below the raw supply.
+
+## 16. A held strict exit keeps its slot for a day (2026-12-13)
+
+**What went wrong.** A `strict` exit that goes down is held (`replacing`, with its failure as `state_reason`), and it reopens only on the same address. A held exit took no slot of its provider, though. Other networks' draws could fill the provider while the exit was down, and when the same address answered again the proxy could not reopen: the provider was at K (`reactivateStrictProxyExitInTx`). It was found by reading the code during the 12-13 unique-exit investigation; how often it happened on Main was not measured.
+
+**The rule (owner decision, 2026-12-13: "Reserve for 24 h").** A `strict` proxy's held exit that its device had confirmed keeps its slot for `UniqueExitSettings.StrictHeldReserve`, 24 hours from when it went down (`failing_since`). Every count of a provider's slots counts it (`proxyExitSlotCountsSql`): the draw's filter, the insert's count under the provider's lock, a confirm that claims a slot, a reopen, and the usable supply gauge, which reads the provider `full`. So no other network can take the slot, and the next check that sees the same address reopens the proxy.
+- A reopen leaves its own exit out of the count, so a held exit whose slot was kept always finds one.
+- Past the day the held exit takes no slot. It still reopens if its address answers while its provider has a slot free, as before. Otherwise, which is likely when supply is short, it stays held with its failure as `state_reason` until the customer rotates it.
+- Only confirmed `strict` exits keep a slot. A `strict` exit that was never confirmed, and held `manual` and `auto` exits (parked ones too), take none, as before.
+
+**Reads.** The live provider index covers only pending and active pins, so the held half of the count reads a new partial index, `proxy_exit_assignment_provider_client_id_held` on `(provider_client_id) WHERE state = 'replacing'`. It is built online, with a recovery drop, and must be migrated before the deploy. The proxy's mode is read per held row by its primary key: a scalar subquery, which the planner never turns into a join.

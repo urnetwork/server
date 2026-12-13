@@ -347,3 +347,35 @@ Later on 2026-11-02 the SDK's block report sender reached sdk main, under the sa
 cohort control, so a build with it sends reports as soon as a cohort is turned on.
 `reports_all` stays `0` until then. After a cohort is on, a sustained `0` with gated
 addresses failing is a reason to look at the sender.
+
+## Receipts (owner, 2026-12-12)
+
+A release keeps no link from a device to its records. The client keeps a
+receipt of each record, sealed to the device, and sends them back; a request
+without them is answered `update_required`, and the client falls back to open
+records. What the operator keeps:
+
+- `network_extender_release_country`: a row of the record, the country and the
+  day for each counting, under a random id, written in a transaction that
+  writes nothing else. Kept 31 days.
+- Redis: a device's requests in the hour and its disclosures in the epoch, and
+  a vantage's requests in the hour, as counters named by HMACs under the
+  epoch's key. They hold numbers and expire with their windows.
+- `extender_release_epoch_key` (unlogged): one random key for each epoch,
+  deleted a day after the epoch. Once it is gone, nothing ties the Redis
+  counters to a device.
+- `network_extender_release` and `network_extender_release_request` are no
+  longer written. A device's rows from before receipts are read once, at its
+  first request with receipts, made into its receipts and deleted; the hourly
+  sweep deletes every release row of an earlier epoch.
+
+Before the cohort's clients send receipts, ops excludes the key table's rows
+from the database archive: `pg_dump --exclude-table-data=public.extender_release_epoch_key`
+(xops db-archive). Without that, an archive keeps the keys for its retention.
+
+Metrics: `urnetwork_extender_release_modes_total{mode}` is the share of
+requests without receipts (clients that predate them), which reads zero once
+every cohort build keeps them; `urnetwork_extender_release_receipts_total{result}`
+counts the receipts sent and those refused by why;
+`urnetwork_extender_release_epoch_key_draws_total` reads one an epoch across
+the api, and more means a key was lost and drawn again.

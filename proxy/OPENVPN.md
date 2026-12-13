@@ -557,6 +557,9 @@ goes at the sweep's next hourly run (section 6).
 | The notice counts OpenVPN, the same in Go and TypeScript | `sdk/pro_features_status_test.go`, `sdk/js/test/pro_features.test.ts`, `sdk/js/test/pro_features_vectors.json` |
 | The new port moves no port, and the router opens it on tcp and udp | `warp/warpctl/public_port_new_version_test.go:29` |
 | The site: the profile flow, the pages, the notice, the stamped locales | mmm `ur.io/react/tests/proxy-openvpn-profile.test.mjs`, `openvpn-pages.test.mjs`, `pro-features-notice.test.mjs`, `locales.test.mjs` |
+| The deployed bridge end to end, through the api: a temporary proxy created with a UDP profile and given a TCP one by the profile route, the HTTPS campaign and its soak through each with the pushed resolver, each overlapping that proxy's HTTP and SOCKS, both profiles revoked at cleanup. `SKIP` while the api answers that no host serves OpenVPN, `FAIL` with `--require-openvpn=true` | `server/proxy/acceptance` rows `openvpn-udp` and `openvpn-tcp` (`server/proxy/test-main.sh`, `server/proxy/acceptance/openvpn_runner.go`) |
+| The acceptance client against the bridge in process, over UDP and TCP: TLS 1.3 with X25519MLKEM768, traffic both ways, DNS through the pushed resolver and its TCP fallback, never the host's, renegotiation past the key id's wrap, the client's exit, and refusals: no answer for a revoked profile, `AUTH_FAILED` with its reason, a classical key exchange, another server name, a server's end of a live session | `server/proxy/acceptance/openvpn_bridge_test.go` |
+| The acceptance client is strict: the issued file and the api's fields only, the push the bridge sends only; its wire format both ways; its link trace and errors name no endpoint or key; the runner's second proxy, unavailable answers, cleanup, overlap order and redaction | `server/proxy/acceptance/openvpn_test.go`, `server/proxy/acceptance/openvpn_runner_test.go`, `server/proxy/flowtrace/trace_test.go` |
 
 How to run them:
 
@@ -580,7 +583,29 @@ go test -count=1 -run ProFeatures . && (cd js && node --test test/pro_features.t
 
 # warp
 go test -count=1 -run TestPublicPortAddedInANewVersionMovesNoPort ./warpctl/
+
+# server: the acceptance client against the bridge in process; no production,
+# no root, no openvpn binary
+go test -count=1 ./proxy/acceptance ./proxy/flowtrace
+
+# server, against production: two temporary proxies with the test account. The
+# OpenVPN rows are SKIP until a host serves OpenVPN; once it is live, require them
+./proxy/test-main.sh --require-openvpn=true
 ```
+
+The acceptance client (`server/proxy/acceptance/openvpn_client.go`) is a userspace OpenVPN
+client for exactly the issued profile, written apart from the bridge's unexported codec so a
+wire mistake on either side fails the handshake instead of cancelling out. It feeds a gVisor
+netstack, as the WireGuard rows' client does, and shares that netstack's packet, DNS and
+readiness diagnostics. Its link trace counts control, ack, data and keepalive envelopes, and
+its session state carries the server's `AUTH_FAILED`, `HALT` or `RESTART` when one ends it.
+
+**Before setting `tls13_cipher_suite`.** Production's `openvpn.yml` sets none, so its profiles
+carry no `tls-ciphersuites` line and the acceptance client's refusal of that line never fires.
+Setting `TLS_AES_256_GCM_SHA384` writes the line into every new profile, and the acceptance
+client refuses such a profile: Go's TLS 1.3 client cannot offer one suite alone, and a bridge
+that pins a suite refuses the one Go negotiates. The OpenVPN rows would then fail until the
+client can meet the pin.
 
 ## 10. Operations
 

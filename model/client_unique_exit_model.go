@@ -641,7 +641,7 @@ func RotateClientExit(args *ClientExitRotateArgs, clientSession *session.ClientS
 	// that kept its caller's country, in its exit's
 	drawConfig := *config
 	drawConfig.Specs = clientExitDrawSpecs(clientExitKeptSpecs(config, current), clientSession)
-	next, removed := replaceProxyExit(ctx, clientSession, &drawConfig, current, ProxyExitReasonRotate, true, settings, now)
+	next, removed := replaceProxyExit(ctx, clientSession, &drawConfig, current, ProxyExitReasonRotate, proxyExitMoveRotate, settings, now)
 	switch {
 	case removed:
 		return clientExitInactive(), nil
