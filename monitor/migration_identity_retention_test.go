@@ -198,9 +198,9 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 // its own migration.
 func TestIdentityRetentionSchemaFaultsReachSignal(t *testing.T) {
 	indexVersion := server.RetiredChildNetworkClientIndexMigrationVersion()
-	// the 7-day floor migration's contract owns the key history custody from
-	// its version on, so a fault at the head is drift of its version
-	historyVersion := server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion()
+	// registration v2's contract owns the key history custody from its
+	// version on, so a fault at the head is drift of its version
+	historyVersion := server.ClientKeyRegistrationV2MigrationVersion()
 	faults := []struct {
 		name    string
 		version int
