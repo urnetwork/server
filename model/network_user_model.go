@@ -230,6 +230,20 @@ func AddAuth(
 			}, nil
 		}
 
+		// before anything is read: the refusal of an address another account
+		// holds tells the caller it has an account (auth_address_lookup.go).
+		// An address that does not parse names no account, and is refused
+		// below.
+		if userAuth, _ := NormalUserAuthV1(authArgs.UserAuth); userAuth != nil {
+			if err := spendAddressLookup(session, session.ByJwt.UserId, *userAuth, verifyCodeLimitNow(session.Ctx), DefaultAddressLookupSettings()); err != nil {
+				return &AddAuthMethodResult{
+					Error: &AddAuthMethodError{
+						Message: PeelStatusPrefix(err.Error()),
+					},
+				}, nil
+			}
+		}
+
 		passwordSalt := createPasswordSalt()
 		passwordHash := computePasswordHashV1([]byte(*authArgs.Password), passwordSalt)
 

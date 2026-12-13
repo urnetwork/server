@@ -138,7 +138,7 @@ func AuthLogin(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	if login.UserAuth != nil {
@@ -1024,7 +1024,7 @@ func AuthLoginWithPassword(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	var userId *server.Id
@@ -1226,7 +1226,7 @@ func AuthVerify(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	normalVerifyCode := strings.ToLower(strings.TrimSpace(verify.VerifyCode))
@@ -1719,8 +1719,8 @@ func AuthVerifyCreateCode(
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
 	// Each send intentionally consumes attempt budget (not marked success).
-	if _, allow := UserAuthAttempt(userAuth, clientSession); !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	// no code is sent to an address locked out by wrong codes
@@ -1852,8 +1852,8 @@ func AuthPasswordResetCreateCode(
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
 	// Each send intentionally consumes attempt budget (not marked success).
-	if _, allow := UserAuthAttempt(userAuth, clientSession); !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	created := false

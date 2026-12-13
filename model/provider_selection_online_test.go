@@ -117,6 +117,9 @@ func TestFindProviders2OnlineAnswersEveryOnlineProvider(t *testing.T) {
 		}
 		egressTestHealth(ctx, failing.clientId, server.NowUtc(), 3, 1)
 		SetProviderEgressHealth(ctx, &ProviderEgressHealth{ClientId: intercepted.clientId, MeasuredAt: server.NowUtc(), TLSAuthenticationFailure: true})
+		// every other provider has passed its reliability check, which
+		// serving needs
+		egressTestChecked(ctx, quality, speed, failing, unprobed, risky, intercepted, private, otherTarget)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0, 0)
 		egressTestPasses(ctx, t)
 

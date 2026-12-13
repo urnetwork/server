@@ -152,7 +152,7 @@ func TestStatsProviderPayoutsUseHalfOpenWindow(t *testing.T) {
 		for _, sweepTime := range []time.Time{start.Add(-time.Microsecond), start, end} {
 			addStProviderUsageTestSweep(t, ctx, originNetworkId, providerNetworkId, providerId, sweepTime, nil)
 		}
-		result, err := statsProviders(clientSession, start, end)
+		result, err := statsProviders(clientSession, start, end, DefaultProviderTransferRollupSettings())
 		if err != nil || result == nil || len(result.Providers) != 1 {
 			t.Fatalf("bounded provider stats: %+v, %v", result, err)
 		}

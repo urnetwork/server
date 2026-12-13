@@ -235,7 +235,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 ## 9. Abuse and policy (Design)
 
 - **Concentration.** All of a pinned proxy's scraping leaves through one residential IP. There is no per-provider or per-plan rate limit in connect or the sdk today (fork R3, 11-05). Add a per-pinned-provider bandwidth share: Design, at most half the provider's estimated throughput (`find-providers2`'s `estimated_bytes_per_second`, `connect/api/bringyour.yml:13067`). Also add the K-pins-per-provider cap (§4).
-- **Complaints.** An abuse report about an exit IP maps to the assignment rows of the time, so we can find the network. The assignment table is the audit trail. Retain released rows for 90 days.
+- **Complaints.** An abuse report about an exit maps to the assignment rows of the time, so we can find the network. The assignment table is the audit trail. Released rows are kept 25 hours, an hour past the 24 h provider exclusion that reads them, and the sweep after a release strips the exit's key, place, throughput and last confirm: a released row keeps only the account, the device, the provider, its times and its reasons. A held exit whose provider is gone (a client removed, an account deleted) keeps its hold and loses its key (owner decision, 2026-12-12: "25 h, key and place gone").
 - **Sanctioned regions.** A location constraint cannot name a country the platform does not offer. Existing location eligibility applies unchanged.
 - **Terms.** Scraping on unique exits needs an acceptable-use statement in the terms (open question Q7).
 
@@ -356,15 +356,25 @@ The migrations are appended at the end of `db_migrations.go`, all additive (`db_
   - unique `(network_id, egress_key)` over `pending` and `active`;
   - unique `(proxy_client_id)` over `pending`, `active` and `replacing`;
   - provider, `assigned_at` and released-row indexes.
-- Released rows are kept 90 days, deleted 5,000 per sweep.
+- Released rows are stripped at the sweep after their release, kept 25 hours, and deleted 5,000 per sweep.
 
 ### 13.3 How it works, and where it differs from the design
 
-**The key.** HMAC-SHA256 under vault `verify.yml` `egress_hash_key`, in its own domains:
+**The key.** HMAC-SHA256 under the unique-exit secret, in its own domains:
 - `urnetwork/unique-exit-ipv4/v1`: the exact address;
 - `urnetwork/unique-exit-ipv6-64/v1`: the /64.
 
-Without that key it falls back to the client-IP pepper. The egress ingest (`controller/provider_egress_location_controller.go`) stores the key. The stable count goes up on the same key and resets on a new one, and an older observation never overwrites a newer one.
+The secret has its own scoped vault file, `unique_exit.yml` (`egress_key_secrets`), which only the services that key exits receive (provider sweep Q5): the api's egress ingest, the taskworker when it runs the probe's operator transport in process, and the proxy. The verify subsystem's `egress_hash_key` becomes a key per settlement epoch, which unique exits must not follow. Without `unique_exit.yml` the key is `verify.yml`'s `egress_hash_key`, as before the split, and without either it falls back to the client-IP pepper. A `unique_exit.yml` that is present but malformed is refused. Each process logs where its key comes from (`[upe]unique-exit keys from …`).
+
+The secret changes by a dual-key cutover. `egress_key_secrets` lists `[old, new]` until every process has restarted onto both, then `[new, old]` until every stored key is the new one, then `[new]`. While two are listed:
+- the ingest stores the second secret's key of the same probe in `provider_egress_location.egress_key_alt`;
+- a confirm sends the address under both keys and matches a stored key of either, and an exit stored under the other secret moves to the primary key when the network does not hold it;
+- the allocator counts a candidate held under either of its keys;
+- the sweeper moves an exit whose key is its provider's `egress_key_alt` to the provider's key, and holds no strict exit for it.
+
+Drop the old secret only after one `EgressKeyMaxAge` and once no live exit's key is its provider's `egress_key_alt`: an exit still on the old key then reads as an address change.
+
+The egress ingest (`controller/provider_egress_location_controller.go`) stores the key. The stable count goes up on the same key, of either secret during a cutover, and resets on a new one, and an older observation never overwrites a newer one.
 
 **The allocator** (`model/proxy_unique_exit_model.go`):
 - Candidates come from find-providers2's `quality` bucket under the location specs, with the network's live providers excluded.

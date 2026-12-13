@@ -18171,6 +18171,12 @@ The category-local fairness check is narrower. For stale-location,
 stale-health, and missing-health separately, export due count, count past the
 category's absolute deadline, oldest deadline-anchor age, and minimum
 deadline-prefix slack in each shard.
+Since 2026-12-12 a probed location is kept 7 days, its absolute deadline, and
+the hourly egress sweep deletes it then (owner: probed egresses 7 days). The
+coverage counts a location past its 7 days as none, so the provider is in the
+no-location lane as it is once the sweep has run, and the stale-location count
+past its deadline is zero by construction; the category still pages on a
+negative deadline-prefix slack.
 When both existing location and health are due, classify the provider under
 the earlier absolute deadline rather than hiding an earlier health miss behind
 location priority. Missing health uses the accepted location as its anchor and
@@ -47177,9 +47183,13 @@ an HTTP 200 or a server-reported count does not establish correctness.
 | `subnet-measurement-bias` | Independent-validator coverage and outcome distributions are visible by provider/NO/time cohort; adversarial abandonment, too-perfect single-validator clusters and selective `/verify` service are investigated. | Warn on statistically supported outliers with sample sizes and controls. Do not label collusion/slashing proved from correlation or promise proof-of-routing: the stronger `VALIDATOR.md` §10 defenses remain outside v1. |
 
 Implementation (2026-10-23, `signal_subnet_validation.go`). This reader decides
-from the public `/verify/keys`, `/verify/proofs` with `originals=true` and
-`/verify/stats` at both enrolled origins through the server's own response
-types, under the §22.1 enrollment and the reviewed policy document. It also
+from the public `/verify/keys`, and from `/verify/proofs` with `originals=true`
+and `/verify/stats`, which the api serves only to the operator's monitor and to
+admitted validators (2026-12-12), read with the operator secret of the
+monitor's vault (`provider_egress.yml`, `subnet_evidence_credential.go`;
+without it the reads are unknown as `evidence-credential-missing`, refused as
+`evidence-credential-refused`), at both enrolled origins through the server's
+own response types, under the §22.1 enrollment and the reviewed policy document. It also
 reads the agreed finalized checkpoint, but only to date the published evidence
 in its §22.10 frame: the evidence is off chain, so an unavailable checkpoint
 leaves `checkpoint=unavailable` in the frame and decides everything else.
@@ -47730,8 +47740,17 @@ derived with `protocol.ValidatorEvidenceHeader.SlotKey`, so absence is decided
 without trusting any listing. A missing anchor warns inside
 `AnchorAtRiskBlocks` of the enrolled `anchor_deadline_blocks` and pages after
 it; an enrolled validator without an activation warns. Anchored payloads are
-read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins and
-must be exactly the anchored length and sha256.
+read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins, with
+the operator secret (`X-UR-Operator-Secret`, vault `provider_egress.yml`
+`ingest_secret`), and must be exactly the anchored length and sha256. The api
+answers the attempt objects only to the operator's monitor and admitted
+validators once st.yml `attempt_artifact_reads` is `sign-in` (owner decision 51,
+2026-12-12); the secret goes to the two enrolled origins and nowhere else. Once
+st.yml `attempt_object_expiry` is `on`, the operator deletes attempt objects 72
+days after their upload, once their epoch's 63-day claim window has closed (owner
+decision 55), at least 65 days after an anchor of their epoch. So a payload is
+retired `PayloadRetiredBlocks` (60 days of 12-second blocks) after its anchor: it
+is not read, and its absence is neither `payload-lost` nor an audit gap.
 
 A 404 at every enrolled origin is definitive loss: PAGE for a finalized
 entitlement's artifact or any anchored payload, WARN for an artifact no claim

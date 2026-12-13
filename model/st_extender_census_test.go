@@ -141,10 +141,11 @@ func TestBuildStExtenderCensusDeduplicates(t *testing.T) {
 	}
 }
 
-// E4 and E5 flags: the gated tier and the durable networks, canaries, the
-// declared networks and head-bound clients each mark their records, and the
-// coldkey is the provider client's. Only a record with none of them and a
-// coldkey is eligible.
+// E4 and E5 flags: the durable networks, canaries, the declared networks and
+// head-bound clients each mark their records, and the coldkey is the provider
+// client's. A record in the gated tier on no durable network is a volunteer's
+// the share gated (connect EXTENDER.md R1, owner 2026-12-12) and is marked by
+// nothing. Only a record with no mark and a coldkey is eligible.
 func TestBuildStExtenderCensusFlagsAndWallets(t *testing.T) {
 	gatedTier := stCensusTestRecord(2, 2, "198.51.100.2")
 	gatedTier.DirectoryTier = connect.ExtenderDirectoryTierGated
@@ -170,12 +171,12 @@ func TestBuildStExtenderCensusFlagsAndWallets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for extender, flag := range map[byte]ledger.CensusFlags{1: 0, 2: ledger.CensusGated, 3: ledger.CensusGated, 4: ledger.CensusCanary, 5: ledger.CensusDeclared, 6: ledger.CensusHeadBound, 7: 0} {
+	for extender, flag := range map[byte]ledger.CensusFlags{1: 0, 2: 0, 3: ledger.CensusGated, 4: ledger.CensusCanary, 5: ledger.CensusDeclared, 6: ledger.CensusHeadBound, 7: 0} {
 		row := stCensusRowOf(t, rows, extender)
 		if row.Flags != ledger.CensusActive|flag {
 			t.Fatalf("extender %d: flags %b, want %b", extender, row.Flags, ledger.CensusActive|flag)
 		}
-		if eligible := row.Eligible(); eligible != (extender == 1) {
+		if eligible := row.Eligible(); eligible != (extender == 1 || extender == 2) {
 			t.Fatalf("extender %d: eligible %v", extender, eligible)
 		}
 	}

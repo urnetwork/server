@@ -111,6 +111,13 @@ func (self *Router) SetStreamingBody(streaming StreamingBody) {
 // deferred once at function scope (not inside a loop) so it is open-coded and
 // does not allocate.
 //
+// Besides an abort and a done stop, a raise the route does not handle is
+// logged and answered 500, except a lock timeout (server.IsLockTimeout), which
+// a statement of the route's transaction raises when its wait passes
+// server.PgLockTimeout: it is logged the same and answered as RaiseHttpError
+// answers a returned one, 503 with Retry-After, so the caller retries (until
+// 2026-12-12 it was a 500).
+//
 // No route sees a cookie or sends one (session/cookies.go): the request's
 // cookie headers are dropped here, before the match, and the response's by
 // the metrics writer every response goes through.
@@ -173,6 +180,12 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			func() {
 				// note the connection might be hijacked in this case
 				defer recover()
+				// a lock wait its bound ended (55P03) is a busy resource,
+				// answered as when the handler returns it
+				if lockTimeout, ok := err.(error); ok && server.IsLockTimeout(lockTimeout) {
+					RaiseHttpError(lockTimeout, writer)
+					return
+				}
 				http.Error(writer, UnexpectedErrorMessage, http.StatusInternalServerError)
 			}()
 			if body != nil && !observation.writer.hijacked {

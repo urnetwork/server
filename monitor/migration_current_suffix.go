@@ -1211,6 +1211,30 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{ssoProviderSubMigrationContract()},
 		// the OpenVPN profiles of hosted proxies, versioned by its position
 		[]snMainnetMigrationContract{proxyClientOpenVpnProfileMigrationContract()},
+		// the verification originals' 30-day retention: the request index by
+		// its transition, the trails by their create time, and the guards
+		// that admit the retention's deletes alone, which supersede v770 and
+		// v773, each versioned by its position
+		[]snMainnetMigrationContract{verifyOriginalRequestTrailIndexMigrationContract()},
+		[]snMainnetMigrationContract{verifyTrailCreateTimeIndexMigrationContract()},
+		[]snMainnetMigrationContract{verifyRetentionMigrationContract()},
+		// the provider list's hourly transfer rollup, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerTransferRollupMigrationContract()},
+		// the extender directory's activation radius, versioned by its
+		// position
+		[]snMainnetMigrationContract{extenderHistoryMigrationContract()},
+		// the unused provider exit day record dropped, versioned by its
+		// position
+		[]snMainnetMigrationContract{providerEgressExitDayDropMigrationContract()},
+		// the Top 200 claim's members without a prefix hash, versioned by its
+		// position
+		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
+		// the unique exits' second key, versioned by its position
+		[]snMainnetMigrationContract{proxyUniqueExitEgressKeyAltMigrationContract()},
+		// the verify egress key of each scoring window, versioned by its
+		// position
+		[]snMainnetMigrationContract{verifyEgressEpochKeyMigrationContract()},
 	))
 })
 

@@ -52,7 +52,7 @@ const purchaseOutcomesColumnsSql = `
 
 const purchaseOutcomesMigrationId = "20261211_purchase_outcomes"
 
-var purchaseOutcomesMigration = newCodeMigration(purchaseOutcomesMigrationId, migration_20261211_PurchaseOutcomes)
+var purchaseOutcomesMigration = newSchemaCodeMigration(purchaseOutcomesMigrationId, purchaseOutcomesColumnsSql, migration_20261211_PurchaseOutcomes)
 
 // Adds the columns. The countries are filled from and removed after
 // (model.ReplaceKeptPurchaseCountries).

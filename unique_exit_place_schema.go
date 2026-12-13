@@ -41,7 +41,7 @@ const uniqueExitPlaceColumnsSql = `
 
 const uniqueExitPlaceMigrationId = "20261211_unique_exit_place"
 
-var uniqueExitPlaceMigration = newCodeMigration(uniqueExitPlaceMigrationId, migration_20261211_UniqueExitPlace)
+var uniqueExitPlaceMigration = newSchemaCodeMigration(uniqueExitPlaceMigrationId, uniqueExitPlaceColumnsSql, migration_20261211_UniqueExitPlace)
 
 // Adds the column. The rows are rewritten after the deploy
 // (model.ReplaceKeptExitCountries).

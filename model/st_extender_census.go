@@ -39,13 +39,15 @@ type StExtenderCensusRecord struct {
 }
 
 // The records known in an epoch: created before its end, and not revoked
-// before its start, with their addresses.
+// before its start, with their addresses. A deleted account's extenders are
+// left out: their rows are key-only stubs that name no network
+// (NetworkExtenderRetiredId, network_extender_account_deletion.go).
 const stExtenderCensusRecordsSql = `
 	SELECT e.extender_id, e.network_id, e.client_id, e.active, e.revoke_time IS NOT NULL,
 		e.directory_tier, e.canary_channel IS NOT NULL, a.ip, a.active
 	FROM network_extender AS e
 	LEFT JOIN network_extender_address AS a ON a.extender_id = e.extender_id
-	WHERE e.create_time < $2 AND (e.revoke_time IS NULL OR $1 <= e.revoke_time)
+	WHERE e.create_time < $2 AND (e.revoke_time IS NULL OR $1 <= e.revoke_time) AND e.network_id <> $3
 	ORDER BY e.extender_id, a.ip_version
 `
 
@@ -54,7 +56,7 @@ const stExtenderCensusRecordsSql = `
 func GetStExtenderCensusRecords(ctx context.Context, start time.Time, end time.Time) []*StExtenderCensusRecord {
 	records := []*StExtenderCensusRecord{}
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, stExtenderCensusRecordsSql, start.UTC(), end.UTC())
+		result, err := conn.Query(ctx, stExtenderCensusRecordsSql, start.UTC(), end.UTC(), NetworkExtenderRetiredId)
 		server.WithPgResult(result, err, func() {
 			var current *StExtenderCensusRecord
 			for result.Next() {
@@ -74,6 +76,27 @@ func GetStExtenderCensusRecords(ctx context.Context, start time.Time, end time.T
 		})
 	})
 	return records
+}
+
+// Maps each of extenderIds that has an extender record to the record's
+// network. The payout holds read it to find a held
+// network's rows in a captured census, which lists extender ids only.
+func GetStExtenderNetworkIds(ctx context.Context, extenderIds []server.Id) map[server.Id]server.Id {
+	networkIds := map[server.Id]server.Id{}
+	if len(extenderIds) == 0 {
+		return networkIds
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `SELECT extender_id, network_id FROM network_extender WHERE extender_id = ANY($1)`, extenderIds)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var extenderId, networkId server.Id
+				server.Raise(result.Scan(&extenderId, &networkId))
+				networkIds[extenderId] = networkId
+			}
+		})
+	})
+	return networkIds
 }
 
 // Builds an epoch's census rows from its records, one per record, under the

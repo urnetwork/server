@@ -22,6 +22,24 @@ const proxyUniqueExitEgressKeyColumnsSql = `
         ADD COLUMN IF NOT EXISTS egress_key_stable_count integer NOT NULL DEFAULT 0
 `
 
+// The same probe's address keyed with the second secret a key cutover lists
+// (model/proxy_unique_exit_model.go, provider sweep Q5), NULL outside a
+// cutover. The allocator and the sweeper read a stored key of either secret
+// as that address. Nullable with no default, so no row is rewritten; the lock
+// timeout bounds the wait for the table's lock as above.
+const proxyUniqueExitEgressKeyAltColumnSql = `
+    SET LOCAL lock_timeout = '2s';
+    ALTER TABLE provider_egress_location
+        ADD COLUMN IF NOT EXISTS egress_key_alt bytea NULL
+`
+
+// The version of the column's migration in this binary, found by its body, so
+// the monitor's contract follows it to whatever position a merge gives it.
+// Zero when the binary lacks it.
+func ProxyUniqueExitEgressKeyAltMigrationVersion() int {
+	return sqlMigrationVersion(proxyUniqueExitEgressKeyAltColumnSql)
+}
+
 // One row per unique-exit proxy: what the customer asked for (the replace mode
 // and the location constraint as provider specs) and the state they see.
 const proxyUniqueExitTableSql = `
@@ -44,7 +62,8 @@ const proxyUniqueExitNetworkIndexSql = `
 
 // One row per exit a unique-exit proxy is pinned to. The assignment id is the
 // customer's opaque exit_id. Released rows are the audit trail for an abuse
-// report about an exit, kept for UniqueExitSettings.ReleasedRetention.
+// report about an exit, stripped of the exit's key and place by the sweep
+// after their release and kept for UniqueExitSettings.ReleasedRetention.
 const proxyExitAssignmentTableSql = `
     CREATE TABLE IF NOT EXISTS proxy_exit_assignment (
         assignment_id              uuid NOT NULL PRIMARY KEY,

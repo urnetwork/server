@@ -82,6 +82,7 @@ func runStCheck(args []string, stdout io.Writer) error {
 	}
 	reportStKeys(report, top, check.LoaderKeys, *profile)
 	reportStSettings(report, cfg, *profile)
+	reportStPayoutHolds(report, cfg)
 	reportStGasPolicy(report, raw, check, *authorityPath, now)
 	if *snPath != "" {
 		reportStSchedule(report, check, *snPath, now)
@@ -191,6 +192,24 @@ func reportStSettings(report *stCheckReport, cfg *controller.StConfig, profile s
 	}
 	if cfg.WalletAllowUnsigned {
 		report.add("warn", "wallet_allow_unsigned is true")
+	}
+}
+
+// The owner's payout holds on settlement v2 provider rows, as the builder
+// will read them (controller/st_ledger_v2_payout_hold.go): one line per held
+// network epoch, or the refusal that would stop every epoch's new rows.
+func reportStPayoutHolds(report *stCheckReport, cfg *controller.StConfig) {
+	holds, err := controller.StLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		report.add("FAIL", "%v", err)
+		return
+	}
+	if len(holds) == 0 {
+		report.add("note", "payout_holds: none")
+		return
+	}
+	for _, hold := range holds {
+		report.add("payout_hold", "network %s epoch %d pays %s (0x%x) instead of its selected wallet: %s", hold.NetworkId, hold.Epoch, hold.PayToSs58(), hold.PayTo, hold.Reason)
 	}
 }
 

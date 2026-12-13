@@ -247,7 +247,7 @@ func TestProviderZeroCarryStatusOutcome(t *testing.T) {
 // hard exclusions, and the judge's statements read only what their indexes
 // bound.
 func TestProviderZeroCarrySqlIsBounded(t *testing.T) {
-	hard := providerHardExclusionsSql()
+	hard := providerHardExclusionsSql(true)
 	for _, part := range []string{
 		"provider_zero_carry AS MATERIALIZED (",
 		"WHERE client_id = ANY($1) AND expire_time > (now() AT TIME ZONE 'UTC')",

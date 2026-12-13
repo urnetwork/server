@@ -82,15 +82,35 @@ func executeOnlineSqlMigration(
 }
 
 // important these migration functions must be idempotent
+//
+// The schema audit (db_audit.go) never runs a callback: it builds the expected
+// public catalog from the SQL migrations. A code migration whose callback also
+// adds or changes tables, columns, indexes or constraints declares that DDL as
+// auditSql (newSchemaCodeMigration), and the audit replays it in the
+// callback's place. auditSql is not part of the migration's identity, which is
+// its id.
 type CodeMigration struct {
 	id       string
 	callback func(context.Context)
+	auditSql string
 }
 
 func newCodeMigration(id string, callback func(context.Context)) *CodeMigration {
 	return &CodeMigration{
 		id:       id,
 		callback: callback,
+	}
+}
+
+// newSchemaCodeMigration is a code migration whose callback runs auditSql, the
+// transaction-safe catalog DDL, besides its data work. Pass the callback's own
+// statement, so the two cannot differ; the schema audit tests compare a
+// migrated database with the replay.
+func newSchemaCodeMigration(id string, auditSql string, callback func(context.Context)) *CodeMigration {
+	return &CodeMigration{
+		id:       id,
+		callback: callback,
+		auditSql: auditSql,
 	}
 }
 
@@ -12244,6 +12264,84 @@ var migrations = []any{
 	// running release never reads it. Apply before deploying the api and the
 	// proxy that read and write it; the nightly's migrate does.
 	newSqlMigration(proxyClientOpenVpnProfileSchemaSql),
+
+	// The verify trails and original transitions are kept 30 days
+	// (verify_retention_schema.go, owner 2026-12-12: "30 days"). Builds
+	// verify_original_request_trail CONCURRENTLY, so the retention's deletes
+	// of transitions find the request index rows that name them; an
+	// interrupted build is dropped and built again by the rerun. The running
+	// release neither reads nor needs it.
+	verifyOriginalRequestTrailIndexMigration,
+
+	// The verify trails by their create time, built CONCURRENTLY, which the
+	// retention reads its oldest trails by and the proof index reads its
+	// window by (verify_retention_schema.go). An interrupted build is dropped
+	// and built again by the rerun. The running release reads its window
+	// without it, as before.
+	verifyTrailCreateTimeIndexMigration,
+
+	// The guards that keep the verify trails, the original transitions and
+	// their request indexes append-only now admit the retention's deletes
+	// alone: a DELETE in a transaction that sets urnetwork.verify_retention,
+	// of a row older than 30 days; every UPDATE and TRUNCATE is still refused
+	// (verify_retention_schema.go). New triggers and one new function, under a
+	// five-second lock bound; no row is read or rewritten. The running release
+	// never deletes. Apply before deploying the taskworker that deletes.
+	newSqlMigration(verifyRetentionSchemaSql),
+
+	// The provider list's hourly transfer rollup
+	// (provider_transfer_rollup_schema.go, model/provider_transfer_rollup.go):
+	// three new empty tables and two indexes on them, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked, read
+	// or rewritten, and the running release never reads them; the taskworker
+	// fills them, the backfill included. Apply before deploying the taskworker
+	// and the api that use them; the nightly's migrate does.
+	newSqlMigration(providerTransferRollupSchemaSql),
+
+	// An extender's history matched to its readers (extender_history_schema.go,
+	// owner 2026-12-12): network_extender.accuracy_km, a nullable column with no
+	// default added in the catalog under a two-second lock bound, then filled
+	// from each extender's latest activation in its own transaction; no other
+	// row is rewritten. The running release names its columns and leaves the
+	// new one null. Apply before deploying the api and taskworker that write
+	// and read it; once deployed, `bringyourctl db replace-kept-places` clears
+	// the address hashes and places the activation history kept, which the
+	// hourly extender sweep does from two days after this migration.
+	extenderHistoryMigration,
+
+	// The unused record of probed exits that differed from a provider's
+	// networks, unread and unwritten since 2026-11-21
+	// (provider_egress_exit_day_schema.go, owner 2026-12-12): dropped under a
+	// two-second lock bound. The running release never touches it.
+	newSqlMigration(providerEgressExitDayDropSql),
+
+	// A Top 200 member keeps no prefix hash (sn_fleet_auto_prefix_schema.go,
+	// owner 2026-12-12): sn_fleet_auto_member.prefix_hash made nullable in the
+	// catalog and every stored hash overwritten with zero bytes, under a
+	// two-second lock bound, on a table of a few thousand rows. The running
+	// release reads the column as 32 bytes and never uses it. Apply before
+	// deploying the taskworker that stops writing it; once deployed,
+	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
+	// retention does from two days after this migration.
+	newSqlMigration(snFleetAutoPrefixSql),
+
+	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
+	// model/proxy_unique_exit_model.go; provider sweep Q5):
+	// provider_egress_location.egress_key_alt, a probe's address under a
+	// cutover's second secret. Nullable with no default, added only when
+	// absent, under a two-second lock bound; no row is rewritten. Apply
+	// before deploying the api, taskworker and proxy that read and write it.
+	newSqlMigration(proxyUniqueExitEgressKeyAltColumnSql),
+
+	// The egress hash key of each scoring window
+	// (db_verify_egress_epoch_key_schema.go,
+	// model/verify_egress_epoch_key_model.go; provider sweep Q5): a new
+	// UNLOGGED table, created only when absent; nothing existing is locked or
+	// rewritten. Apply before deploying the api, connect and taskworker that
+	// read it: the taskworker's trail sweep deletes from it whatever
+	// verify.yml says, and every reader stays off it until
+	// egress_epoch_keys_from_epoch is set.
+	newSqlMigration(verifyEgressEpochKeyTableSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

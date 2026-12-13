@@ -229,7 +229,13 @@ type UniqueExitSettings struct {
 	// rotate limits. An interval under a second is one second.
 	ClientExitSetMinInterval time.Duration
 	ClientExitSetsPerDay     int
-	// released assignments are the audit trail for abuse reports
+	// how long a released assignment is kept. The sweeper strips its exit
+	// right after the release (stripReleasedProxyExits): it keeps only the
+	// account, the device, the provider, its times and its reasons, for the
+	// provider exclusion (ReleasedProviderExclusion), the replacement caps and
+	// an abuse report about the exit, and is deleted at this age. At least the
+	// exclusion, which reads the released rows (owner decision, 2026-12-12:
+	// "25 h, key and place gone")
 	ReleasedRetention time.Duration
 	// the wait between one run of a sweeper lane and the next, the health
 	// pass's and the held lane's alike
@@ -284,7 +290,7 @@ func DefaultUniqueExitSettings() *UniqueExitSettings {
 		RotatesPerDay:                        60,
 		ClientExitSetMinInterval:             10 * time.Second,
 		ClientExitSetsPerDay:                 200,
-		ReleasedRetention:                    90 * 24 * time.Hour,
+		ReleasedRetention:                    25 * time.Hour,
 		SweepInterval:                        30 * time.Second,
 		SweepBatchSize:                       100000,
 		HeldSweepBatchSize:                   10000,
@@ -369,13 +375,45 @@ const (
 	uniqueExitKeyDomainV6 = "urnetwork/unique-exit-ipv6-64/v1"
 )
 
-// The key is keyed with verify.yml's egress hash key, the secret the verify
-// index already keys exit addresses with, under its own domains so a unique-exit
-// key can never equal a verify index entry. A deployment without verify.yml
-// falls back to the server's address pepper.
-var uniqueExitKeySecretFromVault = sync.OnceValue(func() []byte {
-	res, err := server.Vault.SimpleResource("verify.yml")
+// The secrets unique exits are keyed with (provider sweep Q5), in their
+// own scoped vault file, which only the services that key exits hold: those
+// that store a probe's key and the proxy, which confirms its exit:
+//
+//	# unique_exit.yml
+//	egress_key_secrets:
+//	  - <base64 32 bytes>   # keys every new unique-exit key
+//	  - <base64 32 bytes>   # also accepted, only during a cutover
+//
+// A cutover lists [old, new] until every process has restarted onto both,
+// then [new, old] until every stored key is the new one, then [new]. A stored
+// key equal to an address's key under any listed secret is that address.
+//
+// Without unique_exit.yml, verify.yml's egress hash key keys exits, as before
+// the split, and a deployment with neither falls back to the server's address
+// pepper. A unique_exit.yml that is present but cannot be read or is malformed
+// is refused: no process may key exits differently from the others. The keys
+// are under their own domains, so a unique-exit key never equals a verify
+// index entry.
+var uniqueExitKeySecretsFromVault = sync.OnceValue(func() [][]byte {
+	res, err := server.ScopedVault.SimpleResource("unique_exit.yml")
+	switch {
+	case err == nil:
+		var conf struct {
+			EgressKeySecrets []string `yaml:"egress_key_secrets"`
+		}
+		res.UnmarshalYaml(&conf)
+		secrets, err := decodeUniqueExitKeySecrets(conf.EgressKeySecrets)
+		if err != nil {
+			panic(fmt.Errorf("unique_exit.yml: %w", err))
+		}
+		glog.Infof("[upe]unique-exit keys from unique_exit.yml: %d secrets\n", len(secrets))
+		return secrets
+	case !errors.Is(err, server.ErrResourceNotFound):
+		panic(err)
+	}
+	res, err = server.ScopedVault.SimpleResource("verify.yml")
 	if err != nil {
+		glog.Infof("[upe]unique-exit keys from the address pepper: no unique_exit.yml or verify.yml\n")
 		return nil
 	}
 	var conf struct {
@@ -384,32 +422,71 @@ var uniqueExitKeySecretFromVault = sync.OnceValue(func() []byte {
 	res.UnmarshalYaml(&conf)
 	key, err := base64.StdEncoding.DecodeString(conf.EgressHashKey)
 	if err != nil || len(key) != 32 {
+		glog.Infof("[upe]unique-exit keys from the address pepper: verify.yml has no egress hash key\n")
 		return nil
 	}
-	return key
+	glog.Infof("[upe]unique-exit keys from verify.yml's egress hash key\n")
+	return [][]byte{key}
 })
 
-var uniqueExitKeySecretOverride atomic.Pointer[[]byte]
-
-func uniqueExitKeySecret() []byte {
-	if secret := uniqueExitKeySecretOverride.Load(); secret != nil {
-		return *secret
+// The listed secrets, primary first: one or two, each base64 of 32 bytes, no
+// two the same.
+func decodeUniqueExitKeySecrets(encoded []string) ([][]byte, error) {
+	if len(encoded) == 0 || 2 < len(encoded) {
+		return nil, fmt.Errorf("egress_key_secrets lists %d secrets, not one or two", len(encoded))
 	}
-	return uniqueExitKeySecretFromVault()
+	secrets := make([][]byte, 0, len(encoded))
+	for i, value := range encoded {
+		secret, err := base64.StdEncoding.DecodeString(value)
+		if err != nil || len(secret) != 32 {
+			return nil, fmt.Errorf("egress_key_secrets[%d] is not base64 of 32 bytes", i)
+		}
+		for _, other := range secrets {
+			if bytes.Equal(other, secret) {
+				return nil, fmt.Errorf("egress_key_secrets[%d] repeats a secret", i)
+			}
+		}
+		secrets = append(secrets, secret)
+	}
+	return secrets, nil
 }
 
+var uniqueExitKeySecretsOverride atomic.Pointer[[][]byte]
+
+func uniqueExitKeySecrets() [][]byte {
+	if secrets := uniqueExitKeySecretsOverride.Load(); secrets != nil {
+		return *secrets
+	}
+	return uniqueExitKeySecretsFromVault()
+}
+
+// Testing_SetUniqueExitKeySecret keys exits with one secret.
 func Testing_SetUniqueExitKeySecret(secret []byte) func() {
-	previous := uniqueExitKeySecretOverride.Swap(&secret)
+	return Testing_SetUniqueExitKeySecrets(secret)
+}
+
+// Testing_SetUniqueExitKeySecrets keys exits with the first secret and
+// accepts the others, as a cutover's unique_exit.yml does.
+func Testing_SetUniqueExitKeySecrets(secrets ...[]byte) func() {
+	previous := uniqueExitKeySecretsOverride.Swap(&secrets)
 	return func() {
-		uniqueExitKeySecretOverride.Store(previous)
+		uniqueExitKeySecretsOverride.Store(previous)
 	}
 }
 
 // UniqueExitEgressKey is what makes two exits the same exit: the exact IPv4
 // address, or the IPv6 /64, since a residential IPv6 host rotates addresses
 // inside its /64. Providers behind one address (a farm) share a key, so the
-// allocator gives a network at most one of them.
+// allocator gives a network at most one of them. It is the key under the
+// primary secret, the one every stored key is written with.
 func UniqueExitEgressKey(ip netip.Addr) []byte {
+	return UniqueExitEgressKeys(ip)[0]
+}
+
+// UniqueExitEgressKeys is the address's key under every listed secret, the
+// primary first. During a cutover a stored key equal to any of them is the
+// same address.
+func UniqueExitEgressKeys(ip netip.Addr) [][]byte {
 	ip = ip.Unmap()
 	domain := uniqueExitKeyDomainV4
 	subject := ip
@@ -417,18 +494,32 @@ func UniqueExitEgressKey(ip netip.Addr) []byte {
 		domain = uniqueExitKeyDomainV6
 		subject = netip.PrefixFrom(ip, 64).Masked().Addr()
 	}
-	secret := uniqueExitKeySecret()
-	if len(secret) == 0 {
+	secrets := uniqueExitKeySecrets()
+	if len(secrets) == 0 {
 		peppered := server.ClientIpHashForAddrPrefix(subject, 32, 64)
 		h := sha256.New()
 		h.Write([]byte(domain))
 		h.Write(peppered[:])
-		return h.Sum(nil)
+		return [][]byte{h.Sum(nil)}
 	}
-	h := hmac.New(sha256.New, secret)
-	h.Write([]byte(domain))
-	h.Write(subject.AsSlice())
-	return h.Sum(nil)
+	keys := make([][]byte, 0, len(secrets))
+	for _, secret := range secrets {
+		h := hmac.New(sha256.New, secret)
+		h.Write([]byte(domain))
+		h.Write(subject.AsSlice())
+		keys = append(keys, h.Sum(nil))
+	}
+	return keys
+}
+
+// The index of key among keys, -1 when it is none of them.
+func uniqueExitKeyIndex(keys [][]byte, key []byte) int {
+	for i, candidate := range keys {
+		if bytes.Equal(candidate, key) {
+			return i
+		}
+	}
+	return -1
 }
 
 // SetProviderEgressKey stores the keyed egress of a probe with its address
@@ -720,7 +811,9 @@ func networkLiveExitProviderIds(ctx context.Context, networkId server.Id) []serv
 }
 
 type providerEgressKeyRow struct {
-	key         []byte
+	key []byte
+	// the same probe's key under a cutover's second secret, nil without one
+	altKey      []byte
 	stableCount int
 	locationId  *server.Id
 	countryCode string
@@ -775,6 +868,7 @@ func filterUniqueExitCandidates(
 				SELECT
 					client_id,
 					egress_key,
+					egress_key_alt,
 					egress_key_stable_count,
 					location_id,
 					country_code
@@ -792,15 +886,20 @@ func filterUniqueExitCandidates(
 				var clientId server.Id
 				row := &providerEgressKeyRow{}
 				var locationId server.Id
-				server.Raise(result.Scan(&clientId, &row.key, &row.stableCount, &locationId, &row.countryCode))
+				server.Raise(result.Scan(&clientId, &row.key, &row.altKey, &row.stableCount, &locationId, &row.countryCode))
 				row.locationId = &locationId
 				keyRows[clientId] = row
 			}
 		})
 
+		// a cutover's other key of a probe is the same address: the network
+		// holds it under either
 		keys := [][]byte{}
 		for _, row := range keyRows {
 			keys = append(keys, row.key)
+			if row.altKey != nil {
+				keys = append(keys, row.altKey)
+			}
 		}
 		if 0 < len(keys) {
 			result, err = conn.Query(
@@ -864,7 +963,7 @@ func filterUniqueExitCandidates(
 		if !ok {
 			continue
 		}
-		if held[string(row.key)] {
+		if held[string(row.key)] || (row.altKey != nil && held[string(row.altKey)]) {
 			continue
 		}
 		if settings.PinsPerProvider <= pins[provider.ClientId] {
@@ -1521,6 +1620,23 @@ func ConfirmProxyExit(
 	observedKey []byte,
 	now time.Time,
 ) (outcome string) {
+	return ConfirmProxyExitKeys(ctx, proxyClientId, assignmentId, [][]byte{observedKey}, now)
+}
+
+// ConfirmProxyExitKeys is ConfirmProxyExit with the address the device saw
+// keyed under every listed secret (UniqueExitEgressKeys), the primary first.
+// A stored key equal to any of them is the same address: during a key
+// cutover (provider sweep Q5) an exit stored under the other secret
+// matches, and moves to the primary key when the network does not hold it.
+// A new address is judged, and stored, by its primary key.
+func ConfirmProxyExitKeys(
+	ctx context.Context,
+	proxyClientId server.Id,
+	assignmentId server.Id,
+	observedKeys [][]byte,
+	now time.Time,
+) (outcome string) {
+	observedKey := observedKeys[0]
 	outcome = ProxyExitConfirmStale
 	// the held strict exit whose pinned address answered, and its lock
 	var held *proxyExitAssignment
@@ -1533,14 +1649,24 @@ func ConfirmProxyExit(
 			return
 		}
 		replaceMode, exitClass := loadProxyUniqueExitModeInTx(ctx, tx, proxyClientId)
+		matched := uniqueExitKeyIndex(observedKeys, assignment.EgressKey)
 		if assignment.State == proxyExitAssignmentReplacing {
-			if replaceMode == UniqueExitReplaceStrict && bytes.Equal(assignment.EgressKey, observedKey) {
+			if replaceMode == UniqueExitReplaceStrict && 0 <= matched {
 				held, heldExitClass = assignment, exitClass
 			}
 			outcome = ProxyExitConfirmStale
 			return
 		}
-		if bytes.Equal(assignment.EgressKey, observedKey) {
+		if 0 <= matched {
+			// the same address. One stored under a cutover's other secret
+			// moves to the primary key, which the network may not hold under
+			// another exit; a busy or held key leaves it for a later confirm
+			key := assignment.EgressKey
+			if 0 < matched &&
+				tryLockUniqueExitKeyInTx(ctx, tx, assignment.NetworkId, observedKey) &&
+				!proxyExitKeyTakenInTx(ctx, tx, assignment.NetworkId, observedKey, assignmentId) {
+				key = observedKey
+			}
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -1548,12 +1674,14 @@ func ConfirmProxyExit(
 					SET
 						state = 'active',
 						confirmed_at = $2,
+						egress_key = $3,
 						failing_since = CASE WHEN failing_reason IN ('unreachable', 'offline', 'ip_changed') THEN NULL ELSE failing_since END,
 						failing_reason = CASE WHEN failing_reason IN ('unreachable', 'offline', 'ip_changed') THEN '' ELSE failing_reason END
 					WHERE assignment_id = $1
 				`,
 				assignmentId,
 				now.UTC(),
+				key,
 			))
 			outcome = ProxyExitConfirmMatch
 			return
@@ -2581,6 +2709,10 @@ type ProxyExitSweepResult struct {
 	ClearedCount       int `json:"cleared_count"`
 	ReplacedCount      int `json:"replaced_count"`
 	HeldCount          int `json:"held_count"`
+	// released assignments whose exit this run stripped, and held ones whose
+	// key it scrubbed because their provider is gone (stripReleasedProxyExits)
+	StrippedCount int `json:"stripped_count"`
+	ScrubbedCount int `json:"scrubbed_count"`
 	// held proxies whose next replacement search was not due yet
 	HeldWaitingCount int `json:"held_waiting_count"`
 	KeyUpdatedCount  int `json:"key_updated_count"`
@@ -2868,8 +3000,10 @@ func activeProxyClientIds(ctx context.Context, proxyClientIds []server.Id) map[s
 //
 // A held exit is the held lane's (RetryHeldProxyExits). A run walks the
 // pending and active assignments as walkProxyExitAssignments describes, up
-// to SweepBatchSize, with each page's provider signals read together. Released
-// rows past the retention are deleted, and the gauges are set, every run.
+// to SweepBatchSize, with each page's provider signals read together. Every
+// run strips the released rows and the held rows of providers that are gone
+// (stripReleasedProxyExits), deletes the released rows past the retention,
+// and sets the gauges.
 func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSettings, after *ProxyExitSweepCursor) *ProxyExitSweepResult {
 	sweep := &ProxyExitSweepResult{}
 	moves := newProxyExitSweepMoves(ctx, settings, sweep)
@@ -2889,15 +3023,18 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 		}
 
 		activeProxies := activeProxyClientIds(ctx, proxyIds)
+		// each provider's latest probe: its key, and its key under a cutover's
+		// other secret, nil without one
 		currentKeys := map[server.Id]*struct {
 			key        []byte
+			altKey     []byte
 			observedAt time.Time
 		}{}
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
 				`
-					SELECT client_id, egress_key, egress_key_observed_at
+					SELECT client_id, egress_key, egress_key_alt, egress_key_observed_at
 					FROM provider_egress_location
 					WHERE client_id = ANY($1) AND egress_key IS NOT NULL
 				`,
@@ -2908,9 +3045,10 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 					var clientId server.Id
 					current := &struct {
 						key        []byte
+						altKey     []byte
 						observedAt time.Time
 					}{}
-					server.Raise(result.Scan(&clientId, &current.key, &current.observedAt))
+					server.Raise(result.Scan(&clientId, &current.key, &current.altKey, &current.observedAt))
 					currentKeys[clientId] = current
 				}
 			})
@@ -2977,7 +3115,18 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 				return
 			}
 
-			if current, ok := currentKeys[assignment.ProviderClientId]; ok && !bytes.Equal(current.key, assignment.EgressKey) {
+			if current, ok := currentKeys[assignment.ProviderClientId]; ok && current.altKey != nil && !bytes.Equal(current.key, assignment.EgressKey) && bytes.Equal(current.altKey, assignment.EgressKey) {
+				// the probed address under a cutover's other secret
+				// (provider sweep Q5): no address change, so no strict
+				// exit is held for it. The exit moves to the probe's key
+				updated, collision := updateProxyExitKey(ctx, assignment, current.key)
+				if updated {
+					sweep.KeyUpdatedCount += 1
+				} else if collision {
+					moves.replace(config, assignment, ProxyExitReasonCollision, now)
+					return
+				}
+			} else if current, ok := currentKeys[assignment.ProviderClientId]; ok && !bytes.Equal(current.key, assignment.EgressKey) {
 				since := assignment.AssignedAt
 				if assignment.ConfirmedAt != nil && since.Before(*assignment.ConfirmedAt) {
 					since = *assignment.ConfirmedAt
@@ -3022,6 +3171,8 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 	}
 
 	endNow := walkProxyExitAssignments(ctx, now, settings, after, proxyExitSweepHealthStatesSql, settings.SweepBatchSize, sweep, readPage)
+
+	sweep.StrippedCount, sweep.ScrubbedCount = stripReleasedProxyExits(ctx)
 
 	server.Db(ctx, func(conn server.PgConn) {
 		tag := server.RaisePgResult(conn.Exec(
@@ -3075,6 +3226,79 @@ func SweepProxyExits(ctx context.Context, now time.Time, settings *UniqueExitSet
 		setUniqueExitSupplyGauge(ctx, endNow, settings)
 	}
 	return sweep
+}
+
+// The most rows one run strips of each kind: the rows released, or whose
+// provider went, since the last run, which are far fewer.
+const proxyExitStripBatchSize = 5000
+
+// stripReleasedProxyExits keeps of each released assignment only its account,
+// device, provider, times and reasons: its exit's key, its place, its
+// throughput and its last confirm go. It strips a released row at the sweep
+// after its release, never at the release, as a replacement that finds every
+// candidate taken puts its exit back in the release's own transaction, key and
+// all. And a held exit whose provider is gone, as a client removed or an
+// account deleted, keeps its hold but loses its key: no check can match it
+// again, and a strict exit stays held until the customer rotates it (owner
+// decision, 2026-12-12: "25 h, key and place gone").
+func stripReleasedProxyExits(ctx context.Context) (stripped int, scrubbed int) {
+	server.Db(ctx, func(conn server.PgConn) {
+		tag := server.RaisePgResult(conn.Exec(
+			ctx,
+			`
+				UPDATE proxy_exit_assignment
+				SET
+					egress_key = ''::bytea,
+					location_id = NULL,
+					country_code = '',
+					estimated_bytes_per_second = 0,
+					confirmed_at = NULL
+				WHERE assignment_id IN (
+					SELECT assignment_id
+					FROM proxy_exit_assignment
+					WHERE
+						state = 'released' AND
+						released_at IS NOT NULL AND
+						(
+							octet_length(egress_key) <> 0 OR
+							location_id IS NOT NULL OR
+							country_code <> '' OR
+							estimated_bytes_per_second <> 0 OR
+							confirmed_at IS NOT NULL
+						)
+					LIMIT $1
+				) AND state = 'released'
+			`,
+			proxyExitStripBatchSize,
+		))
+		stripped = int(tag.RowsAffected())
+	})
+	server.Db(ctx, func(conn server.PgConn) {
+		tag := server.RaisePgResult(conn.Exec(
+			ctx,
+			`
+				UPDATE proxy_exit_assignment
+				SET egress_key = ''::bytea
+				WHERE assignment_id IN (
+					SELECT held.assignment_id
+					FROM proxy_exit_assignment held
+					WHERE
+						held.state = 'replacing' AND
+						octet_length(held.egress_key) <> 0 AND
+						NOT EXISTS (
+							SELECT 1 FROM network_client
+							WHERE
+								network_client.client_id = held.provider_client_id AND
+								network_client.active
+						)
+					LIMIT $1
+				) AND state = 'replacing'
+			`,
+			proxyExitStripBatchSize,
+		))
+		scrubbed = int(tag.RowsAffected())
+	})
+	return
 }
 
 // RetryHeldProxyExits is the held lane. It walks the held exits (replacing):
@@ -3172,6 +3396,29 @@ func updateProxyExitKey(ctx context.Context, assignment *proxyExitAssignment, ke
 		))
 		updated = tag.RowsAffected() == 1
 	})
+	return
+}
+
+// Reports whether another live exit of the network holds key. The caller holds
+// the key's (network, key) lock (tryLockUniqueExitKeyInTx).
+func proxyExitKeyTakenInTx(ctx context.Context, tx server.PgTx, networkId server.Id, key []byte, assignmentId server.Id) (taken bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM proxy_exit_assignment
+				WHERE
+					network_id = $1 AND
+					egress_key = $2 AND
+					state IN ('pending', 'active') AND
+					assignment_id <> $3
+			)
+		`,
+		networkId,
+		key,
+		assignmentId,
+	).Scan(&taken))
 	return
 }
 

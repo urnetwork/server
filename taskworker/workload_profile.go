@@ -222,6 +222,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RefreshVerifyProxyEgress), schedule: work.ScheduleRefreshVerifyProxyEgress},
 		{target: task.NewTaskTarget(work.RollupSearchProviderStats), schedule: work.ScheduleRollupSearchProviderStats},
 		{target: task.NewTaskTarget(work.RemoveOldSearchProviderStats), schedule: work.ScheduleRemoveOldSearchProviderStats},
+		// the provider list's transfer rollup, wherever the api serves the list
+		{target: task.NewTaskTarget(work.RollupProviderTransfer), schedule: work.ScheduleRollupProviderTransfer},
 		{target: task.NewTaskTarget(work.StSyncChain), schedule: work.ScheduleStSyncChain},
 		{target: task.NewTaskTarget(work.StEpochClose)},
 		{target: task.NewTaskTarget(work.StCommitRoot)},

@@ -437,6 +437,14 @@ const (
 	// the record that the account was deleted (deleted_network_model.go),
 	// which a store purchase's move to its owner's new account reads
 	deletedNetworkKeepDeletionRecord = "deletion record"
+	// a deleted account's extender's directory row, a key-only stub naming no
+	// network, so no network can claim the key its software still presents
+	// (network_extender_account_deletion.go)
+	deletedNetworkKeepExtenderStub = "retired extender stub"
+	// a deleted account's extender's measurement request and certificates,
+	// withdrawn at the deletion: the issuance chain revokes the certificates
+	// at the CA, which needs their serials
+	deletedNetworkKeepWithdrawnMeasurement = "withdrawn measurement certificates"
 )
 
 // Every table that names a network, user, client or device and keeps its rows
@@ -482,34 +490,26 @@ var deletedNetworkKeptTables = map[string]string{
 	"transfer_balance_code":            deletedNetworkKeepFinancial,
 	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
 
-	"audit_contract_event":                deletedNetworkKeepSettlement,
-	"audit_extender_event":                deletedNetworkKeepSettlement,
-	"client_reliability":                  deletedNetworkKeepSettlement,
-	"contract_close_report_evidence":      deletedNetworkKeepSettlement,
-	"contract_extender":                   deletedNetworkKeepSettlement,
-	"contract_participant":                deletedNetworkKeepSettlement,
+	"audit_contract_event":           deletedNetworkKeepSettlement,
+	"audit_extender_event":           deletedNetworkKeepSettlement,
+	"client_reliability":             deletedNetworkKeepSettlement,
+	"contract_close_report_evidence": deletedNetworkKeepSettlement,
+	"contract_extender":              deletedNetworkKeepSettlement,
+	"contract_participant":           deletedNetworkKeepSettlement,
+	// a capture the flag award, the payout's record, without its link to
+	// the account, which the cleanup clears (deletedNetworkCtfAwardSql)
 	"ctf_award":                           deletedNetworkKeepSettlement,
-	"ctf_census_member":                   deletedNetworkKeepSettlement,
-	"ctf_presence":                        deletedNetworkKeepSettlement,
 	"hotkey_network_delegation":           deletedNetworkKeepSettlement,
 	"hotkey_network_delegation_challenge": deletedNetworkKeepSettlement,
 	"hotkey_wallet_mapping_submitter":     deletedNetworkKeepSettlement,
-	"network_extender":                    deletedNetworkKeepSettlement,
 	"network_wallet_mapping_challenge":    deletedNetworkKeepSettlement,
 	"network_wallet_mapping_consent":      deletedNetworkKeepSettlement,
 	"provider_client_verdict":             deletedNetworkKeepSettlement,
-	"provider_egress_exit_day":            deletedNetworkKeepSettlement,
 	"provider_work_owner":                 deletedNetworkKeepSettlement,
 	"provider_work_request":               deletedNetworkKeepSettlement,
 	"provider_work_session_event":         deletedNetworkKeepSettlement,
 	"provider_work_session_head":          deletedNetworkKeepSettlement,
 	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
-	"sn_fleet_auto_authorization":         deletedNetworkKeepSettlement,
-	"sn_fleet_auto_device":                deletedNetworkKeepSettlement,
-	"sn_fleet_auto_generation":            deletedNetworkKeepSettlement,
-	"sn_fleet_auto_member":                deletedNetworkKeepSettlement,
-	"sn_fleet_auto_relay":                 deletedNetworkKeepSettlement,
-	"sn_fleet_auto_top_up":                deletedNetworkKeepSettlement,
 	"sn_fleet_binding":                    deletedNetworkKeepSettlement,
 	"sn_top_fleet":                        deletedNetworkKeepSettlement,
 	"sn_top_network":                      deletedNetworkKeepSettlement,
@@ -517,11 +517,14 @@ var deletedNetworkKeptTables = map[string]string{
 	"sn_trail_hop":                        deletedNetworkKeepSettlement,
 	// the client's delete starts their 7-day retention
 	// (st_client_key_history_retention.go)
-	"st_client_key_gone":             deletedNetworkKeepSettlement,
-	"st_client_key_head":             deletedNetworkKeepSettlement,
-	"st_client_key_history":          deletedNetworkKeepSettlement,
-	"st_fleet_binding_original":      deletedNetworkKeepSettlement,
-	"st_fleet_binding_signature":     deletedNetworkKeepSettlement,
+	"st_client_key_gone":         deletedNetworkKeepSettlement,
+	"st_client_key_head":         deletedNetworkKeepSettlement,
+	"st_client_key_history":      deletedNetworkKeepSettlement,
+	"st_fleet_binding_original":  deletedNetworkKeepSettlement,
+	"st_fleet_binding_signature": deletedNetworkKeepSettlement,
+	// the epoch's extender census as captured and published (sn
+	// WHITEPAPER.md §8.6.2), each row's client and coldkey in its blob
+	"st_ledger_v2_extender_census":   deletedNetworkKeepSettlement,
 	"st_payout_leaf":                 deletedNetworkKeepSettlement,
 	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
 	"st_platform_endpoint":           deletedNetworkKeepSettlement,
@@ -531,7 +534,6 @@ var deletedNetworkKeptTables = map[string]string{
 	"transfer_contract":              deletedNetworkKeepSettlement,
 	"verify_cohort_census":           deletedNetworkKeepSettlement,
 	"verify_original_request_closed": deletedNetworkKeepSettlement,
-	"verify_original_request_lookup": deletedNetworkKeepSettlement,
 	"wallet_mapping_challenge":       deletedNetworkKeepSettlement,
 	"wallet_mapping_consent":         deletedNetworkKeepSettlement,
 
@@ -548,8 +550,31 @@ var deletedNetworkKeptTables = map[string]string{
 	"provider_egress_country_site_tally": deletedNetworkKeepRetention,
 	"provider_egress_h3_place":           deletedNetworkKeepRetention,
 	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
+	// the provider list's hourly transfer sums and the disputed contracts
+	// they counted, 9 days (provider_transfer_rollup.go)
+	"provider_transfer_day":        deletedNetworkKeepRetention,
+	"provider_transfer_unresolved": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
+	// 30 days with its transition (VerifyOriginalRetention), deleted by the
+	// retention alone
+	"verify_original_request_lookup": deletedNetworkKeepRetention,
+	// the gated tier's releases of a record to other clients, kept their
+	// window, and the per-country counts, which name no client
+	"network_extender_release":         deletedNetworkKeepRetention,
+	"network_extender_release_country": deletedNetworkKeepRetention,
+	"network_extender_block_country":   deletedNetworkKeepRetention,
+	// the pings extenders took, partitioned by day and dropped with their days
+	"network_ping":                   deletedNetworkKeepRetention,
+	"network_ping_target_day":        deletedNetworkKeepRetention,
+	"network_ping_target_hour_tally": deletedNetworkKeepRetention,
+	// a census's objects, kept until well past publication and a finalized
+	// root's coverage (ctf_model.go RemoveCtfCensusObjectsBefore)
+	"ctf_census_object": deletedNetworkKeepRetention,
+
+	"network_extender":                  deletedNetworkKeepExtenderStub,
+	"network_extender_measurement":      deletedNetworkKeepWithdrawnMeasurement,
+	"network_extender_measurement_cert": deletedNetworkKeepWithdrawnMeasurement,
 
 	"prober_identity":  deletedNetworkKeepSystem,
 	"prober_shard_run": deletedNetworkKeepSystem,
@@ -557,10 +582,20 @@ var deletedNetworkKeptTables = map[string]string{
 	"deleted_network": deletedNetworkKeepDeletionRecord,
 }
 
-// Every table that names a network, user, client or device is either deleted
-// from when its account is deleted or kept for a stated reason, so a table
-// added later cannot keep a deleted account's rows unnoticed. Every table the
-// classification names exists.
+// The tables whose rows hold a network's or a client's id inside a blob, which
+// no column name shows, with the blob's column. Each is classified as the
+// tables named by column are: the census blobs hold a row per miner, with its
+// client id and its coldkey (st_extender_census.go, ctf_census.go).
+var deletedNetworkBlobTables = map[string]string{
+	"st_ledger_v2_extender_census": "census",
+	"ctf_census_object":            "data",
+}
+
+// Every table that names a network, user, client, device or extender, by a
+// column or inside a census blob, is either deleted from when its account is
+// deleted or kept for a stated reason, so a table added later cannot keep a
+// deleted account's rows unnoticed. Every table the classification names
+// exists.
 func TestEveryAccountTableIsClassified(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -574,7 +609,7 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 				`
 					SELECT
 						c.relname,
-						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id)s?$')
+						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$')
 					FROM pg_class c
 					JOIN pg_namespace n ON n.oid = c.relnamespace
 					JOIN pg_attribute a ON a.attrelid = c.oid AND 0 < a.attnum AND NOT a.attisdropped
@@ -599,6 +634,26 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 		})
 		if len(accountTables) < 100 {
 			t.Fatalf("found only %d account tables", len(accountTables))
+		}
+		for table, column := range deletedNetworkBlobTables {
+			var exists bool
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`
+						SELECT EXISTS (
+							SELECT 1 FROM pg_attribute
+							WHERE attrelid = to_regclass('public.' || $1) AND attname = $2 AND 0 < attnum AND NOT attisdropped
+						)
+					`,
+					table,
+					column,
+				).Scan(&exists))
+			})
+			if !exists {
+				t.Errorf("the census blob %s.%s does not exist", table, column)
+			}
+			accountTables[table] = true
 		}
 		deletedTables := deletedNetworkDeletedTableNames()
 		for table := range accountTables {

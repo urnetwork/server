@@ -265,6 +265,9 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveOldVerifyProviderStats(clientSession, tx)
 		work.ScheduleRollupSearchProviderStats(clientSession, tx)
 		work.ScheduleRemoveOldSearchProviderStats(clientSession, tx)
+		// the provider list's hourly transfer rollup, its backfill included
+		// (model/provider_transfer_rollup.go)
+		work.ScheduleRollupProviderTransfer(clientSession, tx)
 		work.ScheduleRefreshVerifyProxyEgress(clientSession, tx)
 		work.ScheduleStSyncChain(clientSession, tx)
 		// the SN top board's live binding census and on-chain incentive
@@ -936,6 +939,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveOldSearchProviderStats,
 			work.RemoveOldSearchProviderStatsPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RollupProviderTransfer,
+			work.RollupProviderTransferPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveOldVerifyProviderStats,

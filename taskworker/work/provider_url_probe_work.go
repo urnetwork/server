@@ -67,7 +67,7 @@ func (self *providerEgressProbePass) runUrlProbes(ctx context.Context, args *Pro
 	pass.fullReleaseDeadline, _ = ctx.Deadline()
 	// Each pass judges its own turns; no window outlives the pass or is shared
 	// with another shard's.
-	pass.urlCommonMode = newProviderUrlProbeCommonMode(args.ShardIndex, args.ShardCount)
+	pass.urlCommonMode = newProviderUrlProbeCommonMode(defaultProviderUrlProbeCommonModeSettings(), args.ShardIndex, args.ShardCount)
 	// One owner holds every turn's closed tunnel while its derived client
 	// acknowledges the provider's late returns (providertunnel.Retirements),
 	// so a turn returns its worker once its tunnel's flows end, about 10s

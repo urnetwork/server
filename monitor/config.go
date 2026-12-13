@@ -335,9 +335,9 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 		VerificationEnabled:       stConfiguration.configuredEnabled,
 		STConfigStatus:            stConfiguration.status,
 		STDeploymentKey:           stConfiguration.deploymentKey,
-		SubnetCorrectness:         subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity),
+		SubnetCorrectness:         subnetCorrectnessSettingsWithEvidenceSecret(subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity), loadSubnetEvidenceSecret),
 		SubnetArtifacts:           subnetArtifactSettingsFromNode(y.SubnetArtifacts),
-		SubnetReplay:              subnetReplaySettingsFromNode(y.SubnetReplay),
+		SubnetReplay:              subnetReplaySettingsWithEvidenceSecret(subnetReplaySettingsFromNode(y.SubnetReplay), loadSubnetEvidenceSecret),
 		SubnetDeployment:          loadSubnetReplayPin(),
 		ContractDegradationConfig: loadContractDegradationConfig(),
 		SSHUser:                   y.Ssh.User,
@@ -952,7 +952,7 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			},
 		},
 		{
-			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion", required: required,
+			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion, and the monitor's reads of the verification evidence", required: required,
 			fields: []credentialFieldSpec{field("ingest_secret", "ingest_secret")},
 		},
 		{

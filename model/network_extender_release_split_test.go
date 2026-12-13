@@ -12,6 +12,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -315,6 +316,132 @@ func TestExtenderBlockReportKeepsNoCountryBesideAClient(t *testing.T) {
 		connect.AssertEqual(t, counts(), map[string]int{})
 		if blocked("aa") || blocked("bb") {
 			t.Fatal("reports set aside still made a block")
+		}
+	})
+}
+
+// The rows of a count table that share the id of the transaction that wrote
+// them (xmin) with a row of any of the tables that name a device, and the
+// rows it holds.
+func testExtenderCountsSharingATransaction(t testing.TB, ctx context.Context, countTable string, deviceTables ...string) (shared int, counts int) {
+	t.Helper()
+	deviceXids := []string{}
+	for _, table := range deviceTables {
+		deviceXids = append(deviceXids, `SELECT xmin::text FROM `+table)
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT
+					(SELECT COUNT(*) FROM `+countTable+` WHERE xmin::text IN (`+strings.Join(deviceXids, ` UNION `)+`)),
+					(SELECT COUNT(*) FROM `+countTable+`)
+			`,
+		).Scan(&shared, &counts))
+	})
+	return
+}
+
+// Root cause guarded (owner, 2026-12-12): a count was written in the
+// transaction that wrote the release, the request or the block report that
+// made it, and PostgreSQL stamps every row with the id of the transaction
+// that wrote it (xmin), so the tables joined a device to its country exactly,
+// though no row kept both. No count shares a transaction with a row that
+// names a device, whatever wrote it: a release, a block report, or the
+// replacement of the rows the release before kept.
+func TestExtenderLedgerCountsShareNoTransactionWithADevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clock := newTestReleaseClock()
+		route := newTestReleaseRoute(ctx, clock, nil)
+		keyHex, extenderId := testGatedReleaseExtender(t, ctx, 1, "", 4)
+		identity := func(name string) []byte {
+			return []byte("synthetic-xmin-identity-" + name)
+		}
+		release := func(name string, countryCode string) {
+			t.Helper()
+			result, err := route.release(&connect.ExtenderReleaseRequest{
+				Identity:           identity(name),
+				IdentityCreateTime: clock.Now().Add(-60 * 24 * time.Hour),
+				Vantage:            "synthetic-xmin-vantage-" + name,
+				CountryCode:        countryCode,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(result.KeyHexes, []string{keyHex}) {
+				t.Fatalf("%s in %s: %+v, want the record", name, countryCode, result)
+			}
+		}
+		report := func(networkId server.Id, countryCode string) {
+			t.Helper()
+			if !RecordNetworkExtenderBlockReport(ctx, extenderId, Testing_CreateBlockReportClient(ctx, networkId), countryCode, server.NowUtc()) {
+				t.Fatal("a report against an extender the probe reaches was not recorded")
+			}
+		}
+
+		// releases counted in two countries, and one to a device that holds
+		// the record already
+		release("a", "aa")
+		release("b", "aa")
+		release("c", "bb")
+		release("a", "bb")
+		// reports of three networks, and another of the first's
+		firstNetworkId := server.NewId()
+		for _, networkId := range []server.Id{firstNetworkId, server.NewId(), server.NewId(), firstNetworkId} {
+			report(networkId, "aa")
+		}
+		// the rows the release before kept with a country, replaced
+		epoch := int64(connect.ExtenderEpoch(clock.Now(), connect.ExtenderReleaseEpochTimeout))
+		keptClientId := Testing_CreateBlockReportClient(ctx, server.NewId())
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, name := range []string{"d", "e"} {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time)
+						VALUES ($1, $2, $3, 'cc', $4, $5)
+					`,
+					server.NewId(),
+					extenderId,
+					identity(name),
+					epoch,
+					clock.Now().Add(-time.Hour).UTC(),
+				))
+			}
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO network_extender_block_report (report_id, extender_id, client_id, country_code, report_time)
+					VALUES ($1, $2, $3, 'bb', $4)
+				`,
+				server.NewId(),
+				extenderId,
+				keptClientId,
+				server.NowUtc().Add(-time.Minute),
+			))
+		})
+		releaseReplaced, reportReplaced := ReplaceKeptExtenderCountries(ctx)
+		connect.AssertEqual(t, releaseReplaced, int64(2))
+		connect.AssertEqual(t, reportReplaced, int64(1))
+
+		// every count is in place, and none was left over
+		connect.AssertEqual(t, testExtenderCountryCounts(t, ctx, "network_extender_release_country", extenderId), map[string]int{"aa": 2, "bb": 1, "cc": 2})
+		connect.AssertEqual(t, testExtenderCountryCounts(t, ctx, "network_extender_block_country", extenderId), map[string]int{"aa": 3, "bb": 1})
+		for _, c := range []struct {
+			countTable   string
+			deviceTables []string
+		}{
+			{countTable: "network_extender_release_country", deviceTables: []string{"network_extender_release", "network_extender_release_request"}},
+			{countTable: "network_extender_block_country", deviceTables: []string{"network_extender_block_report"}},
+		} {
+			shared, counts := testExtenderCountsSharingATransaction(t, ctx, c.countTable, c.deviceTables...)
+			if counts == 0 {
+				t.Fatalf("%s holds no count to check", c.countTable)
+			}
+			if shared != 0 {
+				t.Fatalf("%d of the %d rows of %s share a transaction with a row that names a device", shared, counts, c.countTable)
+			}
 		}
 	})
 }

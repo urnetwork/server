@@ -968,7 +968,11 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // unique exit kept as what it is drawn from, with best available unless its
 // live exit is in that country (model.ReplaceKeptExitCountries), and the
 // countries the gated tier's ledger kept beside a client, with the split's
-// per-country counts (model.ReplaceKeptExtenderCountries), and the languages
+// per-country counts (model.ReplaceKeptExtenderCountries), and the address
+// hashes and the places finer than the country the extender activation
+// history kept, left empty (model.ClearKeptNetworkExtenderActivationPlaces),
+// and the zero bytes the Top 200 members keep in place of a prefix hash, set
+// to null (model.ClearKeptSnFleetAutoPrefixHashes), and the languages
 // the mail programs kept, each as the template locale it resolves to
 // (controller.ReplaceKeptMailLanguages), and the city, region and country the
 // session uses kept in Redis, left empty (session.ReplaceKeptSessionUsePlaces,
@@ -980,7 +984,8 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 // the outcomes, when no service of the release before runs; the nightly
 // onboarding results job does the same for the mail, the purchases, the price
 // tier evidence and the languages, and the hourly extender sweep for the
-// ledger and, once, the session uses, from two days after the migrations (the
+// ledger, the activation history and, once, the session uses, and the Top 200
+// claim's step for the prefixes, from two days after the migrations (the
 // languages at once), and only this command rewrites the exits and sends the
 // LOCALE. Idempotent, and safe to re-run any time once the release before is
 // gone.
@@ -1001,6 +1006,12 @@ func dbReplaceKeptPlaces(opts docopt.Opts) {
 	fmt.Printf("Replacing the countries the extender ledger kept beside a client ...\n")
 	releaseCount, reportCount := model.ReplaceKeptExtenderCountries(ctx)
 	fmt.Printf("Replaced %d release(s) and %d block report(s).\n", releaseCount, reportCount)
+	fmt.Printf("Removing the address hashes and places the extender activation history kept ...\n")
+	replacedCount = model.ClearKeptNetworkExtenderActivationPlaces(ctx)
+	fmt.Printf("Cleared %d activation(s).\n", replacedCount)
+	fmt.Printf("Removing what the Top 200 members keep in place of a prefix hash ...\n")
+	replacedCount = model.ClearKeptSnFleetAutoPrefixHashes(ctx)
+	fmt.Printf("Cleared %d member(s).\n", replacedCount)
 	fmt.Printf("Keeping only the template locales of the kept mail languages ...\n")
 	replacedCount = controller.ReplaceKeptMailLanguages(ctx)
 	fmt.Printf("Replaced %d language list(s) and locale(s).\n", replacedCount)

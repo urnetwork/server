@@ -511,6 +511,16 @@ func (self *subnetEvidenceProbe) checkSubnetEvidenceAnchors(ctx context.Context,
 	return findings, gaps, nil
 }
 
+// Whether an anchored payload is past the operator's attempt object
+// retention (SubnetReplaySettings.PayloadRetiredBlocks): it is not read, and
+// its absence is no loss or audit gap.
+func subnetEvidencePayloadRetired(anchor subnetEvidenceAnchor, state *subnetSettlementState, settings *SubnetReplaySettings) bool {
+	if state == nil || settings == nil || settings.PayloadRetiredBlocks == 0 {
+		return false
+	}
+	return anchor.block+settings.PayloadRetiredBlocks <= state.checkpoint.number
+}
+
 // Index agreement and integrity, committed artifact and anchored payload
 // bytes at both origins, definitive loss, and per-epoch audit replay gaps.
 func (self *subnetEvidenceProbe) checkSubnetEvidenceHistory(ctx context.Context, client grafanaHTTPClient, origins []string, pin *SubnetReplayPin, state *subnetSettlementState, snapshot *subnetEvidenceJournal, settings *SubnetReplaySettings, scope subnetReplayScope) ([]finding, []finding, error) {
@@ -710,10 +720,14 @@ func (self *subnetEvidenceProbe) checkSubnetEvidenceHistory(ctx context.Context,
 		}
 	}
 
-	// Anchored payload bytes at both origins.
+	// Anchored payload bytes at both origins, except the retired ones past the
+	// operator's attempt object retention (subnetEvidencePayloadRetired).
 	if snapshot != nil {
 		anchors := make([]subnetEvidenceAnchor, 0, len(snapshot.anchors))
 		for _, anchor := range snapshot.anchors {
+			if subnetEvidencePayloadRetired(anchor, state, settings) {
+				continue
+			}
 			anchors = append(anchors, anchor)
 		}
 		sort.Slice(anchors, func(i, j int) bool {

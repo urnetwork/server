@@ -15,6 +15,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -61,9 +62,18 @@ func ReplaceKeptExtenderCountriesAfterTheMigration(ctx context.Context) (release
 //
 // and every one of them keeps no country. A row the release before kept with
 // no country (an address without a location) cannot be told from a row of
-// the release after, and is read as one that counted nothing. Idempotent and
-// resumable: each batch takes its rows by clearing their country, so a row is
-// replaced once. Returns how many release and block report rows it replaced.
+// the release after, and is read as one that counted nothing. Resumable: a
+// batch clears its rows' country, so a row is replaced once.
+//
+// A batch writes its counts and its rows' changes in transactions of their own
+// (owner, 2026-12-12), so no transaction id (xmin) joins an identity or a
+// client to a country's count, as the ledger itself never does
+// (NetworkExtenderReleaseLedger). A batch of releases writes its counts first
+// and then clears the rows it read: a crash in between counts those
+// identities again on the next run, which errs toward the cap. A batch of
+// block reports clears its rows first and then writes its counts: a crash in
+// between loses those counts, which errs toward no block. Returns how many
+// release and block report rows it replaced.
 func ReplaceKeptExtenderCountries(ctx context.Context) (releaseCount int64, reportCount int64) {
 	now := server.NowUtc()
 	releaseCount = replaceKeptExtenderReleaseCountries(ctx, now.Add(-NetworkExtenderReleaseClientWindow))
@@ -94,7 +104,11 @@ func (self *keptExtenderCount) add(rowId server.Id, countryCode string, rowTime 
 }
 
 // The releases, an identity's rows at a time, so each identity's rows of a
-// record are replaced together. `since` is the client window's start.
+// record are replaced together. `since` is the client window's start. A batch
+// reads its rows and the counts they make, writes those counts in a
+// transaction that writes nothing of an identity, and then clears the rows it
+// read, and marks the latest of each count counted, in one that writes no
+// count (ReplaceKeptExtenderCountries).
 func replaceKeptExtenderReleaseCountries(ctx context.Context, since time.Time) (replacedCount int64) {
 	lastIdentity := []byte{}
 	for {
@@ -125,20 +139,20 @@ func replaceKeptExtenderReleaseCountries(ctx context.Context, since time.Time) (
 		}
 		lastIdentity = identities[len(identities)-1]
 
-		var batchCount int64
+		// the batch's kept rows, and the counts they make
+		var releaseIds []server.Id
+		var counts map[string]*keptExtenderCount
+		var keys []string
 		server.Tx(ctx, func(tx server.PgTx) {
-			// the tx is retried on transient errors: count only the attempt
-			// that commits
-			batchCount = 0
-			counts := map[string]*keptExtenderCount{}
-			keys := []string{}
+			releaseIds = []server.Id{}
+			counts = map[string]*keptExtenderCount{}
+			keys = []string{}
 			result, err := tx.Query(
 				ctx,
 				`
-					UPDATE network_extender_release
-					SET country_code = ''
+					SELECT release_id, identity, extender_id, country_code, release_time
+					FROM network_extender_release
 					WHERE identity = ANY($1) AND country_code != ''
-					RETURNING release_id, identity, extender_id, country_code, release_time
 				`,
 				identities,
 			)
@@ -150,7 +164,7 @@ func replaceKeptExtenderReleaseCountries(ctx context.Context, since time.Time) (
 					var countryCode string
 					var releaseTime time.Time
 					server.Raise(result.Scan(&releaseId, &identity, &extenderId, &countryCode, &releaseTime))
-					batchCount += 1
+					releaseIds = append(releaseIds, releaseId)
 					if releaseTime.Before(since) {
 						// past the window the release before counted it in
 						continue
@@ -188,28 +202,61 @@ func replaceKeptExtenderReleaseCountries(ctx context.Context, since time.Time) (
 					delete(counts, string(identity)+"\x00"+extenderId.String())
 				}
 			})
-			for _, key := range keys {
-				count, ok := counts[key]
-				if !ok {
-					continue
+		}, server.TxReadCommitted)
+		if len(releaseIds) == 0 {
+			// cleared since the batch was listed
+			continue
+		}
+
+		// the counts first, so a crash before the rows are cleared counts their
+		// identities again on the next run, which errs toward the cap
+		latestIds := []server.Id{}
+		for _, key := range keys {
+			if count, ok := counts[key]; ok {
+				latestIds = append(latestIds, count.latestId)
+			}
+		}
+		if 0 < len(latestIds) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				for _, key := range keys {
+					count, ok := counts[key]
+					if !ok {
+						continue
+					}
+					for countryCode, releaseTime := range count.countries {
+						server.RaisePgResult(tx.Exec(
+							ctx,
+							`
+								INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
+								VALUES (gen_random_uuid(), $1, $2, date_trunc('day', $3::timestamp))
+							`,
+							count.extenderId,
+							countryCode,
+							releaseTime.UTC(),
+						))
+					}
 				}
+			}, server.TxReadCommitted)
+		}
+
+		var batchCount int64
+		server.Tx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE network_extender_release
+					SET country_code = ''
+					WHERE release_id = ANY($1) AND country_code != ''
+				`,
+				releaseIds,
+			))
+			batchCount = tag.RowsAffected()
+			if 0 < len(latestIds) {
 				server.RaisePgResult(tx.Exec(
 					ctx,
-					`UPDATE network_extender_release SET counted = true WHERE release_id = $1`,
-					count.latestId,
+					`UPDATE network_extender_release SET counted = true WHERE release_id = ANY($1)`,
+					latestIds,
 				))
-				for countryCode, releaseTime := range count.countries {
-					server.RaisePgResult(tx.Exec(
-						ctx,
-						`
-							INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
-							VALUES (gen_random_uuid(), $1, $2, date_trunc('day', $3::timestamp))
-						`,
-						count.extenderId,
-						countryCode,
-						releaseTime.UTC(),
-					))
-				}
 			}
 		}, server.TxReadCommitted)
 		replacedCount += batchCount
@@ -217,20 +264,27 @@ func replaceKeptExtenderReleaseCountries(ctx context.Context, since time.Time) (
 	return
 }
 
-// The block reports, in report order. A network's reports of a record that a
-// batch splits are counted by the first batch, which marks one counted, so
-// the later batches find the network counted. `since` is the report window's
-// start.
+// The block reports, in report order. A batch takes its reports by clearing
+// their country, and marks the latest of each count counted, in a transaction
+// that writes no count, and then writes the counts in one that writes nothing
+// of a client, so a crash in between loses those counts, which errs toward no
+// block (ReplaceKeptExtenderCountries). A network's reports of a record that a
+// batch splits are counted by the first batch, which marks one counted, so the
+// later batches find the network counted. `since` is the report window's start.
 func replaceKeptExtenderBlockReportCountries(ctx context.Context, since time.Time) (replacedCount int64) {
 	lastReportId := server.Id{}
 	for {
 		var batchCount int64
 		var batchLastId server.Id
+		var counts map[string]*keptExtenderCount
+		var keys []string
 		server.Tx(ctx, func(tx server.PgTx) {
 			// the tx is retried on transient errors: count only the attempt
 			// that commits
 			batchCount = 0
 			batchLastId = server.Id{}
+			counts = map[string]*keptExtenderCount{}
+			keys = []string{}
 			type keptReport struct {
 				reportId    server.Id
 				extenderId  server.Id
@@ -239,21 +293,24 @@ func replaceKeptExtenderBlockReportCountries(ctx context.Context, since time.Tim
 				reportTime  time.Time
 			}
 			reports := []*keptReport{}
+			// RETURNING reads a row as updated, so the country kept is read
+			// before the update clears it
 			result, err := tx.Query(
 				ctx,
 				`
+					WITH kept AS (
+						SELECT report_id, extender_id, client_id, country_code, report_time
+						FROM network_extender_block_report
+						WHERE country_code != '' AND $1 < report_id
+						ORDER BY report_id
+						LIMIT $2
+						FOR UPDATE
+					)
 					UPDATE network_extender_block_report
 					SET country_code = ''
-					WHERE
-						report_id IN (
-							SELECT report_id
-							FROM network_extender_block_report
-							WHERE country_code != '' AND $1 < report_id
-							ORDER BY report_id
-							LIMIT $2
-						) AND
-						country_code != ''
-					RETURNING report_id, extender_id, client_id, country_code, report_time
+					FROM kept
+					WHERE network_extender_block_report.report_id = kept.report_id
+					RETURNING kept.report_id, kept.extender_id, kept.client_id, kept.country_code, kept.report_time
 				`,
 				lastReportId,
 				replaceKeptExtenderCountriesBatchSize,
@@ -292,8 +349,6 @@ func replaceKeptExtenderBlockReportCountries(ctx context.Context, since time.Tim
 					networkIds[clientId] = networkId
 				}
 			})
-			counts := map[string]*keptExtenderCount{}
-			keys := []string{}
 			reportNetworkIds := []server.Id{}
 			for _, report := range reports {
 				networkId, ok := networkIds[report.clientId]
@@ -346,22 +401,36 @@ func replaceKeptExtenderBlockReportCountries(ctx context.Context, since time.Tim
 					`UPDATE network_extender_block_report SET counted = true WHERE report_id = $1`,
 					count.latestId,
 				))
-				for countryCode, reportTime := range count.countries {
-					server.RaisePgResult(tx.Exec(
-						ctx,
-						`
-							INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
-							VALUES (gen_random_uuid(), $1, $2, date_trunc('hour', $3::timestamp))
-						`,
-						count.extenderId,
-						countryCode,
-						reportTime.UTC(),
-					))
-				}
 			}
 		}, server.TxReadCommitted)
 		if batchCount == 0 {
 			break
+		}
+		counting := slices.ContainsFunc(keys, func(key string) bool {
+			_, ok := counts[key]
+			return ok
+		})
+		if counting {
+			server.Tx(ctx, func(tx server.PgTx) {
+				for _, key := range keys {
+					count, ok := counts[key]
+					if !ok {
+						continue
+					}
+					for countryCode, reportTime := range count.countries {
+						server.RaisePgResult(tx.Exec(
+							ctx,
+							`
+								INSERT INTO network_extender_block_country (count_id, extender_id, country_code, report_hour)
+								VALUES (gen_random_uuid(), $1, $2, date_trunc('hour', $3::timestamp))
+							`,
+							count.extenderId,
+							countryCode,
+							reportTime.UTC(),
+						))
+					}
+				}
+			}, server.TxReadCommitted)
 		}
 		replacedCount += batchCount
 		lastReportId = batchLastId

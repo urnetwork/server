@@ -243,8 +243,8 @@ func TestExtenderRecordsCarryTheDerivedCountry(t *testing.T) {
 }
 
 // The genesis readers take the whole node set at once: each extender's latest
-// activation, each provider's fresh probe, each provider's newest connected
-// location, and the location rows they name.
+// activation as its directory row keeps it, each provider's fresh probe, each
+// provider's newest connected location, and the location rows they name.
 func TestDeriveGenesisReaders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -252,7 +252,8 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		tokyo := testStatsCityLocation(ctx, "Tokyo", "Tokyo", "Japan", "jp")
 		sign, _ := testRecordSigner()
 
-		// two activations of one extender: the later one is its genesis
+		// two activations of one extender: the later one's place and radius,
+		// which its directory row keeps, are its genesis
 		publicKey := []byte("derive-genesis-extender-key-0001")
 		first := testExtenderActivation(publicKey, 4, "192.0.2.80")
 		firstAccuracyKm := float32(50)
@@ -263,11 +264,11 @@ func TestDeriveGenesisReaders(t *testing.T) {
 		second.AccuracyKm = &secondAccuracyKm
 		ActivateNetworkExtender(ctx, second.WithLocation(tokyo), sign)
 		extenderId := activated.Extender.ExtenderId
-		activations := GetLatestNetworkExtenderActivations(ctx, []server.Id{extenderId, server.NewId()})
-		connect.AssertEqual(t, len(activations), 1)
-		connect.AssertEqual(t, *activations[extenderId].LocationId, tokyo.LocationId)
-		connect.AssertEqual(t, *activations[extenderId].AccuracyKm, secondAccuracyKm)
-		connect.AssertEqual(t, len(GetLatestNetworkExtenderActivations(ctx, nil)), 0)
+		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId, server.NewId()})
+		connect.AssertEqual(t, len(geneses), 1)
+		connect.AssertEqual(t, *geneses[extenderId].LocationId, tokyo.LocationId)
+		connect.AssertEqual(t, *geneses[extenderId].AccuracyKm, secondAccuracyKm)
+		connect.AssertEqual(t, len(GetNetworkExtenderGeneses(ctx, nil)), 0)
 
 		// a fresh probe and a stale one
 		freshClientId := server.NewId()

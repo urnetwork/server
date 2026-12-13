@@ -17,6 +17,16 @@
 //     each network counted for a record, with the record, the country and the
 //     hour, under a random id, and no client.
 //
+// Until 2026-12-12 a count was written in the transaction that wrote the
+// release or the report that made it, and PostgreSQL stamps every row with the
+// id of the transaction that wrote it (xmin), so the two tables joined an
+// identity or a client to its country exactly, though neither row kept both.
+// From then on no transaction writes both a count and a row that names a
+// device (owner, 2026-12-12; model.NetworkExtenderReleaseLedger,
+// model.RecordNetworkExtenderBlockReport, model.ReplaceKeptExtenderCountries).
+// The two transactions' ids are still near each other, so the database can
+// still pair them by order while few releases are made.
+//
 // The columns are NOT NULL with a constant default, so PostgreSQL adds them in
 // the catalog without rewriting the tables, and the count tables are new; all
 // under a two-second lock bound, safe to retry. No row is rewritten here: the
@@ -67,7 +77,7 @@ const extenderLedgerSplitSql = `
 
 const extenderLedgerSplitMigrationId = "20261211_extender_ledger_split"
 
-var extenderLedgerSplitMigration = newCodeMigration(extenderLedgerSplitMigrationId, migration_20261211_ExtenderLedgerSplit)
+var extenderLedgerSplitMigration = newSchemaCodeMigration(extenderLedgerSplitMigrationId, extenderLedgerSplitSql, migration_20261211_ExtenderLedgerSplit)
 
 // Adds the columns and the count tables. The rows that keep a country are
 // replaced after (model.ReplaceKeptExtenderCountries).

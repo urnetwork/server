@@ -76,6 +76,7 @@ func handshakeTestRedisOptions(t *testing.T, pool *safeRedisClient, dialer *clos
 	}
 	options := *client.Options()
 	pool.close()
+	options.MinIdleConns = 0
 	options.Password = ""
 	if options.MaxRetries == 0 {
 		options.MaxRetries = -1 // a normalized zero would re-enable the default retries on reconstruction

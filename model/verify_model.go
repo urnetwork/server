@@ -216,6 +216,21 @@ type VerifySettings struct {
 	// EgressHashKeyId is published.
 	EgressHashKey   []byte
 	EgressHashKeyId string
+	// EgressEpochKeysFromEpoch, when set, keys every egress hash of a scoring
+	// window from this settlement epoch on with the window's own random key
+	// (verify_egress_epoch_key_model.go, provider sweep Q5), deleted
+	// after the window, in place of EgressHashKey. Nil keeps the static key
+	// for every window. It is the epoch the subnet's egress hash scheme
+	// amendment takes effect, which every validator reads before it.
+	EgressEpochKeysFromEpoch *uint64
+	// EgressEpochKeySchemeId is the egress hash scheme GET /verify/stats
+	// publishes once windows are keyed with their own keys: the scheme the
+	// amendment names, which redefines the policy's egress_hash_key_id.
+	EgressEpochKeySchemeId string
+	// egressWindow names the scoring window a copy of the settings is keyed
+	// for (forEgressWindow): EgressHashKey is that window's key and its egress
+	// index is the window's. "" is the static key and its v4 index.
+	egressWindow string
 	// CohortSize, when positive, limits next-hop sampling to at most this many
 	// distinct providers per coordinator settlement epoch, and
 	// CohortLifetimeLimit to at most that many distinct providers over the
@@ -373,18 +388,56 @@ func verifyClientEgressV2Key(clientId server.Id) string {
 	return fmt.Sprintf("{vce2_%s}", clientId)
 }
 
-// Both reverse index versions, the current one first.
+// The v5 reverse index: the fields of every scoring window keyed with its own
+// key (verify_egress_epoch_key_model.go), each `<window>|<v4 field>`.
+func verifyClientEgressWindowKey(clientId server.Id) string {
+	return fmt.Sprintf("{vce5_%s}", clientId)
+}
+
+// The reverse index a space's fields are in: the v4 index for the static key,
+// the v5 index for a window's own key.
+func verifyClientEgressSpaceKey(clientId server.Id, space *VerifySettings) string {
+	if space != nil && space.egressWindow != "" {
+		return verifyClientEgressWindowKey(clientId)
+	}
+	return verifyClientEgressKey(clientId)
+}
+
+// Every reverse index version: the static key's v4 first, then v2, then the
+// windows' v5. Readers select a space's fields (verifySpaceEgressFields).
 func verifyClientEgressKeys(clientId server.Id) []string {
-	return []string{verifyClientEgressKey(clientId), verifyClientEgressV2Key(clientId)}
+	return []string{verifyClientEgressKey(clientId), verifyClientEgressV2Key(clientId), verifyClientEgressWindowKey(clientId)}
+}
+
+// A space's live fields from the versions verifyClientEgressKeys read, in
+// their order: the v4 fields for the static key (nil), else the v5 fields of
+// the space's window.
+func verifySpaceEgressFields(space *VerifySettings, versions []map[string]string) map[string]string {
+	if space == nil || space.egressWindow == "" {
+		return versions[0]
+	}
+	prefix := space.egressWindow + verifyEgressWindowSeparator
+	fields := map[string]string{}
+	if len(versions) < 3 {
+		return fields
+	}
+	for field, value := range versions[2] {
+		if strings.HasPrefix(field, prefix) {
+			fields[field] = value
+		}
+	}
+	return fields
 }
 
 // verifyEgressField is one field of a reverse index: an address hash, its
 // family, and the egress the family counts it as, the address itself or, for
-// IPv6, its /64. A bare v2 field has family 0.
+// IPv6, its /64. A bare v2 field has family 0. A v5 field also names the
+// window whose key made its hashes.
 type verifyEgressField struct {
 	address string
 	family  int
 	network string
+	window  string
 }
 
 // A v4 reverse field names one address: `<address hash>_4`, or
@@ -398,18 +451,27 @@ func verifyClientEgressField(ip netip.Addr, settings *VerifySettings) (string, v
 		address: hex.EncodeToString(addressHash[:]),
 		family:  server.IpVersionForAddr(ip),
 		network: hex.EncodeToString(networkHash[:]),
+		window:  settings.egressWindow,
 	}
+	name := fmt.Sprintf("%s_%d", field.address, field.family)
 	if field.family == 6 {
-		return fmt.Sprintf("%s_6_%s", field.address, field.network), field
+		name = fmt.Sprintf("%s_6_%s", field.address, field.network)
 	}
-	return fmt.Sprintf("%s_%d", field.address, field.family), field
+	if field.window != "" {
+		name = field.window + verifyEgressWindowSeparator + name
+	}
+	return name, field
 }
 
-// Reads a reverse field of either version. Anything but a v4 field is a bare
-// address with family 0.
+// Reads a reverse field of any version. A v5 field is its window and a v4
+// field; anything but a v4 field is a bare address with family 0.
 func parseVerifyClientEgressField(field string) verifyEgressField {
+	window, field, windowed := strings.Cut(field, verifyEgressWindowSeparator)
+	if !windowed {
+		window, field = "", window
+	}
 	parts := strings.Split(field, "_")
-	parsed := verifyEgressField{address: parts[0], network: parts[0]}
+	parsed := verifyEgressField{address: parts[0], network: parts[0], window: window}
 	switch {
 	case len(parts) == 2 && parts[1] == "4":
 		parsed.family = 4
@@ -637,8 +699,8 @@ func ClearVerifyEgress(ctx context.Context, clientId server.Id, ip netip.Addr, s
 	clearVerifyEgressLease(ctx, clientId, ip, verifyProxyEgressLeaseOwner, settings)
 }
 
-// RemoveVerifyEgressForClient drops all egress entries for a client, in both
-// reverse index versions — called when a client_id is reaped
+// RemoveVerifyEgressForClient drops all egress entries for a client, in every
+// reverse index version and window — called when a client_id is reaped
 // (`RemoveDisconnectedNetworkClients`) so a recycled ip is not miscredited to
 // the previous holder (§8.2).
 func RemoveVerifyEgressForClient(
@@ -664,45 +726,48 @@ func RemoveVerifyEgressForClient(
 	})
 }
 
-// readVerifyLiveEgress reads the client's live addresses from both reverse
-// index versions, opportunistically deleting expired v4 fields. The v2 index
-// is only read: no writer feeds it, so it empties within one EgressTtl of the
-// last v2 writer.
+// readVerifyLiveEgress reads the client's live addresses in one space (the
+// static key's for nil) beside the v2 index, opportunistically deleting
+// expired v4 and v5 fields. The v2 index is only read: no writer feeds it, so
+// it empties within one EgressTtl of the last v2 writer.
 func readVerifyLiveEgress(
 	ctx context.Context,
 	r server.RedisClient,
 	clientId server.Id,
 	nowMs uint64,
+	space *VerifySettings,
 ) verifyLiveEgress {
 	versions := []map[string]string{}
-	for _, reverseKey := range verifyClientEgressKeys(clientId) {
+	for version, reverseKey := range verifyClientEgressKeys(clientId) {
 		fields, err := r.HGetAll(ctx, reverseKey).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
 			server.Raise(err)
 		}
 		live, expired := splitVerifyEgressFields(fields, nowMs)
-		if 0 < len(expired) && reverseKey == verifyClientEgressKey(clientId) {
-			pruneVerifyExpiredEgressHashes(ctx, r, clientId, expired)
+		if 0 < len(expired) && version != 1 {
+			pruneVerifyExpiredEgressHashes(ctx, r, reverseKey, expired)
 		}
 		versions = append(versions, live)
 	}
-	return newVerifyLiveEgress(versions[0], versions[1])
+	return newVerifyLiveEgress(verifySpaceEgressFields(space, versions), versions[1])
 }
 
 // updateVerifyEligibleMembership recomputes one client's membership in the
 // eligible-provider set (§5.1): a family whose one live egress a forward
-// entry attributes to the client, and a non-empty provide mode set.
+// entry attributes to the client, and a non-empty provide mode set, judged in
+// the read space (verifyEgressSpaces; the static key's for nil).
 // Membership is also lazily re-checked at sampling time, so a small staleness
 // window here is safe.
 func updateVerifyEligibleMembership(
 	ctx context.Context,
 	clientId server.Id,
+	space *VerifySettings,
 ) {
 	nowMs := uint64(server.NowUtc().UnixMilli())
 
 	eligible := false
 	server.Redis(ctx, func(r server.RedisClient) {
-		eligible = verifyClientHasLiveEgress(ctx, r, clientId, nowMs)
+		eligible = verifyClientHasLiveEgress(ctx, r, clientId, nowMs, space)
 	})
 
 	if eligible {
@@ -734,8 +799,8 @@ func updateVerifyEligibleMembership(
 // ambiguous or refused family, or on an address another client holds, is
 // answered as retryable and resent on the other (§8.2, IPV6.md C7). A v2
 // entry keeps the old rule, one live address in all.
-func verifyClientHasLiveEgress(ctx context.Context, r server.RedisClient, clientId server.Id, nowMs uint64) bool {
-	live := readVerifyLiveEgress(ctx, r, clientId, nowMs)
+func verifyClientHasLiveEgress(ctx context.Context, r server.RedisClient, clientId server.Id, nowMs uint64, space *VerifySettings) bool {
+	live := readVerifyLiveEgress(ctx, r, clientId, nowMs, space)
 	return live.attributes(clientId, readVerifyEgressForwards(ctx, r, live.eligibilityForwardHashes()))
 }
 
@@ -841,7 +906,9 @@ func resolveVerifyEgressAt(
 	if !ip.IsValid() {
 		return
 	}
-	_, source := verifyClientEgressField(ip, settings)
+	// the space whose index decides attribution now
+	space := verifyEgressSpacesNow(ctx, settings).read
+	_, source := verifyClientEgressField(ip, space)
 
 	server.Redis(ctx, func(r server.RedisClient) {
 		// both entries are read whichever names a client
@@ -863,7 +930,7 @@ func resolveVerifyEgressAt(
 			return
 		}
 
-		live := readVerifyLiveEgress(ctx, r, resolvedId, nowMs)
+		live := readVerifyLiveEgress(ctx, r, resolvedId, nowMs, space)
 		networks := live.networks(source.family)
 		if (len(networks) == 1 && networks[0] == source.network) || (len(live.legacy) == 1 && live.legacy[0] == source.address) {
 			clientId = &resolvedId
@@ -899,6 +966,7 @@ func SampleVerifyNextHop(
 	if 0 < settings.CohortSize {
 		return sampleVerifyCohortNextHop(ctx, excludeClientIds, settings)
 	}
+	space := verifyEgressSpacesNow(ctx, settings).read
 	server.Redis(ctx, func(r server.RedisClient) {
 		total, err := r.SCard(ctx, verifyEligibleKey).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
@@ -947,7 +1015,7 @@ func SampleVerifyNextHop(
 			server.Raise(err)
 			candidate := allowed[pickIndex.Int64()]
 
-			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate)
+			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate, space)
 			if !ok {
 				excluded[candidate] = true
 				continue
@@ -975,13 +1043,13 @@ func SampleVerifyNextHop(
 // candidate is lazily evicted from the eligible set, which may outlive an
 // address lease or race a disconnect; it must never spend a token or be
 // assigned as an unattributable source.
-func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string) (server.Id, bool) {
+func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string, space *VerifySettings) (server.Id, bool) {
 	candidateId, err := server.ParseId(candidate)
 	if err != nil {
 		r.SRem(ctx, verifyEligibleKey, candidate)
 		return server.Id{}, false
 	}
-	if !verifyClientHasLiveEgress(ctx, r, candidateId, uint64(server.NowUtc().UnixMilli())) {
+	if !verifyClientHasLiveEgress(ctx, r, candidateId, uint64(server.NowUtc().UnixMilli()), space) {
 		server.Raise(r.SRem(ctx, verifyEligibleKey, candidate).Err())
 		return server.Id{}, false
 	}

@@ -68,7 +68,8 @@ func init() {
 }
 
 var clientIpHashPepper = sync.OnceValue(func() []byte {
-	clientKeys := Vault.RequireSimpleResource("client.yml")
+	// a scoped file: only the services that hash addresses hold it
+	clientKeys := ScopedVault.RequireSimpleResource("client.yml")
 	pepper := clientKeys.RequireString("client_ip_hash_pepper")
 	return []byte(pepper)
 })
