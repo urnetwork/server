@@ -316,6 +316,8 @@ The examples repo has the snippet.
 
 **Unique-exit allocation.** Each draw reads the lock once more over its 128 candidates, in the filter. Because the draw itself carries the lock, the source returns residential providers first.
 
+An unlocked unique-exit draw reads the lock too, over the candidates it kept, and takes the exits the lock admits last (owner decision, 2026-12-13: "Prefer non-residential"; HOSTED-PROXY-UNIQUE-EXIT.md §17). The locked proxies can take no other exit, so they keep first claim on the residential ones.
+
 **Windows.** A locked auto-window proxy draws from a pool about a tenth the size of the unlocked one (§5). Its windows fill more slowly and refill from the same small set, and every refill is a locked find-providers2 call. A strict or unique-exit proxy builds no window to discover: it is a fixed window of one.
 
 **The sweeper** reads the lock once per page of up to 500 assignments, for the locked ones only.
