@@ -51032,7 +51032,7 @@ Source:
 max(urnetwork_stats_extender_gossip_extenders_24h{env="main",kind="record"}) / max(urnetwork_stats_online_extenders{env="main"})
 sum(increase(urnetwork_extender_activations_total{env="main",stage="store",outcome="activated"}[1h]))
 sum(increase(urnetwork_extender_releases_total{env="main",outcome="ok"}[1h]))
-  / sum(increase(urnetwork_extender_releases_total{env="main",outcome!~"rate_limited|epoch_spent|probation"}[1h]))
+  / sum(increase(urnetwork_extender_releases_total{env="main",outcome!~"rate_limited|epoch_spent|probation|update_required"}[1h]))
 ```
 
 Healthy:
