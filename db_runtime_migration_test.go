@@ -24,9 +24,12 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the gated release's epoch keys, 1061
+// The real list: its last migration is the index of each provider's held
+// unique-exit assignments, 1062 (db_proxy_unique_exit_schema.go), built online
+// and read only by the release that counts held slots, so it takes no
+// allowance; the gated release's epoch keys, 1061
 // (extender_release_epoch_key_schema.go), a new table only the release that
-// reads it touches, so it takes no allowance; registration v2, 1060, the
+// reads it touches, registration v2, 1060, the
 // payout holds' extenders, 1059, the unique exits' second key and the verify
 // egress keys, 1057 and 1058, and the provider records sweep's three, 1054 to
 // 1056, come before it (below). Before them is the provider
@@ -92,12 +95,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // with it read and write the columns, so it takes no allowance. Then the
 // gated release's epoch keys, 1061 (extender_release_epoch_key_schema.go),
 // which every gated release and the taskworker's release sweep read and
-// write. Binaries require the full head 1061.
-// Pinned to this list: whoever appends migration 1062 updates this test, and
+// write. The index of each provider's held unique-exit assignments follows,
+// 1062 (db_proxy_unique_exit_schema.go): the running release never reads it,
+// and the release that counts a held strict exit's kept slot reads it at
+// every draw, insert, confirm and reopen, so it takes no allowance either.
+// Binaries require the full head 1062.
+// Pinned to this list: whoever appends migration 1063 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1061 || required != 1061 {
-		t.Fatalf("%d migrations require head %d, want 1061 requiring 1061", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1062 || required != 1062 {
+		t.Fatalf("%d migrations require head %d, want 1062 requiring 1062", count, required)
 	}
 }
 
