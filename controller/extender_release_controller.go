@@ -162,18 +162,21 @@ func extenderRelease(
 	}
 	family = extenderReleaseFamily(args.IpVersions)
 	metrics.observeReceiptMode(args.KeepsReceipts)
-	if !args.KeepsReceipts {
-		return refuse(connect.ExtenderReleaseOutcomeUpdateRequired, 0, "the client keeps no release receipts")
-	}
 
 	config, err := EnvExtenderConfig()
 	if err != nil {
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
 	}
 	if config.ReleaseDisabled() {
-		// the kill switch: nothing is read or written, and the client waits
-		// out the retry time before it asks again
+		// the kill switch: nothing is read or written, and every client,
+		// with receipts or without, waits out the retry time before it asks
+		// again
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, ExtenderReleaseDisabledRetryAfter, ExtenderReleaseDisabledMessage)
+	}
+	if !args.KeepsReceipts {
+		// a build that predates receipts is never released a gated record
+		// and falls back to the open extenders (owner, 2026-12-12)
+		return refuse(connect.ExtenderReleaseOutcomeUpdateRequired, 0, "the client keeps no release receipts")
 	}
 	rootPrivateKey, err := config.RootPrivateKey()
 	if err != nil {
