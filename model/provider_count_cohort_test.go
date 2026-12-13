@@ -115,7 +115,9 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 		// §8.1: every provider here is v4-only with one run in the window, so it
 		// keeps its advertised labels, ipv4+dualproto, and has no
 		// post-quantum outcome
-		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernGateShadowCounts: newProviderModernGateShadowCounts(), ModernOnlineCounts: newProviderModernOnlineCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts()}
+		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernGateShadowCounts: newProviderModernGateShadowCounts(), ModernOnlineCounts: newProviderModernOnlineCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts(),
+			// none of the fixture's providers is seal-proven (58f465356)
+			PostQuantumIdentityCounts: map[string]int64{ProviderPostQuantumIdentityListed: 0, ProviderPostQuantumIdentityUnlisted: 0}}
 		for _, bucket := range ProviderEgressBuckets {
 			wantCounts.BucketIndexCounts[bucket] = map[string]int64{}
 		}
@@ -195,20 +197,27 @@ CREATE VIEW network_client_location_reliability AS SELECT * FROM cohort_fixture_
 			if err != nil {
 				t.Fatal(err)
 			}
-			wanted := map[server.Id]bool{cohortTestId(1): true, cohortTestId(5): true, cohortTestId(6): true, cohortTestId(10): true}
+			// client 10 has no reliability history: while other clients have a
+			// witness score it is held out of serving until a check passes
+			// (768d6098e), where it used to score neutral
+			wanted := map[server.Id]bool{cohortTestId(1): true, cohortTestId(5): true, cohortTestId(6): true}
 			if isGroup {
 				wanted[cohortTestId(11)] = true
 			}
 			if len(got) != len(wanted) {
-				t.Fatalf("score cohort size: group=%t got=%d want=%d", isGroup, len(got), len(wanted))
+				gotIds := []string{}
+				for id := range got {
+					gotIds = append(gotIds, id.String())
+				}
+				t.Fatalf("score cohort size: group=%t got=%d %v want=%d", isGroup, len(got), gotIds, len(wanted))
 			}
 			for id, score := range got {
 				if !wanted[id] || score.NetworkOnly != (id == cohortTestId(6)) {
 					t.Fatal("score lost network-only or admitted a common failure")
 				}
-				if id == cohortTestId(10) && (score.LookbackIndex != 0 || score.ReliabilityWeight != 1) {
-					t.Fatal("missing reliability history lost neutral score")
-				}
+			}
+			if _, served := got[cohortTestId(10)]; served {
+				t.Fatal("a client without a completed reliability check was served")
 			}
 		}
 		census, err := GetClientScoreNativeCensus(ctx)
