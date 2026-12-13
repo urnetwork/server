@@ -1,0 +1,40 @@
+# Key histories of child clients are not served
+
+Since owner decision 2026-12-12 ("Stop serving them now"), `GET
+/key/<client_id>/history` answers **404** for a child client: a client whose
+`network_client.source_client_id` is set. These are an app's window clients
+and the clients a hosted proxy mints. The answer is the same whether the child
+is active or retired, and the local authority (`localclient`) gives the same
+answer.
+
+**Why.** A v1 key registration names the client's network, which is its
+account, and the route takes no sign-in. A provider sees the window client ids
+of its consumers, so it could look up a user's account and link that user's
+sessions. Registration v2 removes the account field
+(`client-key-registration-v2.md`). This change closes the link for user
+devices now, without waiting for the sn release, the app release, the
+validator upgrade and the switch.
+
+**What still reads a child's history: nothing.**
+- Providers run the Opportunistic encryption mode (sdk
+  `device_local_provider.go:281-288`), so they never resolve their peers'
+  histories.
+- A Required session resolves only its destination, which is a provider
+  (connect `ip_remote_multi_client.go:19411-19429`,
+  `transfer_key_history_session.go:144-148`).
+- Validators observe provider bindings only, and use the authenticated
+  observation routes, which are unchanged.
+- An old app that ever pinned a child treats the 404 as unavailable evidence.
+  It keeps the contract key under its pin instead of refusing the peer
+  (connect DESIGNNOTES3 §5.3).
+- Top-level devices, providing or not, are served as before.
+
+**Watch.** `urnetwork_client_key_history_child_refusals_total` counts the
+refusals. The expected rate is near zero. A steady rate means something reads
+children's histories, so find the caller.
+
+**Check after deploy.**
+- `curl -i "$API/key/<child client id>/history"` returns 404.
+- The same request for a provider's client id returns 200 and its history.
+
+**Rollback.** Revert the commit. There is no data or schema change.
