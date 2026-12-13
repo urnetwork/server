@@ -91,6 +91,8 @@ func GetClientKeyHistory(w http.ResponseWriter, r *http.Request) {
 		ClientId:                    clientId,
 		PostQuantum:                 postQuantum,
 		HeldCertificateHashPrefixes: held,
+		// a client that reads registration v2 says so (registration=v2)
+		RegistrationV2: r.URL.Query().Get(controller.ClientKeyHistoryRegistrationParameter) == controller.ClientKeyHistoryRegistrationV2,
 	}
 	impl := func(clientSession *session.ClientSession) (*controller.GetClientKeyHistoryResult, error) {
 		return controller.GetClientKeyHistory(args, clientSession)

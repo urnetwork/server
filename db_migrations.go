@@ -12351,6 +12351,13 @@ var migrations = []any{
 	// api that use it.
 	newSqlMigration(stPayoutHoldExtenderSchemaSql),
 
+	// Registration v2 (db_client_key_registration_v2.go): two nullable
+	// columns on st_client_key_head, a catalog change under a five-second lock
+	// bound, and the head and history guards replaced. Nothing existing is
+	// rewritten. The release that ships with it reads and writes the columns,
+	// so apply it before that deploy; the nightly's migrate does.
+	newSqlMigration(clientKeyRegistrationV2SchemaSql),
+
 	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
 	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
 	// table of one random key for each release epoch, which names a device's

@@ -460,21 +460,38 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 }
 
 func (self *Authority) requestPath(requestUrl string) (string, error) {
+	path, _, err := self.requestPathQuery(requestUrl)
+	return path, err
+}
+
+// The path and, for a key history read only, whether it asks for registration
+// v2 (connect ClientKeyHistoryRegistrationV2Query, "registration=v2"). Any
+// other query is refused, as before.
+func (self *Authority) requestPathQuery(requestUrl string) (path string, registrationV2 bool, resultErr error) {
 	if !strings.HasPrefix(requestUrl, self.apiUrl+"/") {
-		return "", errors.New("local API request escaped its origin")
+		return "", false, errors.New("local API request escaped its origin")
 	}
 	u, err := url.Parse(requestUrl)
-	if err != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("local API request URL is invalid")
+	if err != nil || u.Fragment != "" {
+		return "", false, errors.New("local API request URL is invalid")
 	}
-	return strings.TrimPrefix(requestUrl, self.apiUrl), nil
+	path = strings.TrimPrefix(requestUrl, self.apiUrl)
+	if u.RawQuery == "" {
+		return path, false, nil
+	}
+	path = strings.TrimSuffix(path, "?"+u.RawQuery)
+	query := controller.ClientKeyHistoryRegistrationParameter + "=" + controller.ClientKeyHistoryRegistrationV2
+	if !strings.HasPrefix(path, "/key/") || !strings.HasSuffix(path, "/history") || u.RawQuery != query {
+		return "", false, errors.New("local API request URL is invalid")
+	}
+	return path, true, nil
 }
 
 // Only owned control operations are dispatched. Unsupported calls fail closed
 // locally, never retry through HTTP under another authority.
 func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byte, error) {
 	return server.HandleError2(func() ([]byte, error) {
-		path, err := self.requestPath(requestUrl)
+		path, registrationV2, err := self.requestPathQuery(requestUrl)
 		if err != nil {
 			return nil, err
 		}
@@ -525,7 +542,7 @@ func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byt
 			if len(parts) == 2 {
 				result, err = controller.GetClientKey(&controller.GetClientKeyArgs{ClientId: id}, s)
 			} else if len(parts) == 3 && parts[2] == "history" {
-				result, err = controller.GetClientKeyHistory(&controller.GetClientKeyHistoryArgs{ClientId: id}, s)
+				result, err = controller.GetClientKeyHistory(&controller.GetClientKeyHistoryArgs{ClientId: id, RegistrationV2: registrationV2}, s)
 			} else {
 				return nil, errors.New("unsupported local key operation")
 			}

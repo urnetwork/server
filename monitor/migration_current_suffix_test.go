@@ -272,12 +272,19 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			LANGUAGE plpgsql AS ` + snMainnetMigrationLiteral(server.ContractCloseEvidenceMoveGuardBodySql())},
 		{name: "close evidence guard back at its 35-day retention", version: contractCloseEvidenceWindowGuardMigrationVersion, sql: `CREATE OR REPLACE FUNCTION contract_close_report_evidence_guard() RETURNS trigger
 			LANGUAGE plpgsql AS ` + snMainnetMigrationLiteral(server.ContractCloseEvidenceHorizonGuardBodySql())},
-		{name: "key history guard back on its fixed 91 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
+		// registration v2's contract keeps the 7-day floor's custody
+		{name: "key history guard back on its fixed 91 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
 			RETURNS trigger LANGUAGE plpgsql AS $guard$` + server.ClientKeyHistoryGuardBodySql() + `$guard$`},
-		{name: "key history floor rolled back to 91 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: server.ClientKeyHistoryRetentionFloorRollbackSql},
-		{name: "key history floor back at 30 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_retention_floor()
+		{name: "key history floor rolled back to 91 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: server.ClientKeyHistoryRetentionFloorRollbackSql},
+		{name: "key history floor back at 30 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_retention_floor()
 			RETURNS interval LANGUAGE sql STABLE AS $floor$` + server.ClientKeyHistoryRetentionFloorBodySql() + `$floor$`},
-		{name: "key history floor made immutable", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `ALTER FUNCTION st_client_key_history_retention_floor() IMMUTABLE`},
+		{name: "key history floor made immutable", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER FUNCTION st_client_key_history_retention_floor() IMMUTABLE`},
+		{name: "key history guard without the v1 purge", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
+			RETURNS trigger LANGUAGE plpgsql AS $guard$` + server.ClientKeyHistoryFloorGuardBodySql() + `$guard$`},
+		{name: "key history head guard without the v2 step", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_head_identity_guard()
+			RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'`},
+		{name: "key history head without its v2 time", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER TABLE st_client_key_head DROP COLUMN v2_time`},
+		{name: "key history head v2 generation required", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER TABLE st_client_key_head ALTER COLUMN v2_generation SET DEFAULT 1`},
 		{name: "task queue pages filled again", version: server.TaskHeartbeatFillfactorMigrationVersion(), sql: `ALTER TABLE pending_task RESET (fillfactor)`},
 		{name: "task queue pages filled to 70", version: server.TaskHeartbeatFillfactorMigrationVersion(), sql: `ALTER TABLE pending_task SET (fillfactor = 70)`},
 		{name: "legacy auth attempt table recreated", version: server.WritePathMigrationVersion(server.WritePathUserAuthAttemptDrop), sql: `CREATE TABLE user_auth_attempt (user_auth_attempt_id uuid PRIMARY KEY)`},
