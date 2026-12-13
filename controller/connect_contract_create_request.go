@@ -8,14 +8,23 @@
 // sweep closed it at zero.
 //
 // The record lives in Redis under the client and the id, on one key, and is
-// claimed, recorded and given back through the claim primitive
-// (server/redis_claim.go):
+// claimed, recorded and given back through the Redis claim primitive
+// (server/redis_claim.go), the one the API's idempotency keys use
+// (router/idempotency.go), so the two keep one rule:
 //   - A request claims the id with one SET NX GET before anything is read or
 //     escrowed, for ClaimTimeout. A claimed request creates as before, then
 //     replaces its claim with the created contract's facts for RecordTimeout,
 //     right after the model committed it and before anything can still refuse
-//     the response. A request that created nothing, refused, failed or
-//     panicked gives its claim back, so a retry runs again, as before.
+//     the response. The record is also written where nothing holds the id: a
+//     claim that ended while its request still created, and that no other
+//     request has taken since, so a repeat is answered with the contract
+//     instead of creating a second one.
+//   - A request that created nothing, refused, failed or panicked gives its
+//     claim back, so a retry runs again, as before. This is where contracts
+//     differ from the API's keys, which record a final refusal: a contract
+//     refusal (too little balance, no permission) depends on state that
+//     changes between the retries of one contract need, so a retry is decided
+//     again (CODESTYLE, idempotent API requests; owner decision, 2026-12-11).
 //   - From the escrow commit on, the work that completes the contract (its
 //     stream join in newContract, and the record write) runs to its end when
 //     the request ends first, for at least PostCommitTimeout: a request whose
@@ -42,6 +51,11 @@
 // Without an id, with the record turned off, or when the first Redis call of
 // a request fails, the request creates as before the id: availability over
 // deduplication, since contract creation itself must not fail on this record.
+// A claim whose call failed may still have landed with its reply lost, so it
+// is never left to hold the id until ClaimTimeout: a request whose first claim
+// failed records its contract under it, or where nothing holds the id, or
+// gives it back when it creates nothing, and a repeat whose claim fails while
+// it waits for another holder gives it back before it is answered.
 // A committed contract is not recorded when its stream join fails or outlasts
 // its bound, which gives the claim back, or when its record write fails or its
 // process ends before the write, which leaves the claim until ClaimTimeout. A
@@ -126,6 +140,10 @@ type ContractCreateRequestSettings struct {
 	// Runs once when a repeat finds its id held by another request, before it
 	// waits. Nil in production.
 	pendingForTest func()
+	// Runs after each claim call with what the call returned, and returns what
+	// the record sees: a test loses the reply of a claim that landed here. Nil
+	// in production.
+	afterClaimForTest func(previous []byte, claimed bool, err error) ([]byte, bool, error)
 }
 
 // A new instance on every call.
@@ -163,7 +181,7 @@ var contractCreateRequestResults = []string{
 
 var contractCreateRequestCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_connect_contract_create_requests_total",
-	Help: "CreateContract requests that carry a request id, by what the id's record did: claimed (created under the id), repeat (answered with the contract the id created), in_progress (answered to ask again while another copy held the id), conflict (the id named other request content), unrecorded (the record was off or unavailable, so it created without one), malformed (an id that is not 16 bytes, created without a record), recorded and record_failed (the write of a created contract's record), released and release_failed (a claim given back without a contract).",
+	Help: "CreateContract requests that carry a request id, by what the id's record did: claimed (created under the id), repeat (answered with the contract the id created), in_progress (answered to ask again while another copy held the id), conflict (the id named other request content), unrecorded (the record was off or unavailable, so it created without holding the id; a failed claim, which may have landed, is then recorded under or given back), malformed (an id that is not 16 bytes, created without a record), recorded and record_failed (the write of a created contract's record), released and release_failed (a claim given back without a contract).",
 }, []string{"result"})
 
 func init() {
@@ -224,13 +242,15 @@ type contractCreateRecord struct {
 	clientId    server.Id
 	key         string
 	fingerprint [16]byte
-	// the claim this request wrote and still holds, nil once recorded or given
-	// back
+	// the claim this request wrote, or may have written when its call failed,
+	// and still holds; nil once recorded or given back
 	claimValue []byte
 }
 
 // Claims the request's id, or reads what holds it. The record is nil unless
-// this request holds the claim; `created` is set for a repeat.
+// this request holds the claim, or may hold it: an unrecorded request whose
+// first claim failed creates with a record, which records under that claim or
+// gives it back. `created` is set for a repeat.
 func beginContractCreateRecord(
 	ctx context.Context,
 	clientId server.Id,
@@ -305,6 +325,17 @@ func beginContractCreateRecord(
 		return
 	}
 
+	// the record of a claim this request holds, or may hold
+	newRecord := func() *contractCreateRecord {
+		return &contractCreateRecord{
+			settings:    settings,
+			clientId:    clientId,
+			key:         key,
+			fingerprint: fingerprint,
+			claimValue:  claimValue,
+		}
+	}
+
 	waitEnd := time.Now().Add(settings.PendingWaitTimeout)
 	pollInterval := settings.PendingPollInterval
 	pendingObserved := false
@@ -314,17 +345,29 @@ func beginContractCreateRecord(
 			defer cancel()
 			return server.RedisClaim(redisCtx, key, claimValue, settings.ClaimTimeout)
 		}()
+		if settings.afterClaimForTest != nil {
+			previous, claimed, err = settings.afterClaimForTest(previous, claimed, err)
+		}
 		if err != nil {
+			// The claim may have landed with its reply lost. It is recorded
+			// under or given back, never left to hold the id until
+			// ClaimTimeout.
 			if !pendingObserved {
-				// The first call failed: create without the record, as before
-				// the id. Creation itself does not wait on this record.
+				// The first call failed: create without holding the id, as
+				// before the id. Creation itself does not wait on this record.
+				// The record writes the contract under the claim, or where
+				// nothing holds the id, or gives the claim back.
 				if glog.V(1) {
 					glog.Infof("[contract][request]%s record unavailable = %v\n", clientId, err)
 				}
 				contractCreateRequestCounter.WithLabelValues("unrecorded").Inc()
-				return nil, contractCreateUnrecorded, contractCreated{}, nil
+				return newRecord(), contractCreateUnrecorded, contractCreated{}, nil
 			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			// A repeat that waited for another holder gives its claim back,
+			// then is answered as before.
+			ctxErr := ctx.Err()
+			newRecord().finish(ctx)
+			if ctxErr != nil {
 				return nil, contractCreateUnrecorded, contractCreated{}, ctxErr
 			}
 			// Another request held the id: creating now could create twice.
@@ -333,13 +376,7 @@ func beginContractCreateRecord(
 		}
 		if claimed {
 			contractCreateRequestCounter.WithLabelValues("claimed").Inc()
-			return &contractCreateRecord{
-				settings:    settings,
-				clientId:    clientId,
-				key:         key,
-				fingerprint: fingerprint,
-				claimValue:  claimValue,
-			}, contractCreateClaimed, contractCreated{}, nil
+			return newRecord(), contractCreateClaimed, contractCreated{}, nil
 		}
 		state, recordFingerprint, recordCreated, err := parse(previous)
 		if err != nil {
@@ -380,7 +417,9 @@ func beginContractCreateRecord(
 	}
 }
 
-// Replaces the claim with the created contract, for repeats of the id. Runs
+// Replaces the claim with the created contract, for repeats of the id, or
+// writes the contract where nothing holds the id: a claim that ended while
+// the request created, or one whose call failed and that never landed. Runs
 // right after the model committed the contract, even when the request has
 // ended since, so a repeat of a request whose answer is refused or lost from
 // here on is answered with this contract.
@@ -411,8 +450,9 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	defer cancel()
 	replaced, err := server.RedisRecordClaim(redisCtx, self.key, claimValue, value, self.settings.RecordTimeout)
 	if err != nil || !replaced {
-		// The claim stays until ClaimTimeout, or was taken over after it
-		// ended. A repeat then creates, as before the id.
+		// The claim, where it landed, stays until ClaimTimeout, and a repeat
+		// then creates, as before the id; or another request took the id
+		// after the claim ended, and answers its repeats.
 		if glog.V(1) {
 			glog.Infof("[contract][request]%s record of %s failed (replaced=%t) = %v\n", self.clientId, created.contractId, replaced, err)
 		}
@@ -422,8 +462,9 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	contractCreateRequestCounter.WithLabelValues("recorded").Inc()
 }
 
-// Gives back a claim this request holds without a created contract, so the
-// id's next request runs again. A recorded claim stays.
+// Gives back a claim this request holds, or may hold, without a created
+// contract, so the id's next request runs again; a refusal too (see the file
+// comment). A recorded claim stays.
 func (self *contractCreateRecord) finish(ctx context.Context) {
 	if self == nil || self.claimValue == nil {
 		return

@@ -20272,10 +20272,14 @@ initialized cells are:
 - `in_progress`: another copy still held the id when the 2-second wait ended,
   or the record became unavailable during the wait. It was answered with a
   result that has neither contract nor error, which asks again with the same
-  id, and created nothing.
+  id, and created nothing. A claim that failed during the wait may still have
+  landed, so it is given back first.
 - `conflict`: the id named other request content and was refused `Invalid`.
 - `unrecorded`: the record was off, unreadable or unavailable at the claim,
-  so the request created without one, as before the id.
+  so the request created without holding the id, as before the id. A claim
+  that failed may still have landed: the request's contract is then recorded
+  under it, or where nothing holds the id (`recorded`, `record_failed`), and a
+  request that created nothing gives it back (`released`, `release_failed`).
 - `malformed`: an id that is not 16 bytes; created without a record.
 - `recorded` and `record_failed`: the write of a created contract's record.
 - `released` and `release_failed`: a claim given back without a contract.
@@ -20289,9 +20293,10 @@ rejection total does not.
 
 Read it against its own cells. `repeat` against `claimed` is the share of
 contract requests that would have escrowed a second contract before the id.
-`unrecorded` and `record_failed` should stay near zero: each lets a later copy
-of its id create a second contract, as before the id, because the record
-fails open. `release_failed` should too: it holds an id that created nothing
+`unrecorded` and `record_failed` should stay near zero: each can let a later
+copy of its id create a second contract, as before the id, because the record
+fails open (a failed claim's contract is still recorded when its record write
+succeeds). `release_failed` should too: it holds an id that created nothing
 until its 20-second claim ends, and its repeats are answered in progress until
 then. A sustained rise in any of them points at the Redis record rather than
 at contract creation. `in_progress` rises when resends arrive while creations
