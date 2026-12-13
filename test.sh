@@ -221,7 +221,8 @@ while IFS= read -r d; do
     # if [[ $1 == "" || $1 == `basename $d` ]]; then
         pushd "$d"
         package_launcher=()
-        if [[ "$d" == ./stmonitor && -v WARP_TEST_ENV_STMONITOR_FIXTURE ]]; then
+        # ${VAR+set}, not [[ -v VAR ]]: the stock bash 3.2 on macOS lacks -v
+        if [[ "$d" == ./stmonitor && -n "${WARP_TEST_ENV_STMONITOR_FIXTURE+set}" ]]; then
             source "$script_dir/local/release-gate-services.sh" || exit $?
             package_launcher=(release_gate_stmonitor_command)
         elif [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
