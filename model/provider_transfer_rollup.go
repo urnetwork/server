@@ -50,6 +50,14 @@ package model
 // other columns still end now. Otherwise, while the backfill has not reached the
 // window or when the rollup has stalled, the list reads the contracts as
 // before, so it never reports a partial window.
+//
+// Size: the rollup keeps what the list's callers read, a day's window, and no
+// more. On Main (2026-12-13) each rolled hour added about 1.2 million day rows
+// of 264 bytes, near 29 million a day. Retention keeps the current UTC day and
+// the two before it, where it kept nine days for seven-day windows no caller
+// sends. 95% of the day rows had bytes in one hour only and were never
+// rewritten, so the table keeps a tenth of each page free for the rewrites
+// (fillfactor 90, provider_transfer_rollup_schema.go), not half.
 
 import (
 	"context"
@@ -78,17 +86,17 @@ type ProviderTransferRollupSettings struct {
 	MaxFrontierAge time.Duration
 	// The hours due in this span that are not rolled yet are rolled, newest
 	// first. It covers a day's window ending at the newest rolled hour, which
-	// may lag the newest due hour by one, and an hour of margin. Longer
-	// windows are covered as the rollup ages.
+	// may lag the newest due hour by one, and an hour of margin.
 	BackfillDepth time.Duration
-	// The longest window the provider list reads from the rollup. The raw
-	// tables keep a closed contract at least a week (CompletedContractExpiration
-	// past its payment, ContractHorizonFloor otherwise), so over a week the
-	// rollup and the raw read hold the same contracts; past it the raw read can
-	// lack ones the rollup still counts.
+	// The longest window the provider list reads from the rollup: the day its
+	// callers ask for (GET /stats/providers, and POST /stats/providers-last-n
+	// by default). A longer window reads the contracts, as before the rollup.
 	MaxWindow time.Duration
-	// How long rolled hours are kept: the longest window, the frontier's age
-	// and a day of margin.
+	// How long rolled hours are kept, counted back from now and down to the
+	// start of that UTC day (providerTransferRetentionCutoff): the longest
+	// window, the frontier's age, and the rest of two days as margin for a
+	// read in flight. Day rows are kept or removed whole, so two days keep the
+	// current UTC day and the two before it.
 	Retention time.Duration
 	// Unresolved contracts one repair transaction rereads, at most; a
 	// non-positive size is 1.
@@ -117,8 +125,8 @@ func DefaultProviderTransferRollupSettings() *ProviderTransferRollupSettings {
 		RollDelay:      20 * time.Minute,
 		MaxFrontierAge: 2 * time.Hour,
 		BackfillDepth:  26 * time.Hour,
-		MaxWindow:      7 * 24 * time.Hour,
-		Retention:      9 * 24 * time.Hour,
+		MaxWindow:      24 * time.Hour,
+		Retention:      2 * 24 * time.Hour,
 		// disputes are rare; a run rereads at most 100,000
 		RepairBatchSize:     1000,
 		RepairBatchCount:    100,
@@ -746,14 +754,23 @@ func repairProviderTransferUnresolved(ctx context.Context, settings *ProviderTra
 	return
 }
 
+// The start of the oldest UTC day the rollup keeps at now: the day rows of
+// earlier days, and the hours and unresolved contracts before it, are removed.
+func providerTransferRetentionCutoff(now time.Time, settings *ProviderTransferRollupSettings) time.Time {
+	return startOfUtcDay(now.Add(-settings.Retention))
+}
+
 // Removes the day rows, hour rows and unresolved contracts past Retention, in
-// bounded batches. Reports the day rows removed.
+// bounded batches: at most RetentionBatchCount statements of
+// RetentionBatchSize rows a table, each in its own transaction, and the next
+// run goes on where this one stopped. The space they free is reused in place
+// by later rows. Reports the day rows removed.
 func removeOldProviderTransferRollup(
 	ctx context.Context,
 	now time.Time,
 	settings *ProviderTransferRollupSettings,
 ) (removedDayCount int) {
-	cutoff := startOfUtcDay(now.Add(-settings.Retention))
+	cutoff := providerTransferRetentionCutoff(now, settings)
 	batchSize := max(1, settings.RetentionBatchSize)
 	remove := func(sql string) (removedCount int) {
 		for i := 0; i < settings.RetentionBatchCount; i += 1 {
