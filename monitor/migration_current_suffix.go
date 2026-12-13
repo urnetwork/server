@@ -1230,6 +1230,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Top 200 claim's members without a prefix hash, versioned by its
 		// position
 		[]snMainnetMigrationContract{snFleetAutoPrefixMigrationContract()},
+		// the payout holds' record of their networks' extenders, versioned by
+		// its position
+		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
 	))
 })
 

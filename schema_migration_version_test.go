@@ -65,6 +65,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the provider list's hourly transfer rollup", sql: providerTransferRollupSchemaSql, version: ProviderTransferRollupSchemaMigrationVersion},
 		{name: "the unused provider exit day record dropped", sql: providerEgressExitDayDropSql, version: ProviderEgressExitDayDropMigrationVersion},
 		{name: "Top 200 members without a prefix hash", sql: snFleetAutoPrefixSql, version: SnFleetAutoPrefixMigrationVersion},
+		{name: "the payout holds' extender ids", sql: stPayoutHoldExtenderSchemaSql, version: StPayoutHoldExtenderSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

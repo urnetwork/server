@@ -120,6 +120,12 @@ type DeletedNetworkCleanupSettings struct {
 	// (network_extender_account_deletion.go). The run that must revoke one
 	// without it fails, and leaves the extender for a run that has it.
 	ExtenderRevocationSigner NetworkExtenderRevocationSigner
+	// records, in the transaction that stubs them, the network's extenders
+	// when a payout hold names the network (owner decision 56; controller
+	// st_ledger_v2_payout_hold.go), so the hold still finds their census rows
+	// once the stubs name no network. Nil records nothing. It panics to refuse
+	// the run when it cannot tell whether a hold names the network.
+	KeepHeldExtenders func(ctx context.Context, tx server.PgTx, networkId server.Id, extenderIds []server.Id)
 }
 
 func DefaultDeletedNetworkCleanupSettings() *DeletedNetworkCleanupSettings {

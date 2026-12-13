@@ -169,6 +169,14 @@ func StSyncChain(
 	// boundary, as the users count. Off unless ctf.yml turns it on; it cannot
 	// stop the steps below.
 	scheduleStCtfDataSteps(clientSession, deploymentKey, state)
+	// The payout holds' record of their networks' extenders, every few
+	// minutes, before the steps that may build a held epoch (owner decision
+	// 56); it cannot stop the steps below.
+	server.HandleError(func() {
+		if err := controller.StLedgerV2KeepPayoutHoldExtenders(ctx); err != nil {
+			glog.Infof("[st]v2 the payout holds' extenders were not recorded: %s\n", err)
+		}
+	})
 	scheduleStLedgerV2Steps(clientSession, deploymentKey, state)
 	// Capture the flag's own chains, off unless st.yml turns them on.
 	scheduleStCtfDriverSteps(clientSession, deploymentKey, state)

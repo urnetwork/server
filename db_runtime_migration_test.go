@@ -72,12 +72,15 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
 // which no release reads; and the Top 200 members' prefix hash made nullable,
 // 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
-// the release before is gone. Binaries require the full head 1056.
-// Pinned to this list: whoever appends migration 1057 updates this test, and
+// the release before is gone. The payout holds' record of their networks'
+// extenders follows (owner decision 56, 2026-12-12), 1057
+// (st_payout_hold_extender_schema.go), which the taskworker writes and the
+// ledger build reads. Binaries require the full head 1057.
+// Pinned to this list: whoever appends migration 1058 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1056 || required != 1056 {
-		t.Fatalf("%d migrations require head %d, want 1056 requiring 1056", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1057 || required != 1057 {
+		t.Fatalf("%d migrations require head %d, want 1057 requiring 1057", count, required)
 	}
 }
 

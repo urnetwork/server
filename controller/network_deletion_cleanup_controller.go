@@ -85,10 +85,13 @@ func RemoveDeletedNetworkData(
 // revocations it issues for a deleted network's extenders. Without an
 // extender network or its root key the signer is nil, and a run that must
 // revoke an extender fails and is retried, as the task and `bringyourctl
-// network cleanup-deleted` report.
+// network cleanup-deleted` report. A network a payout hold names has its
+// extenders recorded for the hold before they are stubbed
+// (StPayoutHoldKeepDeletedNetworkExtendersInTx, owner decision 56).
 func DefaultDeletedNetworkCleanupSettings() *model.DeletedNetworkCleanupSettings {
 	settings := model.DefaultDeletedNetworkCleanupSettings()
 	settings.ExtenderRevocationSigner = deletedNetworkExtenderRevocationSigner()
+	settings.KeepHeldExtenders = StPayoutHoldKeepDeletedNetworkExtendersInTx
 	return settings
 }
 

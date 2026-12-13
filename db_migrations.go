@@ -12324,6 +12324,14 @@ var migrations = []any{
 	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
 	// retention does from two days after this migration.
 	newSqlMigration(snFleetAutoPrefixSql),
+
+	// The extender ids each payout hold's network had while the hold named it
+	// (st_payout_hold_extender_schema.go, owner decision 56, 2026-12-12): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked, read or rewritten, and the running
+	// release never reads it. Apply before deploying the taskworker and the
+	// api that use it.
+	newSqlMigration(stPayoutHoldExtenderSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

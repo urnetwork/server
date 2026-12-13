@@ -524,7 +524,11 @@ var deletedNetworkKeptTables = map[string]string{
 	"st_fleet_binding_signature": deletedNetworkKeepSettlement,
 	// the epoch's extender census as captured and published (sn
 	// WHITEPAPER.md §8.6.2), each row's client and coldkey in its blob
-	"st_ledger_v2_extender_census":   deletedNetworkKeepSettlement,
+	"st_ledger_v2_extender_census": deletedNetworkKeepSettlement,
+	// a payout hold's network's extender ids, which hold its census rows once
+	// the deletion stubs the extenders, until 30 days after no hold names the
+	// network (st_payout_hold_extender.go)
+	"st_payout_hold_extender":        deletedNetworkKeepSettlement,
 	"st_payout_leaf":                 deletedNetworkKeepSettlement,
 	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
 	"st_platform_endpoint":           deletedNetworkKeepSettlement,
