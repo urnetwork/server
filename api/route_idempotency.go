@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"time"
 
 	"github.com/urnetwork/server/router"
@@ -519,22 +521,90 @@ func refundCodeIdempotencyPolicy(scope router.IdempotencyScope) func() *router.I
 	}
 }
 
-// withoutRefundCode is a JSON answer without its top-level refund_code; any
-// other body as it is.
+// withoutRefundCode is the answer as its record keeps it: byte for byte the
+// answer, but for the value of each refund_code holding a code, at any depth
+// (the invoice's, and its embedded status's while the invoice is open), which
+// becomes "" in place. A repeat is answered with the first answer's bytes
+// whenever the answer held no code (every invoice made without
+// shows_refund_code, so every older client's), and otherwise with those bytes
+// less the codes: the record never re-encodes the answer, whose key order
+// and empty fields a client may compare. Any other body, or one that does not
+// parse, as it is.
 func withoutRefundCode(body []byte) []byte {
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(body, &fields); err != nil {
+	codes := refundCodeValueSpans(body)
+	if len(codes) == 0 {
 		return body
 	}
-	if _, ok := fields["refund_code"]; !ok {
-		return body
+	recorded := make([]byte, 0, len(body))
+	at := 0
+	for _, code := range codes {
+		recorded = append(recorded, body[at:code[0]]...)
+		recorded = append(recorded, `""`...)
+		at = code[1]
 	}
-	delete(fields, "refund_code")
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return body
+	return append(recorded, body[at:]...)
+}
+
+// The byte spans of the non-empty string values of every refund_code key in a
+// JSON document, in order; none when it does not parse.
+func refundCodeValueSpans(body []byte) (spans [][2]int) {
+	type container struct {
+		object  bool
+		wantKey bool
 	}
-	return encoded
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	stack := []*container{}
+	refundCodeKey := false
+	keyEnd := 0
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return spans
+		}
+		if err != nil {
+			return nil
+		}
+		var top *container
+		if 0 < len(stack) {
+			top = stack[len(stack)-1]
+		}
+		if delim, ok := token.(json.Delim); ok {
+			switch delim {
+			case '{', '[':
+				stack = append(stack, &container{object: delim == '{', wantKey: delim == '{'})
+			case '}', ']':
+				stack = stack[:len(stack)-1]
+				if 0 < len(stack) && stack[len(stack)-1].object {
+					stack[len(stack)-1].wantKey = true
+				}
+			}
+			refundCodeKey = false
+			continue
+		}
+		if top != nil && top.object && top.wantKey {
+			key, _ := token.(string)
+			refundCodeKey = key == "refund_code"
+			keyEnd = int(decoder.InputOffset())
+			top.wantKey = false
+			continue
+		}
+		if code, ok := token.(string); ok && refundCodeKey && code != "" {
+			// the value starts after the key's colon and any space
+			start := keyEnd
+			for start < len(body) && body[start] != '"' {
+				start++
+			}
+			end := int(decoder.InputOffset())
+			if end <= start || len(body) < end {
+				return nil
+			}
+			spans = append(spans, [2]int{start, end})
+		}
+		refundCodeKey = false
+		if top != nil && top.object {
+			top.wantKey = true
+		}
+	}
 }
 
 // The public routes whose handler reads a credential when one is sent
