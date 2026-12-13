@@ -4,7 +4,10 @@ package controller
 // 33 and 6446):
 //
 //   - POST /auth/email-change starts a change: a code to the current email
-//     sign-in and another to the new address;
+//     sign-in and another to the new address. The new address spends the
+//     account's and the caller ip's lookup budgets first
+//     (model/auth_address_lookup.go), and over either is refused rate_limited
+//     before it is read;
 //   - GET /auth/email-change reads the waiting change;
 //   - POST /auth/email-change/confirm takes one or both codes, and completes
 //     the change once both are confirmed, then signs out the account's other
@@ -181,7 +184,7 @@ func authEmailChange(args *AuthEmailChangeArgs, clientSession *session.ClientSes
 	if args != nil {
 		newEmail = args.NewEmail
 	}
-	start, err := model.StartEmailChange(clientSession.Ctx, settings, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, newEmail)
+	start, err := model.StartEmailChange(clientSession, settings, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, newEmail)
 	if err != nil {
 		refusal, err := authEmailChangeRefusal(err)
 		if err != nil {
