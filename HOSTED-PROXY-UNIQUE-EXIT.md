@@ -11,10 +11,10 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 
 ## 1. Problem and goals
 
-**The case.** engageub is a Pro network. Its reply (support item 8205, 2026-11-05 17:29Z):
-- "I need approximately 1,000 unique IP addresses for web scraping"
-- "a significant portion of the generated proxies are duplicates. I created 5,000 proxies to ensure I could obtain 1,000 unique IPs"
-- "My requirement is simply to have access to 1,000 unique IP addresses simultaneously"
+**The case.** A Pro network, network X below. Its reply (support item 8205, 2026-11-05 17:29Z), paraphrased:
+- it needs about 1,000 unique IP addresses for web scraping;
+- many of the proxies it created were duplicates, so it created 5,000 proxies to get 1,000 unique IPs;
+- it needs the 1,000 unique IP addresses at the same time.
 
 **Why a proxy today is not an IP.** A hosted proxy is a full client device:
 - The proxy device applies its stored location and performance profile to an sdk `DeviceLocal` (`proxy/proxy_device.go:1328-1332`).
@@ -22,7 +22,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 - So one proxy spreads its flows over several providers at once.
 - Every proxy of a network draws its exits independently from the same provider pool, so the exits of different proxies overlap.
 
-**Measured, engageub (network `01971732-…`), Main 18:50-18:55Z:**
+**Measured, network X, Main 18:50-18:55Z:**
 
 | Measure | Value |
 |---|---|
@@ -33,7 +33,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 | … distinct connection-address hashes among the rest (12,432) | 546 |
 | … providers behind the single most common hash | 11,745 |
 
-**The most common hash.** In a 20,000-contract sample it carried 6,308 of engageub's providers.
+**The most common hash.** In a 20,000-contract sample it carried 6,308 of network X's providers.
 - That one address has 31,436 connected rows on the connect service, on edge-0 (19,609), edge-1 (11,294), edge-4 (372) and edge-3 (161).
 - All of them connected between 08:27Z and 18:55Z today.
 - None of them is in the current client_reliability block.
@@ -98,7 +98,7 @@ The final names, including additions to this design (`replace_mode`, `state_reas
 
 **Farms.** Providers that share an egress IP produce the same key, so the allocator gives at most one of them to a network. No farm heuristic is needed for correctness.
 
-**Proxy-miner slots** share one connection address but may egress through distinct SOCKS5 upstreams (§1). That makes the connection address the wrong key: 11,745 of engageub's exits shared one. Uniqueness must be keyed on the observed egress, never on `client_address_hash`.
+**Proxy-miner slots** share one connection address but may egress through distinct SOCKS5 upstreams (§1). That makes the connection address the wrong key: 11,745 of network X's exits shared one. Uniqueness must be keyed on the observed egress, never on `client_address_hash`.
 
 **Stronger modes (Design, later, open question Q3):**
 - `unique_exit_scope: "ip"` is the default.
@@ -216,12 +216,12 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 - Pro only.
 - A unique-exit proxy counts against the same caps as any hosted proxy: 1,000 active and 20 a minute.
-- No override is needed. engageub's 1,000 unique IPs fit the Pro cap.
+- No override is needed. Network X's 1,000 unique IPs fit the Pro cap.
 - **Pricing is an open question (Q2):** included in Pro, or a premium tier. Each pinned exit concentrates traffic on one provider, and supply is finite per country (§4).
 
 ## 8. CPU and scale
 
-**Fewer exits per proxy.** A unique-exit proxy holds one exit instead of up to 6 quality exits plus 1-2 speed exits (`connect/ip_remote_multi_client.go:226-239`). For engageub, 1,000 pinned proxies would mean about 1,000 provider window clients and contracts in flight. Today it has 41,213 open contracts across 16,343 providers and 17,324 window clients (§1), so about 40 times fewer.
+**Fewer exits per proxy.** A unique-exit proxy holds one exit instead of up to 6 quality exits plus 1-2 speed exits (`connect/ip_remote_multi_client.go:226-239`). For network X, 1,000 pinned proxies would mean about 1,000 provider window clients and contracts in flight. Today it has 41,213 open contracts across 16,343 providers and 17,324 window clients (§1), so about 40 times fewer.
 
 **Fewer evaluations.** Hosted quality windows build about 48 candidates a second fleet-wide, and each costs a find, a mint, a TLS dial and an evaluation ping (fork CPU1, 11-05). 56% of hosted quality candidates fail their first ping (fork R3, 11-05). A fixed window evaluates one destination.
 
@@ -258,7 +258,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 ## 11. Rollout and tests
 
-**Phase 0 (now, no code): engageub with existing pieces.**
+**Phase 0 (now, no code): network X with existing pieces.**
 1. They remove proxies until they're under the cap (ur.io, or `/network/remove-client`, `connect/api/bringyour.yml:1747`). Existing proxies keep working until removed.
 2. They page `/network/find-providers2` with `specs` (a country `location_id` or `best_available`, `ProviderSpec` at `connect/api/bringyour.yml:12912`), `count` and growing `exclude_client_ids` (`:2786-2800`, `:12928-12975`).
 3. They create one proxy per returned `client_id` with `proxy_config.initial_device_state.location.connect_location_id.client_id`. The create rate is 20 a minute, so 1,000 takes about 50 minutes.
@@ -271,13 +271,13 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 | Proxy | Location | Requests | Distinct exit IPs |
 |---|---|---|---|
-| A | pinned to provider `01a199c3-…` via `connect_location_id.client_id` | 30 of 30 ok, HTTPS and SOCKS5 alternating | 1 (a 67.173.122.0/24 address) |
-| B | pinned to provider `01a15e37-…` | 30 of 30 ok, HTTPS | 1 (a 96.27.49.0/24 address); none shared with A |
-| C | `best_available`, unpinned | 30 of 30 ok, HTTPS | 2 (a 68.106.49.0/24 address, then from request 14 a 76.246.236.0/24 address) |
+| A | pinned to one provider via `connect_location_id.client_id` | 30 of 30 ok, HTTPS and SOCKS5 alternating | 1 (an IPv4 address) |
+| B | pinned to another provider | 30 of 30 ok, HTTPS | 1 (an IPv4 address in another /24 than A's); none shared with A |
+| C | `best_available`, unpinned | 30 of 30 ok, HTTPS | 2 (an IPv4 address, then from request 14 one in another /24) |
 
 - Pinning works for a free network today; `unique_exit` itself will be Pro only (§7).
 - Both pinned proxies held their single exit through the run. The unpinned proxy changed exits mid-run, which is the behavior §1 describes.
-- On this result, the 8205 reply went to engageub at 19:21Z with the phase 0 recipe and notice that a `unique_exit` setting is being built, with no date.
+- On this result, the 8205 reply went to network X at 19:21Z with the phase 0 recipe and notice that a `unique_exit` setting is being built, with no date.
 
 **Phase 1 (server):**
 - the egress-key columns at ingest;
@@ -310,7 +310,7 @@ Tests, deterministic per connect/CODESTYLE.md "Bug fixes" and "Tunables live in 
 | Q5 | Replacement default | `auto`, with a 120 s grace, 6 an hour per proxy, 10% an hour per network. |
 | Q6 | Proxy-miner slots as unique exits | Eligible only once their egress key is stable across at least 2 probes. |
 | Q7 | Scraping policy and per-provider load | A per-pinned-provider bandwidth share of at most half its estimated throughput, plus an acceptable-use update to the terms. |
-| Q8 | Do phase 0 for engageub now? | Yes, after one test proxy confirms the pinned exit is stable. |
+| Q8 | Do phase 0 for network X now? | Yes, after one test proxy confirms the pinned exit is stable. |
 
 ## 13. Implementation (phase 1, built 2026-11-05)
 
