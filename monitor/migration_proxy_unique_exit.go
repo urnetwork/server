@@ -20,6 +20,8 @@ const (
 	proxyExitAssignmentUnreleasedStates = "((state)::text = ANY ((ARRAY['pending'::character varying, 'active'::character varying, 'replacing'::character varying])::text[]))"
 	// state = 'released'
 	proxyExitAssignmentReleasedState = "((state)::text = 'released'::text)"
+	// state = 'replacing'
+	proxyExitAssignmentHeldState = "((state)::text = 'replacing'::text)"
 )
 
 // A network's unreleased assignments (server
@@ -33,6 +35,20 @@ var proxyExitAssignmentNetworkLiveIndexMigrationContract = migrationCatalogValue
 		"unreleased unique-exit assignments by network",
 		migrationFp2Index("proxy_exit_assignment", "proxy_exit_assignment_network_id_live",
 			"network_id", proxyExitAssignmentUnreleasedStates, false))
+})
+
+// A provider's held assignments (server
+// proxyExitAssignmentProviderHeldIndexMigration), which every count of a
+// provider's slots reads for a held strict exit's reserved slot, versioned by
+// its position wherever a merge places it. Built concurrently, so the contract
+// reads it as the index catalog does: present only once valid and ready, with
+// its complete definition and predicate.
+var proxyExitAssignmentProviderHeldIndexMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ProxyExitAssignmentProviderHeldIndexMigrationVersion(),
+		"held unique-exit assignments by provider",
+		migrationFp2Index("proxy_exit_assignment", "proxy_exit_assignment_provider_client_id_held",
+			"provider_client_id", proxyExitAssignmentHeldState, false))
 })
 
 // A unique partial index is pinned by its complete definition: uniqueness
