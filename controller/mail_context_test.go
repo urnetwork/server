@@ -449,9 +449,13 @@ func TestReengagementStepPlacesInTheReadersDay(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, signUp))
 			})
 			lastConnect := now.Add(-31 * 24 * time.Hour)
+			// the episode keeps a US address's outcomes, which the step's
+			// policy reads: with none it is an unknown country's, mailed only
+			// with consent evidence
+			outcomes, tier := model.MailOutcomesForCountry("US")
 			row := &model.NetworkReengagement{
 				NetworkId: networkId, Stream: reengagement.StreamLapsed, StartedAt: now.Add(-time.Hour),
-				LastConnectAt: &lastConnect, NextStep: reengagement.StepR1, NextSendAt: &now,
+				LastConnectAt: &lastConnect, Outcomes: outcomes, PriceTier: tier, NextStep: reengagement.StepR1, NextSendAt: &now,
 			}
 			if !model.StartNetworkReengagement(ctx, row, now.Add(-time.Duration(s.CooldownDays)*24*time.Hour), now) {
 				t.Fatal("episode fixture")
