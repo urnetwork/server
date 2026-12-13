@@ -247,6 +247,28 @@ func (self *pgIdempotencyStore) read(ctx context.Context, recordKey [32]byte) (v
 	return
 }
 
+// The value of the record whatever its time, nil when there is none, read
+// under a row lock (IdempotencyAnswerCommitted): a transaction that holds the
+// row (pgIdempotencyRecordInTx) is waited for until it ends, so the value is
+// what that transaction left, committed or rolled back. The lock ends with the
+// statement.
+func pgIdempotencyReadSettled(ctx context.Context, recordKey [32]byte) (value []byte, err error) {
+	err = pgIdempotencyDb(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(
+			ctx,
+			`SELECT value FROM http_idempotency_record WHERE record_key = $1 FOR SHARE`,
+			recordKey[:],
+		)
+		server.Raise(err)
+		defer rows.Close()
+		for rows.Next() {
+			server.Raise(rows.Scan(&value))
+		}
+		server.Raise(rows.Err())
+	})
+	return
+}
+
 // Replaces the claim claimValue with value in tx, the handler's transaction
 // (IdempotencyRecordInTx), and holds the row until tx ends. False when the
 // claim no longer holds the key. A failed statement raises, which ends tx.
