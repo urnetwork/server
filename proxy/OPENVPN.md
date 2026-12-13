@@ -398,6 +398,12 @@ client's devices (`server/proxy/proxy_client_removed.go:148`).
   would otherwise have served on until the next full sync.
 - **A delivery read before the removal and applied after it** cannot bring the profiles
   back: each removed proxy keeps its view, with no profiles and the removal as its read.
+- **A removal reads only its client's views**, through an index of the views by client
+  (`server/proxy/openvpn_server.go`, `clientViewProxyIds`). Every proxy process hears
+  every removal of the platform, 300 to 500 a second, nearly all of clients it holds
+  nothing of, and a block holds a view of every one of its proxies, OpenVPN or not:
+  about 37,000 on an edge block and 92,000 on crisp and fireside on 2026-12-13. Reading
+  every view for each removal took 38–54% of each block's CPU, with no session anywhere.
 - **The check after a resubscription** also reads the removed flags of the clients the
   bridge holds sessions of (`server/proxy/openvpn_server.go:402`).
 - **A device open that finds the client gone for good** ends the session the same way
