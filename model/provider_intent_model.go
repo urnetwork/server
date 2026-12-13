@@ -305,12 +305,12 @@ type ProviderIntentState struct {
 	// client moves to carries them. A record written by a release without them
 	// reads as none, and that release drops them on its next write.
 	LimitHolds []ProviderIntentLimitHold `json:"limit_holds,omitempty"`
-	// The client's trials in a row, ended by none of a pass, another failure, a
-	// qualification or a new app version, whose every measured URL probe
-	// failed at the DNS step: the run its next wait backs off on
-	// (ProviderIntentSettings). A new attempt carries it. A record written by a
-	// release without it reads as none, and that release drops it on its next
-	// write.
+	// How many of the client's latest trials in a row failed at the DNS step
+	// alone (every measured URL probe did, none passed): the run its next wait
+	// backs off on (ProviderIntentSettings). A pass, a trial that failed at
+	// another step, a qualification and a new app version end the run; a new
+	// attempt carries it. A record written by a release without it reads as
+	// none, and that release drops it on its next write.
 	DnsFailureCount int `json:"dns_failure_count,omitempty"`
 	// the app version of the client's latest intent connection that reported
 	// one, empty when none did
