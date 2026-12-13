@@ -73,7 +73,7 @@ func (s *wireGuardStack) startDNSRequest() *wireGuardDNSRequest {
 func (s *wireGuardStack) startDNSRequestInWindow(window *wireGuardDNSReadiness) *wireGuardDNSRequest {
 	r := &wireGuardDNSRequest{stack: s, window: window}
 	if window != nil {
-		r.windowRequest, r.started = window.begin()
+		r.windowRequest, r.started = window.begin(s.tunnelName())
 	}
 	s.statsLock.Lock()
 	defer s.statsLock.Unlock()
@@ -456,7 +456,7 @@ func (r *wireGuardDNSRequest) freeze() string {
 			packets = append(packets, fmt.Sprintf("{proto=%d bytes=%d icmp=%d/%d quote_shape=%s active_dns_tuple=%s local_envelope=%t closest_active_fields=%s closed_current_tuple=%t prior_request_tuple=%s}", p.protocol, p.bytes, p.icmpType, p.icmpCode, shape, match, p.localEnvelope, dnsTupleAlternatives(p.closestActive), p.closedCurrent, prior))
 		}
 		for {
-			r.text = fmt.Sprintf("WireGuard DNS metadata frozen=true packet_scope=request_window_not_ownership checksums=unchecked generation=unproven provider=unavailable exchanges=%d packet_observed_before_injection=[%s] socket_delivered_candidate{reads=%d with_data=%d bytes=%d read_errors=%d writes=%d written_bytes=%d write_errors=%d} lookup_authoritative{started=%d success=%d not_found=%d deadline=%d canceled=%d error=%d} limited=%t text_limit=%t omitted_packets=%d", r.flowN, strings.Join(packets, ","), r.io[0], r.io[1], r.io[2], r.io[5], r.io[3], r.io[4], r.io[6], r.lookup[0], r.lookup[1], r.lookup[2], r.lookup[3], r.lookup[4], r.lookup[5], r.limited, len(packets) != r.packetN, r.packetN-len(packets))
+			r.text = fmt.Sprintf("%s DNS metadata frozen=true packet_scope=request_window_not_ownership checksums=unchecked generation=unproven provider=unavailable exchanges=%d packet_observed_before_injection=[%s] socket_delivered_candidate{reads=%d with_data=%d bytes=%d read_errors=%d writes=%d written_bytes=%d write_errors=%d} lookup_authoritative{started=%d success=%d not_found=%d deadline=%d canceled=%d error=%d} limited=%t text_limit=%t omitted_packets=%d", r.stack.tunnelName(), r.flowN, strings.Join(packets, ","), r.io[0], r.io[1], r.io[2], r.io[5], r.io[3], r.io[4], r.io[6], r.lookup[0], r.lookup[1], r.lookup[2], r.lookup[3], r.lookup[4], r.lookup[5], r.limited, len(packets) != r.packetN, r.packetN-len(packets))
 			if len(r.text) <= wireGuardDNSTextCap || len(packets) == 0 {
 				break
 			}
