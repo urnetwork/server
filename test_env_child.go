@@ -95,6 +95,16 @@ func validateTestEnvironmentChildResources(
 	})
 }
 
+// The owner token of a lease value. Setup writes the owner as a JSON record
+// since 87245a254 (newTestRedisLeaseOwner), with the token inside it; a bare
+// value is its own token.
+func childRedisLeaseOwnerToken(value string) string {
+	if owner, ok := parseTestRedisLeaseOwner(value); ok {
+		return owner.Token
+	}
+	return value
+}
+
 // Bound the two read-only probes independently of the later admission workload.
 func attestTestEnvironmentChildOwnership(ctx context.Context, child testEnvironmentChildResources) error {
 	ctx, cancel := context.WithTimeout(ctx, testEnvironmentProbeTimeout)
@@ -117,7 +127,7 @@ func checkTestEnvironmentChildOwnership(
 	}
 	want := fmt.Sprintf("%d-%s", child.parentPid, parts[2])
 	lease, err := readLease(ctx, child)
-	if err != nil || lease != want {
+	if err != nil || childRedisLeaseOwnerToken(lease) != want {
 		return errors.New("child Redis lease is not owned by the live parent fixture")
 	}
 	owned, err := readOwner(ctx, child)
