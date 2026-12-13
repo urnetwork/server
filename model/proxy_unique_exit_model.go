@@ -390,7 +390,7 @@ var (
 	}, []string{"state"})
 	proxyUniqueExitSupplyKeys = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "urnetwork_proxy_unique_exit_supply_keys",
-		Help: "Distinct fresh provider egress keys by country: the most unique exits one network could hold there",
+		Help: "Distinct fresh provider egress keys by country, before find-providers2's gates, liveness and the pin cap: an upper bound on the unique exits one network could hold there",
 	}, []string{"country"})
 	proxyUniqueExitAssignmentLifetime = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Name:    "urnetwork_proxy_unique_exit_assignment_lifetime_seconds",
@@ -3853,8 +3853,10 @@ func setUniqueExitSupplyGauge(ctx context.Context, now time.Time, settings *Uniq
 		}
 		proxyUniqueExitSupplySnapshot.Set(float64(server.NowUtc().Unix()))
 	})
-	// the residential lock's supply by class and region
-	// (proxy_exit_class_supply.go), with its own snapshot: a failed read of
-	// either leaves the other's values and time as they were
+	// the residential lock's supply by class and region, and what of it a
+	// locked draw could take now (proxy_exit_class_supply.go), each with its
+	// own snapshot: a failed read of one leaves the others' values and times
+	// as they were
 	setUniqueExitSupplyClassGauge(ctx, now, settings)
+	setUniqueExitResidentialUsableGauge(ctx, now, settings)
 }
