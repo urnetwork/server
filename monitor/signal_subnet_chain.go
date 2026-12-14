@@ -600,8 +600,10 @@ func subnetCoordinatorPolicyValid(policy stabi.STCoordinatorPolicySnapshot) bool
 // The reviewed document must hash to the pinned policy, and every coordinator
 // version under that hash must reproduce the document's windows, claim
 // expiry and binding validity by the validator's own cadence rule: the
-// settlement windows, or the production cadence from its first epoch. Its
-// deposit caps follow the validators' cap rule instead (subnetDepositCapsStop),
+// settlement windows, or the production cadence from its first epoch, whose
+// root commit window may be widened from the document's up to its finalize
+// offset (sn validator/release_cadence.go; owner 2026-12-14: 14,400 blocks).
+// Its deposit caps follow the validators' cap rule instead (subnetDepositCapsStop),
 // which lets the owner raise them for a price. A zero price with its explicit
 // equal-demand action is the owner's reviewed launch state, not a violation.
 func subnetPolicyDocumentReasons(document []byte, deployment SubnetDeploymentIdentity, versions []stabi.STCoordinatorPolicySnapshot, currentEpoch uint64, sheet *pricesheet.Sheet) ([]string, []string, bool) {
@@ -621,7 +623,7 @@ func subnetPolicyDocumentReasons(document []byte, deployment SubnetDeploymentIde
 			continue
 		}
 		settlementMatch := version.EpochBlocks == settlement.EpochBlocks && version.RootCommitWindowBlocks == settlement.RootCommitWindowBlocks && version.FinalizeOffsetBlocks == settlement.FinalizeOffsetBlocks && version.CloseGraceBlocks == settlement.CloseGraceBlocks
-		productionMatch := cadence.EpochBlocks != 0 && version.EffectiveEpoch >= cadence.AfterAcceleratedEpochs && version.EpochBlocks == cadence.EpochBlocks && version.RootCommitWindowBlocks == cadence.RootCommitWindowBlocks && version.FinalizeOffsetBlocks == cadence.FinalizeOffsetBlocks && version.CloseGraceBlocks == cadence.CloseGraceBlocks
+		productionMatch := cadence.EpochBlocks != 0 && version.EffectiveEpoch >= cadence.AfterAcceleratedEpochs && version.EpochBlocks == cadence.EpochBlocks && subnetRootCommitWindowAccepted(cadence, version.RootCommitWindowBlocks) && version.FinalizeOffsetBlocks == cadence.FinalizeOffsetBlocks && version.CloseGraceBlocks == cadence.CloseGraceBlocks
 		if !settlementMatch && !productionMatch {
 			reasons = append(reasons, "policy-windows")
 		}
@@ -636,6 +638,14 @@ func subnetPolicyDocumentReasons(document []byte, deployment SubnetDeploymentIde
 		reasons = append(reasons, fmt.Sprintf("policy-deposit-caps-from-epoch-%d", epoch))
 	}
 	return reasons, nil, policy.IsZeroPrice()
+}
+
+// The validators' root commit window rule for a production version (sn
+// validator/release_cadence.go releaseRootCommitWindowAccepted): at least the
+// document's window, so a version only gives the operator more time, and at
+// most its finalize offset, the coordinator's own bound.
+func subnetRootCommitWindowAccepted(cadence protocol.CadenceSnapshot, window uint64) bool {
+	return cadence.RootCommitWindowBlocks != 0 && cadence.RootCommitWindowBlocks <= window && window <= cadence.FinalizeOffsetBlocks
 }
 
 // The validators' deposit cap rule, judged for each version under the pinned hash in

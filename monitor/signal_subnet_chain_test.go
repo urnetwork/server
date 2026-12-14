@@ -513,6 +513,36 @@ func TestSubnetChainPolicyScheduleViolations(t *testing.T) {
 	}
 }
 
+// The owner's wider root commit window (2026-12-14: 14,400 blocks from a later
+// epoch, under the same hash) is a version validators accept, so it raises
+// nothing; a window below the document's 1,200 blocks or past its 14,400-block
+// finalize offset still pages policy-windows. Before the validators' rule
+// widened, every window but 1,200 paged.
+func TestSubnetChainPolicyWidenedRootWindow(t *testing.T) {
+	for _, test := range []struct {
+		window uint64
+		pages  bool
+	}{
+		{window: 14_400}, {window: 7_200}, {window: 1_199, pages: true}, {window: 14_401, pages: true},
+	} {
+		world := newSubnetWorld(t)
+		next := world.policyVersions[1]
+		next.EffectiveEpoch = 5
+		next.EffectiveBlock = world.policyVersions[1].EffectiveBlock + 4*world.policyVersions[1].EpochBlocks
+		next.RootCommitWindowBlocks = test.window
+		world.policyVersions = append(world.policyVersions, next)
+		alerts := runSubnetWorld(t, NewSubnetChainSignal(), world.signalSettings())
+		if !test.pages {
+			requireNoSubnetAlerts(t, alerts)
+			continue
+		}
+		alert := requireSubnetAlert(t, alerts, subnetPolicyScheduleClass, "subnet-chain/policy", "", SeverityPage)
+		if !strings.Contains(alert.Observed, "policy-windows") {
+			t.Fatalf("a %d-block window: policy finding = %s", test.window, alert.Observed)
+		}
+	}
+}
+
 // The reviewed zero-price launch policy is healthy, and an unreviewed future
 // version warns without paging.
 func TestSubnetChainPolicyScheduledUnreviewedWarns(t *testing.T) {
