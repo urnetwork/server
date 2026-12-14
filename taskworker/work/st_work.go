@@ -120,6 +120,10 @@ func StSyncChain(
 		glog.Infof("[st]sync chain state failed: %s\n", err)
 		return &StSyncChainResult{}, nil
 	}
+	// What each epoch step has recorded, for the alerts on a step that is
+	// late, failing or missed (controller/st_publish_step_metrics.go). It cannot
+	// stop the steps below.
+	controller.StPublishStepMetrics(ctx, state)
 
 	if _, err := controller.StSyncChainEvents(ctx, state.HeadBlock); err != nil {
 		glog.Infof("[st]sync chain events failed: %s\n", err)
