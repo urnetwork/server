@@ -1,0 +1,967 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userTeamIdpDomain       = "team2.example"
+	userTeamIdpStaffDomain  = "staff.team2.example"
+	userTeamIdpCallbackPath = "/auth/sso/callback"
+	userTeamScimUserSchema  = "urn:ietf:params:scim:schemas:core:2.0:User"
+	userTeamScimGroupSchema = "urn:ietf:params:scim:schemas:core:2.0:Group"
+	userTeamScimPatchSchema = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+)
+
+// TEAM-2 pairs the public IdP and SCIM routes with the team's signed log.
+// Group updates queue for review, and Ana applies the corresponding role by signing it.
+func TestE2eUserTeam2HostedIdpLifecycle(t *testing.T) {
+	runUserTeam2HostedIdpLifecycle(t, false, nil)
+}
+
+// Riley enrolls from the renamed subject's real OIDC session. The reviewed
+// group move gives that same enrolled device a signed Auditor read.
+func TestE2eUserTeam2(t *testing.T) {
+	runUserTeam2HostedIdpLifecycle(t, true, newUserTeam2StockRun(t))
+}
+
+const (
+	userTeam2SignedRole    = "after the signed Auditor role"
+	userTeam2SignedRemoval = "after the signed SCIM removal"
+	userTeam2ScimRotation  = "after SCIM bearer rotation"
+)
+
+type userTeam2StockRun struct {
+	checkpoint  string
+	cuts        int
+	storeFaults atomic.Int64
+	completed   bool
+}
+
+func newUserTeam2StockRun(t *testing.T) *userTeam2StockRun {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaosMode, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !variantSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || variant != "hosted" || (chaosMode != "0" && chaosMode != "1") ||
+		err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatal("TEAM-2 scheduling requires the hosted stack variant, an explicit chaos mode and a canonical decimal seed")
+	}
+	run := &userTeam2StockRun{}
+	chaos := chaosMode == "1"
+	wantCuts := 0
+	if chaos {
+		checkpoints := [...]string{userTeam2SignedRole, userTeam2SignedRemoval, userTeam2ScimRotation}
+		run.checkpoint = checkpoints[seed%uint64(len(checkpoints))]
+		wantCuts = 1
+	}
+	t.Cleanup(func() {
+		if t.Failed() || t.Skipped() {
+			return
+		}
+		if extra := run.storeFaults.Load(); !run.completed || run.cuts != wantCuts || extra != 0 {
+			t.Fatalf("TEAM-2 completed=%t, verified EVS outages=%d (want %d), store faults=%d", run.completed, run.cuts, wantCuts, extra)
+		}
+		t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"TEAM-2","leg":%q,"variant":%q,"seed":%q,"chaos":%t,"faults":%d}`, leg, variant, seedText, chaos, run.cuts)
+	})
+	return run
+}
+
+func runUserTeam2HostedIdpLifecycle(t *testing.T, auditorRead bool, stock *userTeam2StockRun) {
+	t.Setenv("WARP_DOMAIN", userTeamIdpDomain)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		settings.T3.Domain = userTeamIdpDomain
+		settings.T3.Sidecar.ApiOrigin = "https://api." + userTeamIdpDomain
+		settings.T3.Sidecar.AuthOrigin = "https://auth." + userTeamIdpDomain
+		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + userTeamIdpDomain
+		world := NewWorld(t, settings)
+		defer world.Close()
+		if stock != nil {
+			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) { stock.storeFaults.Add(1) })
+		}
+		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+
+		teamSettings := DefaultWorldTeamSettings()
+		teamSettings.Name = "ana"
+		teamSettings.OwnerDeviceCount = 1
+		teamSettings.Tags = nil
+		teamSettings.SidecarLimits["config_bases_per_min"] = 60
+		team, err := world.AddTeamNetwork(ctx, teamSettings)
+		if err != nil {
+			world.FailProgress(t, "open Ana's team", err, nil)
+		}
+		ana := team.Owner.Devices()[0]
+		oidc := newUserTeamIdp(t, world)
+		oidc.connectProvider(ctx, t, team)
+		// The current API exposes the IdP but has no setter for the SSO-required
+		// preference. Set only this fixture team's preference before its sign-ins.
+		server.Tx(ctx, func(tx server.PgTx) {
+			result := server.RaisePgResult(tx.Exec(ctx, "UPDATE network_team SET sso_required=true WHERE network_id=$1", team.NetworkId))
+			if result.RowsAffected() != 1 {
+				t.Fatal("the fixture's SSO preference did not name exactly one team")
+			}
+		})
+
+		dee, err := world.NewPerson(ctx, "dee")
+		if err != nil {
+			t.Fatal(err)
+		}
+		riley, err := world.NewPerson(ctx, "riley")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ed, err := world.NewPerson(ctx, "ed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, user := range []*computetest.FakeOauthUserArgs{
+			{Name: "dee", Subject: "synthetic-dee-subject", Email: dee.Email},
+			{Name: "different-subject", Subject: "synthetic-unlinked-subject", Email: dee.Email},
+			{Name: "riley", Subject: "synthetic-riley-subject", Email: riley.Email},
+			{Name: "riley-renamed", Subject: "synthetic-riley-subject", Email: "riley-renamed@" + userTeamIdpStaffDomain},
+			{Name: "ed", Subject: "synthetic-ed-subject", Email: ed.Email},
+		} {
+			if err := oidc.issuer.AddUser(user); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		scim := newUserTeamScim(t, ctx, world, team)
+		var provisioned userTeamScimResource
+		scim.call(t, ctx, http.MethodPost, "/Users", map[string]any{
+			"schemas": []string{userTeamScimUserSchema}, "userName": dee.Email,
+			"externalId": "synthetic-dee-directory-id", "active": true,
+		}, http.StatusCreated, &provisioned)
+		queued := scim.changes(t, ctx)
+		if provisioned.Id == "" || !slices.ContainsFunc(queued, func(change *model.NetworkScimChange) bool {
+			return change.ChangeId.String() == provisioned.Id && change.Kind == model.NetworkScimChangeKindUserCreate && change.MemberId == nil
+		}) || model.GetNetworkMemberOfUser(ctx, team.NetworkId, dee.UserId) != nil {
+			t.Fatal("SCIM provisioning did not leave Dee's invitation waiting for Ana")
+		}
+
+		unlinked := oidc.signIn(t, ctx, "different-subject", "")
+		if unlinked.Error == nil || unlinked.Error.Message != model.ErrNetworkSsoLinkRequired.Error() {
+			t.Fatalf("the unmatched IdP subject did not require linking: %v", unlinked.Error)
+		}
+		if unlinked.Linked || unlinked.Pending || unlinked.ByJwt != "" || model.GetNetworkMemberOfUser(ctx, team.NetworkId, dee.UserId) != nil {
+			t.Fatal("the matching email without a linked subject established a Team identity")
+		}
+
+		oidc.assertPending(t, ctx, team, ana, dee)
+		rileyMember, rileyInvite := oidc.admitInvite(t, ctx, team, ana, riley)
+		reauthStart := server.NowUtc()
+		next := oidc.signIn(t, ctx, "riley-renamed", "")
+		reauthEnd := server.NowUtc()
+		oidc.assertCredential(t, ctx, team, rileyMember, next)
+		if member := model.GetNetworkMemberOfUser(ctx, team.NetworkId, riley.UserId); next.Linked || member == nil || member.MemberId != server.Id(rileyMember.MemberId) {
+			t.Fatal("the provider's renamed email changed Riley's durable subject or team membership")
+		}
+		var passwordSwitch controller.NetworkSwitchResult
+		userTeamIdpApi(t, ctx, world, http.MethodPost, "/auth/network-switch", riley.PersonalRoot,
+			&controller.NetworkSwitchArgs{NetworkId: team.NetworkId}, http.StatusOK, &passwordSwitch)
+		if passwordSwitch.ByJwt != "" || passwordSwitch.Error == nil ||
+			passwordSwitch.Error.Message != model.ErrNetworkSsoRequired.Error() {
+			t.Fatal("Riley's personal session switched into a team that requires its own IdP")
+		}
+		if auditorRead {
+			rileyMember.Root = "Bearer " + next.ByJwt
+			requireUserTeam2Account(t, ctx, world, rileyMember.Root, riley.UserId)
+		}
+		rileyDevice := userTeamIdpAdmitDevice(t, ctx, team, rileyMember, rileyInvite)
+		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+			t.Fatal("Riley's admitted device did not verify the original signed role")
+		}
+		var audit *userTeam2AuditFile
+		var auditorRepo *sidecar.EvsRepo
+		if auditorRead {
+			verifyUserTeam2Invitation(t, team, ana, rileyDevice, rileyMember, rileyInvite)
+			audit = newUserTeam2AuditFile(ctx, t, team, ana)
+		}
+		scim.moveToAudit(t, ctx, rileyMember.MemberId)
+		if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, riley.UserId); held == nil || held.Role != model.NetworkMemberRoleMember {
+			t.Fatal("a provider group update changed Riley's role without a signature")
+		}
+		if auditorRead {
+			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_MEMBER, false)
+			t.Log("Riley's OIDC-enrolled device could deposit Team records while the provider's group move awaited a signature.")
+		}
+		rileyMember.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
+		rolePin, err := team.AdmitMember(ctx, ana, rileyMember)
+		if err != nil {
+			t.Fatalf("Ana signs the role for Riley's reviewed group change: %v", err)
+		}
+		if err := team.AwaitServerRole(ctx, rileyMember, model.NetworkMemberRoleAuditor); err != nil {
+			t.Fatal(err)
+		}
+		if row := rileyDevice.Follower().VerifiedState().Member(rileyMember.MemberId); row.GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+			t.Fatal("Riley's device did not verify the signed auditor role")
+		}
+		if auditorRead {
+			for _, verifier := range []*sidecart3.T3Device{ana, rileyDevice} {
+				state := verifier.Follower().VerifiedState()
+				if !state.OnChain(rolePin) || state.Member(rileyMember.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_AUDITOR {
+					t.Fatal("the owner and the enrolled device did not verify the same signed Auditor role")
+				}
+			}
+			reauthStart = server.NowUtc()
+			renewed := oidc.signIn(t, ctx, "riley-renamed", "")
+			reauthEnd = server.NowUtc()
+			oidc.assertCredential(t, ctx, team, rileyMember, renewed)
+			if renewed.Linked {
+				t.Fatal("the reviewed Auditor signed in as a newly linked identity")
+			}
+			requireUserTeam2Account(t, ctx, world, "Bearer "+renewed.ByJwt, riley.UserId)
+			audit.checkAccess(ctx, t, world, rileyDevice, rileyMember, bridge.MemberRole_MEMBER_ROLE_AUDITOR, true)
+			auditorRepo = audit.reader(ctx, t, rileyDevice)
+			audit.read(ctx, t, auditorRepo)
+			t.Log("The same enrolled device acquired Auditor read scope and opened Ana's exact signed Team record sample.")
+			stock.checkEvs(ctx, t, world, userTeam2SignedRole, audit, auditorRepo)
+		}
+
+		edMember, edInvite := oidc.admitInvite(t, ctx, team, ana, ed)
+		edDevice := userTeamIdpAdmitDevice(t, ctx, team, edMember, edInvite)
+		edIdentity := edDevice.Sidecar().Identity()
+		var account controller.GetNetworkUserResult
+		userTeamIdpApi(t, ctx, world, http.MethodGet, "/network/user", edMember.Root, nil, http.StatusOK, &account)
+		if account.Error != nil || account.NetworkUser == nil || account.NetworkUser.UserId != ed.UserId {
+			t.Fatal("Ed's live Team credential did not reach his account")
+		}
+		repo, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_GENERAL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repoId := repo.RepoId()
+		if _, err := team.Grant(ctx, ana, repoId, edMember.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_READER); err != nil {
+			t.Fatal(err)
+		}
+		const path = "staff/readme.txt"
+		const body = "synthetic team handbook"
+		if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := worldKeysAwaitGeneration(ctx, edDevice, repoId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatal(err)
+		}
+		evs, err := edDevice.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		edRepo := evs.Repo(repoId)
+		var read bytes.Buffer
+		if _, err := edRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &read); err != nil || read.String() != body {
+			t.Fatalf("Ed's authorized device could not read the team handbook: %v", err)
+		}
+
+		// Ana designates her device in the real signed config head. The normal
+		// SCIM signer then consumes the route's removal queue.
+		userTeamIdpDesignateSigner(t, ctx, team, ana)
+		scim.call(t, ctx, http.MethodDelete, "/Users/"+edMember.MemberId.String(), nil, http.StatusNoContent, nil)
+		// The Team role gate refuses the once-valid member credential with 403.
+		userTeamIdpApi(t, ctx, world, http.MethodGet, "/network/user", edMember.Root, nil, http.StatusForbidden, nil)
+		if model.GetNetworkMember(ctx, server.Id(edMember.MemberId)) != nil ||
+			model.GetNetworkClient(ctx, server.Id(edIdentity.ClientId)) != nil {
+			t.Fatal("SCIM deletion did not immediately remove Ed's membership and active client")
+		}
+		if !slices.ContainsFunc(scim.changes(t, ctx), func(change *model.NetworkScimChange) bool {
+			return change.Kind == model.NetworkScimChangeKindMemberRevoke &&
+				change.MemberId != nil && *change.MemberId == server.Id(edMember.MemberId)
+		}) {
+			t.Fatal("SCIM deletion did not queue Ed's signed removal")
+		}
+		team.Retire(edDevice)
+		signSettings := sidecar.DefaultConfigScimSignerSettings()
+		signSettings.PollInterval = 0
+		source := ana.Sidecar().NewScimChangeSource(signSettings)
+		signer := sidecar.NewConfigScimSigner(ctx, ana.Sidecar(), source, signSettings)
+		defer signer.Close()
+		pass, err := signer.Pass(ctx)
+		if err != nil || pass == nil || !pass.Designated || !slices.Equal(pass.Signed, []sidecar.Id{edMember.MemberId}) {
+			t.Fatalf("the assigned SCIM signer did not sign Ed's queued removal: %v", err)
+		}
+		log := ana.Follower().Client()
+		if err := log.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tip := log.Pin().GetVersion()
+		if err := team.Sync(ctx, tip); err != nil {
+			t.Fatal(err)
+		}
+		state := rileyDevice.Follower().VerifiedState()
+		if state.Member(edMember.MemberId) != nil || state.SidecarRow(edIdentity.SidecarId).GetRevokedAt() == 0 {
+			t.Fatal("Riley's independent follower did not verify Ed's signed device revocation")
+		}
+		if pending, err := source.ScimMemberRevokes(ctx); err != nil || len(pending) != 0 {
+			t.Fatalf("Ed's signed removal remained in the signer's queue: %v", err)
+		}
+		if _, err := edRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard); err == nil {
+			t.Fatal("Ed's revoked device read the handbook again")
+		}
+		stock.checkEvs(ctx, t, world, userTeam2SignedRemoval, audit, auditorRepo)
+
+		retired := scim.bearer
+		scim = newUserTeamScim(t, ctx, world, team)
+		if retired == scim.bearer {
+			t.Fatal("SCIM bearer rotation reused the old credential")
+		}
+		userTeamIdpApi(t, ctx, world, http.MethodGet, scim.path+"/Users", retired, nil, http.StatusUnauthorized, nil)
+		scim.call(t, ctx, http.MethodGet, "/Users", nil, http.StatusOK, nil)
+		userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/scim-token", team.Owner.Root,
+			&model.NetworkScimTokenArgs{Remove: true}, http.StatusOK, nil)
+		scim.call(t, ctx, http.MethodGet, "/Users", nil, http.StatusUnauthorized, nil)
+		row := model.GetNetworkMember(ctx, server.Id(rileyMember.MemberId))
+		const reauthWindow = 7 * 24 * time.Hour
+		if row == nil || row.ReauthDeadline == nil || row.ReauthDeadline.Before(reauthStart.Add(reauthWindow)) ||
+			row.ReauthDeadline.After(reauthEnd.Add(reauthWindow)) {
+			t.Fatal("Riley's IdP sign-in did not set the seven-day reauthentication window")
+		}
+		expiry := *row.ReauthDeadline
+		if model.ResolveNetworkSignIn(ctx, riley.UserId, team.NetworkId, expiry.Add(-time.Second)) == nil ||
+			model.ResolveNetworkSignIn(ctx, riley.UserId, team.NetworkId, expiry) != nil {
+			t.Fatal("the real sign-in lookup did not cut off Riley at the deadline with SCIM disabled")
+		}
+		t.Log("Verified the IdP subject, signed admission and role, SCIM denial and signed removal, bearer rotation, and reauthentication cutoff.")
+		stock.checkEvs(ctx, t, world, userTeam2ScimRotation, audit, auditorRepo)
+		if stock != nil {
+			if world.Block(WorldBlockEvs).RunCount() != 1+stock.cuts || world.Block(WorldBlockGkm).RunCount() != 1 {
+				t.Fatal("the hosted block run counts do not match the verified EVS outage count")
+			}
+			stock.completed = true
+		}
+	})
+}
+
+func requireUserTeam2Account(t testing.TB, ctx context.Context, world *World, credential string, userId server.Id) {
+	t.Helper()
+	var account controller.GetNetworkUserResult
+	userTeamIdpApi(t, ctx, world, http.MethodGet, "/network/user", credential, nil, http.StatusOK, &account)
+	if account.Error != nil || account.NetworkUser == nil || account.NetworkUser.UserId != userId {
+		t.Fatal("the fresh Team IdP session did not reach the linked user's account")
+	}
+}
+
+func verifyUserTeam2Invitation(t testing.TB, team *WorldTeam, owner, joined *sidecart3.T3Device, member *WorldTeamMember, invite *WorldTeamInvite) {
+	t.Helper()
+	identity := joined.Sidecar().Identity()
+	ownerIdentity := owner.Sidecar().Identity()
+	fragment := invite.invite.Fragment()
+	anchor, err := joined.Sidecar().Anchor()
+	if err != nil || anchor == nil || identity == nil || ownerIdentity == nil || identity.NetworkId != sidecar.Id(team.NetworkId) ||
+		identity.SidecarId == ownerIdentity.SidecarId || joined.MemberId != member.MemberId ||
+		fragment.InviterSidecarId != ownerIdentity.SidecarId ||
+		!bytes.Equal(fragment.InviterIdentityPublicKey, ownerIdentity.IdentityPublicKey) ||
+		!bytes.Equal(anchor.GenesisSha256, fragment.GenesisSha256) {
+		t.Fatal("the invited device did not verify the issuing Owner and Team genesis")
+	}
+	ownerConfig := owner.Follower().Client()
+	ownerRow := ownerConfig.State().SidecarRow(identity.SidecarId)
+	chain, ok := ownerConfig.ChainAt(ownerRow.GetAdmittedAt())
+	if !ok || ownerRow.GetAdmittedAt() <= fragment.PinVersion || len(ownerRow.GetAdmissionSha256()) != sha256.Size {
+		t.Fatal("the Owner did not verify an admission after the invitation")
+	}
+	admission := &bridge.AuthPin{Version: ownerRow.GetAdmittedAt(), Chain: chain}
+	state := joined.Follower().VerifiedState()
+	row := state.SidecarRow(identity.SidecarId)
+	signers := row.GetAdmissionSigners()
+	acl, err := state.Acl()
+	if err != nil || !state.OnChain(admission) || !state.OnChain(fragment.Pin()) ||
+		len(signers) != 1 || !bytes.Equal(signers[0], ownerIdentity.SidecarId.Bytes()) ||
+		row.GetAdmittedAt() != admission.GetVersion() || !bytes.Equal(row.GetAdmissionSha256(), ownerRow.GetAdmissionSha256()) ||
+		!bytes.Equal(row.GetMemberId(), member.MemberId.Bytes()) || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+		row.GetRevokedAt() != 0 || row.GetCapabilities() != uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) ||
+		!acl.ConsentedFor(identity.SidecarId, member.MemberId) {
+		t.Fatal("the joined device did not verify its Owner-signed, consented first admission")
+	}
+}
+
+const userTeam2AuditPath = "audit/onboarding.txt"
+const userTeam2AuditBody = "Synthetic Team audit sample written before the group review."
+
+type userTeam2AuditFile struct {
+	repoId     sidecar.Id
+	ownerId    sidecar.Id
+	generation uint64
+	written    *sidecar.EvsWriteResult
+}
+
+// The audit file is present before the provider moves the member. Only Ana
+// gets an explicit repo grant. Riley gains read through the Auditor role.
+func newUserTeam2AuditFile(ctx context.Context, t testing.TB, team *WorldTeam, ana *sidecart3.T3Device) *userTeam2AuditFile {
+	t.Helper()
+	repo, err := team.CreateRepo(ctx, ana, protocol.RepoKind_REPO_KIND_TEAM_RECORD)
+	if err != nil {
+		t.Fatalf("create the Team audit repo: %v", err)
+	}
+	repoId := repo.RepoId()
+	if _, err := team.Grant(ctx, ana, repoId, team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		t.Fatalf("grant Ana the Team record's writer scope: %v", err)
+	}
+	key, err := worldKeysAwaitGeneration(ctx, ana, repoId, 1, defaultWorldKeysSettings())
+	if err != nil {
+		t.Fatalf("Ana did not get the Team record key: %v", err)
+	}
+	written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
+		Path: userTeam2AuditPath, Content: strings.NewReader(userTeam2AuditBody), Size: int64(len(userTeam2AuditBody)),
+	})
+	if err != nil || written == nil || written.PushId == (sidecar.Id{}) {
+		t.Fatalf("Ana could not write the Team audit sample: %v", err)
+	}
+	return &userTeam2AuditFile{repoId: repoId, ownerId: ana.Sidecar().Identity().SidecarId, generation: key.Generation(), written: written}
+}
+
+// Check both repo audiences against the live scope exchange. The config
+// scope in the same request makes refusal of the audit scope unambiguous.
+func (self *userTeam2AuditFile) checkAccess(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device,
+	member *WorldTeamMember, role bridge.MemberRole, read bool,
+) {
+	t.Helper()
+	state := device.Follower().VerifiedState()
+	if state.Member(member.MemberId).GetRole() != role {
+		t.Fatalf("the device's signed membership does not hold role %s", role)
+	}
+	acl, err := state.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configRepoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
+	if err != nil || configRepoId == self.repoId {
+		t.Fatal("the audit witness has no separate Team config control repo")
+	}
+	core := device.Sidecar()
+	subject := sidecar.AclSidecarSubject(core.Identity().SidecarId)
+	controlScope := "repo:" + configRepoId.String() + ":r"
+	auditScope := "repo:" + self.repoId.String() + ":r"
+	for _, service := range []struct {
+		block    string
+		audience sidecar.AclTokenAudience
+	}{
+		{block: WorldBlockEvs, audience: sidecar.AclTokenAudienceEvs},
+		{block: WorldBlockGkm, audience: sidecar.AclTokenAudienceGkm},
+	} {
+		access := acl.EvsAccess(subject, self.repoId, service.audience, server.NowUtc())
+		if !access.Rights.Has(sidecar.AclEvsDeposit) || access.Rights.Has(sidecar.AclEvsRead) != read ||
+			access.Rights.Has(sidecar.AclEvsWrite) || access.Rights.Has(sidecar.AclEvsAdmin) {
+			t.Fatalf("signed %s scope for role %s did not match the Team record policy", service.block, role)
+		}
+		awaitUserTeam2AuditScope(ctx, t, core, world.T3().Api().ServiceOrigin(service.block), controlScope, auditScope, read)
+	}
+	if !read && core.GkmHeldKey(self.repoId, self.generation) != nil {
+		t.Fatal("Riley's deposit-only device held Ana's living Team record key")
+	}
+}
+
+func awaitUserTeam2AuditScope(ctx context.Context, t testing.TB, core *sidecar.Sidecar, origin, controlScope, auditScope string, read bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	scopes := []string{controlScope, auditScope}
+	core.ForgetServiceToken(origin, scopes)
+	poll := time.NewTicker(100 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		token, granted, err := core.GrantedServiceToken(ctx, origin, scopes)
+		if err != nil || token == "" || !slices.Contains(granted, controlScope) {
+			t.Fatalf("the Team scope exchange did not grant its config control (error type %T)", err)
+		}
+		if slices.Contains(granted, auditScope) == read {
+			return
+		}
+		if !read {
+			t.Fatal("the scope exchange granted Team audit reads before Ana signed the new role")
+		}
+		// The live projection can take a short time to apply the verified role.
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the signed Auditor role did not reach the Team scope exchange: %v", ctx.Err())
+		case <-poll.C:
+		}
+	}
+}
+
+func (self *userTeam2AuditFile) reader(ctx context.Context, t testing.TB, device *sidecart3.T3Device) *sidecar.EvsRepo {
+	t.Helper()
+	if _, err := worldKeysAwaitGeneration(ctx, device, self.repoId, self.generation, defaultWorldKeysSettings()); err != nil {
+		t.Fatalf("Riley's Auditor device did not get the Team record key: %v", err)
+	}
+	evs, err := device.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evs.Repo(self.repoId)
+}
+
+func (self *userTeam2AuditFile) readVersion(ctx context.Context, repo *sidecar.EvsRepo) (*sidecar.EvsFileInfo, string, error) {
+	var body bytes.Buffer
+	file, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{
+		Path: userTeam2AuditPath, Version: self.written.PathVersion, Fresh: true,
+	}, &body)
+	return file, body.String(), err
+}
+
+func (self *userTeam2AuditFile) read(ctx context.Context, t testing.TB, repo *sidecar.EvsRepo) *sidecar.EvsFileInfo {
+	t.Helper()
+	file, body, err := self.readVersion(ctx, repo)
+	if err != nil || file == nil || file.Path != userTeam2AuditPath || file.Version != self.written.PathVersion ||
+		file.CommitVersion != self.written.Version || file.PushId != self.written.PushId || file.SignerSidecarId != self.ownerId ||
+		body != userTeam2AuditBody {
+		t.Fatalf("the Auditor could not read and verify Ana's exact Team record sample: %v", err)
+	}
+	return file
+}
+
+func (run *userTeam2StockRun) checkEvs(ctx context.Context, t testing.TB, world *World, checkpoint string,
+	audit *userTeam2AuditFile, repo *sidecar.EvsRepo,
+) {
+	t.Helper()
+	if run == nil || run.checkpoint != checkpoint {
+		return
+	}
+	if run.cuts != 0 {
+		t.Fatal("the scheduled TEAM-2 checkpoint already verified an EVS outage")
+	}
+	before := audit.read(ctx, t, repo)
+	block := world.Block(WorldBlockEvs)
+	runs := block.RunCount()
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop the private hosted EVS %s: %v", checkpoint, err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	file, body, err := audit.readVersion(readCtx, repo)
+	cancel()
+	unavailable, ok := sidecar.EvsErrorOf(err)
+	if file != nil || body != "" || !ok || unavailable.Status != http.StatusServiceUnavailable || !unavailable.RefusesNothing() {
+		t.Fatalf("Riley's Auditor device did not observe a retryable EVS HTTP 503 with no file or bytes %s: %v", checkpoint, err)
+	}
+	if _, serving := block.Status(); serving || block.RunCount() != runs {
+		t.Fatalf("the private EVS did not stay stopped until Riley witnessed its outage %s", checkpoint)
+	}
+	t.Logf("TEAM-2 Riley's Auditor device observed a retryable EVS HTTP 503 with no file or bytes %s", checkpoint)
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the private hosted EVS %s: %v", checkpoint, err)
+	}
+	if block.RunCount() != runs+1 {
+		t.Fatalf("the private EVS did not start exactly one new run %s", checkpoint)
+	}
+	after := audit.read(ctx, t, repo)
+	if before.RefId == (sidecar.Id{}) || after.RefId != before.RefId {
+		t.Fatalf("Riley's Auditor device recovered a different signed ref %s", checkpoint)
+	}
+	run.cuts++
+	t.Logf("TEAM-2 Riley's Auditor device recovered the exact signed Team record %s at path version %d, commit %d, ref %s, push %s and signer %s %s",
+		after.Path, after.Version, after.CommitVersion, after.RefId, after.PushId, after.SignerSidecarId, checkpoint)
+}
+
+type userTeamIdp struct {
+	world          *World
+	issuer         *computetest.FakeOauthIssuer
+	secret         string
+	discoveryEmail string
+}
+
+func newUserTeamIdp(t testing.TB, world *World) *userTeamIdp {
+	t.Helper()
+	return newUserTeamIdpForAddress(t, world, "idp."+userTeamIdpDomain, "staff-lookup@"+userTeamIdpStaffDomain)
+}
+
+func newUserTeamIdpForAddress(t testing.TB, world *World, issuerHost, discoveryEmail string) *userTeamIdp {
+	t.Helper()
+	issuer, err := computetest.NewFakeOauthIssuer(&computetest.FakeOauthIssuerArgs{
+		Mode: computetest.FakeOauthIssuerStrict, Host: issuerHost, Realm: "staff", Clock: sidecar.RealClock{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(issuer.Close)
+	secret := "synthetic-" + server.NewId().String()
+	if err := issuer.AddClient(&computetest.FakeOauthClientArgs{
+		Id: "synthetic-team-client", Platform: computetest.FakeOauthPlatformAny, Secret: secret,
+		RedirectUris: []string{world.apiOrigin() + userTeamIdpCallbackPath},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	transport := issuer.HttpClient().Transport.(*http.Transport).Clone()
+	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil || host != issuerHost || port != "443" {
+			return nil, errors.New("the private IdP transport only reaches its fixture")
+		}
+		conn, err := issuer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		secured := tls.Client(conn, &tls.Config{ServerName: host, RootCAs: issuer.RootCAs(), MinVersion: tls.VersionTLS12})
+		if err := secured.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return secured, nil
+	}
+	settings := controller.DefaultHttpNetworkOidcClientSettings()
+	settings.Transport = transport
+	controller.SetNetworkOidcClient(controller.NewHttpNetworkOidcClient(settings))
+	t.Cleanup(func() { controller.SetNetworkOidcClient(nil) })
+	secretKey := make([]byte, 32)
+	if _, err := rand.Read(secretKey); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(model.Testing_SetNetworkIdpSecretKey(secretKey))
+	return &userTeamIdp{world: world, issuer: issuer, secret: secret, discoveryEmail: discoveryEmail}
+}
+
+// DNS proof is supplied by this fixture's domain owner. Production does the verification.
+type userTeamIdpTxt struct {
+	name, value string
+}
+
+func (self userTeamIdpTxt) LookupTxt(_ context.Context, name string) ([]string, error) {
+	if strings.TrimSuffix(name, ".") != self.name {
+		return nil, errors.New("the fixture owns only its team's DNS proof")
+	}
+	return []string{self.value}, nil
+}
+
+func (self *userTeamIdp) registerProvider(ctx context.Context, t testing.TB, team *WorldTeam) {
+	t.Helper()
+	var created model.CreateNetworkIdpResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/idp", team.Owner.Root, &model.CreateNetworkIdpArgs{
+		Issuer: self.issuer.Issuer(), ClientId: "synthetic-team-client", ClientAuth: model.NetworkIdpClientAuthClientSecret, ClientSecret: self.secret,
+	}, http.StatusOK, &created)
+	if created.Error != nil || created.IdpId == nil {
+		t.Fatalf("the Owner's IdP registration did not succeed: %v", created.Error)
+	}
+	held := model.GetNetworkIdp(ctx, *created.IdpId)
+	if held == nil || held.NetworkId != team.NetworkId || held.Issuer != self.issuer.Issuer() {
+		t.Fatal("the production IdP row did not retain the team's issuer")
+	}
+}
+
+func (self *userTeamIdp) connectProvider(ctx context.Context, t testing.TB, team *WorldTeam) {
+	t.Helper()
+	self.registerProvider(ctx, t, team)
+	var challenge model.NetworkDomainResult
+	input := &model.NetworkDomainArgs{Domain: userTeamIdpStaffDomain}
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/domain-add", team.Owner.Root, input, http.StatusOK, &challenge)
+	if challenge.Error != nil || challenge.Domain == nil || challenge.Domain.Verified ||
+		challenge.Domain.TxtName != model.NetworkDomainChallengeName(userTeamIdpStaffDomain) || challenge.Domain.TxtValue == "" {
+		t.Fatal("the Team API did not issue its synthetic DNS proof")
+	}
+	model.SetNetworkDomainResolver(userTeamIdpTxt{name: challenge.Domain.TxtName, value: challenge.Domain.TxtValue})
+	defer model.SetNetworkDomainResolver(nil)
+	var verified model.NetworkDomainResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/network/domain-verify", team.Owner.Root, input, http.StatusOK, &verified)
+	if verified.Error != nil || verified.Domain == nil || !verified.Domain.Verified {
+		t.Fatal("the Team API did not verify the fixture's DNS proof")
+	}
+}
+
+func (self *userTeamIdp) signIn(t testing.TB, ctx context.Context, user, personalRoot string) *controller.NetworkSsoCallbackResult {
+	t.Helper()
+	var discovery controller.NetworkSsoDiscoverResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", personalRoot, &controller.NetworkSsoDiscoverArgs{
+		Email: self.discoveryEmail,
+	}, http.StatusOK, &discovery)
+	if discovery.AuthorizationUrl == "" {
+		t.Fatal("the API did not discover the verified team's IdP")
+	}
+	reply, err := self.issuer.SignIn(ctx, discovery.AuthorizationUrl, &computetest.FakeOauthConsent{User: user})
+	if err != nil || reply == nil || reply.Code == "" || reply.State == "" {
+		t.Fatal("the fixture issuer did not complete the regular authorization")
+	}
+	callback, err := url.Parse(reply.Url)
+	if err != nil || callback.Scheme+"://"+callback.Host != self.world.apiOrigin() ||
+		callback.Path != userTeamIdpCallbackPath {
+		t.Fatal("the IdP did not redirect to the synthetic API callback")
+	}
+	result := &controller.NetworkSsoCallbackResult{}
+	beforeCallback := len(self.issuer.Requests())
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, callback.RequestURI(), "", nil, http.StatusOK, result)
+	var exchanged bool
+	for _, request := range self.issuer.Requests()[beforeCallback:] {
+		if request.Endpoint == computetest.FakeOauthEndpointToken {
+			if length := len(request.Form.Get("code_verifier")); length < 43 || 128 < length {
+				t.Fatalf("IdP exchange sent a PKCE verifier of %d characters, want 43–128", length)
+			}
+			exchanged = request.Status == http.StatusOK
+		}
+	}
+	if !exchanged {
+		t.Fatalf("the private issuer did not accept the code exchange: %v", result.Error)
+	}
+	return result
+}
+
+func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) {
+	t.Helper()
+	pending := self.signIn(t, ctx, person.Name, person.PersonalRoot)
+	if !pending.Linked || !pending.Pending || pending.ByJwt != "" || pending.Error != nil ||
+		pending.NetworkId == nil || *pending.NetworkId != team.NetworkId {
+		t.Fatalf("%s's linked IdP attempt did not wait for a Team admission: %v", person.Name, pending.Error)
+	}
+	row := model.GetNetworkMemberOfUser(ctx, team.NetworkId, person.UserId)
+	if row == nil || !row.Pending || ana.Follower().VerifiedState().Member(sidecar.Id(row.MemberId)) != nil {
+		t.Fatalf("%s's pending identity had no durable pending row or already had signed admission", person.Name)
+	}
+	returning := self.signIn(t, ctx, person.Name, "")
+	if returning.Linked || !returning.Pending || returning.ByJwt != "" || returning.Error != nil ||
+		returning.NetworkId == nil || *returning.NetworkId != team.NetworkId {
+		t.Fatalf("%s's returning IdP session did not find the same pending identity: %v", person.Name, returning.Error)
+	}
+	if held := model.GetNetworkMemberOfUser(ctx, team.NetworkId, person.UserId); held == nil || !held.Pending || held.MemberId != row.MemberId {
+		t.Fatalf("%s's returning session changed the pending membership", person.Name)
+	}
+}
+
+// The JIT pending row is witnessed separately. An ordinary accepted invite
+// provides the live member for the device, group, and revocation checks.
+func (self *userTeamIdp) admitInvite(t testing.TB, ctx context.Context, team *WorldTeam, ana *sidecart3.T3Device, person *WorldPerson) (*WorldTeamMember, *WorldTeamInvite) {
+	t.Helper()
+	invite, err := team.Invite(ctx, team.Owner, ana, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.AdmitMember(ctx, ana, member); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.AwaitServerRole(ctx, member, model.NetworkMemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	active := self.signIn(t, ctx, person.Name, person.PersonalRoot)
+	if !active.Linked {
+		t.Fatalf("%s's own sign-in did not establish the durable IdP subject: %v", person.Name, active.Error)
+	}
+	self.assertCredential(t, ctx, team, member, active)
+	member.Root = "Bearer " + active.ByJwt
+	return member, invite
+}
+
+func (self *userTeamIdp) assertCredential(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, result *controller.NetworkSsoCallbackResult) {
+	t.Helper()
+	if result.Error != nil || result.Pending || result.ByJwt == "" || result.NetworkId == nil || *result.NetworkId != team.NetworkId {
+		t.Fatalf("%s's admitted IdP identity could not sign in to its Team: %v", member.Name, result.Error)
+	}
+	claims, err := session.ParseByJwt(ctx, result.ByJwt)
+	if err != nil || claims.NetworkId != team.NetworkId || claims.UserId != member.UserId ||
+		claims.MemberId == nil || *claims.MemberId != server.Id(member.MemberId) || claims.ClientId != nil {
+		t.Fatalf("%s's IdP token did not name the existing user and Team membership", member.Name)
+	}
+	tracked, err := claims.AuthenticatedWithTeamIdp(ctx)
+	if err != nil || !tracked {
+		t.Fatalf("%s's durable session was not established by the Team IdP", member.Name)
+	}
+}
+
+func userTeamIdpAdmitDevice(t testing.TB, ctx context.Context, team *WorldTeam, member *WorldTeamMember, invite *WorldTeamInvite) *sidecart3.T3Device {
+	t.Helper()
+	devices, err := team.EnrollMemberDevices(ctx, member, 1, member.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device := devices[0]
+	if device.Sidecar().Admitted() || device.Follower() != nil {
+		t.Fatalf("%s's new device already held the Team", member.Name)
+	}
+	if err := team.AdmitMemberDevices(ctx, member, invite, devices); err != nil {
+		t.Fatal(err)
+	}
+	return device
+}
+
+func userTeamIdpDesignateSigner(t testing.TB, ctx context.Context, team *WorldTeam, device *sidecart3.T3Device) {
+	t.Helper()
+	cli := device.Follower().Client()
+	writer := cli.ConfirmedWriter()
+	if writer == nil {
+		t.Fatal("Ana's device has no confirmed configuration writer")
+	}
+	pin, err := writer.SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+		settings, _, err := head.ServiceSettings()
+		if err != nil {
+			return nil, err
+		}
+		if settings == nil {
+			settings = &protocol.ServiceSettings{}
+		} else {
+			settings = proto.Clone(settings).(*protocol.ServiceSettings)
+		}
+		settings.ScimSigner = device.Sidecar().Identity().SidecarId.Bytes()
+		if err := sidecar.CheckServiceSettings(settings); err != nil {
+			return nil, err
+		}
+		signedType := bridge.SignedType_SIGNED_SERVICE_SETTINGS
+		purpose, ok := sidecar.ConfigStatementPurpose(signedType)
+		if !ok {
+			return nil, errors.New("ServiceSettings has no signing purpose")
+		}
+		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(settings)
+		if err != nil {
+			return nil, err
+		}
+		signed, err := device.Sidecar().Sign(purpose, signedType, body, nil)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+		if err != nil {
+			return nil, err
+		}
+		return head.WithFile(sidecar.ConfigHeadServiceSettingsPath, encoded)
+	})
+	if err != nil {
+		t.Fatalf("Ana could not set the SCIM signer in the signed head: %v", err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type userTeamScim struct {
+	world  *World
+	team   *WorldTeam
+	path   string
+	bearer string
+}
+
+type userTeamScimMember struct {
+	Value string `json:"value"`
+}
+
+type userTeamScimResource struct {
+	Id      string               `json:"id"`
+	Members []userTeamScimMember `json:"members"`
+}
+
+func newUserTeamScim(t testing.TB, ctx context.Context, world *World, team *WorldTeam) *userTeamScim {
+	t.Helper()
+	var result model.NetworkScimTokenResult
+	userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/scim-token", team.Owner.Root, &model.NetworkScimTokenArgs{}, http.StatusOK, &result)
+	base, err := url.Parse(result.ScimUrl)
+	if err != nil || result.Error != nil || !result.ScimOn || result.ScimBearer == "" || base.Scheme != "https" ||
+		base.Host != "api."+userTeamIdpDomain || base.Path != "/scim/v2/"+team.NetworkId.String() {
+		t.Fatal("Ana's SCIM bearer was not issued for the synthetic Team API")
+	}
+	return &userTeamScim{world: world, team: team, path: base.Path, bearer: "Bearer " + result.ScimBearer}
+}
+
+func (self *userTeamScim) call(t testing.TB, ctx context.Context, method, path string, body any, status int, result any) {
+	t.Helper()
+	userTeamIdpApi(t, ctx, self.world, method, self.path+path, self.bearer, body, status, result)
+}
+
+func (self *userTeamScim) changes(t testing.TB, ctx context.Context) []*model.NetworkScimChange {
+	t.Helper()
+	var result model.GetNetworkScimChangesResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodGet, "/network/scim-changes", self.team.Owner.Root, nil, http.StatusOK, &result)
+	return result.Changes
+}
+
+func (self *userTeamScim) moveToAudit(t testing.TB, ctx context.Context, member sidecar.Id) {
+	t.Helper()
+	var staff, audit userTeamScimResource
+	self.call(t, ctx, http.MethodPost, "/Groups", map[string]any{
+		"schemas": []string{userTeamScimGroupSchema}, "displayName": "staff",
+		"members": []userTeamScimMember{{Value: member.String()}},
+	}, http.StatusCreated, &staff)
+	self.call(t, ctx, http.MethodPost, "/Groups", map[string]any{
+		"schemas": []string{userTeamScimGroupSchema}, "displayName": "audit",
+	}, http.StatusCreated, &audit)
+	if staff.Id == "" || audit.Id == "" || staff.Id == audit.Id {
+		t.Fatal("SCIM did not create two distinct groups")
+	}
+	self.call(t, ctx, http.MethodPatch, "/Groups/"+staff.Id, map[string]any{
+		"schemas": []string{userTeamScimPatchSchema},
+		"Operations": []map[string]any{{
+			"op": "remove", "path": fmt.Sprintf("members[value eq %q]", member.String()),
+		}},
+	}, http.StatusNoContent, nil)
+	self.call(t, ctx, http.MethodPatch, "/Groups/"+audit.Id, map[string]any{
+		"schemas": []string{userTeamScimPatchSchema},
+		"Operations": []map[string]any{{
+			"op": "add", "path": "members", "value": []userTeamScimMember{{Value: member.String()}},
+		}},
+	}, http.StatusNoContent, nil)
+	var staffAfter, auditAfter userTeamScimResource
+	self.call(t, ctx, http.MethodGet, "/Groups/"+staff.Id, nil, http.StatusOK, &staffAfter)
+	self.call(t, ctx, http.MethodGet, "/Groups/"+audit.Id, nil, http.StatusOK, &auditAfter)
+	if len(staffAfter.Members) != 0 || !slices.Equal(auditAfter.Members, []userTeamScimMember{{Value: member.String()}}) {
+		t.Fatal("the SCIM directory did not move the member from staff to audit")
+	}
+	var added, removed bool
+	for _, change := range self.changes(t, ctx) {
+		if change.Kind != model.NetworkScimChangeKindGroup {
+			continue
+		}
+		var detail model.NetworkScimGroupDetail
+		if err := json.Unmarshal(change.Detail, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.GroupId.String() == audit.Id && slices.Contains(detail.AddMemberIds, server.Id(member)) {
+			added = true
+		}
+		if detail.GroupId.String() == staff.Id && slices.Contains(detail.RemoveMemberIds, server.Id(member)) {
+			removed = true
+		}
+	}
+	if !added || !removed {
+		t.Fatal("Ana's Team queue did not include both parts of the provider's group move")
+	}
+}
+
+func userTeamIdpApi(t testing.TB, ctx context.Context, world *World, method, path, credential string, body any, want int, result any) {
+	t.Helper()
+	status, response, err := world.T3().Api().Call(ctx, method, path, credential, body)
+	if err != nil || status != want {
+		// Some responses contain credentials. Report only the route without its query.
+		route, _, _ := strings.Cut(path, "?")
+		t.Fatalf("%s %s returned status %d, want %d (transport error type %T)", method, route, status, want, err)
+	}
+	if result != nil {
+		if err := json.Unmarshal(response, result); err != nil {
+			t.Fatalf("decode the Team API response: %v", err)
+		}
+	}
+}

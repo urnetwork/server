@@ -85,7 +85,8 @@ func newTestOidcProvider(t testing.TB) *testOidcProvider {
 			delete(self.grants, r.PostForm.Get("code"))
 			return grant
 		}()
-		if grant == nil || NetworkSsoCodeChallenge(r.PostForm.Get("code_verifier")) != grant.challenge {
+		verifier := r.PostForm.Get("code_verifier")
+		if grant == nil || len(verifier) < 43 || 128 < len(verifier) || NetworkSsoCodeChallenge(verifier) != grant.challenge {
 			http.Error(w, "bad grant", http.StatusBadRequest)
 			return
 		}

@@ -60,16 +60,35 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	t.Helper()
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	configureComputeLedgerWorld(settings, domain)
+	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+	if err := world.Start(worldBlockComputeLedger); err != nil {
+		world.Close()
+		t.Fatalf("start compute: %v", err)
+	}
+	return world
+}
+
+// Enables the ordinary compute routes before the shared World creates its API and devices.
+func configureComputeLedgerWorld(settings *WorldSettings, domain string) {
 	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
-	settings.T3 = sidecart3.DefaultT3WorldSettings()
-	settings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
+	if settings.T3 == nil {
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+	}
+	if settings.T3.Sidecar == nil {
+		settings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
+	}
 	if domain != "" {
 		settings.T3.Domain = domain
 		settings.T3.Sidecar.ApiOrigin = "https://api." + domain
 		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + domain
 	}
 	settings.T3.Sidecar.ServiceNames = append(settings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
-	world := NewWorld(t, settings)
+}
+
+// Prepares the compute block on the shared World so its caller can choose which engine starts.
+func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
+	t.Helper()
 	ready := false
 	defer func() {
 		if !ready {
@@ -134,12 +153,6 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	}
 	block := &worldBlock{world: world, name: worldBlockComputeLedger, service: worldBlockComputeLedger, run: self.runCompute}
 	world.blocks = append(world.blocks, block)
-	if err := block.start(); err != nil {
-		t.Fatalf("start compute: %v", err)
-	}
-	if err := world.awaitStartStatus(block); err != nil {
-		t.Fatal(err)
-	}
 	ready = true
 	return self
 }

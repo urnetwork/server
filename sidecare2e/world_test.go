@@ -146,6 +146,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
@@ -275,6 +276,12 @@ type WorldSettings struct {
 	// How long smtpedge backs off an MX host whose banner answered 421 (smtpedge.yml's mx_banner_backoff, 5 min in
 	// production), which mxedge's router may answer while chaos restarts it.
 	SmtpMxBannerBackoffTimeout time.Duration
+	// A fixture verifier for each SMTP edge run. Nil uses the world's usual fake proof verifier.
+	SmtpFixtureVerifier func(context.Context) sidecar.SmtpProofVerifier
+	// An optional private MX world shared by the SMTP edge and the sending device's resolver.
+	SmtpFixtureMx *sidecartest.MxWorld
+	// Whether the world's private Internet MX also sends verified feedback-loop reports.
+	mailFeedbackLoop bool
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
