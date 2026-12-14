@@ -86,6 +86,7 @@ type privateSdkBrowsingFixture struct {
 	bridgeWaitGroup       sync.WaitGroup
 	bridgeDone            chan struct{}
 	bridgeRunning         bool
+	unmapTunnelNat        func()
 	bridgeStarted         atomic.Uint64
 	bridgeCompleted       atomic.Uint64
 	bridgeAccepted        atomic.Uint64
@@ -722,7 +723,8 @@ func (self *privateSdkBrowsingFixture) startNativeBridge(resources tunResourcePr
 	self.bridgeRunning = true
 	self.bridgeWaitGroup.Add(1)
 	go func() {
-		defer func() { self.bridgeWaitGroup.Done(); close(self.bridgeDone) }()
+		// The mapping is released after this producer's last send.
+		defer func() { self.unmapTunnelNat(); self.bridgeWaitGroup.Done(); close(self.bridgeDone) }()
 		packets := make([][]byte, max(1, resources.BatchSize))
 		var midCall uint64
 		for {
@@ -1261,6 +1263,11 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	}
 	path.appTun = appTun
 	fixture.path = path
+	// The device's tunnel NAT drops every packet from a source it does not
+	// hold, so a host maps its own TUN before the TUN's first packet.
+	if fixture.unmapTunnelNat, err = device.MapTunnelNatAddresses(appTun.LocalAddresses()); err != nil {
+		return nil, err
+	}
 	device.AddReceivePacketsCallback(func(_ clientconnect.TransferPath, _ protocol.ProvideMode, _ *clientconnect.IpPath, packets [][]byte) {
 		_, _ = appTun.WriteBatch(packets)
 	})

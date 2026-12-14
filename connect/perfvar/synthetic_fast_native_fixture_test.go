@@ -80,6 +80,7 @@ type syntheticFastNativeFixture struct {
 	deviceCarrier         *clientconnect.Tun
 	deviceStrategy        *clientconnect.ClientStrategy
 	appTun                *clientconnect.Tun
+	unmapTunnelNat        func()
 	receiveUnsub          func()
 	bridgeDone            chan struct{}
 	bridgeStarted         atomic.Uint64
@@ -213,6 +214,12 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 	resources := defaultTunResourceProfile()
 	tunSettings := fixture.applicationTunSettings(resources)
 	fixture.appTun, err = clientconnect.CreateTun(ctx, tunSettings)
+	if err != nil {
+		return fixture, err
+	}
+	// The device's tunnel NAT drops every packet from a source it does not
+	// hold, so a host maps its own TUN before the TUN's first packet.
+	fixture.unmapTunnelNat, err = fixture.device.MapTunnelNatAddresses(fixture.appTun.LocalAddresses())
 	if err != nil {
 		return fixture, err
 	}
@@ -509,6 +516,8 @@ func (self *syntheticFastNativeFixture) receiveApplicationPackets(packets [][]by
 // The callback borrows received packets only through the synchronous TUN write.
 func (self *syntheticFastNativeFixture) runNativeBridge(batchSize int) {
 	defer close(self.bridgeDone)
+	// The mapping is released after this producer's last send.
+	defer self.unmapTunnelNat()
 	packets := make([][]byte, batchSize)
 	returnPackets := func() {
 		for index, packet := range packets {
