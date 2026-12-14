@@ -107,9 +107,52 @@ type openVpnServer struct {
 	// manager; tests give a stand-in
 	tunFactory func(proxyId server.Id) func() (proxy.WgTun, error)
 
-	// the profiles of each proxy in its newest read
+	// the profiles of each proxy in its newest read; written only through
+	// setViewWithLock and deleteViewWithLock, which keep clientViewProxyIds
 	viewLock sync.Mutex
 	views    map[server.Id]openVpnProxyView
+	// The proxies with a view, by client. Every proxy process hears every
+	// client removal of the platform, hundreds a second, nearly all of them of
+	// clients it holds nothing of, so a removal reads only its client's views
+	// (on 2026-12-13 a scan of every view was 38-54% of each block's CPU).
+	clientViewProxyIds map[server.Id][]server.Id
+}
+
+// Sets the proxy's view and keeps it in the client index. Under viewLock.
+func (self *openVpnServer) setViewWithLock(proxyId server.Id, view openVpnProxyView) {
+	previous, ok := self.views[proxyId]
+	if !ok || previous.clientId != view.clientId {
+		if ok {
+			self.unindexViewWithLock(previous.clientId, proxyId)
+		}
+		if self.clientViewProxyIds == nil {
+			self.clientViewProxyIds = map[server.Id][]server.Id{}
+		}
+		self.clientViewProxyIds[view.clientId] = append(self.clientViewProxyIds[view.clientId], proxyId)
+	}
+	self.views[proxyId] = view
+}
+
+// Deletes the proxy's view and its place in the client index. Under viewLock.
+func (self *openVpnServer) deleteViewWithLock(proxyId server.Id) {
+	view, ok := self.views[proxyId]
+	if !ok {
+		return
+	}
+	self.unindexViewWithLock(view.clientId, proxyId)
+	delete(self.views, proxyId)
+}
+
+func (self *openVpnServer) unindexViewWithLock(clientId server.Id, proxyId server.Id) {
+	proxyIds := self.clientViewProxyIds[clientId]
+	if i := slices.Index(proxyIds, proxyId); 0 <= i {
+		proxyIds = slices.Delete(proxyIds, i, i+1)
+	}
+	if len(proxyIds) == 0 {
+		delete(self.clientViewProxyIds, clientId)
+	} else {
+		self.clientViewProxyIds[clientId] = proxyIds
+	}
 }
 
 type openVpnProxyView struct {
@@ -311,11 +354,11 @@ func (self *openVpnServer) applyViews(proxyClients []*model.ProxyClient, now tim
 				ended = append(ended, profileId)
 			}
 		}
-		self.views[proxyClient.ProxyId] = openVpnProxyView{
+		self.setViewWithLock(proxyClient.ProxyId, openVpnProxyView{
 			readTime:   readTime,
 			clientId:   proxyClient.ClientId,
 			profileIds: profileIds,
-		}
+		})
 	}
 	return
 }
@@ -359,7 +402,7 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 	defer self.viewLock.Unlock()
 	for proxyId, view := range self.views {
 		if !held[proxyId] && view.readTime.Before(syncStartTime) {
-			delete(self.views, proxyId)
+			self.deleteViewWithLock(proxyId)
 		}
 	}
 }
@@ -374,22 +417,24 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 // profiles back; the next full sync drops the view. A read stamps its time
 // before it queries (model GetProxyClientsSince), so a read stamped after now
 // saw the removal.
+//
+// The client's views come from the client index, never from reading every
+// view: this runs for every removal of the platform.
 func (self *openVpnServer) endRemovedClient(clientId server.Id) int {
 	now := server.NowUtc()
 	var proxyKeys []string
 	func() {
 		self.viewLock.Lock()
 		defer self.viewLock.Unlock()
-		for proxyId, view := range self.views {
-			if view.clientId != clientId {
-				continue
-			}
+		for _, proxyId := range self.clientViewProxyIds[clientId] {
+			view := self.views[proxyId]
 			proxyKeys = append(proxyKeys, proxyId.String())
 			if view.readTime.Before(now) {
 				view.readTime = now
 			}
 			view.profileIds = nil
-			self.views[proxyId] = view
+			// the same client, so the index is unchanged
+			self.setViewWithLock(proxyId, view)
 		}
 	}()
 	if len(proxyKeys) == 0 {
