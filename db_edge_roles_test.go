@@ -984,6 +984,7 @@ func TestEdgeRoleTlsedgeStoreRunsUnderItsGrants(t *testing.T) {
 			t.Fatal("the hour three hours back already has its partition")
 		}
 		connectionId := server.NewId()
+		grantId, payerNetworkId := sidecar.NewId(), sidecar.NewId()
 		visitorHash := make([]byte, 16)
 
 		session := newEdgeRoleSession(t, ctx, edgeRoleTlsedge)
@@ -1026,28 +1027,24 @@ func TestEdgeRoleTlsedgeStoreRunsUnderItsGrants(t *testing.T) {
 				t.Fatalf("Suspensions read %+v", suspensions)
 			}
 
-			err = store.InsertConnectionRecords(ctx, []*tlsedgeservice.TlsConnectionRecord{{
-				ConnectionId: connectionId,
-				NetworkId:    networkId,
-				Host:         "shop",
-				StartTime:    now.Add(-time.Minute),
-				EndTime:      now,
-				ByteCount:    1024,
-				VisitorHash:  visitorHash,
-			}})
+			record := &tlsedgeservice.TlsConnectionRecord{
+				ConnectionId:   connectionId,
+				NetworkId:      networkId,
+				Host:           "shop",
+				StartTime:      now.Add(-time.Minute),
+				EndTime:        now,
+				ByteCount:      1024,
+				VisitorHash:    visitorHash,
+				GrantId:        grantId,
+				PayerNetworkId: payerNetworkId,
+				BoundByteCount: 300,
+			}
+			err = store.InsertConnectionRecords(ctx, []*tlsedgeservice.TlsConnectionRecord{record})
 			if err != nil {
 				t.Fatal("InsertConnectionRecords under tlsedge's role:", err)
 			}
 			// a retry of the batch stores nothing twice, through the key the role reads
-			err = store.InsertConnectionRecords(ctx, []*tlsedgeservice.TlsConnectionRecord{{
-				ConnectionId: connectionId,
-				NetworkId:    networkId,
-				Host:         "shop",
-				StartTime:    now.Add(-time.Minute),
-				EndTime:      now,
-				ByteCount:    1024,
-				VisitorHash:  visitorHash,
-			}})
+			err = store.InsertConnectionRecords(ctx, []*tlsedgeservice.TlsConnectionRecord{record})
 			if err != nil {
 				t.Fatal("a retried InsertConnectionRecords under tlsedge's role:", err)
 			}
@@ -1077,6 +1074,7 @@ func TestEdgeRoleTlsedgeStoreRunsUnderItsGrants(t *testing.T) {
 				`SELECT * FROM network_dns_zone LIMIT 1`,
 				// the records are written, never read back but their key
 				`SELECT host FROM tls_connection_record LIMIT 1`,
+				`SELECT grant_id, payer_network_id, bound_byte_count FROM tls_connection_record LIMIT 1`,
 				`DELETE FROM tls_connection_record WHERE false`,
 				// no table the store does not read
 				`SELECT 1 FROM network LIMIT 1`,
@@ -1090,7 +1088,10 @@ func TestEdgeRoleTlsedgeStoreRunsUnderItsGrants(t *testing.T) {
 
 		records := model.Testing_ReadTlsConnectionRecords(ctx, networkId, now.Add(-24*time.Hour))
 		if len(records) != 1 || records[0].ConnectionId != connectionId {
-			t.Fatalf("the records stored under tlsedge's role: %+v", records)
+			t.Fatal("the role did not store exactly one record across the retry")
+		}
+		if records[0].GrantId != grantId || records[0].PayerNetworkId != payerNetworkId || records[0].BoundByteCount != 300 {
+			t.Fatal("the role did not store the connection's charge fields")
 		}
 		if edgeRoleLeafExists(t, ctx, "tls_connection_record", unmadeHour) {
 			t.Fatal("tlsedge's role made an hour's partition")

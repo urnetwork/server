@@ -285,6 +285,7 @@ var sidecarRouteFamilies = []string{
 
 // The routes under those families whose own class keeps them refused (§7.4).
 var sidecarRouteFamilyRefusals = []string{
+	"/sidecar/availability",
 	"/smtp/appeal",
 	"/mail/direct-mx",
 }

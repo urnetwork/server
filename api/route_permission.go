@@ -94,12 +94,16 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// a person's own joining and switching (§7.5)
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
+	// the networks the person may switch to, for the switcher (AN-12)
+	"GET /account/networks": model.RolePermissionSelf,
 
 	// members, roles and invitations
 	"GET /network/members":        model.RolePermissionMembers,
 	"POST /network/member-invite": model.RolePermissionMembers,
 	"POST /network/member-remove": model.RolePermissionMembers,
 	"GET /network/scim-changes":   model.RolePermissionMembers,
+	// how people come into the team: its IdP, SCIM, domains and seats (AN-12)
+	"GET /network/team-settings": model.RolePermissionMembers,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,
@@ -147,6 +151,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/auth-keys":       model.RolePermissionOwnDevices,
 	"GET /network/auth-keys":        model.RolePermissionOwnDevices,
 	"POST /network/auth-key-revoke": model.RolePermissionOwnDevices,
+	// Every role can check whether its network permits enrolling its own device.
+	"GET /sidecar/availability": model.RolePermissionOwnDevices,
 
 	// keys and OAuth clients
 	"GET /account/api-keys":             model.RolePermissionKeys,

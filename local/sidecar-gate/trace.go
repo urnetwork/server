@@ -16,10 +16,10 @@ package main
 // It also holds D-ARCH-2's planes: every external port warp's sidecar blocks open and the subprotocol id the
 // sidecar registers must be one §3.5's table carries, or a carriers entry citing an owner decision.
 //
-// stages.yml lists recURd's RS1 and RS2 and the burner launch BS1 (R-PHASE-4, §23.8's Releases), each with what
-// it waits on, and `sidecar-gate RS1` reports a stage whole or names what is missing. A vertical slice counts
-// only when its sidecar and server halves both pass (R-PHASE-3). A person signs every stage, so a stage holds a
-// people row, which reads open: this reports, and never passes a person's row.
+// stages.yml lists the sidecar product's RS1 and RS2 and the burner launch BS1 (R-PHASE-4, §23.8's Releases), each
+// with what it waits on, and `sidecar-gate RS1` reports a stage whole or names what is missing. A vertical slice
+// counts only when its sidecar and server halves both pass (R-PHASE-3). A person signs every stage, so a stage
+// holds a people row, which reads open: this reports, and never passes a person's row.
 //
 // This file carries the plan's COVERAGE.md into the repository, since .stack does not outlive the build.
 

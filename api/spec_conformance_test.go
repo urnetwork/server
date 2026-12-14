@@ -120,6 +120,7 @@ func registry() []specEndpoint {
 		{"POST", "/auth/sso-discover", rt(controller.NetworkSsoDiscoverArgs{}), rt(controller.NetworkSsoDiscoverResult{})},
 		{"GET", "/network/admin-events", nil, rt(model.GetNetworkAdminEventsResult{})},
 		{"GET", "/network/dns", nil, rt(sidecar.NetworkDns{})},
+		{method: "GET", path: "/sidecar/availability", resultType: rt(model.SidecarAvailabilityResult{})},
 		{"GET", "/sidecar/label", nil, rt(sidecar.SidecarLabel{})},
 		{"POST", "/network/dns/records", rt(sidecar.DnsRecordsRequest{}), rt(sidecar.DnsRecordsAnswer{})},
 		{"POST", "/network/dns/label-reclaim", rt(sidecar.DnsLabelReclaimRequest{}), rt(sidecar.DnsLabelReclaimAnswer{})},
@@ -223,6 +224,9 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-key-revoke", rt(model.RevokeAuthKeyArgs{}), rt(model.RevokeAuthKeyResult{})},
 		{"POST", "/network/team-create", rt(model.CreateNetworkTeamArgs{}), rt(model.CreateNetworkTeamResult{})},
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
+		// AN-12's reads
+		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
+		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"GET", "/sidecar/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
@@ -735,6 +739,30 @@ func (c *conformanceChecker) check(endpoint, prefix string, specSch map[string]a
 			continue
 		}
 		c.t.Logf("[drift] %s: impl field %q (%s) is not in the spec", endpoint, prefix+name, gt)
+	}
+}
+
+func TestSpecSidecarAvailability(t *testing.T) {
+	spec := loadSpec(t)
+	const path = "/sidecar/availability"
+	operation := asMap(asMap(spec.paths[path])["get"])
+	security := asSlice(operation["security"])
+	if len(security) != 1 || len(asMap(security[0])) != 1 || asMap(security[0])["NetworkJwtAuth"] == nil {
+		t.Fatalf("%s security = %v, want the network JWT alone", path, security)
+	}
+
+	request, response := spec.operation("GET", path)
+	schema := spec.resolve(response)
+	if request != nil || !slices.Equal(asSlice(schema["required"]), []any{"v", "available", "reason", "components"}) {
+		t.Fatalf("%s request schema = %v, required response fields = %v", path, request, schema["required"])
+	}
+	properties := spec.properties(schema)
+	if version := asMap(properties["v"])["const"]; version != model.SidecarAvailabilityVersion {
+		t.Errorf("%s version = %v, want %d", path, version, model.SidecarAvailabilityVersion)
+	}
+	wantReasons := []any{"", model.NetworkEnrollCodeNotPreview, model.SidecarAvailabilityReasonGateClosed, model.SidecarAvailabilityReasonClientUnsupported}
+	if reasons := asSlice(asMap(properties["reason"])["enum"]); !slices.Equal(reasons, wantReasons) {
+		t.Errorf("%s reasons = %v, want %v", path, reasons, wantReasons)
 	}
 }
 

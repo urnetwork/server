@@ -266,6 +266,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 	}
 	return map[string]routeAccessDbRequest{
 		// network only
+		"GET /sidecar/availability":               {path: "/sidecar/availability"},
 		"GET /network/sessions":                   {path: "/network/sessions"},
 		"POST /network/revoke-session":            {path: "/network/revoke-session", body: map[string]any{"session_id": server.NewId(), "operation_id": server.NewId()}},
 		"POST /network/revoke-other-sessions":     {path: "/network/revoke-other-sessions", body: map[string]any{"operation_id": server.NewId()}},
@@ -322,6 +323,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/auth-key-revoke":           {path: "/network/auth-key-revoke", body: map[string]any{"auth_key_id": server.NewId()}},
 		"POST /oauth/authorize":                   {path: "/oauth/authorize", body: oauthRequest},
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
+		"GET /oauth/charge-grants":                {path: "/oauth/charge-grants"},
+		"POST /oauth/charge-grant-revoke":         {path: "/oauth/charge-grant-revoke", body: map[string]any{"grant_id": server.NewId()}},
 		"POST /auth/network-refresh":              {path: "/auth/network-refresh"},
 		// the consent page's read and answer of a device authorization (§7.8), as POST /oauth/consent and /oauth/authorize
 		"POST /oauth/device_consent": {path: "/oauth/device_consent", body: map[string]any{"user_code": "ATTACKER"}},
@@ -339,6 +342,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
+		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats
+		"GET /account/networks":      {path: "/account/networks"},
+		"GET /network/team-settings": {path: "/network/team-settings"},
 		// an issue, which would retire the team's SCIM bearer (QD-828)
 		"POST /network/scim-token":    {path: "/network/scim-token", body: map[string]any{}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
@@ -459,6 +465,98 @@ func TestRealClientTokenIsRefusedOnEveryNetworkRoute(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET /network/clients with the client token of an ordinary network = %d: %s", w.Code, w.Body.String())
 		}
+	})
+}
+
+func TestSidecarAvailabilityRouteAuthenticatesAndReadsWithoutMinting(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer model.Testing_SetSidecarStage2Live(false)()
+		preview := newRouteAccessDbFixture(t, t.Context())
+		other := newRouteAccessDbFixture(t, t.Context())
+		defer server.Testing_PushSidecarConfig(fmt.Sprintf(`sidecar:
+  availability: {enabled: true}
+  preview_networks: [%q]
+  evs: {enabled: true, networks: [%q]}
+  gkm: {enabled: true, networks: [%q]}
+`, preview.networkId, preview.networkId, other.networkId))()
+		_, clientJwt := preview.mintClient(t, preview.root(), nil)
+		strictJwt := session.NewByJwt(preview.networkId, preview.userId, preview.networkName, false, false).
+			Client(server.NewId(), server.NewId())
+		strictJwt.SetStrictExp(true)
+		var keyLogin model.AuthCodeLoginResult
+		if server.SidecarMg0Linked() {
+			var code model.AuthCodeCreateResult
+			preview.call(t, http.MethodPost, "/auth/code-create", preview.key(), map[string]any{"duration_minutes": 5}, http.StatusOK, &code)
+			if code.Error != nil || code.AuthCode == "" {
+				t.Fatal("could not create the test auth code")
+			}
+			preview.call(t, http.MethodPost, "/auth/code-login", "", map[string]any{"auth_code": code.AuthCode}, http.StatusOK, &keyLogin)
+			if keyLogin.Error != nil || keyLogin.ByJwt == "" {
+				t.Fatal("could not redeem the test auth code")
+			}
+		}
+		previewBefore, otherBefore := preview.snapshot(t), other.snapshot(t)
+
+		const path = "/sidecar/availability"
+		const gateClosedBody = `{"v":1,"available":false,"reason":"gate_closed","components":[]}`
+		enrollmentLinked := server.SidecarMg0Linked() && server.SidecarMg1Linked()
+		for _, test := range []struct {
+			name          string
+			authorization string
+			status        int
+			body          string
+		}{
+			{
+				name:          "listed network JWT",
+				authorization: preview.root(),
+				status:        http.StatusOK,
+				body:          `{"v":1,"available":true,"reason":"","components":["evs"]}`,
+			},
+			{
+				name:          "unlisted network JWT",
+				authorization: other.root(),
+				status:        http.StatusOK,
+				body:          `{"v":1,"available":false,"reason":"not_preview","components":[]}`,
+			},
+			{name: "client JWT", authorization: "Bearer " + clientJwt, status: http.StatusForbidden, body: router.ClientCredentialRefusedMessage},
+			{name: "sidecar JWT", authorization: "Bearer " + strictJwt.Testing_Sign(), status: http.StatusForbidden, body: router.StrictExpCredentialRefusedMessage},
+			{name: "API key", authorization: preview.key(), status: http.StatusForbidden, body: "A network sign-in token is required."},
+			{name: "unsigned", status: http.StatusUnauthorized, body: "Not authorized."},
+		} {
+			// The query cannot choose the response's network. The intended network
+			// header, when present, can only cause a mismatch refusal.
+			w := preview.serve(http.MethodGet, path+"?network_id="+other.networkId.String(), test.authorization, nil)
+			want := test.body
+			if test.status == http.StatusOK && !enrollmentLinked {
+				want = gateClosedBody
+			}
+			if w.Code != test.status || strings.TrimSpace(w.Body.String()) != want {
+				t.Errorf("%s: status %d, body %q", test.name, w.Code, w.Body.String())
+			}
+			if w.Code == http.StatusOK && w.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: Cache-Control = %q", test.name, w.Header().Get("Cache-Control"))
+			}
+		}
+		w := preview.serveIntended(http.MethodGet, path, preview.root(), &other.networkId, nil)
+		requireIntendedNetworkMismatch(t, path, w)
+		if keyLogin.ByJwt != "" {
+			w = preview.serve(http.MethodGet, path, "Bearer "+keyLogin.ByJwt, nil)
+			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != "A network sign-in token is required." {
+				t.Errorf("API-key auth-code login: status %d, body %q", w.Code, w.Body.String())
+			}
+		}
+
+		defer model.Testing_SetSidecarStage2Live(true)()
+		w = preview.serve(http.MethodGet, path+"?network_id="+preview.networkId.String(), other.root(), nil)
+		want := `{"v":1,"available":true,"reason":"","components":["gkm"]}`
+		if !enrollmentLinked {
+			want = gateClosedBody
+		}
+		if w.Code != http.StatusOK || w.Body.String() != want {
+			t.Errorf("unlisted in stage 2: status %d, body %q", w.Code, w.Body.String())
+		}
+		requireRouteAccessSnapshot(t, previewBefore, preview.snapshot(t), "availability for the preview network")
+		requireRouteAccessSnapshot(t, otherBefore, other.snapshot(t), "availability for the other network")
 	})
 }
 

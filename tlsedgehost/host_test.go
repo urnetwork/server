@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -503,9 +504,12 @@ func (self *hostTestEvents) Calls() []string {
 
 func (self *hostTestEvents) KillChanged(networkId sidecar.Id) { self.add("kill " + networkId.String()) }
 func (self *hostTestEvents) KillsResync()                     { self.add("kills resync") }
+func (self *hostTestEvents) ChargeGrantRevoked(grantId sidecar.Id) {
+	self.add("revoke " + grantId.String())
+}
+func (self *hostTestEvents) ChargeRevocationsResync() { self.add("charge revocations resync") }
 
-// The one family: a network's {tes_}n reaches KillChanged with that network, another family's key reaches
-// nothing, and a resubscription runs KillsResync, since events in the gap are gone.
+// Both families deliver their ids and resync after a gap, while unrelated and malformed keys are ignored.
 func TestHostKeyEventsReachTheEngineAndAResubscribeResyncs(t *testing.T) {
 	world := newHostTestWorld(t)
 	ctx := t.Context()
@@ -520,18 +524,91 @@ func TestHostKeyEventsReachTheEngineAndAResubscribeResyncs(t *testing.T) {
 	if _, err := world.redis.Increment(ctx, sidecar.AclVersionKey(networkId), 0); err != nil {
 		t.Fatal(err)
 	}
+	grantId := sidecar.NewId()
+	if err := world.redis.Set(ctx, sidecar.TlsChargeRevokedKey(grantId), []byte("1"), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.redis.Set(ctx, "{tcr_invalid}", []byte("1"), time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	if err := world.redis.AwaitKeyEvents(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls := events.Calls(); !slices.Equal(calls, []string{"kill " + networkId.String()}) {
-		t.Fatalf("the events reached %v", calls)
+	// Redis announces both the set and its expiry. Either notification lets the engine read the same mark.
+	want := []string{"kill " + networkId.String(), "revoke " + grantId.String(), "revoke " + grantId.String()}
+	if !slices.Equal(events.Calls(), want) {
+		t.Fatal("the kill and charge events did not both reach the engine")
 	}
 	world.redis.ResyncKeyEvents()
 	if err := world.redis.AwaitKeyEvents(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if calls := events.Calls(); !slices.Equal(calls, []string{"kill " + networkId.String(), "kills resync"}) {
-		t.Fatalf("a resubscription ran %v", calls)
+	want = append(want, "charge revocations resync", "kills resync")
+	calls := events.Calls()
+	slices.Sort(want)
+	slices.Sort(calls)
+	if !slices.Equal(calls, want) {
+		t.Fatal("a resubscription did not refresh both families")
+	}
+}
+
+// A Redis that refuses just the charge subscription.
+type hostTestChargeSubscriptionRedis struct {
+	sidecar.Redis
+}
+
+func (self *hostTestChargeSubscriptionRedis) AddKeyEventCallback(pattern string, callback sidecar.RedisKeyEventFunction) (func(), error) {
+	if pattern == sidecar.TlsChargeRevokedKeyPattern {
+		return nil, errors.New("charge subscription unavailable")
+	}
+	return self.Redis.AddKeyEventCallback(pattern, callback)
+}
+
+// A failed charge subscription blocks readiness while kill events continue to reach the engine.
+func TestHostRequiresTheChargeRevocationSubscription(t *testing.T) {
+	world := newHostTestWorld(t)
+	events := &hostTestEvents{}
+	host := world.newHost(t, func(deps *HostDeps) {
+		deps.Events = events
+		deps.Redis = &hostTestChargeSubscriptionRedis{Redis: world.redis}
+	})
+	hostTestAwaitClients(t, host)
+	if host.Ready() {
+		t.Fatal("the host is ready without its charge revocation subscription")
+	}
+	networkId := sidecar.NewId()
+	if _, err := world.redis.Increment(t.Context(), sidecar.TlsKillTriggerKey(networkId), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.redis.AwaitKeyEvents(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(events.Calls(), []string{"kill " + networkId.String()}) {
+		t.Fatal("the failed charge subscription interrupted kill events")
+	}
+}
+
+// The engine asks for the file immediately while the host can serve ordinary connections without it.
+func TestHostChargeKeysMissingKeepsReadiness(t *testing.T) {
+	world := newHostTestWorld(t)
+	loaded := make(chan struct{}, 1)
+	host := world.newHost(t, func(deps *HostDeps) {
+		deps.ChargeKeys = func() (*sidecar.TlsChargeGrantKeys, error) {
+			select {
+			case loaded <- struct{}{}:
+			default:
+			}
+			return nil, os.ErrNotExist
+		}
+	})
+	hostTestAwaitClients(t, host)
+	select {
+	case <-loaded:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the engine did not ask for its public charge keys")
+	}
+	if !host.Ready() {
+		t.Fatal("missing charge keys blocked basic routing readiness")
 	}
 }
 

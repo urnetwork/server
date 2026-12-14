@@ -42,6 +42,16 @@ gates:
         - {repo: server, package: ., names: [TestSidecarPendingBuildTags, TestReleaseBuildRegistersNoPendingGroup]}
         - {repo: server, package: ., tags: sidecar_pending, stores: true, names: [TestSidecarGroupsEndTheMigrations, TestSidecarGroupsAreAdditive, TestSidecarGroupsApplyOnAPrivateDatabase]}
         - {repo: server, package: ./local/sidecar-migrations, names: [TestPromoteMovesOnlyItsOwnGroup, TestPromoteRefusesOutOfOrder, TestPromoteResultCompilesOnBothLegs]}
+    - row: FS-150
+      case: hello
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150Hello]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150HelloOnT3]}
+    - row: FS-150
+      case: tokens
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150Tokens]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150TokensOnT3]}
     - item: stage 1 and D-TEAM-14 enforced (§23.4's M1 exit; TEAM-M1-01)
       tests:
         - {repo: server, package: ./api, stores: true, names: [TestClientAdminRefusalIsEnforcedWhateverTheConfigSays, TestEmbedRefusalIsNotCountedAsStageOne, TestStrictExpTokenIsRefusedOnEveryPaymentRoute, TestStrictExpGateRefusesWhateverTheConfigSays, TestSidecarTokenRoutes]}
@@ -302,6 +312,9 @@ gates:
     - item: FS-141's cli written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-141/cli]}
+    - item: FS-150 written as a test against the fakes (§22.10's M2 entry)
+      commands:
+        - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-150]}
     - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1, credential 0xF552, suite 0x0010 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
       tests:
         - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors, TestMlsCryptoBasicsVectors, TestMlsInteropTranscripts]}
@@ -647,6 +660,10 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs141Cli]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs141CliOnT3]}
+    - row: FS-150
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150OnT3]}
     - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
