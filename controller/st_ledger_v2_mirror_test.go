@@ -71,7 +71,8 @@ func ledgerV2Word(value uint64) common.Hash {
 	return common.BigToHash(new(big.Int).SetUint64(value))
 }
 
-// Mirror decoding: every vault2 and STSettlement2 event, with exact fields.
+// Mirror decoding: every vault2 and STSettlement2 event, the top-up
+// implementation's OperatorTopUp included, with exact fields.
 // SV-5 (mirror)
 func TestStLedgerV2EventDecodersExactFields(t *testing.T) {
 	cfg := ledgerV2TestConfig()
@@ -117,6 +118,8 @@ func TestStLedgerV2EventDecodersExactFields(t *testing.T) {
 			"V2AuditorsSet", map[string]any{"version": "2", "auditors": []string{actor.Hex(), other.Hex()}, "quorum": "1"}},
 		{ledgerV2EventLog(t, settlement, cfg.SettlementV2, "DistributionApproved", []common.Hash{ledgerV2Word(1), ledgerV2Word(3), actorTopic}, uint64(2), big.NewInt(1)),
 			"V2DistributionApproved", map[string]any{"no_id": "1", "seq": "3", "auditor": actor.Hex(), "auditor_set_version": "2", "approvals": "1"}},
+		{ledgerV2EventLog(t, &stabi.STSettlement2TopUpMetaData, cfg.SettlementV2, "OperatorTopUp", []common.Hash{ledgerV2Word(1), ledgerV2Word(10), hotkey}, big.NewInt(4_391), actor),
+			"V2OperatorTopUp", map[string]any{"no_id": "1", "e": "10", "hotkey": hotkey.Hex(), "amount": "4391", "signer": actor.Hex()}},
 	} {
 		kind, data, ok := decodeLedgerV2Event(t, cfg, test.log)
 		if !ok || kind != test.kind || !reflect.DeepEqual(data, test.want) {
@@ -143,6 +146,12 @@ func TestStLedgerV2EventDecodersRouteByAddress(t *testing.T) {
 	deferred := ledgerV2EventLog(t, &stabi.STSettlementVault2MetaData, cfg.SettlementV2, "EmissionDeferred", []common.Hash{ledgerV2Word(6), ledgerV2Word(1)}, big.NewInt(3000))
 	if kind, _, ok := decodeLedgerV2Event(t, cfg, deferred); ok {
 		t.Fatalf("a vault2 event at the STSettlement2 address decoded as %s", kind)
+	}
+	// An operator top-up is STSettlement2's alone: at vault2's address it is
+	// not one.
+	topUp := ledgerV2EventLog(t, &stabi.STSettlement2TopUpMetaData, cfg.VaultV2, "OperatorTopUp", []common.Hash{ledgerV2Word(1), ledgerV2Word(10), ledgerV2Word(7)}, big.NewInt(4_391), common.Address{})
+	if kind, _, ok := decodeLedgerV2Event(t, cfg, topUp); ok {
+		t.Fatalf("an OperatorTopUp at the vault2 address decoded as %s", kind)
 	}
 	off := ledgerV2TestConfig()
 	off.SettlementV2, off.VaultV2 = common.Address{}, common.Address{}
