@@ -8,7 +8,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"io"
 	"net/mail"
 	"os"
@@ -188,7 +187,7 @@ func TestE2eUserMailSendAcrossEdgeRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		signed, err := sidecar.VerifySmtpOutboxEntry(file, func(sidecarId sidecar.Id) ed25519.PublicKey {
+		signed, err := sidecar.VerifySmtpOutboxEntry(file, func(sidecarId sidecar.Id) []byte {
 			return worldConsentedMemberKey(owner, sidecarId)
 		})
 		if err != nil || signed.SignerId != owner.Sidecar().Identity().SidecarId || signed.Message.SendId != *queued.SendId ||

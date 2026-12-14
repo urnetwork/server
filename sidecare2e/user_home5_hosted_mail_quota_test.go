@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -145,7 +144,7 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the sender's other device could not read the retained outbox entry: %v", err)
 		}
-		verified, err := sidecar.VerifySmtpOutboxEntry(file, func(id sidecar.Id) ed25519.PublicKey {
+		verified, err := sidecar.VerifySmtpOutboxEntry(file, func(id sidecar.Id) []byte {
 			return worldConsentedMemberKey(from.Senders[1], id)
 		})
 		file.Close()
