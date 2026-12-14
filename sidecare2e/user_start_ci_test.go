@@ -7,9 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
@@ -462,20 +459,7 @@ func installUserCiOauthSigner(t testing.TB) func() {
 	if err != nil {
 		t.Fatalf("load the world's MCP signing key: %v", err)
 	}
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal("generate the private issuer's signing key")
-	}
-	kid, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal("identify the private issuer's signing key")
-	}
-	adminKey := &oauth.SignerKey{
-		Kid:        oauth.SignerKeySetAdmin.KidPrefix() + kid,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetAdmin,
-		PrivateKey: privateKey,
-	}
+	adminKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin)
 	return oauth.Testing_SetSignerKeys(adminKey, serviceKey, mcpKey)
 }
 
