@@ -36,14 +36,24 @@ package grafana
 //     4-hour repeat; it was read at 22:22Z, 14 minutes before epoch 9's commit
 //     window closed with no root. Warnings of those services stay on the
 //     default receiver. Without the url, the route and contact point are left
-//     as they are.
+//     as they are;
+//   - the settlement page email (owner, 2026-12-14: "Slack @channel + email
+//     me"), when vault monitor.yml also carries alerts.settlement_page_email:
+//     an email integration beside the Slack one in the settlement page
+//     contact point, so the same pages reach the inbox too, on the route's
+//     hourly repeat. The address is private and lives only in the vault;
+//     nothing here names it, and no output prints it. Without it, settlement
+//     pages reach Slack only, and an email integration an earlier reconcile
+//     wrote is left as it is. Grafana sends it only through its [smtp]
+//     transport, so the reconcile also reports whether that is enabled.
 //
 // The webhook and heartbeat URLs are credentials. Each is sent only in its
 // contact-point write. Grafana error text can quote a URL, so the exported
 // functions redact every error they return once, at their boundary: of both
-// URLs, their paths, and anything shaped like a Slack webhook. Only then is
-// the error bounded to alertRoutingErrorLimit bytes, so the bound cannot cut
-// a secret in half. Inside the package, errors quote Grafana's body whole.
+// URLs, their paths, and anything shaped like a Slack webhook, and of the
+// settlement page addresses. Only then is the error bounded to
+// alertRoutingErrorLimit bytes, so the bound cannot cut a secret in half.
+// Inside the package, errors quote Grafana's body whole.
 
 import (
 	"bytes"
@@ -55,8 +65,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -85,11 +97,20 @@ const (
 	// DatasourceError, the same service) is not a heartbeat.
 	WatchdogAlertName    = "Watchdog"
 	WatchdogAlertService = "watchdog"
-	// The settlement pages' contact point: the uid names its single Slack
+	// The settlement pages' contact point: the uid names its Slack
 	// integration, which mentions the channel; the name is the receiver, which
 	// only the settlement page route names.
 	SettlementPageAlertContactUid  = "urnetwork-settlement-page-slack"
 	SettlementPageAlertContactName = "urnetwork-settlement-page"
+	// The settlement page receiver's email integration, written beside the
+	// Slack one when vault monitor.yml carries alerts.settlement_page_email.
+	SettlementPageEmailContactUid = "urnetwork-settlement-page-email"
+	// Grafana's email transport as the reconcile read it, when it wrote the
+	// settlement page email: its [smtp] section enabled, disabled, or not
+	// readable.
+	EmailTransportEnabled  = "enabled"
+	EmailTransportDisabled = "disabled"
+	EmailTransportUnknown  = "unknown"
 	// The services whose pages the route takes: the epoch steps
 	// (warp grafana/alerting/sn-epoch-steps.yml), the v2 commit window
 	// (st-ledger-v2.yml) and the v2 watcher (settlement-v2-watcher.yml).
@@ -138,10 +159,15 @@ type grafanaContactPoint struct {
 
 // Optional integrations for the reconcile. An empty SlackWebhookUrl leaves the
 // root receiver as it is; an empty WatchdogHeartbeatUrl leaves the heartbeat's
-// contact point and route as they are.
+// contact point and route as they are; an empty SettlementPageEmail leaves
+// settlement pages on Slack only.
 type AlertRoutingSettings struct {
 	SlackWebhookUrl      string
 	WatchdogHeartbeatUrl string
+	// One or more addresses, separated by ";", that settlement pages also
+	// email. Private: only vault monitor.yml alerts.settlement_page_email sets
+	// it, and the package has no default.
+	SettlementPageEmail string
 }
 
 // The reconciled default route, without secrets.
@@ -157,6 +183,14 @@ type AlertRoutingResult struct {
 	WatchdogConfigured bool
 	// the settlement page route and its contact point were written
 	SettlementPageConfigured bool
+	// the settlement page email integration was written beside the Slack one,
+	// and to how many addresses
+	SettlementPageEmailConfigured bool
+	SettlementPageEmailAddresses  int
+	// with the email written, Grafana's email transport: EmailTransportEnabled,
+	// EmailTransportDisabled (the email cannot be sent) or
+	// EmailTransportUnknown; else empty
+	EmailTransport string
 }
 
 // Grafana's verdict on one test notification. Error is redacted.
@@ -168,15 +202,17 @@ type AlertTestResult struct {
 
 // AlertRoutingSettingsFromMonitorVault reads the default alert webhook from a
 // vault monitor.yml document: alerts.slack_webhook_url, the key the monitor's
-// Slack notifier also reads (monitor/config.go), and the Watchdog's
-// alerts.watchdog_heartbeat_url, the external check's ping url. A decode
-// failure names only line numbers, because YAML errors can quote document
-// values.
+// Slack notifier also reads (monitor/config.go), the Watchdog's
+// alerts.watchdog_heartbeat_url, the external check's ping url, and
+// alerts.settlement_page_email, the addresses settlement pages also email. A
+// decode failure names only line numbers, because YAML errors can quote
+// document values.
 func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, error) {
 	var document struct {
 		Alerts struct {
 			SlackWebhookUrl      string `yaml:"slack_webhook_url"`
 			WatchdogHeartbeatUrl string `yaml:"watchdog_heartbeat_url"`
+			SettlementPageEmail  string `yaml:"settlement_page_email"`
 		} `yaml:"alerts"`
 	}
 	if err := yaml.Unmarshal(data, &document); err != nil {
@@ -189,6 +225,7 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 	return AlertRoutingSettings{
 		SlackWebhookUrl:      strings.TrimSpace(document.Alerts.SlackWebhookUrl),
 		WatchdogHeartbeatUrl: strings.TrimSpace(document.Alerts.WatchdogHeartbeatUrl),
+		SettlementPageEmail:  strings.TrimSpace(document.Alerts.SettlementPageEmail),
 	}, nil
 }
 
@@ -208,7 +245,10 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 // top-level route to the heartbeat's receiver. With a Slack webhook, the
 // settlement page contact point is written the same way, and its route goes
 // first, or second after the Watchdog's, replacing any top-level route to its
-// receiver.
+// receiver. With the settlement page email as well, its email integration is
+// written beside the Slack one in that contact point, and Grafana's email
+// transport is read and reported; without it, settlement pages reach Slack
+// only, and an email integration written earlier is left as it is.
 func ReconcileAlertRouting(
 	ctx context.Context,
 	grafanaUrl string,
@@ -218,9 +258,19 @@ func ReconcileAlertRouting(
 ) (_ AlertRoutingResult, returnErr error) {
 	slackWebhookUrl := strings.TrimSpace(settings.SlackWebhookUrl)
 	watchdogHeartbeatUrl := strings.TrimSpace(settings.WatchdogHeartbeatUrl)
+	settlementPageEmail := strings.TrimSpace(settings.SettlementPageEmail)
+	settlementPageAddresses := []string{}
 	defer func() {
 		if returnErr != nil {
-			returnErr = boundaryError(returnErr, slackWebhookUrl, watchdogHeartbeatUrl)
+			// the addresses are private, not credentials, but no error names
+			// them; the longest first, so none is left in part
+			message := returnErr.Error()
+			addresses := slices.Clone(settlementPageAddresses)
+			slices.SortFunc(addresses, func(a string, b string) int { return len(b) - len(a) })
+			for _, address := range addresses {
+				message = strings.ReplaceAll(message, address, "[redacted]")
+			}
+			returnErr = boundaryError(errors.New(message), slackWebhookUrl, watchdogHeartbeatUrl)
 		}
 	}()
 	if slackWebhookUrl != "" {
@@ -232,6 +282,13 @@ func ReconcileAlertRouting(
 		if err := validateWatchdogHeartbeatUrl(watchdogHeartbeatUrl); err != nil {
 			return AlertRoutingResult{}, err
 		}
+	}
+	if settlementPageEmail != "" {
+		addresses, err := parseSettlementPageEmail(settlementPageEmail)
+		if err != nil {
+			return AlertRoutingResult{}, err
+		}
+		settlementPageAddresses = addresses
 	}
 	client, err := newGrafanaProvisioningClient(grafanaUrl, username, password)
 	if err != nil {
@@ -271,7 +328,7 @@ func ReconcileAlertRouting(
 		}
 	}
 	if slackWebhookUrl != "" {
-		plannedContacts, err = withSettlementPageContact(plannedContacts, slackWebhookUrl)
+		plannedContacts, err = withSettlementPageContact(plannedContacts, slackWebhookUrl, settlementPageAddresses)
 		if err != nil {
 			return AlertRoutingResult{}, err
 		}
@@ -308,6 +365,11 @@ func ReconcileAlertRouting(
 		if err := client.upsertContact(ctx, contacts, settlementPageContact(slackWebhookUrl), "settlement page"); err != nil {
 			return AlertRoutingResult{}, err
 		}
+		if 0 < len(settlementPageAddresses) {
+			if err := client.upsertContact(ctx, contacts, settlementPageEmailContact(settlementPageAddresses), "settlement page email"); err != nil {
+				return AlertRoutingResult{}, err
+			}
+		}
 	}
 	// the contact point exists before the policy that names it
 	if watchdogHeartbeatUrl != "" {
@@ -324,6 +386,11 @@ func ReconcileAlertRouting(
 		SlackConfigured:          slackWebhookUrl != "",
 		WatchdogConfigured:       watchdogHeartbeatUrl != "",
 		SettlementPageConfigured: slackWebhookUrl != "",
+	}
+	if slackWebhookUrl != "" && 0 < len(settlementPageAddresses) {
+		result.SettlementPageEmailConfigured = true
+		result.SettlementPageEmailAddresses = len(settlementPageAddresses)
+		result.EmailTransport = client.emailTransport(ctx)
 	}
 	if result.SlackConfigured {
 		result.DefaultReceiver = DefaultAlertContactName
@@ -617,30 +684,116 @@ func settlementPageContact(slackWebhookUrl string) grafanaContactPoint {
 	}
 }
 
-// The planned contact points with the settlement page integration in place of
-// its uid's, or added. Another integration under its name would be mentioned
-// in every settlement page too, so one is refused rather than kept.
-func withSettlementPageContact(contacts []grafanaContactPoint, slackWebhookUrl string) ([]grafanaContactPoint, error) {
-	planned := make([]grafanaContactPoint, 0, len(contacts)+1)
-	found := false
+// The settlement pages' email integration: the same pages as the Slack one,
+// through the same route and its hourly repeat. Resolve messages stay on, as
+// Slack's do, so the inbox also hears that a page cleared.
+func settlementPageEmailContact(addresses []string) grafanaContactPoint {
+	return grafanaContactPoint{
+		Uid:                   SettlementPageEmailContactUid,
+		Name:                  SettlementPageAlertContactName,
+		Type:                  "email",
+		Settings:              map[string]any{"addresses": strings.Join(addresses, ";")},
+		DisableResolveMessage: false,
+	}
+}
+
+// The planned contact points with the settlement page integrations in place
+// of their uids', or added: the Slack one always, the email one with
+// addresses. Without addresses, an email integration an earlier reconcile
+// wrote is kept as it is. Another integration under the receiver's name would
+// be notified of every settlement page too, so one is refused rather than
+// kept.
+func withSettlementPageContact(contacts []grafanaContactPoint, slackWebhookUrl string, emailAddresses []string) ([]grafanaContactPoint, error) {
+	planned := make([]grafanaContactPoint, 0, len(contacts)+2)
+	slackFound, emailFound := false, false
 	for _, contact := range contacts {
 		switch {
 		case contact.Uid == SettlementPageAlertContactUid:
-			if found {
+			if slackFound {
 				return nil, errors.New("Grafana settlement page integration identity is duplicated")
 			}
-			found = true
+			slackFound = true
 			planned = append(planned, settlementPageContact(slackWebhookUrl))
+		case contact.Uid == SettlementPageEmailContactUid:
+			if emailFound {
+				return nil, errors.New("Grafana settlement page email integration identity is duplicated")
+			}
+			emailFound = true
+			if len(emailAddresses) == 0 {
+				planned = append(planned, contact)
+			} else {
+				planned = append(planned, settlementPageEmailContact(emailAddresses))
+			}
 		case contact.Name == SettlementPageAlertContactName:
 			return nil, errors.New("Grafana settlement page receiver has an integration this reconcile does not manage")
 		default:
 			planned = append(planned, contact)
 		}
 	}
-	if !found {
+	if !slackFound {
 		planned = append(planned, settlementPageContact(slackWebhookUrl))
 	}
+	if !emailFound && 0 < len(emailAddresses) {
+		planned = append(planned, settlementPageEmailContact(emailAddresses))
+	}
 	return planned, nil
+}
+
+// The settlement page addresses: one or more bare addresses, split as
+// Grafana's email integration splits them (";", "," or a newline), each once.
+// The error never quotes the value, which is private.
+func parseSettlementPageEmail(value string) ([]string, error) {
+	invalid := errors.New(`alerts.settlement_page_email must be one or more bare email addresses, separated by ";"`)
+	addresses := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == ',' || r == '\n' }) {
+		address := strings.TrimSpace(part)
+		if address == "" {
+			continue
+		}
+		parsed, err := mail.ParseAddress(address)
+		if err != nil || parsed.Name != "" || parsed.Address != address {
+			return nil, invalid
+		}
+		if !seen[address] {
+			seen[address] = true
+			addresses = append(addresses, address)
+		}
+	}
+	if len(addresses) == 0 {
+		return nil, invalid
+	}
+	return addresses, nil
+}
+
+// Grafana's email transport as its settings report it: whether its [smtp]
+// section is enabled. Grafana sends no email without it, and the contact
+// point API accepts an email integration either way. Read-only, and never an
+// error: a response that cannot be read is EmailTransportUnknown.
+func (self *grafanaProvisioningClient) emailTransport(ctx context.Context) string {
+	status, body, err := self.request(ctx, http.MethodGet, "/api/admin/settings", nil)
+	if err != nil || status != http.StatusOK {
+		return EmailTransportUnknown
+	}
+	var settings struct {
+		Smtp map[string]any `json:"smtp"`
+	}
+	if err := json.Unmarshal(body, &settings); err != nil {
+		return EmailTransportUnknown
+	}
+	enabled, ok := settings.Smtp["enabled"].(string)
+	if !ok {
+		return EmailTransportUnknown
+	}
+	// the values Grafana's ini reader takes as a bool
+	switch strings.ToLower(strings.TrimSpace(enabled)) {
+	case "true", "t", "1", "yes", "y", "on":
+		return EmailTransportEnabled
+	case "false", "f", "0", "no", "n", "off", "":
+		return EmailTransportDisabled
+	default:
+		return EmailTransportUnknown
+	}
 }
 
 // The routes with the settlement page route first, in place of every
