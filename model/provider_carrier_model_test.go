@@ -119,6 +119,60 @@ func (self *testCarrierPlaces) locationGroupIds() map[server.Id][]server.Id {
 	return map[server.Id][]server.Id{self.country: {self.group}}
 }
 
+// Stores a provider in the city as the listing's read finds one
+// (readProviderCarrierRowsFromDb): its egress row with the carrier facts, nil
+// for none, observed age before now; its reliability rollup, connected or
+// not; and one provide key of provideMode. Returns its client id.
+func (self *testCarrierPlaces) insertProvider(
+	ctx context.Context,
+	now time.Time,
+	address string,
+	carrier *ProviderEgressCarrier,
+	age time.Duration,
+	connected bool,
+	provideMode ProvideMode,
+) server.Id {
+	clientId := server.NewId()
+	SetProviderEgressLocation(ctx, &ProviderEgressLocation{
+		ClientId:    clientId,
+		LocationId:  self.city,
+		CountryCode: "us",
+		ObservedAt:  now,
+	})
+	SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(address), ProviderEgressClassResidential, 1_764_000_000, carrier, now.Add(-age))
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_client_location_reliability (
+					client_id,
+					update_block_number,
+					city_location_id,
+					region_location_id,
+					country_location_id,
+					client_address_hash_count,
+					location_count,
+					connected
+				)
+				VALUES ($1, 1, $2, $3, $4, 1, 1, $5)
+			`,
+			clientId,
+			self.city,
+			self.region,
+			self.country,
+			connected,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
+			clientId,
+			provideMode,
+			make([]byte, 32),
+		))
+	})
+	return clientId
+}
+
 // A carrier is listed for a location, and each place above it, only with at
 // least the floor of providers there; each provider counts once per place,
 // and a group counts its members' providers. The name is the organization
@@ -370,45 +424,7 @@ func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 			))
 		})
 		provider := func(address string, carrier *ProviderEgressCarrier, age time.Duration, connected bool, provideMode ProvideMode) server.Id {
-			clientId := server.NewId()
-			SetProviderEgressLocation(ctx, &ProviderEgressLocation{
-				ClientId:    clientId,
-				LocationId:  places.city,
-				CountryCode: "us",
-				ObservedAt:  now,
-			})
-			SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(address), ProviderEgressClassResidential, 1_764_000_000, carrier, now.Add(-age))
-			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`
-						INSERT INTO network_client_location_reliability (
-							client_id,
-							update_block_number,
-							city_location_id,
-							region_location_id,
-							country_location_id,
-							client_address_hash_count,
-							location_count,
-							connected
-						)
-						VALUES ($1, 1, $2, $3, $4, 1, 1, $5)
-					`,
-					clientId,
-					places.city,
-					places.region,
-					places.country,
-					connected,
-				))
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
-					clientId,
-					provideMode,
-					make([]byte, 32),
-				))
-			})
-			return clientId
+			return places.insertProvider(ctx, now, address, carrier, age, connected, provideMode)
 		}
 		mobile := &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}
 		listed := []server.Id{
