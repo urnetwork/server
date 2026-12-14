@@ -8,7 +8,7 @@ package grafana
 // Writes send X-Disable-Provenance so the routing stays editable in the UI,
 // which is also the rollback path.
 //
-// Three pieces are managed:
+// Four pieces are managed:
 //   - the canonical child route for service=sim-latency warn and page alerts,
 //     through the existing native main receiver, never an unconfigured email
 //     transport; the support address identifies incident ownership;
@@ -24,7 +24,19 @@ package grafana
 //     silent alerting path (every Grafana, its Mimir queries, its
 //     notifications or its egress) pages someone. The rule's DatasourceError
 //     is not the Watchdog and goes to Slack. Without the url, the heartbeat's
-//     contact point and route are left as they are.
+//     contact point and route are left as they are;
+//   - the settlement page route (owner, 2026-12-14: "We can't keep missing
+//     epoch closes"), when vault monitor.yml carries alerts.slack_webhook_url:
+//     a Slack contact point on the same webhook that mentions the channel, and
+//     a child route, first after the Watchdog's, that sends it every page of
+//     the SN25 settlement services (sn-settlement, sn-settlement-v2,
+//     sn-settlement-v2-watcher) and repeats one still firing every hour. On
+//     2026-12-11 StLedgerV2CommitWindowAtRisk fired from 19:21Z into the root
+//     receiver beside every other alert, without a mention and with Grafana's
+//     4-hour repeat; it was read at 22:22Z, 14 minutes before epoch 9's commit
+//     window closed with no root. Warnings of those services stay on the
+//     default receiver. Without the url, the route and contact point are left
+//     as they are.
 //
 // The webhook and heartbeat URLs are credentials. Each is sent only in its
 // contact-point write. Grafana error text can quote a URL, so the exported
@@ -73,6 +85,20 @@ const (
 	// DatasourceError, the same service) is not a heartbeat.
 	WatchdogAlertName    = "Watchdog"
 	WatchdogAlertService = "watchdog"
+	// The settlement pages' contact point: the uid names its single Slack
+	// integration, which mentions the channel; the name is the receiver, which
+	// only the settlement page route names.
+	SettlementPageAlertContactUid  = "urnetwork-settlement-page-slack"
+	SettlementPageAlertContactName = "urnetwork-settlement-page"
+	// The services whose pages the route takes: the epoch steps
+	// (warp grafana/alerting/sn-epoch-steps.yml), the v2 commit window
+	// (st-ledger-v2.yml) and the v2 watcher (settlement-v2-watcher.yml).
+	SettlementPageAlertServices = "sn-settlement|sn-settlement-v2|sn-settlement-v2-watcher"
+	// A page is sent 30 seconds after it fires, each epoch's step on its own,
+	// and again every hour while it fires.
+	settlementPageGroupWait      = "30s"
+	settlementPageGroupInterval  = "5m"
+	settlementPageRepeatInterval = "1h"
 	// A ping every repeat interval, checked at each group interval, while any
 	// Grafana keeps the Watchdog firing. The external check's period must
 	// exceed it: 5 minutes with a 10-minute grace pages about 15 minutes
@@ -129,6 +155,8 @@ type AlertRoutingResult struct {
 	SlackConfigured                bool
 	// the Watchdog route and its heartbeat contact point were written
 	WatchdogConfigured bool
+	// the settlement page route and its contact point were written
+	SettlementPageConfigured bool
 }
 
 // Grafana's verdict on one test notification. Error is redacted.
@@ -177,7 +205,10 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 // before policy mutation instead of creating an unusable email destination.
 // With a heartbeat url, its webhook contact point is written (always, like
 // Slack's) and the Watchdog route goes first in the tree, replacing any
-// top-level route to the heartbeat's receiver.
+// top-level route to the heartbeat's receiver. With a Slack webhook, the
+// settlement page contact point is written the same way, and its route goes
+// first, or second after the Watchdog's, replacing any top-level route to its
+// receiver.
 func ReconcileAlertRouting(
 	ctx context.Context,
 	grafanaUrl string,
@@ -239,9 +270,20 @@ func ReconcileAlertRouting(
 			return AlertRoutingResult{}, err
 		}
 	}
+	if slackWebhookUrl != "" {
+		plannedContacts, err = withSettlementPageContact(plannedContacts, slackWebhookUrl)
+		if err != nil {
+			return AlertRoutingResult{}, err
+		}
+	}
 	policy, previousDefaultReceiver, err := client.competitionPolicy(ctx, defaultReceiver)
 	if err != nil {
 		return AlertRoutingResult{}, err
+	}
+	if slackWebhookUrl != "" {
+		// competitionPolicy always leaves a routes list
+		routes, _ := policy["routes"].([]any)
+		policy["routes"] = withSettlementPageRoute(routes)
 	}
 	if watchdogHeartbeatUrl != "" {
 		// competitionPolicy always leaves a routes list
@@ -263,6 +305,9 @@ func ReconcileAlertRouting(
 		if err := client.reconcileDefaultSlackContact(ctx, contacts, slackWebhookUrl); err != nil {
 			return AlertRoutingResult{}, err
 		}
+		if err := client.upsertContact(ctx, contacts, settlementPageContact(slackWebhookUrl), "settlement page"); err != nil {
+			return AlertRoutingResult{}, err
+		}
 	}
 	// the contact point exists before the policy that names it
 	if watchdogHeartbeatUrl != "" {
@@ -274,10 +319,11 @@ func ReconcileAlertRouting(
 		return AlertRoutingResult{}, err
 	}
 	result := AlertRoutingResult{
-		PreviousDefaultReceiver: previousDefaultReceiver,
-		DefaultReceiver:         previousDefaultReceiver,
-		SlackConfigured:         slackWebhookUrl != "",
-		WatchdogConfigured:      watchdogHeartbeatUrl != "",
+		PreviousDefaultReceiver:  previousDefaultReceiver,
+		DefaultReceiver:          previousDefaultReceiver,
+		SlackConfigured:          slackWebhookUrl != "",
+		WatchdogConfigured:       watchdogHeartbeatUrl != "",
+		SettlementPageConfigured: slackWebhookUrl != "",
 	}
 	if result.SlackConfigured {
 		result.DefaultReceiver = DefaultAlertContactName
@@ -552,6 +598,69 @@ func withWatchdogRoute(routes []any) []any {
 	}}
 	for _, value := range routes {
 		if route, ok := value.(map[string]any); ok && route["receiver"] == WatchdogAlertContactName {
+			continue
+		}
+		planned = append(planned, value)
+	}
+	return planned
+}
+
+// The settlement pages' Slack integration: the default webhook, with a
+// mention of the channel so a page reaches every member's devices.
+func settlementPageContact(slackWebhookUrl string) grafanaContactPoint {
+	return grafanaContactPoint{
+		Uid:                   SettlementPageAlertContactUid,
+		Name:                  SettlementPageAlertContactName,
+		Type:                  "slack",
+		Settings:              map[string]any{"url": slackWebhookUrl, "mentionChannel": "channel"},
+		DisableResolveMessage: false,
+	}
+}
+
+// The planned contact points with the settlement page integration in place of
+// its uid's, or added. Another integration under its name would be mentioned
+// in every settlement page too, so one is refused rather than kept.
+func withSettlementPageContact(contacts []grafanaContactPoint, slackWebhookUrl string) ([]grafanaContactPoint, error) {
+	planned := make([]grafanaContactPoint, 0, len(contacts)+1)
+	found := false
+	for _, contact := range contacts {
+		switch {
+		case contact.Uid == SettlementPageAlertContactUid:
+			if found {
+				return nil, errors.New("Grafana settlement page integration identity is duplicated")
+			}
+			found = true
+			planned = append(planned, settlementPageContact(slackWebhookUrl))
+		case contact.Name == SettlementPageAlertContactName:
+			return nil, errors.New("Grafana settlement page receiver has an integration this reconcile does not manage")
+		default:
+			planned = append(planned, contact)
+		}
+	}
+	if !found {
+		planned = append(planned, settlementPageContact(slackWebhookUrl))
+	}
+	return planned, nil
+}
+
+// The routes with the settlement page route first, in place of every
+// top-level route to its receiver. First, so no manual route takes a
+// settlement page; withWatchdogRoute then puts the Watchdog's before it. Its
+// matchers exclude sim-latency, so it never shadows the competition route.
+func withSettlementPageRoute(routes []any) []any {
+	planned := []any{map[string]any{
+		"receiver": SettlementPageAlertContactName,
+		"object_matchers": [][]string{
+			{"service", "=~", SettlementPageAlertServices},
+			{"severity", "=", "page"},
+		},
+		"group_by":        []string{"alertname", "epoch", "step"},
+		"group_wait":      settlementPageGroupWait,
+		"group_interval":  settlementPageGroupInterval,
+		"repeat_interval": settlementPageRepeatInterval,
+	}}
+	for _, value := range routes {
+		if route, ok := value.(map[string]any); ok && route["receiver"] == SettlementPageAlertContactName {
 			continue
 		}
 		planned = append(planned, value)
