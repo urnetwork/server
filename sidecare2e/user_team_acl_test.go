@@ -444,7 +444,7 @@ func userTeam4VerifyInvitation(t testing.TB, inviter *sidecart3.T3Device, join *
 	inviterIdentity := inviter.Sidecar().Identity()
 	identity := join.device.Sidecar().Identity()
 	invitePin := fragment.Pin()
-	if fragment.InviterSidecarId != inviterIdentity.SidecarId || !bytes.Equal(fragment.InviterIdentityPublicKey, inviterIdentity.IdentityPublicKey) ||
+	if fragment.InviterSidecarId != inviterIdentity.SidecarId || !worldAdmissionKeyMatchesHash(inviterIdentity.IdentityPublicKey, fragment.InviterIdentityKeySha256) ||
 		invitePin.GetVersion() >= memberPin.GetVersion() || join.device.MemberId != join.member.MemberId || identity.SidecarId == inviterIdentity.SidecarId {
 		t.Fatalf("%s's invite did not precede the signed membership on a distinct device", join.member.Name)
 	}

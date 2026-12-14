@@ -390,7 +390,7 @@ func verifyUserTeam2Invitation(t testing.TB, team *WorldTeam, owner, joined *sid
 	if err != nil || anchor == nil || identity == nil || ownerIdentity == nil || identity.NetworkId != sidecar.Id(team.NetworkId) ||
 		identity.SidecarId == ownerIdentity.SidecarId || joined.MemberId != member.MemberId ||
 		fragment.InviterSidecarId != ownerIdentity.SidecarId ||
-		!bytes.Equal(fragment.InviterIdentityPublicKey, ownerIdentity.IdentityPublicKey) ||
+		!worldAdmissionKeyMatchesHash(ownerIdentity.IdentityPublicKey, fragment.InviterIdentityKeySha256) ||
 		!bytes.Equal(anchor.GenesisSha256, fragment.GenesisSha256) {
 		t.Fatal("the invited device did not verify the issuing Owner and Team genesis")
 	}

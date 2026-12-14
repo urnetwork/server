@@ -661,7 +661,8 @@ func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, mem
 	fragment := received.Fragment()
 	issuer := invite.invite.Fragment()
 	if fragment == issuer || fragment.InviterSidecarId != issuer.InviterSidecarId ||
-		!bytes.Equal(fragment.InviterIdentityPublicKey, issuer.InviterIdentityPublicKey) ||
+		len(fragment.InviterIdentityKeySha256) != bridge.SigningKeyHashSize ||
+		!bytes.Equal(fragment.InviterIdentityKeySha256, issuer.InviterIdentityKeySha256) ||
 		!bytes.Equal(fragment.GenesisSha256, issuer.GenesisSha256) || !proto.Equal(fragment.Pin(), issuer.Pin()) {
 		t.Fatalf("%s received a different invitation authority than the issuer used", member.Name)
 	}
