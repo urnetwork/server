@@ -38,6 +38,13 @@
 // <tag>" (by default the tag is pid<pid>), so an operator who stops the run
 // can cancel exactly its backends. Sessions through PgBouncer keep the default
 // name: their server connections serve other clients too.
+//
+// Every session of the dry run is also bounded, whatever its role's defaults
+// are (a superuser role has none): statement_timeout 30 s for every statement
+// (the discovery pages, the existence checks and the user reads as well as the
+// counts, which --count_statement_timeout bounds lower), transaction_timeout 2
+// minutes and idle_in_transaction_session_timeout 30 s (server
+// SetPgReadOnlyBounds, startup parameters of its direct sessions).
 package main
 
 import (
@@ -64,6 +71,16 @@ import (
 
 // The digest names the exact list of networks a dry run printed.
 const networkCleanupDeletedDigestVersion = "urnetwork network cleanup-deleted v1"
+
+// The bounds of every session of the dry run: no statement of it runs longer
+// than 30 s, no transaction (a discovery page, or the counts of one network
+// set) longer than 2 minutes, and no session sits in a transaction idle for
+// longer than 30 s.
+var networkCleanupDeletedDryRunBounds = server.PgReadOnlyBounds{
+	StatementTimeout:         30 * time.Second,
+	TransactionTimeout:       2 * time.Minute,
+	IdleInTransactionTimeout: 30 * time.Second,
+}
 
 type networkCleanupDeletedOptions struct {
 	networkIds   []server.Id
@@ -108,15 +125,24 @@ func networkCleanupDeletedCommand(opts docopt.Opts) int {
 		fmt.Fprintf(os.Stderr, "network cleanup-deleted: %s\n", err)
 		return 1
 	}
+	applicationName := configureNetworkCleanupDeletedSessions(options)
+	fmt.Fprintf(os.Stdout, "application_name: %s\n", applicationName)
+	return runNetworkCleanupDeleted(context.Background(), os.Stdout, os.Stderr, options)
+}
+
+// Configures the sessions the run opens, before it opens any, and returns
+// their application_name. Every direct session carries the run's name. The
+// dry run writes nothing: its process is read only, so PostgreSQL refuses any
+// write on its path, and each of its sessions starts with the dry run's
+// bounds.
+func configureNetworkCleanupDeletedSessions(options *networkCleanupDeletedOptions) string {
 	applicationName := networkCleanupDeletedApplicationName(options.runTag)
 	server.SetPgDirectApplicationName(applicationName)
-	fmt.Fprintf(os.Stdout, "application_name: %s\n", applicationName)
-	// the dry run writes nothing: its process is read only, so PostgreSQL
-	// refuses any write on its path
 	if !options.commit {
 		server.RequirePgReadOnly()
+		server.SetPgReadOnlyBounds(networkCleanupDeletedDryRunBounds)
 	}
-	return runNetworkCleanupDeleted(context.Background(), os.Stdout, os.Stderr, options)
+	return applicationName
 }
 
 func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeletedOptions, error) {

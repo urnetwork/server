@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/connect"
 
@@ -252,20 +253,7 @@ func TestNetworkCleanupDeletedDirectSessionsCarryTheRunName(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		// as in production, the maintenance resource reaches the database
-		// directly; the local test vault has none, so point one at the same
-		// database
-		pg := server.Vault.RequireSimpleResource(server.DefaultPgVaultResourceName)
-		quoted := func(key string) string {
-			b, err := json.Marshal(pg.RequireString(key))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return string(b)
-		}
-		maintenance := fmt.Sprintf("authority: %s\nuser: %s\npassword: %s\ndb: %s\n", quoted("authority"), quoted("user"), quoted("password"), quoted("db"))
-		t.Cleanup(server.PgReset)
-		t.Cleanup(server.Vault.PushSimpleResource(server.MaintenancePgVaultResourceName, []byte(maintenance)))
+		pushDirectMaintenanceResource(t)
 		name := networkCleanupDeletedApplicationName("test-" + server.NewId().String()[24:])
 		server.SetPgDirectApplicationName(name)
 		t.Cleanup(func() { server.SetPgDirectApplicationName("") })
@@ -279,6 +267,113 @@ func TestNetworkCleanupDeletedDirectSessionsCarryTheRunName(t *testing.T) {
 		connect.AssertEqual(t, maintenanceName, name)
 		if mainName == name {
 			t.Fatalf("a session on the pooled default resource carries the run's name %q", name)
+		}
+	})
+}
+
+// As in production, the maintenance resource reaches the database directly;
+// the local test vault has none, so this points one at the same database until
+// the test ends.
+func pushDirectMaintenanceResource(t testing.TB) {
+	t.Helper()
+	pg := server.Vault.RequireSimpleResource(server.DefaultPgVaultResourceName)
+	quoted := func(key string) string {
+		b, err := json.Marshal(pg.RequireString(key))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	maintenance := fmt.Sprintf("authority: %s\nuser: %s\npassword: %s\ndb: %s\n", quoted("authority"), quoted("user"), quoted("password"), quoted("db"))
+	t.Cleanup(server.PgReset)
+	t.Cleanup(server.Vault.PushSimpleResource(server.MaintenancePgVaultResourceName, []byte(maintenance)))
+}
+
+// Every session the dry run opens starts with the dry run's bounds, whatever
+// its role's defaults: statement_timeout 30 s, transaction_timeout 2 minutes
+// and idle_in_transaction_session_timeout 30 s, as startup parameters, on both
+// pools (a read-only process opens both on the direct maintenance resource)
+// and through every entry point. The commit's sessions are left to the role's
+// defaults, and a run tag names them all.
+func TestNetworkCleanupDeletedDryRunSessionsAreBounded(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		pushDirectMaintenanceResource(t)
+		t.Cleanup(func() { server.SetPgDirectApplicationName("") })
+		t.Cleanup(server.Testing_ReleasePgReadOnly)
+
+		type sessionBounds struct {
+			ApplicationName string
+			// each bound's value in milliseconds, and where it came from
+			StatementTimeout         string
+			StatementSource          string
+			TransactionTimeout       string
+			TransactionSource        string
+			IdleInTransactionTimeout string
+			IdleInTransactionSource  string
+		}
+		const boundsSql = `
+			SELECT
+				current_setting('application_name'),
+				(SELECT setting FROM pg_settings WHERE name = 'statement_timeout'),
+				(SELECT source FROM pg_settings WHERE name = 'statement_timeout'),
+				(SELECT setting FROM pg_settings WHERE name = 'transaction_timeout'),
+				(SELECT source FROM pg_settings WHERE name = 'transaction_timeout'),
+				(SELECT setting FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout'),
+				(SELECT source FROM pg_settings WHERE name = 'idle_in_transaction_session_timeout')
+		`
+		read := func(query interface {
+			QueryRow(context.Context, string, ...any) pgx.Row
+		}) sessionBounds {
+			var b sessionBounds
+			server.Raise(query.QueryRow(ctx, boundsSql).Scan(
+				&b.ApplicationName,
+				&b.StatementTimeout, &b.StatementSource,
+				&b.TransactionTimeout, &b.TransactionSource,
+				&b.IdleInTransactionTimeout, &b.IdleInTransactionSource,
+			))
+			return b
+		}
+		// the sessions of every entry point: the main pool and the
+		// maintenance pool, each with and without a transaction
+		sessions := func() map[string]sessionBounds {
+			out := map[string]sessionBounds{}
+			server.Db(ctx, func(conn server.PgConn) { out["Db"] = read(conn) })
+			server.Tx(ctx, func(tx server.PgTx) { out["Tx"] = read(tx) })
+			server.MaintenanceDb(ctx, func(conn server.PgConn) { out["MaintenanceDb"] = read(conn) })
+			server.MaintenanceTx(ctx, func(tx server.PgTx) { out["MaintenanceTx"] = read(tx) })
+			return out
+		}
+
+		dryRun := &networkCleanupDeletedOptions{runTag: "test-dry-" + server.NewId().String()[24:]}
+		name := configureNetworkCleanupDeletedSessions(dryRun)
+		connect.AssertEqual(t, name, networkCleanupDeletedApplicationName(dryRun.runTag))
+		want := sessionBounds{
+			ApplicationName:          name,
+			StatementTimeout:         "30000",
+			StatementSource:          "client",
+			TransactionTimeout:       "120000",
+			TransactionSource:        "client",
+			IdleInTransactionTimeout: "30000",
+			IdleInTransactionSource:  "client",
+		}
+		for entry, got := range sessions() {
+			if got != want {
+				t.Fatalf("a dry run session through %s has %+v, want %+v", entry, got, want)
+			}
+		}
+
+		// the commit writes: its process is not read only, and its sessions
+		// keep the role's own bounds
+		server.Testing_ReleasePgReadOnly()
+		commit := &networkCleanupDeletedOptions{runTag: "test-commit-" + server.NewId().String()[24:], commit: true}
+		configureNetworkCleanupDeletedSessions(commit)
+		for entry, got := range sessions() {
+			if got.StatementSource == "client" || got.TransactionSource == "client" || got.IdleInTransactionSource == "client" {
+				t.Fatalf("a commit session through %s carries the dry run's bounds: %+v", entry, got)
+			}
 		}
 	})
 }
