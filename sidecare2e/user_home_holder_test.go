@@ -25,11 +25,21 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
 const userHomeStoreSocket = "evs/store"
 const userHomeStoreObjectPrefix = "segments/"
+
+// Resolve the NAS key on each client. SigningKeyHash also hashes empty
+// inputs, so require a complete identity key before computing the number.
+func userHomeHolderSafetyNumber(genesisSha256, identityKey []byte) (string, error) {
+	if len(identityKey) != bridge.SigningPublicKeySize {
+		return "", sidecar.ErrSidecarSafetyNumber
+	}
+	return sidecar.SafetyNumber(genesisSha256, bridge.SigningKeyHash(identityKey))
+}
 
 // Sam's laptop and phone independently verify the NAS's signed identity.
 // The phone keeps one sealed object while the fixture holder is offline and
@@ -160,7 +170,7 @@ func configureUserHomeStore(ctx context.Context, t testing.TB, world *World, net
 		if err != nil {
 			t.Fatal(err)
 		}
-		number, err := sidecar.SafetyNumber(anchor.GenesisSha256, state.IdentityKey(nasId))
+		number, err := userHomeHolderSafetyNumber(anchor.GenesisSha256, state.IdentityKey(nasId))
 		if err != nil || number != nasNumber {
 			t.Fatalf("the device did not verify the NAS's safety number: %v", err)
 		}
