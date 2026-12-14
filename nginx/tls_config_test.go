@@ -240,7 +240,8 @@ func TestTlsConfigRefusesATls12ClientOfferingOnlyCbcSuites(t *testing.T) {
 }
 
 // Key exchange uses only X25519MLKEM768 and nginx's X25519, P-256 and P-384,
-// the hybrid first. Go's default groups would admit P-521.
+// the hybrid first, even over a classical group the client sent a key share
+// for. Go's default groups would admit P-521.
 func TestTlsConfigUsesOnlyThePinnedGroups(t *testing.T) {
 	vault := newTestTlsVault(t)
 	newClientConfig := func(curveIds ...tls.CurveID) *tls.Config {
@@ -266,7 +267,11 @@ func TestTlsConfigUsesOnlyThePinnedGroups(t *testing.T) {
 		{clientConfig: newClientConfig(tls.X25519), wantCurveId: tls.X25519},
 		{clientConfig: newClientConfig(tls.CurveP256), wantCurveId: tls.CurveP256},
 		{clientConfig: newClientConfig(tls.CurveP384), wantCurveId: tls.CurveP384},
-		{clientConfig: newClientConfig(tls.CurveP384, tls.X25519), wantCurveId: tls.X25519},
+		// Go 1.27.5 takes a pinned classical group the client sent a key share
+		// for rather than retry the handshake for X25519; Go 1.27.4 retried
+		{clientConfig: newClientConfig(tls.CurveP384, tls.X25519), wantCurveId: tls.CurveP384},
+		// the hybrid still wins over the classical key share, at the cost of a retry
+		{clientConfig: newClientConfig(tls.CurveP384, tls.X25519MLKEM768), wantCurveId: tls.X25519MLKEM768},
 	}
 	for _, c := range cases {
 		state, err := listener.exchange(t, c.clientConfig)
