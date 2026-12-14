@@ -179,7 +179,7 @@ func TestE2eUserModel4(t *testing.T) {
 // Uses the existing enclave evidence script for this test's instance. It does
 // not encode a Chutes quote, hardware proof or provider request protocol.
 type userModelTeePath struct {
-	provider *computetest.FakeEnclaveProvider
+	provider *computetest.FakeScriptedEnclaveProvider
 	clock    sidecar.Clock
 	invokes  atomic.Int32
 }
@@ -189,7 +189,7 @@ func newUserModelTeePath(t testing.TB, ctx context.Context, clock sidecar.Clock)
 	t.Helper()
 	match := computetest.FakeEnclaveVmMatch{Incarnation: 1, ShapeId: "fixture", ImageVersion: "fixture-v1"}
 	proof := &computeservice.ComputeEvidence{Scheme: userTeeScheme, Document: []byte(userTeeEvidence)}
-	provider := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+	provider := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Clock: clock, Scripts: []computetest.FakeEnclaveVmScript{{Match: match,
 			Vm: &computeservice.ComputeVm{VmId: userTeeInstance, State: computeservice.ComputeVmRunning},
 			Steps: []computetest.FakeEnclaveVmStep{

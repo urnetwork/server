@@ -55,7 +55,7 @@ func TestE2eUserEnc1(t *testing.T) {
 		script.Steps = append(script.Steps[:2], statusStep(computeservice.ComputeVmStopped),
 			statusStep(computeservice.ComputeVmRunning), computetest.FakeEnclaveVmStep{Operation: computetest.FakeEnclaveDelete},
 			statusStep(computeservice.ComputeVmDeleted))
-		fake := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+		fake := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 			Clock: world.clock, Scripts: []computetest.FakeEnclaveVmScript{script},
 		})
 		provider := computeservice.NewReferenceProvider(fake)

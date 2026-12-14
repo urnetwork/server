@@ -117,7 +117,7 @@ func exerciseUserEnc6Cloud(ctx context.Context, t testing.TB, world *World, clou
 		})
 		scripts = append(scripts, agentLaunch.script())
 	}
-	fake := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+	fake := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Catalog: &computeservice.ComputeProviderCatalog{GammaNanoUsd: 1_000_000_000, Shapes: shapes}, Scripts: scripts,
 	})
 	provider := computeservice.NewReferenceProvider(fake)

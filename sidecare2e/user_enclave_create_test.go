@@ -49,7 +49,7 @@ func TestE2eUserEnc1FakeProviderApprovalBoundary(t *testing.T) {
 		for _, launch := range launches {
 			scripts = append(scripts, launch.vmScript())
 		}
-		fake := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+		fake := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 			Clock: world.clock, Scripts: scripts,
 		})
 		provider := computeservice.NewReferenceProvider(fake)
@@ -432,7 +432,7 @@ func (self *enclaveFixtureLaunch) finishVM(ctx context.Context, t testing.TB, pr
 	}
 }
 
-func (self *enclaveFixtureLaunch) checkCalls(t testing.TB, fake *computetest.FakeEnclaveProvider) {
+func (self *enclaveFixtureLaunch) checkCalls(t testing.TB, fake *computetest.FakeScriptedEnclaveProvider) {
 	t.Helper()
 	want := []computetest.FakeEnclaveOperation{
 		computetest.FakeEnclaveCreate, computetest.FakeEnclaveStatus, computetest.FakeEnclaveEvidence, computetest.FakeEnclaveDelete,

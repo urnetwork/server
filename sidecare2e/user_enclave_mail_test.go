@@ -677,7 +677,7 @@ func verifyUserEnc4Fixture(ctx context.Context, t testing.TB, team *WorldTeam, c
 		t.Fatal(err)
 	}
 	evidence := &computeservice.ComputeEvidence{Scheme: scheme, Document: append(ed25519.Sign(signingKey, document), document...)}
-	fixture := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+	fixture := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Clock: sidecar.RealClock{}, Scripts: []computetest.FakeEnclaveVmScript{{
 			Match: computetest.FakeEnclaveVmMatch{Incarnation: 1, ShapeId: shape, ImageVersion: image},
 			Vm:    &computeservice.ComputeVm{VmId: vmId, State: computeservice.ComputeVmCreating},

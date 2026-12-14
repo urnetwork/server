@@ -156,13 +156,13 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 		manual := script(sidecar.NewId(), 1, "manual-vm-1",
 			computetest.FakeEnclaveVmStep{Operation: computetest.FakeEnclaveDelete},
 			status("manual-vm-1", computeservice.ComputeVmDeleted))
-		fake := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+		fake := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 			Clock: world.clock, Scripts: []computetest.FakeEnclaveVmScript{regular, restart, indexer, manual},
 		})
 		provider := computeservice.NewReferenceProvider(fake)
-		var wantCalls []computetest.FakeEnclaveCall
-		createCall := func(script computetest.FakeEnclaveVmScript) computetest.FakeEnclaveCall {
-			return computetest.FakeEnclaveCall{Operation: computetest.FakeEnclaveCreate, Match: script.Match, VmId: script.Vm.VmId}
+		var wantCalls []computetest.FakeScriptedEnclaveCall
+		createCall := func(script computetest.FakeEnclaveVmScript) computetest.FakeScriptedEnclaveCall {
+			return computetest.FakeScriptedEnclaveCall{Operation: computetest.FakeEnclaveCreate, Match: script.Match, VmId: script.Vm.VmId}
 		}
 		seedVm := func(script computetest.FakeEnclaveVmScript) computeservice.ComputeVmSpec {
 			t.Helper()
@@ -183,7 +183,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 			if err != nil || vm == nil || vm.VmId != vmId || vm.State != state {
 				t.Fatalf("VM %s status = %+v, %v, want state %v", vmId, vm, err, state)
 			}
-			wantCalls = append(wantCalls, computetest.FakeEnclaveCall{Operation: computetest.FakeEnclaveStatus, VmId: vmId})
+			wantCalls = append(wantCalls, computetest.FakeScriptedEnclaveCall{Operation: computetest.FakeEnclaveStatus, VmId: vmId})
 		}
 		checkCalls := func() {
 			t.Helper()
@@ -198,7 +198,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 		if err := provider.DeleteVm(ctx, manual.Vm.VmId); err != nil {
 			t.Fatalf("seed the manually stopped VM: %v", err)
 		}
-		wantCalls = append(wantCalls, computetest.FakeEnclaveCall{Operation: computetest.FakeEnclaveDelete, VmId: manual.Vm.VmId})
+		wantCalls = append(wantCalls, computetest.FakeScriptedEnclaveCall{Operation: computetest.FakeEnclaveDelete, VmId: manual.Vm.VmId})
 		listener := &pay3EnclaveListenerFixture{networkId: networkId, provider: provider, spec: regularSpec, vmId: regular.Vm.VmId}
 		computeledger.RegisterComputeSuspendListener(listener)
 
@@ -250,7 +250,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 		suspended := readWallet(sidecar.ComputeAccountStateSuspended, 0)
 		stopped := pay3ListenerWallet{state: computemodel.ComputeAccountStateSuspended, version: int64(suspended.Version)}
 		listener.checkObservations(t, stopped)
-		wantCalls = append(wantCalls, computetest.FakeEnclaveCall{Operation: computetest.FakeEnclaveDelete, VmId: regular.Vm.VmId})
+		wantCalls = append(wantCalls, computetest.FakeScriptedEnclaveCall{Operation: computetest.FakeEnclaveDelete, VmId: regular.Vm.VmId})
 		checkStatus(regular.Vm.VmId, computeservice.ComputeVmDeleted)
 		checkStatus(indexer.Vm.VmId, computeservice.ComputeVmRunning)
 		runReview()
