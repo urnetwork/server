@@ -26,8 +26,19 @@ package model
 // EgressTtl, so by then W1 holds every live address and every ambiguity: an
 // address several providers share is never attributable to one of them. At the
 // switch, W0 is the static key's v4 index.
+//
+// The table being UNLOGGED, a crash or an immediate shutdown of the primary,
+// or a failover, empties it while every process still holds its keys, and a
+// process started after that would draw a new key for a window in use. So a
+// process checks the keys it holds against the table every
+// verifyEgressKeyCheckInterval (verifyEgressKeyHolder.check): it stores a key
+// the table lost again, and where the table holds another key for a window,
+// the key that started first stays and every process takes it. Within two
+// intervals of the loss every process hashes each window under one key again,
+// the window's first, under which its pins and index entries were made.
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"fmt"
@@ -55,19 +66,43 @@ const verifyEgressSpacesRefresh = 5 * time.Second
 // How long a process trusts its read of whether any window key exists.
 const verifyEgressAnyKeyRefresh = time.Minute
 
-// One window's key, as its row holds it.
+// How long a process hashes under a window key it holds before it checks the
+// key against the table again (verifyEgressKeyHolder.check). The first check
+// after the table loses its rows stores the key again, and each process's
+// next takes the table's key, so a window is hashed under one key again within
+// two intervals.
+const verifyEgressKeyCheckInterval = verifyEgressSpacesRefresh
+
+// A held key gone from the table this close to its expiry is not stored
+// again: the sweep deleted it, on a clock perhaps a little ahead.
+const verifyEgressKeyRestoreMargin = time.Minute
+
+// One window's key, as its row holds it. A key a process holds also carries
+// when the process last found it in the table and whether a check of it is
+// running, both under the holder's lock.
 type verifyEgressWindowKey struct {
 	window string
 	key    []byte
 	start  time.Time
 	expire time.Time
+
+	checked  time.Time
+	checking bool
 }
 
-// The keys this process holds, by window. Each is dropped at its expiry.
-var verifyEgressWindowKeys = struct {
+// The window keys one process holds, by window. Each is dropped at its expiry,
+// and checked against the table every verifyEgressKeyCheckInterval.
+type verifyEgressKeyHolder struct {
 	lock     sync.Mutex
 	byWindow map[string]*verifyEgressWindowKey
-}{byWindow: map[string]*verifyEgressWindowKey{}}
+}
+
+func newVerifyEgressKeyHolder() *verifyEgressKeyHolder {
+	return &verifyEgressKeyHolder{byWindow: map[string]*verifyEgressWindowKey{}}
+}
+
+// The keys this process holds.
+var verifyEgressWindowKeys = newVerifyEgressKeyHolder()
 
 // forEgressWindow is the settings keyed with window's key and named by it. The
 // copy shares nothing it may change with self.
@@ -141,81 +176,60 @@ func anyVerifyEgressWindowKey(ctx context.Context, now time.Time) bool {
 	return exists
 }
 
-// loadVerifyEgressWindowKey is a window's key. With create, a window without
-// one gets one, which the first process to insert it decides for every
-// process; a window that is still in use keeps its key at least a grace past
-// now. Without create, a window without an unexpired key has none (nil).
+// loadVerifyEgressWindowKey is the key of window this process holds or loads
+// (verifyEgressKeyHolder.load).
 func loadVerifyEgressWindowKey(ctx context.Context, window string, create bool, lifetime time.Duration, now time.Time) *verifyEgressWindowKey {
-	verifyEgressWindowKeys.lock.Lock()
-	cached := verifyEgressWindowKeys.byWindow[window]
-	if cached != nil && !now.Before(cached.expire) {
-		delete(verifyEgressWindowKeys.byWindow, window)
-		cached = nil
+	return verifyEgressWindowKeys.load(ctx, window, create, lifetime, now)
+}
+
+// loadPreviousVerifyEgressWindowKey is the key of the window before window
+// (verifyEgressKeyHolder.previous).
+func loadPreviousVerifyEgressWindowKey(ctx context.Context, window string, start time.Time, now time.Time) *verifyEgressWindowKey {
+	return verifyEgressWindowKeys.previous(ctx, window, start, now)
+}
+
+// load is a window's key. With create, a window without one gets one, which
+// the first process to insert it decides for every process; a window that is
+// still in use keeps its key at least a grace past now. Without create, a
+// window without an unexpired key has none (nil). The keys held are checked
+// against the table first, when due (check).
+func (self *verifyEgressKeyHolder) load(ctx context.Context, window string, create bool, lifetime time.Duration, now time.Time) *verifyEgressWindowKey {
+	self.check(ctx, now)
+
+	self.lock.Lock()
+	held := self.byWindow[window]
+	if held != nil && !now.Before(held.expire) {
+		delete(self.byWindow, window)
+		held = nil
 	}
-	verifyEgressWindowKeys.lock.Unlock()
-	if cached != nil {
-		return cached
+	self.lock.Unlock()
+	if held != nil {
+		return held
 	}
 
 	var loaded *verifyEgressWindowKey
-	server.Db(ctx, func(conn server.PgConn) {
-		loaded = nil
-		var result server.PgResult
-		var err error
-		if create {
-			key := make([]byte, 32)
-			if _, err := rand.Read(key); err != nil {
-				panic(err)
-			}
-			result, err = conn.Query(
-				ctx,
-				`
-					INSERT INTO verify_egress_epoch_key (key_window, egress_key, start_time, expire_time)
-					VALUES ($1, $2, $3, $4)
-					ON CONFLICT (key_window) DO UPDATE
-					SET expire_time = GREATEST(verify_egress_epoch_key.expire_time, $5)
-					RETURNING egress_key, start_time, expire_time
-				`,
-				window,
-				key,
-				now.UTC(),
-				now.UTC().Add(lifetime),
-				now.UTC().Add(verifyHeadHashGrace),
-			)
-		} else {
-			result, err = conn.Query(
-				ctx,
-				`
-					SELECT egress_key, start_time, expire_time
-					FROM verify_egress_epoch_key
-					WHERE key_window = $1 AND $2 < expire_time
-				`,
-				window,
-				now.UTC(),
-			)
-		}
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				loaded = &verifyEgressWindowKey{window: window}
-				server.Raise(result.Scan(&loaded.key, &loaded.start, &loaded.expire))
-			}
-		})
-	})
+	if create {
+		loaded = createVerifyEgressWindowKey(ctx, window, lifetime, now)
+	} else if stored := selectVerifyEgressWindowKeys(ctx, []string{window})[window]; stored != nil && now.Before(stored.expire) {
+		loaded = stored
+	}
 	if loaded == nil {
 		return nil
 	}
-	if len(loaded.key) != 32 {
-		panic(fmt.Errorf("verify: window %s has a %d-byte egress key", window, len(loaded.key)))
-	}
-	loaded.start, loaded.expire = loaded.start.UTC(), loaded.expire.UTC()
-	verifyEgressWindowKeys.lock.Lock()
-	verifyEgressWindowKeys.byWindow[window] = loaded
-	verifyEgressWindowKeys.lock.Unlock()
+	loaded.checked = now
+	self.lock.Lock()
+	self.byWindow[window] = loaded
+	self.lock.Unlock()
 	return loaded
 }
 
-// The window whose key started last before start, if its key is unexpired.
-func loadPreviousVerifyEgressWindowKey(ctx context.Context, start time.Time, now time.Time) *verifyEgressWindowKey {
+// previous is the key of the window other than window that started last
+// before start, if its key is unexpired. The keys held are checked first, when
+// due, so the key of a previous window that the table lost and this process
+// holds is back in it.
+func (self *verifyEgressKeyHolder) previous(ctx context.Context, window string, start time.Time, now time.Time) *verifyEgressWindowKey {
+	self.check(ctx, now)
+
 	var previous *verifyEgressWindowKey
 	server.Db(ctx, func(conn server.PgConn) {
 		previous = nil
@@ -224,12 +238,13 @@ func loadPreviousVerifyEgressWindowKey(ctx context.Context, start time.Time, now
 			`
 				SELECT key_window, egress_key, start_time, expire_time
 				FROM verify_egress_epoch_key
-				WHERE start_time < $1 AND $2 < expire_time
+				WHERE start_time < $1 AND $2 < expire_time AND key_window <> $3
 				ORDER BY start_time DESC
 				LIMIT 1
 			`,
 			start.UTC(),
 			now.UTC(),
+			window,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -238,10 +253,241 @@ func loadPreviousVerifyEgressWindowKey(ctx context.Context, start time.Time, now
 			}
 		})
 	})
-	if previous != nil && len(previous.key) != 32 {
-		panic(fmt.Errorf("verify: window %s has a %d-byte egress key", previous.window, len(previous.key)))
+	return requireVerifyEgressWindowKey(previous)
+}
+
+// check checks every key held that is due (verifyEgressKeyCheckInterval)
+// against the table: a key the table holds stays, with the row's times; a key
+// the table lost is stored again; and where the table holds another key for
+// the window, the key that started first stays in the table, and the holder
+// takes it (reconcileVerifyEgressWindowKeys). A check that fails keeps the
+// keys held until the next, an interval later. A caller never waits for
+// another caller's check, waits for its own at most an interval, without a
+// retry, and never fails for it.
+func (self *verifyEgressKeyHolder) check(ctx context.Context, now time.Time) {
+	self.lock.Lock()
+	var due []*verifyEgressWindowKey
+	for window, held := range self.byWindow {
+		if !now.Before(held.expire) {
+			delete(self.byWindow, window)
+		} else if !held.checking && !now.Before(held.checked.Add(verifyEgressKeyCheckInterval)) {
+			held.checking = true
+			due = append(due, held)
+		}
 	}
-	return previous
+	self.lock.Unlock()
+	if len(due) == 0 {
+		return
+	}
+
+	var after map[string]*verifyEgressWindowKey
+	var failed any
+	func() {
+		defer func() {
+			failed = recover()
+		}()
+		checkCtx, cancel := context.WithTimeout(ctx, verifyEgressKeyCheckInterval)
+		defer cancel()
+		after = reconcileVerifyEgressWindowKeys(checkCtx, due, now)
+	}()
+	if failed != nil && !server.IsDoneError(failed) {
+		glog.Infof("[verify]checking the egress window keys this process holds failed, and it keeps them until the next check: %s\n", server.ErrorJsonNoStack(failed))
+	}
+
+	changed := false
+	self.lock.Lock()
+	for _, held := range due {
+		held.checking = false
+		held.checked = now
+		if failed != nil || self.byWindow[held.window] != held {
+			// kept for the next check, or replaced meanwhile
+			continue
+		}
+		stored := after[held.window]
+		switch {
+		case stored == nil || !now.Before(stored.expire):
+			// deleted at its expiry
+			delete(self.byWindow, held.window)
+		case bytes.Equal(stored.key, held.key):
+			if !stored.start.Equal(held.start) || !stored.expire.Equal(held.expire) {
+				stored.checked = now
+				self.byWindow[held.window] = stored
+			}
+		default:
+			stored.checked = now
+			self.byWindow[held.window] = stored
+			changed = true
+			glog.Infof("[verify]window %s's egress key in the table is not the one this process held: it hashes under the table's from now\n", held.window)
+		}
+	}
+	self.lock.Unlock()
+	if changed {
+		// no space stays keyed with a key given up
+		verifyEgressSpacesCache.lock.Lock()
+		verifyEgressSpacesCache.bySettings = map[*VerifySettings]*verifyEgressSpacesEntry{}
+		verifyEgressSpacesCache.lock.Unlock()
+	}
+}
+
+// reconcileVerifyEgressWindowKeys is the key the table holds for the window of
+// each of held once it is checked: the row, when it holds the held key or a
+// key that started no later than it; else, unless the held key is about to
+// expire, what storing the held key leaves (storeVerifyEgressWindowKey); else
+// the row, or nil when there is none.
+func reconcileVerifyEgressWindowKeys(ctx context.Context, held []*verifyEgressWindowKey, now time.Time) map[string]*verifyEgressWindowKey {
+	windows := make([]string, 0, len(held))
+	for _, key := range held {
+		windows = append(windows, key.window)
+	}
+	rows := selectVerifyEgressWindowKeys(ctx, windows, server.OptNoRetry())
+	after := map[string]*verifyEgressWindowKey{}
+	for _, key := range held {
+		row := rows[key.window]
+		if row != nil && (bytes.Equal(row.key, key.key) || !key.start.Before(row.start)) {
+			after[key.window] = row
+			continue
+		}
+		if !now.Add(verifyEgressKeyRestoreMargin).Before(key.expire) {
+			after[key.window] = row
+			continue
+		}
+		stored := storeVerifyEgressWindowKey(ctx, key, server.OptNoRetry())
+		if stored == nil {
+			// the row went away meanwhile: held until the next check
+			after[key.window] = key
+			continue
+		}
+		after[key.window] = stored
+		if bytes.Equal(stored.key, key.key) {
+			if row == nil {
+				glog.Infof("[verify]window %s's egress key was gone from the table: this process stored the key it holds again\n", key.window)
+			} else {
+				glog.Infof("[verify]window %s's egress key in the table started after the one this process holds: this process stored its own in its place\n", key.window)
+			}
+		}
+	}
+	return after
+}
+
+// createVerifyEgressWindowKey stores a fresh key for window unless the table
+// holds one, and returns the key the table holds: insert-if-absent, read back
+// in the same statement. A key the table holds is kept at least a grace past
+// now.
+func createVerifyEgressWindowKey(ctx context.Context, window string, lifetime time.Duration, now time.Time) *verifyEgressWindowKey {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic(err)
+	}
+	var created *verifyEgressWindowKey
+	server.Db(ctx, func(conn server.PgConn) {
+		created = nil
+		result, err := conn.Query(
+			ctx,
+			`
+				INSERT INTO verify_egress_epoch_key (key_window, egress_key, start_time, expire_time)
+				VALUES ($1, $2, $3, $4)
+				ON CONFLICT (key_window) DO UPDATE
+				SET expire_time = GREATEST(verify_egress_epoch_key.expire_time, $5)
+				RETURNING egress_key, start_time, expire_time
+			`,
+			window,
+			key,
+			now.UTC(),
+			now.UTC().Add(lifetime),
+			now.UTC().Add(verifyHeadHashGrace),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				created = &verifyEgressWindowKey{window: window}
+				server.Raise(result.Scan(&created.key, &created.start, &created.expire))
+			}
+		})
+	})
+	return requireVerifyEgressWindowKey(created)
+}
+
+// storeVerifyEgressWindowKey stores held, a key a process holds for its window,
+// unless the table holds a key for the window that started no later than it,
+// and returns the key the table holds then: held, or the stored key, read back;
+// nil if the window's row went away meanwhile. A key drawn after the table
+// lost its rows started after every key held from before the loss, so it gives
+// way, and the window keeps the key it started with. options are server.Db's.
+func storeVerifyEgressWindowKey(ctx context.Context, held *verifyEgressWindowKey, options ...any) *verifyEgressWindowKey {
+	var stored *verifyEgressWindowKey
+	server.Db(ctx, func(conn server.PgConn) {
+		stored = nil
+		result, err := conn.Query(
+			ctx,
+			`
+				INSERT INTO verify_egress_epoch_key (key_window, egress_key, start_time, expire_time)
+				VALUES ($1, $2, $3, $4)
+				ON CONFLICT (key_window) DO UPDATE
+				SET
+					egress_key = EXCLUDED.egress_key,
+					start_time = EXCLUDED.start_time,
+					expire_time = EXCLUDED.expire_time
+				WHERE EXCLUDED.start_time < verify_egress_epoch_key.start_time
+				RETURNING egress_key, start_time, expire_time
+			`,
+			held.window,
+			held.key,
+			held.start.UTC(),
+			held.expire.UTC(),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				stored = &verifyEgressWindowKey{window: held.window}
+				server.Raise(result.Scan(&stored.key, &stored.start, &stored.expire))
+			}
+		})
+	}, options...)
+	if stored == nil {
+		// the table holds a key that started no later
+		return selectVerifyEgressWindowKeys(ctx, []string{held.window}, options...)[held.window]
+	}
+	return requireVerifyEgressWindowKey(stored)
+}
+
+// The keys the table holds for windows, by window, expired or not. options
+// are server.Db's.
+func selectVerifyEgressWindowKeys(ctx context.Context, windows []string, options ...any) map[string]*verifyEgressWindowKey {
+	stored := map[string]*verifyEgressWindowKey{}
+	server.Db(ctx, func(conn server.PgConn) {
+		clear(stored)
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT key_window, egress_key, start_time, expire_time
+				FROM verify_egress_epoch_key
+				WHERE key_window = ANY($1)
+			`,
+			windows,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				row := &verifyEgressWindowKey{}
+				server.Raise(result.Scan(&row.window, &row.key, &row.start, &row.expire))
+				stored[row.window] = row
+			}
+		})
+	}, options...)
+	for _, row := range stored {
+		requireVerifyEgressWindowKey(row)
+	}
+	return stored
+}
+
+// requireVerifyEgressWindowKey is key, refused unless it is 32 bytes, with its
+// times in UTC. nil is nil.
+func requireVerifyEgressWindowKey(key *verifyEgressWindowKey) *verifyEgressWindowKey {
+	if key == nil {
+		return nil
+	}
+	if len(key.key) != 32 {
+		panic(fmt.Errorf("verify: window %s has a %d-byte egress key", key.window, len(key.key)))
+	}
+	key.start, key.expire = key.start.UTC(), key.expire.UTC()
+	return key
 }
 
 // SweepVerifyEgressEpochKeys deletes every window key past its expiry, and
@@ -337,7 +583,7 @@ func computeVerifyEgressSpaces(ctx context.Context, settings *VerifySettings, no
 	currentSpace := settings.forEgressWindow(window, current.key)
 	if overlapEnd := current.start.Add(settings.EgressTtl); now.Before(overlapEnd) {
 		var previousSpace *VerifySettings
-		if previous := loadPreviousVerifyEgressWindowKey(ctx, current.start, now); previous != nil {
+		if previous := loadPreviousVerifyEgressWindowKey(ctx, window, current.start, now); previous != nil {
 			previousSpace = settings.forEgressWindow(previous.window, previous.key)
 		} else if window == fmt.Sprintf("e%d", *settings.EgressEpochKeysFromEpoch) && settings.egressStaticKeyUsable() {
 			// the switch: the static key's index was the window before

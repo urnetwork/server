@@ -12,7 +12,9 @@ package server
 // (pg_basebackup leaves an unlogged table's data out), and a restored copy
 // starts with the table empty; the logical dumps leave its rows out too
 // (pg_dump --exclude-table-data, xops db-archive). The cost: a crash of the
-// primary empties it, and a window in use draws a new key.
+// primary empties it. The processes that hold a window's key store it again
+// within seconds, and a key another process drew for the window meanwhile
+// gives way to it (model verifyEgressKeyHolder.check).
 const verifyEgressEpochKeyTableSql = `
     CREATE UNLOGGED TABLE IF NOT EXISTS verify_egress_epoch_key (
         key_window  varchar(32) NOT NULL PRIMARY KEY,
