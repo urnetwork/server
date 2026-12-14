@@ -1,7 +1,7 @@
 # The release stages (TEST-M1-12; R-PHASE-4, D-PHASE-1, R-PHASE-3, R-PHASE-5, R-PHASE-10, D-PHASE-4, R-CTX-32, X15):
-# recURd's RS1 and RS2 and the burner launch BS1, each with its milestones, §23.8's Releases conditions and what it
-# waits on. `go run ./local/sidecar-gate RS1` reports a stage whole, every item passing, or incomplete, naming each
-# item that is not. RS3 is Later (§23.4), so it has no stage here.
+# the sidecar product's RS1 and RS2 and the burner launch BS1, each with its milestones, §23.8's Releases conditions
+# and what it waits on. `go run ./local/sidecar-gate RS1` reports a stage whole, every item passing, or incomplete,
+# naming each item that is not. RS3 is Later (§23.4), so it has no stage here.
 #
 # stages     one per stage
 #   items    what the stage waits on, each written as trace.yml writes a row's evidence: tests, schedules,
