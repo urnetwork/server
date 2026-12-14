@@ -4056,6 +4056,177 @@
    "description": "Records signed for an extender in a configured capability cohort (extender.yml directory.capability_cohorts; docs/operations/extender-capability-cohort.md), per hour, by capability (unknown for a configured value the server does not know) and how the requirement was decided: required, the record requires the capability; no_camouflage_key, the record carries no camouflage key, so tcp-camouflage-v1 is not required and the cohort is still inert; not_release_only, the extender is reached by an open channel, so nothing is required. A Phase B cohort may splice only once its members show required and no other result for at least one record lifetime. Any unknown series is a misspelled cohort, which withholds those extenders from every release."
   },
   {
+   "id": 192,
+   "type": "timeseries",
+   "title": "release requests with and without receipts (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (mode) (increase(urnetwork_extender_release_modes_total{env=\"$env\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "{{mode}}"
+    }
+   ],
+   "description": "Gated release requests per hour by whether the client keeps release receipts (owner, 2026-12-12; docs/operations/extender-gated-release.md, Receipts): receipts, a client that keeps a receipt of each record it was released, sealed to the device, and sends them back, so the api keeps no link from a device to its records; without_receipts, a client that predates them, answered update_required, which falls back to open records. The without_receipts line is the clients still to update; it reads zero once every cohort build keeps receipts."
+  },
+  {
+   "id": 193,
+   "type": "timeseries",
+   "title": "release receipts sent and refused (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (result) (increase(urnetwork_extender_release_receipts_total{env=\"$env\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "{{result}}"
+    }
+   ],
+   "description": "Release receipts per hour: sent, every receipt the release requests carried; and those of them refused, by why: invalid, another device's, altered or not a receipt; expired, past its window and epoch; unknown_key, sealed under a secret no longer kept; excess, past the most one request carries. A receipt of the current epoch is a record already disclosed to the device, dealt again without spending the epoch's budget (connect net_extender_directory_release_receipt.go). Refusals are normally small beside sent. unknown_key grows when receipts sealed under a secret the api no longer keeps come back, and invalid counts receipts not sealed to the device that sends them."
+  },
+  {
+   "id": 194,
+   "type": "timeseries",
+   "title": "epoch keys drawn (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum(increase(urnetwork_extender_release_epoch_key_draws_total{env=\"$env\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "epoch keys drawn"
+    }
+   ],
+   "description": "Epoch keys of the gated release the api drew and inserted, per hour (model/extender_release_epoch_key.go): 32 random bytes for each 7-day epoch, under which a device's request and disclosure counts in Redis are named, held in an unlogged table and in process memory only, and deleted a day after the epoch ends. Normally one an epoch across the api, drawn by the first release that needs it after the epoch starts (Thursday 00:00 UTC). A draw at any other time means the epoch's key was lost, as an unlogged table is empty after a primary's crash or a failover, and drawn again, which starts every device's counts for the epoch again."
+  },
+  {
    "id": 73,
    "type": "row",
    "title": "restarts",
@@ -4064,7 +4235,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 170
+    "y": 178
    },
    "panels": []
   },
@@ -4080,7 +4251,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 171
+    "y": 179
    },
    "fieldConfig": {
     "defaults": {
@@ -4143,7 +4314,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 179
+    "y": 187
    },
    "panels": []
   },
@@ -4159,7 +4330,7 @@
     "h": 5,
     "w": 6,
     "x": 0,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4213,7 +4384,7 @@
     "h": 5,
     "w": 6,
     "x": 6,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4267,7 +4438,7 @@
     "h": 5,
     "w": 6,
     "x": 12,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4321,7 +4492,7 @@
     "h": 5,
     "w": 6,
     "x": 18,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4375,7 +4546,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 185
+    "y": 193
    },
    "fieldConfig": {
     "defaults": {
@@ -4432,7 +4603,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 185
+    "y": 193
    },
    "fieldConfig": {
     "defaults": {
@@ -4489,7 +4660,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4564,7 +4735,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4630,7 +4801,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 201
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4684,7 +4855,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 209
+    "y": 217
    },
    "panels": []
   },
@@ -4700,7 +4871,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 210
+    "y": 218
    },
    "fieldConfig": {
     "defaults": {
@@ -4757,7 +4928,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 210
+    "y": 218
    },
    "fieldConfig": {
     "defaults": {
@@ -4829,7 +5000,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 218
+    "y": 226
    },
    "panels": []
   },
@@ -4845,7 +5016,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 219
+    "y": 227
    },
    "fieldConfig": {
     "defaults": {
@@ -4911,7 +5082,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 219
+    "y": 227
    },
    "fieldConfig": {
     "defaults": {

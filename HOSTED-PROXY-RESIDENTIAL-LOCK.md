@@ -184,7 +184,7 @@ The allocator draws find-providers2's Quality bucket, which borrows as above (`m
 - The proxy computes only the keyed hash of what its echo saw, as before. It never classifies and never stores an address.
 - Customers see `exit_class` and the exit's place, never the IP or its ASN.
 - The mobile carrier filter (2026-12-07, `model/provider_carrier_model.go`) follows the same rule. Beside the class, the ingest stores the address's ASN and organization from GeoLite2 ASN, and the ARIN database's mark that the address's routes are a mobile network's (`origin_mobile`). Customers see only:
-  - aggregate carrier lists (`/network/find-provider-carriers`), each carrier with at least 5 providers in the location;
+  - aggregate carrier lists (`/network/find-provider-carriers`), each carrier with at least 5 modern providers in the location, the only providers a lookup answers (FP2-MODERN.md, since 2026-12-14);
   - the providers find-providers2's `carrier` filter keeps, where the carrier is listed.
 
   A provider named by client id is answered without the filter, so no answer gives one exit's carrier, ASN or address.

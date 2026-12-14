@@ -60,6 +60,16 @@ list and every search (`find-provider-locations`, with `require_modern_provider`
 or without), and the lists a hosted proxy and the mcp server read. See
 [The location list](#the-location-list). There is no setting either.
 
+**The carrier list lists only modern supply too (2026-12-14).** By the same
+decision: the mobile carrier list (`/network/find-provider-carriers`) still
+counted every connected public provider on a carrier, so it could offer a
+carrier whose lookups answer nothing, one whose providers in a location are
+all classical. Since then it counts only modern providers, for every client: a
+carrier is listed for a location only with at least five modern providers
+there, with their count, and find-providers2's `carrier` filter matches only
+there and keeps only them. See [The carrier list](#the-carrier-list). No
+setting.
+
 ## Decisions (owner, 2026-10-28)
 
 1. **End-to-end discovery requires modern providers only.** While its profile
@@ -100,7 +110,8 @@ or without), and the lists a hosted proxy and the mcp server read. See
    **Done on 2026-11-24** (owner: "Fix first, then flip"): see
    [The location list](#the-location-list).
    **Every list on 2026-12-10** (owner: "Modern-only list (Recommended)"),
-   since every lookup requires modern providers.
+   since every lookup requires modern providers, and the carrier list on
+   2026-12-14 ([The carrier list](#the-carrier-list)).
 10. **The field is named `require_modern_provider`.**
 11. **`post_quantum_encryption` keeps its meaning on the server**, for any
     client that sends it.
@@ -668,6 +679,43 @@ off, is offered a location whose lookups answer no provider.
   that read the same filters); the export has counted since 2026-11-24, so a
   reader on the change lists modern supply at once.
 
+### The carrier list
+
+Added on 2026-12-14, by the location list's rule (owner, 2026-12-10:
+"Modern-only list"): no client is offered a mobile carrier whose lookups
+answer no provider. The carrier filter (`model/provider_carrier_model.go`,
+2026-12-07) reads one process-wide listing of the connected public providers
+whose fresh carrier facts are a mobile network's, read again at most every
+five minutes. Until 2026-12-14 it counted every such provider, modern or not.
+
+- **The count.** The listing's read marks each provider modern as a lookup
+  decides a provider it does not draw from the score index
+  (`readProviderLookupModernClientIds`, which a lookup's named providers use
+  too): once the post-quantum marker is set, membership of
+  `{provider_modern}`, the score export's own decision (`ClientScore.Modern`),
+  within each member's proof deadline; before it, the probe's evidence of the
+  last seven days. A provider that is not modern counts nowhere and names no
+  carrier. The export holds no carrier facts, so it cannot count modern
+  providers per carrier as `ClientFilter.ModernCount` counts them per
+  location; its published set is the same decision.
+- **The list.** `/network/find-provider-carriers` lists a carrier for a
+  location or group only with at least `MinListedProviders` (5) modern
+  providers there, with their count, named by the organization most of them
+  carry, for every client.
+- **The filter.** find-providers2's `carrier` filter matches only where the
+  listing lists the carrier, and keeps only the carrier's modern providers, so
+  the privacy floor counts providers a lookup can answer. A provider named by
+  `client_id` is still answered without the filter.
+- **The cost.** One decision per listing read, after the replica's connection
+  is released: with the marker set, one Redis transaction over the listing's
+  providers; before it, their evidence rows, 256 a statement. A failed
+  decision fails the read, so the process answers the listing it had, or the
+  error, never one that counts providers no lookup answers.
+- **Deploy order.** The change is the reader's: the api, and any process that
+  answers a lookup in process (a hosted proxy's local api). The set and the
+  evidence it reads are already published, so a reader on the change lists
+  modern supply at once.
+
 ### Observability
 
 - **Outcomes.** `urnetwork_findproviders2_outcomes_total` gains `capability`:
@@ -958,19 +1006,20 @@ clarifications. Each is addressed here.
 - **Supply for end-to-end users.** It is the modern natives plus the modern
   Online-only providers the widened probe finds. A country without one answers
   empty. Since 2026-11-24 the location list of a post-quantum client leaves it
-  out, and since 2026-12-10 every list does (Decision 9).
+  out, since 2026-12-10 every list does (Decision 9), and since 2026-12-14 the
+  carrier list leaves out a carrier without five modern providers there.
 - **Probe load** is about 1.8× today's at least. It is accepted on measured
   throughput, not on the estimate.
 - **A stalled probe** ages evidence out over seven days. Priority then draws as
   today, and modern-only requests answer empty. The page covers this.
   - Since 2026-12-09 every lookup is modern-only, so a stalled writer empties
-    every answer, and since 2026-12-10 every location list. The writer is the
-    URL probe's post-quantum turns, about every four hours per provider. While
-    the post-quantum marker is held, which it is while turns keep storing
-    post-quantum outcomes, a provider is modern only with a positive in the
-    last eight hours, so turns that stop sealing empty every answer within
-    about eight hours. Turns that store nothing clear the marker, and the
-    seven days of evidence remain.
+    every answer, since 2026-12-10 every location list, and since 2026-12-14
+    the carrier list. The writer is the URL probe's post-quantum turns, about
+    every four hours per provider. While the post-quantum marker is held,
+    which it is while turns keep storing post-quantum outcomes, a provider is
+    modern only with a positive in the last eight hours, so turns that stop
+    sealing empty every answer within about eight hours. Turns that store
+    nothing clear the marker, and the seven days of evidence remain.
   - The warp alerts (`grafana/alerting/modern-evidence.yml`) cover both:
     - `ModernEvidencePositivesDropped` warns when the probe's positives fall
       under a fifth of their usual rate for about an hour;
@@ -1018,6 +1067,10 @@ clarifications. Each is addressed here.
   shadow bucket.
 - `model/provider_capability_probe.go`: eligibility with the Online inputs.
 - `model/provider_status_model.go`: `not_modern` under priority.
+- `model/provider_carrier_model.go`: the carrier list and filter, which count
+  modern providers only, decided by
+  `model/network_client_location_select.go`'s
+  `readProviderLookupModernClientIds`.
 - `model/network_client_selection_prefilter.go`,
   `model/network_client_selection_evidence.go`,
   `model/network_client_selection_metrics.go` and
