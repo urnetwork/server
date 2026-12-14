@@ -269,7 +269,8 @@ func TestContractDayDropBacksOffAfterAFailedTry(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 				if testContractWaitsFor(t, ctx, holderPid) {
 					release()
-					t.Fatalf("the drop tried again 15 minutes after its failure (%q)", report.Blocked[anchor])
+					second = <-reportDone
+					t.Fatalf("the drop tried again 15 minutes after its failure (%q), and again: %q", report.Blocked[anchor], second.Blocked[anchor])
 				}
 			}
 		}
