@@ -52,7 +52,9 @@ func stLedgerV2NewEpochRows(ctx context.Context, epoch uint64) ([]protocol.Ledge
 // (stLedgerV2BuildSlicing), so a build cut short resumes, and one the
 // precompute prepared reads only what it has not read.
 func stLedgerV2NewAmendedEpochRows(ctx context.Context, epoch uint64, amendment model.StExtenderAmendment, pool *stExtenderPoolConfig) ([]protocol.LedgerUsageRow, *model.StEpochExtenderPool, *model.StEpochExtenderRelay, error) {
-	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, true, stLedgerV2BuildSlicing(ctx, epoch), model.DefaultStEpochRelaySettings())
+	// a shadow close retains nothing (st_ledger_v2_shadow_close.go)
+	retain := stLedgerV2ShadowOf(ctx) == nil
+	return stLedgerV2AmendedEpochRows(ctx, epoch, amendment, pool, retain, stLedgerV2BuildSlicing(ctx, epoch), model.DefaultStEpochRelaySettings())
 }
 
 // As stLedgerV2NewAmendedEpochRows, retaining the selected wallets'
@@ -85,7 +87,8 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	authority, err := client.PayoutEpochAuthority(ctx, epoch)
+	// in a shadow close, a running epoch's ends at the shadow's block
+	authority, err := stPayoutEpochAuthorityIn(ctx, client, epoch)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -117,11 +120,13 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 	// each client's usage up to it
 	var usages, before []*model.StProviderUsage
 	var extenders *model.StEpochExtenderPool
+	stopUsage := stLedgerV2ShadowTime(ctx, "epoch %d usage", epoch)
 	if credit != nil {
 		usages, before, extenders, err = model.GetStEpochAmendedUsageSplitInSlices(ctx, epoch, authority.StartTime, authority.EndTime, credit.Split, amendment, measurementNetworkIds, slicing)
 	} else {
 		usages, extenders, err = model.GetStEpochAmendedUsageInSlices(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, slicing)
 	}
+	stopUsage()
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -129,7 +134,9 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 	// anything is retained
 	var relayed *model.StEpochExtenderRelay
 	if relay != nil && extenders != nil {
+		stopRelay := stLedgerV2ShadowTime(ctx, "epoch %d relay bytes", epoch)
 		relayed, err = model.GetStEpochExtenderRelay(ctx, epoch, authority.StartTime, authority.EndTime, amendment, measurementNetworkIds, relay)
+		stopRelay()
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -146,7 +153,9 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	stopWallets := stLedgerV2ShadowTime(ctx, "epoch %d wallets", epoch)
 	resolutions, err := stLedgerV2Wallets(ctx, cfg, work, workConfigured, authority, usages)
+	stopWallets()
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -164,7 +173,9 @@ func stLedgerV2AmendedEpochRowsAt(ctx context.Context, epoch uint64, amendment m
 		rows = append(rows, row)
 		clientIds = append(clientIds, row.ClientID)
 	}
+	stopBindings := stLedgerV2ShadowTime(ctx, "epoch %d bindings", epoch)
 	excluded, err := stHeadExcludedClients(ctx, cfg, client, epoch, authority.Start.Block, authority.End.Block, clientIds)
+	stopBindings()
 	if err != nil {
 		return nil, nil, nil, err
 	}

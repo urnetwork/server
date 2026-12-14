@@ -212,6 +212,7 @@ type stLedgerV2EpochPool struct {
 // and the census clients' relay bytes, and returns the pool beside it; nil
 // without a component.
 func stLedgerV2EpochInput(ctx context.Context, cfg *StConfig, covered *StLedgerV2CoveredEpoch, amendments *stLedgerV2Amendments) (ledger.EpochInput, *stLedgerV2EpochPool, error) {
+	defer stLedgerV2ShadowTime(ctx, "epoch %d input", covered.Epoch)()
 	input := ledger.EpochInput{Epoch: covered.Epoch}
 	amendment, err := amendments.extenders(ctx, covered.Epoch)
 	if err != nil {
@@ -226,7 +227,8 @@ func stLedgerV2EpochInput(ctx context.Context, cfg *StConfig, covered *StLedgerV
 		if pool == nil {
 			return input, nil, nil
 		}
-		census, err := stLedgerV2CapturedCensus(ctx, cfg, covered.Epoch)
+		// the captured census, or in a shadow close one taken now
+		census, err := stLedgerV2EpochCensus(ctx, cfg, covered.Epoch)
 		if err != nil {
 			return input, nil, err
 		}

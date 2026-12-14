@@ -184,9 +184,11 @@ func RequirePgReadOnly() {
 	PgReset()
 }
 
-// Returns a test process to ordinary sessions after RequirePgReadOnly.
+// Returns a test process to ordinary sessions after RequirePgReadOnly, and
+// drops any bounds SetPgReadOnlyBounds set.
 func Testing_ReleasePgReadOnly() {
 	pgReadOnly.Store(false)
+	pgReadOnlyBounds.Store(nil)
 	PgReset()
 }
 
@@ -375,6 +377,7 @@ func (self *safePgPool) open() *pgxpool.Pool {
 			panic(fmt.Sprintf("Unable to parse url: %s", err))
 		}
 		configurePgPoolReadOnly(config)
+		configurePgPoolReadOnlyBounds(config)
 		configurePgPoolApplicationName(config, direct)
 		// a direct session's locks must not outlive a vanished client by the
 		// operating system's two-hour keepalive (db_direct_keepalive.go)

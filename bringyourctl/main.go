@@ -200,6 +200,8 @@ Usage:
     bringyourctl st ctf-outage --start=<start_time> --end=<end_time> --reason=<reason> --by=<operator>
     bringyourctl st v2-extender-replay --epoch=<epoch> [--out=<path>]
     bringyourctl st v2-extender-shadow --epoch=<epoch> [--out=<path>]
+    bringyourctl st v2-shadow-close [--epoch=<epoch>] [--block=<block>] [--funding_rao=<rao>] [--budget=<duration>] [--max_time=<duration>] [--statement_timeout=<duration>] [--out=<path>]
+    bringyourctl st v2-epoch-step --epoch=<epoch> --by=<operator> [--max_time=<duration>]
     bringyourctl st v2-platform-endpoints
     bringyourctl st v2-platform-endpoint-register --client_id=<client_id> --kind=<kind> --by=<operator>
     bringyourctl st v2-platform-endpoint-revoke --client_id=<client_id> --by=<operator>
@@ -915,6 +917,10 @@ func main() {
 			stV2ExtenderReplay(opts)
 		} else if extenderShadow, _ := opts.Bool("v2-extender-shadow"); extenderShadow {
 			stV2ExtenderShadow(opts)
+		} else if shadowClose, _ := opts.Bool("v2-shadow-close"); shadowClose {
+			stV2ShadowClose(opts)
+		} else if epochStep, _ := opts.Bool("v2-epoch-step"); epochStep {
+			stV2EpochStep(opts)
 		} else if platformEndpoints, _ := opts.Bool("v2-platform-endpoints"); platformEndpoints {
 			stV2PlatformEndpoints(opts)
 		} else if register, _ := opts.Bool("v2-platform-endpoint-register"); register {

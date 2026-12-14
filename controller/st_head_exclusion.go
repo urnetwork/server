@@ -169,12 +169,22 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	if closeBlock < startBlock {
 		return nil, fmt.Errorf("head exclusion block window [%d,%d] is invalid", startBlock, closeBlock)
 	}
-	if err := stSyncFleetBoundEvents(ctx, cfg, client, closeBlock); err != nil {
-		return nil, err
-	}
-	bound, err := model.GetStFleetBoundClientIds(ctx, cfg.DeploymentKey(), epoch, closeBlock)
-	if err != nil {
-		return nil, err
+	var bound [][16]byte
+	if shadow := stLedgerV2ShadowOf(ctx); shadow != nil {
+		// a shadow close mirrors nothing: the logs past the mirror's
+		// checkpoint are read into memory (st_ledger_v2_shadow_close.go)
+		var err error
+		if bound, err = shadow.fleetBoundClientIds(ctx, cfg, client, epoch, closeBlock); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := stSyncFleetBoundEvents(ctx, cfg, client, closeBlock); err != nil {
+			return nil, err
+		}
+		var err error
+		if bound, err = model.GetStFleetBoundClientIds(ctx, cfg.DeploymentKey(), epoch, closeBlock); err != nil {
+			return nil, err
+		}
 	}
 	covered := make(map[[16]byte]bool, len(bound))
 	for _, clientId := range bound {
