@@ -85,19 +85,19 @@ const (
 	AgreeToTerms NetworkCreateError = "The terms of service and privacy policy must be accepted."
 )
 
+// Whether network create would take the name, for the sign-up form: network
+// create's own check of the same text (checkNetworkNameAvailability), so the
+// answer is not available exactly when network create refuses the name. The
+// text is validated to the name network create stores (trimmed, lowercase,
+// spaces as dashes; an invalid name is not available), and that name gets the
+// near-duplicate rule, the exact name and its reclaim cooldown. The check used
+// to search for the request's text itself, with the near-duplicate rule only,
+// so a taken name sent with capitals or spaces, a name another process's
+// network had just taken, or a name in its cooldown showed as available.
 func NetworkCheck(check *NetworkCheckArgs, clientSession *session.ClientSession) (*NetworkCheckResult, error) {
-
-	_, err := ValidateNetworkName(check.NetworkName)
-	if err != nil {
-		return &NetworkCheckResult{
-			Available: false,
-		}, nil
-	}
-
-	taken := networkNameNearAnotherNetwork(clientSession.Ctx, check.NetworkName, nil)
-
+	err := checkNetworkNameAvailability(check.NetworkName, clientSession)
 	result := &NetworkCheckResult{
-		Available: !taken,
+		Available: err == nil,
 	}
 	return result, nil
 }
@@ -445,17 +445,14 @@ func networkCreateWithSeedphraseSettings(
 	// networkCreateWalletAuth, the search index Add, auditNetworkCreate, JWT
 	// minting -- stays below the limiter.
 	//
-	// Be precise about what the reorder does hand out unmetered, because the
-	// obvious sentence ("it is the same lookup /auth/network-check already
-	// serves") is not quite true and this comment is load-bearing for anyone
-	// moving code across the limiter later. checkNetworkNameAvailability is a
-	// SUPERSET of NetworkCheck: both run the fuzzy networkNameSearch, and it
-	// adds an exact `SELECT network_id FROM network WHERE network_name = $1`
-	// inside a transaction. So the reorder does widen the free oracle slightly
-	// -- exact-name existence for names the fuzzy search misses -- and costs
-	// one extra unmetered read transaction per unauthenticated request. That is
-	// acceptable because POST /auth/network-check (api/api.go) is already
-	// unauthenticated, unlimited and DB-backed, so no new capability appears;
+	// Be precise about what the reorder does hand out unmetered, because this
+	// comment is load-bearing for anyone moving code across the limiter later.
+	// checkNetworkNameAvailability is the very check POST /auth/network-check
+	// (NetworkCheck, api/api.go) answers, unauthenticated and unlimited: the
+	// fuzzy networkNameSearch, then the exact name and its reclaim cooldown in
+	// one read transaction. So the reorder hands out nothing that check does
+	// not already, and costs one unmetered read transaction per request, as
+	// that check does. That is acceptable because no new capability appears;
 	// it is not acceptable as licence to move anything else up here.
 
 	if !networkCreate.Terms {
@@ -1606,10 +1603,12 @@ func networkNameNearAnotherNetwork(ctx context.Context, networkName string, exce
 	return false
 }
 
-// Whether network create may take the name: the near-duplicate rule
-// (networkNameNearAnotherNetwork), then the exact name and its reclaim cooldown
-// (networkNameUnavailableInTx), which each create repeats in its own
-// transaction.
+// Whether network create may take the name: the text validated to the name
+// network create stores (ValidateNetworkName), then for that name the
+// near-duplicate rule (networkNameNearAnotherNetwork), then the exact name and
+// its reclaim cooldown (networkNameUnavailableInTx), which each create repeats
+// in its own transaction. /auth/network-check answers this check too
+// (NetworkCheck).
 func checkNetworkNameAvailability(
 	networkName string,
 	clientSession *session.ClientSession,
