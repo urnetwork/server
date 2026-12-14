@@ -12383,6 +12383,18 @@ var migrations = []any{
 	// does not depend on it; apply it before, or with, the deploy whose
 	// taskworker keeps two days of the rollup instead of nine.
 	newSqlMigration(providerTransferDayFillfactorSql),
+
+	// network_client keeps a tenth of each page free and vacuums at a pace of
+	// its own (network_client_storage_schema.go; owner, 2026-12-14):
+	// fillfactor 90, so connect's write of has_connected and price_tier stays
+	// on its page (HOT) instead of adding an entry to each of the table's 12
+	// indexes, and an autovacuum cost delay and limit of its own, so a pass
+	// ends within about an hour instead of running back to back. Table
+	// settings only, nothing rewritten, each try under a five-second lock
+	// bound, four tries; a routine autovacuum of the table yields to it. The
+	// running release does not depend on it; apply it before, or with, the
+	// next deploy.
+	newSqlMigration(networkClientStorageSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

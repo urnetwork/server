@@ -24,11 +24,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the provider list's day rows packed to
-// 90%, 1063 (provider_transfer_rollup_schema.go), a fillfactor no binary
-// reads; it takes no allowance, as a catalog change the nightly's migrate
-// applies under a five-second lock bound, rerun if a vacuum of the table holds
-// the lock past it. Before it is the index of each provider's held
+// The real list: its last migration is network_client's pages kept a tenth
+// free and its vacuum at a pace of its own, 1064
+// (network_client_storage_schema.go), table settings no binary reads; it takes
+// no allowance, as a catalog change the migrate applies within 35 s (a routine
+// autovacuum of the table yields to it after a second), rerun if a holder that
+// does not yield, such as a vacuum to prevent wraparound, keeps the lock past
+// its four tries. Before it is the provider list's day rows packed to 90%,
+// 1063 (provider_transfer_rollup_schema.go), a fillfactor no binary reads; it
+// takes no allowance, as a catalog change the nightly's migrate applies under
+// a five-second lock bound, rerun if a vacuum of the table holds the lock past
+// it. Before it is the index of each provider's held
 // unique-exit assignments, 1062 (db_proxy_unique_exit_schema.go), built online
 // and read only by the release that counts held slots, so it takes no
 // allowance; the gated release's epoch keys, 1061
@@ -103,13 +109,14 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // 1062 (db_proxy_unique_exit_schema.go): the running release never reads it,
 // and the release that counts a held strict exit's kept slot reads it at
 // every draw, insert, confirm and reopen, so it takes no allowance either.
-// The provider list's day rows packed to 90% follow, 1063, as above.
-// Binaries require the full head 1063.
-// Pinned to this list: whoever appends migration 1064 updates this test, and
+// The provider list's day rows packed to 90% follow, 1063, then network_client's
+// storage settings, 1064, as above.
+// Binaries require the full head 1064.
+// Pinned to this list: whoever appends migration 1065 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1063 || required != 1063 {
-		t.Fatalf("%d migrations require head %d, want 1063 requiring 1063", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1064 || required != 1064 {
+		t.Fatalf("%d migrations require head %d, want 1064 requiring 1064", count, required)
 	}
 }
 
