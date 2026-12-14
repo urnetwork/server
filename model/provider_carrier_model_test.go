@@ -102,6 +102,8 @@ func newTestCarrierPlaces() *testCarrierPlaces {
 	}
 }
 
+// n modern providers of the carrier in the city, and so in the region and the
+// country above it.
 func (self *testCarrierPlaces) rows(asn uint32, org string, city server.Id, n int) []*providerCarrierRow {
 	rows := []*providerCarrierRow{}
 	for range n {
@@ -110,13 +112,77 @@ func (self *testCarrierPlaces) rows(asn uint32, org string, city server.Id, n in
 			Asn:         asn,
 			AsnOrg:      org,
 			LocationIds: []server.Id{city, self.region, self.country},
+			Modern:      true,
 		})
+	}
+	return rows
+}
+
+// n providers of the carrier in the city, none of them modern.
+func (self *testCarrierPlaces) classicalRows(asn uint32, org string, city server.Id, n int) []*providerCarrierRow {
+	rows := self.rows(asn, org, city, n)
+	for _, row := range rows {
+		row.Modern = false
 	}
 	return rows
 }
 
 func (self *testCarrierPlaces) locationGroupIds() map[server.Id][]server.Id {
 	return map[server.Id][]server.Id{self.country: {self.group}}
+}
+
+// Stores a provider in the city as the listing's read finds one
+// (readProviderCarrierRowsFromDb): its egress row with the carrier facts, nil
+// for none, observed age before now; its reliability rollup, connected or
+// not; and one provide key of provideMode. Returns its client id.
+func (self *testCarrierPlaces) insertProvider(
+	ctx context.Context,
+	now time.Time,
+	address string,
+	carrier *ProviderEgressCarrier,
+	age time.Duration,
+	connected bool,
+	provideMode ProvideMode,
+) server.Id {
+	clientId := server.NewId()
+	SetProviderEgressLocation(ctx, &ProviderEgressLocation{
+		ClientId:    clientId,
+		LocationId:  self.city,
+		CountryCode: "us",
+		ObservedAt:  now,
+	})
+	SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(address), ProviderEgressClassResidential, 1_764_000_000, carrier, now.Add(-age))
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_client_location_reliability (
+					client_id,
+					update_block_number,
+					city_location_id,
+					region_location_id,
+					country_location_id,
+					client_address_hash_count,
+					location_count,
+					connected
+				)
+				VALUES ($1, 1, $2, $3, $4, 1, 1, $5)
+			`,
+			clientId,
+			self.city,
+			self.region,
+			self.country,
+			connected,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
+			clientId,
+			provideMode,
+			make([]byte, 32),
+		))
+	})
+	return clientId
 }
 
 // A carrier is listed for a location, and each place above it, only with at
@@ -158,6 +224,35 @@ func TestProviderCarrierListingListsOnlyAtTheFloor(t *testing.T) {
 	connect.AssertEqual(t, buildProviderCarrierListing(repeated, places.locationGroupIds(), DefaultProviderCarrierSettings()).carriers(places.city), []*ProviderCarrier{
 		{CarrierId: "as64496", Name: "Synthetic Mobile", ProviderCount: 5},
 	})
+}
+
+// Every lookup answers only modern providers, so the listing counts, lists,
+// names and filters by modern providers alone (FP2-MODERN.md): a carrier
+// whose providers are all classical is listed nowhere, one with the floor of
+// modern providers is listed with their count and the name most of them
+// carry, whatever its classical providers carry, and one that reaches the
+// floor only with its classical providers is not listed.
+func TestProviderCarrierListingCountsOnlyModernProviders(t *testing.T) {
+	places := newTestCarrierPlaces()
+	rows := places.classicalRows(64496, "Synthetic Cellular", places.city, 6)
+	rows = append(rows, places.rows(64497, "Synthetic Mobile", places.city, 5)...)
+	rows = append(rows, places.classicalRows(64497, "Synthetic Mobile Old Name", places.city, 6)...)
+	rows = append(rows, places.rows(64498, "Synthetic Wireless", places.city, 4)...)
+	rows = append(rows, places.classicalRows(64498, "Synthetic Wireless", places.city, 3)...)
+	listing := buildProviderCarrierListing(rows, places.locationGroupIds(), DefaultProviderCarrierSettings())
+
+	for _, target := range []server.Id{places.city, places.region, places.country, places.group} {
+		connect.AssertEqual(t, listing.listed(target, 64496), false)
+		connect.AssertEqual(t, listing.listed(target, 64497), true)
+		connect.AssertEqual(t, listing.listed(target, 64498), false)
+		connect.AssertEqual(t, listing.carriers(target), []*ProviderCarrier{
+			{CarrierId: "as64497", Name: "Synthetic Mobile", ProviderCount: 5},
+		})
+	}
+	// the filter keeps the modern providers alone
+	connect.AssertEqual(t, len(listing.asnClientIds[64496]), 0)
+	connect.AssertEqual(t, len(listing.asnClientIds[64497]), 5)
+	connect.AssertEqual(t, len(listing.asnClientIds[64498]), 4)
 }
 
 // The process reads the listing once per ttl, however many requests ask at
@@ -243,12 +338,15 @@ func TestProviderCarrierListingCacheReadsOncePerTtl(t *testing.T) {
 }
 
 // A request's filter is listed when the listing lists its carrier for any of
-// its targets, locations or groups, and only then.
+// its targets, locations or groups, and only then: by its modern providers,
+// so a carrier with the floor of providers there, none of them modern,
+// matches none.
 func TestFindProviders2CarrierFilterIsListedForItsTargets(t *testing.T) {
 	places := newTestCarrierPlaces()
 	defer Testing_SetProviderCarrierRowsRead(func(ctx context.Context, now time.Time) ([]*providerCarrierRow, map[server.Id][]server.Id, error) {
 		rows := places.rows(64496, "Synthetic Mobile", places.city, 5)
 		rows = append(rows, places.rows(64497, "Synthetic Cellular", places.otherCity, 3)...)
+		rows = append(rows, places.classicalRows(64499, "Synthetic Classical", places.city, 5)...)
 		return rows, places.locationGroupIds(), nil
 	})()
 	now := time.Date(2026, 12, 7, 20, 0, 0, 0, time.UTC)
@@ -271,6 +369,8 @@ func TestFindProviders2CarrierFilterIsListedForItsTargets(t *testing.T) {
 		{asn: 64496, groupIds: map[server.Id]bool{places.group: true}, listed: 5},
 		{asn: 64497, locationIds: map[server.Id]bool{places.otherCity: true, places.region: true}, listed: 0},
 		{asn: 64498, locationIds: map[server.Id]bool{places.country: true}, listed: 0},
+		{asn: 64499, locationIds: map[server.Id]bool{places.city: true}, listed: 0},
+		{asn: 64499, groupIds: map[server.Id]bool{places.group: true}, listed: 0},
 	} {
 		filter, err := newFindProviders2CarrierFilter(ctx, c.asn, c.locationIds, c.groupIds, nil, now)
 		connect.AssertEqual(t, err, nil)
@@ -352,7 +452,8 @@ func TestSetProviderEgressKeyClassAndCarrierStoresTheCarrierBesideTheClass(t *te
 
 // The listing reads the connected providers that provide publicly, whose
 // fresh carrier facts are a mobile network's, each with its rollup's city,
-// region and country, and the groups of each location.
+// region and country and whether it is modern, and the groups of each
+// location.
 func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -370,45 +471,7 @@ func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 			))
 		})
 		provider := func(address string, carrier *ProviderEgressCarrier, age time.Duration, connected bool, provideMode ProvideMode) server.Id {
-			clientId := server.NewId()
-			SetProviderEgressLocation(ctx, &ProviderEgressLocation{
-				ClientId:    clientId,
-				LocationId:  places.city,
-				CountryCode: "us",
-				ObservedAt:  now,
-			})
-			SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.MustParseAddr(address), ProviderEgressClassResidential, 1_764_000_000, carrier, now.Add(-age))
-			server.Tx(ctx, func(tx server.PgTx) {
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`
-						INSERT INTO network_client_location_reliability (
-							client_id,
-							update_block_number,
-							city_location_id,
-							region_location_id,
-							country_location_id,
-							client_address_hash_count,
-							location_count,
-							connected
-						)
-						VALUES ($1, 1, $2, $3, $4, 1, 1, $5)
-					`,
-					clientId,
-					places.city,
-					places.region,
-					places.country,
-					connected,
-				))
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
-					clientId,
-					provideMode,
-					make([]byte, 32),
-				))
-			})
-			return clientId
+			return places.insertProvider(ctx, now, address, carrier, age, connected, provideMode)
 		}
 		mobile := &ProviderEgressCarrier{Asn: 64496, AsnOrg: "Synthetic Mobile", Mobile: true}
 		listed := []server.Id{
@@ -421,6 +484,22 @@ func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 		provider("198.51.100.64", mobile, 2*time.Hour, true, ProvideModePublic)
 		provider("198.51.100.65", &ProviderEgressCarrier{Asn: 64497, AsnOrg: "Synthetic Fixed", Mobile: false}, time.Minute, true, ProvideModePublic)
 		provider("198.51.100.66", nil, time.Minute, true, ProvideModePublic)
+		// the first measured modern, the second classical, both with
+		// resizable windows (no post-quantum marker: the evidence decides)
+		for i, clientId := range listed {
+			keyExchange := "X25519"
+			if i == 0 {
+				keyExchange = "X25519MLKEM768"
+			}
+			server.Raise(RecordProviderModernEvidence(ctx, clientId, ProviderModernEvidence{
+				E2eNegotiated:             true,
+				KeyExchange:               keyExchange,
+				PostQuantum:               i == 0,
+				WindowAdvertised:          true,
+				MaxReceiveWindowByteCount: 4 * 1024 * 1024,
+				ObservedAt:                now.Add(-time.Minute),
+			}))
+		}
 
 		rows, locationGroupIds, err := readProviderCarrierRowsFromDb(ctx, now)
 		connect.AssertEqual(t, err, nil)
@@ -429,8 +508,8 @@ func TestProviderCarrierRowsReadConnectedPublicMobileProviders(t *testing.T) {
 		})
 		locationIds := []server.Id{places.city, places.region, places.country}
 		connect.AssertEqual(t, rows, []*providerCarrierRow{
-			{ClientId: listed[0], Asn: 64496, AsnOrg: "Synthetic Mobile", LocationIds: locationIds},
-			{ClientId: listed[1], Asn: 64497, AsnOrg: "Synthetic Cellular", LocationIds: locationIds},
+			{ClientId: listed[0], Asn: 64496, AsnOrg: "Synthetic Mobile", LocationIds: locationIds, Modern: true},
+			{ClientId: listed[1], Asn: 64497, AsnOrg: "Synthetic Cellular", LocationIds: locationIds, Modern: false},
 		})
 		connect.AssertEqual(t, locationGroupIds[places.country], []server.Id{places.group})
 	})

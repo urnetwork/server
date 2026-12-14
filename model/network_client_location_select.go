@@ -557,27 +557,36 @@ func readFindProviders2PostQuantumEncryption(session *session.ClientSession, pos
 	return capableClientIds, nil
 }
 
-// The named providers a require_modern_provider request may answer: once
-// the marker is set, members of {provider_modern} (§12.4); before it, those
-// modern by their evidence of the last seven days
-// (readProviderModernClientIds), network-only ones by the same evidence.
-//
-// Either way a named provider in the caller's own network is answered too,
-// modern or not (owner, 2026-11-24). The probe cannot reach a device that
-// provides only to its network, so the caller's own devices would never
-// count, and a client in post-quantum mode could not connect to them. The
-// caller's window client still requires a sealed end-to-end session with
-// the device (connect EncryptionModeRequired), so a device that cannot seal
-// costs a failed dial, never plaintext. Only the providers the modern check
-// refused read their network, and a request without a jwt has no network.
-func readFindProviders2NamedModern(session *session.ClientSession, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-	var modernClientIds map[server.Id]bool
-	var err error
+// The ids among clientIds that are modern at now, as a lookup decides a
+// provider it does not draw from the score index: once the post-quantum
+// marker is set, members of {provider_modern}, the export's own decision
+// (§12.4), each within its proof's deadline; before it, those modern by their
+// evidence of the last seven days (readProviderModernClientIds), network-only
+// ones by the same evidence. A provider a request names is decided so
+// (readFindProviders2NamedModern), and so is each provider the carrier list
+// counts (readProviderCarrierRowsFromDb). An error is the caller's: no
+// provider is modern without the read.
+func readProviderLookupModernClientIds(ctx context.Context, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
 	if !postQuantumReady {
-		modernClientIds, err = readProviderModernClientIds(session.Ctx, clientIds, now)
-	} else {
-		modernClientIds, err = readProviderPostQuantumSet(session.Ctx, providerPostQuantumModernKey, clientIds, now)
+		return readProviderModernClientIds(ctx, clientIds, now)
 	}
+	return readProviderPostQuantumSet(ctx, providerPostQuantumModernKey, clientIds, now)
+}
+
+// The named providers a require_modern_provider request may answer: those
+// modern as a lookup decides a provider it does not draw from the index
+// (readProviderLookupModernClientIds).
+//
+// A named provider in the caller's own network is answered too, modern or
+// not (owner, 2026-11-24). The probe cannot reach a device that provides
+// only to its network, so the caller's own devices would never count, and a
+// client in post-quantum mode could not connect to them. The caller's window
+// client still requires a sealed end-to-end session with the device (connect
+// EncryptionModeRequired), so a device that cannot seal costs a failed dial,
+// never plaintext. Only the providers the modern check refused read their
+// network, and a request without a jwt has no network.
+func readFindProviders2NamedModern(session *session.ClientSession, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
+	modernClientIds, err := readProviderLookupModernClientIds(session.Ctx, postQuantumReady, clientIds, now)
 	if err != nil {
 		return nil, err
 	}

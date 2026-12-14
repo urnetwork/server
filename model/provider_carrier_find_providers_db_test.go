@@ -13,12 +13,12 @@ import (
 
 // The composed path: the best-available fixture's providers exported and
 // answered by FindProviders2, three of the four US providers probed on one
-// mobile carrier and the fourth on a fixed network. In both modes, a
-// carrier-filtered request answers the carrier's providers only and echoes
-// the carrier; a carrier with fewer providers than the floor answers none; a
-// provider named by client id is answered without the filter; and the listing
-// lists the carrier for the US, for a US caller's best available, and for no
-// German caller.
+// mobile carrier and measured modern, the providers the listing counts, and
+// the fourth on a fixed network. In both modes, a carrier-filtered request
+// answers the carrier's providers only and echoes the carrier; a carrier with
+// fewer providers than the floor answers none; a provider named by client id
+// is answered without the filter; and the listing lists the carrier for the
+// US, for a US caller's best available, and for no German caller.
 func TestFindProviders2CarrierAnswersOnlyTheCarriersDiscoveredProviders(t *testing.T) {
 	server.UseIpDbFileForTest(t, writeBestAvailableTestGeoDatabase(t))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -47,6 +47,18 @@ func TestFindProviders2CarrierAnswersOnlyTheCarriersDiscoveredProviders(t *testi
 				ObservedAt:  now,
 			})
 			SetProviderEgressKeyClassAndCarrier(ctx, clientId, netip.AddrFrom4([4]byte{198, 51, 100, byte(70 + i)}), ProviderEgressClassResidential, 1_764_000_000, carrier, now)
+			if carrier.Mobile {
+				// modern by the probe's evidence: the listing counts only the
+				// providers a lookup answers (FP2-MODERN.md)
+				server.Raise(RecordProviderModernEvidence(ctx, clientId, ProviderModernEvidence{
+					E2eNegotiated:             true,
+					KeyExchange:               "X25519MLKEM768",
+					PostQuantum:               true,
+					WindowAdvertised:          true,
+					MaxReceiveWindowByteCount: 4 * 1024 * 1024,
+					ObservedAt:                now,
+				}))
+			}
 		}
 		mobileClientIds := map[server.Id]bool{usClientIds[0]: true, usClientIds[1]: true, usClientIds[2]: true}
 		fixedClientId := usClientIds[3]
