@@ -146,6 +146,9 @@ func grafanaReconcileAlerting(ctx context.Context, out io.Writer, grafanaUrl str
 	} else {
 		fmt.Fprintf(out, "Watchdog heartbeat left as it is: vault monitor.yml alerts.watchdog_heartbeat_url is empty.\n")
 	}
+	if result.SettlementPageConfigured {
+		fmt.Fprintf(out, "Pages of %s go to %s, Slack with a channel mention, repeated every hour while they fire.\n", grafana.SettlementPageAlertServices, grafana.SettlementPageAlertContactName)
+	}
 	if result.SlackConfigured {
 		fmt.Fprintf(out, "Unrouted alerts go to Slack: default receiver %s (was %s)\n", result.DefaultReceiver, result.PreviousDefaultReceiver)
 		fmt.Fprintf(out, "Send a test notification with: bringyourctl grafana test-alert\n")
