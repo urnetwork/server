@@ -4646,7 +4646,7 @@
      "legendFormat": "ipv{{ip_version}} {{set}} {{result}}"
     }
    ],
-   "description": "Every uptime probe of the last hour by family, by set and by result. active is the addresses in the directory, whose failures count toward the six that deactivate an address; recovery is the deactivated addresses probed for their return, every pass for two hours after they last worked and then every half hour. held is a failure of a pass the verdict held. A healthy hour fails a few percent of active probes; a failure share that jumps for one family alone points at the prober's path for that family."
+   "description": "Every uptime probe of the last hour by family, by set and by result. active is the addresses in the directory, whose failures count toward the six that deactivate an address; recovery is the deactivated addresses probed for their return, every pass for two hours after they last worked and then every half hour or so, each wait moved by up to a quarter hour either way so the addresses one pass probed do not come due together again; an address on webrtc alone backs off, its wait doubling with each failed probe up to four hours. held is a failure of a pass the verdict held. A healthy hour fails a few percent of active probes; a failure share that jumps for one family alone points at the prober's path for that family."
   },
   {
    "id": 182,
