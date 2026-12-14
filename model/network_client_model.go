@@ -2882,6 +2882,13 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
+// Testing_NetworkClientListRowRead, when set, runs for each row the client
+// list's role and connection reads return (getNetworkClientList), before the
+// row is matched to a listed client, with the read ("roles" or "connections")
+// and the row's client. It exists so a test can see whose rows a list reads.
+// Test only, and never set in production.
+var Testing_NetworkClientListRowRead func(read string, clientId server.Id)
+
 func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind) (*NetworkClientsResult, error) {
 	var clientsResult *NetworkClientsResult
 	var clientsErr error
@@ -2972,27 +2979,43 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			}
 		})
 
+		// The roles and live connections of the listed clients alone, read by
+		// their ids. A network's active clients include every window its
+		// devices and hosted proxies mint, so reading the network's active
+		// clients here read thousands of rows that a list then dropped (a
+		// hosted proxy network's proxies list, Main 2026-12-13). A client the
+		// first read listed keeps its rows even if it was deactivated since,
+		// as the list already shows it. A list with no client reads neither.
+		listedClientIds := make([]server.Id, 0, len(clientInfos))
+		for clientId := range clientInfos {
+			listedClientIds = append(listedClientIds, clientId)
+		}
+		if len(listedClientIds) == 0 {
+			clientsResult = newNetworkClientsResult(clientInfos)
+			return
+		}
+
 		result, err = conn.Query(
 			clientSession.Ctx,
 			`
 				SELECT
 					network_client_role.client_id,
 					network_client_role.role
-				FROM network_client
-				INNER JOIN network_client_role ON
-					network_client_role.client_id = network_client.client_id
+				FROM network_client_role
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_role.client_id = ANY($1::uuid[])
 				ORDER BY network_client_role.role
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var clientId server.Id
 				var role string
 				server.Raise(result.Scan(&clientId, &role))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("roles", clientId)
+				}
 				if clientInfo, ok := clientInfos[clientId]; ok {
 					clientInfo.Roles = append(clientInfo.Roles, role)
 				}
@@ -3003,22 +3026,19 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			clientSession.Ctx,
 			`
 				SELECT
-					network_client.client_id,
+					network_client_connection.client_id,
 					network_client_connection.connection_id,
 					network_client_connection.connect_time,
 					network_client_connection.disconnect_time,
 					network_client_connection.connection_host,
 					network_client_connection.connection_service,
 					network_client_connection.connection_block
-				FROM network_client
-				INNER JOIN network_client_connection ON
-					network_client.client_id = network_client_connection.client_id AND
-					network_client_connection.connected
+				FROM network_client_connection
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_connection.client_id = ANY($1::uuid[]) AND
+					network_client_connection.connected
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -3032,6 +3052,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					&clientConnection.ConnectionService,
 					&clientConnection.ConnectionBlock,
 				))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("connections", clientConnection.ClientId)
+				}
 				if clientInfo, ok := clientInfos[clientConnection.ClientId]; ok {
 					clientInfo.Connections = append(clientInfo.Connections, clientConnection)
 				}
