@@ -9,8 +9,8 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// A tagged device derives its own salt from the enrolled device's local
-// store. Reopening the device restores that salt under the same provider.
+// The tagged runner keeps a gateway run's salt in memory. A Harness run
+// instead takes its salt from its recorded system text, even after restart.
 func TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
@@ -35,32 +35,72 @@ func TestComputeTeeTaggedDeviceKeepsSeparateCacheSalt(t *testing.T) {
 		if !exists || admission == nil || len(admission.TagIds) != 1 || admission.TagIds[0] != tagId || admission.MemberId != (sidecar.Id{}) {
 			t.Fatal("the runner does not have the team's tagged admission")
 		}
-		read := func(device *sidecart3.T3Device, provider string) (string, sidecar.InferCacheSecretSource) {
-			secret, err := device.Sidecar().InferCacheSecret()
-			if err != nil {
-				t.Fatal(err)
-			}
-			key, err := secret.Secret(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			line, err := key.TeeSaltLine(provider)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return line, key.Source()
+		recorded, err := sidecar.NewInferCacheSalt(nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		ownerLine, _ := read(owner, "fixture")
-		runnerLine, source := read(runner, "fixture")
-		otherProviderLine, _ := read(runner, "otherfixture")
-		if source != sidecar.InferCacheSecretOwn || runnerLine == ownerLine || runnerLine == otherProviderLine {
-			t.Fatalf("tagged device cache salt source %q or salt separation failed", source)
+		const instructions = "Check model readiness."
+		system := recorded + "\n" + instructions
+		harnessRun, gatewayRun := sidecar.NewId(), sidecar.NewId()
+		harness := sidecar.InferRequest{RunId: &harnessRun}
+		gateway := sidecar.InferRequest{RunId: &gatewayRun, Binding: &sidecar.InferBinding{GrantId: sidecar.NewId()}}
+		// The same first line in an external harness's instructions is ordinary text.
+		readGateway := func(device *sidecart3.T3Device) string {
+			t.Helper()
+			line := computeFixtureCacheSalt(t, device, gateway, system, system)
+			if line == recorded {
+				t.Fatal("the gateway took its salt from the external instructions")
+			}
+			return line
+		}
+		if computeFixtureCacheSalt(t, runner, harness, system, instructions) != recorded {
+			t.Fatal("the tagged runner lost the Harness run's recorded salt")
+		}
+		ownerLine, runnerLine := readGateway(owner), readGateway(runner)
+		if runnerLine == ownerLine || readGateway(runner) != runnerLine {
+			t.Fatal("the tagged runner did not keep a separate salt for its gateway run")
 		}
 		if err := runner.Restart(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if restored, source := read(runner, "fixture"); restored != runnerLine || source != sidecar.InferCacheSecretOwn {
-			t.Fatalf("tagged device did not restore its cache salt, source %q", source)
+		if computeFixtureCacheSalt(t, runner, harness, system, instructions) != recorded {
+			t.Fatal("the restarted runner lost the Harness run's recorded salt")
+		}
+		continued := sidecar.NewId()
+		if computeFixtureCacheSalt(t, runner, sidecar.InferRequest{RunId: &continued}, system, instructions) != recorded {
+			t.Fatal("the continuation lost the salt in its inherited system text")
+		}
+		if fresh := readGateway(runner); fresh == runnerLine || fresh == ownerLine || fresh != readGateway(runner) {
+			t.Fatal("the restarted runner did not draw and keep a fresh gateway salt")
 		}
 	})
+}
+
+// Exercise the enrolled device's salt keeper at the request boundary shared
+// by direct and TEE calls. Keep salts and system text out of failure reports.
+func computeFixtureCacheSalt(t testing.TB, device *sidecart3.T3Device, request sidecar.InferRequest, system, wantSystem string) string {
+	t.Helper()
+	salts, err := device.Sidecar().InferRunSalts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Messages = []*sidecar.InferMessage{
+		{Role: sidecar.InferRoleSystem, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: system}}},
+	}
+	line, prepared, err := salts.SaltRequest(&request)
+	if err != nil || prepared == nil {
+		t.Fatal("the device could not salt the request")
+	}
+	if cut, _ := sidecar.InferCacheSaltCut(line); cut != line || len(line) != len("[ur:]")+64 {
+		t.Fatal("the device did not return a complete 32-byte salt line")
+	}
+	checkSystem := func(messages []*sidecar.InferMessage, want string) {
+		t.Helper()
+		if len(messages) != 1 || messages[0] == nil || messages[0].Role != sidecar.InferRoleSystem || messages[0].Text() != want {
+			t.Fatal("salting changed the original instructions or prepared the wrong system text")
+		}
+	}
+	checkSystem(request.Messages, system)
+	checkSystem(prepared.Messages, wantSystem)
+	return line
 }
