@@ -1831,6 +1831,7 @@ func GetAllClientReliabilityScores(ctx context.Context) (lookbackClientScores ma
 }
 
 type ReliabilityWindow struct {
+	// the mean weight of the buckets returned, the excused ones left out
 	MeanReliabilityWeight float64 `json:"mean_reliability_weight"`
 	MinTimeUnixMilli      int64   `json:"min_time_unix_milli"`
 	MinBucketNumber       int64   `json:"min_bucket_number"`
@@ -1851,6 +1852,12 @@ type ReliabilityWindow struct {
 	ClientCounts []int `json:"client_counts"`
 	// indexed by relative bucket number
 	TotalClientCounts []int `json:"total_client_counts"`
+	// indexed by relative bucket number. True for a bucket that no network
+	// has a row for: a platform event, not this network's outage. Its values
+	// above are filled from the network's nearest real bucket, and it is left
+	// out of the mean (network_client_reliability_window_excused.go). Clients
+	// that know the field draw a gap; older ones draw the fill.
+	Excused []bool `json:"excused"`
 
 	CountryMultipliers []*CountryMultiplier `json:"country_multipliers"`
 }
@@ -1873,6 +1880,10 @@ func GetNetworkReliabilityWindow(clientSession *session.ClientSession) (reliabil
 	return
 }
 
+// The network's buckets from its first row up to its newest, which is dropped
+// as possibly incomplete. A bucket the network has no row for reads 0, its own
+// outage, unless no network has a row for it: then it is excused, filled and
+// left out of the mean (network_client_reliability_window_excused.go).
 func getNetworkReliabilityWindow(
 	ctx context.Context,
 	networkId server.Id,
@@ -1896,7 +1907,6 @@ func getNetworkReliabilityWindow(
 			networkId,
 		)
 
-		netReliabilityWeight := float64(0)
 		minBucketNumber := int64(-1)
 		// inclusive
 		maxBucketNumber := int64(-1)
@@ -1921,7 +1931,6 @@ func getNetworkReliabilityWindow(
 					&totalClientCount,
 				))
 
-				netReliabilityWeight += reliabilityWeight
 				if minBucketNumber < 0 || bucketNumber < minBucketNumber {
 					minBucketNumber = bucketNumber
 				}
@@ -2020,20 +2029,55 @@ func getNetworkReliabilityWindow(
 			maxBucketNumber -= 1
 		}
 		n := maxBucketNumber - minBucketNumber
+
+		// a bucket this network has no row for is its own outage and reads 0,
+		// unless no network has a row for it: then it is excused
+		missingBucketNumbers := []int64{}
+		for bucketNumber := minBucketNumber; bucketNumber < maxBucketNumber; bucketNumber += 1 {
+			if _, ok := reliabilityWeights[bucketNumber]; !ok {
+				missingBucketNumbers = append(missingBucketNumbers, bucketNumber)
+			}
+		}
+		excusedBucketNumbers := map[int64]bool{}
+		if 0 < len(missingBucketNumbers) {
+			excusedBucketNumbers = reliabilityWindowPresences.missingForEveryNetwork(
+				missingBucketNumbers,
+				server.NowUtc(),
+				func(bucketNumbers []int64) []int64 {
+					return readReliabilityWindowPresentBuckets(ctx, conn, bucketNumbers)
+				},
+			)
+		}
+
 		reliabilityWeightsSlice := make([]float64, n)
 		clientCountsSlice := make([]int, n)
 		totalClientCountsSlice := make([]int, n)
+		excusedSlice := make([]bool, n)
 
+		netReliabilityWeight := float64(0)
+		realBucketCount := 0
 		for i := range n {
 			bucketNumber := minBucketNumber + i
 			reliabilityWeightsSlice[i] = reliabilityWeights[bucketNumber]
 			clientCountsSlice[i] = clientCounts[bucketNumber]
 			totalClientCountsSlice[i] = totalClientCounts[bucketNumber]
+			if excusedBucketNumbers[bucketNumber] {
+				excusedSlice[i] = true
+			} else {
+				netReliabilityWeight += reliabilityWeightsSlice[i]
+				realBucketCount += 1
+			}
 		}
+		fillReliabilityWindowExcused(
+			reliabilityWeightsSlice,
+			clientCountsSlice,
+			totalClientCountsSlice,
+			excusedSlice,
+		)
 
 		meanReliabilityWeight := float64(0)
-		if 0 < n {
-			meanReliabilityWeight = netReliabilityWeight / float64(n)
+		if 0 < realBucketCount {
+			meanReliabilityWeight = netReliabilityWeight / float64(realBucketCount)
 		}
 		reliabilityWindow = &ReliabilityWindow{
 			MeanReliabilityWeight: meanReliabilityWeight,
@@ -2047,6 +2091,7 @@ func getNetworkReliabilityWindow(
 			ReliabilityWeights:    reliabilityWeightsSlice,
 			ClientCounts:          clientCountsSlice,
 			TotalClientCounts:     totalClientCountsSlice,
+			Excused:               excusedSlice,
 			CountryMultipliers:    slices.Collect(maps.Values(countryMultipliers)),
 		}
 	})
