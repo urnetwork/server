@@ -65,9 +65,13 @@
 // counts the caller's own exits as any party's: stricter, never looser.
 //
 // The groups are read from the database as the draws need them, bounded by
-// PayoutGroupWindowMaxCount and by PayoutGroupReadTimeout of read time. A read
-// that fails or runs out ends the request's reads, and the rule then groups
-// each exit by the groups this process last read for it, up to
+// PayoutGroupWindowMaxCount and by PayoutGroupReadTimeout of read time, and an
+// exit this process read within PayoutGroupFreshMaxAge is grouped by that read
+// without another: groups change when an owner sets a wallet or an epoch
+// settles, and reading every draw's exits cost Main 1,000 to 1,500 reads a
+// second (2026-12-13). A change to a network's wallets applies within that
+// age. A read that fails or runs out ends the request's reads, and the rule
+// then groups each exit by the groups this process last read for it, up to
 // PayoutGroupStaleMaxAge old; so does a read that holds no row for an exit, as
 // a replica that lags behind a new client reads it. An exit it has not read is
 // grouped by its operator network, in the unverified group: an answer adds at
@@ -98,7 +102,7 @@ import (
 
 var findProviders2PayoutGroupReads = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_findproviders2_payout_group_reads",
-	Help: "Payout group reads of provider discovery draws by outcome: ok, unavailable, canceled, or budget for a read not made because the request's reads had run out of time; after any but ok the request groups exits without reading",
+	Help: "Payout group reads of provider discovery draws by outcome: ok, unavailable, canceled, or budget for a read not made because the request's reads had run out of time, and fresh for a read not needed because this process read every exit's groups within PayoutGroupFreshMaxAge; after unavailable, canceled or budget the request groups exits without reading",
 }, []string{"outcome"})
 
 var findProviders2PayoutGroupDegraded = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -603,13 +607,15 @@ func (self *findProviders2PayoutRule) group(clientId server.Id) providerPayoutGr
 }
 
 // Reads the groups of the clients not grouped yet, with the window on the
-// first read and every named provider not grouped yet. The request's reads
-// take at most PayoutGroupReadTimeout together, timed by their own duration,
-// and end when one fails or runs out. A client the reads do not group, its
-// read having failed or held no row for it, goes in the groups this process
-// last read for it, if it read them in PayoutGroupStaleMaxAge, else in the
-// group of its network, from clientScores or an earlier request, and in the
-// unverified groups. A client with no network known stands alone.
+// first read and every named provider not grouped yet. A client this process
+// read within PayoutGroupFreshMaxAge is grouped by that read, and only the
+// others are read: a read none of them needs is counted fresh. The request's
+// reads take at most PayoutGroupReadTimeout together, timed by their own
+// duration, and end when one fails or runs out. A client the reads do not
+// group, its read having failed or held no row for it, goes in the groups
+// this process last read for it, if it read them in PayoutGroupStaleMaxAge,
+// else in the group of its network, from clientScores or an earlier request,
+// and in the unverified groups. A client with no network known stands alone.
 func (self *findProviders2PayoutRule) read(clientIds []server.Id, clientScores map[server.Id]*ClientScore) {
 	readClientIds := []server.Id{}
 	pendingClientIds := map[server.Id]bool{}
@@ -634,6 +640,24 @@ func (self *findProviders2PayoutRule) read(clientIds []server.Id, clientScores m
 	}
 	if len(readClientIds) == 0 {
 		return
+	}
+	if 0 < self.settings.PayoutGroupFreshMaxAge {
+		now := self.now()
+		cachedEntries := payoutGroupCache.get(readClientIds)
+		notFreshClientIds := []server.Id{}
+		for _, clientId := range readClientIds {
+			entry, cached := cachedEntries[clientId]
+			if cached && entry.read && now.Sub(entry.putTime) < self.settings.PayoutGroupFreshMaxAge {
+				self.clientPayoutGroups[clientId] = entry.group
+				continue
+			}
+			notFreshClientIds = append(notFreshClientIds, clientId)
+		}
+		if len(notFreshClientIds) == 0 {
+			findProviders2PayoutGroupReads.WithLabelValues("fresh").Inc()
+			return
+		}
+		readClientIds = notFreshClientIds
 	}
 
 	groupUnread := func(unreadClientIds []server.Id) {

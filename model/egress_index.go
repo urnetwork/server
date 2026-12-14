@@ -302,6 +302,15 @@ type EgressIndexSettings struct {
 	// leave the pool without a read, so four is room for parties that share a
 	// wallet across networks. Below one is read as one. Code only.
 	PayoutGroupDrawMaxCount int
+	// How long the payout groups this process read for an exit answer the
+	// rule's draws without a read. Groups change seldom: a network's wallets
+	// when its owner sets them, an earning coldkey when an epoch settles. Read
+	// on every draw, the rule read Main 1,000 to 1,500 times a second, two
+	// statements a read and about 7% of its buffer hits (2026-12-13). Five
+	// minutes applies a wallet change within five minutes and reads each exit
+	// a process draws at most once in that time; PayoutGroupStaleMaxCount
+	// bounds what it keeps. Non-positive reads on every draw. Code only.
+	PayoutGroupFreshMaxAge time.Duration
 	// How old the payout groups this process last read for an exit may be
 	// when a request whose reads fail groups the exit by them in their place.
 	// Groups change seldom: a network's wallets when its owner sets them, an
@@ -437,6 +446,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		PayoutGroupEarningEpochCount: 4,
 		// see the field
 		PayoutGroupDrawMaxCount: 4,
+		// see the field
+		PayoutGroupFreshMaxAge: 5 * time.Minute,
 		// see the field
 		PayoutGroupStaleMaxAge: time.Hour,
 		// see the field

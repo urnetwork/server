@@ -10,12 +10,24 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
+
+// Ages every payout group this process read by age, as if it were read that
+// long before: past PayoutGroupFreshMaxAge a draw reads its exits again.
+func payoutOutageTestAgeReadGroups(age time.Duration) {
+	payoutGroupCache.stateLock.Lock()
+	defer payoutGroupCache.stateLock.Unlock()
+	for clientId, entry := range payoutGroupCache.entries {
+		entry.putTime = entry.putTime.Add(-age)
+		payoutGroupCache.entries[clientId] = entry
+	}
+}
 
 // Fails every payout group read from now until the test ends.
 func payoutOutageTestFailReads(t testing.TB) {
@@ -52,10 +64,11 @@ func payoutOutageTestFind(
 
 // The root cause: one failed read put every exit the request had not read,
 // the window's included, in one group, so a window that held an exit gained
-// none. The groups this process read a moment before still hold when the
-// reads fail: the window's exit keeps its fleet out, two networks whose claim
-// wallet is one coldkey are still one party, and the pool's other exits are
-// answered, with the one failed read counted.
+// none. The groups this process read before, past their fresh age and within
+// their stale age, still hold when the reads fail: the window's exit keeps its
+// fleet out, two networks whose claim wallet is one coldkey are still one
+// party, and the pool's other exits are answered, with the one failed read
+// counted.
 func TestFindProviders2PayoutRuleGroupsByTheLastReadGroupsWhileReadsFail(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -105,6 +118,8 @@ func TestFindProviders2PayoutRuleGroupsByTheLastReadGroupsWhileReadsFail(t *test
 			t.Fatalf("with reads, the answer holds %d fleet, %d coldkey and %d other exits, want 0, 1 and 2", fleetCount, coldkeyCount, otherCount)
 		}
 
+		// read past their fresh age, so the next draws read again, and fail
+		payoutOutageTestAgeReadGroups(DefaultEgressIndexSettings().PayoutGroupFreshMaxAge + time.Minute)
 		payoutOutageTestFailReads(t)
 		unavailable := findProviders2PayoutGroupReads.WithLabelValues("unavailable")
 		unavailableBefore := testutil.ToFloat64(unavailable)
