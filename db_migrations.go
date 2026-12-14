@@ -12351,6 +12351,39 @@ var migrations = []any{
 	// api that use it.
 	newSqlMigration(stPayoutHoldExtenderSchemaSql),
 
+	// Registration v2 (db_client_key_registration_v2.go): two nullable
+	// columns on st_client_key_head, a catalog change under a five-second lock
+	// bound, and the head and history guards replaced. Nothing existing is
+	// rewritten. The release that ships with it reads and writes the columns,
+	// so apply it before that deploy; the nightly's migrate does.
+	newSqlMigration(clientKeyRegistrationV2SchemaSql),
+
+	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
+	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
+	// table of one random key for each release epoch, which names a device's
+	// counts in Redis and is deleted a day after its epoch, under a two-second
+	// lock bound. The running release never reads it. Apply before deploying
+	// the api and taskworker that read it; the database archive leaves its rows
+	// out.
+	newSqlMigration(extenderReleaseEpochKeySchemaSql),
+
+	// A provider's held unique-exit assignments (db_proxy_unique_exit_schema.go;
+	// owner, 2026-12-13: a held strict exit keeps its slot for a day): every
+	// count of a provider's slots reads its held exits through it. Online, with
+	// a recovery drop of an interrupted build, over a table of about 48 MB. The
+	// running release never reads it; apply it before deploying the api, proxy
+	// and taskworker whose slot counts do.
+	proxyExitAssignmentProviderHeldIndexMigration,
+
+	// The provider list's day rows keep a tenth of each page free, not half
+	// (provider_transfer_rollup_schema.go): provider_transfer_day's fillfactor
+	// from 50 to 90, a catalog change under a five-second lock bound that
+	// rewrites nothing. Later rows fill the pages already written to 90%, so
+	// the table stops growing until its rows outgrow them. The running release
+	// does not depend on it; apply it before, or with, the deploy whose
+	// taskworker keeps two days of the rollup instead of nine.
+	newSqlMigration(providerTransferDayFillfactorSql),
+
 	// The refresh family an authorization code's exchange issued
 	// (oauth_code_refresh_family_schema.go, owner 2026-12-12): a code used
 	// twice, by a presentation that proves its verifier but is not an exact

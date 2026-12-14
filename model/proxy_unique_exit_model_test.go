@@ -392,7 +392,7 @@ func (self *testExitSignals) install() func() {
 	)
 }
 
-// The cause, pinned (HOSTED-PROXY-UNIQUE-EXIT.md §1): engageub made 5,000
+// The cause, pinned (HOSTED-PROXY-UNIQUE-EXIT.md §1): a Pro network made 5,000
 // proxies for 1,000 IPs because every proxy draws its exits from the same
 // ranked pool on its own, so proxies share exits, and a farm's providers share
 // one address. Drawn independently, as auto-window proxies draw, four proxies

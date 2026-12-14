@@ -59,7 +59,57 @@ func TestProviderTransferHourDueAndSlot(t *testing.T) {
 	if settings.BackfillDepth < 25*time.Hour {
 		t.Errorf("a backfill of %v does not cover a day's window ending an hour behind the newest due hour", settings.BackfillDepth)
 	}
-	if settings.Retention < settings.MaxWindow+settings.MaxFrontierAge+24*time.Hour {
-		t.Errorf("retention %v does not keep the longest window read from the rollup", settings.Retention)
+}
+
+// The windows the provider list's callers send: GET /stats/providers' day and
+// POST /stats/providers-last-n's, by default and as the explicit day.
+func providerTransferRollupCallerWindows() []time.Duration {
+	return []time.Duration{defaultStatsWindow, resolveStatsWindow(0, 0), resolveStatsWindow(24, 0)}
+}
+
+// The first UTC day row a window of the list reads at now when the newest
+// rolled hour is as old as the read accepts: the window ends at the first
+// hour end at most MaxFrontierAge before now.
+func providerTransferOldestWindowDay(now time.Time, window time.Duration, settings *ProviderTransferRollupSettings) time.Time {
+	oldestEnd := now.Add(-settings.MaxFrontierAge)
+	frontier := providerTransferHourStart(oldestEnd)
+	if frontier.Before(oldestEnd) {
+		frontier = frontier.Add(time.Hour)
+	}
+	return startOfUtcDay(frontier.Add(-window))
+}
+
+// Pure: the root cause of the rollup's disk cost (2026-12-13). It kept nine
+// days of day rows, near 29 million a day on Main, for seven-day windows no
+// caller sends. The callers' windows are whole hours of at most MaxWindow, so
+// they read the rollup. At every minute of a UTC day the retention, at that
+// minute and through the hour after it (a read in flight, a run's clock ahead
+// of the api's), keeps the first day row of the longest window the list
+// accepts. And it keeps no more than one day before the first day row the
+// callers' windows read.
+func TestProviderTransferRetentionKeepsTheCallersDayAndNoMore(t *testing.T) {
+	settings := DefaultProviderTransferRollupSettings()
+	callerWindow := time.Duration(0)
+	for _, window := range providerTransferRollupCallerWindows() {
+		if window < time.Hour || window%time.Hour != 0 || settings.MaxWindow < window {
+			t.Fatalf("the callers' %v window is not read from the rollup, whose longest window is %v", window, settings.MaxWindow)
+		}
+		callerWindow = max(callerWindow, window)
+	}
+	day := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	for minute := range 24 * 60 {
+		now := day.Add(time.Duration(minute) * time.Minute)
+		readDay := providerTransferOldestWindowDay(now, settings.MaxWindow, settings)
+		for _, at := range []time.Time{now, now.Add(30 * time.Minute), now.Add(time.Hour)} {
+			if cutoff := providerTransferRetentionCutoff(at, settings); readDay.Before(cutoff) {
+				t.Fatalf("at %s the retention removes day rows before %s, which a window the list accepts at %s reads from %s",
+					at.Format(time.RFC3339), cutoff.Format(time.DateOnly), now.Format(time.RFC3339), readDay.Format(time.DateOnly))
+			}
+		}
+		callerDay := providerTransferOldestWindowDay(now, callerWindow, settings)
+		if cutoff := providerTransferRetentionCutoff(now, settings); cutoff.Before(callerDay.Add(-24 * time.Hour)) {
+			t.Fatalf("at %s the retention keeps day rows from %s, more than a day before %s, the first the callers' %v window reads",
+				now.Format(time.RFC3339), cutoff.Format(time.DateOnly), callerDay.Format(time.DateOnly), callerWindow)
+		}
 	}
 }

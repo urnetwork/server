@@ -1006,6 +1006,9 @@ type idempotencyClaim struct {
 	// the claim, which only this request can replace or remove; nil once it
 	// was recorded or given back
 	claimValue []byte
+	// the handler's headers, including its cache policy, at the time it
+	// records a transactional answer
+	responseHeader http.Header
 	// the value the handler's own transaction last wrote in place of the
 	// claim (IdempotencyRecordInTx), nil for none; it is the record's once
 	// that transaction commits
@@ -1405,6 +1408,7 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 
 		// claimed: run, then record a final answer or give the claim back
 		recorder := &idempotencyRecorder{writer: w, maxBody: settings.MaxAnswerBodyByteCount}
+		claim.responseHeader = w.Header()
 		completed := false
 		defer func() {
 			if !completed {
@@ -1463,9 +1467,11 @@ func IdempotencyRecordInTx(ctx context.Context, tx server.PgTx, status int, body
 		// not Postgres: there is no transaction to record in
 		return true
 	}
+	header := idempotencyAnswerHeader(claim.responseHeader)
+	header.Set("Content-Type", "application/json")
 	answer := &idempotencyAnswer{
 		status:   status,
-		header:   http.Header{"Content-Type": {"application/json"}},
+		header:   header,
 		body:     body,
 		retained: len(body) <= claim.settings.MaxAnswerBodyByteCount,
 	}

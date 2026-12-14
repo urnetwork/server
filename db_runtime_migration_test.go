@@ -24,11 +24,26 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration is the provider list's hourly transfer
-// rollup, 1053 (provider_transfer_rollup_schema.go): new empty tables the
-// taskworker that ships with it fills and the api reads, so it takes no
-// allowance. Before it come the verification originals' 30-day retention
-// (verify_retention_schema.go): the request index by its transition, 1050, and
+// The real list: its last migrations are an authorization code's refresh
+// family, 1064, and the address a password reset code was sent to, 1065
+// (below). Before them is the provider list's day rows packed to 90%, 1063
+// (provider_transfer_rollup_schema.go), a fillfactor no binary reads; it
+// takes no allowance, as a catalog change the nightly's migrate
+// applies under a five-second lock bound, rerun if a vacuum of the table holds
+// the lock past it. Before it is the index of each provider's held
+// unique-exit assignments, 1062 (db_proxy_unique_exit_schema.go), built online
+// and read only by the release that counts held slots, so it takes no
+// allowance; the gated release's epoch keys, 1061
+// (extender_release_epoch_key_schema.go), a new table only the release that
+// reads it touches, registration v2, 1060, the
+// payout holds' extenders, 1059, the unique exits' second key and the verify
+// egress keys, 1057 and 1058, and the provider records sweep's three, 1054 to
+// 1056, come before it (below). Before them is the provider
+// list's hourly transfer rollup, 1053 (provider_transfer_rollup_schema.go):
+// new empty tables the taskworker that ships with it fills and the api reads,
+// so it takes no allowance. Before it come the verification originals' 30-day
+// retention (verify_retention_schema.go): the request index by its
+// transition, 1050, and
 // the trails by their create time, 1051, both built concurrently, and the
 // guards that admit the retention's deletes alone, 1052. The taskworker that
 // ships with them deletes through the guards, which refuse it on a head
@@ -74,24 +89,37 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
 // the release before is gone. Then the unique exits' second key, 1057
 // (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
-// allocator and sweeper read, and the verify egress keys per scoring window,
+// allocator and sweeper read, the verify egress keys per scoring window,
 // 1058 (db_verify_egress_epoch_key_schema.go), which the trail sweep empties
 // whether or not the keys are switched on. The payout holds' record of their
 // networks' extenders follows (owner decision 56, 2026-12-12), 1059
 // (st_payout_hold_extender_schema.go), which the taskworker writes and the
-// ledger build reads. Then an authorization code's refresh family, 1060
+// ledger build reads.
+//
+// Registration v2's key history head columns and guards follow, 1060
+// (db_client_key_registration_v2.go): the api and the taskworker that ship
+// with it read and write the columns, so it takes no allowance. Then the
+// gated release's epoch keys, 1061 (extender_release_epoch_key_schema.go),
+// which every gated release and the taskworker's release sweep read and
+// write. The index of each provider's held unique-exit assignments follows,
+// 1062 (db_proxy_unique_exit_schema.go): the running release never reads it,
+// and the release that counts a held strict exit's kept slot reads it at
+// every draw, insert, confirm and reopen, so it takes no allowance either.
+// The provider list's day rows packed to 90% follow, 1063, as above.
+//
+// Then an authorization code's refresh family, 1064
 // (oauth_code_refresh_family_schema.go), which every code exchange of the
 // release after it writes and every reuse of a code reads; the running release
 // never names it, so it takes no allowance. Then the address a password reset
-// code was sent to, 1061 (user_auth_reset_address_schema.go), a nullable
+// code was sent to, 1065 (user_auth_reset_address_schema.go), a nullable
 // column and a partial index that every reset code the api sends, uses or
 // replaces reads or writes, which the running release neither reads nor
-// writes, so it takes no allowance. Binaries require the full head 1061.
-// Pinned to this list: whoever appends migration 1062 updates this test, and
+// writes, so it takes no allowance. Binaries require the full head 1065.
+// Pinned to this list: whoever appends migration 1066 updates this test, and
 // decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1061 || required != 1061 {
-		t.Fatalf("%d migrations require head %d, want 1061 requiring 1061", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1065 || required != 1065 {
+		t.Fatalf("%d migrations require head %d, want 1065 requiring 1065", count, required)
 	}
 }
 

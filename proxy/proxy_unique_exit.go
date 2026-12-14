@@ -4,6 +4,10 @@ package proxy
 // model/proxy_unique_exit_model.go):
 //   - the device follows its exit assignment, and repins its location when the
 //     provider changes (a replacement or a rotate);
+//   - a parked proxy, an idle auto proxy whose exit failed, has its new exit
+//     drawn when its device asks for its exit, which it does as it loads
+//     (model.AllocateParkedProxyExit): the sweep draws none while nobody uses
+//     the proxy;
 //   - it confirms its exit through its own tunnel with the operator's /ip echo,
 //     and the model compares the keyed address with the network's other
 //     exits; a strict device in use confirms at every poll;
@@ -229,6 +233,9 @@ func (self *uniqueExitShareConn) Write(b []byte) (int, error) {
 // The model calls the device makes, injectable for tests.
 type proxyUniqueExitSource interface {
 	GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice
+	// a parked proxy's new exit, and the device's view after
+	// (model.AllocateParkedProxyExit)
+	AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice
 	// observedKeys is the echoed address under every listed key secret, the
 	// primary first (model.UniqueExitEgressKeys)
 	ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string
@@ -239,6 +246,10 @@ type modelProxyUniqueExitSource struct{}
 
 func (modelProxyUniqueExitSource) GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice {
 	return model.GetProxyExitForDevice(ctx, proxyClientId)
+}
+
+func (modelProxyUniqueExitSource) AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice {
+	return model.AllocateParkedProxyExit(ctx, proxyClientId, now)
 }
 
 func (modelProxyUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
@@ -282,6 +293,12 @@ type proxyUniqueExit struct {
 // held exit while the sweeper would hold it again (a bad verdict, for example).
 func (self *proxyUniqueExit) step(ctx context.Context) {
 	exit := self.source.GetProxyExitForDevice(ctx, self.clientId)
+	if exit != nil && exit.Parked {
+		// the proxy was idle when its exit failed, and is in use again: this
+		// device asks for the new exit the sweep did not draw while nobody
+		// used the proxy, and follows it below
+		exit = self.source.AllocateParkedProxyExit(ctx, self.clientId, self.now())
+	}
 	if exit == nil {
 		// no live exit: a strict device has nothing it may carry
 		self.gate.closeIfSet()

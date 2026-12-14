@@ -71,9 +71,9 @@ func SweepProxyExits(
 	clientSession *session.ClientSession,
 ) (*SweepProxyExitsResult, error) {
 	sweep := model.SweepProxyExits(clientSession.Ctx, server.NowUtc(), model.GetUniqueExitSettings(), sweepProxyExits.Cursor)
-	if 0 < sweep.ReplacedCount+sweep.HeldCount+sweep.ReleasedCount+sweep.MarkedFailingCount || sweep.Next != nil {
+	if 0 < sweep.ReplacedCount+sweep.HeldCount+sweep.ParkedCount+sweep.ReleasedCount+sweep.MarkedFailingCount || sweep.Next != nil {
 		glog.Infof(
-			"[upe]sweep: live=%d walked=%d resumed=%t more=%t failing+%d replaced=%d held=%d waiting=%d released=%d keys=%d cleared=%d stripped=%d scrubbed=%d deleted=%d\n",
+			"[upe]sweep: live=%d walked=%d resumed=%t more=%t failing+%d replaced=%d held=%d parked=%d waiting=%d released=%d keys=%d cleared=%d stripped=%d scrubbed=%d deleted=%d\n",
 			sweep.LiveCount,
 			sweep.WalkedCount,
 			sweepProxyExits.Cursor != nil,
@@ -81,6 +81,7 @@ func SweepProxyExits(
 			sweep.MarkedFailingCount,
 			sweep.ReplacedCount,
 			sweep.HeldCount,
+			sweep.ParkedCount,
 			sweep.HeldWaitingCount,
 			sweep.ReleasedCount,
 			sweep.KeyUpdatedCount,
@@ -147,15 +148,18 @@ func RetryHeldProxyExits(
 	clientSession *session.ClientSession,
 ) (*RetryHeldProxyExitsResult, error) {
 	held := model.RetryHeldProxyExits(clientSession.Ctx, server.NowUtc(), model.GetUniqueExitSettings(), retryHeldProxyExits.Cursor)
-	if 0 < held.ReplacedCount+held.HeldCount+held.ReleasedCount || held.Next != nil {
+	if 0 < held.ReplacedCount+held.HeldCount+held.ParkedCount+held.UnparkedCount+held.ReleasedCount || held.Next != nil {
 		glog.Infof(
-			"[upe]held: walked=%d resumed=%t more=%t replaced=%d held=%d waiting=%d released=%d\n",
+			"[upe]held: walked=%d resumed=%t more=%t replaced=%d held=%d waiting=%d parked=%d parked_idle=%d unparked=%d released=%d\n",
 			held.WalkedCount,
 			retryHeldProxyExits.Cursor != nil,
 			held.Next != nil,
 			held.ReplacedCount,
 			held.HeldCount,
 			held.HeldWaitingCount,
+			held.ParkedCount,
+			held.ParkedIdleCount,
+			held.UnparkedCount,
 			held.ReleasedCount,
 		)
 	}

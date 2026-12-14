@@ -11,10 +11,10 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 
 ## 1. Problem and goals
 
-**The case.** engageub is a Pro network. Its reply (support item 8205, 2026-11-05 17:29Z):
-- "I need approximately 1,000 unique IP addresses for web scraping"
-- "a significant portion of the generated proxies are duplicates. I created 5,000 proxies to ensure I could obtain 1,000 unique IPs"
-- "My requirement is simply to have access to 1,000 unique IP addresses simultaneously"
+**The case.** A Pro network, network X below. Its reply (support item 8205, 2026-11-05 17:29Z), paraphrased:
+- it needs about 1,000 unique IP addresses for web scraping;
+- many of the proxies it created were duplicates, so it created 5,000 proxies to get 1,000 unique IPs;
+- it needs the 1,000 unique IP addresses at the same time.
 
 **Why a proxy today is not an IP.** A hosted proxy is a full client device:
 - The proxy device applies its stored location and performance profile to an sdk `DeviceLocal` (`proxy/proxy_device.go:1328-1332`).
@@ -22,7 +22,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 - So one proxy spreads its flows over several providers at once.
 - Every proxy of a network draws its exits independently from the same provider pool, so the exits of different proxies overlap.
 
-**Measured, engageub (network `01971732-…`), Main 18:50-18:55Z:**
+**Measured, network X, Main 18:50-18:55Z:**
 
 | Measure | Value |
 |---|---|
@@ -33,7 +33,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 | … distinct connection-address hashes among the rest (12,432) | 546 |
 | … providers behind the single most common hash | 11,745 |
 
-**The most common hash.** In a 20,000-contract sample it carried 6,308 of engageub's providers.
+**The most common hash.** In a 20,000-contract sample it carried 6,308 of network X's providers.
 - That one address has 31,436 connected rows on the connect service, on edge-0 (19,609), edge-1 (11,294), edge-4 (372) and edge-3 (161).
 - All of them connected between 08:27Z and 18:55Z today.
 - None of them is in the current client_reliability block.
@@ -98,7 +98,7 @@ The final names, including additions to this design (`replace_mode`, `state_reas
 
 **Farms.** Providers that share an egress IP produce the same key, so the allocator gives at most one of them to a network. No farm heuristic is needed for correctness.
 
-**Proxy-miner slots** share one connection address but may egress through distinct SOCKS5 upstreams (§1). That makes the connection address the wrong key: 11,745 of engageub's exits shared one. Uniqueness must be keyed on the observed egress, never on `client_address_hash`.
+**Proxy-miner slots** share one connection address but may egress through distinct SOCKS5 upstreams (§1). That makes the connection address the wrong key: 11,745 of network X's exits shared one. Uniqueness must be keyed on the observed egress, never on `client_address_hash`.
 
 **Stronger modes (Design, later, open question Q3):**
 - `unique_exit_scope: "ip"` is the default.
@@ -216,12 +216,12 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 - Pro only.
 - A unique-exit proxy counts against the same caps as any hosted proxy: 1,000 active and 20 a minute.
-- No override is needed. engageub's 1,000 unique IPs fit the Pro cap.
+- No override is needed. Network X's 1,000 unique IPs fit the Pro cap.
 - **Pricing is an open question (Q2):** included in Pro, or a premium tier. Each pinned exit concentrates traffic on one provider, and supply is finite per country (§4).
 
 ## 8. CPU and scale
 
-**Fewer exits per proxy.** A unique-exit proxy holds one exit instead of up to 6 quality exits plus 1-2 speed exits (`connect/ip_remote_multi_client.go:226-239`). For engageub, 1,000 pinned proxies would mean about 1,000 provider window clients and contracts in flight. Today it has 41,213 open contracts across 16,343 providers and 17,324 window clients (§1), so about 40 times fewer.
+**Fewer exits per proxy.** A unique-exit proxy holds one exit instead of up to 6 quality exits plus 1-2 speed exits (`connect/ip_remote_multi_client.go:226-239`). For network X, 1,000 pinned proxies would mean about 1,000 provider window clients and contracts in flight. Today it has 41,213 open contracts across 16,343 providers and 17,324 window clients (§1), so about 40 times fewer.
 
 **Fewer evaluations.** Hosted quality windows build about 48 candidates a second fleet-wide, and each costs a find, a mint, a TLS dial and an evaluation ping (fork CPU1, 11-05). 56% of hosted quality candidates fail their first ping (fork R3, 11-05). A fixed window evaluates one destination.
 
@@ -258,7 +258,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 ## 11. Rollout and tests
 
-**Phase 0 (now, no code): engageub with existing pieces.**
+**Phase 0 (now, no code): network X with existing pieces.**
 1. They remove proxies until they're under the cap (ur.io, or `/network/remove-client`, `connect/api/bringyour.yml:1747`). Existing proxies keep working until removed.
 2. They page `/network/find-providers2` with `specs` (a country `location_id` or `best_available`, `ProviderSpec` at `connect/api/bringyour.yml:12912`), `count` and growing `exclude_client_ids` (`:2786-2800`, `:12928-12975`).
 3. They create one proxy per returned `client_id` with `proxy_config.initial_device_state.location.connect_location_id.client_id`. The create rate is 20 a minute, so 1,000 takes about 50 minutes.
@@ -271,13 +271,13 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 | Proxy | Location | Requests | Distinct exit IPs |
 |---|---|---|---|
-| A | pinned to provider `01a199c3-…` via `connect_location_id.client_id` | 30 of 30 ok, HTTPS and SOCKS5 alternating | 1 (a 67.173.122.0/24 address) |
-| B | pinned to provider `01a15e37-…` | 30 of 30 ok, HTTPS | 1 (a 96.27.49.0/24 address); none shared with A |
-| C | `best_available`, unpinned | 30 of 30 ok, HTTPS | 2 (a 68.106.49.0/24 address, then from request 14 a 76.246.236.0/24 address) |
+| A | pinned to one provider via `connect_location_id.client_id` | 30 of 30 ok, HTTPS and SOCKS5 alternating | 1 (an IPv4 address) |
+| B | pinned to another provider | 30 of 30 ok, HTTPS | 1 (an IPv4 address in another /24 than A's); none shared with A |
+| C | `best_available`, unpinned | 30 of 30 ok, HTTPS | 2 (an IPv4 address, then from request 14 one in another /24) |
 
 - Pinning works for a free network today; `unique_exit` itself will be Pro only (§7).
 - Both pinned proxies held their single exit through the run. The unpinned proxy changed exits mid-run, which is the behavior §1 describes.
-- On this result, the 8205 reply went to engageub at 19:21Z with the phase 0 recipe and notice that a `unique_exit` setting is being built, with no date.
+- On this result, the 8205 reply went to network X at 19:21Z with the phase 0 recipe and notice that a `unique_exit` setting is being built, with no date.
 
 **Phase 1 (server):**
 - the egress-key columns at ingest;
@@ -310,7 +310,7 @@ Tests, deterministic per connect/CODESTYLE.md "Bug fixes" and "Tunables live in 
 | Q5 | Replacement default | `auto`, with a 120 s grace, 6 an hour per proxy, 10% an hour per network. |
 | Q6 | Proxy-miner slots as unique exits | Eligible only once their egress key is stable across at least 2 probes. |
 | Q7 | Scraping policy and per-provider load | A per-pinned-provider bandwidth share of at most half its estimated throughput, plus an acceptable-use update to the terms. |
-| Q8 | Do phase 0 for engageub now? | Yes, after one test proxy confirms the pinned exit is stable. |
+| Q8 | Do phase 0 for network X now? | Yes, after one test proxy confirms the pinned exit is stable. |
 
 ## 13. Implementation (phase 1, built 2026-11-05)
 
@@ -506,3 +506,54 @@ The answer is `{exit, error}`:
 **Pro.** A set checks Pro fresh. A read or rotate checks the cached entitlement, and a network that lost Pro reads `error.upgrade_required` with no exit; the device then drops its pin and releases. A device left idle for `TopLevelClientIdleExpiration` is deactivated, and the sweeper releases its exit as it releases a removed proxy's.
 
 **Deferred:** a device confirm through its own tunnel (the hosted device's `ConfirmProxyExit`), with the unreachable report it allows; the throughput share, which a hosted device enforces in the proxy; and a carrier constraint on the draw.
+
+## 15. Idle proxies and supply (2026-12-13)
+
+**What went wrong.** On Main, on 2026-12-13, about 45 US exits passed the residential lock and find-providers2's gates, and 36 of them were at the pin cap. Every pin on those full providers belonged to an unlocked `auto` proxy, nearly all idle for over a day and never confirmed, each placed by the sweep after the exit before it failed. Fleet-wide there were about 19,000 pins that no device had confirmed, and about 10,500 idle `auto` proxies held for supply, searched for again every 5 to 30 minutes.
+- A pending pin counted toward K whether or not a device would ever confirm it. An idle proxy's device is never loaded, so its pins never confirmed.
+- The sweep re-pinned an idle `auto` proxy at every failure, onto the best-ranked candidates first.
+
+**Pins (`proxyExitSlotCountsSql`).** A provider's K slots are taken by:
+- a confirmed (active) pin, however old;
+- a pending pin, for `PendingPinHold` (15 minutes) after it was assigned. A loaded device's pending exit is confirmed, or reported unreachable and moved or held, within about 5 minutes; the slowest first confirms seen took 4;
+- a device's own exit (§14), which nothing confirms: it has no hosted device, so its pending pin always holds its slot;
+- a `strict` proxy's held, confirmed exit, for a day after it went down (§16).
+
+Past the hold, an unconfirmed pin stays its proxy's but holds no slot. Its device's first confirm takes a free slot then. If the provider filled meanwhile, the confirm answers `full` and marks the exit failing `cap`: the sweep moves an `auto` proxy at once, and holds a `manual` or `strict` one, which reopens on the same exit when a slot frees. The rule needs no migration: pins already stuck stopped counting with the deploy.
+
+**Parking (`UniqueExitSettings.IdleParkAfter`).** An `auto` proxy whose client had no traffic and no connect for a day (`network_client.contract_time` and `auth_time`, each written at most hourly) is idle.
+- When an idle proxy's exit fails, the sweep parks it: the exit is held (`proxy_unique_exit.state` `parked`, the api's `replacing` with the failure as `state_reason`), with no pin and no draw.
+- The held lane parks an idle proxy held for a cap or for supply at its next retry, also without a draw, and leaves a parked proxy alone while it stays idle.
+- A parked proxy gets a new exit when it is used again: its device asks as it loads (`AllocateParkedProxyExit`, in the proxy, which already runs find-providers2 for hosted discovery), or the held lane sees its markers move. The move skips the replacement caps, and its release (`parked`) counts toward none. Without supply it is held for supply, with its back-off restarted.
+- `strict` and `manual` proxies are never parked, idle or not. A proxy in use is replaced as before.
+
+**Draws.**
+- A unique exit's draw is strict (`FindProviders2Args.Strict`): find-providers2's location fallback never answers a city or state published without supply from its region or country, since the exit would be pinned there.
+- Under the residential lock, the rows the lock refuses take none of the Online union's row allowance (`clientScoreCursor.allowanceReadCount`). Before, a draw of 128 read about 2,500 rows of a union where the lock admits a few in a hundred, and the residential members in the pages it never read were never offered. A locked draw now reads on until it has its count or has read its targets' union.
+
+**Supply gauge.** `urnetwork_proxy_unique_exit_supply_class_keys` and `…_supply_keys` count raw keys, before the gates and pins (2,422 US residential keys when about 10 were free). `urnetwork_proxy_unique_exit_residential_usable_keys{country,region,slots}` counts the residential keys a locked draw could take now: the lock, the client-score job's bucket decision (the Online URL ratio included, modern only), the hard exclusions, liveness and the slot-like rule; `slots` is `free` or `full`. The taskworker dashboard shows it below the raw supply.
+
+## 16. A held strict exit keeps its slot for a day (2026-12-13)
+
+**What went wrong.** A `strict` exit that goes down is held (`replacing`, with its failure as `state_reason`), and it reopens only on the same address. A held exit took no slot of its provider, though. Other networks' draws could fill the provider while the exit was down, and when the same address answered again the proxy could not reopen: the provider was at K (`reactivateStrictProxyExitInTx`). It was found by reading the code during the 12-13 unique-exit investigation; how often it happened on Main was not measured.
+
+**The rule (owner decision, 2026-12-13: "Reserve for 24 h").** A `strict` proxy's held exit that its device had confirmed keeps its slot for `UniqueExitSettings.StrictHeldReserve`, 24 hours from when it went down (`failing_since`). Every count of a provider's slots counts it (`proxyExitSlotCountsSql`): the draw's filter, the insert's count under the provider's lock, a confirm that claims a slot, a reopen, and the usable supply gauge, which reads the provider `full`. So no other network can take the slot, and the next check that sees the same address reopens the proxy.
+- A reopen leaves its own exit out of the count, so a held exit whose slot was kept always finds one.
+- Past the day the held exit takes no slot. It still reopens if its address answers while its provider has a slot free, as before. Otherwise, which is likely when supply is short, it stays held with its failure as `state_reason` until the customer rotates it.
+- Only confirmed `strict` exits keep a slot. A `strict` exit that was never confirmed, and held `manual` and `auto` exits (parked ones too), take none, as before.
+
+**Reads.** The live provider index covers only pending and active pins, so the held half of the count reads a new partial index, `proxy_exit_assignment_provider_client_id_held` on `(provider_client_id) WHERE state = 'replacing'`. It is built online, with a recovery drop, and must be migrated before the deploy. The proxy's mode is read per held row by its primary key: a scalar subquery, which the planner never turns into a join.
+
+## 17. Unlocked draws prefer non-residential exits (2026-12-13)
+
+**What went wrong.** On Main, on 2026-12-13, every pin on the full reachable US residential providers belonged to an unlocked unique-exit proxy, one with no `exit_class`. An unlocked draw is class-blind, and find-providers2 ranks residential natives first. So unlocked proxies took the few exits that residential-locked proxies can use, and thousands of other unique exits stayed free.
+
+**The rule (owner decision, 2026-12-13: "Prefer non-residential").** An unlocked draw (`drawUniqueExitCandidates` with no `exitClass`) reads the residential lock over the candidates it kept, and ranks the exits the lock admits after every other one. Within each group the order is as before: stable keys first, then find-providers2's rank.
+- It takes a residential exit only when fewer non-residential exits qualify than it wants: none is drawn, or the others are at the pin cap or already the network's.
+- find-providers2's first page can be all residential, so the draw keeps drawing, up to `CandidateDraws`, until it has as many non-residential exits as it wants.
+- A failed read of the lock leaves that page in the order it was drawn.
+- A residential-locked draw is unchanged.
+
+Every unique exit draws through this one function, so the rule covers every path: creates, rotates, the sweep's replacements, a parked proxy's move as its device loads (`AllocateParkedProxyExit`, in the proxy process), and a device's own exits (§14). The order now also holds when a draw fails partway; until now that path returned its candidates unsorted.
+
+**Cost.** An unlocked draw reads the lock once per page, over the candidates it kept: two primary-key lookups each. Where the first page holds too few non-residential exits, it also makes up to two more find-providers2 calls.

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -77,15 +79,18 @@ func TestRemoveExpiredProviderEgressLocationsRemovesEndedChecksAndReservations(t
 // window its reader counts it in, and keeps the rows inside it: a request (an
 // identity and its vantage) past the policy's request window, an hour; a
 // block report (a client) and a country's count of one past the blocked
-// state's report window, a day; and a release (an identity) and a country's
-// count of one past the 30-day client window and the day a count lasts to
-// (owner, 2026-12-10: a client key is kept only for its short window, like the
-// rate limits; 2026-12-11: a client's rows keep no country, and a country's
-// counts no client).
+// state's report window, a day; a country's count of a release past the
+// 30-day client window and the day a count lasts to (owner, 2026-12-10: a
+// client key is kept only for its short window, like the rate limits;
+// 2026-12-11: a client's rows keep no country, and a country's counts no
+// client); and, since receipts (owner, 2026-12-12), a release row of any epoch
+// before the current one.
 func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
+		epochMs := connect.ExtenderReleaseEpochTimeout.Milliseconds()
+		epochStart := time.UnixMilli(now.UnixMilli() / epochMs * epochMs)
 		type ledgerRow struct {
 			existsSql string
 			id        server.Id
@@ -134,7 +139,7 @@ func TestRemoveOldExtenderLatenciesRemovesEndedReleaseLedger(t *testing.T) {
 			})
 			rows = append(rows,
 				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_request WHERE request_id = $1)`, requestId, age.duration, age.keepRequest},
-				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.duration, age.keepRelease},
+				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release WHERE release_id = $1)`, releaseId, age.duration, age.keepRelease && !at.Before(epochStart)},
 				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_report WHERE report_id = $1)`, reportId, age.duration, age.keepReport},
 				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_release_country WHERE count_id = $1)`, releaseCountId, age.duration, age.keepRelease},
 				ledgerRow{`SELECT EXISTS (SELECT 1 FROM network_extender_block_country WHERE count_id = $1)`, reportCountId, age.duration, age.keepReport},

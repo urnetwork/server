@@ -244,6 +244,8 @@ Before the change of 2026-12-04, every open strict device confirmed once a minut
 
 A read that fails leaves the exit held. The reads hold no database connection and no row. Before the fix of 2026-12-04, a held exit reopened whatever it was held for, except its class: an exit held for a bad verdict was open again 15 to 19 s later, until the next pass of the sweep.
 
+**A held exit keeps its slot for a day** (owner decision, 2026-12-13: "Reserve for 24 h"; HOSTED-PROXY-UNIQUE-EXIT.md §16). A confirmed exit that is held keeps its place among its provider's K pins for 24 hours from when it went down. No other network's draw can take that place, so the pin cap never stops the reopen. After the day the place is free. The exit still reopens if its address answers while the provider has room; otherwise it stays held, with its failure as the reason, until the proxy is rotated. Before this, other networks could fill the provider while the exit was down, and the same address then could not reopen.
+
 **A strict exit never takes a new address.**
 - A confirm that sees one marks it `ip_changed`.
 - A probe that sees one makes the sweeper hold it `ip_changed`.
@@ -313,6 +315,8 @@ The examples repo has the snippet.
 - A typical request loads about 1,000 candidates, so the read is about 2,000 index probes.
 
 **Unique-exit allocation.** Each draw reads the lock once more over its 128 candidates, in the filter. Because the draw itself carries the lock, the source returns residential providers first.
+
+An unlocked unique-exit draw reads the lock too, over the candidates it kept, and takes the exits the lock admits last (owner decision, 2026-12-13: "Prefer non-residential"; HOSTED-PROXY-UNIQUE-EXIT.md §17). The locked proxies can take no other exit, so they keep first claim on the residential ones.
 
 **Windows.** A locked auto-window proxy draws from a pool about a tenth the size of the unlocked one (§5). Its windows fill more slowly and refill from the same small set, and every refill is a locked find-providers2 call. A strict or unique-exit proxy builds no window to discover: it is a fixed window of one.
 

@@ -139,6 +139,11 @@ func testConnectH1MeasurementDoesNotBlockReader(t testing.TB, speed bool) {
 		Description: "synthetic H1 measurement reader",
 		DeviceSpec:  "synthetic",
 	})
+	// a connection writes its latency and speed measurements only while its
+	// client provides (02a12749d)
+	model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{
+		model.ProvideModePublic: bytes.Repeat([]byte{1}, 32),
+	})
 	env.exchange.beforeResidentProfileForTest = func(resident *Resident) {
 		resident.client.AddReceiveCallback(func(source clientconnect.TransferPath, frames []*protocol.Frame, _ clientconnect.Peer) {
 			for _, frame := range frames {

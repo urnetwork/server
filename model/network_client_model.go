@@ -4854,9 +4854,10 @@ func ConnectNetworkClientWithOptions(
 // connection reconcile retires it (RetireNetworkClientHandlerConnection).
 // Handler expiry retires the rows of a handler whose process ended.
 //
-// A disconnect deletes the connection's row, with its location, latency and
-// speed rows (deleteClosedConnectionsInTx): no closed connection is kept
-// (owner, 2026-12-10).
+// A disconnect deletes the connection's row (deleteClosedConnectionsInTx): no
+// closed connection is kept (owner, 2026-12-10). Its location, latency and
+// speed rows go in the closed-connection sweep, within about a minute
+// (SweepClosedConnectionDependents).
 func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error {
 	ctx = providerWorkSessionContext(ctx)
 	var disconnectErr error
@@ -4875,7 +4876,6 @@ func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error 
 			tx,
 			`DELETE FROM network_client_connection WHERE connection_id = $1`,
 			[]any{connectionId},
-			[]server.Id{connectionId},
 		) != 1 {
 			disconnectErr = errors.New("Connection does not exist.")
 			return
@@ -5031,7 +5031,6 @@ func RetireNetworkClientHandlerConnection(
 					connected
 			`,
 			[]any{connectionId, handlerId},
-			[]server.Id{connectionId},
 		) == 0 {
 			return
 		}
@@ -5761,9 +5760,11 @@ func SweepOrphanNetworkClientData(ctx context.Context, sliceSize int) (removedCo
 
 // SweepOrphanNetworkClientDataFrom removes rows in the network-client dependent
 // tables whose parent row no longer exists. RemoveDisconnectedNetworkClients
-// cascades dependents together with the parent deletes, so this is a
-// low-cadence safety net for orphans left by other deletion paths or older
-// releases, not the primary cleanup mechanism. Each table is paged in
+// cascades dependents together with the parent deletes, and a closed
+// connection's location, latency and speed rows go in the 30 s closed-connection
+// sweep (SweepClosedConnectionDependents), so this is a low-cadence safety net
+// for orphans left by other deletion paths or older releases, not the primary
+// cleanup mechanism. Each table is paged in
 // primary-key order, with at most sliceSize selected keys per page (see
 // sweepOrphanCursor).
 //

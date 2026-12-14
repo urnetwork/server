@@ -168,6 +168,42 @@ func ProxyExitAssignmentNetworkLiveIndexMigrationVersion() int {
 	return 0
 }
 
+// A provider's held (replacing) assignments. A strict proxy's confirmed exit
+// that is down keeps its provider's slot for a day (owner decision,
+// 2026-12-13: "Reserve for 24 h"), so every count of a provider's slots
+// (model/proxy_unique_exit_model.go proxyExitSlotCountsSql) reads its held
+// exits as well as its live pins. The live provider index covers only pending
+// and active, and without this index the held half of the count would walk
+// every unreleased assignment of every provider, at each draw, insert, confirm
+// and reopen. The held exits are the parked and held proxies, a few per
+// provider.
+//
+// The build reads the table once, online, after a recovery drop of an
+// interrupted build or a look-alike. The running release never reads it, so
+// apply it before the deploy whose slot counts read it.
+var proxyExitAssignmentProviderHeldIndexMigration = newRestartableOnlineSqlMigration(
+	`DROP INDEX CONCURRENTLY IF EXISTS proxy_exit_assignment_provider_client_id_held`,
+	`CREATE INDEX CONCURRENTLY proxy_exit_assignment_provider_client_id_held
+		 ON proxy_exit_assignment (provider_client_id)
+		 WHERE state = 'replacing'`,
+	`DROP INDEX IF EXISTS proxy_exit_assignment_provider_client_id_held;
+		 CREATE INDEX proxy_exit_assignment_provider_client_id_held
+		 ON proxy_exit_assignment (provider_client_id)
+		 WHERE state = 'replacing'`,
+)
+
+// The version of the held provider index migration for the monitor's schema
+// contract: its position in the list, from 1, wherever a merge places it. Zero
+// when the list lacks it.
+func ProxyExitAssignmentProviderHeldIndexMigrationVersion() int {
+	for index, migration := range migrations {
+		if migration == proxyExitAssignmentProviderHeldIndexMigration {
+			return index + 1
+		}
+	}
+	return 0
+}
+
 // ProxyUniqueExitMigrationVersions are the versions of the unique-exit
 // migrations, each its migration's position in the list, for the monitor's
 // schema contracts (monitor/migration_proxy_unique_exit.go).

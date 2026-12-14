@@ -41,6 +41,15 @@ import (
 // (extenderReleaseVantage; owner, 2026-12-12), so its request rows hold no
 // prefix.
 //
+// A release keeps no link from the device to its records (owner, 2026-12-12;
+// connect net_extender_directory_receipt.go): the client keeps a receipt of
+// each record, sealed to the device, and sends them all with each request
+// (`keeps_receipts`). A request without them is answered `update_required`,
+// which a client that predates receipts reads as empty and falls back to the
+// open records. A device's first request with receipts takes in the rows its
+// releases kept before them (model.GetNetworkExtenderReleaseLink), which are
+// deleted once it is answered.
+//
 // A release also answers with an outcome and, where the policy knows one, a
 // retry time (connect/EXTENDER-UPDATE2.md §1.1, contract R), both additive:
 // a client that predates them reads `records` and `error` as before. The
@@ -78,6 +87,12 @@ type ExtenderReleaseArgs struct {
 	// decides which records are eligible and nothing else, and a value the
 	// server does not know is ignored
 	Capabilities []string `json:"capabilities,omitempty"`
+	// the client keeps the receipts the answers return; without it the
+	// answer is update_required
+	KeepsReceipts bool `json:"keeps_receipts,omitempty"`
+	// every receipt the client keeps, as the last answer returned them; at
+	// most connect.ExtenderReleaseReceiptMaxCount are read
+	Receipts []string `json:"receipts,omitempty"`
 }
 
 type ExtenderReleaseResult struct {
@@ -95,6 +110,9 @@ type ExtenderReleaseResult struct {
 	Outcome string `json:"outcome,omitempty"`
 	// seconds until asking again can change the answer, when known
 	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
+	// the receipts the client keeps from now on, in place of those it sent;
+	// null on a refusal, when it keeps what it has
+	Receipts []string `json:"receipts"`
 }
 
 // The release policy's settings, with the server clock.
@@ -143,21 +161,32 @@ func extenderRelease(
 		}
 	}
 	family = extenderReleaseFamily(args.IpVersions)
+	metrics.observeReceiptMode(args.KeepsReceipts)
 
 	config, err := EnvExtenderConfig()
 	if err != nil {
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
 	}
 	if config.ReleaseDisabled() {
-		// the kill switch: nothing is read or written, and the client waits
-		// out the retry time before it asks again
+		// the kill switch: nothing is read or written, and every client,
+		// with receipts or without, waits out the retry time before it asks
+		// again
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, ExtenderReleaseDisabledRetryAfter, ExtenderReleaseDisabledMessage)
+	}
+	if !args.KeepsReceipts {
+		// a build that predates receipts is never released a gated record
+		// and falls back to the open extenders (owner, 2026-12-12)
+		return refuse(connect.ExtenderReleaseOutcomeUpdateRequired, 0, "the client keeps no release receipts")
 	}
 	rootPrivateKey, err := config.RootPrivateKey()
 	if err != nil {
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
 	}
 	secret, err := config.DirectorySecret()
+	if err != nil {
+		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
+	}
+	sealer, err := config.ReceiptSealer()
 	if err != nil {
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, extenderConfigRefusal(err))
 	}
@@ -230,19 +259,26 @@ func extenderRelease(
 		return releaseRecord != nil && connect.ExtenderCapabilitiesSatisfied(releaseRecord.requiredCapabilities, declared)
 	}
 
-	policy := connect.NewExtenderReleasePolicy(
+	settings := extenderReleaseSettings()
+	// the rows the device's releases kept before receipts, which it holds as
+	// receipts from now on
+	heldReceipts := model.GetNetworkExtenderReleaseLink(clientSession.Ctx, identity, settings.Now())
+	policy := connect.NewExtenderReleaseReceiptPolicy(
 		secret,
-		model.NewNetworkExtenderReleaseLedger(clientSession.Ctx, extenderIds),
+		sealer,
+		model.NewNetworkExtenderReleaseReceiptLedger(clientSession.Ctx, extenderIds, settings),
 		model.NewNetworkExtenderBlockedSource(clientSession.Ctx, extenderIds, nil),
-		extenderReleaseSettings(),
+		settings,
 	)
-	release, err := policy.Release(&connect.ExtenderReleaseRequest{
+	release, err := policy.ReleaseWithReceipts(&connect.ExtenderReleaseRequest{
 		Identity:           identity,
 		IdentityCreateTime: identityCreateTime,
 		Vantage:            extenderReleaseVantage(clientIp),
 		CountryCode:        countryCode,
 		Eligible:           eligible,
 		Compatible:         compatible,
+		Receipts:           args.Receipts,
+		HeldReceipts:       heldReceipts,
 	}, keyHexes)
 	if err != nil {
 		var refusal *connect.ExtenderReleaseRefusal
@@ -250,6 +286,11 @@ func extenderRelease(
 			return refuse(refusal.Outcome, refusal.RetryAfter, err.Error())
 		}
 		return refuse(connect.ExtenderReleaseOutcomeUnavailable, 0, err.Error())
+	}
+	metrics.observeReceipts(len(args.Receipts), release.ReceiptRefusals)
+	if 0 < len(heldReceipts) {
+		// answered: the device holds them as receipts now
+		model.RemoveNetworkExtenderReleaseLink(clientSession.Ctx, identity)
 	}
 
 	result := &ExtenderReleaseResult{
@@ -259,6 +300,7 @@ func extenderRelease(
 		Probation:         release.Probation,
 		Outcome:           release.Outcome,
 		RetryAfterSeconds: extenderReleaseRetryAfterSeconds(release.RetryAfter),
+		Receipts:          release.Receipts,
 	}
 	for _, keyHex := range release.KeyHexes {
 		// eligible signed every record the policy could release
@@ -315,6 +357,30 @@ func extenderReleaseVantage(clientIp netip.Addr) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// Whether one of `receipts` is the reporting device's receipt for the record
+// `keyHex`, open now: a receipt of the current epoch, or one that still holds
+// the record (connect.ExtenderReleaseReceiptSealer.Open).
+func extenderBlockReportHasReceipt(receipts []string, clientSession *session.ClientSession, keyHex string) bool {
+	if len(receipts) == 0 {
+		return false
+	}
+	config, err := EnvExtenderConfig()
+	if err != nil {
+		return false
+	}
+	sealer, err := config.ReceiptSealer()
+	if err != nil {
+		return false
+	}
+	settings := extenderReleaseSettings()
+	now := settings.Now()
+	identity := slices.Concat(clientSession.ByJwt.NetworkId.Bytes(), clientSession.ByJwt.ClientId.Bytes())
+	opened, _ := sealer.OpenAll(identity, receipts, now, settings.ClientWindow, connect.ExtenderEpoch(now, settings.EpochTimeout))
+	return slices.ContainsFunc(opened, func(entry *connect.ExtenderReleaseOpenedReceipt) bool {
+		return entry.Receipt.KeyHex == keyHex
+	})
+}
+
 // A retry time in whole seconds, rounded up so a client never asks early;
 // zero, which the answer omits, when there is none.
 func extenderReleaseRetryAfterSeconds(retryAfter time.Duration) int {
@@ -326,6 +392,9 @@ func extenderReleaseRetryAfterSeconds(retryAfter time.Duration) int {
 
 type ExtenderBlockReportArgs struct {
 	PublicKeyHex string `json:"public_key_hex"`
+	// the client's release receipts: a report against a gated extender is
+	// counted only with the device's receipt for it
+	Receipts []string `json:"receipts,omitempty"`
 }
 
 type ExtenderBlockReportResult struct {
@@ -382,6 +451,13 @@ func ExtenderBlockReport(
 	if extender == nil {
 		// an unknown key is not an error the caller can act on, and saying
 		// which keys are known would be a lookup service
+		return &ExtenderBlockReportResult{Recorded: false}, nil
+	}
+	if extender.DirectoryTier == connect.ExtenderDirectoryTierGated &&
+		!extenderBlockReportHasReceipt(args.Receipts, clientSession, hex.EncodeToString(publicKey)) {
+		// only a device that was released a gated record may report it
+		// blocked (owner, 2026-12-12); answered as an unknown key is, so the
+		// answer says nothing of which keys are gated
 		return &ExtenderBlockReportResult{Recorded: false}, nil
 	}
 	// a report against an extender the operator's probe does not reach now

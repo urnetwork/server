@@ -100,6 +100,57 @@ func TestUrlProbeDnsCommonModeTripsAtThreeQuartersOfSixteenNetworks(t *testing.T
 	}
 }
 
+// The window's networks are judged with the probes behind them: every run
+// measured since the oldest network's latest turn, each provider's once.
+// Twelve small networks that fail at DNS and four large networks fill the
+// window whatever the large networks' providers measured; the DNS failure that
+// fills it is held only when at least the settings' DnsFailureProbeShare of
+// those probes failed at DNS too, half by default, and zero judges the
+// networks alone.
+func TestUrlProbeDnsCommonModeNeedsTheProbesBehindItsNetworks(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		probeShare float64
+		passCount  int
+		held       bool
+	}{
+		{name: "half of the probes", probeShare: defaultProviderUrlProbeCommonModeSettings().DnsFailureProbeShare, passCount: 12, held: true},
+		{name: "fewer than half of the probes", probeShare: defaultProviderUrlProbeCommonModeSettings().DnsFailureProbeShare, passCount: 13, held: false},
+		{name: "half of the probes below a raised share", probeShare: 0.6, passCount: 12, held: false},
+		{name: "a tenth of the probes with no probe share", probeShare: 0, passCount: 108, held: true},
+	} {
+		settings := defaultProviderUrlProbeCommonModeSettings()
+		settings.DnsFailureProbeShare = c.probeShare
+		commonMode := newProviderUrlProbeCommonMode(settings, 0, 1)
+		judge := func(providerClientId string, networkId string, run *egresshealth.Result) bool {
+			_, held := commonMode.judge(map[string]*egresshealth.Result{providerClientId: run}, map[string]string{providerClientId: networkId})
+			return held
+		}
+		failing := func(i int) bool {
+			return judge(fmt.Sprintf("synthetic-failing-provider-%02d", i), fmt.Sprintf("synthetic-failing-network-%02d", i), testUrlDnsFailure(i))
+		}
+		// the oldest of the window's latest turns: every later probe is behind
+		// the window
+		if failing(0) {
+			t.Fatalf("%s: a DNS failure was held before the window held sixteen networks", c.name)
+		}
+		for i := range c.passCount {
+			large := i % 4
+			if judge(fmt.Sprintf("synthetic-large-%d-provider-%03d", large, i), fmt.Sprintf("synthetic-large-network-%d", large), testUrlPass()) {
+				t.Fatalf("%s: a pass was held", c.name)
+			}
+		}
+		for i := 1; i < 11; i++ {
+			if failing(i) {
+				t.Fatalf("%s: DNS failure %d was held before the window held sixteen networks", c.name, i)
+			}
+		}
+		if held := failing(11); held != c.held {
+			t.Errorf("%s: the DNS failure that fills the window held %t, want %t", c.name, held, c.held)
+		}
+	}
+}
+
 // In a common-mode window only a batch of DNS failures alone is held: a batch
 // with a connect failure or a pass beside its DNS failure is published, and a
 // turn that measured nothing changes nothing, so the episode goes on.

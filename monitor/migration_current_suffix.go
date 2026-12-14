@@ -1238,6 +1238,17 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the payout holds' record of their networks' extenders, versioned by
 		// its position
 		[]snMainnetMigrationContract{stPayoutHoldExtenderMigrationContract()},
+		// registration v2's head columns and guards, which supersede the key
+		// history floor at 7 days, versioned by its position
+		[]snMainnetMigrationContract{clientKeyRegistrationV2MigrationContract()},
+		// the gated release's epoch keys, versioned by its position
+		[]snMainnetMigrationContract{extenderReleaseEpochKeyMigrationContract()},
+		// a provider's held unique-exit assignments, built online, versioned by
+		// its position
+		[]snMainnetMigrationContract{proxyExitAssignmentProviderHeldIndexMigrationContract()},
+		// the provider list's day rows packed to 90%, which supersedes the
+		// rollup's contract and keeps its custody, versioned by its position
+		[]snMainnetMigrationContract{providerTransferDayFillfactorMigrationContract()},
 		// an authorization code's refresh family, versioned by its position
 		[]snMainnetMigrationContract{oauthCodeRefreshFamilyMigrationContract()},
 		// the address a password reset code was sent to, kept while it lives,

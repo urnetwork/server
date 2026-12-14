@@ -285,7 +285,7 @@ func TestTestEnvironmentChildPinnedFallbacks(t *testing.T) {
 
 // A live lease must identify this parent and this database before owner lookup.
 func TestTestEnvironmentChildRequiresCorrelatedLiveOwnership(t *testing.T) {
-	for _, arm := range []string{"valid", "absent lease", "wrong parent", "wrong fixture", "lease read failure", "no database owner", "missing database", "invalid parent", "invalid name"} {
+	for _, arm := range []string{"valid", "valid owner record", "absent lease", "wrong parent", "wrong owner record", "wrong fixture", "lease read failure", "no database owner", "missing database", "invalid parent", "invalid name"} {
 		runScopedChildTest(t, arm, func(t testing.TB) {
 			child := testEnvironmentChildResources{postgresDatabase: childTestDatabase, parentPid: 1234}
 			lease := "1234-0123456789abcdef0123456789abcdef"
@@ -294,6 +294,11 @@ func TestTestEnvironmentChildRequiresCorrelatedLiveOwnership(t *testing.T) {
 				lease = ""
 			case "wrong parent":
 				lease = "1235-0123456789abcdef0123456789abcdef"
+			// setup's lease value is the owner record (87245a254)
+			case "valid owner record":
+				lease = newTestRedisLeaseOwner(lease, "TestSynthetic")
+			case "wrong owner record":
+				lease = newTestRedisLeaseOwner("1235-0123456789abcdef0123456789abcdef", "TestSynthetic")
 			case "wrong fixture":
 				lease = "1234-ffffffffffffffffffffffffffffffff"
 			case "invalid parent":
@@ -316,7 +321,7 @@ func TestTestEnvironmentChildRequiresCorrelatedLiveOwnership(t *testing.T) {
 					}
 					return arm != "no database owner", nil
 				})
-			if arm == "valid" {
+			if arm == "valid" || arm == "valid owner record" {
 				if err != nil || leaseReads != 1 || ownerReads != 1 {
 					t.Fatal("correlated parent fixture ownership failed", err)
 				}
@@ -326,7 +331,7 @@ func TestTestEnvironmentChildRequiresCorrelatedLiveOwnership(t *testing.T) {
 			if (arm == "invalid parent" || arm == "invalid name") && leaseReads != 0 {
 				t.Fatal("invalid ownership identity reached a live service")
 			}
-			if (arm == "absent lease" || arm == "wrong parent" || arm == "wrong fixture" || arm == "lease read failure") && ownerReads != 0 {
+			if (arm == "absent lease" || arm == "wrong parent" || arm == "wrong owner record" || arm == "wrong fixture" || arm == "lease read failure") && ownerReads != 0 {
 				t.Fatal("unowned Redis lease reached PostgreSQL")
 			}
 		})

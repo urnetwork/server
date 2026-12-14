@@ -628,6 +628,9 @@ func (self *testFailureRedisWire) serve(conn net.Conn) {
 			// a plain pipeline's command
 			single := self.apply([][]string{args})
 			reply = single[strings.Index(single, "\n")+1:]
+		case name == "evalsha" || name == "eval":
+			// the total's release, a script since 39b8b066f
+			reply = self.releaseTotal(args)
 		}
 		if _, err := io.WriteString(conn, reply); err != nil {
 			return
@@ -654,6 +657,24 @@ func (self *testFailureRedisWire) apply(transaction [][]string) string {
 		}
 	}
 	return replies.String()
+}
+
+// The total's release script (connectionTotalReleaseScript), as Redis runs
+// it: DECR, and DEL when the count falls to zero or below, answering the count.
+// The wire runs no other script.
+func (self *testFailureRedisWire) releaseTotal(args []string) string {
+	// EVALSHA sha1 numkeys key [arg ...]
+	if len(args) < 4 || args[2] != "1" || !strings.Contains(args[3], "}total_") {
+		return "-ERR the test wire runs only the total's release script\r\n"
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.keyCounts[args[3]] -= 1
+	count := self.keyCounts[args[3]]
+	if count <= 0 {
+		delete(self.keyCounts, args[3])
+	}
+	return fmt.Sprintf(":%d\r\n", count)
 }
 
 // What the total counters hold together.

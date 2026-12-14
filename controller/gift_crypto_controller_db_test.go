@@ -409,10 +409,16 @@ func TestGiftCryptoOrderUnlink(t *testing.T) {
 
 		// a late payment to an unlinked gift invoice is held for an operator
 		connect.AssertEqual(t, cryptoIntentUndeliverable(model.GetCryptoPaymentIntent(ctx, pendingIntent.IntentId)), true)
-		// and an operator's credit of one finds no order to fulfil
-		credited, err := cryptoCreditIntent(taskSession, unlinkedIntent, &cryptoCredit{usdNanoCents: unlinkedIntent.PriceUsdNanoCents})
+		// and an operator's credit of one is refused: it was credited, and no
+		// credit can find its order
+		credited, err := CryptoOperatorCredit(taskSession, unlinkedIntent.IntentId, false)
 		connect.AssertEqual(t, credited, false)
 		connect.AssertEqual(t, err != nil, true)
+		// while a credit after the fact (the scanner's, the reconciler's)
+		// makes nothing and reports no failure, as its one-shot would
+		credited, err = cryptoCreditIntent(taskSession, unlinkedIntent, &cryptoCredit{usdNanoCents: unlinkedIntent.PriceUsdNanoCents})
+		connect.AssertEqual(t, credited, false)
+		connect.AssertEqual(t, err, nil)
 
 		// a second pass finds nothing left
 		result, err = RunCryptoPaymentUnlink(taskSession)

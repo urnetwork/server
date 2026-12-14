@@ -15,8 +15,12 @@
 // client that starts providing on a live connection has them recorded from the
 // address its transport holds in memory (RecordConnectionAddress), and one
 // that stops has them cleared (ClearConnectionAddress). Neither the address
-// nor its port is stored. A connection's row, with its location, latency and
-// speed, is deleted as it closes (deleteClosedConnectionsInTx).
+// nor its port is stored. A connection's row is deleted as it closes
+// (deleteClosedConnectionsInTx), and its location, latency and speed rows, by
+// the closed-connection sweep within about a minute after
+// (SweepClosedConnectionDependents). No reader reads a dependent row but
+// through its connection's row, so a row left between the two is read by
+// none.
 //
 // What outlives the connections is on the client's row, overwritten: that it
 // has connected, and for a device (a top-level client) the price tier its
@@ -146,45 +150,28 @@ func RecordConnectionAddress(
 	return
 }
 
-// Deletes connection rows that closed, with deleteSql and its args, then the
-// location, latency and speed rows of those of connectionIds, the connections
-// it may delete, that no longer have a row, and returns how many connection
-// rows it deleted. A connection leaves no row once it closes (owner,
-// 2026-12-10): a disconnect, a handler's reconcile and handler expiry each
-// delete the row where they used to mark it closed.
+// Deletes connection rows that closed, with deleteSql and its args, and
+// returns how many it deleted. A connection leaves no row once it closes
+// (owner, 2026-12-10): a disconnect, a handler's reconcile and handler expiry
+// each delete the row where they used to mark it closed.
 //
-// One round trip, each statement in its own snapshot (read committed): the
-// dependent deletes run after the connection's delete, which waits for a
-// location write holding the row (SetConnectionLocation reads it under a share
-// lock), so they see that write's row, and a later write finds no connection.
-// A connection deleteSql kept, as a row whose handler came back, keeps its
-// dependents.
+// The connection's row alone. Its location, latency and speed rows go in the
+// closed-connection sweep, within about a minute (owner decision 65,
+// 2026-12-13; SweepClosedConnectionDependents): deleting them here, in every
+// disconnect, made a reconnect wave's disconnects half of Main's active
+// statements, in a lock convoy on the shared buffers (2026-12-13, 07:44 and
+// 08:07Z). Until the sweep reaches them nothing reads them: every reader of a
+// dependent row joins its connection's row, which is gone, and a location
+// write finds no connection (SetConnectionLocation reads it under a share
+// lock, which this delete waits for).
 func deleteClosedConnectionsInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	deleteSql string,
 	deleteArgs []any,
-	connectionIds []server.Id,
 ) (deletedCount int64) {
-	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-		batch.Queue(deleteSql, deleteArgs...)
-		for _, table := range []string{"network_client_location", "network_client_latency", "network_client_speed"} {
-			batch.Queue(
-				`DELETE FROM `+table+` WHERE connection_id = ANY($1::uuid[]) AND NOT EXISTS (
-					SELECT 1 FROM network_client_connection
-					WHERE network_client_connection.connection_id = `+table+`.connection_id
-				)`,
-				connectionIds,
-			)
-		}
-	}, func(results server.PgBatchResults) {
-		tag := server.RaisePgResult(results.Exec())
-		deletedCount = tag.RowsAffected()
-		for range 3 {
-			server.RaisePgResult(results.Exec())
-		}
-	})
-	return
+	tag := server.RaisePgResult(tx.Exec(ctx, deleteSql, deleteArgs...))
+	return tag.RowsAffected()
 }
 
 // ClearConnectionAddress removes the address facts of a connection whose

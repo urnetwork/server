@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -186,7 +187,7 @@ func TestExtenderReleaseRouteAnswersOutcomesBesideTheOldFields(t *testing.T) {
 		keyHex, extenderId := createTestReleaseExtender(t, ctx, 0)
 		clientSession := newTestReleaseSession(t, ctx, false)
 
-		released, err := ExtenderRelease(&ExtenderReleaseArgs{}, clientSession)
+		released, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +211,7 @@ func TestExtenderReleaseRouteAnswersOutcomesBesideTheOldFields(t *testing.T) {
 		// says when it ends, rounded up
 		setTestReleaseExtenderActive(t, ctx, extenderId, false)
 		before := server.NowUtc()
-		spent, err := ExtenderRelease(&ExtenderReleaseArgs{}, clientSession)
+		spent, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
 		after := server.NowUtc()
 		if err != nil {
 			t.Fatal(err)
@@ -228,7 +229,7 @@ func TestExtenderReleaseRouteAnswersOutcomesBesideTheOldFields(t *testing.T) {
 		// the identity's request limit: its message, and a whole window
 		var limited *ExtenderReleaseResult
 		for range 2 * connect.ExtenderReleaseIdentityRequestLimit {
-			result, err := ExtenderRelease(&ExtenderReleaseArgs{}, clientSession)
+			result, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,44 +244,102 @@ func TestExtenderReleaseRouteAnswersOutcomesBesideTheOldFields(t *testing.T) {
 		}
 
 		// requests the route cannot answer
-		invalid, err := ExtenderRelease(&ExtenderReleaseArgs{IpVersions: []int{5}}, newTestReleaseSession(t, ctx, false))
+		invalid, err := ExtenderRelease(&ExtenderReleaseArgs{IpVersions: []int{5}, KeepsReceipts: true}, newTestReleaseSession(t, ctx, false))
 		if err != nil || invalid.Outcome != connect.ExtenderReleaseOutcomeUnavailable || invalid.Error != "ip_versions must be 4 or 6" {
 			t.Fatalf("invalid family = %+v, %v", invalid, err)
 		}
 		noClient := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: server.NewId(), UserId: server.NewId()})
 		t.Cleanup(noClient.Cancel)
-		if result, err := ExtenderRelease(&ExtenderReleaseArgs{}, noClient); err != nil || result.Outcome != connect.ExtenderReleaseOutcomeUnavailable {
+		if result, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, noClient); err != nil || result.Outcome != connect.ExtenderReleaseOutcomeUnavailable {
 			t.Fatalf("no client = %+v, %v", result, err)
 		}
 	})
 }
 
-// The ledger keeps the requester's /24 or /48 only as the keyed hash every
-// limit keeps of an address (owner, 2026-12-12): one prefix is still one
-// vantage, and no request row holds a prefix.
-func TestExtenderReleaseRouteKeepsNoPrefixOfTheRequester(t *testing.T) {
+// The rows of a table, for a test that checks what the ledger keeps.
+func testReleaseTableRowCount(t testing.TB, ctx context.Context, table string) (count int) {
+	t.Helper()
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count))
+	})
+	return
+}
+
+// A client that keeps no receipts is told to update, and released nothing
+// (owner, 2026-12-12): the ledger keeps no link to it to release by.
+func TestExtenderReleaseRouteAnswersUpdateRequiredWithoutReceipts(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		installTestReleaseConfig(t)
 		createTestReleaseExtender(t, ctx, 0)
-		if _, err := ExtenderRelease(&ExtenderReleaseArgs{}, newTestReleaseSession(t, ctx, false)); err != nil {
+		metrics := newExtenderReleaseMetrics(prometheus.NewRegistry())
+		result, err := extenderRelease(&ExtenderReleaseArgs{}, newTestReleaseSession(t, ctx, true), metrics)
+		if err != nil {
 			t.Fatal(err)
 		}
-		vantages := []string{}
-		server.Db(ctx, func(conn server.PgConn) {
-			result, err := conn.Query(ctx, `SELECT vantage FROM network_extender_release_request`)
-			server.WithPgResult(result, err, func() {
-				for result.Next() {
-					var vantage string
-					server.Raise(result.Scan(&vantage))
-					vantages = append(vantages, vantage)
-				}
-			})
-		})
-		vantage := extenderReleaseVantage(netip.MustParseAddr("192.0.2.80"))
-		if !slices.Equal(vantages, []string{vantage}) {
-			t.Fatalf("request vantages %v, want the keyed hash of the requester's /24 %s", vantages, vantage)
+		if result.Outcome != connect.ExtenderReleaseOutcomeUpdateRequired || len(result.Records) != 0 || result.Receipts != nil {
+			t.Fatalf("without receipts = %+v, want update_required and nothing released", result)
 		}
+		if fields := testReleaseJsonKeys(t, result); fields["receipts"] != nil {
+			t.Fatalf("json = %v, want the receipts null on a refusal", fields)
+		}
+		if got := testutil.ToFloat64(metrics.modes.WithLabelValues(extenderReleaseModeWithoutReceipts)); got != 1 {
+			t.Fatalf("requests without receipts = %v", got)
+		}
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release_country"), 0)
+	})
+}
+
+// A release with receipts keeps no row that names the device, its address or
+// its prefix (owner, 2026-12-12): a count of the record in the country, and
+// the device's receipts, which deal it its records again and open for no
+// other device.
+func TestExtenderReleaseRouteKeepsNoRowOfTheDevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		rootKeys := installTestReleaseConfig(t)
+		keyHex, _ := createTestReleaseExtender(t, ctx, 0)
+		createTestReleaseExtender(t, ctx, 1)
+		metrics := newExtenderReleaseMetrics(prometheus.NewRegistry())
+		clientSession := newTestReleaseSession(t, ctx, false)
+		release := func(clientSession *session.ClientSession, receipts []string) *ExtenderReleaseResult {
+			t.Helper()
+			result, err := extenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true, Receipts: receipts}, clientSession, metrics)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+
+		first := release(clientSession, nil)
+		if first.Outcome != connect.ExtenderReleaseOutcomeOk || len(first.Records) != 1 || len(first.Receipts) != 1 {
+			t.Fatalf("first = %+v, want one record and its receipt", first)
+		}
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release"), 0)
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release_request"), 0)
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release_country"), 1)
+
+		// its receipt deals it the same record again, and spends nothing
+		again := release(clientSession, first.Receipts)
+		if !slices.Equal(slices.Collect(maps.Keys(testReleaseBodies(t, rootKeys, again))), slices.Collect(maps.Keys(testReleaseBodies(t, rootKeys, first)))) {
+			t.Fatalf("again = %+v, want the same record", again)
+		}
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release_country"), 1)
+		// without it the epoch is spent
+		if spent := release(clientSession, nil); spent.Outcome != connect.ExtenderReleaseOutcomeProbation {
+			t.Fatalf("without the receipt = %+v, want probation", spent)
+		}
+		// another device's receipt opens for no one else
+		other := release(newTestReleaseSession(t, ctx, false), first.Receipts)
+		if got := testutil.ToFloat64(metrics.receipts.WithLabelValues(extenderReleaseReceiptInvalid)); got != 1 {
+			t.Fatalf("receipts refused as another device's = %v, want 1 (%+v)", got, other)
+		}
+		if body := testReleaseBodies(t, rootKeys, other); body[keyHex] != nil && len(body) != 1 {
+			t.Fatalf("the other device was dealt %v", body)
+		}
+
+		// one prefix is one vantage, kept only as its keyed hash
+		vantage := extenderReleaseVantage(netip.MustParseAddr("192.0.2.80"))
 		if len(vantage) != 64 || strings.Contains(vantage, "192.0.2") {
 			t.Fatalf("vantage %q is not a keyed hash", vantage)
 		}
@@ -293,6 +352,58 @@ func TestExtenderReleaseRouteKeepsNoPrefixOfTheRequester(t *testing.T) {
 		if extenderReleaseVantage(netip.MustParseAddr("2001:db8:1:3::1")) != ipv6Vantage ||
 			extenderReleaseVantage(netip.MustParseAddr("2001:db8:2:2::1")) == ipv6Vantage {
 			t.Fatal("an ipv6 vantage is not one /48")
+		}
+	})
+}
+
+// A device that asks with receipts for the first time takes in the rows its
+// releases kept before them: this epoch's record is dealt again for nothing,
+// it is not counted again, the epoch's count stands, and the rows are gone.
+func TestExtenderReleaseRouteMovesTheDeviceRowsIntoReceipts(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		rootKeys := installTestReleaseConfig(t)
+		keyHex, extenderId := createTestReleaseExtender(t, ctx, 0)
+		createTestReleaseExtender(t, ctx, 1)
+		clientSession := newTestReleaseSession(t, ctx, false)
+		identity := slices.Concat(clientSession.ByJwt.NetworkId.Bytes(), clientSession.ByJwt.ClientId.Bytes())
+		now := server.NowUtc()
+		epoch := connect.ExtenderEpoch(now, connect.ExtenderReleaseEpochTimeout)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO network_extender_release (release_id, extender_id, identity, country_code, epoch, release_time, counted)
+					VALUES ($1, $2, $3, '', $4, $5, true)
+				`,
+				server.NewId(),
+				extenderId,
+				identity,
+				int64(epoch),
+				now.Add(-time.Hour).UTC(),
+			))
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					INSERT INTO network_extender_release_country (count_id, extender_id, country_code, release_day)
+					VALUES (gen_random_uuid(), $1, '', date_trunc('day', $2::timestamp))
+				`,
+				extenderId,
+				now.Add(-time.Hour).UTC(),
+			))
+		})
+
+		result, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bodies := testReleaseBodies(t, rootKeys, result); len(bodies) != 1 || bodies[keyHex] == nil || len(result.Receipts) != 1 {
+			t.Fatalf("first with receipts = %+v, want this epoch's record again and its receipt", result)
+		}
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release"), 0)
+		connect.AssertEqual(t, testReleaseTableRowCount(t, ctx, "network_extender_release_country"), 1)
+		if spent, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, clientSession); err != nil || spent.Outcome != connect.ExtenderReleaseOutcomeProbation {
+			t.Fatalf("without receipts after the move = %+v, %v, want the epoch spent", spent, err)
 		}
 	})
 }
@@ -318,7 +429,7 @@ func TestExtenderReleaseRouteHonorsCapabilityCohorts(t *testing.T) {
 		metrics := newExtenderReleaseMetrics(prometheus.NewRegistry())
 		release := func(clientSession *session.ClientSession, capabilities ...string) *ExtenderReleaseResult {
 			t.Helper()
-			result, err := extenderRelease(&ExtenderReleaseArgs{Capabilities: capabilities}, clientSession, metrics)
+			result, err := extenderRelease(&ExtenderReleaseArgs{Capabilities: capabilities, KeepsReceipts: true}, clientSession, metrics)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,6 +493,65 @@ func TestExtenderReleaseRouteHonorsCapabilityCohorts(t *testing.T) {
 	})
 }
 
+// The device's receipt for the record, sealed under the installed extender
+// config as a release would hand it.
+func testReleaseReceiptFor(t testing.TB, clientSession *session.ClientSession, keyHex string) string {
+	t.Helper()
+	config, err := EnvExtenderConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer, err := config.ReceiptSealer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := server.NowUtc()
+	sealed, err := sealer.Seal(
+		slices.Concat(clientSession.ByJwt.NetworkId.Bytes(), clientSession.ByJwt.ClientId.Bytes()),
+		&connect.ExtenderReleaseReceipt{
+			KeyHex:     keyHex,
+			Epoch:      connect.ExtenderEpoch(now, connect.ExtenderReleaseEpochTimeout),
+			CountedDay: connect.ExtenderReleaseReceiptDay(now),
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sealed
+}
+
+// Only a device that was released a gated record may report it blocked
+// (owner, 2026-12-12): without its receipt for the record, or with another
+// device's, the report is answered as one against an unknown key is.
+func TestExtenderBlockReportRouteNeedsTheDevicesReceipt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installTestReleaseConfig(t)
+		keyHex, _ := createTestReleaseExtender(t, ctx, 0)
+		otherKeyHex, _ := createTestReleaseExtender(t, ctx, 1)
+		clientSession := newTestReleaseSession(t, ctx, false)
+		otherSession := newTestReleaseSession(t, ctx, false)
+		for _, c := range []struct {
+			name     string
+			receipts []string
+			recorded bool
+		}{
+			{name: "no receipt"},
+			{name: "another record's receipt", receipts: []string{testReleaseReceiptFor(t, clientSession, otherKeyHex)}},
+			{name: "another device's receipt", receipts: []string{testReleaseReceiptFor(t, otherSession, keyHex)}},
+			{name: "its receipt", receipts: []string{"not a receipt", testReleaseReceiptFor(t, clientSession, keyHex)}, recorded: true},
+		} {
+			result, err := ExtenderBlockReport(&ExtenderBlockReportArgs{PublicKeyHex: keyHex, Receipts: c.receipts}, clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Recorded != c.recorded || result.Error != "" {
+				t.Fatalf("%s: %+v, want recorded %t and no error", c.name, result, c.recorded)
+			}
+		}
+	})
+}
+
 // A block report is recorded only while the operator's probe reaches the
 // extender; one sent during an outage is not, and the route says so.
 func TestExtenderBlockReportRouteRecordsOnlyWhileProbed(t *testing.T) {
@@ -392,7 +562,10 @@ func TestExtenderBlockReportRouteRecordsOnlyWhileProbed(t *testing.T) {
 		clientSession := newTestReleaseSession(t, ctx, false)
 		report := func(publicKeyHex string) *ExtenderBlockReportResult {
 			t.Helper()
-			result, err := ExtenderBlockReport(&ExtenderBlockReportArgs{PublicKeyHex: publicKeyHex}, clientSession)
+			result, err := ExtenderBlockReport(&ExtenderBlockReportArgs{
+				PublicKeyHex: publicKeyHex,
+				Receipts:     []string{testReleaseReceiptFor(t, clientSession, publicKeyHex)},
+			}, clientSession)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -451,6 +624,7 @@ func TestExtenderBlockReportRouteCountsTheCallersNetwork(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &args); err != nil {
 				t.Fatal(err)
 			}
+			args.Receipts = []string{testReleaseReceiptFor(t, clientSession, keyHex)}
 			result, err := ExtenderBlockReport(&args, clientSession)
 			if err != nil {
 				t.Fatal(err)

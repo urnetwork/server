@@ -409,7 +409,10 @@ func TestPaymentReconcileSolanaLeavesAFinalUnlinkedCreditStanding(t *testing.T) 
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Errors, 0)
 		connect.AssertEqual(t, result.Ended, 0)
-		connect.AssertEqual(t, result.StoreResults[model.SubscriptionMarketSolana].Examined, 0)
+		// a leg that examined nothing records no result for its store
+		if storeResult := result.StoreResults[model.SubscriptionMarketSolana]; storeResult != nil {
+			connect.AssertEqual(t, storeResult.Examined, 0)
+		}
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 		connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketSolana, model.PaymentReconcileActionEnded), 0)

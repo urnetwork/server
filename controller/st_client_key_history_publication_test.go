@@ -139,7 +139,7 @@ func newStClientKeyPublicationFixtureTest(t *testing.T, clients int) *stClientKe
 		if err != nil {
 			t.Fatal(err)
 		}
-		fixture.histories = append(fixture.histories, []model.StClientKeyHistoryRecord{{Registration: registration, RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: registered}})
+		fixture.histories = append(fixture.histories, []model.StClientKeyHistoryRecord{{Registration: startifact.ClientKeyRegistrationOfV1(registration), RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: registered}})
 		fixture.result.Responses = append(fixture.result.Responses, body)
 		fixture.store.wantWires[string(registered)] = true
 		fixture.store.wantWires[string(observed)] = true
