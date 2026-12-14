@@ -417,8 +417,11 @@ func TestCodeExchangeCopyThatOutwaitsItsAnswerRevokesOnlyWhenTheStoreIsRead(t *t
 			go func() {
 				firstC <- testPostCode(firstCtx, form, "203.0.113.10:40000")
 			}()
+			var answered *httptest.ResponseRecorder
 			select {
 			case <-redeemedC:
+			case answered = <-firstC:
+				// the first copy answered without stopping before its keep
 			case <-time.After(time.Minute):
 				release()
 				t.Fatal("the first copy never redeemed the code")
@@ -429,7 +432,10 @@ func TestCodeExchangeCopyThatOutwaitsItsAnswerRevokesOnlyWhenTheStoreIsRead(t *t
 
 			waited := testPostCode(Testing_WithCodeReplay(ctx, testShortCodeReplayWait(), nil, nil), form, "203.0.113.10:40001")
 			release()
-			first := testExchangeAnswer(t, <-firstC)
+			if answered == nil {
+				answered = <-firstC
+			}
+			first := testExchangeAnswer(t, answered)
 			requireTestInvalidGrant(t, waited, "the copy that outwaited its answer while the store "+c.store)
 			if live := testRefreshTokenLive(t, ctx, first.RefreshToken); live == c.revokes {
 				t.Fatalf("after a copy outwaited its answer while the store %s, the first copy's grant is live %t", c.store, live)
