@@ -533,7 +533,8 @@ func TestNetworkNameIndexBackfillRefusesACensusThatChanged(t *testing.T) {
 
 // The scope: the networks after `after` through `through` only, and an apply
 // with MaxNetworks stops after that many. The scope a dry run takes when it is
-// not given one ends SettleMargin before the database's now.
+// not given one ends SettleMargin before the database's now. Each transaction
+// of a run has the settings' statement, lock and idle bounds.
 func TestNetworkNameIndexBackfillScope(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -577,6 +578,17 @@ func TestNetworkNameIndexBackfillScope(t *testing.T) {
 		}
 		if storedValues := networkNameStoredValues(ctx, networkIds[2]); len(storedValues) != 0 {
 			t.Fatal("the apply indexed past its maximum")
+		}
+
+		var statementTimeout, lockTimeout, idleTimeout string
+		err = runNetworkNameIndexBackfillTx(ctx, DefaultNetworkNameIndexBackfillSettings(), func(tx server.PgTx) {
+			server.Raise(tx.QueryRow(
+				ctx,
+				`SELECT current_setting('statement_timeout'), current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout')`,
+			).Scan(&statementTimeout, &lockTimeout, &idleTimeout))
+		}, server.TxReadCommitted)
+		if err != nil || statementTimeout != "10s" || lockTimeout != "2s" || idleTimeout != "30s" {
+			t.Fatalf("a run's transaction has statement_timeout %s, lock_timeout %s and idle_in_transaction_session_timeout %s (%v)", statementTimeout, lockTimeout, idleTimeout, err)
 		}
 	})
 }

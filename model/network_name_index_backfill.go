@@ -60,8 +60,9 @@ package model
 // # The write
 //
 // An apply indexes the census's networks in batches of at most BatchSize, in
-// id order. Each batch is one read committed transaction under the settings'
-// lock and statement timeouts: it locks the batch's network rows
+// id order. Each batch is one read committed transaction on a direct session,
+// not through the pooler, under the settings' lock, statement and idle
+// timeouts: it locks the batch's network rows
 // (FOR SHARE: a rename or a removal of one waits for the batch, and one that
 // came first is seen), reads them and their entries again, and indexes each one
 // still stale or missing under the name it has now (writeNetworkNameIndexInTx).
@@ -230,6 +231,12 @@ type NetworkNameIndexBackfillSettings struct {
 	// The bound on each lock wait (`lock_timeout`), so a batch never waits
 	// behind a rename, a removal or any other writer for long.
 	LockTimeout time.Duration
+	// The bound on each wait of a transaction for its client between
+	// statements (`idle_in_transaction_session_timeout`): a client that
+	// stalls, as one behind a tunnel can, never holds a batch's transaction,
+	// its row locks and its transaction id open for long. Non-positive leaves
+	// the session's.
+	IdleInTransactionTimeout time.Duration
 	// Attempts of one write batch before the run stops. Less than one is one.
 	MaxBatchAttempts int
 	// Networks an apply indexes at most; the run then stops, and a new dry run
@@ -247,14 +254,15 @@ type NetworkNameIndexBackfillSettings struct {
 // small.
 func DefaultNetworkNameIndexBackfillSettings() *NetworkNameIndexBackfillSettings {
 	return &NetworkNameIndexBackfillSettings{
-		ScanSize:         50000,
-		ScanPause:        200 * time.Millisecond,
-		BatchSize:        10,
-		BatchPause:       2 * time.Second,
-		StatementTimeout: 10 * time.Second,
-		LockTimeout:      2 * time.Second,
-		MaxBatchAttempts: 5,
-		SettleMargin:     10 * time.Minute,
+		ScanSize:                 50000,
+		ScanPause:                200 * time.Millisecond,
+		BatchSize:                10,
+		BatchPause:               2 * time.Second,
+		StatementTimeout:         10 * time.Second,
+		LockTimeout:              2 * time.Second,
+		IdleInTransactionTimeout: 30 * time.Second,
+		MaxBatchAttempts:         5,
+		SettleMargin:             10 * time.Minute,
 	}
 }
 
@@ -719,9 +727,13 @@ func networkNameIndexBackfillDigest(census *NetworkNameIndexBackfillCensus, netw
 	return hex.EncodeToString(digest[:])
 }
 
-// Runs callback in one transaction under the settings' bounds, and returns
-// what it raised as an error. The error is the database's own text (a
-// PgError's message and code, never its detail), so it holds no row value.
+// Runs callback in one transaction under the settings' bounds, on the
+// maintenance pool's direct sessions (server.MaintenanceTx: pg_maintenance.yml,
+// not through PgBouncer), and returns what it raised as an error. A batch's
+// transaction waits on its client's round trips, a few each network, which from
+// an operator far from the primary would hold a pooler connection for seconds
+// at a time. The error is the database's own text (a PgError's message and
+// code, never its detail), so it holds no row value.
 func runNetworkNameIndexBackfillTx(
 	ctx context.Context,
 	settings *NetworkNameIndexBackfillSettings,
@@ -738,9 +750,12 @@ func runNetworkNameIndexBackfillTx(
 		}
 	}()
 	options = append(options, server.TxLockTimeout(settings.LockTimeout))
-	server.Tx(ctx, func(tx server.PgTx) {
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		if 0 < settings.StatementTimeout {
 			server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", max(int64(1), settings.StatementTimeout.Milliseconds()))))
+		}
+		if 0 < settings.IdleInTransactionTimeout {
+			server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf("SET LOCAL idle_in_transaction_session_timeout = %d", max(int64(1), settings.IdleInTransactionTimeout.Milliseconds()))))
 		}
 		callback(tx)
 	}, options...)
