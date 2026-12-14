@@ -2882,6 +2882,11 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
+// Testing_NetworkClientListSession, when set, runs before the client list's
+// reads (getNetworkClientList) on the session that makes them, so a test can
+// read the settings they run under. Test only, and never set in production.
+var Testing_NetworkClientListSession func(ctx context.Context, query server.PgCanQuery)
+
 // Testing_NetworkClientListRowRead, when set, runs for each row the client
 // list's role and connection reads return (getNetworkClientList), before the
 // row is matched to a listed client, with the read ("roles" or "connections")
@@ -2910,6 +2915,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 	}
 
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
+		if Testing_NetworkClientListSession != nil {
+			Testing_NetworkClientListSession(clientSession.Ctx, conn)
+		}
 		result, err := conn.Query(
 			clientSession.Ctx,
 			`
