@@ -680,7 +680,9 @@ func dropContractDayLeaves(ctx context.Context, r PartitionRange, leaves []contr
 				if err := finalizeOtherPendingContractDetach(ctx, table, leaf.name, settings, bound); err != nil {
 					return dropped, err
 				}
-				bound = time.Until(deadline)
+				if bound = time.Until(deadline); bound < settings.LockTimeout {
+					return dropped, errContractDayDropDeadline
+				}
 			}
 			statement := contractDetachLeafSql(table, leaf.name, leaf.detachPending)
 			if contractDayDetachObserved != nil {

@@ -130,14 +130,17 @@ func TestContractDayDropOutwaitsTheParentsHolders(t *testing.T) {
 			t.Fatalf("the drop never waited for the parents' holder: %+v", report)
 		}
 
-		// an application statement on the parents while the drop waits, bounded
-		// as the application bounds its lock waits
+		// application statements on the parents while the drop waits, among
+		// them the parent of the day's first leaf to go, bounded as the
+		// application bounds its lock waits
 		started := time.Now()
 		appErr := testContractTxWith(ctx, func(tx PgTx) {
 			RaisePgResult(tx.Exec(ctx, `SET LOCAL lock_timeout = '200ms'`))
-			var rows int64
-			Raise(tx.QueryRow(ctx, `SELECT count(*) FROM transfer_contract WHERE contract_id = $1`, live).Scan(&rows))
-			connect.AssertEqual(t, rows, int64(1))
+			for _, table := range []string{"contract_extender", "transfer_contract"} {
+				var rows int64
+				Raise(tx.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM public.%s WHERE contract_id = $1`, quoteIdentifier(table)), live).Scan(&rows))
+				connect.AssertEqual(t, rows, int64(1))
+			}
 		})
 		appWait := time.Since(started)
 
