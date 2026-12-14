@@ -140,7 +140,7 @@ func isXHandleNetworkName(handle string, networkName string) bool {
 func suggestXNetworkName(ctx context.Context, handle string) string {
 	heldChecks := 0
 	networkName := xHandleNetworkName(handle, func(candidate string) bool {
-		if networkNameSearch().AnyAround(ctx, candidate, 1) {
+		if networkNameNearAnotherNetwork(ctx, candidate, nil) {
 			return true
 		}
 		if xHandleNetworkNameMaxHeldChecks <= heldChecks {
@@ -195,7 +195,7 @@ func xSignUpNetworkName(
 // Whether a valid network name is taken: the fuzzy name search, then the
 // exact name and its reclaim cooldown, as network create checks it.
 func networkNameTaken(ctx context.Context, networkName string) bool {
-	if networkNameSearch().AnyAround(ctx, networkName, 1) {
+	if networkNameNearAnotherNetwork(ctx, networkName, nil) {
 		return true
 	}
 	held := false

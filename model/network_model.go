@@ -94,7 +94,7 @@ func NetworkCheck(check *NetworkCheckArgs, clientSession *session.ClientSession)
 		}, nil
 	}
 
-	taken := networkNameSearch().AnyAround(clientSession.Ctx, check.NetworkName, 1)
+	taken := networkNameNearAnotherNetwork(clientSession.Ctx, check.NetworkName, nil)
 
 	result := &NetworkCheckResult{
 		Available: !taken,
@@ -1511,8 +1511,9 @@ func auditNetworkCreate(
 	AddAuditEvent(clientSession.Ctx, auditNetworkEvent)
 }
 
-// The refusal of a name another network holds or that is in its reclaim
-// cooldown, from network create's name checks.
+// The refusal of a name that is not available: another network holds it or a
+// name within one edit of it (networkNameNearAnotherNetwork), or it is in its
+// reclaim cooldown. Network create and every rename (NetworkUpdate) answer it.
 const networkNameNotAvailableMessage = "Network name not available"
 
 // The unique constraint on network.network_name (postgres's name for the
@@ -1585,9 +1586,30 @@ func IndexNetworkNameInTx(ctx context.Context, tx server.PgTx, networkId server.
 	return networkNameSearch().AddInTxPost(ctx, networkName, networkId, 0, tx)
 }
 
-// Whether network create may take the name: the fuzzy name search, then the
-// exact name and its reclaim cooldown (networkNameUnavailableInTx), which each
-// create repeats in its own transaction.
+// The near-duplicate name rule: whether the network name search holds a
+// network's name within one edit of the name, the name itself included. A name
+// one character from another network's could pass for that network, so every
+// path that names a network applies the rule. Network create,
+// /auth/network-check and an X sign-up's name apply it to every network
+// (exceptNetworkId nil). Every rename (NetworkUpdate) applies it to every
+// network but the one it renames (exceptNetworkId), so a network may keep its
+// name or correct it by a character.
+func networkNameNearAnotherNetwork(ctx context.Context, networkName string, exceptNetworkId *server.Id) bool {
+	if exceptNetworkId == nil {
+		return networkNameSearch().AnyAround(ctx, networkName, 1)
+	}
+	for networkId := range networkNameSearch().AroundIds(ctx, networkName, 1) {
+		if networkId != *exceptNetworkId {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether network create may take the name: the near-duplicate rule
+// (networkNameNearAnotherNetwork), then the exact name and its reclaim cooldown
+// (networkNameUnavailableInTx), which each create repeats in its own
+// transaction.
 func checkNetworkNameAvailability(
 	networkName string,
 	clientSession *session.ClientSession,
@@ -1599,7 +1621,7 @@ func checkNetworkNameAvailability(
 		return
 	}
 
-	taken := networkNameSearch().AnyAround(clientSession.Ctx, validatedNetworkName, 1)
+	taken := networkNameNearAnotherNetwork(clientSession.Ctx, validatedNetworkName, nil)
 
 	if taken {
 		err = errors.New(networkNameNotAvailableMessage)

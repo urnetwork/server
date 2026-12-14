@@ -260,9 +260,10 @@ type UpdateNetworkNameResult struct {
 // Renames the network: the rename of older apps (the sdk's
 // NetworkUserViewController.UpdateNetworkUser). It is a change under the rules
 // of /account/change-name, through the same rename (model.NetworkUpdate): a
-// verified identity bound, the name free and out of its reclaim cooldown, one
-// of the day's change attempts spent, and the old name held in its cooldown.
-// The answer keeps this route's shape, the refusal's message only.
+// verified identity bound, the name free and out of its reclaim cooldown, no
+// other network's name within one edit of it, one of the day's change attempts
+// spent, and the old name held in its cooldown. The answer keeps this route's
+// shape, the refusal's message only.
 func UpdateNetworkName(
 	args *UpdateNetworkNameArgs,
 	clientSession *session.ClientSession,

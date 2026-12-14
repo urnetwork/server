@@ -98,7 +98,7 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 			if hookCount != 1 {
 				t.Errorf("%s: the hook between the check and the write ran %d times, want 1", c.name, hookCount)
 			}
-			if result == nil || result.Error == nil || result.Error.Message != "Network name not available." {
+			if result == nil || result.Error == nil || result.Error.Message != "Network name not available" {
 				t.Errorf("%s: a name taken before the write answered %+v, want the refusal", c.name, result)
 			}
 			network := model.GetNetwork(session.Testing_CreateClientSession(ctx, &session.ByJwt{
