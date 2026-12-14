@@ -464,7 +464,8 @@ func userTeam4VerifyInvitation(t testing.TB, inviter *sidecart3.T3Device, join *
 	signers := admission.GetAdmissionSigners()
 	if !proto.Equal(admission, inviterState.SidecarRow(identity.SidecarId)) ||
 		!bytes.Equal(admission.GetSidecarId(), identity.SidecarId.Bytes()) || !bytes.Equal(admission.GetMemberId(), join.member.MemberId.Bytes()) ||
-		!bytes.Equal(admission.GetIdentityPublicKey(), identity.IdentityPublicKey) || admission.GetIdentityAlg() != model.SidecarIdentityAlgEd25519 ||
+		!worldAdmissionKeyEqual(inviterState.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
+		!worldAdmissionKeyEqual(joinedState.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) || admission.GetIdentityAlg() != model.SidecarIdentityAlgDouble ||
 		admission.GetCapabilities() != uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) ||
 		admission.GetAdmittedAt() <= memberPin.GetVersion() || admission.GetRevokedAt() != 0 || admission.GetParkedAt() != 0 ||
 		len(admission.GetAdmissionSha256()) != sha256.Size || len(signers) != 1 || !bytes.Equal(signers[0], inviterIdentity.SidecarId.Bytes()) {
@@ -492,7 +493,7 @@ func userTeam4ReadBinding(ctx context.Context, t testing.TB, world *World, team 
 	}
 	var record controller.GetSidecarIdentityResult
 	if err := json.Unmarshal(body, &record); err != nil || record.SidecarId != server.Id(identity.SidecarId) ||
-		record.Status != model.SidecarIdentityStatusActive || record.IdentityAlg != model.SidecarIdentityAlgEd25519 ||
+		record.Status != model.SidecarIdentityStatusActive || record.IdentityAlg != model.SidecarIdentityAlgDouble ||
 		!bytes.Equal(record.IdentityPublicKey, identity.IdentityPublicKey) || len(record.Bindings) != 1 || !bytes.Equal(record.Binding, record.Bindings[0]) {
 		t.Fatalf("%s's stored first binding did not match the admitted identity: %v", join.member.Name, err)
 	}

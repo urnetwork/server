@@ -383,9 +383,10 @@ func newUserEnc5MirrorWitness(ctx context.Context, t testing.TB, network *sideca
 		t.Fatal("the mirror requires separate admitted guest, approver, and writer identities")
 	}
 	designation := readUserEnc5Designation(ctx, t, laptop.Sidecar(), identity)
-	row := laptop.Follower().VerifiedState().SidecarRow(identity.SidecarId)
+	state := laptop.Follower().VerifiedState()
+	row := state.SidecarRow(identity.SidecarId)
 	if row == nil || row.GetAdmittedAt() == 0 || row.GetAdmittedAt() >= designation.At || row.GetRevokedAt() != 0 ||
-		!bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), phone.MemberId.Bytes()) ||
+		!worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), phone.MemberId.Bytes()) ||
 		len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], phoneId.Bytes()) {
 		t.Fatal("Sam's laptop did not verify the phone's exact guest admission before the mirror designation")
 	}

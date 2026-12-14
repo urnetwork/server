@@ -705,7 +705,7 @@ func verifyUserEnc4Fixture(ctx context.Context, t testing.TB, team *WorldTeam, c
 	claims := &userEnc4FixtureEvidence{}
 	standing := cleo.Follower().VerifiedState().Sidecar(identity.SidecarId)
 	if !ed25519.Verify(publicKey, claimsBytes, signature) || json.Unmarshal(claimsBytes, claims) != nil || standing == nil ||
-		!bytes.Equal(claims.PublicKey, standing.Row.GetIdentityPublicKey()) || !bytes.Equal(claims.Nonce, nonce) ||
+		!worldAdmissionKeyEqual(standing.IdentityKey, claims.PublicKey) || !bytes.Equal(claims.Nonce, nonce) ||
 		claims.SidecarId != identity.SidecarId || claims.NetworkId != sidecar.Id(team.NetworkId) || claims.Role != "indexer" ||
 		claims.Provider != string(computeservice.ComputeProviderIdReference) {
 		t.Fatal("Cleo's challenge evidence does not bind the approved tag, role and admitted identity")

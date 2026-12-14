@@ -408,7 +408,7 @@ func verifyUserTeam2Invitation(t testing.TB, team *WorldTeam, owner, joined *sid
 	if err != nil || !state.OnChain(admission) || !state.OnChain(fragment.Pin()) ||
 		len(signers) != 1 || !bytes.Equal(signers[0], ownerIdentity.SidecarId.Bytes()) ||
 		row.GetAdmittedAt() != admission.GetVersion() || !bytes.Equal(row.GetAdmissionSha256(), ownerRow.GetAdmissionSha256()) ||
-		!bytes.Equal(row.GetMemberId(), member.MemberId.Bytes()) || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+		!bytes.Equal(row.GetMemberId(), member.MemberId.Bytes()) || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
 		row.GetRevokedAt() != 0 || row.GetCapabilities() != uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) ||
 		!acl.ConsentedFor(identity.SidecarId, member.MemberId) {
 		t.Fatal("the joined device did not verify its Owner-signed, consented first admission")

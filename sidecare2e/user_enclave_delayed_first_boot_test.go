@@ -271,7 +271,7 @@ func exerciseDelayedCloudIndexerEnrollment(ctx context.Context, t testing.TB, wo
 	state := verified()
 	row := state.SidecarRow(serial.SidecarId)
 	if !slices.Equal(state.SidecarIds(), wantIds) || row == nil || row.GetAdmittedAt() == 0 || row.GetRevokedAt() != 0 ||
-		!bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), network.MemberId().Bytes()) ||
+		!worldAdmissionKeyEqual(state.IdentityKey(serial.SidecarId), identity.IdentityPublicKey) || !bytes.Equal(row.GetMemberId(), network.MemberId().Bytes()) ||
 		len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], phoneCore.Identity().SidecarId.Bytes()) {
 		t.Fatal("the second device did not verify exactly the compared guest's new admission signed by the phone")
 	}

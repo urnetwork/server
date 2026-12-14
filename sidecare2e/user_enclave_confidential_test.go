@@ -352,7 +352,7 @@ func approveUserEnc6Guest(ctx context.Context, t testing.TB, network *WorldNetwo
 		t.Fatal("Sam's other device has no verified config after the guest approval")
 	}
 	row := state.Sidecar(identity.SidecarId)
-	if row == nil || row.Row.GetAdmittedAt() == 0 || !bytes.Equal(row.Row.GetIdentityPublicKey(), identity.IdentityPublicKey) {
+	if row == nil || row.Row.GetAdmittedAt() == 0 || !worldAdmissionKeyEqual(row.IdentityKey, identity.IdentityPublicKey) {
 		t.Fatal("Sam's other device did not verify the guest's signed admission")
 	}
 	t.Logf("%s's recorded fixture verdict selected %s for image %s", launch.vmId, label, launch.image)

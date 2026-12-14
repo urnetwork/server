@@ -345,7 +345,7 @@ func exerciseEnc5SdkSerialApproval(ctx context.Context, t testing.TB, world *Wor
 		slices.SortFunc(got, sidecar.Id.Cmp)
 		row := state.SidecarRow(guestId.SidecarId)
 		if !slices.Equal(got, want) || row == nil || len(row.GetAdmissionSha256()) != sha256.Size ||
-			!bytes.Equal(row.GetIdentityPublicKey(), guestId.IdentityPublicKey) ||
+			!worldAdmissionKeyEqual(state.IdentityKey(guestId.SidecarId), guestId.IdentityPublicKey) ||
 			!bytes.Equal(row.GetMemberId(), network.MemberId().Bytes()) ||
 			len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], phoneId.SidecarId.Bytes()) {
 			t.Fatal("an independent config reader did not verify exactly the intended admission and the phone's signature")

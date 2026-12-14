@@ -691,7 +691,7 @@ func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, mem
 		NetworkId:         join.NetworkId.Bytes(),
 		SidecarId:         join.SidecarId.Bytes(),
 		IdentityPublicKey: join.IdentityPublicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       model.SidecarIdentityAlgDouble,
 		MemberId:          join.MemberId.Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
 	}
@@ -760,7 +760,7 @@ func issueUserTeam1AdminInvite(ctx context.Context, t testing.TB, world *World, 
 	}
 	if !core.Admitted() || !acl.ConsentedFor(identity.SidecarId, admin.MemberId) ||
 		state.Member(admin.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_ADMIN ||
-		!bytes.Equal(row.GetMemberId(), admin.MemberId.Bytes()) || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) {
+		!bytes.Equal(row.GetMemberId(), admin.MemberId.Bytes()) || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) {
 		t.Fatal("Ben's Team invitation device is not the consented Admin's active phone")
 	}
 	anchor, err := core.Anchor()
@@ -819,9 +819,9 @@ func verifyUserTeam1AdminAdmission(ctx context.Context, t testing.TB, ownerConfi
 		issuer := state.SidecarRow(fragment.InviterSidecarId)
 		row := state.SidecarRow(identity.SidecarId)
 		signers := row.GetAdmissionSigners()
-		if issuer == nil || !bytes.Equal(issuer.GetIdentityPublicKey(), fragment.InviterIdentityPublicKey) ||
+		if issuer == nil || !worldAdmissionKeyMatchesHash(state.IdentityKey(fragment.InviterSidecarId), fragment.InviterIdentityKeySha256) ||
 			len(signers) != 1 || !bytes.Equal(signers[0], fragment.InviterSidecarId.Bytes()) ||
-			row.GetAdmittedAt() != pin.GetVersion() || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+			row.GetAdmittedAt() != pin.GetVersion() || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
 			!bytes.Equal(row.GetMemberId(), member.MemberId.Bytes()) || row.GetRevokedAt() != 0 ||
 			row.GetCapabilities() != uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED) ||
 			!bytes.Equal(row.GetAdmissionSha256(), admissionHash[:]) {

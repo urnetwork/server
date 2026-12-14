@@ -494,7 +494,7 @@ func prepareUserTeam5Collaboration(ctx context.Context, t testing.TB, world *Wor
 	}
 	tabletRow := tabletState.SidecarRow(tabletIdentity.SidecarId)
 	if tabletRow == nil || !bytes.Equal(tabletRow.GetMemberId(), cleo.MemberId.Bytes()) ||
-		!bytes.Equal(tabletRow.GetIdentityPublicKey(), tabletIdentity.IdentityPublicKey) {
+		!worldAdmissionKeyEqual(tabletState.IdentityKey(tabletIdentity.SidecarId), tabletIdentity.IdentityPublicKey) {
 		t.Fatal("Cleo's tablet did not verify its own signed member admission")
 	}
 	for _, device := range []*sidecart3.T3Device{ben, tablet} {
@@ -591,7 +591,7 @@ func prepareUserTeam5Agent(ctx context.Context, t testing.TB, world *World, team
 	row := state.SidecarRow(agentId)
 	if row == nil || row.GetRevokedAt() != 0 || len(row.GetMemberId()) != 0 || len(row.GetTagIds()) != 1 ||
 		len(row.GetDelegationId()) != 0 || !bytes.Equal(row.GetTagIds()[0], tagId.Bytes()) ||
-		!bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+		!worldAdmissionKeyEqual(state.IdentityKey(agentId), identity.IdentityPublicKey) ||
 		core.GkmRepoKeyHeld(repoId) {
 		t.Fatal("the report agent did not start with a distinct signed tagged admission and an empty repo keychain")
 	}

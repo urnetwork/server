@@ -252,7 +252,7 @@ func (self *userEnc1Guest) admit(ctx context.Context, t testing.TB) {
 	for _, state := range []*sidecar.ConfigState{witness, local} {
 		row := state.SidecarRow(self.id)
 		if row == nil || row.GetAdmittedAt() == 0 || row.GetRevokedAt() != 0 ||
-			!bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+			!worldAdmissionKeyEqual(state.IdentityKey(self.id), identity.IdentityPublicKey) ||
 			len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], signer.Bytes()) {
 			t.Fatalf("the verified admission for %s did not carry the expected signed identity", self.device.Name)
 		}

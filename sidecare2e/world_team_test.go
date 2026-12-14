@@ -673,6 +673,20 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	return nil
 }
 
+// A missing or incomplete admission key cannot identify the expected device, even if both values are empty.
+func worldAdmissionKeyEqual(resolved, expected []byte) bool {
+	return len(resolved) == bridge.SigningPublicKeyByteCount && slices.Equal(resolved, expected)
+}
+
+// An invite carries a digest. Require the issuer's full key from the verified state before comparing its digest.
+func worldAdmissionKeyMatchesHash(resolved, expectedHash []byte) bool {
+	if len(resolved) != bridge.SigningPublicKeyByteCount || len(expectedHash) != bridge.SigningKeyHashSize {
+		return false
+	}
+	hash := bridge.SigningKeyHash(resolved)
+	return slices.Equal(hash[:], expectedHash)
+}
+
 // admitter admits device under memberId with capabilities: a device of the same member as `ur approve` does on its
 // approval item (§5.6, §7.9's scoped row), any other, an Owner's or Admin's, by signing the SidecarAdmit and filing it
 // through api, as an admin device admits another member's device (§7.9's SidecarAdmit row).
