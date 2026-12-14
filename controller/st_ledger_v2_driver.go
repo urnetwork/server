@@ -249,9 +249,14 @@ type stLedgerV2EpochWindow struct {
 
 var stLedgerV2Windows sync.Map
 
-// stLedgerV2Window returns end(e) and the epoch's commit window. Policies are
-// scheduled only for future epochs, so an epoch that has started keeps its
-// window, and the driver asks only for those.
+// stLedgerV2Window returns end(e) and the epoch's commit window,
+// policyAt(e).rootCommitWindowBlocks: 1,200 blocks until the owner Safe widens
+// it for a later epoch (owner 2026-12-14: 14,400). Policies are scheduled only
+// for future epochs, so an epoch that has started keeps its window, and the
+// driver asks only for those; the step report asks for the next epoch's end
+// once an epoch has ended, at its boundary. sn-mainnet owner-call-coordinator
+// review refuses a version that starts within the hour, so none lands while
+// a reader may cache the epoch before it.
 func stLedgerV2Window(ctx context.Context, cfg *StConfig, client StLedgerV2Client, epoch uint64) (uint64, uint64, error) {
 	key := fmt.Sprintf("%s|%d", cfg.DeploymentKey(), epoch)
 	if value, ok := stLedgerV2Windows.Load(key); ok {

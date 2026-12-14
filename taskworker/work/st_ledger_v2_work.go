@@ -44,11 +44,13 @@ type StLedgerV2StepSettings struct {
 	EpochAttemptTime time.Duration
 }
 
-// The commit window is 1,200 blocks, four hours at 12 s. A root's build reads
-// its epochs' usage ahead in the precompute and resumes from its checkpoints,
-// so an attempt needs minutes, not hours: an attempt's work stops at 80
-// minutes, inside the task's 90, so a timed-out attempt is retried a minute
-// later, at least twice inside the window, each time resuming.
+// The commit window is the epoch's own, read from its coordinator policy: 1,200
+// blocks, four hours at 12 s, until the owner Safe widens it (owner 2026-12-14:
+// 14,400 blocks, two days, from a later epoch). A root's build reads its
+// epochs' usage ahead in the precompute and resumes from its checkpoints, so an
+// attempt needs minutes, not hours: an attempt's work stops at 80 minutes,
+// inside the task's 90, so a timed-out attempt is retried a minute later, at
+// least twice inside a four-hour window, each time resuming.
 func DefaultStLedgerV2StepSettings() *StLedgerV2StepSettings {
 	return &StLedgerV2StepSettings{
 		MaxTime:          90 * time.Minute,
