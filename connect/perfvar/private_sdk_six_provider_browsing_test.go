@@ -74,8 +74,6 @@ type privateSdkBrowsingFixture struct {
 	cancelSetup           context.CancelFunc
 	cancel                context.CancelFunc
 	environment           *routeEnvironment
-	providerNetworkId     server.Id
-	providerUserId        server.Id
 	providers             [6]privateSdkBrowsingProvider
 	deviceCarrier         *clientconnect.Tun
 	deviceStrategy        *clientconnect.ClientStrategy
@@ -626,21 +624,21 @@ func (self *privateSdkBrowsingFixture) closeUnlessConstructed(constructed *bool)
 	}
 }
 
-// Sharing the consumer's network would select Network, not the Public mode
-// these real providers advertise, and fall back to an origin-less reply.
-func (self *privateSdkBrowsingFixture) createProviderNetwork() {
-	self.providerNetworkId, self.providerUserId = server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(self.ctx, self.providerNetworkId, fmt.Sprintf("perfvar-provider-%s", self.providerNetworkId), self.providerUserId)
-}
-
 // Each actual provider repeats the existing full-TUN provider construction,
 // including real TLS, authenticated control and the socket-owned TCP return.
 func (self *privateSdkBrowsingFixture) buildProvider(index int, plan *nativeBrowsingPressurePlan) error {
 	provider := &self.providers[index]
 	provider.lifecycle.Store(privateSdkBrowsingProviderPartial)
+	// Each provider is its own operator network. Sharing the consumer's would
+	// select Network, not the Public mode these providers advertise, and fall
+	// back to an origin-less reply; sharing one among the providers would make
+	// them one payout party, of which FindProviders2 answers a window at most
+	// one exit (model/provider_payout_diversity.go).
+	networkId, userId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, networkId, fmt.Sprintf("perfvar-provider-%s", networkId), userId)
 	deviceId, clientId := server.NewId(), server.NewId()
-	model.Testing_CreateDevice(self.ctx, self.providerNetworkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
-	jwt := session.NewByJwt(self.providerNetworkId, self.providerUserId, fmt.Sprintf("perfvar-provider-%s", self.providerNetworkId), false, false).Client(deviceId, clientId).Testing_Sign()
+	model.Testing_CreateDevice(self.ctx, networkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
+	jwt := session.NewByJwt(networkId, userId, fmt.Sprintf("perfvar-provider-%s", networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	provider.id = clientconnect.Id(clientId)
 	provider.carrier, provider.strategy = self.environment.newClientNodeWithProfileAt(false, plan.provider, self.environment.providerEdgeName)
 	provider.noAck, provider.packs, provider.returns = newNoAckSendTracker(), newSendPackLifecycleTracker(), newProviderReturnSendTracker()
@@ -1193,7 +1191,6 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	fixture.environment = newRouteEnvironmentWithNetworkPeers(ctx, t, plan.profile, false)
 	fixture.environment.deviceAccessProfile = plan.profile
 	fixture.environment.providerAccessProfile = plan.provider
-	fixture.createProviderNetwork()
 	extraOrigins := 0
 	if readiness.midSession != nil && readiness.midSession.cold {
 		extraOrigins = 1

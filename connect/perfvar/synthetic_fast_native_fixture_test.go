@@ -179,10 +179,8 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 	if err != nil {
 		return fixture, err
 	}
-	providerNetworkId, providerUserId := server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(ctx, providerNetworkId, "synthetic-fast-providers", providerUserId)
 	for ordinal := range fixture.providers {
-		if err := fixture.buildProvider(ordinal, providerNetworkId, providerUserId); err != nil {
+		if err := fixture.buildProvider(ordinal); err != nil {
 			return fixture, fmt.Errorf("synthetic Fast provider %d: %w", ordinal, err)
 		}
 	}
@@ -252,8 +250,13 @@ func (self *syntheticFastNativeFixture) newSpace(strategy *clientconnect.ClientS
 
 // The public provider factory owns its complete Desktop128 policy. Only
 // owned fixture network dials and the documentation-IP exception are supplied.
-func (self *syntheticFastNativeFixture) buildProvider(ordinal int, networkId, userId server.Id) error {
+func (self *syntheticFastNativeFixture) buildProvider(ordinal int) error {
 	provider := &self.providers[ordinal]
+	// Each provider is its own operator network and so its own payout party:
+	// FindProviders2 answers a window at most one exit of a party
+	// (model/provider_payout_diversity.go).
+	networkId, userId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, networkId, fmt.Sprintf("synthetic-fast-provider-%s", networkId), userId)
 	deviceId, clientId := server.NewId(), server.NewId()
 	model.Testing_CreateDevice(self.ctx, networkId, deviceId, clientId, "synthetic Fast provider", "synthetic public SDK Desktop128")
 	provider.id = clientconnect.Id(clientId)
