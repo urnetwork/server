@@ -643,6 +643,9 @@ func SubscriptionMetricsSync(
 	snapshot := model.LoadSubscriptionMetricsSnapshotWithSettings(clientSession.Ctx, startedAt, subscriptionMetricsSettings())
 	completedAt := server.NowUtc()
 	subscriptionMetrics.set(snapshot, completedAt)
+	// the campaigns dashboard, after the subscription snapshot is published:
+	// its failure is counted and never fails this task
+	refreshCampaignMetrics(clientSession.Ctx)
 	return &SubscriptionMetricsSyncResult{
 		DurationSeconds:  completedAt.Sub(startedAt).Seconds(),
 		SnapshotUnixTime: completedAt.Unix(),
