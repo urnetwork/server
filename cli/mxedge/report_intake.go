@@ -43,6 +43,11 @@ package main
 // did not answer cannot page under any listing and costs api no call. One message to both role addresses files one
 // notice: the answer is kept by the message's hash and arrival for the listener's next recipient. Without api's url
 // or the bearer the block files no notice, says so at start, and answers role mail as it did.
+//
+// Both calls to api, the notice route's and the report-key route's, hold §6.9's service TLS (owner decision 821's
+// answer 4, sig-kem-edges): TLS 1.3, X25519MLKEM768 alone and an RSA or P-384 chain, server.NewServiceHttpClient's,
+// the notice gate's own client and newPlatformReportKeyGateSource's, so an api or a middlebox without it gets no
+// call, which the intake answers as one api could not judge now. The senders' TLS this block ends is not ours.
 
 import (
 	"bytes"
@@ -50,6 +55,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -429,7 +435,20 @@ func newPlatformReportKeySource(apiUrl string) (smtpedgeservice.SmtpReportKeySou
 	if err != nil {
 		return nil, err
 	}
-	source, err := smtpedgeservice.NewSmtpReportKeyGateSource(&smtpedgeservice.SmtpReportKeyGateSourceArgs{ApiUrl: apiUrl, Bearer: bearer})
+	return newPlatformReportKeyGateSource(apiUrl, bearer)
+}
+
+// The report-key route's source at apiUrl on bearer, over §6.9's service TLS toward api (server.NewServiceHttpClient,
+// sig-kem-edges: TLS 1.3, X25519MLKEM768 alone, an RSA or P-384 chain), following no redirect as the route's own
+// client does, so the bearer goes to api's own url alone.
+func newPlatformReportKeyGateSource(apiUrl string, bearer string) (smtpedgeservice.SmtpReportKeySource, error) {
+	client := server.NewServiceHttpClient()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	source, err := smtpedgeservice.NewSmtpReportKeyGateSource(&smtpedgeservice.SmtpReportKeyGateSourceArgs{
+		ApiUrl:     apiUrl,
+		Bearer:     bearer,
+		HttpClient: client,
+	})
 	if err != nil {
 		return nil, err
 	}

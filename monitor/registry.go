@@ -254,6 +254,7 @@ func NewSignals() []Signal {
 		NewFileClusterWearSignal(),
 		NewFileClusterCohortSignal(),
 		NewEvsFormat2Signal(),
+		NewDowngradeGraceSignal(),
 		NewWriteBudgetSignal(),
 		NewSidecarDumpSignal(),
 		NewSloBurnSignal(),

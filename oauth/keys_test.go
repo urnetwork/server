@@ -70,7 +70,7 @@ func TestKeysRejectChargeKeyInAnotherSet(t *testing.T) {
 	if err := validateSignerKeySets([]*SignerKey{keys.charge, keys.mcp, keys.admin, keys.service, keys.id}); err != nil {
 		t.Fatal(err)
 	}
-	thumbprint, err := SignerKid(&keys.charge.PrivateKey.PublicKey)
+	thumbprint, err := SignerPairKid(&keys.charge.RsaKey.PublicKey, keys.charge.MlDsaKey.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestKeysRejectChargeKeyInAnotherSet(t *testing.T) {
 // load there under the kids the issuer signs with; with no chg- key nothing of the set is signed.
 func TestKeysChargeKidIsTheVerifiersKid(t *testing.T) {
 	keys := installTestSignerKeys(t)
-	kid, err := sidecar.TlsChargeGrantKid(&keys.charge.PrivateKey.PublicKey)
+	kid, err := sidecar.TlsChargeGrantKid(chargeGrantPair(keys.charge).Public())
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, kid, keys.charge.Kid)
 	verifierKeys, err := edgeChargeGrantKeys()

@@ -681,7 +681,7 @@ func (self *WorldTeam) admitBy(ctx context.Context, admitter *sidecart3.T3Device
 			NetworkId:         sidecar.Id(self.NetworkId).Bytes(),
 			SidecarId:         identity.SidecarId.Bytes(),
 			IdentityPublicKey: identity.IdentityPublicKey,
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       "mldsa65-ed25519",
 			MemberId:          memberId.Bytes(),
 			Capabilities:      capabilities,
 		})
@@ -770,7 +770,7 @@ func WorldAdmitTagged(ctx context.Context, network *sidecart3.T3Network, admin *
 		NetworkId:         sidecar.Id(network.NetworkId).Bytes(),
 		SidecarId:         identity.SidecarId.Bytes(),
 		IdentityPublicKey: identity.IdentityPublicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		TagIds:            [][]byte{tagId.Bytes()},
 		NotAfter:          time.Now().Add(life).UnixMilli(),
 	})

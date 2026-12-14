@@ -328,7 +328,22 @@ func sidecarMg2Migrations() []any {
 		sidecarMg2AclMigrations(),
 		sidecarMg2DnsMigrations(),
 		sidecarMg2QuotaMigrations(),
+		sidecarMg2GraceWarningMigrations(),
 		[]any{
+			// A paid renewal keeps one hand-back receipt while its hosted log is paused.
+			newSqlMigration(`
+				SET LOCAL lock_timeout = '2s';
+				CREATE TABLE network_config_handback (
+					network_id uuid PRIMARY KEY REFERENCES network_acl_head(network_id) ON DELETE CASCADE,
+					handback_id uuid NOT NULL,
+					base_version bigint NOT NULL,
+					base_chain bytea NOT NULL,
+					request_sha256 bytea NULL,
+					config_version bigint NULL,
+					adopted_version bigint NULL,
+					adopted_chain bytea NULL
+				)
+			`),
 			// the group's marker (SidecarMg2Linked); it changes nothing
 			newCodeMigration(sidecarMg2MigrationId, func(ctx context.Context) {}),
 		},
@@ -506,6 +521,41 @@ func sidecarMg2QuotaMigrations() []any {
 		`),
 		// a balance with journal rows is never deleted
 		newSqlMigration(serviceDebitJournalGuardSql),
+		// §20.7's downgrade grace (owner decision 816; storage-tiers-server): the
+		// kind of a fall to Community, lapse or chosen, NULL until the market
+		// gives it, and when its hosted copies are deleted, both NULL outside a
+		// grace. Additive and nullable, with the lock wait bounded
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_kind varchar(8) NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_end_time timestamp NULL
+		`),
+		// the over-limit read and the grace pass take only the networks in a
+		// grace, by their end
+		newSqlMigration(`
+			CREATE INDEX network_quota_state_grace_end ON network_quota_state (grace_end_time, network_id) WHERE grace_end_time IS NOT NULL
+		`),
+	}
+}
+
+// MG2's grace warning part (storage-grace-pass; §19.4's downgrade grace; owner decision 816): the grace pass's
+// warnings, sent from the longest lead down, one a run, so the grace holds the shortest lead sent so far and when it
+// went out. A lead is sent once across restarts and the outbox's 7-day retention, and the deletion waits until every
+// lead was sent and the last had its lead's time. Both NULL until a warning goes out, and cleared with the grace.
+// Additive and nullable, with the lock wait bounded.
+func sidecarMg2GraceWarningMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_warned_lead_days integer NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL
+		`),
 	}
 }
 

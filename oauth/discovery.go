@@ -108,7 +108,7 @@ func ServerMetadata() *AuthorizationServerMetadata {
 		// (client_credentials.go)
 		TokenEndpointAuthMethodsSupported: []string{"none", "client_secret_post", "client_secret_basic"},
 		SubjectTypesSupported:             []string{"public"},
-		IdTokenSigningAlgValuesSupported:  []string{signerAlgEs256},
+		IdTokenSigningAlgValuesSupported:  []string{signerAlgRs256},
 		ClaimsSupported: []string{
 			"sub", "iss", "aud", "exp", "iat", "nonce", "auth_time",
 			"network_id", "network_name",

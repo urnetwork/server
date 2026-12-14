@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -140,16 +139,17 @@ type tlsInstallTestNetwork struct {
 func (self *tlsInstallTestNetwork) device(targets []string, actions ...protocol.AclAction) *tlsTestDevice {
 	t := self.world.t
 	t.Helper()
-	identityPublicKey, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	identityKey := bridge.TestSigningKey(sidecar.NewId().String())
+	identityPublicKey := identityKey.PublicKey()
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sidecarId := self.view.AddDevice(self.memberId)
-	self.view.Sidecar(sidecarId).Row.IdentityPublicKey = identityPublicKey
+	// the row holds the key's hash (D-TEAM-44), the admission its key
+	identityKeySha256 := bridge.SigningKeyHash(identityPublicKey)
+	self.view.Sidecar(sidecarId).Row.IdentityKeySha256 = identityKeySha256[:]
+	self.view.Sidecar(sidecarId).IdentityKey = identityPublicKey
 	atom := sidecartest.FakeAclSidecarAtom(sidecarId)
 	self.atoms = append(self.atoms, atom)
 	if 0 < len(targets) {
@@ -364,7 +364,11 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 		t.Fatalf("certificates unavailable: %v", world.lines)
 	}
 	device := world.tlsTestWorld.device(networkId, "network")
-	device.sidecarId, device.identityKey = member.SidecarId, member.Key
+	memberKey, err := bridge.TestSigningKeyFromSeed(member.Key.Seed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.sidecarId, device.identityKey = member.SidecarId, memberKey
 	device.token = world.token(device, TlsCertsAudience)
 	scopeNames, err := sidecar.TlsIdentifierSet(tlsTestRoot, "network", "crew", nil)
 	if err != nil {

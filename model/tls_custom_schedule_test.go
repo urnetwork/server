@@ -12,7 +12,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -341,7 +340,7 @@ func (self *testTlsCustomDevices) Device(sidecarId sidecar.Id, ownerLabel string
 	if !ok {
 		return nil, false
 	}
-	return []byte(device.identityKey.Public().(ed25519.PublicKey)), ownerLabel == "shop"
+	return []byte(device.identityKey.PublicKey()), ownerLabel == "shop"
 }
 
 func (self *testTlsCustomDevices) Holds443(ownerLabel string) bool {
@@ -703,7 +702,7 @@ func TestTlsCustomDesktopRenewsAnOfflinePhone(t *testing.T) {
 		schedule.settings.PollJitter = 0
 		schedule.ready(t)
 		phone := newTestTlsCustomDevice(t)
-		binding := testSidecarBindingRecord(t, schedule.networkId, phone.sidecarId, phone.identityKey.Public().(ed25519.PublicKey), 1)
+		binding := testSidecarBindingRecord(t, schedule.networkId, phone.sidecarId, phone.identityKey.PublicKey(), 1)
 		phone.clientId = binding.ClientId
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (network_id, client_id, active, description) VALUES ($1, $2, true, $3)`, schedule.networkId, phone.clientId, "offline phone"))

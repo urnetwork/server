@@ -228,7 +228,7 @@ func newT3RouteWorld(t testing.TB) *t3RouteWorld {
 		t.Fatal(err)
 	}
 	world.custom = custom
-	world.accountKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	world.accountKey, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,7 +582,7 @@ func (self *t3RouteWorld) addListener(index int, custom *t3RouteCustom) *t3Route
 	}
 	listener.claim, err = proto.MarshalOptions{Deterministic: true}.Marshal(&bridge.Signed{
 		Body:      body,
-		Signature: ed25519.Sign(device.Key, bridge.SignedBytes(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body)),
+		Signature: tlsEdgeSeamKey(device.Key).Sign(sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION, body),
 		Type:      uint32(bridge.SignedType_SIGNED_SOCKET_REGISTRATION),
 	})
 	if err != nil {
@@ -757,7 +757,7 @@ func (self *t3RouteWorld) storedLeases() map[connect.Id]*socketsservice.SocketCa
 // A self-signed CA the rows' certificates chain to, the custom chains TLS-M6-05's Register checks.
 func newT3RouteCaCertificate(t testing.TB, now time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -786,7 +786,7 @@ func newT3RouteCaCertificate(t testing.TB, now time.Time) (*x509.Certificate, *e
 func (self *t3RouteWorld) customCsr(device *sidecartest.AdmissionDevice) (*ecdsa.PrivateKey, *sidecar.TlsCertOrderArgs) {
 	t := self.t
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +817,7 @@ func (self *t3RouteWorld) customCsr(device *sidecartest.AdmissionDevice) (*ecdsa
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  device.SidecarId.Bytes(),
-			Signature: ed25519.Sign(device.Key, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: tlsEdgeSeamKey(device.Key).Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	})
@@ -1835,4 +1835,14 @@ func TestT3AScopeHostIsDeniedAtFindAndHeldByTheNegativeCache(t *testing.T) {
 			t.Fatalf("the negative cache let %d more Finds through", after-dials-1)
 		}
 	})
+}
+
+// The seam key of a sidecartest device's identity key, which sidecartest holds as an ed25519.PrivateKey of its seed:
+// the double key of that seed (sidecartest.SigningKeyOf), its signatures deterministic.
+func tlsEdgeSeamKey(identityKey ed25519.PrivateKey) *bridge.SigningSeamKey {
+	seamKey, err := bridge.TestSigningKeyFromSeed(identityKey.Seed())
+	if err != nil {
+		panic(err)
+	}
+	return seamKey
 }
