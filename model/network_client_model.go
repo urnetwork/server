@@ -2882,6 +2882,19 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
+// The settings the client lists read under (getNetworkClientList). A large
+// network's estimates price a one-worker Gather as cheapest for the listing
+// (its generic plan on Main is one, 2026-12-13), so the proxies listing could
+// launch a parallel worker on each of its 34 to 48 calls a second, a large
+// share of Main's 50 launches a second, with "could not map dynamic shared
+// memory segment" errors when a list ended before its worker attached. The
+// lists read with parallel workers off, and each call is planned for its own
+// network, so no session's cached generic plan brings a Gather back.
+var networkClientListSessionSettings = []string{
+	`SET LOCAL max_parallel_workers_per_gather = 0`,
+	`SET LOCAL plan_cache_mode = force_custom_plan`,
+}
+
 // Testing_NetworkClientListSession, when set, runs before the client list's
 // reads (getNetworkClientList) on the session that makes them, so a test can
 // read the settings they run under. Test only, and never set in production.
@@ -2914,11 +2927,16 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					)`
 	}
 
-	server.Db(clientSession.Ctx, func(conn server.PgConn) {
-		if Testing_NetworkClientListSession != nil {
-			Testing_NetworkClientListSession(clientSession.Ctx, conn)
+	// One read-only transaction, so the reads share a snapshot and the
+	// session settings below hold for them alone.
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		for _, setting := range networkClientListSessionSettings {
+			server.RaisePgResult(tx.Exec(clientSession.Ctx, setting))
 		}
-		result, err := conn.Query(
+		if Testing_NetworkClientListSession != nil {
+			Testing_NetworkClientListSession(clientSession.Ctx, tx)
+		}
+		result, err := tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
@@ -3003,7 +3021,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			return
 		}
 
-		result, err = conn.Query(
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
@@ -3030,7 +3048,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			}
 		})
 
-		result, err = conn.Query(
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
@@ -3071,7 +3089,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 		})
 
 		clientsResult = newNetworkClientsResult(clientInfos)
-	})
+	}, pgx.ReadOnly)
 
 	if clientsResult != nil && 0 < len(clientsResult.Clients) {
 		server.Redis(clientSession.Ctx, func(r server.RedisClient) {
