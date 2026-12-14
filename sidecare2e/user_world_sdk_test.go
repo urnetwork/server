@@ -4,103 +4,14 @@ package sidecare2e
 
 import (
 	"context"
-	"crypto/tls"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 )
-
-// The private SDK fixture maps api, auth, evs, gkm, sockets and dns under s12.localhost
-// to loopback. Keep the namespace boundary for the SDK's background network activity.
-func requireUserSdkFixture(t *testing.T) {
-	t.Helper()
-	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
-		t.Skip("requires the private SDK loopback fixture")
-	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatalf("enumerate the SDK fixture's network interfaces: %v", err)
-	}
-	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
-}
-
-// The SDK reaches the world's real API and service handlers through the fixture's TLS ingress.
-func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
-	t.Helper()
-	const host = "s12.localhost"
-	allowed := map[string]bool{
-		"api." + host: true, "auth." + host: true, "evs." + host: true,
-		"gkm." + host: true, "sockets." + host: true, "dns." + host: true,
-	}
-
-	var api http.RoundTripper
-	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, _, err := net.SplitHostPort(r.Host)
-		if err != nil || !allowed[name] {
-			http.NotFound(w, r)
-			return
-		}
-		request := r.Clone(r.Context())
-		request.RequestURI = ""
-		request.URL.Scheme, request.URL.Host = "https", r.Host
-		reply, err := api.RoundTrip(request)
-		if err != nil {
-			http.Error(w, "fixture request failed", http.StatusBadGateway)
-			return
-		}
-		defer reply.Body.Close()
-		for name, values := range reply.Header {
-			w.Header()[name] = values
-		}
-		w.WriteHeader(reply.StatusCode)
-		if _, err := io.Copy(w, reply.Body); err != nil {
-			t.Logf("fixture response write: %v", err)
-		}
-	}))
-	t.Cleanup(ingress.Close)
-	domain := fmt.Sprintf("%s:%d", host, ingress.Listener.Addr().(*net.TCPAddr).Port)
-	certificate, root := s12SdkCertificate(t, allowed)
-	t.Setenv(connect.ExtraRootCAFileEnv, root)
-
-	settings := DefaultWorldSettings()
-	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	settings.T3 = sidecart3.DefaultT3WorldSettings()
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
-	for _, adjust := range configure {
-		adjust(settings)
-	}
-	settings.T3.Domain = domain
-	settings.T3.Sidecar.ApiOrigin = "https://api." + domain
-	settings.T3.Sidecar.AuthOrigin = "https://auth." + domain
-	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + domain
-	world := NewWorld(t, settings)
-	api = world.T3().Api().Transport()
-	ingress.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
-	ingress.StartTLS()
-
-	// URL-only spaces otherwise start extender discovery against external DNS.
-	previousExtenders := sdk.SetExtenderNetworkClientEnabled(false)
-	t.Cleanup(func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
-	dial := connect.DefaultClientStrategySettings()
-	dial.EnableResilient = false
-	space := sdk.NewNetworkSpaceWithUrls(t.Context(), settings.T3.Sidecar.ApiOrigin, world.T3().Exchange().PlatformUrl(), dial)
-	t.Cleanup(space.Close)
-	return world, space
-}
 
 // A phone's app and its platform-owned state. The key store outlives every SDK instance.
 type userSdkPhone struct {
