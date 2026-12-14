@@ -13,9 +13,9 @@ package model
 // sent with spaces was indexed with them while the network stored dashes. The
 // rule misses the current name of each such network, so another network could
 // take a name one character from it. A run indexes each one under its current
-// name with the rename's own IndexNetworkNameInTx, which also writes the
-// search's update log, so every process's in-memory index takes the entry on
-// its next poll.
+// name with the database write of the rename's IndexNetworkNameInTx
+// (writeNetworkNameIndexInTx), which also writes the search's update log, so
+// every process's in-memory index takes the entry on its next poll.
 //
 // # Which networks a run indexes
 //
@@ -64,14 +64,13 @@ package model
 // lock and statement timeouts: it locks the batch's network rows
 // (FOR SHARE: a rename or a removal of one waits for the batch, and one that
 // came first is seen), reads them and their entries again, and indexes each one
-// still stale or missing under the name it has now, with IndexNetworkNameInTx.
-// This process's in-memory index takes the entries once the batch commits
-// (server.RunPosts). A pause follows each batch. A failed batch (a lock or
-// statement timeout) is tried again after the pause, up to MaxBatchAttempts
-// attempts; then the run stops and reports the last network id it committed.
-// A network indexed already is current and is not written again, so a run is
-// idempotent: a stopped run resumes with a new dry run after the reported id,
-// and a run over a scope done already writes nothing.
+// still stale or missing under the name it has now (writeNetworkNameIndexInTx).
+// A pause follows each batch. A failed batch (a lock or statement timeout) is
+// tried again after the pause, up to MaxBatchAttempts attempts; then the run
+// stops and reports the last network id it committed. A network indexed
+// already is current and is not written again, so a run is idempotent: a
+// stopped run resumes with a new dry run after the reported id, and a run over
+// a scope done already writes nothing.
 //
 // A run never prints, logs or returns a network's name, only ids and counts.
 
@@ -555,12 +554,10 @@ func ApplyNetworkNameIndexBackfill(
 	for start := 0; start < len(networkIds); start += settings.BatchSize {
 		batchNetworkIds := networkIds[start:min(start+settings.BatchSize, len(networkIds))]
 		indexedCount := 0
-		var posts []server.PostFunction
 		for attempt := 1; ; attempt += 1 {
 			err := runNetworkNameIndexBackfillTx(ctx, settings, func(tx server.PgTx) {
 				// a rerun starts over
 				indexedCount = 0
-				posts = nil
 
 				// the batch's networks, locked: a rename or a removal of one
 				// waits for this transaction, and one that came first is seen
@@ -605,8 +602,7 @@ func ApplyNetworkNameIndexBackfill(
 					if !class.Indexed() {
 						continue
 					}
-					// the rename's own write of the entry
-					posts = append(posts, IndexNetworkNameInTx(ctx, tx, candidate.networkId, candidate.networkName))
+					writeNetworkNameIndexInTx(ctx, tx, candidate.networkId, candidate.networkName)
 					indexedCount += 1
 				}
 			}, server.TxReadCommitted)
@@ -620,8 +616,6 @@ func ApplyNetworkNameIndexBackfill(
 				return result, err
 			}
 		}
-		// the batch committed: this process's in-memory index follows
-		server.RunPosts(ctx, posts...)
 		result.IndexedCount += indexedCount
 		lastNetworkId := batchNetworkIds[len(batchNetworkIds)-1]
 		result.LastNetworkId = &lastNetworkId
@@ -638,6 +632,19 @@ func ApplyNetworkNameIndexBackfill(
 		}
 	}
 	return result, nil
+}
+
+// Writes the network's entry in the network name search under the name, in the
+// caller's transaction: the database write of the rename's
+// IndexNetworkNameInTx, which writes through the network name search's
+// database index (newNetworkNameSearchDb) with the name normalized, variant 0:
+// the entry, its projection rows and its update log record, the record every
+// process's in-memory index polls. It leaves out IndexNetworkNameInTx's post
+// for this process's own in-memory index, whose first use loads every entry of
+// the realm: an operator process has no use for it, and from a client far from
+// the primary that load is a stream of the whole realm through the tunnel.
+func writeNetworkNameIndexInTx(ctx context.Context, tx server.PgTx, networkId server.Id, networkName string) {
+	newNetworkNameSearchDb().AddInTx(ctx, networkName, networkId, 0, tx)
 }
 
 // The stored entries of the networks in the network name search, as network id

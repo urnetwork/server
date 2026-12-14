@@ -12,6 +12,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/search"
 )
 
 // `bringyourctl network reindex-names` (model/network_name_index_backfill.go).
@@ -254,7 +255,9 @@ func TestNetworkReindexNamesDryRunThenCommit(t *testing.T) {
 				t.Fatalf("the dry run printed a network's name:\n%s", dryRun)
 			}
 		}
-		if networkNameSearch.AnyAround(ctx, "command-missing-name", 0) {
+		// the database index, which every process's in-memory index follows
+		storedSearch := search.NewSearchDb("network_name", search.SearchTypeFull)
+		if storedSearch.AnyAround(ctx, "command-missing-name", 0) {
 			t.Fatal("the dry run indexed a network")
 		}
 		commandPrefix := "to index exactly these: bringyourctl network reindex-names --through=" + missingId.String() + " --batch-pause=0s --commit --expect="
@@ -279,7 +282,7 @@ func TestNetworkReindexNamesDryRunThenCommit(t *testing.T) {
 			t.Fatalf("the commit printed\n%s", stdout.String())
 		}
 		for _, networkName := range []string{"command-renamed-namx", "command-missing-namx"} {
-			if !networkNameSearch.AnyAround(ctx, networkName, 1) {
+			if !storedSearch.AnyAround(ctx, networkName, 1) {
 				t.Errorf("after the commit the search misses a name one edit from %q", networkName)
 			}
 		}

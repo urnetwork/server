@@ -6,10 +6,12 @@ package model
 // network's entry on its old name, or none: the rule missed the network's
 // current name, so another network could take a name one character from it.
 // The backfill indexes each such network under its current name with the
-// rename's own IndexNetworkNameInTx, and leaves the networks no path indexes.
-// Each DB test uses an in-memory network name search that never loads or polls
-// (Testing_InMemoryNetworkNameSearch), so the rule sees exactly the entries the
-// test and the backfill write.
+// database write of the rename's IndexNetworkNameInTx, and leaves the networks
+// no path indexes. Each DB test uses an in-memory network name search that never
+// loads or polls (Testing_InMemoryNetworkNameSearch), so the rule sees exactly
+// the entries the test writes; the rule after the backfill is read through an
+// in-memory index loaded afresh from the database, as every process's index is
+// once it has taken the update log (withLoadedNetworkNameSearch).
 
 import (
 	"context"
@@ -81,6 +83,47 @@ func networkNameStoredValues(ctx context.Context, networkId server.Id) (storedVa
 		storedValues = networkNameIndexStoredValuesInTx(ctx, tx, []server.Id{networkId})[networkId]
 	})
 	return
+}
+
+// Runs do with the network name search replaced by an in-memory index loaded
+// afresh from the database: the index every process has once its poll has
+// taken the update log, or after a restart.
+func withLoadedNetworkNameSearch(ctx context.Context, do func()) {
+	loadedSearch := search.NewSearchLocalWithDefaults(ctx, newNetworkNameSearchDb())
+	defer loadedSearch.Close()
+	loadedSearch.WaitForInitialSync(ctx)
+	previousNetworkNameSearch := networkNameSearch
+	networkNameSearch = func() *search.SearchLocal {
+		return loadedSearch
+	}
+	defer func() {
+		networkNameSearch = previousNetworkNameSearch
+	}()
+	do()
+}
+
+// The rows of the network's entry in the network name search, as text, in
+// order: its search_value and search_projection rows and its update log record.
+func networkNameIndexRows(ctx context.Context, networkId server.Id) []string {
+	rows := []string{}
+	server.Db(ctx, func(conn server.PgConn) {
+		for _, sql := range []string{
+			`SELECT 'value ' || value_variant || ' ' || alias || ' ' || value || ' ' || vlen FROM search_value WHERE realm = $1 AND value_id = $2`,
+			`SELECT 'projection ' || dim || ' ' || elen || ' ' || dord || ' ' || dlen || ' ' || vlen || ' ' || value_variant || ' ' || alias FROM search_projection WHERE realm = $1 AND value_id = $2`,
+			`SELECT 'update ' || COALESCE(value_variant::text, '') || ' ' || COALESCE(value, '') || ' ' || remove FROM search_value_update WHERE realm = $1 AND value_id = $2`,
+		} {
+			result, err := conn.Query(ctx, sql, newNetworkNameSearchDb().Realm(), networkId)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var row string
+					server.Raise(result.Scan(&row))
+					rows = append(rows, row)
+				}
+			})
+		}
+	})
+	slices.Sort(rows)
+	return rows
 }
 
 // The network's record in the search's update log, the record every process's
@@ -246,24 +289,28 @@ func TestNetworkNameIndexBackfillIndexesNetworksTheSearchMissed(t *testing.T) {
 			}
 		}
 
+		withLoadedNetworkNameSearch(ctx, func() {
+			for _, c := range missed {
+				// the rule finds the current name, and leaves the network's
+				// own name to it
+				if !networkNameNearAnotherNetwork(ctx, c.nearName, nil) {
+					t.Errorf("%s: after the backfill the rule misses a name one edit from the current name", c.name)
+				}
+				if networkNameNearAnotherNetwork(ctx, c.nearName, &c.networkId) {
+					t.Errorf("%s: the rule refuses the network a name one edit from its own", c.name)
+				}
+				if c.oldName != "" && networkNameNearAnotherNetwork(ctx, c.oldName, nil) {
+					t.Errorf("%s: the rule still finds the old name", c.name)
+				}
+			}
+		})
 		for _, c := range missed {
-			// the rule finds the current name, and leaves the network's own
-			// name to it
-			if !networkNameNearAnotherNetwork(ctx, c.nearName, nil) {
-				t.Errorf("%s: after the backfill the rule misses a name one edit from the current name", c.name)
-			}
-			if networkNameNearAnotherNetwork(ctx, c.nearName, &c.networkId) {
-				t.Errorf("%s: the rule refuses the network a name one edit from its own", c.name)
-			}
 			// the database index, loaded afresh as another process loads it,
 			// holds the current name and not the old one
 			if stored, loaded := networkNameIndexed(ctx, c.networkName, c.networkId); !stored || !loaded {
 				t.Errorf("%s: the search holds the current name in the database %t and loaded in memory %t, want both", c.name, stored, loaded)
 			}
 			if c.oldName != "" {
-				if networkNameNearAnotherNetwork(ctx, c.oldName, nil) {
-					t.Errorf("%s: the rule still finds the old name", c.name)
-				}
 				if stored, loaded := networkNameIndexed(ctx, c.oldName, c.networkId); stored || loaded {
 					t.Errorf("%s: the search holds the old name in the database %t and loaded in memory %t, want neither", c.name, stored, loaded)
 				}
@@ -303,6 +350,41 @@ func TestNetworkNameIndexBackfillIndexesNetworksTheSearchMissed(t *testing.T) {
 		for _, c := range missed {
 			if updateId, _ := networkNameUpdateRecord(ctx, c.networkId); updateId != updateIds[c.networkId] {
 				t.Errorf("%s: the rerun wrote the entry again: update %d, was %d", c.name, updateId, updateIds[c.networkId])
+			}
+		}
+	})
+}
+
+// The backfill writes what the rename's IndexNetworkNameInTx writes for the
+// same name, row for row: the entry, its projection rows and its update log
+// record, for a validated name, a name from before validation with capitals,
+// spaces and an accent, and over an entry under another name.
+func TestNetworkNameIndexBackfillWritesTheRenamesRows(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkNameSearch, restoreSearch := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restoreSearch()
+
+		for _, networkName := range []string{"rows-equal-name-1", "Rows  Équal Name", "rows-equal-name-2"} {
+			renamedId := server.NewId()
+			backfilledId := server.NewId()
+			for _, networkId := range []server.Id{renamedId, backfilledId} {
+				// a stored name of its own: the rows under test are the ones
+				// written for networkName
+				Testing_CreateNetwork(ctx, networkId, "rows-network-"+networkId.String(), server.NewId())
+				networkNameSearch.Add(ctx, "rows-earlier-name", networkId, 0)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				// the post moves this process's in-memory index only
+				IndexNetworkNameInTx(ctx, tx, renamedId, networkName)
+			})
+			server.Tx(ctx, func(tx server.PgTx) {
+				writeNetworkNameIndexInTx(ctx, tx, backfilledId, networkName)
+			})
+			renamedRows := networkNameIndexRows(ctx, renamedId)
+			backfilledRows := networkNameIndexRows(ctx, backfilledId)
+			if len(renamedRows) < 3 || !slices.Equal(renamedRows, backfilledRows) {
+				t.Errorf("%q: the rename wrote\n%s\nand the backfill\n%s", networkName, strings.Join(renamedRows, "\n"), strings.Join(backfilledRows, "\n"))
 			}
 		}
 	})
