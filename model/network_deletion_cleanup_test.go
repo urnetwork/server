@@ -134,6 +134,38 @@ func TestDeletedNetworkCleanupRemovesEverythingButFinancialRows(t *testing.T) {
 	})
 }
 
+// The existence check of a network set, one statement, finds gone exactly the
+// networks that the check of each network finds gone: deleted networks and
+// ids that no network ever had, in the order given, never a network that
+// exists. An empty set finds none.
+func TestGoneDeletedNetworkIdsMatchTheCheckOfEachNetwork(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		deleted := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		removeDeletedNetworkFixture(t, deleted)
+		neverA, neverB := server.NewId(), server.NewId()
+		networkIds := []server.Id{neverA, live.NetworkId, deleted.NetworkId, neverB}
+
+		var gone, eachGone, emptyGone []server.Id
+		server.Tx(ctx, func(tx server.PgTx) {
+			gone = goneDeletedNetworkIdsInTx(ctx, tx, networkIds)
+			eachGone = []server.Id{}
+			for _, networkId := range networkIds {
+				if !deletedNetworkExistsInTx(ctx, tx, networkId) {
+					eachGone = append(eachGone, networkId)
+				}
+			}
+			emptyGone = goneDeletedNetworkIdsInTx(ctx, tx, []server.Id{})
+		})
+		connect.AssertEqual(t, gone, eachGone)
+		connect.AssertEqual(t, gone, []server.Id{neverA, deleted.NetworkId, neverB})
+		connect.AssertEqual(t, emptyGone, []server.Id{})
+	})
+}
+
 // The cleanup touches nothing of a network that exists, nor the rows of a
 // user that exists, whatever it is handed.
 func TestDeletedNetworkCleanupTouchesNothingThatExists(t *testing.T) {

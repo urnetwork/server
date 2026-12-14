@@ -629,6 +629,36 @@ func deletedNetworkExistsInTx(ctx context.Context, tx server.PgTx, networkId ser
 	return
 }
 
+// The networks of networkIds whose network row is gone, in the order given,
+// read in one statement through the primary key: the dry run checks a network
+// set this way rather than with a round trip per network
+// (deletedNetworkExistsInTx), which through a tunnel made the checks most of
+// its time.
+func goneDeletedNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server.Id) []server.Id {
+	existing := map[server.Id]bool{}
+	if 0 < len(networkIds) {
+		result, err := tx.Query(
+			ctx,
+			`SELECT network_id FROM network WHERE network_id = ANY($1)`,
+			idStrings(networkIds),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				server.Raise(result.Scan(&networkId))
+				existing[networkId] = true
+			}
+		})
+	}
+	goneNetworkIds := []server.Id{}
+	for _, networkId := range networkIds {
+		if !existing[networkId] {
+			goneNetworkIds = append(goneNetworkIds, networkId)
+		}
+	}
+	return goneNetworkIds
+}
+
 // The users of userIds whose rows are gone; a user that exists keeps its rows.
 func deletedUserIdsInTx(ctx context.Context, tx server.PgTx, userIds []server.Id) []server.Id {
 	goneUserIds := []server.Id{}
@@ -1522,7 +1552,8 @@ func isPgStatementTimeout(err error) bool {
 }
 
 // Counts what the deleted networks left, in one read-only transaction per
-// network set. Networks that exist count nothing. The client-keyed and
+// network set. Networks that exist count nothing; one statement finds them
+// (goneDeletedNetworkIdsInTx). The client-keyed and
 // device-keyed tables count the rows of the networks' clients and devices,
 // and the user tables those of the users given and of the users the
 // networks' rows name (deletedNetworkUserIds). With CountStatementTimeout set,
@@ -1540,17 +1571,14 @@ func CountDeletedNetworkData(
 	userIds = append(slices.Clone(userIds), deletedNetworkUserIds(ctx, networkIds)...)
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		data = &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}}
-		goneNetworkIds := []server.Id{}
-		for _, networkId := range networkIds {
-			if !deletedNetworkExistsInTx(ctx, tx, networkId) {
-				goneNetworkIds = append(goneNetworkIds, networkId)
-			}
-		}
+		goneNetworkIds := goneDeletedNetworkIdsInTx(ctx, tx, networkIds)
 		goneUserIds := deletedUserIdsInTx(ctx, tx, userIds)
 		networkIdStrings := idStrings(goneNetworkIds)
 		bounded := 0 < settings.CountStatementTimeout
 		if bounded {
-			// the counts below only; the existence checks above stay unbounded
+			// the counts below only; the existence check and the user reads
+			// above keep the session's own bound, which the dry run sets
+			// (bringyourctl network cleanup-deleted)
 			_, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", max(settings.CountStatementTimeout.Milliseconds(), 1)))
 			server.Raise(err)
 		}
