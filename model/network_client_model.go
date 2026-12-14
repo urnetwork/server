@@ -2882,6 +2882,31 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
+// The settings the client lists read under (getNetworkClientList). A large
+// network's estimates price a one-worker Gather as cheapest for the listing
+// (its generic plan on Main is one, 2026-12-13), so the proxies listing could
+// launch a parallel worker on each of its 34 to 48 calls a second, a large
+// share of Main's 50 launches a second, with "could not map dynamic shared
+// memory segment" errors when a list ended before its worker attached. The
+// lists read with parallel workers off, and each call is planned for its own
+// network, so no session's cached generic plan brings a Gather back.
+var networkClientListSessionSettings = []string{
+	`SET LOCAL max_parallel_workers_per_gather = 0`,
+	`SET LOCAL plan_cache_mode = force_custom_plan`,
+}
+
+// Testing_NetworkClientListSession, when set, runs before the client list's
+// reads (getNetworkClientList) on the session that makes them, so a test can
+// read the settings they run under. Test only, and never set in production.
+var Testing_NetworkClientListSession func(ctx context.Context, query server.PgCanQuery)
+
+// Testing_NetworkClientListRowRead, when set, runs for each row the client
+// list's role and connection reads return (getNetworkClientList), before the
+// row is matched to a listed client, with the read ("roles" or "connections")
+// and the row's client. It exists so a test can see whose rows a list reads.
+// Test only, and never set in production.
+var Testing_NetworkClientListRowRead func(read string, clientId server.Id)
+
 func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind) (*NetworkClientsResult, error) {
 	var clientsResult *NetworkClientsResult
 	var clientsErr error
@@ -2902,8 +2927,16 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					)`
 	}
 
-	server.Db(clientSession.Ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
+	// One read-only transaction, so the reads share a snapshot and the
+	// session settings below hold for them alone.
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		for _, setting := range networkClientListSessionSettings {
+			server.RaisePgResult(tx.Exec(clientSession.Ctx, setting))
+		}
+		if Testing_NetworkClientListSession != nil {
+			Testing_NetworkClientListSession(clientSession.Ctx, tx)
+		}
+		result, err := tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
@@ -2972,53 +3005,66 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			}
 		})
 
-		result, err = conn.Query(
+		// The roles and live connections of the listed clients alone, read by
+		// their ids. A network's active clients include every window its
+		// devices and hosted proxies mint, so reading the network's active
+		// clients here read thousands of rows that a list then dropped (a
+		// hosted proxy network's proxies list, Main 2026-12-13). A client the
+		// first read listed keeps its rows even if it was deactivated since,
+		// as the list already shows it. A list with no client reads neither.
+		listedClientIds := make([]server.Id, 0, len(clientInfos))
+		for clientId := range clientInfos {
+			listedClientIds = append(listedClientIds, clientId)
+		}
+		if len(listedClientIds) == 0 {
+			clientsResult = newNetworkClientsResult(clientInfos)
+			return
+		}
+
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
 					network_client_role.client_id,
 					network_client_role.role
-				FROM network_client
-				INNER JOIN network_client_role ON
-					network_client_role.client_id = network_client.client_id
+				FROM network_client_role
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_role.client_id = ANY($1::uuid[])
 				ORDER BY network_client_role.role
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var clientId server.Id
 				var role string
 				server.Raise(result.Scan(&clientId, &role))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("roles", clientId)
+				}
 				if clientInfo, ok := clientInfos[clientId]; ok {
 					clientInfo.Roles = append(clientInfo.Roles, role)
 				}
 			}
 		})
 
-		result, err = conn.Query(
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
-					network_client.client_id,
+					network_client_connection.client_id,
 					network_client_connection.connection_id,
 					network_client_connection.connect_time,
 					network_client_connection.disconnect_time,
 					network_client_connection.connection_host,
 					network_client_connection.connection_service,
 					network_client_connection.connection_block
-				FROM network_client
-				INNER JOIN network_client_connection ON
-					network_client.client_id = network_client_connection.client_id AND
-					network_client_connection.connected
+				FROM network_client_connection
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_connection.client_id = ANY($1::uuid[]) AND
+					network_client_connection.connected
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -3032,6 +3078,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					&clientConnection.ConnectionService,
 					&clientConnection.ConnectionBlock,
 				))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("connections", clientConnection.ClientId)
+				}
 				if clientInfo, ok := clientInfos[clientConnection.ClientId]; ok {
 					clientInfo.Connections = append(clientInfo.Connections, clientConnection)
 				}
@@ -3040,7 +3089,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 		})
 
 		clientsResult = newNetworkClientsResult(clientInfos)
-	})
+	}, pgx.ReadOnly)
 
 	if clientsResult != nil && 0 < len(clientsResult.Clients) {
 		server.Redis(clientSession.Ctx, func(r server.RedisClient) {

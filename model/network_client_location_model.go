@@ -6894,6 +6894,39 @@ func findProviders2LoadCount(count int, exclusionCount int) int {
 	return base + min(extra, int(^uint(0)>>1)-base)
 }
 
+// How many providers a discovery request draws, in legacy and in selector
+// mode: its own count when it forces it or is a need fill
+// (findProviders2NeedFill), else at least settings.DiscoveryMinCount, the
+// block that brings a client asking for a few at a time back less often.
+func findProviders2DiscoveryCount(findProviders2 *FindProviders2Args, settings *EgressIndexSettings) int {
+	if findProviders2.ForceCount || findProviders2NeedFill(findProviders2) {
+		return findProviders2.Count
+	}
+	return max(findProviders2.Count, settings.DiscoveryMinCount)
+}
+
+// Whether the request is a need fill: a selector-mode request whose count is
+// the whole target it sends and that holds none of it, so it asks for exactly
+// what its window lacks on the protocol axis. Connect's udp fill is one: a
+// window that asks for any protocol and holds no exit that carries udp leads
+// its discovery round with a dualproto request for its one missing exit
+// (connect ip_remote_multi_client_udp_swap.go), then lists the round's main
+// fill with that answer named as its window's. A block for the udp fill took
+// one exit of every payout party the window did not hold, and the main fill
+// came back empty (provider_payout_diversity.go); answered its own count, it
+// leaves the round's parties to the main fill. A request that sends no target
+// is not one: the target it defaults to is no window's.
+func findProviders2NeedFill(findProviders2 *FindProviders2Args) bool {
+	selectArgs := findProviders2.Select
+	if selectArgs == nil || selectArgs.TargetCount == nil {
+		return false
+	}
+	if selectArgs.HeldCount != nil && *selectArgs.HeldCount != 0 {
+		return false
+	}
+	return 0 < findProviders2.Count && *selectArgs.TargetCount == findProviders2.Count
+}
+
 func FindProviders2(
 	findProviders2 *FindProviders2Args,
 	session *session.ClientSession,
@@ -7080,13 +7113,9 @@ func findProviders2Answer(
 		modernFirst := partition != clientScorePartitionOff
 		// a union allowance ended inside a modern phase
 		modernPriorityIncomplete := false
-		// use a min block size to reduce db activity
-		var count int
-		if findProviders2.ForceCount {
-			count = findProviders2.Count
-		} else {
-			count = max(findProviders2.Count, 20)
-		}
+		// a min block size to reduce db activity; a legacy request is never a
+		// need fill
+		count := findProviders2DiscoveryCount(findProviders2, requestSettings)
 		observation.requestedCount = count
 
 		// the random process is

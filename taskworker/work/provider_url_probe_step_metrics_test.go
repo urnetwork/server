@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -145,6 +146,33 @@ func TestUrlProbeFailureStepsCountOnlyAcknowledgedTurns(t *testing.T) {
 	for step, value := range after {
 		if value != before[step] {
 			t.Errorf("step %s counted %v failed loads of no acknowledged URL turn", step, value-before[step])
+		}
+	}
+}
+
+// The DNS step of these counts and of the DNS common-mode guard is the stage
+// list stored evidence is read back with (egresshealth.DnsFailureStages, by the
+// provider intent DNS back-off in model): each of its stages is the dns step,
+// no other stage is, and each is a no-contact stage.
+func TestUrlProbeDnsStepIsTheStoredDnsFailureStages(t *testing.T) {
+	dnsStages := egresshealth.DnsFailureStages()
+	if len(dnsStages) == 0 {
+		t.Fatal("no DNS step stages")
+	}
+	stages := append(egresshealth.NoContactFailureStages(),
+		"tls", "policy", "request_build", "request_dial_timeout", "request_tls_timeout", "request_connect_timeout",
+		"request_write_timeout", "request_response_timeout", "request_timeout", "request_canceled", "request_eof",
+		"request_unknown", "response_body", "response_judgment", egresshealth.FailureStageH3, egresshealth.FailureStageIpv6,
+		"tunnel_unavailable", "run_ended", "unknown", "")
+	stages = append(stages, dnsStages...)
+	for _, stage := range stages {
+		if dnsStep := urlProbeFailureStep(stage) == urlProbeFailureStepDns; dnsStep != slices.Contains(dnsStages, stage) {
+			t.Errorf("stage %q: the dns step is %t, the stored DNS stages say %t", stage, dnsStep, !dnsStep)
+		}
+	}
+	for _, stage := range dnsStages {
+		if !slices.Contains(egresshealth.NoContactFailureStages(), stage) {
+			t.Errorf("DNS step stage %q is not a no-contact stage", stage)
 		}
 	}
 }

@@ -109,9 +109,16 @@ type openVpnServer struct {
 
 	// Serialize publication to the bridge. Its session teardown runs outside
 	// viewLock, so readers never wait for a device to detach.
-	publicationLock    sync.Mutex
-	viewLock           sync.Mutex
-	views              map[server.Id]openVpnProxyView
+	publicationLock sync.Mutex
+	viewLock        sync.Mutex
+	// a view of each proxy of the block, OpenVPN or not; written only through
+	// setViewWithLock and deleteViewWithLock, which keep clientViewProxyIds
+	views map[server.Id]openVpnProxyView
+	// The proxies with a view, by client. Every proxy process hears every
+	// client removal of the platform, hundreds a second, nearly all of them of
+	// clients it holds nothing of, so a removal reads only its client's views
+	// (on 2026-12-13 a scan of every view was 38-54% of each block's CPU).
+	clientViewProxyIds map[server.Id][]server.Id
 	fullSyncTime       time.Time
 	removedClientTimes map[server.Id]time.Time
 }
@@ -285,6 +292,43 @@ func (self *openVpnServer) readProfiles(proxyClient *model.ProxyClient, now time
 	return read
 }
 
+// Sets the proxy's view and keeps it in the client index. Under viewLock.
+func (self *openVpnServer) setViewWithLock(proxyId server.Id, view openVpnProxyView) {
+	previous, ok := self.views[proxyId]
+	if !ok || previous.clientId != view.clientId {
+		if ok {
+			self.unindexViewWithLock(previous.clientId, proxyId)
+		}
+		if self.clientViewProxyIds == nil {
+			self.clientViewProxyIds = map[server.Id][]server.Id{}
+		}
+		self.clientViewProxyIds[view.clientId] = append(self.clientViewProxyIds[view.clientId], proxyId)
+	}
+	self.views[proxyId] = view
+}
+
+// Deletes the proxy's view and its place in the client index. Under viewLock.
+func (self *openVpnServer) deleteViewWithLock(proxyId server.Id) {
+	view, ok := self.views[proxyId]
+	if !ok {
+		return
+	}
+	self.unindexViewWithLock(view.clientId, proxyId)
+	delete(self.views, proxyId)
+}
+
+func (self *openVpnServer) unindexViewWithLock(clientId server.Id, proxyId server.Id) {
+	proxyIds := self.clientViewProxyIds[clientId]
+	if i := slices.Index(proxyIds, proxyId); 0 <= i {
+		proxyIds = slices.Delete(proxyIds, i, i+1)
+	}
+	if len(proxyIds) == 0 {
+		delete(self.clientViewProxyIds, clientId)
+	} else {
+		self.clientViewProxyIds[clientId] = proxyIds
+	}
+}
+
 // Prepares the profiles before taking the publication lock. A newer delivery
 // can finish first, so its read time is checked when the reads are applied.
 func (self *openVpnServer) publishProxyClients(proxyClients []*model.ProxyClient, syncStartTime time.Time, completeSnapshot bool) {
@@ -329,7 +373,7 @@ func (self *openVpnServer) publishProxyClients(proxyClients []*model.ProxyClient
 					ended = append(ended, profileId)
 				}
 			}
-			self.views[proxyId] = read.view
+			self.setViewWithLock(proxyId, read.view)
 			clients = append(clients, read.clients...)
 		}
 		if syncStartTime.After(self.fullSyncTime) {
@@ -339,7 +383,7 @@ func (self *openVpnServer) publishProxyClients(proxyClients []*model.ProxyClient
 			for proxyId, view := range self.views {
 				if !present[proxyId] && view.readTime.Before(syncStartTime) {
 					ended = append(ended, view.profileIds...)
-					delete(self.views, proxyId)
+					self.deleteViewWithLock(proxyId)
 				}
 			}
 			for clientId, removed := range self.removedClientTimes {
@@ -378,6 +422,9 @@ func (self *openVpnServer) SyncProxyClients(proxyClients []*model.ProxyClient, s
 // profiles back; the next full sync drops the view. A read stamps its time
 // before it queries (model GetProxyClientsSince), so a read stamped after now
 // saw the removal.
+//
+// The client's views come from the client index, never from reading every
+// view: this runs for every removal of the platform.
 func (self *openVpnServer) endRemovedClient(clientId server.Id) int {
 	self.publicationLock.Lock()
 	defer self.publicationLock.Unlock()
@@ -390,16 +437,15 @@ func (self *openVpnServer) endRemovedClient(clientId server.Id) int {
 			self.removedClientTimes = map[server.Id]time.Time{}
 		}
 		self.removedClientTimes[clientId] = now
-		for proxyId, view := range self.views {
-			if view.clientId != clientId {
-				continue
-			}
+		for _, proxyId := range self.clientViewProxyIds[clientId] {
+			view := self.views[proxyId]
 			proxyKeys = append(proxyKeys, proxyId.String())
 			if view.readTime.Before(now) {
 				view.readTime = now
 			}
 			view.profileIds = nil
-			self.views[proxyId] = view
+			// the same client, so the index is unchanged
+			self.setViewWithLock(proxyId, view)
 		}
 	}()
 	if len(proxyKeys) == 0 {

@@ -35,6 +35,17 @@
 // answered after the rule, so the answer and its metrics count only what the
 // rule kept.
 //
+// A window that distinct parties cannot fill is the one exception
+// (drawShortfall, owner decision 2026-12-14). When a selector-mode request
+// that sends its target and names its window has drawn every party it can
+// and its answer still leaves the window's open slots (target_count less
+// held_count) uncovered, a party the window and the answer hold one exit of
+// may give one more, up to PayoutGroupShortfallMaxCount of the window, one
+// for each slot left, the largest party first. Wherever parties suffice,
+// every party keeps MaxProvidersPerPayoutGroup exactly. The window list is
+// what bounds a party's slots of the window, so a request that names no
+// window, and every legacy request, gets no second exit.
+//
 // The client cannot enforce this itself: an answer names each exit by client
 // id, location and capability, never by network or wallet, so the platform is
 // the only party that can tell two exits apart by payer. A provider the request
@@ -54,9 +65,13 @@
 // counts the caller's own exits as any party's: stricter, never looser.
 //
 // The groups are read from the database as the draws need them, bounded by
-// PayoutGroupWindowMaxCount and by PayoutGroupReadTimeout of read time. A read
-// that fails or runs out ends the request's reads, and the rule then groups
-// each exit by the groups this process last read for it, up to
+// PayoutGroupWindowMaxCount and by PayoutGroupReadTimeout of read time, and an
+// exit this process read within PayoutGroupFreshMaxAge is grouped by that read
+// without another: groups change when an owner sets a wallet or an epoch
+// settles, and reading every draw's exits cost Main 1,000 to 1,500 reads a
+// second (2026-12-13). A change to a network's wallets applies within that
+// age. A read that fails or runs out ends the request's reads, and the rule
+// then groups each exit by the groups this process last read for it, up to
 // PayoutGroupStaleMaxAge old; so does a read that holds no row for an exit, as
 // a replica that lags behind a new client reads it. An exit it has not read is
 // grouped by its operator network, in the unverified group: an answer adds at
@@ -70,6 +85,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"maps"
@@ -86,7 +102,7 @@ import (
 
 var findProviders2PayoutGroupReads = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_findproviders2_payout_group_reads",
-	Help: "Payout group reads of provider discovery draws by outcome: ok, unavailable, canceled, or budget for a read not made because the request's reads had run out of time; after any but ok the request groups exits without reading",
+	Help: "Payout group reads of provider discovery draws by outcome: ok, unavailable, canceled, or budget for a read not made because the request's reads had run out of time, and fresh for a read not needed because this process read every exit's groups within PayoutGroupFreshMaxAge; after unavailable, canceled or budget the request groups exits without reading",
 }, []string{"outcome"})
 
 var findProviders2PayoutGroupDegraded = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -99,8 +115,13 @@ var findProviders2PayoutGroupDropped = prometheus.NewCounter(prometheus.CounterO
 	Help: "Drawn exits left out of provider discovery answers because one of their payout groups already held its share of the caller's window",
 })
 
+var findProviders2PayoutGroupShortfall = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_findproviders2_payout_group_shortfall",
+	Help: "Second exits of a payout party answered to selector-mode windows whose open slots distinct parties left uncovered",
+})
+
 func init() {
-	prometheus.MustRegister(findProviders2PayoutGroupReads, findProviders2PayoutGroupDegraded, findProviders2PayoutGroupDropped)
+	prometheus.MustRegister(findProviders2PayoutGroupReads, findProviders2PayoutGroupDegraded, findProviders2PayoutGroupDropped, findProviders2PayoutGroupShortfall)
 	server.OnReset(func() {
 		payoutGroupCache.clear()
 	})
@@ -127,6 +148,19 @@ func (self *EgressIndexSettings) payoutGroupMaxCount(key string) int {
 		return self.PayoutGroupUnverifiedWindowMaxCount
 	default:
 		return self.MaxProvidersPerPayoutGroup
+	}
+}
+
+// How many exits of a window and its answer the group may hold for the
+// window's shortfall (drawShortfall): a party's groups
+// PayoutGroupShortfallMaxCount, never fewer than MaxProvidersPerPayoutGroup,
+// and the unverified groups their own counts.
+func (self *EgressIndexSettings) payoutGroupShortfallMaxCount(key string) int {
+	switch key {
+	case providerPayoutGroupUnverifiedKey, providerPayoutGroupUnverifiedWindowKey:
+		return self.payoutGroupMaxCount(key)
+	default:
+		return max(self.MaxProvidersPerPayoutGroup, self.PayoutGroupShortfallMaxCount)
 	}
 }
 
@@ -504,6 +538,9 @@ type findProviders2PayoutRule struct {
 	clientPayoutGroups map[server.Id]providerPayoutGroup
 	// the candidates the rule kept out of the current level's draws
 	levelWithheldClientIds map[server.Id]bool
+	// the second exits the rule answered for the window's shortfall
+	// (drawShortfall), which limit keeps
+	shortfallClientIds map[server.Id]bool
 	// the clock the reads are timed by
 	now func() time.Time
 }
@@ -550,6 +587,7 @@ func newFindProviders2PayoutRule(
 		windowClientIds:        windowClientIds,
 		clientPayoutGroups:     map[server.Id]providerPayoutGroup{},
 		levelWithheldClientIds: map[server.Id]bool{},
+		shortfallClientIds:     map[server.Id]bool{},
 		now:                    time.Now,
 	}
 }
@@ -569,13 +607,15 @@ func (self *findProviders2PayoutRule) group(clientId server.Id) providerPayoutGr
 }
 
 // Reads the groups of the clients not grouped yet, with the window on the
-// first read and every named provider not grouped yet. The request's reads
-// take at most PayoutGroupReadTimeout together, timed by their own duration,
-// and end when one fails or runs out. A client the reads do not group, its
-// read having failed or held no row for it, goes in the groups this process
-// last read for it, if it read them in PayoutGroupStaleMaxAge, else in the
-// group of its network, from clientScores or an earlier request, and in the
-// unverified groups. A client with no network known stands alone.
+// first read and every named provider not grouped yet. A client this process
+// read within PayoutGroupFreshMaxAge is grouped by that read, and only the
+// others are read: a read none of them needs is counted fresh. The request's
+// reads take at most PayoutGroupReadTimeout together, timed by their own
+// duration, and end when one fails or runs out. A client the reads do not
+// group, its read having failed or held no row for it, goes in the groups
+// this process last read for it, if it read them in PayoutGroupStaleMaxAge,
+// else in the group of its network, from clientScores or an earlier request,
+// and in the unverified groups. A client with no network known stands alone.
 func (self *findProviders2PayoutRule) read(clientIds []server.Id, clientScores map[server.Id]*ClientScore) {
 	readClientIds := []server.Id{}
 	pendingClientIds := map[server.Id]bool{}
@@ -600,6 +640,24 @@ func (self *findProviders2PayoutRule) read(clientIds []server.Id, clientScores m
 	}
 	if len(readClientIds) == 0 {
 		return
+	}
+	if 0 < self.settings.PayoutGroupFreshMaxAge {
+		now := self.now()
+		cachedEntries := payoutGroupCache.get(readClientIds)
+		notFreshClientIds := []server.Id{}
+		for _, clientId := range readClientIds {
+			entry, cached := cachedEntries[clientId]
+			if cached && entry.read && now.Sub(entry.putTime) < self.settings.PayoutGroupFreshMaxAge {
+				self.clientPayoutGroups[clientId] = entry.group
+				continue
+			}
+			notFreshClientIds = append(notFreshClientIds, clientId)
+		}
+		if len(notFreshClientIds) == 0 {
+			findProviders2PayoutGroupReads.WithLabelValues("fresh").Inc()
+			return
+		}
+		readClientIds = notFreshClientIds
 	}
 
 	groupUnread := func(unreadClientIds []server.Id) {
@@ -818,17 +876,169 @@ func (self *findProviders2PayoutRule) levelShortfall(short int) int {
 	return min(short, len(self.levelWithheldClientIds))
 }
 
+// Whether drawShortfall may draw at all: the rule is on, the request names its
+// window, and PayoutGroupShortfallMaxCount is above
+// MaxProvidersPerPayoutGroup.
+func (self *findProviders2PayoutRule) shortfallAllowed() bool {
+	return self != nil && 0 < len(self.windowClientIds) &&
+		self.settings.MaxProvidersPerPayoutGroup < self.settings.PayoutGroupShortfallMaxCount
+}
+
+// Draws up to n more of the candidates for a window whose open slots the
+// request's draws left uncovered, every party they could draw already holding
+// an exit of the window or the answer (see the file comment). Each group may
+// then hold payoutGroupShortfallMaxCount of the window's exits and the
+// answer, so such a party may give one more. The largest party goes first,
+// the group the most candidates share, by draw's pick of its exits; each draw
+// reads the groups of what it drew and keeps an exit only while every one of
+// its groups has room, at most PayoutGroupDrawMaxCount draws. Only a request
+// that names its window is answered so: the window list is what bounds a
+// party's slots of the window. The candidates map is left as it is, and limit
+// keeps the exits drawn. A nil rule, a request that names no window, or a
+// shortfall count no more than MaxProvidersPerPayoutGroup draws none.
+func (self *findProviders2PayoutRule) drawShortfall(
+	providers []*FindProvidersProvider,
+	candidates map[server.Id]*ClientScore,
+	n int,
+	draw func(map[server.Id]*ClientScore, int) []server.Id,
+) []server.Id {
+	if n <= 0 || !self.shortfallAllowed() {
+		return nil
+	}
+	heldCounts := self.held(providers)
+	full := func(keys []string) bool {
+		return slices.ContainsFunc(keys, func(key string) bool {
+			return self.settings.payoutGroupShortfallMaxCount(key) <= heldCounts[key]
+		})
+	}
+	// the window's exits and the answer's are not drawn again
+	answeredClientIds := map[server.Id]bool{}
+	for _, clientId := range self.windowClientIds {
+		answeredClientIds[clientId] = true
+	}
+	for _, provider := range providers {
+		answeredClientIds[provider.ClientId] = true
+	}
+	pool := map[server.Id]*ClientScore{}
+	for clientId, clientScore := range candidates {
+		if !answeredClientIds[clientId] {
+			pool[clientId] = clientScore
+		}
+	}
+	kept := []server.Id{}
+	for range max(1, self.settings.PayoutGroupDrawMaxCount) {
+		if n <= len(kept) {
+			break
+		}
+		// each candidate's groups as read, else its network's, as a draw
+		// prunes; the caller's own exits are no party's, and the draws took
+		// them without limit
+		poolKeys := map[server.Id][]string{}
+		groupCounts := map[string]int{}
+		for clientId, clientScore := range pool {
+			var keys []string
+			if group, ok := self.clientPayoutGroups[clientId]; ok {
+				if self.own(group) {
+					delete(pool, clientId)
+					continue
+				}
+				keys = group.keys
+			} else if clientScore.NetworkId != (server.Id{}) {
+				if clientScore.NetworkId == self.callerNetworkId {
+					delete(pool, clientId)
+					continue
+				}
+				keys = []string{"network:" + clientScore.NetworkId.String()}
+			} else {
+				keys = []string{"client:" + clientId.String()}
+			}
+			if full(keys) {
+				delete(pool, clientId)
+				continue
+			}
+			poolKeys[clientId] = keys
+			for _, key := range keys {
+				groupCounts[key] += 1
+			}
+		}
+		if len(pool) == 0 {
+			break
+		}
+		// one exit of each party, the largest first: the groups by how many
+		// candidates share them, a party drawn once, through the first of its
+		// groups the order reaches
+		groupKeys := slices.Collect(maps.Keys(groupCounts))
+		slices.SortFunc(groupKeys, func(a string, b string) int {
+			if c := cmp.Compare(groupCounts[b], groupCounts[a]); c != 0 {
+				return c
+			}
+			return strings.Compare(a, b)
+		})
+		drawnClientIds := []server.Id{}
+		reachedClientIds := map[server.Id]bool{}
+		for _, key := range groupKeys {
+			if n-len(kept) <= len(drawnClientIds) {
+				break
+			}
+			party := map[server.Id]*ClientScore{}
+			for clientId, keys := range poolKeys {
+				if !reachedClientIds[clientId] && slices.Contains(keys, key) {
+					party[clientId] = pool[clientId]
+				}
+			}
+			if len(party) == 0 {
+				continue
+			}
+			for clientId := range party {
+				reachedClientIds[clientId] = true
+			}
+			drawnClientIds = append(drawnClientIds, draw(party, 1)...)
+		}
+		if len(drawnClientIds) == 0 {
+			break
+		}
+		self.read(drawnClientIds, pool)
+		for _, clientId := range drawnClientIds {
+			delete(pool, clientId)
+			group := self.group(clientId)
+			if self.own(group) {
+				continue
+			}
+			// a group its read showed full, as a party that spans networks
+			if full(group.keys) {
+				findProviders2PayoutGroupDropped.Inc()
+				continue
+			}
+			for _, key := range group.keys {
+				heldCounts[key] += 1
+			}
+			kept = append(kept, clientId)
+			self.shortfallClientIds[clientId] = true
+			findProviders2PayoutGroupShortfall.Inc()
+		}
+	}
+	return kept
+}
+
 // Applies the rule to the finished answer, for any provider no draw of the
 // rule answered: an exit of a full group that is not exempt, a discovered one
 // or one a request with a window names, is left out. The draws kept the rule
-// as they drew, so this leaves out none of theirs.
+// as they drew, so this leaves out none of theirs, the window's shortfall
+// exits included.
 func (self *findProviders2PayoutRule) limit(providers []*FindProvidersProvider) []*FindProvidersProvider {
 	if self == nil {
 		return providers
 	}
+	// the shortfall exits were kept at the raised count, and still count
+	exemptClientIds := self.exemptClientIds
+	if 0 < len(self.shortfallClientIds) {
+		exemptClientIds = map[server.Id]bool{}
+		maps.Copy(exemptClientIds, self.exemptClientIds)
+		maps.Copy(exemptClientIds, self.shortfallClientIds)
+	}
 	limitedClientIds := []server.Id{}
 	for _, provider := range providers {
-		if !self.exemptClientIds[provider.ClientId] {
+		if !exemptClientIds[provider.ClientId] {
 			limitedClientIds = append(limitedClientIds, provider.ClientId)
 		}
 	}
@@ -838,7 +1048,7 @@ func (self *findProviders2PayoutRule) limit(providers []*FindProvidersProvider) 
 	self.read(limitedClientIds, nil)
 	kept, dropped := limitProvidersPerPayoutGroup(
 		providers,
-		self.exemptClientIds,
+		exemptClientIds,
 		self.windowClientIds,
 		self.callerNetworkId,
 		self.clientPayoutGroups,

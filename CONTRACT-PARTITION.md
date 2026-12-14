@@ -980,7 +980,9 @@ monitor and the runbook.
   rows were accepted in b23fb286b.
 - **The drop's parent lock once a day:** a day's drop detaches six leaves
   under the parents' ACCESS EXCLUSIVE, catalog work of about 0.2 s, at most a
-  1 s wait and 0.5 s of work, now daily rather than weekly.
+  1 s wait and 0.5 s of work, now daily rather than weekly. *Since
+  2026-12-14 the leaves detach concurrently, under SHARE UPDATE EXCLUSIVE on
+  each parent (S1, step 4).*
 - **Vacuum of the reaper's deletes is smaller:** the reaper's deletes trigger
   autovacuum on the leaf they hit (5M dead rows on `transfer_contract`'s
   leaves), and each pass reads that leaf's indexes whole: a day's, not a
@@ -1164,10 +1166,22 @@ cutover day.
    - The old files are unlinked after the commit releases the lock.
    - Then `SET WITHOUT CLUSTER`, so the leaf's catalog matches the others.
 4. **Drop** once the day's six leaves hold no tuple at all, live or dead, in
-   any heap or TOAST table: detach and drop all six in one transaction,
-   children first. It locks the six parents `ONLY` and the day's leaves, waits
-   at most 1 s, gives the work 500 ms, and reads the leaves again under its
-   locks. Nothing any snapshot could see goes with them.
+   any heap or TOAST table: leaf by leaf, children first and
+   `transfer_contract`'s last, so the day stays listed until its last leaf
+   goes. *Since 2026-12-14* (owner: "Detach concurrently + back-off") each
+   leaf is detached with `DETACH PARTITION ... CONCURRENTLY` on a direct
+   session, which takes only SHARE UPDATE EXCLUSIVE on the parent and waits
+   for the parent's holders without queueing any statement (at most 2 min a
+   wait, 5 min a leaf); a detach cut off in its wait leaves the leaf pending
+   detach, invisible to new statements, and the next try runs `FINALIZE`. The
+   detached table is then read again under its own lock (1 s, 500 ms of
+   work) and dropped only while it holds no tuple; one that holds a row is
+   attached again with the day's bound. Nothing any snapshot could see goes
+   with them. A failed drop backs off 30 min, doubling to 6 h, carried in the
+   task's cursor. Until then the drop took ACCESS EXCLUSIVE on the six parents
+   in one transaction with a 1 s wait: on 2026-12-13 the horizon reaper's
+   2.4-2.7 s batches made every try time out, every 15 minutes, and each try
+   queued all contract traffic behind it for up to a second.
 
 A day whose rows the reaper keeps stays compacted, a few small leaves,
 until the reaper's weekly rescans delete those rows. The next run then

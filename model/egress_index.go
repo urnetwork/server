@@ -145,6 +145,17 @@ type EgressIndexSettings struct {
 	// restart of those readers, each applying it within
 	// RequestSettingsMaxAge. `location_fallback` in the block.
 	LocationFallback bool
+	// The fewest providers FindProviders2 draws for a discovery request that
+	// does not force its count, so a client asking for a few at a time comes
+	// back less often: a request for fewer is answered up to this many. A
+	// need fill, a selector-mode request whose count is its whole target and
+	// that holds none of it, is answered its own count instead
+	// (findProviders2DiscoveryCount): connect's udp fill leads its discovery
+	// round, and the extra exits of a block would take one exit of every
+	// payout party the window does not hold, leaving the round's main fill
+	// none (provider_payout_diversity.go). Non-positive answers every request
+	// its own count. Code only.
+	DiscoveryMinCount int
 	// how old the settings a request path reads may be. The passes read
 	// provider.yml on every call; a request path runs far too often to read
 	// and parse a file each time.
@@ -257,8 +268,10 @@ type EgressIndexSettings struct {
 	// and the coldkey the exit's settled epochs paid. One, the default, keeps
 	// every party to one slot of a window, so colluding exits need as many
 	// parties as slots; exits under one payout wallet carried over a quarter
-	// of all credited bytes (paper data, 2026-12-08). The api, alt and the
-	// proxy apply it as they answer. Non-positive turns the rule off, and zero
+	// of all credited bytes (paper data, 2026-12-08). A window that distinct
+	// parties cannot fill may hold up to PayoutGroupShortfallMaxCount of a
+	// party for the slots they leave. The api, alt and the proxy apply it as
+	// they answer. Non-positive turns the rule off, and zero
 	// in the block is the kill switch: a config release and a restart of
 	// those readers, each applying it within RequestSettingsMaxAge.
 	// `max_providers_per_payout_group` in the block.
@@ -289,6 +302,15 @@ type EgressIndexSettings struct {
 	// leave the pool without a read, so four is room for parties that share a
 	// wallet across networks. Below one is read as one. Code only.
 	PayoutGroupDrawMaxCount int
+	// How long the payout groups this process read for an exit answer the
+	// rule's draws without a read. Groups change seldom: a network's wallets
+	// when its owner sets them, an earning coldkey when an epoch settles. Read
+	// on every draw, the rule read Main 1,000 to 1,500 times a second, two
+	// statements a read and about 7% of its buffer hits (2026-12-13). Five
+	// minutes applies a wallet change within five minutes and reads each exit
+	// a process draws at most once in that time; PayoutGroupStaleMaxCount
+	// bounds what it keeps. Non-positive reads on every draw. Code only.
+	PayoutGroupFreshMaxAge time.Duration
 	// How old the payout groups this process last read for an exit may be
 	// when a request whose reads fail groups the exit by them in their place.
 	// Groups change seldom: a network's wallets when its owner sets them, an
@@ -317,6 +339,18 @@ type EgressIndexSettings struct {
 	// before, up to PayoutGroupStaleMaxAge, still join. Non-positive adds
 	// none. Code only.
 	PayoutGroupUnverifiedWindowMaxCount int
+	// The most exits of one payout group a window and its answer may hold
+	// when distinct parties run out before the window's open slots are
+	// covered (provider_payout_diversity.go, drawShortfall): a selector-mode
+	// request that sends its target and names its window may then be answered
+	// a second exit of a party the window and the answer hold one of, for
+	// each open slot its draws left, the largest party first. Wherever
+	// parties suffice, MaxProvidersPerPayoutGroup holds exactly. Two holds a
+	// party to two slots of a window, and only where no other party is left
+	// to take them (owner decision 2026-12-14); the unverified groups keep
+	// their own counts. At most MaxProvidersPerPayoutGroup answers no second
+	// exit. Code only.
+	PayoutGroupShortfallMaxCount int
 	// How often at most this process logs that payout group reads fail, with
 	// how many failed since its last line;
 	// urnetwork_findproviders2_payout_group_reads counts each one.
@@ -366,6 +400,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// a city or region without admitted supply answers from its region,
 		// then its country (owner decision 2026-10-31)
 		LocationFallback: true,
+		// the block FindProviders2 has always answered
+		DiscoveryMinCount: 20,
 		// The floor is pending the owner's confirmation. Measured on
 		// 2026-10-13, it exempts the countries whose probe failed
 		// structurally (VN 0.03, JP 0.24, RU 0.25, TW 0.27, ZA and IN 0.35)
@@ -411,6 +447,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// see the field
 		PayoutGroupDrawMaxCount: 4,
 		// see the field
+		PayoutGroupFreshMaxAge: 5 * time.Minute,
+		// see the field
 		PayoutGroupStaleMaxAge: time.Hour,
 		// see the field
 		PayoutGroupStaleMaxCount: 32 * 1024,
@@ -418,6 +456,9 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		PayoutGroupUnverifiedMaxCount: 1,
 		// see the field
 		PayoutGroupUnverifiedWindowMaxCount: 2,
+		// a second exit of a party, only for a window parties cannot fill
+		// (owner decision 2026-12-14)
+		PayoutGroupShortfallMaxCount: 2,
 		// a failing process says so once a minute
 		PayoutGroupReadFailureLogInterval: time.Minute,
 	}
