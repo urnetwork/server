@@ -209,6 +209,7 @@ Usage:
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
     bringyourctl log id-hash [--at=<at>] <identifier>...
+    bringyourctl log unchecked-audit --revoked=<path> [--samples=<path>]
 
 Options:
     -h --help     Show this screen.
@@ -502,6 +503,8 @@ Options:
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
     --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
     --at=<at>  With log id-hash, a time (RFC 3339) in the period whose tokens are printed, with the period before it; omitted, now.
+    --revoked=<path>  With log unchecked-audit, the revoked ids, one a line, each optionally followed by when it was revoked (RFC 3339); # starts a comment.
+    --samples=<path>  With log unchecked-audit, the log lines holding the services' samples of credentials accepted without their revocation check (warpctl logs output); omitted, standard input.
     -c --count=<count>	Number to process [default: 1000].`
 
 func main() {
@@ -660,6 +663,8 @@ func main() {
 		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
 	} else if logIdHash, _ := opts.Bool("id-hash"); logIdHash {
 		os.Exit(logIdHashCommand(opts, os.Stdout, os.Stderr))
+	} else if logUncheckedAudit, _ := opts.Bool("unchecked-audit"); logUncheckedAudit {
+		os.Exit(logUncheckedAuditCommand(opts, os.Stdin, os.Stdout, os.Stderr))
 	} else if balance, _ := opts.Bool("balance"); balance {
 		if moveRedeemed, _ := opts.Bool("move-redeemed"); moveRedeemed {
 			os.Exit(balanceMoveRedeemedCommand(opts, os.Stdout, os.Stderr))

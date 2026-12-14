@@ -104,7 +104,7 @@ Monitor bounded-label metrics:
 | `urnetwork_session_authority_loss_total` | Any increase requires authority-state incident investigation. SessionAuthorityLoss pages on it. |
 | `urnetwork_session_revocation_record_writes_total{kind,outcome}` | SessionRevocationWritesFailing warns when more than 1% of a service's revocation writes fail for 5 minutes (projections left out). Those changes commit only when a retry reaches Redis. |
 | `urnetwork_taskworker_executions_total{task="work.MaintainNetworkSessions"}` | About 62 successful runs a minute. SessionMaintenanceStalled warns under 32 for 10 minutes; SessionMaintenanceFailing warns over 1 failure a minute for 10 minutes. One lost shard is below what the rate shows; the monitor's task checks see it. |
-| `urnetwork_session_check_unavailable_total{path,credential}` | Credentials accepted unchecked (decision 3). SessionChecksUnchecked warns above 5% of a service's record checks held for 10 minutes; SessionChecksUncheckedSevere pages above 25% held for 5 minutes. Find the unreachable node: Redis pool timeouts, the logged pool dial failures, RedisNodeDown. |
+| `urnetwork_session_check_unavailable_total{path,credential}` | Credentials accepted unchecked (decision 3). SessionChecksUnchecked warns above 5% of a service's record checks held for 10 minutes; SessionChecksUncheckedSevere pages above 25% held for 5 minutes. Find the unreachable node: Redis pool timeouts, the logged pool dial failures, RedisNodeDown. SessionChecksUncheckedRising warns on the absolute rise the shares miss: a service's unchecked acceptances in the last hour above 3 times the same hour a week before, and above 10,000 an hour on connect or 2,000 on any other service, held for 90 minutes. Find what multiplies the unanswered checks (Redis pool timeouts, CPU stalls, a recent roll), then audit the window (below). |
 | `urnetwork_session_mint_untagged_total{kind}` | Mints issued untagged (decision 3). SessionMintsUntagged warns above 1% of a service's mints held for 10 minutes. The credentials heal at their next refresh; fix Redis. |
 | `urnetwork_session_mint_unextended_total{kind}` | Mints of an existing session signed unextended (decision 9). They rise with the untagged mints in an outage; the next refresh extends. |
 | `urnetwork_session_operation_recovery_failures_total` | Pending session operations a recovery pass could not advance. Each is retried in its turn, behind the others; a steady rise is one operation failing every pass. |
@@ -118,6 +118,25 @@ Existing auth rejection, compatibility and state-query metrics continue to repor
 These are charted on the server signals dashboard, in the "sessions and credential state" row and the session rollout row after it. The alert rules are in warp `grafana/alerting/session-auth.yml` (unchecked acceptances and untagged mints) and `grafana/alerting/session-authority.yml` (the rest); §15's metrics table gives each metric's meaning.
 
 Legacy network JWTs remain a deliberate coverage limit. Upgrade derives a documented lineage ID, not a historical sign-in identity; old auth-code lineages may group. Original untagged tokens remain valid under their original compatibility rules and may derive the lineage again after its finite marker lifetime. Responses therefore say `legacy_coverage: partial`. Account credential rotation remains the account-wide fallback.
+
+### Auditing a window of unchecked acceptances
+
+The counter says how many credentials were accepted unchecked, not which. Since the owner's decision of 2026-12-14 ("Alert + sampled log"), each process also samples them into its log by credential (`session/unchecked_acceptance_log.go`):
+- **What is sampled:** a credential's first unchecked acceptance in each ten-minute window, and one unchecked acceptance in 100 besides.
+- **The bound:** per process, at most 10 firsts a second with a burst of 500, and 1 repeat a second with a burst of 50. A first over the bound is dropped, and the credential's next unchecked acceptance is a first again. The 30-second summary line counts what was sampled and dropped.
+- **The line:** `[session]unchecked acceptance sample at=<time> path=<path> credential=<client|session> reason=<first|sampled> client=<id> root=<id> session=<id> network=<id> issued=<time>`. `issued` is the credential's issue time, which decides whether a network-wide revocation covers it.
+- **Privacy:** the log scrubber writes every id as its keyed hash, `h:` and 12 hex digits, under the deployment's weekly period key, as on every log line. A line carries no token, address, place or traffic. Lines exist only while Redis fails to answer revocation checks, and Loki keeps them 7 days.
+
+To check the credentials revoked in a window against it, within those 7 days:
+1. Export the samples of each service in the window, for example `warpctl logs main connect --query='unchecked acceptance sample' --since=<start> --until=<end> --limit=20000 --utc > samples.log`. A query returns at most 20,000 lines, so page a busy window by time. Do the same for api, proxy and taskworker.
+2. List the revoked ids, one a line, each followed by its revocation time (RFC 3339): removed clients, root clients, revoked sessions, and networks signed out everywhere, reset or deleted.
+3. Where the services' vault is mounted, run `bringyourctl log unchecked-audit --revoked=revoked.txt --samples=samples.log`. It prints each sample that names a revoked id, as client, root, session or network, with a verdict:
+   - `after`: accepted at or after the revocation. A network's revocation counts only for a credential issued before it.
+   - `before`: accepted before the revocation.
+   - `issued-after`: a credential issued after its network's revocation.
+   - `unknown`: no revocation time was given.
+
+The samples are bounded, so a revoked id with no sample may still have been accepted.
 
 ## Executed verification
 

@@ -8,9 +8,11 @@
 // HostedRevocationCheckBudget on the hosted path), while the caller still
 // waits for its answer, the credential is accepted and the acceptance is
 // counted in
-// urnetwork_session_check_unavailable_total{path,credential}. No caller gets a
-// 503 for this reason: not the api's authentication, connect admission, a
-// lease recheck, the hosted parent authority or a mint's own check.
+// urnetwork_session_check_unavailable_total{path,credential}, and sampled per
+// credential in the process's log (owner decision 2026-12-14, "Alert +
+// sampled log"; unchecked_acceptance_log.go). No caller gets a 503 for this
+// reason: not the api's authentication, connect admission, a lease recheck,
+// the hosted parent authority or a mint's own check.
 //
 // What still refuses:
 //   - every check that needs no Redis: the signature and claims, the session
@@ -31,8 +33,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/urnetwork/glog"
 )
 
 // The longest one revocation check waits for Redis before it accepts the
@@ -185,14 +185,16 @@ func revocationCheckUnanswered(ctx context.Context, err error) bool {
 	return err != nil && ctx.Err() == nil
 }
 
-// Counts one credential accepted without its revocation check, and reports it
-// to the caller's report. The caller has made every other check first.
+// Counts one credential accepted without its revocation check, reports it to
+// the caller's report, and notes it in the process's log of unchecked
+// acceptances, which samples it per credential (unchecked_acceptance_log.go).
+// The caller has made every other check first.
 func noteUncheckedAcceptance(ctx context.Context, byJwt *ByJwt, path string) {
 	sessionCheckUnavailableCounter.WithLabelValues(path, revocationCheckCredential(byJwt)).Inc()
 	if report, ok := ctx.Value(revocationCheckReportKey{}).(*revocationCheckReport); ok {
 		report.unchecked.Store(true)
 	}
-	noteUncheckedAcceptanceLog(path)
+	uncheckedAcceptances.Load().note(time.Now(), path, byJwt)
 }
 
 // The answer to a record check Redis did not answer: the credential is
@@ -221,24 +223,4 @@ func checkSessionWithinBudget(ctx context.Context, byJwt *ByJwt, budget time.Dur
 		return true, nil
 	}
 	return false, err
-}
-
-// Process-wide summary of unchecked acceptances, logged at most once per
-// interval, so an outage does not log one line per request.
-const uncheckedAcceptanceLogInterval = 30 * time.Second
-
-var uncheckedAcceptanceLog struct {
-	lastUnixNano atomic.Int64
-	count        atomic.Int64
-}
-
-func noteUncheckedAcceptanceLog(path string) {
-	uncheckedAcceptanceLog.count.Add(1)
-	now := time.Now().UnixNano()
-	last := uncheckedAcceptanceLog.lastUnixNano.Load()
-	if now-last < int64(uncheckedAcceptanceLogInterval) || !uncheckedAcceptanceLog.lastUnixNano.CompareAndSwap(last, now) {
-		return
-	}
-	count := uncheckedAcceptanceLog.count.Swap(0)
-	glog.Warningf("[session]%d credentials accepted without their revocation check since the last report (last on %s): Redis did not answer within the check budget, %s (%s on the hosted path) (decision 3)\n", count, path, RevocationCheckBudget, HostedRevocationCheckBudget)
 }
