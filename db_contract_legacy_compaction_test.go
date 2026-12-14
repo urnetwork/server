@@ -134,7 +134,7 @@ func TestContractLegacyCompactionKeepsEveryKeptRow(t *testing.T) {
 		s1 := testContractDaySettings()
 		s1.MaxCompactRows = 20
 		s1Report := &ContractPartitionReport{Blocked: map[string]string{}, Kept: map[string]int64{}}
-		retireExpiredContractDays(WithContractHorizon(ctx, ContractDayRetentionFloor), cutoverDay.Add(ContractDayRetentionFloor+s1.RetireDelay), s1, time.Now().Add(time.Minute), s1Report)
+		retireExpiredContractDays(WithContractHorizon(ctx, ContractDayRetentionFloor), cutoverDay.Add(ContractDayRetentionFloor+s1.RetireDelay), s1, time.Now().Add(time.Minute), s1Report, nil)
 		for _, table := range ContractPartitionTables {
 			if reason := s1Report.Blocked[ContractLegacyPartitionName(table)]; !strings.Contains(reason, "more than 20 live rows") {
 				t.Fatalf("S1 did not keep %s whole past its bound: %q", ContractLegacyPartitionName(table), reason)
