@@ -269,7 +269,7 @@ func TestProviderIntentRecordKeepsLimitHolds(t *testing.T) {
 	state := &ProviderIntentState{
 		Status:      ProviderIntentStatusOverLimit,
 		AttemptTime: providerIntentTestStart,
-		CheckTime:   providerIntentTestStart.Add(ProviderIntentAttemptAllowance),
+		CheckTime:   providerIntentTestStart.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		LimitHolds:  providerIntentLimitHoldsTurnedAway(nil, providerIntentTestStart.Add(time.Hour)),
 	}
 	record := state.record()
@@ -312,7 +312,7 @@ func TestProviderIntentSlotDecisionsRecordLimitHolds(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: start,
-			CheckTime:   start.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   start.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, start)
 
 		// shadow: the decision is over the limit and the connection is let in
@@ -345,7 +345,7 @@ func TestProviderIntentSlotDecisionsRecordLimitHolds(t *testing.T) {
 		})
 
 		// the client's next attempt keeps the hold
-		attemptTime := start.Add(ProviderIntentAttemptAllowance)
+		attemptTime := start.Add(DefaultProviderIntentSettings().AttemptAllowance)
 		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, attemptTime)
 		connect.AssertEqual(t, result.AttemptStarted, true)
 		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
