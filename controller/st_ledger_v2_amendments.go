@@ -149,6 +149,11 @@ func stLedgerV2ReadAmendments(ctx context.Context, cfg *StConfig) (*stLedgerV2Am
 	}
 	// one source per deployment for the process's life
 	source := func() *amendment.Source {
+		if stLedgerV2ShadowOf(ctx) != nil {
+			// a shadow close stores no amendments file: its source is its own
+			// (st_ledger_v2_shadow_close.go)
+			return amendment.NewSource(stAmendmentUrl, cfg.ChainId, uint16(cfg.Netuid), signer, stLedgerV2ShadowAmendmentStore{inner: stAmendmentStorer(cfg)})
+		}
 		stDeploymentKeyAmendmentSourcesLock.Lock()
 		defer stDeploymentKeyAmendmentSourcesLock.Unlock()
 		key := cfg.DeploymentKey()
