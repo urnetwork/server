@@ -1,8 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The current direct ledger and settlement worker are unbound. This fixture
-// bridges the ordinary ledger hold and accounting operations, and emulates only
-// the missing post-admission decisions with the real provider adapter's usage.
+// The fixture controls budget lines and receipt delivery. The broker and the
+// scripted deliveries share the direct ledger and its mismatch records.
 
 package sidecare2e
 
@@ -25,19 +24,23 @@ import (
 // The direct fixture's service-side state. The balance, operations, budgets,
 // charges and lot draws remain in the real ledger.
 type directFixtureLedger struct {
+	// The broker uses the real SettleDirect, FlagMismatch and DirectAllowed.
+	computeservice.ComputeDirectSettleLedger
 	world *computeLedgerWorld
 
 	stateLock   sync.Mutex
 	networks    map[sidecar.Id]bool
 	budgetLines map[sidecar.Id][]*computemodel.ComputeBudgetLine
 	holds       map[sidecar.Id]computeservice.ComputeDirectHoldRequest
-	mismatches  map[sidecar.Id]map[sidecar.Id]bool
 }
 
 func newDirectFixtureLedger(world *computeLedgerWorld) *directFixtureLedger {
 	return &directFixtureLedger{
-		world: world, networks: map[sidecar.Id]bool{}, budgetLines: map[sidecar.Id][]*computemodel.ComputeBudgetLine{},
-		holds: map[sidecar.Id]computeservice.ComputeDirectHoldRequest{}, mismatches: map[sidecar.Id]map[sidecar.Id]bool{},
+		ComputeDirectSettleLedger: computeservice.NewComputeDirectLedger(world.env, world.settings),
+		world:                     world,
+		networks:                  map[sidecar.Id]bool{},
+		budgetLines:               map[sidecar.Id][]*computemodel.ComputeBudgetLine{},
+		holds:                     map[sidecar.Id]computeservice.ComputeDirectHoldRequest{},
 	}
 }
 
@@ -80,8 +83,8 @@ func (self *directFixtureLedger) budgets(ctx context.Context, subjects *computel
 	return self.world.inferenceBudgets(ctx, subjects)
 }
 
-// Takes an ordinary inference hold on the private ledger. The registered
-// authorization handler still calculates and passes the direct reservation.
+// Hold the declared price and reserve against the costliest model, using
+// the fixture's budget lines. Settlement must use this same direct path.
 func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservice.ComputeDirectHoldRequest) (*computeservice.ComputeDirectHoldAnswer, error) {
 	if request.CostliestNanoUsd < request.HoldNanoUsd {
 		return nil, errors.New("direct fixture got a reservation below the declared hold")
@@ -97,7 +100,7 @@ func (self *directFixtureLedger) Hold(ctx context.Context, request *computeservi
 		NetworkId: request.NetworkId, SubjectRef: request.RequestId, SidecarId: request.SidecarId,
 		AgentId: request.AgentId, MemberId: request.MemberId, CatalogId: &request.CatalogId, CatalogVersion: &request.CatalogVersion,
 		Provider: int16(request.Provider), PriceRead: &request.PriceRead, HoldNanoUsd: request.HoldNanoUsd,
-		ReserveNanoUsd: request.HoldNanoUsd, Kind: computemodel.ComputeChargeKindInference, Path: computemodel.ComputeHoldPathTee,
+		ReserveNanoUsd: request.CostliestNanoUsd, Kind: computemodel.ComputeChargeKindInference, Path: computemodel.ComputeHoldPathDirect,
 		Lines: lines, Budgets: self.budgets,
 	})
 	if err != nil {
@@ -130,26 +133,26 @@ func (self *directFixtureLedger) hold(opKey sidecar.Id) (computeservice.ComputeD
 	return hold, ok
 }
 
-// Models the unfinished direct-only mismatch flag. A repeated receipt for
-// the same operation still leaves one flag.
-func (self *directFixtureLedger) noteMismatch(networkId sidecar.Id, opKey sidecar.Id) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.mismatches[networkId] == nil {
-		self.mismatches[networkId] = map[sidecar.Id]bool{}
-	}
-	self.mismatches[networkId][opKey] = true
-}
-
+// Count the ledger's rows so replaying a receipt must leave one flag.
 func (self *directFixtureLedger) mismatchCount(networkId sidecar.Id) int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return len(self.mismatches[networkId])
+	self.world.t.Helper()
+	rows, err := computemodel.ComputeDirectMismatchesOf(self.world.env, self.world.t.Context(), networkId)
+	if err != nil {
+		self.world.t.Fatal(err)
+	}
+	return len(rows)
 }
 
-// Applies the fixture mismatch admission decision after the normal guard.
+// Preserve the fixture's refusal reason while using the ledger's review and window rules.
 func (self *directFixtureLedger) checkMismatch(request *computeservice.ComputeRequest) *computeservice.ComputeRefusal {
-	if request.Route().Name == computeservice.ComputeRouteInferAuthorize && self.mismatchCount(request.Caller.NetworkId) >= 2 {
+	if request.Route().Name != computeservice.ComputeRouteInferAuthorize {
+		return nil
+	}
+	allowed, err := self.DirectAllowed(request.Ctx, request.Caller.NetworkId)
+	if err != nil {
+		return computeservice.NewComputeRefusal(computeservice.ComputeRefusalUnavailable)
+	}
+	if !allowed {
 		return &computeservice.ComputeRefusal{Code: computeservice.ComputeRefusalModelRefused, Reason: "direct_mismatch"}
 	}
 	return nil
@@ -162,10 +165,12 @@ type directFixtureEvents struct {
 	reports   []*sidecar.InferDirectReceiptReport
 }
 
-func (self *directFixtureEvents) Keep(_ context.Context, call *sidecar.InferDirectCall) {
+// The test delivers the captured call later, so there is no synchronous charge.
+func (self *directFixtureEvents) Keep(_ context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.calls = append(self.calls, call)
+	return nil
 }
 
 func (self *directFixtureEvents) ReportReceipt(_ context.Context, report *sidecar.InferDirectReceiptReport) {
@@ -196,7 +201,7 @@ func (self *directComputeWorld) directUsage(ctx context.Context, call *sidecar.I
 	return self.directAdapter(ctx).DirectUsage(ctx, []byte(strconv.FormatInt(call.Nonce, 10)), nil)
 }
 
-// Runs the missing receipt settlement handoff against the real verifier and
+// Runs the scripted receipt settlement handoff against the real verifier and
 // accounting. The caller checks the ledger independently of this answer.
 func (self *directComputeWorld) settleReceipt(ctx context.Context, call *sidecar.InferDirectCall) *computeledger.ComputeSettleAnswer {
 	self.t.Helper()
@@ -231,7 +236,7 @@ func (self *directComputeWorld) settleDirectUsage(ctx context.Context, call *sid
 	amount = max(amount, receiptMicroUsd*1000)
 	self.computeLedgerWorld.clock.AdvanceTo(op.StartTime)
 	settlement, err := computeledger.ComputeSettle(self.env, ctx, self.computeLedgerWorld.settings, &computeledger.ComputeSettleRequest{
-		NetworkId: hold.NetworkId, OpKey: call.OpKey, Path: computemodel.ComputeHoldPathTee, Budgets: self.ledger.budgets,
+		NetworkId: hold.NetworkId, OpKey: call.OpKey, Path: computemodel.ComputeHoldPathDirect, Budgets: self.ledger.budgets,
 		Outcome: &computeledger.ComputeOutcome{
 			Units: computemodel.ComputeUnits{
 				InputTokens: int64(usage.InputTokens), OutputTokens: int64(usage.OutputTokens),
@@ -243,8 +248,16 @@ func (self *directComputeWorld) settleDirectUsage(ctx context.Context, call *sid
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	if !strings.HasSuffix(hold.CatalogId, "-"+usage.ModelId) {
-		self.ledger.noteMismatch(hold.NetworkId, call.OpKey)
+	// The synthetic catalog has two models, with no aliases.
+	declared := strings.TrimPrefix(hold.CatalogId, string(computeservice.ComputeProviderIdEngy)+"-")
+	served := computeledger.ComputeDirectJudge(usage.ModelId, []string{declared}, []string{directFixtureModelPart, directFixtureOther})
+	if settlement.State == computeledger.ComputeSettleSettled && served == computeledger.ComputeDirectServedMismatch {
+		if err := self.ledger.FlagMismatch(ctx, &computeservice.ComputeDirectMismatch{
+			NetworkId: hold.NetworkId, OpKey: call.OpKey, Provider: hold.Provider,
+			CatalogId: hold.CatalogId, ServedModelId: usage.ModelId, Time: settlement.Outcome.SettleTime,
+		}); err != nil {
+			self.t.Fatal(err)
+		}
 	}
 	if err := self.dropFlightHash(ctx, call.Nonce); err != nil {
 		self.t.Fatal(err)
