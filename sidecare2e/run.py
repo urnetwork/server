@@ -1,39 +1,96 @@
 """Execute the private integration leg after sidecar-e2e.sh attests the stores."""
 
+import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+from typing import NamedTuple
 
 
-def test_selection(mode):
-    inventory = Path(__file__).with_name("scheduled-tests.txt")
+SCHEDULED_TESTS = Path(__file__).with_name("scheduled-tests.txt")
+USER_TESTS = Path(__file__).with_name("user-tests.tsv")
+USER_BUILD_TAGS = ("sidecar_pending", "sidecar_e2e", "sidecar_localstack", "sidecar_testhooks")
+SEED_LIMIT = 2 ** 64
+
+
+class UserTest(NamedTuple):
+    case: str
+    name: str
+    priority: str
+    smoke: str
+    stack: list[str]
+    live: str
+
+
+def user_inventory(path):
+    tests = {}
+    case_ids = set()
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 6:
+            raise ValueError(f"invalid user test row {line_number}")
+        case, name, priority, smoke, stack, live = fields
+        variants = stack.split(",")
+        if (not re.fullmatch(r"[A-Z]+-[1-9][0-9]*", case) or
+                not re.fullmatch(r"TestE2eUser[A-Z][A-Za-z0-9]*", name) or
+                priority not in {"P0", "P1", "P2"} or smoke not in ["-", *variants] or
+                len(variants) != len(set(variants)) or
+                any(not re.fullmatch(r"[a-z][a-z0-9-]*", variant) for variant in variants) or
+                not live or case in case_ids or name in tests):
+            raise ValueError(f"invalid or duplicate user test row {line_number}")
+        case_ids.add(case)
+        tests[name] = UserTest(case, name, priority, smoke, variants, live)
+    return tests
+
+
+def test_selection(mode, users):
     selection = {}
-    for line_number, line in enumerate(inventory.read_text(encoding="utf-8").splitlines(), 1):
+    qualified = {}
+    for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
             continue
-        if len(fields) < 3:
+        if len(fields) < 5:
             raise ValueError(f"incomplete test inventory row {line_number}")
-        cadence, package, *tests = fields
-        if (cadence not in {"nightly", "full"} or
-                not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
+        cadence, leg, variant, package, *tests = fields
+        extra_tags = ()
+        if cadence == "user" and tests[-1].startswith("tags="):
+            extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
+            if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
+                    any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) or tag in USER_BUILD_TAGS
+                        for tag in extra_tags)):
+                raise ValueError(f"invalid user build tags at row {line_number}")
+        if (leg != "stack" or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")
-        if cadence == "nightly" or mode == "full":
+        if cadence == "user":
+            for test in tests:
+                key = (test, variant)
+                if (package != "sidecare2e" or test not in users or
+                        variant not in users[test].stack or key in qualified):
+                    raise ValueError(f"invalid or duplicate user qualifier at row {line_number}: {test} {variant}")
+                qualified[key] = extra_tags
+            continue
+        if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
+            raise ValueError(f"invalid test inventory row {line_number}")
+        if (cadence == "nightly" and mode == "nightly") or mode == "full":
             names = selection.setdefault(package, [])
             for test in tests:
                 if test in names:
                     raise ValueError(f"duplicate test inventory entry {package} {test}")
                 names.append(test)
-    if "sidecare2e" not in selection or len(selection) < 2:
+    if mode != "smoke" and ("sidecare2e" not in selection or len(selection) < 2):
         raise ValueError("the inventory requires E2E and Server package tests")
-    return selection
+    return selection, qualified
 
 
 def local_module(go):
@@ -94,11 +151,19 @@ def source_revisions(checkouts):
     return revisions
 
 
-def verify_events(log, package, required):
+def unique_json_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def verify_events(log, package, required, qualification=None):
     counts = defaultdict(Counter, {None: Counter()})
     for name in required:
         counts[name] = Counter()
     problems = []
+    qualifications = []
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -110,17 +175,45 @@ def verify_events(log, package, required):
                 problems.append(f"invalid go test event at line {line_number}")
                 continue
             action = event["Action"]
+            if action == "output" and qualification is not None:
+                output = event.get("Output", "")
+                marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
+                          if isinstance(output, str) else None)
+                if marker:
+                    try:
+                        observed = json.loads(marker[1] or "", object_pairs_hook=unique_json_object)
+                    except ValueError:
+                        observed = None
+                    name = event.get("Test")
+                    matches = isinstance(observed, dict) and all(
+                        observed.get(key) == value for key, value in qualification.items())
+                    if matches:
+                        faults = observed.get("faults")
+                        matches = (type(observed.get("chaos")) is bool and type(faults) is int and
+                                   (faults > 0 if qualification["chaos"] else faults == 0))
+                    if (event.get("Package") != package or name != required[0] or
+                            counts[None] != Counter(start=1) or counts[required[0]] != Counter(run=1) or
+                            not matches):
+                        problems.append(f"invalid user variant qualification at line {line_number}")
+                    else:
+                        qualifications.append(observed)
             if action not in {"start", "run", "pass", "fail", "skip"}:
                 continue
             name = event.get("Test")
             if event.get("Package") != package or (name is not None and not isinstance(name, str)):
                 problems.append(f"unexpected package or test at line {line_number}")
                 continue
+            if qualifications and name and name.startswith(required[0] + "/"):
+                problems.append(f"{name} {action} after user variant qualification at line {line_number}")
             label = name or package
             start = "start" if name is None else "run"
             previous = counts[name]
             if name is not None and counts[None] != Counter(start=1):
                 problems.append(f"{label} {action} outside the package run at line {line_number}")
+            if name is not None and "/" in name:
+                parent = name.rsplit("/", 1)[0]
+                if counts[parent] != Counter(run=1):
+                    problems.append(f"{label} {action} outside the parent test run at line {line_number}")
             if action == start:
                 ordered = not previous
             else:
@@ -137,74 +230,209 @@ def verify_events(log, package, required):
             problems.append(f"{label} was not selected")
         if outcomes != Counter({start: 1, "pass": 1}):
             problems.append(f"{label} events {dict(outcomes)}; expected one {start} and one pass")
-    return counts.pop(None), counts, problems
+    if qualification is not None and len(qualifications) != 1:
+        problems.append(f"expected one matching user variant qualification, got {len(qualifications)}")
+    observed = qualifications[0] if qualifications and not problems else None
+    return counts.pop(None), counts, problems, observed
 
 
-def build_plan(mode, go, module, selection):
+def package_phase(go, module, package, tests, tags, minutes, log_prefix):
+    args = [go, "test", "-json", "-count=1", "-p=1", "-parallel=1", "-tags", tags,
+            "-timeout", f"{minutes}m", "-run", "^(" + "|".join(tests) + ")$", "./" + package]
+    return {"package": module + "/" + package, "required": tests, "minutes": minutes,
+            "log_prefix": log_prefix, "command": args}
+
+
+def package_plan(mode, go, module, selection, seed):
     plan = []
     for package, tests in selection.items():
         tags = "sidecar_pending"
-        timeout = "10m"
+        minutes = 10
         if package == "sidecare2e":
             tags += ",sidecar_e2e,sidecar_localstack"
-            timeout = "30m" if mode == "nightly" else "2h"
-        args = [go, "test", "-json", "-count=1", "-p=1", "-parallel=1", "-tags", tags,
-                "-timeout", timeout, "-run", "^(" + "|".join(tests) + ")$", "./" + package]
-        plan.append({"package": module + "/" + package, "required": tests,
-                     "log_prefix": package.replace("/", "."), "command": args})
+            minutes = 30 if mode == "nightly" else 120
+        phase = package_phase(go, module, package, tests, tags, minutes, package.replace("/", "."))
+        phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
+        plan.append(phase)
     return plan
+
+
+def user_plan(options, go, module, users, qualified, base_seed):
+    plan = []
+    leg = options.leg or "stack"
+    explicit = options.mode == "smoke" or any((options.leg, options.test, options.variant))
+    chaos = options.mode == "full" and leg == "stack"
+    seeds = [(base_seed + offset) % SEED_LIMIT for offset in range(3 if chaos else 1)]
+    for test in sorted(users.values(), key=lambda test: test.priority):
+        if options.test and options.test not in (test.case, test.name):
+            continue
+        variants = test.stack
+        if leg == "live":
+            variants = [] if test.live == "-" else [test.live]
+        if options.mode == "smoke":
+            variants = [] if test.smoke == "-" else [test.smoke]
+        for variant in variants:
+            if options.variant and variant != options.variant:
+                continue
+            qualifier = (test.name, variant)
+            available = leg == "stack" and qualifier in qualified
+            minutes = 5 if test.priority == "P0" else 10
+            for seed in seeds:
+                phase = {"package": module + "/sidecare2e", "required": [test.name], "minutes": minutes,
+                         "case": test.case, "leg": leg, "variant": variant, "seed": str(seed), "chaos": chaos,
+                         "required_for_exit": available or explicit}
+                if available:
+                    prefix = f"user.{test.name}.{variant}.{seed}"
+                    tags = ",".join((*USER_BUILD_TAGS, *qualified[qualifier]))
+                    phase.update(package_phase(go, module, "sidecare2e", [test.name], tags, minutes, prefix))
+                    phase["environment"] = {"SIDECAR_E2E_LEG": leg, "SIDECAR_E2E_VARIANT": variant,
+                                            "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if chaos else "0"}
+                else:
+                    phase["unavailable"] = ("requires the live runner" if leg == "live" else
+                                            "stack variant has not qualified for the schedule")
+                plan.append(phase)
+    return plan
+
+
+def shard_plan(plan, shard):
+    index, count = shard
+    if count == 1 or not plan or index > len(plan):
+        return plan if index == 1 else []
+    loads = [0] * min(count, len(plan))
+    selected = []
+    # Distribute the longest phases first and preserve execution order within a shard.
+    for position in sorted(range(len(plan)), key=lambda position: -plan[position]["minutes"]):
+        slot = min(range(len(loads)), key=loads.__getitem__)
+        loads[slot] += plan[position]["minutes"]
+        if slot == index - 1:
+            selected.append(position)
+    return [plan[position] for position in sorted(selected)]
 
 
 def run_package(run_dir, phase):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
+    env = {**os.environ, **phase.get("environment", {})}
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
-        result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False)
+        result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
     package = phase["package"]
-    package_events, tests, problems = verify_events(log, package, phase["required"])
+    qualification = None
+    if "case" in phase:
+        qualification = {key: phase[key] for key in ("case", "leg", "variant", "seed", "chaos")}
+    package_events, tests, problems, observed = verify_events(log, package, phase["required"], qualification)
     if result.returncode:
         problems.append(f"go test exited {result.returncode}")
+    status = "fail" if problems else "pass"
+    if not result.returncode and (any(events["skip"] for events in tests.values()) or
+                                  any(not tests[name] for name in phase["required"])):
+        status = "not run"
     # Persist empty event counts for a required test that never started.
-    return {"package": package, "go_exit": result.returncode, "package_events": package_events,
-            "tests": tests, "problems": problems}
+    outcome = {"package": package, "status": status, "go_exit": result.returncode, "package_events": package_events,
+               "tests": tests, "problems": problems}
+    if status == "pass" and observed is not None:
+        outcome["qualification"] = {key: observed[key] for key in (*qualification, "faults")}
+    return outcome
 
 
-def main(mode, run_dir):
-    if mode not in {"nightly", "full"} or not os.environ.get("WARP_TEST_ENV_ATTESTED_ADDRS"):
+def shard_value(value):
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", value)
+    if match:
+        index, count = map(int, match.groups())
+        if index <= count:
+            return index, count
+    raise argparse.ArgumentTypeError("expected i/n with 1 <= i <= n")
+
+
+def seed_value(value):
+    if re.fullmatch(r"[0-9]{1,20}", value) and int(value) < SEED_LIMIT:
+        return int(value)
+    raise argparse.ArgumentTypeError("expected an unsigned 64-bit decimal seed")
+
+
+def options_from_cli():
+    parser = argparse.ArgumentParser(
+        prog="sidecar-e2e.sh",
+        usage="%(prog)s {smoke,nightly,full} private-environment.sh log-directory [options]",
+    )
+    parser.add_argument("mode", choices=("smoke", "nightly", "full"))
+    parser.add_argument("run_dir", type=Path, metavar="log-directory")
+    parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
+    parser.add_argument("--shard", type=shard_value, default=(1, 1), metavar="i/n")
+    parser.add_argument("--test", help="a user case ID or its exact Go test name")
+    parser.add_argument("--variant", help="one variant of the selected user leg")
+    parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
+    options = parser.parse_args()
+    if options.mode == "smoke" and options.leg == "live":
+        parser.error("smoke runs on the stack leg")
+    return options
+
+
+def main(options):
+    if not os.environ.get("WARP_TEST_ENV_ATTESTED_ADDRS"):
         raise ValueError("run through sidecar-e2e.sh with an attested private stack")
-    selection = test_selection(mode)
+    users = user_inventory(USER_TESTS)
+    selection, qualified = test_selection(options.mode, users)
     go = os.environ.get("GO") or "go"
     module, checkouts = local_module(go)
-    plan = build_plan(mode, go, module, selection)
-    runner_files = [Path("sidecar-e2e.sh"), Path(__file__), Path(__file__).with_name("scheduled-tests.txt")]
+    seed = options.seed if options.seed is not None else secrets.randbits(64)
+    plan = []
+    if not (options.leg or options.test or options.variant):
+        plan = package_plan(options.mode, go, module, selection, seed)
+    plan += user_plan(options, go, module, users, qualified, seed)
+    plan = shard_plan(plan, options.shard)
+    if not plan:
+        raise ValueError("the selected shard has no tests")
+    run_dir = options.run_dir
+    sources = source_revisions(checkouts)
+    runner_files = [Path("sidecar-e2e.sh"), Path(__file__), SCHEDULED_TESTS, USER_TESTS]
     runner_hashes = {os.path.relpath(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in runner_files}
     receipt = {
-        "mode": mode,
+        "mode": options.mode,
+        "leg": options.leg or "stack",
+        "shard": "{}/{}".format(*options.shard),
+        "seed": str(seed),
         "go_version": subprocess.check_output([go, "version"], text=True).strip(),
         "go_flags": os.environ["GOFLAGS"],
         "go_work": os.environ["GOWORK"],
-        "sources": source_revisions(checkouts),
+        "sources": sources,
         "runner_sha256": runner_hashes,
+        "unavailable_phases": sum("unavailable" in phase for phase in plan),
         "phases": plan,
     }
     (run_dir / "plan.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    failures = 0
+    statuses = Counter()
+    blocked = 0
     with (run_dir / "results.jsonl").open("w", encoding="utf-8") as results:
         for phase in plan:
-            print(f"Running {phase['package']}", flush=True)
-            outcome = run_package(run_dir, phase)
+            label = phase["package"]
+            if "case" in phase:
+                label = f"{phase['case']} {phase['variant']} seed {phase['seed']}"
+            if "unavailable" in phase:
+                outcome = {"package": phase["package"], "status": "not run", "problems": [phase["unavailable"]]}
+            else:
+                print(f"Running {label}", flush=True)
+                outcome = run_package(run_dir, phase)
+            outcome["required"] = phase["required"]
+            outcome["required_for_exit"] = phase.get("required_for_exit", True)
+            outcome["leg"] = phase.get("leg", "stack")
+            outcome["sources"] = sources
+            if "case" in phase:
+                for key in ("case", "variant", "seed", "chaos"):
+                    outcome[key] = phase[key]
             results.write(json.dumps(outcome) + "\n")
             results.flush()
-            if outcome["problems"]:
-                failures += 1
+            statuses[outcome["status"]] += 1
+            if outcome["required_for_exit"] and outcome["status"] != "pass":
+                blocked += 1
+            if "unavailable" not in phase:
                 for issue in outcome["problems"]:
-                    print(f"{phase['package']}: {issue}", flush=True)
-        print(f"{len(plan) - failures}/{len(plan)} packages passed their selected tests")
-    return int(failures != 0)
+                    print(f"{label}: {issue}", flush=True)
+        print(f"{statuses['pass']} phases passed, {statuses['fail']} failed, {statuses['not run']} not run")
+    return int(blocked != 0)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1], Path(sys.argv[2])))
+        sys.exit(main(options_from_cli()))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"sidecar-e2e: {error}")

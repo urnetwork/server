@@ -41,9 +41,8 @@ func sidecarPendingGroups() []struct {
 	}
 }
 
-// The pending groups end the slice in order, each marker last in its group, so
-// main's migrations keep their positions below them, and each marker reports its
-// group linked at the version its position gives.
+// The pending groups and append-only follow-ups end the slice in order. Each
+// group marker reports the version it occupies immediately after its group.
 func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	pending := sidecarPendingMigrations()
 	head := len(migrations) - len(pending)
@@ -74,6 +73,17 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 			t.Fatalf("%s's marker is at version %d, not %d", group.name, got, head+offset)
 		}
 	}
+	for _, migration := range slices.Concat(sidecarComputeProjectionRecoveryMigrations(), sidecarAbuseFlaggerAttributionMigrations()) {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the pending follow-up: %v", head+offset, err)
+		}
+		offset += 1
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -81,6 +91,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMg0Linked, SidecarMg1Linked, SidecarMg2Linked, SidecarMg5Linked,
 		SidecarMg6Linked, SidecarMg7Linked, SidecarMg8Linked, SidecarMg9Linked,
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
+		SidecarAbuseFlaggerAttributionLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -101,6 +112,96 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 			t.Error(finding)
 		}
 	}
+	for _, finding := range sidecarGroupFindings("compute projection recovery", sidecarComputeProjectionRecoveryMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("abuse flagger attribution", sidecarAbuseFlaggerAttributionMigrations()) {
+		t.Error(finding)
+	}
+}
+
+func TestAbuseFlaggerAttributionMigrationPreservesLegacyActions(t *testing.T) {
+	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		previous := CodeMigrationVersion(sidecarAbuseFlaggerAttributionMigrationId) - len(sidecarAbuseFlaggerAttributionMigrations())
+		ApplyDbMigrationsUpTo(ctx, previous)
+		insertLegacy := func() Id {
+			actionId := NewId()
+			MaintenanceDb(ctx, func(conn PgConn) {
+				RaisePgResult(conn.Exec(ctx, `
+					INSERT INTO abuse_action (action_id, case_id, category, kind, target, by_machine, review_state, create_time)
+					VALUES ($1, $2, 'phishing', 'host_kill', 'page.fixture.example', true, 'pending', now())
+				`, actionId, NewId()))
+			}, OptReadWrite())
+			return actionId
+		}
+		before := insertLegacy()
+		ApplyDbMigrations(ctx)
+		if got := DbVersion(ctx); got != MigrationCount() {
+			t.Fatalf("migration version = %d, want %d", got, MigrationCount())
+		}
+		after := insertLegacy()
+		MaintenanceDb(ctx, func(conn PgConn) {
+			var count int
+			Raise(conn.QueryRow(ctx, `
+				SELECT COUNT(*) FROM abuse_action
+				WHERE action_id = ANY($1::uuid[]) AND kind = 'host_kill' AND flagger_id IS NULL
+			`, []Id{before, after}).Scan(&count))
+			if count != 2 {
+				t.Errorf("old writers before and after migration left %d legacy host kills, want 2", count)
+			}
+		})
+	})
+}
+
+// Migrate a database with operations already written by the preceding release. Legacy writes after the upgrade
+// leave the acknowledgement unset, and an old state-based reader still sees the same terminal operation states.
+func TestComputeProjectionRecoveryMigrationPreservesLegacyOperations(t *testing.T) {
+	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		previous := CodeMigrationVersion(sidecarMgC3MigrationId)
+		ApplyDbMigrationsUpTo(ctx, previous)
+		if got := DbVersion(ctx); got != previous {
+			t.Fatalf("legacy migration version = %d, want %d", got, previous)
+		}
+		networkId := NewId()
+		insertLegacy := func(state int16) Id {
+			opKey := NewId()
+			MaintenanceDb(ctx, func(conn PgConn) {
+				RaisePgResult(conn.Exec(ctx, `
+					INSERT INTO compute_op (op_key, network_id, shard, state, kind, subject_ref, sidecar_id, provider,
+						hold_nano_usd, reserve_nano_usd, start_time)
+					VALUES ($1, $2, 0, $3, 6, $4, $5, 8, 0, 0, now())
+				`, opKey, networkId, state, NewId(), NewId()))
+			}, OptReadWrite())
+			return opKey
+		}
+		applied := insertLegacy(3)
+		voided := insertLegacy(4)
+		ApplyDbMigrations(ctx)
+		if got := DbVersion(ctx); got != MigrationCount() {
+			t.Fatalf("recovery migration version = %d, want %d", got, MigrationCount())
+		}
+		legacyAfter := insertLegacy(4)
+		MaintenanceDb(ctx, func(conn PgConn) {
+			for _, opKey := range []Id{applied, voided, legacyAfter} {
+				var pending bool
+				Raise(conn.QueryRow(ctx, `SELECT projection_dropped IS NULL FROM compute_op WHERE op_key = $1`, opKey).Scan(&pending))
+				if !pending {
+					t.Errorf("legacy operation %s lacks pending projection recovery", opKey)
+				}
+			}
+			RaisePgResult(conn.Exec(ctx, `UPDATE compute_op SET projection_dropped = true WHERE network_id = $1`, networkId))
+			var appliedCount, voidCount int
+			Raise(conn.QueryRow(ctx, `
+				SELECT count(*) FILTER (WHERE state = 3), count(*) FILTER (WHERE state = 4)
+				FROM compute_op WHERE network_id = $1
+			`, networkId).Scan(&appliedCount, &voidCount))
+			if appliedCount != 1 || voidCount != 2 {
+				t.Errorf("legacy reader found %d applied and %d void operations", appliedCount, voidCount)
+			}
+		}, OptReadWrite())
+	})
 }
 
 // A database that applies every pending group reaches the binary's head, with

@@ -17,6 +17,9 @@ import (
 // against their configured publisher and audience.
 func Testing_UseComputePlayFixture(t testing.TB, publisherUrl string, tokenInfoUrl string, packageName string, token string) func() {
 	t.Helper()
+	if !testing.Testing() {
+		panic("the synthetic Play adapter requires a test binary")
+	}
 	parseLoopback := func(raw string) *url.URL {
 		target, err := url.Parse(raw)
 		if err != nil {

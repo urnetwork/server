@@ -34,10 +34,12 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -216,6 +218,39 @@ func (self *ComputePlayStore) ComputePlayConsume(ctx context.Context, productId 
 	return nil
 }
 
+// A second consumer can get a purchase-state error after the first consumes
+// the order. Confirm the committed order's state with Play before accepting
+// that result. Preserve the original consume error if the check fails.
+func (self *ComputePlayStore) consumeCommittedProduct(ctx context.Context, productId string, purchaseToken string, orderId string) error {
+	err := self.ComputePlayConsume(ctx, productId, purchaseToken)
+	var status *server.HttpStatusError
+	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
+		return err
+	}
+	var failure struct {
+		Error struct {
+			Code   int
+			Status string
+			Errors []struct{ Reason string }
+		}
+	}
+	if json.Unmarshal([]byte(status.ResponseBody), &failure) != nil || failure.Error.Code != http.StatusBadRequest {
+		return err
+	}
+	if failure.Error.Status != "FAILED_PRECONDITION" && !slices.ContainsFunc(failure.Error.Errors, func(detail struct{ Reason string }) bool {
+		return detail.Reason == "invalidPurchaseState"
+	}) {
+		return err
+	}
+	current, lookupErr := self.product(ctx, productId, purchaseToken)
+	if lookupErr == nil && current != nil && current.OrderId == orderId &&
+		current.PurchaseState != nil && *current.PurchaseState == computePlayPurchased &&
+		current.ConsumptionState != nil && *current.ConsumptionState == computePlayConsumed {
+		return nil
+	}
+	return err
+}
+
 // Acknowledges a subscription's purchase, unless Play holds it acknowledged.
 func (self *ComputePlayStore) acknowledge(ctx context.Context, productId string, purchaseToken string, sub *computePlaySubscription) error {
 	if sub.AcknowledgementState == computePlayAcknowledged {
@@ -362,7 +397,7 @@ func (self *ComputePlayStore) consumable(ctx context.Context, product *sidecar.C
 	}
 	// the credit committed: only now is the purchase consumed
 	if purchase.ConsumptionState == nil || *purchase.ConsumptionState != computePlayConsumed {
-		if err := self.ComputePlayConsume(ctx, product.ProductId, purchaseToken); err != nil {
+		if err := self.consumeCommittedProduct(ctx, product.ProductId, purchaseToken, purchase.OrderId); err != nil {
 			return nil, err
 		}
 	}

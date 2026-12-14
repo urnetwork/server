@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "user_root": "storage.example",
+  "hosts": [
+    {
+      "host": "api.store-five.example",
+      "tcp": 10443,
+      "need": "required: enrollment, /sidecar, /acl, /tls, /mail, long-poll",
+      "service": "api",
+      "requirement": "required"
+    },
+    {
+      "host": "auth.store-five.example",
+      "tcp": 10443,
+      "need": "required: login, token exchange",
+      "service": "auth",
+      "requirement": "required"
+    },
+    {
+      "host": "evs.store-five.example",
+      "tcp": 10443,
+      "need": "required: storage",
+      "service": "evs",
+      "requirement": "required"
+    },
+    {
+      "host": "gkm.store-five.example",
+      "tcp": 10443,
+      "need": "required: MLS",
+      "service": "gkm",
+      "requirement": "required"
+    },
+    {
+      "host": "connect.store-five.example",
+      "tcp": 10443,
+      "need": "rungs 1-2: RPC, streams, sockets, mail, bridge; UDP 443 (H3) optional",
+      "service": "platform",
+      "requirement": "streams"
+    },
+    {
+      "host": "sockets.store-five.example",
+      "tcp": 10443,
+      "need": "with sockets",
+      "service": "sockets",
+      "requirement": "sockets"
+    },
+    {
+      "host": "dns.store-five.example",
+      "tcp": 10443,
+      "need": "with records or TLSA",
+      "service": "dns",
+      "requirement": "dns"
+    },
+    {
+      "host": "compute.store-five.example",
+      "tcp": 10443,
+      "need": "with remote models, enclaves and web searches",
+      "service": "compute",
+      "requirement": "compute"
+    },
+    {
+      "host": "api-certspotter-com.store-five.example",
+      "tcp": 10443,
+      "need": "with tls: the CT watch",
+      "requirement": "tls"
+    },
+    {
+      "host": "crt-sh.store-five.example",
+      "tcp": 10443,
+      "need": "with tls: the CT watch",
+      "requirement": "tls"
+    },
+    {
+      "host": "ur-io.store-five.example",
+      "tcp": 10443,
+      "need": "optional: install.sh, the release key, this list",
+      "service": "smtp-proof-keys",
+      "requirement": "optional"
+    }
+  ]
+}
