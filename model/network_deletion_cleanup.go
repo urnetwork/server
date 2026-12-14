@@ -1544,6 +1544,20 @@ type DeletedNetworkData struct {
 	TimedOutCounts map[string]int
 }
 
+// How a count says that its key is in the set a subquery reads: the
+// networks' clients, extenders or devices.
+type deletedNetworkKeySet func(column string, keySql string) string
+
+// The key set as an array, = ANY(ARRAY(...)). The array is a parameter of the
+// count, so the planner reads the counted table through the key's index. As
+// IN (...), the planner, which took a network for about 16,000 clients (on
+// Main its n_distinct of network_client.network_id is a sample's), hashed the
+// set and read the whole table, or the whole of its primary key, for every
+// network set: provide_key's 331 GB among them (EXPLAIN on Main, 2026-12-14).
+func deletedNetworkKeyArray(column string, keySql string) string {
+	return fmt.Sprintf("%s = ANY(ARRAY(%s))", column, keySql)
+}
+
 // A statement that ran past its statement_timeout. A cancel by an operator
 // (pg_cancel_backend) is not one: it ends the count with an error.
 func isPgStatementTimeout(err error) bool {
@@ -1559,12 +1573,26 @@ func isPgStatementTimeout(err error) bool {
 // networks' rows name (deletedNetworkUserIds). With CountStatementTimeout set,
 // each count runs under its own savepoint and statement timeout, and a count
 // past it is reported in TimedOutCounts instead of holding the transaction.
+// The client-, extender- and device-keyed counts take their key sets as arrays
+// (deletedNetworkKeyArray), so each reads its table through the key's index.
 func CountDeletedNetworkData(
 	ctx context.Context,
 	networkIds []server.Id,
 	userIds []server.Id,
 	now time.Time,
 	settings *DeletedNetworkCleanupSettings,
+) *DeletedNetworkData {
+	return countDeletedNetworkData(ctx, networkIds, userIds, now, settings, deletedNetworkKeyArray)
+}
+
+// CountDeletedNetworkData with the form of its key sets.
+func countDeletedNetworkData(
+	ctx context.Context,
+	networkIds []server.Id,
+	userIds []server.Id,
+	now time.Time,
+	settings *DeletedNetworkCleanupSettings,
+	keySet deletedNetworkKeySet,
 ) *DeletedNetworkData {
 	data := &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}}
 	dueTime := now.UTC().Add(-settings.ClientReapAfterDeactivate)
@@ -1640,26 +1668,26 @@ func CountDeletedNetworkData(
 
 		clientIdsSql := `SELECT client_id FROM network_client WHERE network_id = ANY($1)`
 		for _, table := range deletedClientHistoryTables {
-			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table.table, clientIdsSql), networkIdStrings)
+			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table.table, keySet("client_id", clientIdsSql)), networkIdStrings)
 		}
 		for _, table := range deletedClientTables {
-			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table, clientIdsSql), networkIdStrings)
+			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, keySet("client_id", clientIdsSql)), networkIdStrings)
 		}
-		count("network_client_connection", fmt.Sprintf(`SELECT count(*) FROM network_client_connection WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
-		count("proxy_device_config", fmt.Sprintf(`SELECT count(*) FROM proxy_device_config WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
-		count("proxy_unique_exit", fmt.Sprintf(`SELECT count(*) FROM proxy_unique_exit WHERE proxy_client_id IN (%s)`, clientIdsSql), networkIdStrings)
-		count("ctf_presence", `SELECT count(*) FROM ctf_presence WHERE client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))`, networkIdStrings)
-		count("ctf_census_member", `SELECT count(*) FROM ctf_census_member WHERE network_id = ANY($1) OR client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))`, networkIdStrings)
+		count("network_client_connection", `SELECT count(*) FROM network_client_connection WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("proxy_device_config", `SELECT count(*) FROM proxy_device_config WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("proxy_unique_exit", `SELECT count(*) FROM proxy_unique_exit WHERE `+keySet("proxy_client_id", clientIdsSql), networkIdStrings)
+		count("ctf_presence", `SELECT count(*) FROM ctf_presence WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("ctf_census_member", `SELECT count(*) FROM ctf_census_member WHERE network_id = ANY($1) OR `+keySet("client_id", clientIdsSql), networkIdStrings)
 		count(DeletedNetworkCleanupUnlinkedCtfAwards, `SELECT count(*) FROM ctf_award WHERE network_id = ANY($1)`, networkIdStrings)
 		count("sn_fleet_auto_relay", `SELECT count(*) FROM sn_fleet_auto_relay WHERE network_id = ANY($1)`, networkIdStrings)
 		count("network_extender", `SELECT count(*) FROM network_extender WHERE network_id = ANY($1)`, networkIdStrings)
 		extenderIdsSql := `SELECT extender_id FROM network_extender WHERE network_id = ANY($1)`
 		for _, table := range []string{"network_extender_activation", "network_extender_address", "network_extender_publish", "network_extender_measurement_probe"} {
-			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE extender_id IN (%s)`, table, extenderIdsSql), networkIdStrings)
+			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, keySet("extender_id", extenderIdsSql)), networkIdStrings)
 		}
 		deviceIdsSql := `SELECT device_id FROM device WHERE network_id = ANY($1) UNION SELECT device_id FROM network_client WHERE network_id = ANY($1) AND device_id IS NOT NULL`
 		for _, table := range deletedDeviceTables {
-			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE device_id IN (%s) AND network_id = ANY($1)`, table.table, deviceIdsSql), networkIdStrings)
+			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s AND network_id = ANY($1)`, table.table, keySet("device_id", deviceIdsSql)), networkIdStrings)
 		}
 	}, server.TxReadCommitted, server.OptReadOnly(), server.TxLockTimeout(settings.LockTimeout))
 	return data

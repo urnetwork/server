@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -163,6 +165,76 @@ func TestGoneDeletedNetworkIdsMatchTheCheckOfEachNetwork(t *testing.T) {
 		connect.AssertEqual(t, gone, eachGone)
 		connect.AssertEqual(t, gone, []server.Id{neverA, deleted.NetworkId, neverB})
 		connect.AssertEqual(t, emptyGone, []server.Id{})
+	})
+}
+
+// The dry run's counts take their client, extender and device sets as arrays
+// (deletedNetworkKeyArray), which the planner reads through the key's index.
+// On fixture data, with and without the count timeout, every count and the
+// clients and devices come out exactly as with the IN (subquery) form they
+// replaced, the counts of a network that exists included in neither.
+func TestCountDeletedNetworkDataKeyArraysCountAsKeyIn(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		deletedA := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-a-"+server.NewId().String()[24:])
+		deletedB := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-b-"+server.NewId().String()[24:])
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		// an extender, with an address, an activation and a queued revocation,
+		// of a deleted network and of the live one
+		for i, fixture := range []*Testing_DeletedNetworkFixture{deletedA, live} {
+			extenderId := server.NewId()
+			createTime := server.NowUtc().Add(-time.Hour)
+			Testing_CreateNetworkExtender(ctx, &NetworkExtender{
+				ExtenderId: extenderId, NetworkId: fixture.NetworkId, ClientId: fixture.ClientIds[0], PublicKey: extenderId.Bytes(), CreateTime: createTime,
+				TcpPort: 443, UdpPort: 443, DnsPort: 53, DnsTld: connect.DefaultExtenderDnsTld, CountryCode: "au", Active: true, RecordIssueTime: &createTime,
+			}, []*NetworkExtenderAddress{{ExtenderId: extenderId, IpVersion: 4, Ip: netip.AddrFrom4([4]byte{192, 0, 2, byte(110 + i)}), Carriers: []string{connect.ExtenderCarrierTcp}, ActivateTime: createTime, Active: true}})
+			Testing_AddNetworkExtenderActivation(ctx, extenderId, 4, createTime)
+			Testing_AddNetworkExtenderRevocation(ctx, extenderId, createTime)
+		}
+		removeDeletedNetworkFixture(t, deletedA)
+		removeDeletedNetworkFixture(t, deletedB)
+		networkIds := []server.Id{deletedA.NetworkId, deletedB.NetworkId, live.NetworkId}
+		now := server.NowUtc()
+		keyIn := func(column string, keySql string) string {
+			return fmt.Sprintf("%s IN (%s)", column, keySql)
+		}
+
+		bounded := DefaultDeletedNetworkCleanupSettings()
+		bounded.CountStatementTimeout = 10 * time.Second
+		for _, settings := range []*DeletedNetworkCleanupSettings{DefaultDeletedNetworkCleanupSettings(), bounded} {
+			arrays := countDeletedNetworkData(ctx, networkIds, nil, now, settings, deletedNetworkKeyArray)
+			in := countDeletedNetworkData(ctx, networkIds, nil, now, settings, keyIn)
+			connect.AssertEqual(t, arrays, in)
+			connect.AssertEqual(t, arrays, CountDeletedNetworkData(ctx, networkIds, nil, now, settings))
+		}
+
+		// the fixture gives the keyed counts rows to compare: two clients and
+		// a device for each deleted network, and an extender for one
+		counts := CountDeletedNetworkData(ctx, networkIds, nil, now, DefaultDeletedNetworkCleanupSettings())
+		for table, want := range map[string]int64{
+			"provide_key":                         4,
+			"client_tls_certificate":              4,
+			"network_client_connection":           4,
+			"network_client_location":             4,
+			"network_client_location_reliability": 4,
+			"search_provider_stats":               4,
+			"audit_device_event":                  2,
+			"audit_device_state":                  2,
+			"audit_provider_state":                2,
+			"network_extender":                    1,
+			"network_extender_address":            1,
+			"network_extender_activation":         1,
+			"network_extender_publish":            1,
+		} {
+			connect.AssertEqual(t, counts.RowCounts[table], want)
+		}
+		connect.AssertEqual(t, counts.ActiveClientCount, int64(4))
+		connect.AssertEqual(t, counts.DeviceCount, int64(2))
+		// the live network counts nothing
+		deletedOnly := CountDeletedNetworkData(ctx, []server.Id{deletedA.NetworkId, deletedB.NetworkId}, nil, now, DefaultDeletedNetworkCleanupSettings())
+		connect.AssertEqual(t, counts, deletedOnly)
 	})
 }
 
