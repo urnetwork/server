@@ -605,8 +605,20 @@ func newProxyWgConfig(
 	}, nil
 }
 
+// The comment lines every WireGuard config starts with, as the proxy repo's
+// OpenVpnProfileText starts each OpenVPN profile. The proxy's end of the tunnel
+// runs inside the operator, so the tunnel has no sealed session, and the file
+// says so wherever it is kept or shared (owner, 2026-12-14).
+const proxyWgConfigHeader = "# URnetwork WireGuard config\n" +
+	"# The tunnel ends on URnetwork's servers and has no sealed session.\n" +
+	"# Where a device can run the URnetwork app, the app is the most private path.\n"
+
 // The config file of a WireGuard client, with a PresharedKey line exactly when
 // there is a secret.
+//
+// It starts with proxyWgConfigHeader and a blank line. wg-quick, wg(8) and the
+// WireGuard apps read from a '#' to the end of its line as a comment, so a
+// client reads the same config as without them.
 //
 // PersistentKeepalive keeps the client sending even when idle, so it detects a
 // dead session (e.g. proxy instance restart) and re-handshakes on its own within
@@ -630,7 +642,7 @@ func proxyWgConfigText(
 	if secret != "" {
 		presharedKeyLine = fmt.Sprintf("PresharedKey = %s\n", secret.Reveal())
 	}
-	return fmt.Sprintf(
+	return proxyWgConfigHeader + "\n" + fmt.Sprintf(
 		`[Interface]
 PrivateKey = %s
 Address = %s/32

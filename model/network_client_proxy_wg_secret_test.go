@@ -196,7 +196,11 @@ func TestProxyWgConfigTextHasTheSecretExactlyWhenThereIsOne(t *testing.T) {
 	if without.PresharedKey != "" || without.HasPresharedKey || strings.Contains(without.Config, "PresharedKey") {
 		t.Fatalf("a config without a secret names one:\n%s", without.Config)
 	}
-	wantWithout := "[Interface]\n" +
+	wantWithout := "# URnetwork WireGuard config\n" +
+		"# The tunnel ends on URnetwork's servers and has no sealed session.\n" +
+		"# Where a device can run the URnetwork app, the app is the most private path.\n" +
+		"\n" +
+		"[Interface]\n" +
 		"PrivateKey = " + without.ClientPrivateKey + "\n" +
 		"Address = 10.66.1.2/32\n" +
 		"DNS = 1.1.1.1\n" +
