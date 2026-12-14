@@ -152,10 +152,14 @@ func StSyncChain(
 		scheduleStFinalizePoke(clientSession, deploymentKey, stEpoch.Epoch, 0, stBlockRunAt(state, stEpoch.FinalizeBlock))
 	}
 
-	// one automated deposit chain per (current) epoch, until it concludes
-	if !stDepositConcluded(ctx, deploymentKey, state.Epoch) {
+	// one automated deposit chain per (current) epoch, until it concludes; the step
+	// gauges say whether it is late or blocked
+	publishes := model.GetStPublishes(ctx, deploymentKey, state.Epoch)
+	concluded := stDepositConcludedIn(publishes)
+	if !concluded {
 		scheduleStDeposit(clientSession, deploymentKey, state.Epoch)
 	}
+	controller.StEpochStepDepositMetrics(state.Epoch, controller.StEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, state.EpochStartBlock), concluded, publishes, server.NowUtc())
 	// a price published after the epoch's zero-price skip (st_deposit_late_entry_work.go)
 	scheduleStDepositLateEntry(clientSession, deploymentKey, state.Epoch)
 
@@ -227,7 +231,12 @@ func stDepositConcludes(publish *model.StPublish) bool {
 // stDepositConcluded reports whether the epoch's deposit chain has concluded, and so
 // needs no chain seeded (D-3).
 func stDepositConcluded(ctx context.Context, deploymentKey model.StDeploymentKey, epoch uint64) bool {
-	for _, publish := range model.GetStPublishes(ctx, deploymentKey, epoch) {
+	return stDepositConcludedIn(model.GetStPublishes(ctx, deploymentKey, epoch))
+}
+
+// stDepositConcludedIn is stDepositConcluded over the epoch's rows already read.
+func stDepositConcludedIn(publishes []*model.StPublish) bool {
+	for _, publish := range publishes {
 		if stDepositConcludes(publish) {
 			return true
 		}
@@ -466,6 +475,9 @@ func StDeposit(
 	}
 	if outcome.Status == model.StPublishStatusRefused {
 		glog.Errorf("[st]epoch %d deposit refused for the epoch (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
+	} else if controller.StDepositBlocked(outcome) {
+		// no attempt can change it; the operator must (incident 2026-12-11)
+		glog.Errorf("[st]epoch %d DEMAND DEPOSIT BLOCKED, nothing is sent (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
 	} else if outcome.Retry || outcome.Status == model.StPublishStatusFailed {
 		glog.Infof("[st]epoch %d deposit (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
 	} else if glog.V(1) {

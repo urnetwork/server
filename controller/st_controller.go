@@ -3598,7 +3598,11 @@ func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClie
 	if sizing.ZeroPrice {
 		usageBytes, users, failed = stDepositArtifactTotals(ctx, cfg, client, sizing.SourceEpoch)
 	} else {
-		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch)
+		head := uint64(0)
+		if state != nil {
+			head = state.HeadBlock
+		}
+		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch, head)
 	}
 	if failed != nil {
 		if !sizing.ZeroPrice {
@@ -4522,9 +4526,11 @@ func StDepositForEpochConverting(ctx context.Context, epoch uint64, overrideRao 
 }
 
 // Whatever an attempt returns reaches a log or the operator's terminal, and an RPC
-// read's error names the endpoint it tried.
+// read's error names the endpoint it tried. Every attempt is counted by its outcome
+// (urnetwork_st_deposit_attempts_total).
 func stDepositScrubbed(ctx context.Context, epoch uint64, overrideRao *big.Int, convert bool) (*StPublishOutcome, error) {
 	outcome, err := stDepositAttempt(ctx, epoch, overrideRao, convert)
+	stDepositAttempts.WithLabelValues(stDepositOutcomeClass(outcome, err)).Inc()
 	if err != nil {
 		if scrubbed := stScrubEndpoints(err.Error()); scrubbed != err.Error() {
 			err = errors.New(scrubbed)
@@ -4611,6 +4617,12 @@ func stDepositAttempt(ctx context.Context, epoch uint64, overrideRao *big.Int, c
 			// they exist.
 			if failed.RetryAt.IsZero() {
 				failed.RetryAt = server.NowUtc().Add(stDepositSoonDelay)
+			}
+			// Totals that never will be are recorded, so the epoch's rows say why
+			// nothing is sent; its newest row stays the one blocked row while it
+			// lasts (stDepositRecordFailure).
+			if StDepositBlocked(failed) {
+				stDepositRecordFailure(ctx, cfg, epoch, model.StPublishKindDeposit, failed)
 			}
 			return failed, nil
 		}

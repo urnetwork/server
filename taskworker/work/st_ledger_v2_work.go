@@ -136,11 +136,19 @@ func runStLedgerV2Step(
 		controller.StLedgerV2StepTimedOut(stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Attempt, settings.EpochAttemptTime)
 		return &StLedgerV2StepResult{Retry: true}, nil
 	}
+	// A failure is logged at Error and counted: on 2026-12-11 epoch 9's commit failed
+	// 53 times at Info until its window closed.
 	if err != nil {
-		glog.Infof("[st]v2 %s step epoch %d seq %d root %d index %d failed (attempt %d): %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, stLedgerV2Step.Attempt, err)
+		controller.StLedgerV2StepFailed(stLedgerV2Step.Kind)
+		glog.Errorf("[st]v2 %s step epoch %d seq %d root %d index %d failed (attempt %d): %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, stLedgerV2Step.Attempt, err)
 		return &StLedgerV2StepResult{Retry: true}, nil
 	}
-	glog.Infof("[st]v2 %s step epoch %d seq %d root %d index %d: %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, outcome)
+	if outcome.Status == model.StPublishStatusFailed {
+		controller.StLedgerV2StepFailed(stLedgerV2Step.Kind)
+		glog.Errorf("[st]v2 %s step epoch %d seq %d root %d index %d (attempt %d): %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, stLedgerV2Step.Attempt, outcome)
+	} else {
+		glog.Infof("[st]v2 %s step epoch %d seq %d root %d index %d: %s\n", stLedgerV2Step.Kind, stLedgerV2Step.Epoch, stLedgerV2Step.Seq, stLedgerV2Step.RootIndex, stLedgerV2Step.Index, outcome)
+	}
 	result := &StLedgerV2StepResult{Retry: outcome.Retry}
 	if outcome.Retry && !outcome.RetryAt.IsZero() {
 		retryAt := outcome.RetryAt
