@@ -420,3 +420,123 @@ func TestVerifyEgressWithoutTheSwitchIsTheStaticKey(t *testing.T) {
 		}
 	})
 }
+
+// With the table empty and no process holding a window's key, processes that
+// need the key at once still store exactly one, and every one of them takes
+// it; their later checks keep it.
+func TestVerifyEgressWindowKeyFirstUseStoresOneKey(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		Testing_ClearVerifyEgressKeyCaches()
+		defer Testing_ClearVerifyEgressKeyCaches()
+		const window = "e41"
+		now := server.NowUtc()
+
+		holders := make([]*verifyEgressKeyHolder, 16)
+		keys := make([][]byte, len(holders))
+		raised := make([]any, len(holders))
+		var ready, done sync.WaitGroup
+		start := make(chan struct{})
+		for i := range holders {
+			holders[i] = newVerifyEgressKeyHolder()
+			ready.Add(1)
+			done.Add(1)
+			go func() {
+				defer done.Done()
+				defer func() {
+					raised[i] = recover()
+				}()
+				ready.Done()
+				<-start
+				keys[i] = holders[i].load(ctx, window, true, time.Hour, now).key
+			}()
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+		for i, key := range keys {
+			if raised[i] != nil {
+				t.Fatalf("a first use raised: %v", raised[i])
+			}
+			if len(key) != 32 || !bytes.Equal(key, keys[0]) {
+				t.Fatal("processes that needed a window's key at once took different keys")
+			}
+		}
+		if stored, rows := testVerifyEgressStoredKey(ctx, window); rows != 1 || !bytes.Equal(stored, keys[0]) {
+			t.Fatalf("the table holds %d keys for %s, and not the one every process took", rows, window)
+		}
+
+		later := now.Add(verifyEgressKeyCheckInterval)
+		for _, holder := range holders {
+			if key := holder.load(ctx, window, true, time.Hour, later).key; !bytes.Equal(key, keys[0]) {
+				t.Fatal("a check gave up the window's one key")
+			}
+		}
+	})
+}
+
+// A check that cannot reach the table keeps the key held, and its caller gets
+// the key; the next check, an interval later, reaches the table.
+func TestVerifyEgressWindowKeyCheckThatFailsKeepsTheKey(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		Testing_ClearVerifyEgressKeyCaches()
+		defer Testing_ClearVerifyEgressKeyCaches()
+		const window = "e42"
+		now := server.NowUtc()
+		held := loadVerifyEgressWindowKey(ctx, window, true, time.Hour, now).key
+
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DELETE FROM verify_egress_epoch_key`))
+		})
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		due := now.Add(verifyEgressKeyCheckInterval)
+		if key := loadVerifyEgressWindowKey(canceled, window, true, time.Hour, due).key; !bytes.Equal(key, held) {
+			t.Fatal("a check that failed gave up the key held")
+		}
+		if _, rows := testVerifyEgressStoredKey(ctx, window); rows != 0 {
+			t.Fatal("a check that failed stored a key")
+		}
+
+		next := due.Add(verifyEgressKeyCheckInterval)
+		if key := loadVerifyEgressWindowKey(ctx, window, true, time.Hour, next).key; !bytes.Equal(key, held) {
+			t.Fatal("the next check gave up the key held")
+		}
+		if stored, rows := testVerifyEgressStoredKey(ctx, window); rows != 1 || !bytes.Equal(stored, held) {
+			t.Fatal("the next check did not store the key held again")
+		}
+	})
+}
+
+// A key the table lost is stored again by the processes that hold it, the
+// previous window's too, so a boundary's overlap still reads it. A key gone
+// within verifyEgressKeyRestoreMargin of its expiry was deleted by the sweep,
+// and is never stored again.
+func TestVerifyEgressHeldKeysAreStoredAgainUntilTheirExpiry(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		Testing_ClearVerifyEgressKeyCaches()
+		defer Testing_ClearVerifyEgressKeyCaches()
+		now := server.NowUtc()
+		e43 := loadVerifyEgressWindowKey(ctx, "e43", true, time.Hour, now).key
+		// e44 started after e43, and expires within the margin of the check
+		loadVerifyEgressWindowKey(ctx, "e44", true, verifyEgressKeyRestoreMargin/2, now.Add(time.Millisecond))
+
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DELETE FROM verify_egress_epoch_key`))
+		})
+		// both keys are due
+		due := now.Add(time.Millisecond + verifyEgressKeyCheckInterval)
+		previous := loadPreviousVerifyEgressWindowKey(ctx, "e45", due, due)
+		if previous == nil || previous.window != "e43" || !bytes.Equal(previous.key, e43) {
+			t.Fatal("the previous window's key the table lost is not back")
+		}
+		if _, rows := testVerifyEgressStoredKey(ctx, "e44"); rows != 0 {
+			t.Fatal("a key gone at its expiry was stored again")
+		}
+		if loadVerifyEgressWindowKey(ctx, "e44", false, time.Hour, due) != nil {
+			t.Fatal("a key gone at its expiry is still held")
+		}
+	})
+}
