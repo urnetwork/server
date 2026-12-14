@@ -47,6 +47,8 @@ type fakeAlertingGrafana struct {
 	policyStatus int
 	policyBody   string
 	testResponse string
+	// the body of GET /api/admin/settings; empty answers 404
+	adminSettings string
 }
 
 func newFakeAlertingGrafana(t *testing.T, contacts []grafanaContactPoint, policy map[string]any) (*fakeAlertingGrafana, *httptest.Server) {
@@ -168,9 +170,17 @@ func (self *fakeAlertingGrafana) serve(response http.ResponseWriter, request *ht
 		response.WriteHeader(http.StatusAccepted)
 	case request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, grafanaReceiversApiPath+"/") && strings.HasSuffix(request.URL.Path, "/test"):
 		_, _ = io.WriteString(response, self.testResponse)
+	case request.Method == http.MethodGet && request.URL.Path == "/api/admin/settings" && self.adminSettings != "":
+		_, _ = io.WriteString(response, self.adminSettings)
 	default:
 		response.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (self *fakeAlertingGrafana) serveAdminSettings(body string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.adminSettings = body
 }
 
 func (self *fakeAlertingGrafana) hasReceiverWithLock(name string) bool {
