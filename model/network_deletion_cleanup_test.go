@@ -238,6 +238,56 @@ func TestCountDeletedNetworkDataKeyArraysCountAsKeyIn(t *testing.T) {
 	})
 }
 
+// CountDeletedNetworkData leaves out the counts that CountSkipTables names, and
+// only those. Every count it runs has a label in DeletedNetworkCountLabels (it
+// refuses one that has not), so the dry run's --skip_counts can name any of
+// them: with all of them skipped, nothing is counted.
+func TestCountDeletedNetworkDataSkipsTheNamedCounts(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		removeDeletedNetworkFixture(t, fixture)
+		networkIds := []server.Id{fixture.NetworkId}
+		now := server.NowUtc()
+
+		baseline := CountDeletedNetworkData(ctx, networkIds, nil, now, DefaultDeletedNetworkCleanupSettings())
+		if baseline.RowCounts["provide_key"] == 0 || baseline.RowCounts["account_preferences"] == 0 || baseline.DeviceCount == 0 {
+			t.Fatalf("baseline = %+v, want provide_key and account_preferences rows and a device", baseline)
+		}
+		for _, bound := range []time.Duration{0, 10 * time.Second} {
+			settings := DefaultDeletedNetworkCleanupSettings()
+			settings.CountStatementTimeout = bound
+			settings.CountSkipTables = map[string]bool{"provide_key": true, "account_preferences": true, "device": true}
+			skipped := CountDeletedNetworkData(ctx, networkIds, nil, now, settings)
+			wantRows := maps.Clone(baseline.RowCounts)
+			delete(wantRows, "provide_key")
+			delete(wantRows, "account_preferences")
+			connect.AssertEqual(t, skipped.RowCounts, wantRows)
+			connect.AssertEqual(t, skipped.DeviceCount, int64(0))
+			connect.AssertEqual(t, skipped.ActiveClientCount, baseline.ActiveClientCount)
+			connect.AssertEqual(t, skipped.TimedOutCounts, map[string]int{})
+		}
+
+		labels := DeletedNetworkCountLabels()
+		if !slices.IsSorted(labels) || len(slices.Compact(slices.Clone(labels))) != len(labels) {
+			t.Fatalf("the labels are not sorted and unique: %v", labels)
+		}
+		for _, label := range []string{"provide_key", "network_client", "device", "auth_code", DeletedNetworkCleanupUnlinkedCtfAwards, "network_extender_publish", "audit_device_event", "user_auth_reset"} {
+			if !slices.Contains(labels, label) {
+				t.Fatalf("the labels miss %s", label)
+			}
+		}
+		all := DefaultDeletedNetworkCleanupSettings()
+		all.CountSkipTables = map[string]bool{}
+		for _, label := range labels {
+			all.CountSkipTables[label] = true
+		}
+		connect.AssertEqual(t, CountDeletedNetworkData(ctx, networkIds, nil, now, all), &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}})
+	})
+}
+
 // The cleanup touches nothing of a network that exists, nor the rows of a
 // user that exists, whatever it is handed.
 func TestDeletedNetworkCleanupTouchesNothingThatExists(t *testing.T) {

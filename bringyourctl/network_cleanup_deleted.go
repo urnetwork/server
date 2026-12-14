@@ -39,6 +39,12 @@
 // can cancel exactly its backends. Sessions through PgBouncer keep the default
 // name: their server connections serve other clients too.
 //
+// --skip_counts=<labels> leaves the named counts out of the dry run (labels
+// from model.DeletedNetworkCountLabels, mostly table names): those that could
+// read their table only whole, once for every network set, because the table
+// has no index on the count's key. It changes only the counts printed: the
+// list and its digest are the same with or without it. The commit refuses it.
+//
 // Every session of the dry run is also bounded, whatever its role's defaults
 // are (a superuser role has none): statement_timeout 30 s for every statement
 // (the discovery pages, the existence checks and the user reads as well as the
@@ -95,6 +101,8 @@ type networkCleanupDeletedOptions struct {
 	expectDigest string
 	// names every session of the run (networkCleanupDeletedApplicationName)
 	runTag string
+	// the counts the dry run leaves out, by label (--skip_counts)
+	skipCounts map[string]bool
 }
 
 // The application_name of every direct session of a run, dry or commit, so
@@ -218,6 +226,24 @@ func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeleted
 			return nil, fmt.Errorf("--count_statement_timeout: %q is not a positive duration", timeoutStr)
 		}
 		options.cleanup.CountStatementTimeout = timeout
+	}
+	if skipStr, _ := opts.String("--skip_counts"); skipStr != "" {
+		if options.commit {
+			return nil, errors.New("--skip_counts narrows the dry run's counts; the commit does not count")
+		}
+		labels := map[string]bool{}
+		for _, label := range model.DeletedNetworkCountLabels() {
+			labels[label] = true
+		}
+		options.skipCounts = map[string]bool{}
+		for _, label := range strings.Split(skipStr, ",") {
+			label = strings.TrimSpace(label)
+			if !labels[label] {
+				return nil, fmt.Errorf("--skip_counts: %q is not a count of the dry run (model.DeletedNetworkCountLabels)", label)
+			}
+			options.skipCounts[label] = true
+		}
+		options.cleanup.CountSkipTables = options.skipCounts
 	}
 	options.runTag = fmt.Sprintf("pid%d", os.Getpid())
 	if runTag, _ := opts.String("--run_tag"); runTag != "" {
@@ -348,6 +374,9 @@ func runNetworkCleanupDeleted(
 		}
 		for _, table := range slices.Sorted(maps.Keys(total.TimedOutCounts)) {
 			fmt.Fprintf(stdout, "timed out %s: %d of %d network sets not counted (--count_statement_timeout=%s)\n", table, total.TimedOutCounts[table], (len(networkIds)+options.countChunk-1)/options.countChunk, options.cleanup.CountStatementTimeout)
+		}
+		for _, label := range slices.Sorted(maps.Keys(options.skipCounts)) {
+			fmt.Fprintf(stdout, "skipped %s: not counted (--skip_counts)\n", label)
 		}
 		fmt.Fprintf(stdout, "digest: %s\n", digest)
 		fmt.Fprintf(stdout, "nothing was changed (dry run); commit with --ids_file and --commit --expect=%s\n", digest)

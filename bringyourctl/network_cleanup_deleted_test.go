@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -241,6 +242,104 @@ func TestNetworkCleanupDeletedRunTagAndCountTimeoutParse(t *testing.T) {
 	if name := networkCleanupDeletedApplicationName(strings.Repeat("t", 40)); 63 < len(name) {
 		t.Fatalf("application_name %q is %d bytes", name, len(name))
 	}
+}
+
+// --skip_counts leaves named counts out of the dry run: it takes only the
+// labels of the dry run's counts, and every one of them, and the commit, which
+// does not count, refuses it.
+func TestNetworkCleanupDeletedSkipCountsParse(t *testing.T) {
+	parse := func(args ...string) (*networkCleanupDeletedOptions, error) {
+		opts, err := (&docopt.Parser{HelpHandler: docopt.NoHelpHandler}).ParseArgs(bringyourctlUsage, append([]string{"network", "cleanup-deleted"}, args...), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parseNetworkCleanupDeletedOptions(opts)
+	}
+	options, err := parse()
+	if err != nil || options.skipCounts != nil || options.cleanup.CountSkipTables != nil {
+		t.Fatalf("defaults = %+v, %v", options, err)
+	}
+	options, err = parse("--count_chunk=200", "--skip_counts=provide_key, network_extender,ctf_award_unlinked")
+	want := map[string]bool{"provide_key": true, "network_extender": true, "ctf_award_unlinked": true}
+	if err != nil || !maps.Equal(options.skipCounts, want) || !maps.Equal(options.cleanup.CountSkipTables, want) {
+		t.Fatalf("options = %+v, %v", options, err)
+	}
+	// every count the dry run reports can be skipped
+	for _, label := range model.DeletedNetworkCountLabels() {
+		if _, err := parse("--skip_counts=" + label); err != nil {
+			t.Fatalf("--skip_counts=%s: %v", label, err)
+		}
+	}
+	// a label that names no count is refused, so a typo never counts what it
+	// meant to skip
+	for _, skip := range []string{"provide_keys", "network", "ctf_award", "pg_class", "Provide_Key", "provide_key,", "provide_key;drop"} {
+		if _, err := parse("--skip_counts=" + skip); err == nil {
+			t.Fatalf("--skip_counts=%q parsed", skip)
+		}
+	}
+	if _, err := parse("--ids_file=ids.txt", "--commit", "--expect=0123456789abcdef", "--skip_counts=provide_key"); err == nil {
+		t.Fatal("a commit with --skip_counts parsed")
+	}
+}
+
+// The dry run's list and digest do not depend on --skip_counts. With it, the
+// named counts are left out and reported as skipped, and every other count is
+// as without it.
+func TestNetworkCleanupDeletedSkipCountsKeepTheDigest(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		deletedA := model.Testing_CreateDeletedNetworkFixture(ctx, "synthetic-a-"+server.NewId().String()[24:])
+		deletedB := model.Testing_CreateDeletedNetworkFixture(ctx, "synthetic-b-"+server.NewId().String()[24:])
+		removeNetworkAsBefore(t, deletedA)
+		removeNetworkAsBefore(t, deletedB)
+		networkIds := "--network_ids=" + deletedA.NetworkId.String() + "," + deletedB.NetworkId.String()
+		// the dry run's output lines, by what comes before ": "
+		run := func(args ...string) map[string]string {
+			opts, err := (&docopt.Parser{HelpHandler: docopt.NoHelpHandler}).ParseArgs(bringyourctlUsage, append([]string{"network", "cleanup-deleted"}, args...), "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			options, err := parseNetworkCleanupDeletedOptions(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runNetworkCleanupDeleted(ctx, &stdout, &stderr, options); code != 0 {
+				t.Fatalf("dry run exited %d: %s %s", code, stdout.String(), stderr.String())
+			}
+			lines := map[string]string{}
+			for _, line := range strings.Split(stdout.String(), "\n") {
+				if key, value, ok := strings.Cut(line, ": "); ok {
+					lines[key] = value
+				}
+			}
+			return lines
+		}
+		all := run(networkIds, "--count_chunk=1", "--count_statement_timeout=10s")
+		skipped := run(networkIds, "--count_chunk=1", "--count_statement_timeout=10s", "--skip_counts=provide_key,account_preferences,network_client")
+
+		connect.AssertEqual(t, all["digest"], networkCleanupDeletedDigest(sortedUniqueNetworkIds([]server.Id{deletedA.NetworkId, deletedB.NetworkId})))
+		connect.AssertEqual(t, skipped["digest"], all["digest"])
+		connect.AssertEqual(t, skipped["deleted networks"], all["deleted networks"])
+		connect.AssertEqual(t, all["rows provide_key"], "4")
+		connect.AssertEqual(t, all["rows account_preferences"], "2")
+		connect.AssertEqual(t, all["clients"], "4 active (deactivated first), 0 inactive and due, 0 inactive and waiting for the client delay")
+		connect.AssertEqual(t, skipped["clients"], "0 active (deactivated first), 0 inactive and due, 0 inactive and waiting for the client delay")
+		for _, label := range []string{"provide_key", "account_preferences", "network_client"} {
+			if value, ok := skipped["rows "+label]; ok {
+				t.Fatalf("the skipped count %s printed %s", label, value)
+			}
+			connect.AssertEqual(t, skipped["skipped "+label], "not counted (--skip_counts)")
+		}
+		for key, value := range all {
+			if strings.HasPrefix(key, "rows ") && key != "rows provide_key" && key != "rows account_preferences" {
+				connect.AssertEqual(t, skipped[key], value)
+			}
+		}
+		connect.AssertEqual(t, all["skipped provide_key"], "")
+	})
 }
 
 // The run's direct sessions, on the maintenance pool where the cleanup's
