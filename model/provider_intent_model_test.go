@@ -20,6 +20,26 @@ import (
 // a fixed synthetic clock for the pure state machine tests
 var providerIntentTestStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
+// The tests' shorthand for the state machine and its stores: the default
+// settings, and a connection that reports no app version. A test of the DNS
+// back-off (provider_intent_dns_backoff_test.go) passes its own.
+func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next *ProviderIntentState, started bool) {
+	next, started, _ = nextProviderIntentConnectState(state, "", now, DefaultProviderIntentSettings())
+	return
+}
+
+func providerIntentCheckState(state *ProviderIntentState, evidence *providerIntentEvidence, now time.Time) (next *ProviderIntentState, event string, decideSlot bool) {
+	return nextProviderIntentCheckState(state, evidence, now, DefaultProviderIntentSettings())
+}
+
+func connectProviderIntentAt(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration, now time.Time) ProviderIntentConnectResult {
+	return connectProviderIntent(ctx, networkId, clientId, "", presenceTimeout, now, DefaultProviderIntentSettings())
+}
+
+func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time) *time.Time {
+	return checkProviderIntent(ctx, networkId, clientId, now, DefaultProviderIntentSettings())
+}
+
 // An intent connection with no state, or with a failed state past its
 // allowance, starts a new attempt whose first check runs at once; any other
 // state is kept.
@@ -56,14 +76,14 @@ func TestProviderIntentConnectStartsAttemptOnlyWhenAllowed(t *testing.T) {
 	for _, status := range []ProviderIntentStatus{ProviderIntentStatusNormal, ProviderIntentStatusOverLimit} {
 		failed := &ProviderIntentState{
 			Status:      status,
-			AttemptTime: now.Add(-ProviderIntentAttemptAllowance),
+			AttemptTime: now.Add(-DefaultProviderIntentSettings().AttemptAllowance),
 		}
 		next, started := providerIntentConnectState(failed, now)
 		connect.AssertEqual(t, started, true)
 		connect.AssertEqual(t, next.Status, ProviderIntentStatusPending)
 		connect.AssertEqual(t, next.AttemptTime, now)
 
-		failed.AttemptTime = now.Add(-ProviderIntentAttemptAllowance + time.Millisecond)
+		failed.AttemptTime = now.Add(-DefaultProviderIntentSettings().AttemptAllowance + time.Millisecond)
 		_, started = providerIntentConnectState(failed, now)
 		connect.AssertEqual(t, started, false)
 	}
@@ -72,7 +92,7 @@ func TestProviderIntentConnectStartsAttemptOnlyWhenAllowed(t *testing.T) {
 	for _, status := range []ProviderIntentStatus{ProviderIntentStatusPending, ProviderIntentStatusQualified} {
 		old := &ProviderIntentState{
 			Status:      status,
-			AttemptTime: now.Add(-10 * ProviderIntentAttemptAllowance),
+			AttemptTime: now.Add(-10 * DefaultProviderIntentSettings().AttemptAllowance),
 		}
 		_, started := providerIntentConnectState(old, now)
 		connect.AssertEqual(t, started, false)
@@ -154,7 +174,7 @@ func TestProviderIntentGraceExtendsUntilProbeAttempted(t *testing.T) {
 		now = next.CheckTime
 	}
 	// still pending long after the allowance of the attempt
-	if now.Sub(attemptTime) < 10*ProviderIntentAttemptAllowance {
+	if now.Sub(attemptTime) < 10*DefaultProviderIntentSettings().AttemptAllowance {
 		t.Fatalf("extension too short: %s", now.Sub(attemptTime))
 	}
 	_, started := providerIntentConnectState(state, now)
@@ -195,7 +215,7 @@ func TestProviderIntentGraceEndJudgesPublicProviderAndPassingProbe(t *testing.T)
 			connect.AssertEqual(t, decideSlot, true)
 			// the allowance runs from the attempt, so the next attempt is 8h after it
 			connect.AssertEqual(t, next.AttemptTime, attemptTime)
-			connect.AssertEqual(t, next.CheckTime, attemptTime.Add(ProviderIntentAttemptAllowance))
+			connect.AssertEqual(t, next.CheckTime, attemptTime.Add(DefaultProviderIntentSettings().AttemptAllowance))
 		}
 	}
 }
@@ -289,10 +309,10 @@ func TestProviderIntentRecheckEveryProbeRefresh(t *testing.T) {
 		connect.AssertEqual(t, decideSlot, true)
 		// leaving qualification waits a full allowance before the next attempt
 		connect.AssertEqual(t, failed.AttemptTime, now)
-		connect.AssertEqual(t, failed.CheckTime, now.Add(ProviderIntentAttemptAllowance))
-		_, started := providerIntentConnectState(failed, now.Add(ProviderIntentAttemptAllowance-time.Second))
+		connect.AssertEqual(t, failed.CheckTime, now.Add(DefaultProviderIntentSettings().AttemptAllowance))
+		_, started := providerIntentConnectState(failed, now.Add(DefaultProviderIntentSettings().AttemptAllowance-time.Second))
 		connect.AssertEqual(t, started, false)
-		_, started = providerIntentConnectState(failed, now.Add(ProviderIntentAttemptAllowance))
+		_, started = providerIntentConnectState(failed, now.Add(DefaultProviderIntentSettings().AttemptAllowance))
 		connect.AssertEqual(t, started, true)
 	}
 }
@@ -309,11 +329,11 @@ func TestProviderIntentFailedClientRetriesAfterAllowance(t *testing.T) {
 		}
 		waiting, event, decideSlot := providerIntentCheckState(state, &providerIntentEvidence{}, attemptTime.Add(time.Hour))
 		connect.AssertEqual(t, waiting.Status, status)
-		connect.AssertEqual(t, waiting.CheckTime, attemptTime.Add(ProviderIntentAttemptAllowance))
+		connect.AssertEqual(t, waiting.CheckTime, attemptTime.Add(DefaultProviderIntentSettings().AttemptAllowance))
 		connect.AssertEqual(t, event, "")
 		connect.AssertEqual(t, decideSlot, false)
 
-		now := attemptTime.Add(ProviderIntentAttemptAllowance)
+		now := attemptTime.Add(DefaultProviderIntentSettings().AttemptAllowance)
 		restarted, event, decideSlot := providerIntentCheckState(waiting, &providerIntentEvidence{}, now)
 		connect.AssertEqual(t, restarted.Status, ProviderIntentStatusPending)
 		connect.AssertEqual(t, restarted.AttemptTime, now)
@@ -345,12 +365,13 @@ func TestProviderIntentRecordRoundTrip(t *testing.T) {
 	}
 
 	// a failed record is kept at least through its allowance
+	settings := DefaultProviderIntentSettings()
 	failed := &ProviderIntentState{
 		Status:      ProviderIntentStatusOverLimit,
 		AttemptTime: providerIntentTestStart,
 	}
-	connect.AssertEqual(t, failed.expireTime(providerIntentTestStart.Add(time.Hour)), providerIntentTestStart.Add(time.Hour).Add(providerIntentRecordRetention))
-	if failed.expireTime(providerIntentTestStart).Before(providerIntentTestStart.Add(ProviderIntentAttemptAllowance)) {
+	connect.AssertEqual(t, failed.expireTime(providerIntentTestStart.Add(time.Hour), settings), providerIntentTestStart.Add(time.Hour).Add(settings.AttemptAllowance))
+	if failed.expireTime(providerIntentTestStart, settings).Before(providerIntentTestStart.Add(settings.AttemptAllowance)) {
 		t.Fatal("a failed record expires before its allowance")
 	}
 }
@@ -380,7 +401,7 @@ func testingSetProviderIntentState(t testing.TB, ctx context.Context, networkId 
 	if 0 < presenceTimeout {
 		presenceExpireTime = now.Add(presenceTimeout)
 	}
-	result := applyProviderIntentState(ctx, networkId, clientId, record, state, false, 0, presenceExpireTime, now)
+	result := applyProviderIntentState(ctx, networkId, clientId, record, state, false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		t.Fatalf("state not applied: %s", result.record)
 	}
@@ -415,7 +436,7 @@ func TestProviderIntentExemptionNeedsLiveIntentConnection(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, presenceTimeout, now)
 
 		normalCount, providerIntentCount := getNetworkConnectedClientCountsAt(ctx, networkId, now)
@@ -456,7 +477,7 @@ func TestProviderIntentFailedClientTakesFreeNormalSlot(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusOverLimit,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, now)
 
 		// one normal client of a limit of two: the failed client takes the slot
@@ -481,7 +502,7 @@ func TestProviderIntentFailedClientTakesFreeNormalSlot(t *testing.T) {
 		connect.AssertEqual(t, providerIntentCount, 1)
 
 		// after the allowance the failed client starts a new attempt instead
-		result = connectProviderIntentAt(ctx, networkId, failedId, presenceTimeout, now.Add(ProviderIntentAttemptAllowance))
+		result = connectProviderIntentAt(ctx, networkId, failedId, presenceTimeout, now.Add(DefaultProviderIntentSettings().AttemptAllowance))
 		connect.AssertEqual(t, result.AttemptStarted, true)
 		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
 	})
@@ -503,7 +524,7 @@ func TestProviderIntentShadowModeCountsDecisionsAndAdmitsAll(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, now)
 
 		shadowOverLimit := providerIntentSlotDecisionsCounter.WithLabelValues("over_limit", "shadow")
@@ -540,7 +561,7 @@ func TestProviderIntentShadowModeSkipsUnsampledSlotDecisions(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, failedId, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, now)
 
 		shadowOverLimit := providerIntentSlotDecisionsCounter.WithLabelValues("over_limit", "shadow")
@@ -601,7 +622,7 @@ func TestNetworkProviderIntentExemptFromLimit(t *testing.T) {
 			providerId := server.NewId()
 			Testing_CreateDevice(ctx, networkId, server.NewId(), providerId, fmt.Sprintf("provider %d", i), "synthetic")
 			SetProvide(ctx, providerId, publicStream)
-			result := ConnectProviderIntent(ctx, networkId, providerId, presenceTimeout)
+			result := ConnectProviderIntent(ctx, networkId, providerId, "", presenceTimeout)
 			connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
 			if !CanConnectNetworkPeer(ctx, providerId, true) {
 				t.Fatalf("intent provider %d refused at the network's client limit", i)
@@ -623,7 +644,7 @@ func TestNetworkProviderIntentExemptFromLimit(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, overLimitId, &ProviderIntentState{
 			Status:      ProviderIntentStatusOverLimit,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, presenceTimeout, now)
 		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, overLimitId, true), false)
 	})
@@ -813,7 +834,7 @@ func TestProviderIntentCheckFailsWithoutPassingProbe(t *testing.T) {
 		testingProviderIntentUrlProbe(ctx, clientId, start.Add(10*time.Minute), false)
 
 		failedCheckTime := checkProviderIntentAt(ctx, networkId, clientId, *checkTime)
-		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(ProviderIntentAttemptAllowance)), true)
+		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)
 		state := getProviderIntentStateAt(ctx, networkId, clientId, *checkTime)
 		connect.AssertEqual(t, state.Status, ProviderIntentStatusOverLimit)
 		connect.AssertEqual(t, testingProviderIntentProbePriority(ctx, clientId), false)

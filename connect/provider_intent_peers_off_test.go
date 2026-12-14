@@ -41,7 +41,7 @@ func (self *providerIntentTestServer) createFailedProvider() (clientId server.Id
 	model.Testing_SetProviderIntentState(self.ctx, self.networkId, clientId, &model.ProviderIntentState{
 		Status:      model.ProviderIntentStatusNormal,
 		AttemptTime: now,
-		CheckTime:   now.Add(model.ProviderIntentAttemptAllowance),
+		CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
 	}, 0)
 	return
 }
