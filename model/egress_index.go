@@ -145,6 +145,17 @@ type EgressIndexSettings struct {
 	// restart of those readers, each applying it within
 	// RequestSettingsMaxAge. `location_fallback` in the block.
 	LocationFallback bool
+	// The fewest providers FindProviders2 draws for a discovery request that
+	// does not force its count, so a client asking for a few at a time comes
+	// back less often: a request for fewer is answered up to this many. A
+	// need fill, a selector-mode request whose count is its whole target and
+	// that holds none of it, is answered its own count instead
+	// (findProviders2DiscoveryCount): connect's udp fill leads its discovery
+	// round, and the extra exits of a block would take one exit of every
+	// payout party the window does not hold, leaving the round's main fill
+	// none (provider_payout_diversity.go). Non-positive answers every request
+	// its own count. Code only.
+	DiscoveryMinCount int
 	// how old the settings a request path reads may be. The passes read
 	// provider.yml on every call; a request path runs far too often to read
 	// and parse a file each time.
@@ -366,6 +377,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// a city or region without admitted supply answers from its region,
 		// then its country (owner decision 2026-10-31)
 		LocationFallback: true,
+		// the block FindProviders2 has always answered
+		DiscoveryMinCount: 20,
 		// The floor is pending the owner's confirmation. Measured on
 		// 2026-10-13, it exempts the countries whose probe failed
 		// structurally (VN 0.03, JP 0.24, RU 0.25, TW 0.27, ZA and IN 0.35)

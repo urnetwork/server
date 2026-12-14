@@ -800,12 +800,10 @@ func findProviders2WithSelect(
 		partition := findProviders2PartitionMode(requestSettings, findProviders2.RequireModernProvider)
 		modernFirst := partition != clientScorePartitionOff
 		modernPriorityIncomplete := false
-		var count int
-		if findProviders2.ForceCount {
-			count = findProviders2.Count
-		} else {
-			count = max(findProviders2.Count, 20)
-		}
+		// the block of legacy mode, except for a need fill, which asks for
+		// exactly what its window lacks: a block would take the parties its
+		// round's main fill draws from (findProviders2NeedFill)
+		count := findProviders2DiscoveryCount(findProviders2, requestSettings)
 		observation.requestedCount = count
 		loadCount := findProviders2LoadCount(count, len(excludeFinalDestinations()))
 		backfillTierOffset := requestSettings.BackfillTierOffset

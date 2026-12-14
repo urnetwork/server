@@ -155,6 +155,7 @@ All dates are 2026-11-12 unless marked. Quotes are verbatim, typos included.
 | D14 (2026-11-13, about 22:25Z) | hosted proxies: the normal windows ask with `ip: ipv4` and a new protocol selector `any`, every class in one pool ranked by the rank mode alone (no IPv6 need, no overflow, no tier offset), and a hosted device has no limited window, so D8's hold of the 32-MiB tier no longer applies to hosted proxies. Apps keep `dualstack` and `dualproto` with the limited window. | "hosted proxies should use main window as the limited window, so that dualproto and dualstack requirements are not applied on the main window for hosted proxies, and there is no need for a separate limited window" | §5.1-5.3, §6.3, §7.4 |
 | D14.1 (2026-12-07) | hosted proxies' normal windows ask with `ip: ipv4` and `protocol: dualproto`: the providers that carry UDP first, and `tcp` providers only as overflow where the `dualproto` ones cannot fill the window (§6.3), so a window is never short for want of UDP. There is still no IPv6 need and no limited window. With `any` a window could hold only `tcp` exits, and a SOCKS or WireGuard client's first UDP flow failed before the UDP swap brought a `dualproto` exit in. `any` stays a valid selector. | the owner asked that a SOCKS proxy select providers that support UDP by default | §6.3, §7.4 |
 | D14.2 (2026-12-11) | supersedes D14.1. Hosted proxies' normal windows ask with `ip: ipv4` and `protocol: any` again, every class by rank alone, and the window a UDP flow asks first (`quality` in auto, the profile's window otherwise) keeps one `dualproto` exit from its first fill on: its first request asks `dualproto` for one provider, and it swaps one in whenever it holds none (§7.7). D14.1 kept every `tcp` provider from hosted TCP flows: about four in ten of the candidates rank alone gave hosted windows, the best ranked among them, and hosted connection setup slowed from its roll on 2026-12-09 (p95 about 3.0–3.7 s to 4.9–6.9 s). | the owner chose "Isolate and fix" for the hosted setup regression, keeping UDP by default | §6.3, §7.4, §7.7 |
+| D15 (2026-12-14) | the payout-diversity cap stays at one exit of a party per window, and a discovery round no longer splits: a need fill, a selector-mode request whose count is its whole `target_count` and whose `held_count` is 0 (connect's UDP fill), is answered its own count instead of the block of 20. Before, the UDP fill's block took one exit of every party the window did not hold, and the round's main fill, which names that answer as its window's, came back empty in most small pools. | "Stop round splitting (Recommended)" | §6.2, §6.3, §7.7 |
 
 D11.8 applies D7.5 to the shipped IPv6 local downgrade (B5) too: it is
 retired (§7.9). No owner question is open.
@@ -831,7 +832,9 @@ FindProviders2(args, session):
     familyFacets := ipFamilyFacetsForFilter(args.ip_family)     // unchanged, 400 on unknown
     // args.rank_mode is the requesting window's: quality or speed for a normal
     // window; for the limited window, the performance profile's (auto: quality), D10
-    count := args.force_count ? args.count : max(args.count, 20)        // unchanged (:6427)
+    // a need fill (count == target_count, held_count 0) asks for exactly
+    // what its window lacks, D15 (findProviders2DiscoveryCount)
+    count := args.force_count or needFill(args) ? args.count : max(args.count, 20)
     loadCount := findProviders2LoadCount(count, len(exclusions))         // unchanged (:6325)
     answer := namedProviders(args.specs)                        // unchanged gates; labels §6.4
     ipNeed := 0
@@ -937,7 +940,8 @@ provider given to a `dualproto` request for its IPv6 need is overflow: tier
   and main phases gave that are not overflow. Up to the target, that is the
   same number whenever the request's count is at least its target. Connect
   never sets `force_count`, so its requests' count is at least the server's
-  minimum of 20.
+  minimum of 20, or, for a need fill (D15), its own count, which is its
+  target.
 
 **The IPv6 need (D11.1).** It is `dualstack_target_count` (the window's IPv6
 minimum) less `held_dualstack_count`. A quality window wants 1 and a speed
@@ -1252,7 +1256,10 @@ state changes a label between FP2 answers.
     `dualproto` exit, it has a UDP shortfall of one, handled like the IPv6
     family swap's shortfall (IPV6.md B2): its target rises within its max,
     and discovery leads with one request for `select.protocol: dualproto`
-    (the lead window's first request when it forms). At capacity, the enumerator
+    (the lead window's first request when it forms). That request asks
+    `count` and `target_count` 1 with `held_count` 0, a need fill, which the
+    server answers its own count (D15), so the round's main fill still draws
+    the parties the window does not hold. At capacity, the enumerator
     first probes for a `dualproto` candidate, and only then does a flowless
     `tcp` exit give up its slot. A strict window removes that exit, and a
     non-strict one warns it out of selection. The swap takes one victim at a
