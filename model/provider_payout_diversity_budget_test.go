@@ -75,6 +75,9 @@ func TestFindProviders2PayoutRuleGroupsWithoutAReadByWhatItLastKnew(t *testing.T
 		return map[server.Id]providerPayoutGroup{readClientId: readGroup}, nil
 	}
 	settings := DefaultEgressIndexSettings()
+	// every draw reads, so the reads below fail: this is about the groups a
+	// failed read leaves, not those a fresh read gives
+	settings.PayoutGroupFreshMaxAge = 0
 	newRule := func(windowClientIds ...server.Id) *findProviders2PayoutRule {
 		windowDestinations := [][]server.Id{}
 		for _, clientId := range windowClientIds {
