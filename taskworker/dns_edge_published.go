@@ -7,6 +7,13 @@ package taskworker
 // on, at most LoadWait, and one still not loaded fails the run, which the pass retries rather than take grants it
 // never read for none. The scope labels are the state's own (sidecar.ConfigState.TeamScopeLabels), so a scope is
 // taken only from a verified projection (§12.5), and the pass needs no process-wide scope source.
+//
+// The pass asks this source only for a network with a log. A Community network has none, so no projection reaches dns:
+// its * and @ follow network_verified with no grant behind them (D-DNS-13; owner decision 816), which the model's pass
+// reads from Postgres in the same walk, so a Community zone neither waits on nor loads anything here. A downgrade's
+// grace keeps the network's head, and this source reads its frozen projection, since the cache it reads, like evs's
+// and gkm's, takes proj/ whatever the network's tier (it sets no AclGateDirectSource.LocalStore), so a grace's records
+// stay grant-driven as the plan has them until the grace ends and the zone turns to its verification.
 
 import (
 	"context"

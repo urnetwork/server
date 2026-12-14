@@ -30,7 +30,7 @@ import (
 // A P-256 key and a leaf on it naming names.
 func testDnsReclaimLeaf(t testing.TB, names ...string) (*ecdsa.PrivateKey, []byte) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

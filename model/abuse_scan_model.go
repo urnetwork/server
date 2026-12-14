@@ -5,7 +5,10 @@ package model
 //
 //   - ListAbuseScanNames pages what §21.6's hourly check looks up against Web Risk: the published hosts
 //     (ListTlsPublishedNames), then the owners of the user records (network_dns_record), each under one of the
-//     roots, by a cursor, so a page that fails is read again and the scan does not start over.
+//     roots, by a cursor, so a page that fails is read again and the scan does not start over. A Community network's
+//     published hosts are the tls/ names its devices register, as sockets sees them, since api holds none of its
+//     publish grants (D-ABUSE-9, D-TLS-16; owner decision 816): the list reads them from its live-names source, every
+//     one under each label and alias the network holds, so the check sees every name the edge may route for it.
 //   - GetAbuseScanLiftedWrongTime answers when review last lifted as wrong a machine's action on a case joined by a
 //     host. Feed and Web Risk hits recur, which §21.10's restore gap relies on, so a scanner checks this before it
 //     reports a host again: a listing that has not changed since the lift is a false positive a person already
@@ -124,8 +127,14 @@ func abuseScanLookupName(name string, settings *AbuseSettings) string {
 // no root and is left out: §21.8's join reads only names under a root, so a hit on one could take no action. A
 // record that is withheld, expired or of any kind but user is not a name the network serves of its own.
 //
+// A Community network's published hosts are its live tls/ registrations (D-ABUSE-9): each tls/<port>/<host> a
+// device of it registers, the system publish's included, under each of its labels and aliases, every one open, read
+// at the page as sockets' listing holds it (ListTlsPublishedNames' Community reading), so a host is looked up while a
+// device publishes it and not once its lease has ended.
+//
 // The published names answer ErrTlsPublishedNamesUnavailable in a process with no source, which the check treats as
-// a failed pass (QD-770). An error moves no cursor.
+// a failed pass (QD-770), and so does a page that reaches a Community network in a process with no live-names
+// source, or whose listing does not read. An error moves no cursor.
 func ListAbuseScanNames(
 	ctx context.Context,
 	cursor *AbuseScanNamesCursor,

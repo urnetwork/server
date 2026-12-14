@@ -250,7 +250,7 @@ type testTlsCertAcme struct {
 
 func newTestTlsCertAcme(t testing.TB, clock *sidecartest.FakeClock) *testTlsCertAcme {
 	t.Helper()
-	issuerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func (self *testTlsCertChains) network() sidecar.Id {
 // that client, and names under label.
 func (self *testTlsCertChains) device(networkId sidecar.Id, label string) *testTlsCertDevice {
 	self.t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		self.t.Fatal(err)
 	}
@@ -475,7 +475,7 @@ func (self *testTlsCertChains) device(networkId sidecar.Id, label string) *testT
 	self.exec(
 		`
 			INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-			VALUES ($1, $2, $3, 'ed25519', $4, $5)
+			VALUES ($1, $2, $3, 'mldsa65-ed25519', $4, $5)
 		`,
 		server.Id(device.sidecarId),
 		server.Id(networkId),

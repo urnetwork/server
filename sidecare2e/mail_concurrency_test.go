@@ -75,7 +75,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -2056,7 +2055,7 @@ func mailCheckOutbox(ctx context.Context, t testing.TB, network *mailNetwork, le
 			t.Errorf("%s's o/ entry of %s: %v", network.Name, expected.Token, err)
 			continue
 		}
-		verified, err := sidecar.VerifySmtpOutboxEntry(file, func(sidecarId sidecar.Id) ed25519.PublicKey {
+		verified, err := sidecar.VerifySmtpOutboxEntry(file, func(sidecarId sidecar.Id) []byte {
 			return worldConsentedMemberKey(network.Reader, sidecarId)
 		})
 		if err != nil {

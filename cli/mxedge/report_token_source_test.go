@@ -12,8 +12,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -184,21 +182,8 @@ func TestReportTokenSourceFindsTheZonesNetworkOnPostgres(t *testing.T) {
 // guard verifies with.
 func testReportTokenSigner(t testing.TB) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.report.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.report.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,

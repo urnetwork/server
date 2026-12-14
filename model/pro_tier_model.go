@@ -179,6 +179,46 @@ func networkTierOfWithQuery(ctx context.Context, query server.PgCanQuery, networ
 	return entitlement.tier
 }
 
+// Reads the current billing tier without consulting or updating either cache or network verification. Pass a
+// transaction to compare the tier with ownership facts from the same snapshot, or nil for a standalone read.
+func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCanQuery) NetworkTier {
+	if query != nil {
+		_, entitlement := loadNetworkTierWithConn(ctx, query, networkId)
+		return entitlement.tier
+	}
+	_, entitlement := loadNetworkTierInConn(nil, ctx, networkId)
+	return entitlement.tier
+}
+
+// Billing facts for a network credential without a membership. Only a personal
+// Community network names a payer. A lapsed Team is both Community and a Team.
+type ComputeNetworkBilling struct {
+	Community bool
+	Team      bool
+	OwnerId   *server.Id
+}
+
+// The broker and the API resolve the payer from the same snapshot. An in-place
+// Team conversion replaces admin_user_id with a synthetic owner of record in
+// the transaction that adds network_team. It must never become a payer.
+func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billing ComputeNetworkBilling) {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return ComputeNetworkBilling{Team: NetworkIsTeam(ctx, networkId)}
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		billing = ComputeNetworkBilling{
+			Community: ReadNetworkTier(ctx, networkId, tx) == NetworkTierFree,
+			Team:      GetNetworkTeamInTx(ctx, tx, networkId) != nil,
+		}
+		if billing.Community && !billing.Team {
+			if ownerId, ok := GetNetworkAdminUserIdInTx(tx, ctx, networkId); ok {
+				billing.OwnerId = &ownerId
+			}
+		}
+	}, server.TxRepeatableRead)
+	return
+}
+
 // The tier from the source of truth, refreshing both cache tiers, for anything baked
 // into a durable artifact such as a token, as IsProNetworkFresh says: a stale read
 // frozen into a token outlives every ttl.

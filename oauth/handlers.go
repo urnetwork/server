@@ -424,6 +424,11 @@ type ConsentRequest struct {
 	// hashes, the authorization request's ur_invite values as its front sent
 	// them, which the page passes through unchanged
 	UrInvites []string `json:"ur_invite,omitempty"`
+	// an edge login's alone (edge_login.go's community row): the visitors-pay
+	// mode the authorization request's ur_visitor_pays states, ask or required,
+	// as its front sent it, which the page passes through unchanged; read only
+	// for a local network's endpoint, which no grant answers (QD-1712)
+	UrVisitorPays string `json:"ur_visitor_pays,omitempty"`
 	// an edge login's alone, on approval: the visitor's answer to "pay for
 	// your own data", true to accept and false to decline, absent to keep
 	// what the visitor's remembered sign-in consented to; refused where the
@@ -712,6 +717,7 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		DpopJkt:              self.DpopJkt,
 		AuthorizationDetails: self.AuthorizationDetails,
 		UrInvites:            self.UrInvites,
+		UrVisitorPays:        self.UrVisitorPays,
 		AcceptCharge:         self.AcceptCharge,
 	}
 }

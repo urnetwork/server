@@ -19,10 +19,18 @@ package handlers
 // proj/ themselves (AclGateDirectSource), so their bearers reach neither route. A process with no first metadata
 // cluster, or a store that cannot answer, answers 503; a network with no log answers an empty page.
 //
+// A network whose log is in a local store, Community's (model.NetworkLogLocal; §8.9, D-ACL-26, owner decision 816;
+// storage-community-api), has no log for these gates at api: both log routes answer it 409 with api's positive
+// marker, {"code": "local_store"} (model.ConfigLogCodeLocalStore), the body a gate's api source reads, and a downgrade's
+// grace changes nothing here, since api's frozen copy is for evs's and gkm's gates alone, which never call these routes
+// (question storage-plan-gates-in-grace, QD-1546). The marker opens nothing by itself: a gate takes it only where its
+// own tier fact says Community too. A read of the rule that fails answers 503, never the marker.
+//
 // QD-055 also has the lb refuse the prefix from outside, which warp does not do yet, so the bearer is the gate alone
 // until it does. Safe for concurrent use.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -69,6 +77,8 @@ type InternalGateProjectionDeps struct {
 	Sequencer func() (*model.ConfigLogSequencer, error)
 	// Defaults to the network model on the API database.
 	ListenFacts socketsservice.TlsListenFactsSource
+	// Whether a network's log is in a local store. nil: model.NetworkLogLocal, a grace included.
+	LocalStore func(ctx context.Context, networkId server.Id) (local bool, err error)
 }
 
 // See the file header.
@@ -76,6 +86,7 @@ type InternalGateProjectionHandlers struct {
 	verifier    func() *server.InternalGateVerifier
 	sequencer   func() (*model.ConfigLogSequencer, error)
 	listenFacts socketsservice.TlsListenFactsSource
+	localStore  func(ctx context.Context, networkId server.Id) (bool, error)
 }
 
 // The handlers on deps, nil taking api's own.
@@ -105,11 +116,52 @@ func NewInternalGateProjectionHandlers(deps *InternalGateProjectionDeps) *Intern
 	if listenFacts == nil {
 		listenFacts = model.TlsListenFactsSource(nil)
 	}
+	localStore := deps.LocalStore
+	if localStore == nil {
+		localStore = internalGateNetworkLogLocal
+	}
 	return &InternalGateProjectionHandlers{
 		listenFacts: listenFacts,
 		verifier:    verifier,
 		sequencer:   sequencer,
+		localStore:  localStore,
 	}
+}
+
+// Whether the network's log is in a local store, a downgrade's grace included: the rule these gates read
+// (model.NetworkLogLocal).
+func internalGateNetworkLogLocal(ctx context.Context, networkId server.Id) (bool, error) {
+	local, _, err := model.NetworkLogLocal(ctx, networkId)
+	return local, err
+}
+
+// api's positive local_store marker, the 409's body: a code the gate's source reads, and a message for a person.
+type internalGateLocalStoreResult struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+
+// Answers the local_store marker for a network whose log is in a local store, true; false when api holds the log.
+// A read that fails answers 503, true, so a gate never takes a failure for the marker.
+func (self *InternalGateProjectionHandlers) refuseLocalStore(w http.ResponseWriter, r *http.Request, route string, networkId server.Id) bool {
+	local, err := self.localStore(r.Context(), networkId)
+	if err != nil {
+		internalGateProjectionUnavailable(w, route, err)
+		return true
+	}
+	if !local {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusConflict)
+	if err := json.NewEncoder(w).Encode(&internalGateLocalStoreResult{
+		Code:  model.ConfigLogCodeLocalStore,
+		Error: "The network's log is held by its local store.",
+	}); err != nil {
+		glog.Infof("[internalgate]could not write the local_store marker: %s\n", err)
+	}
+	return true
 }
 
 // The routes, each pattern the client's path (sidecar.AclGateApiProjectionPath, AclGateApiRowsPath), so both ends
@@ -187,6 +239,9 @@ func (self *InternalGateProjectionHandlers) GetProjection(w http.ResponseWriter,
 			return
 		}
 	}
+	if self.refuseLocalStore(w, r, internalGateRouteProjection, networkId) {
+		return
+	}
 	sequencer, err := self.sequencer()
 	if err != nil {
 		internalGateProjectionUnavailable(w, internalGateRouteProjection, err)
@@ -233,6 +288,9 @@ func (self *InternalGateProjectionHandlers) GetRows(w http.ResponseWriter, r *ht
 	rowsSha256, err := hex.DecodeString(pathValues[1])
 	if err != nil || len(rowsSha256) != sha256.Size || hex.EncodeToString(rowsSha256) != pathValues[1] {
 		http.Error(w, "Invalid rows hash.", http.StatusBadRequest)
+		return
+	}
+	if self.refuseLocalStore(w, r, internalGateRouteRows, networkId) {
 		return
 	}
 	sequencer, err := self.sequencer()

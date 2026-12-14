@@ -98,7 +98,7 @@ func TestBindAppendsGeneration(t *testing.T) {
 			t.Fatalf("%d bindings", count)
 		}
 		view := GetSidecarIdentity(ctx, networkId, sidecarId, 0)
-		if view == nil || view.Status != SidecarIdentityStatusActive || view.IdentityAlg != SidecarIdentityAlgEd25519 ||
+		if view == nil || view.Status != SidecarIdentityStatusActive || view.IdentityAlg != SidecarIdentityAlgDouble ||
 			!bytes.Equal(view.IdentityPublicKey, identityKey) || len(view.Bindings) != 2 {
 			t.Fatalf("view: %+v", view)
 		}

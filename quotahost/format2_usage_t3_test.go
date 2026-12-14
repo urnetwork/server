@@ -231,6 +231,8 @@ func format2UsageRun(t *testing.T, storageByteCount int64, run func(ctx context.
 		// the process's limit snapshot is dropped at the end, so the next test reads limits as a fresh process does
 		defer model.Testing_SetNetworkSidecarLimitSettings(model.DefaultNetworkSidecarLimitSettings())()
 		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"storage": storageByteCount})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer model.Testing_SetCommunityStorageLimited(true)()
 		run(t.Context())
 	})
 }

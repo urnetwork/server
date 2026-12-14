@@ -92,6 +92,19 @@ const (
 type QuotaApiOverLimit struct {
 	Storage []*QuotaApiNetworkRefusal `json:"storage"`
 	Spent   []*QuotaApiNetworkRefusal `json:"spent"`
+	// In a downgrade's grace, whatever enforce_sidecar_limits says (§20.7; owner decision 816). Absent from an older
+	// api's answer, which reads as none.
+	Grace []*QuotaApiNetworkGrace `json:"grace,omitempty"`
+}
+
+// One network in its grace: its kind ("" not known yet, read as a lapse), its end, the refusal for what adds payload,
+// and a mail deposit's, absent while a lapse's deposits fit its paid limit.
+type QuotaApiNetworkGrace struct {
+	NetworkId   server.Id             `json:"network_id"`
+	Kind        string                `json:"kind,omitempty"`
+	EndTime     time.Time             `json:"end_time"`
+	Refusal     *sidecar.QuotaRefusal `json:"refusal"`
+	MailRefusal *sidecar.QuotaRefusal `json:"mail_refusal,omitempty"`
 }
 
 type QuotaApiNetworkRefusal struct {
@@ -107,9 +120,23 @@ func NewQuotaApiOverLimit(overLimit *sidecar.QuotaOverLimit) *QuotaApiOverLimit 
 		}
 		return networkRefusals
 	}
+	graces := []*QuotaApiNetworkGrace{}
+	for networkId, grace := range overLimit.GraceNetworks {
+		if grace == nil {
+			continue
+		}
+		graces = append(graces, &QuotaApiNetworkGrace{
+			NetworkId:   server.Id(networkId),
+			Kind:        grace.Kind,
+			EndTime:     grace.EndTime,
+			Refusal:     grace.Refusal,
+			MailRefusal: grace.MailRefusal,
+		})
+	}
 	return &QuotaApiOverLimit{
 		Storage: refusals(overLimit.StorageNetworkIdRefusals),
 		Spent:   refusals(overLimit.SpentNetworkIdRefusals),
+		Grace:   graces,
 	}
 }
 
@@ -138,7 +165,34 @@ func (self *QuotaApiOverLimit) OverLimit() (*sidecar.QuotaOverLimit, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sidecar.QuotaOverLimit{StorageNetworkIdRefusals: storage, SpentNetworkIdRefusals: spent}, nil
+	graces := map[connect.Id]*sidecar.QuotaGrace{}
+	for _, networkGrace := range self.Grace {
+		// a grace names its network, a kind of §20.7's, an end and its refusal
+		if networkGrace == nil || networkGrace.NetworkId == (server.Id{}) || networkGrace.Refusal == nil || networkGrace.EndTime.IsZero() ||
+			!quotaApiGraceKindValid(networkGrace.Kind) {
+			return nil, errors.New("an over-limit grace with no network, kind, end or refusal")
+		}
+		networkId := connect.Id(networkGrace.NetworkId)
+		if _, ok := graces[networkId]; ok {
+			return nil, errors.New("a network listed twice")
+		}
+		graces[networkId] = &sidecar.QuotaGrace{
+			Kind:        networkGrace.Kind,
+			EndTime:     networkGrace.EndTime,
+			Refusal:     networkGrace.Refusal,
+			MailRefusal: networkGrace.MailRefusal,
+		}
+	}
+	return &sidecar.QuotaOverLimit{StorageNetworkIdRefusals: storage, SpentNetworkIdRefusals: spent, GraceNetworks: graces}, nil
+}
+
+// Whether kind is one of §20.7's grace kinds, or "" while the market has not given it.
+func quotaApiGraceKindValid(kind string) bool {
+	switch kind {
+	case "", sidecar.QuotaGraceKindLapse, sidecar.QuotaGraceKindChosen:
+		return true
+	}
+	return false
 }
 
 // A payer's draw order on the wire: LeaseBalance's, in escrowDrawLess's order.
@@ -268,7 +322,8 @@ func DefaultQuotaApiSettings() *QuotaApiSettings {
 var ErrQuotaApiRefused = errors.New("quotahost: api refused an internal quota call")
 
 // api's internal quota surface over HTTP at apiUrl (its scheme and host, such as https://api.<root>), each
-// call carrying bearer, the host's own. client nil takes a client of its own; every call is bounded by the
+// call carrying bearer, the host's own. client nil takes a client of its own, held to §6.9's service TLS
+// (server.NewServiceHttpClient: X25519MLKEM768 alone, an RSA or P-384 chain); every call is bounded by the
 // ctx the Quota passes (QuotaSettings' timeouts). Safe for concurrent use.
 func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings *QuotaApiSettings) (QuotaApiTransport, error) {
 	parsed, err := url.Parse(apiUrl)
@@ -279,7 +334,7 @@ func NewHttpQuotaApi(apiUrl string, bearer string, client *http.Client, settings
 		return nil, errors.New("quotahost: no bearer for api's internal surface")
 	}
 	if client == nil {
-		client = &http.Client{}
+		client = server.NewServiceHttpClient()
 	}
 	if settings == nil {
 		settings = DefaultQuotaApiSettings()
@@ -406,7 +461,9 @@ func (self *httpQuotaApi) ApplyUsageBatch(ctx context.Context, batch *sidecar.Us
 // The Quota a block's main hands its host when the block holds no Postgres: NewApiQuota over NewHttpQuotaApi at
 // apiUrl, on caller's bearer from the block's vault (server.LoadInternalGateCredential), with this process's own
 // Redis for CountRate and the reservations. An error says what is missing, never the bearer, and the block
-// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain.
+// then passes no Quota and stays not ready, failing closed. It runs until ctx ends or Drain. Its calls hold §6.9's
+// service TLS, NewHttpQuotaApi's own client's, an edge's as a service's: between URnetwork's own ends, sidecars,
+// edges and services, X25519MLKEM768 alone and an RSA or P-384 chain (D-PROTO-29).
 func NewBlockQuota(ctx context.Context, caller server.InternalGateCaller, apiUrl string, settings *QuotaSettings) (*HostQuota, error) {
 	if apiUrl == "" {
 		return nil, errors.New("quotahost: no api url for the internal quota surface")

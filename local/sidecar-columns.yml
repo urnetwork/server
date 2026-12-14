@@ -118,6 +118,10 @@ tables:
   network_quota_state:
     group: MG2
     columns:
+      grace_end_time: api-13
+      grace_kind: api-13
+      grace_warned_lead_days: api-13
+      grace_warned_time: api-13
       network_id: api-13
       spent_time: api-13
       storage_over: api-13
@@ -152,6 +156,17 @@ tables:
       has_document: api-7
       network_id: api-7
       version: api-7
+  network_config_handback:
+    group: MG2
+    columns:
+      adopted_chain: api-7
+      adopted_version: api-7
+      base_chain: api-7
+      base_version: api-7
+      config_version: api-7
+      handback_id: api-7
+      network_id: api-7
+      request_sha256: api-7
   network_acl_ack:
     group: MG2
     columns:

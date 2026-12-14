@@ -13,6 +13,11 @@
 //   - the first metadata cluster read-only (file-clusters-compute.yml), which holds proj/ and rev/: the process's
 //     AclGateCache over it, following {acl_}v on the host's Redis as tlsedge's does, and the RevocationChecker under
 //     the svc- verifier, together the engine's ComputeAuthState;
+//   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
+//     proj/ read, where model's Community switch is on and the network's tier is free (hostLocalStore), and a caller
+//     there counts to the network's owner, network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in
+//     memory over the block's Postgres (hostNetworkOwner). The tier must agree with the cached state before it is
+//     used. For Community the same database snapshot confirms the cached personal owner;
 //   - the block's own vault files for the areas that read their credentials there (HostDeps.SecretFile): the
 //     providers' adapters (PROV), K_P's signer (GAMMA) and the mTLS client to searchsigner (SRCH), each by its name
 //     alone, none read until its area asks;
@@ -81,6 +86,9 @@ type HostSettings struct {
 	Compute *computeservice.ComputeEngineSettings
 	// sidecarhost.Run's: readiness's bounds and the status server's drain. nil: sidecarhost.DefaultRunSettings.
 	Run *sidecarhost.RunSettings
+	// Community networks' owners in memory (D-CACL-9): their reads' refresh, backoff, bound and count. nil:
+	// computeservice.DefaultComputeOwnerSettings.
+	Owners *computeservice.ComputeOwnerSettings
 }
 
 // The defaults.
@@ -88,6 +96,7 @@ func DefaultHostSettings() *HostSettings {
 	return &HostSettings{
 		Compute: computeservice.DefaultComputeEngineSettings(),
 		Run:     sidecarhost.DefaultRunSettings(),
+		Owners:  computeservice.DefaultComputeOwnerSettings(),
 	}
 }
 
@@ -120,6 +129,11 @@ type HostDeps struct {
 	//
 	// The first metadata cluster: vault's file-clusters-compute.yml.
 	Clusters HostClusters
+	// Whether a network keeps its log in a local store, Community's, so the gate cache reads no proj/ of it and the
+	// broker's callers there are Community's (D-CACL-9): hostLocalStore, model's switch and the network's tier.
+	LocalStore sidecar.AclGateLocalStoreFunc
+	// A Community network's owner, whom its charges count to (D-CACL-9): hostNetworkOwner, over the block's Postgres.
+	NetworkOwner computeservice.ComputeNetworkOwnerLoad
 	// The engine's clock: real time.
 	Clock sidecar.Clock
 	// §21.7's standing and network_verified from memory: model.NewAbuseGate over the block's Postgres.
@@ -392,21 +406,14 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 	})
 	hostDeps := *deps
 	if hostDeps.AuthState == nil {
-		cache, closeCache, err := sidecarhost.WatchAclGate(hostCtx, host, nil, computeSettings.AclGate)
+		authState, closeAuthState, err := newHostAuthState(hostCtx, host, computeSettings, settings.Owners, deps)
 		if err != nil {
-			return notReady(fmt.Errorf("the authorization cache: %w", err))
+			return notReady(err)
 		}
-		closers = append(closers, closeCache)
-		revocationSettings := computeSettings.Revocation
-		if revocationSettings == nil {
-			revocationSettings = sidecar.DefaultRevocationSettings()
-		}
-		revocationSettingsCopy := *revocationSettings
-		revocationSettingsCopy.Clock = host.Clock
-		checker := sidecar.NewRevocationChecker(host.Blobs, sidecarhost.RevocationVerify(deps.ServiceTokens), &revocationSettingsCopy)
-		hostDeps.AuthState = computeservice.NewComputeAuthState(cache, checker, host.Clock)
+		closers = append(closers, closeAuthState)
+		hostDeps.AuthState = authState
 	}
-	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run}, &hostDeps)
+	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
 	if err != nil {
 		return notReady(err)
 	}
@@ -414,6 +421,117 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		computeHost.closeAfter = append(computeHost.closeAfter, closers[i])
 	}
 	return computeHost
+}
+
+// The block's ComputeAuthState and what ends it: the gate cache over the first metadata cluster, its source answering
+// a Community network local by deps' LocalStore (hostLocalStore), the rev/ reader under the svc- verifier, and
+// Community's owners over deps' NetworkOwner (hostNetworkOwner) under ownerSettings (nil: the defaults). Ended after
+// the engine, the owners' reads first, then the cache.
+func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSettings *computeservice.ComputeEngineSettings, ownerSettings *computeservice.ComputeOwnerSettings, deps *HostDeps) (computeservice.ComputeAuthState, func(), error) {
+	localStore := deps.LocalStore
+	if localStore == nil {
+		localStore = hostLocalStore
+	}
+	var source sidecar.AclGateSource
+	if host.Redis != nil && host.Blobs != nil {
+		// WatchAclGate's own source, which reads only ListPageCount of the settings, and a Community network local
+		directSource := sidecar.NewAclGateDirectSource(host.Redis, host.Blobs, computeSettings.AclGate)
+		directSource.LocalStore = localStore
+		source = directSource
+	}
+	cache, closeCache, err := sidecarhost.WatchAclGate(ctx, host, source, computeSettings.AclGate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the authorization cache: %w", err)
+	}
+	revocationSettings := computeSettings.Revocation
+	if revocationSettings == nil {
+		revocationSettings = sidecar.DefaultRevocationSettings()
+	}
+	revocationSettingsCopy := *revocationSettings
+	revocationSettingsCopy.Clock = host.Clock
+	checker := sidecar.NewRevocationChecker(host.Blobs, sidecarhost.RevocationVerify(deps.ServiceTokens), &revocationSettingsCopy)
+	networkOwner := deps.NetworkOwner
+	if networkOwner == nil {
+		networkOwner = hostNetworkOwner
+	}
+	owners := computeservice.NewComputeOwnerCache(ctx, networkOwner, host.Clock, ownerSettings)
+	closeAll := func() {
+		owners.Close()
+		closeCache()
+	}
+	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
+}
+
+// Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
+// model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network whose tier is free,
+// a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
+// A paid network is never local here: model.NetworkLogLocal's paid rule reads api's sequencer, which this block does
+// not run, and a paid network whose log api has not adopted has no entry 0 at proj/, so its load fails and its callers
+// are answered 503 until the adoption lands. Each load reads the billing tier at the source.
+func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
+	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+		return false, nil
+	}
+	var tier model.NetworkTier
+	if r := server.HandleError(func() {
+		tier = model.ReadNetworkTier(ctx, server.Id(networkId), nil)
+	}); r != nil {
+		return false, errors.New("the network's tier did not read")
+	}
+	return tier == model.NetworkTierFree, nil
+}
+
+// Checks the billing tier before the broker uses a cached local marker or hosted projection. For a local store,
+// the tier and the cached personal owner must both hold in the same database snapshot.
+func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOwner *sidecar.Id) computeservice.ComputeAuthAnswer {
+	if communityOwner == nil {
+		local, err := hostLocalStore(ctx, networkId)
+		if err != nil || local {
+			return computeservice.ComputeAuthUnknown
+		}
+		return computeservice.ComputeAuthAllowed
+	}
+	if !model.GetNetworkLogLocalSettings().CommunityLocal {
+		return computeservice.ComputeAuthUnknown
+	}
+	var billing model.ComputeNetworkBilling
+	if r := server.HandleError(func() {
+		billing = model.ReadComputeNetworkBilling(ctx, server.Id(networkId))
+	}); r != nil || !billing.Community {
+		return computeservice.ComputeAuthUnknown
+	}
+	if billing.OwnerId == nil || *billing.OwnerId != server.Id(*communityOwner) {
+		return computeservice.ComputeAuthDenied
+	}
+	return computeservice.ComputeAuthAllowed
+}
+
+// A Community network's owner, its one member, whom its charges count to (D-CACL-9): network.admin_user_id, a
+// personal network's owner's user, its member as a personal network's credentials name none (session.ByJwt.MemberId).
+// A team's admin_user_id is a synthetic owner of record with no sign-in (D-TEAM-2), and the design names no member a
+// lapsed Team's charges count to on Community, so a team names none here and its callers are refused (fails closed),
+// as is a network with no row.
+func hostNetworkOwner(ctx context.Context, networkId sidecar.Id) (sidecar.Id, error) {
+	var ownerId server.Id
+	found := false
+	if r := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			ownerId, found = hostPersonalNetworkOwner(ctx, tx, server.Id(networkId))
+		})
+	}); r != nil {
+		return sidecar.Id{}, errors.New("the network's owner did not read")
+	}
+	if !found {
+		return sidecar.Id{}, computeservice.ErrComputeNetworkOwnerNone
+	}
+	return sidecar.Id(ownerId), nil
+}
+
+func hostPersonalNetworkOwner(ctx context.Context, tx server.PgTx, networkId server.Id) (server.Id, bool) {
+	if model.GetNetworkTeamInTx(ctx, tx, networkId) != nil {
+		return server.Id{}, false
+	}
+	return model.GetNetworkAdminUserIdInTx(tx, ctx, networkId)
 }
 
 // The broker's region lookup (§17.2, CARCH-M12-01): the process's GeoLite2 City reader, the database every api lookup

@@ -129,3 +129,45 @@ func GetLastSubscriptionRenewal(
 	})
 	return renewal
 }
+
+// The network's newest renewal of any market and of a paid tier's type, supporter or team, ended or not: the row whose
+// market says why the paid tier ended (controller.ReadNetworkFallEndReason; storage-grace-pass, D-QUOTA-18). nil with
+// none.
+func GetNetworkFallSubscriptionRenewal(ctx context.Context, networkId server.Id) *ActiveSubscriptionRenewal {
+	var renewal *ActiveSubscriptionRenewal
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				COALESCE(market, ''),
+				start_time,
+				end_time,
+				COALESCE(purchase_token, ''),
+				COALESCE(transaction_id, '')
+			FROM subscription_renewal
+			WHERE
+				network_id = $1
+				AND subscription_type IN ($2, $3)
+			ORDER BY end_time DESC, start_time DESC
+			LIMIT 1
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			SubscriptionTypeTeam,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				renewal = &ActiveSubscriptionRenewal{}
+				server.Raise(result.Scan(
+					&renewal.Market,
+					&renewal.StartTime,
+					&renewal.EndTime,
+					&renewal.PurchaseToken,
+					&renewal.TransactionId,
+				))
+			}
+		})
+	})
+	return renewal
+}

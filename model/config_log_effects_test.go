@@ -13,7 +13,6 @@ package model
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"testing"
 	"time"
@@ -372,10 +371,9 @@ func TestANewDelegationOwesItsNoticeOnce(t *testing.T) {
 
 		// the owner's device files its own forwarding Delegation, which
 		// api's verifier takes at the tip
-		seed := sha256.Sum256([]byte("synthetic forwarding key"))
 		forwarding := self.world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 			Header:               self.world.Header(),
-			Pubkey:               ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey),
+			Pubkey:               sidecartest.TestForwardingKey("synthetic forwarding key").PublicKey(),
 			ReaderXwingPublicKey: bytes.Repeat([]byte("synthetic reader key "), 1216/len("synthetic reader key ")+1)[:1216],
 			Forward:              &bridge.ForwardScope{ForwardSidecarId: self.world.OwnerSidecarId().Bytes()},
 		})

@@ -37,7 +37,7 @@ func testTlsCertAliasRow(t testing.TB, ctx context.Context, world *testDnsRecord
 // testTlsCertAliasRow, with the row's sidecar.
 func testTlsCertAliasRowOf(t testing.TB, ctx context.Context, world *testDnsRecordsWorld, set []string) (sidecar.Id, [][]byte, server.Id) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
