@@ -199,7 +199,7 @@ func TestNetworkRenameHoldsTheReleasedNameOnEveryRoute(t *testing.T) {
 					ChangeNetworkNameArgs{NetworkName: releasedName},
 					networkRenameSession(ctx, otherNetworkId, otherUserId),
 				)
-				if err != nil || taken == nil || taken.Error == nil || taken.Error.Message != "Network name not available." {
+				if err != nil || taken == nil || taken.Error == nil || taken.Error.Message != "Network name not available" {
 					t.Errorf("%s: another network's rename to the released name answered %+v, %v, want it refused", name, taken, err)
 				}
 				if storedName := networkRenameStoredName(ctx, otherNetworkId); storedName != otherName {

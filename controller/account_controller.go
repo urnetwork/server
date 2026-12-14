@@ -39,9 +39,10 @@ func ClaimNetworkName(
 
 // Sets the name of the network the user administers, through the rename every
 // rename route shares (model.NetworkUpdate): a verified identity bound, the
-// name free and out of its reclaim cooldown, one of the day's attempts spent,
-// and the old name held in its cooldown. A claim spends the claim budget, a
-// change the change budget. The name is read from network_name, or new_name.
+// name free and out of its reclaim cooldown, no other network's name within
+// one edit of it, one of the day's attempts spent, and the old name held in
+// its cooldown. A claim spends the claim budget, a change the change budget.
+// The name is read from network_name, or new_name.
 func changeNetworkName(
 	args ChangeNetworkNameArgs,
 	session *session.ClientSession,

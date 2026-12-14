@@ -83,7 +83,7 @@ func TestNetworkUpdateRefusesNameTakenBeforeWrite(t *testing.T) {
 		if hookCount != 1 {
 			t.Fatalf("the hook between the check and the write ran %d times, want 1", hookCount)
 		}
-		if result == nil || result.Error == nil || result.Error.Message != networkRenameNotAvailableMessage {
+		if result == nil || result.Error == nil || result.Error.Message != networkNameNotAvailableMessage {
 			t.Fatalf("a name taken before the write answered %+v, want the refusal", result)
 		}
 		if networkName := networkNameOf(ctx, networkId); networkName != "update-race-network" {

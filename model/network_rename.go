@@ -8,15 +8,24 @@ package model
 //     phone login, a social login, or a wallet;
 //   - the name is valid (ValidateNetworkName) and free: no other user's
 //     network holds it, and it is not in its reclaim cooldown;
+//   - no other network's name is within one edit of it: the near-duplicate
+//     rule network create and /auth/network-check apply
+//     (networkNameNearAnotherNetwork). The renamed network's own name is left
+//     out, so a network may keep its name or correct it by a character;
 //   - the rename spends one of the day's attempts, from the change budget, or
 //     from the claim budget for a claim;
 //   - the released name enters its reclaim cooldown: no network may take it
 //     for networkNameReclaimCooldown, its releaser's included.
 //
-// The cooldown holds against every write of a network name, so network create
-// refuses a name in it too (networkNameUnavailableInTx). /network/user/update
-// used to rename with none of these rules: it neither honored the cooldown
-// nor started one, needed no bound identity, and spent no attempt.
+// A name that is not available is refused as network create refuses it
+// (networkNameNotAvailableMessage). The cooldown holds against every write of
+// a network name, so network create refuses a name in it too
+// (networkNameUnavailableInTx). /network/user/update used to rename with none
+// of these rules: it neither honored the cooldown nor started one, needed no
+// bound identity, and spent no attempt. Change-name and claim-name never
+// applied the near-duplicate rule, and /network/user/update lost it when it
+// joined them here, so a verified account could take a name one character
+// from another network's.
 
 import (
 	"context"
@@ -28,10 +37,6 @@ import (
 
 // How long a released network name is held from every network.
 const networkNameReclaimCooldown = 24 * time.Hour
-
-// The refusal of a rename to a name another network holds or that is in its
-// reclaim cooldown, as the apps show it.
-const networkRenameNotAvailableMessage = "Network name not available."
 
 // The refusal of a rename by a user with no verified identity bound.
 const networkRenameIdentityNotBoundMessage = "You must verify an email, bind a social login, or connect a wallet before changing your network name."
@@ -72,12 +77,15 @@ type NetworkUpdateResult struct {
 
 // Renames the network the session's user administers to the validated
 // (normalized) form of the name, under the rules above. A refusal is answered
-// in the result. The name is checked before the budget, so a taken name costs
-// no attempt, and again in the write's own transaction, so a name another
-// network took or that entered its reclaim cooldown since is refused too.
-// Another network committing the name after that transaction's snapshot meets
-// the write on the unique index, which is refused the same way and rolls back
-// the old name's cooldown. The write's transaction also replaces the network's
+// in the result. The name is checked before the budget, so a name that is not
+// available costs no attempt: the exact name, its reclaim cooldown, and the
+// near-duplicate rule. The exact name and its cooldown are checked again in
+// the write's own transaction, so a name another network took or that entered
+// its reclaim cooldown since is refused too; the near-duplicate rule is
+// checked once, before the write, as network create checks it. Another
+// network committing the name after that transaction's snapshot meets the
+// write on the unique index, which is refused the same way and rolls back the
+// old name's cooldown. The write's transaction also replaces the network's
 // entry in the network name search, and this process's in-memory index follows
 // once it has committed.
 //
@@ -112,11 +120,22 @@ func NetworkUpdate(
 	}
 
 	available := false
+	// the network the user administers, and its name
+	var ownNetworkId *server.Id
+	ownNetworkName := ""
 	server.Db(ctx, func(conn server.PgConn) {
 		available = networkNameAvailableForUser(ctx, conn, validatedNetworkName, userId)
+		ownNetworkId, ownNetworkName = networkOfAdminUser(ctx, conn, userId)
 	})
+	// The near-duplicate rule leaves the user's own network out. The name the
+	// network has already changes nothing, so it is set already even when
+	// another network's name is within one edit of it, as names given before
+	// the rule can be.
+	if available && validatedNetworkName != ownNetworkName {
+		available = !networkNameNearAnotherNetwork(ctx, validatedNetworkName, ownNetworkId)
+	}
 	if !available {
-		return refusal(networkRenameNotAvailableMessage)
+		return refusal(networkNameNotAvailableMessage)
 	}
 
 	// Claim (the account's first name of its own) and change get separate
@@ -212,7 +231,7 @@ func NetworkUpdate(
 		}
 	})
 	if !available || taken {
-		return refusal(networkRenameNotAvailableMessage)
+		return refusal(networkNameNotAvailableMessage)
 	}
 	if refused != nil {
 		return refusal(refused.Error())
@@ -258,6 +277,29 @@ func networkNameAvailableForUser(
 		return *adminUserId == userId
 	}
 	return !networkNameInReclaimCooldown(ctx, query, networkName)
+}
+
+// The network the user administers and its name, as of the query's snapshot:
+// nil and "" when the user administers none.
+func networkOfAdminUser(
+	ctx context.Context,
+	query server.PgCanQuery,
+	userId server.Id,
+) (networkId *server.Id, networkName string) {
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT network_id, network_name FROM network
+			WHERE admin_user_id = $1
+		`,
+		userId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkId, &networkName))
+		}
+	})
+	return
 }
 
 // Whether the name is in its reclaim cooldown, as of the query's snapshot.
