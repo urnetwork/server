@@ -33,7 +33,9 @@ func TestBuildOnboardingResultsRowsByCohort(t *testing.T) {
 
 	cohort := []*model.NetworkOnboarding{}
 	facts := map[server.Id]*onboarding.NetworkFacts{}
-	// a sign-up keeps its country's outcomes and tier, never the country
+	// a sign-up keeps its country's outcomes and tier, never the country; the
+	// tiers are priceTierTestTiers', whatever the environment's pro.yml says
+	priceTierTestTiers(t)
 	add := func(n int, minuteStep time.Duration, platform string, locale string, country string, event string) {
 		outcomes, tier := model.MailOutcomesForCountry(country)
 		for i := 0; i < n; i++ {
@@ -51,8 +53,10 @@ func TestBuildOnboardingResultsRowsByCohort(t *testing.T) {
 	add(3, time.Hour, "ios", "", "US", model.EventSignupLikelyHuman)
 	// 2 likely bot by request
 	add(2, time.Hour, "android", "zh-CN", "US", model.EventSignupLikelyBot)
-	// a burst of 10 in one hour, labeled human by request: all likely bot
-	add(10, time.Minute, "ios", "", "JP", model.EventSignupLikelyHuman)
+	// a burst of 10 in one hour, labeled human by request: all likely bot. The
+	// first human signed up in its hour with its platform and language but in
+	// another tier, which a burst's key reads in place of the country
+	add(10, time.Minute, "ios", "", "IN", model.EventSignupLikelyHuman)
 	// before the labels: a browser without a language, and an app
 	add(1, time.Minute, onboarding.PlatformWeb, "", "DE", "")
 	add(1, time.Minute, "android", "pt-BR", "BR", "")
