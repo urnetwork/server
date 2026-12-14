@@ -873,14 +873,14 @@ func verifyUserHomeBackupBinding(catalog *userHomeBackupCatalog, state *sidecar.
 			return errors.New("the exported binding names a different signer")
 		}
 		const signedType = bridge.SignedType_SIGNED_RECOVERY_BIND
-		if err := bridge.VerifySigned(signed, bridge.SignedPurposeAuthority, signedType, bridge.SignedKeyAlgEd25519, state.IdentityKey(signerId)); err != nil {
+		if err := bridge.VerifySigned(signed, bridge.SignedPurposeAuthority, signedType, bridge.SignedKeyAlgDouble, state.IdentityKey(signerId)); err != nil {
 			return err
 		}
 		bind := &protocol.RecoveryBind{}
 		if err := proto.Unmarshal(signed.GetBody(), bind); err != nil {
 			return err
 		}
-		if !bytes.Equal(bind.GetMemberId(), catalog.MemberId.Bytes()) || !bytes.Equal(bind.GetEd25519PublicKeySha256(), keys.KeySha256()) {
+		if !bytes.Equal(bind.GetMemberId(), catalog.MemberId.Bytes()) || !bytes.Equal(bind.GetSigningKeySha256(), keys.KeySha256()) {
 			return errUserHomeBackupCode
 		}
 		body := &protocol.RecoveryBindBody{}
@@ -892,11 +892,11 @@ func verifyUserHomeBackupBinding(catalog *userHomeBackupCatalog, state *sidecar.
 		}, body); err != nil {
 			return err
 		}
-		if !bytes.Equal(body.GetEd25519PublicKey(), keys.Ed25519PublicKey()) || !bytes.Equal(body.GetXwingPublicKey(), keys.XwingPublicKey()) {
+		if !bytes.Equal(body.GetSigningPublicKey(), keys.SigningPublicKey()) || !bytes.Equal(body.GetXwingPublicKey(), keys.XwingPublicKey()) {
 			return errUserHomeBackupCode
 		}
 		genesisSha256 := sha256.Sum256(catalog.Genesis)
-		return sidecar.VerifyRecoveryGenesisSig(body.GetEd25519PublicKey(), catalog.NetworkId, genesisSha256[:], body.GetGenesisSig())
+		return sidecar.VerifyRecoveryGenesisSig(body.GetSigningPublicKey(), catalog.NetworkId, genesisSha256[:], body.GetGenesisSig())
 	}
 	return errors.New("the export lacks the signed recovery binding")
 }

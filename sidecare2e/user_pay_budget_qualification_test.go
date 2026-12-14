@@ -28,7 +28,7 @@ const (
 	userPay4AgentCap       = "the agent cap and the in-flight reservation refusal were verified"
 	userPay4PhoneApproval  = "the separate phone approved the raise while the original agent still hit its cap"
 	userPay4RaiseReplay    = "the lost-reply raise replay kept one durable agent-only budget raise"
-	userPay4CappedReceipts = "the two capped receipts, the device and member lines and zero holds were verified"
+	userPay4DirectOverruns = "the two full direct charges, their overruns, all three budget lines and zero holds were verified"
 	userPay4Outage         = "the enrolled requester observed a retryable EVS 503 with zero approval bytes"
 	userPay4Recovered      = "the same requester recovered the signed phone decision and unchanged ledger"
 )
@@ -56,7 +56,7 @@ func readUserPay4Stock(t *testing.T) *userPay4StockRun {
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
 		t.Fatal("PAY-4 scheduling requires the default stack variant, an explicit chaos mode and a canonical decimal seed")
 	}
-	checkpoints := [...]string{userPay4PhoneApproval, userPay4RaiseReplay, userPay4CappedReceipts}
+	checkpoints := [...]string{userPay4PhoneApproval, userPay4RaiseReplay, userPay4DirectOverruns}
 	return &userPay4StockRun{seed: seedText, chaos: chaos == "1", checkpoint: checkpoints[seed%uint64(len(checkpoints))]}
 }
 
@@ -238,12 +238,7 @@ func (point userPay4LedgerPoint) check(ctx context.Context, t testing.TB, world 
 		row := requireComputeBudgetRaiseResult(ctx, t, world.env, point.reference, *point.raise)
 		requireComputePrivacyBudgetCap(ctx, t, world.env, computemodel.ComputeBudgetKey(row.NetworkId, row.SubjectId), row)
 	}
-	balance, err := world.client(approval.requester).Balance(ctx)
-	want := directFixtureFunding - int64(point.charges)*directFixtureReserve
-	if err != nil || balance == nil || balance.AvailableNanoUsd != want || balance.HeldNanoUsd != 0 {
-		t.Fatalf("the requester did not retain the capped wallet debit and zero holds: %+v (%v)", balance, err)
-	}
-	return balance
+	return requireUserPay4Balance(ctx, world, approval.requester, point.charges)
 }
 
 // Nightly adds no outages and full adds exactly one.
@@ -277,7 +272,7 @@ func (self *userPay4StockRun) report(t *testing.T, output []byte) {
 		}
 	}
 	want := []string{}
-	for _, phase := range []string{userPay4AgentCap, userPay4PhoneApproval, userPay4RaiseReplay, userPay4CappedReceipts} {
+	for _, phase := range []string{userPay4AgentCap, userPay4PhoneApproval, userPay4RaiseReplay, userPay4DirectOverruns} {
 		want = append(want, phase)
 		if self.chaos && phase == self.checkpoint {
 			want = append(want, userPay4Outage, userPay4Recovered)
