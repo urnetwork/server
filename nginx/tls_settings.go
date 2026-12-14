@@ -26,8 +26,10 @@ type TlsSettings struct {
 	CipherSuites []uint16
 	// the key exchange groups a client may use: X25519MLKEM768 and nginx's
 	// X25519, P-256 and P-384. Go ignores the order and prefers them in its
-	// own, which is the order listed. Empty means Go's defaults, which add the
-	// other ML-KEM hybrids and P-521.
+	// own: the hybrid whenever the client offers it, then (since Go 1.27.5) a
+	// classical group the client already sent a key share for, then the order
+	// listed. Empty means Go's defaults, which add the other ML-KEM hybrids and
+	// P-521.
 	CurvePreferences []tls.CurveID
 	// the secrets of the session ticket keys every front that holds them
 	// shares, by UTC day (LBALTOPT2 R22 (a); tls_ticket.go): at most
