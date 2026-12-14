@@ -96,6 +96,7 @@ Usage:
     bringyourctl network sign-out-all --network_id=<network_id> [--remove-clients] [(--commit --expect=<digest>)]
     bringyourctl network trim-proxies [--network_ids=<network_ids>] [--include_pro] [--keep=<keep>] [--keep_described] [--keep_used_since=<since>] [--rate=<rate>] [--list] [(--commit --expect=<digest>)]
     bringyourctl health status
+    bringyourctl acquisition report [--campaign=<campaign>]
     bringyourctl health degrade --reason=<reason> [--level=<level>]
     bringyourctl health recover
     bringyourctl balance-code create --duration=<duration> --balance=<balance> --cost=<usd> --email=<email> [--count=<count>]
@@ -406,6 +407,9 @@ Options:
                    current month first (default 12). With network
                    embed-approve, the offer's term: at least that many full
                    months from the acceptance (default 3).
+    --campaign=<campaign>  With acquisition report, only the sign-ups whose
+                   utm_campaign is this value, as the server keeps it
+                   (lowercase).
     --status=<status>  With network embed-requests, only the requests in
                    this state: pending, approved, declined or accepted.
     --stop         With network embed-starter, end the monthly allowance's
@@ -653,6 +657,8 @@ func main() {
 		}
 	} else if health, _ := opts.Bool("health"); health {
 		os.Exit(healthCommand(opts, os.Stdout))
+	} else if acquisition, _ := opts.Bool("acquisition"); acquisition {
+		os.Exit(acquisitionReportCommand(opts, os.Stdout))
 	} else if network, _ := opts.Bool("balance-code"); network {
 		if create, _ := opts.Bool("create"); create {
 			balanceCodeCreate(opts)
