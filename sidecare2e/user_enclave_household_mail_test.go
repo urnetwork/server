@@ -148,7 +148,7 @@ func readUserEnc3HouseholdMail(ctx context.Context, t testing.TB, world *World, 
 		row := state.SidecarRow(identity.SidecarId)
 		if row == nil || row.GetAdmittedAt() <= beforePin.GetVersion() || row.GetRevokedAt() != 0 || row.GetEphemeral() ||
 			len(row.GetTagIds()) != 0 || !bytes.Equal(row.GetMemberId(), memberId.Bytes()) ||
-			!bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) || len(row.GetAdmissionSigners()) != 1 ||
+			!worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) || len(row.GetAdmissionSigners()) != 1 ||
 			!bytes.Equal(row.GetAdmissionSigners()[0], ownerIdentity.SidecarId.Bytes()) || len(row.GetAdmissionSha256()) != sha256.Size {
 			t.Fatalf("%s did not verify the device's exact owner-signed household admission", follower.Name)
 		}

@@ -7,9 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -882,15 +879,7 @@ func installUserDay1Issuer(t testing.TB) func() {
 		}
 		keys = append(keys, key)
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys = append(keys, &oauth.SignerKey{Kid: oauth.SignerKeySetId.KidPrefix() + thumbprint, Alg: "ES256", Set: oauth.SignerKeySetId, PrivateKey: key})
+	keys = append(keys, oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId))
 	return oauth.Testing_SetSignerKeys(keys...)
 }
 

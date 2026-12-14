@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1115,7 +1114,7 @@ func readUserRecordApprovalOutbox(ctx context.Context, t testing.TB, mailbox sid
 		t.Fatal(err)
 	}
 	defer file.Close()
-	verified, err := sidecar.VerifySmtpOutboxEntry(file, func(id sidecar.Id) ed25519.PublicKey { return identityKey(id) })
+	verified, err := sidecar.VerifySmtpOutboxEntry(file, identityKey)
 	if err != nil || verified.SignerId != signer || verified.Message.SendId == (sidecar.Id{}) || !bytes.Equal(verified.Message.EffectKey, key) ||
 		!slices.Equal(verified.Message.Recipients, draft.To) {
 		t.Fatalf("the outbox did not seal the send and recipient Dana approved: %v", err)

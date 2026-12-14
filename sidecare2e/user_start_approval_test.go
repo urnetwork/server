@@ -190,7 +190,7 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 				}
 				admission := state.SidecarRow(laptopIdentity.SidecarId)
 				if admission == nil || admission.GetRevokedAt() != 0 || admission.GetParkedAt() != 0 ||
-					!bytes.Equal(admission.GetIdentityPublicKey(), laptopIdentity.IdentityPublicKey) ||
+					!worldAdmissionKeyEqual(state.IdentityKey(laptopIdentity.SidecarId), laptopIdentity.IdentityPublicKey) ||
 					!bytes.Equal(admission.GetMemberId(), network.MemberId().Bytes()) ||
 					len(admission.GetAdmissionSha256()) != sha256.Size || len(admission.GetAdmissionSigners()) != 1 ||
 					!bytes.Equal(admission.GetAdmissionSigners()[0], phoneIdentity.SidecarId.Bytes()) {

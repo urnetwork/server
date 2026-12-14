@@ -255,7 +255,7 @@ func (self *userModel4SelectionFixture) newPath(t testing.TB, ctx context.Contex
 		}
 		steps = append(steps, step)
 	}
-	provider := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+	provider := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Clock: self.clock,
 		Scripts: []computetest.FakeEnclaveVmScript{{
 			Match: match, Vm: &computeservice.ComputeVm{VmId: userTeeInstance, State: computeservice.ComputeVmRunning}, Steps: steps,

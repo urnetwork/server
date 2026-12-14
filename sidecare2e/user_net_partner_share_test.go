@@ -105,7 +105,7 @@ func TestE2eUserNet4(t *testing.T) {
 		if share.ShareId() == (sidecar.Id{}) || !globex.block.Contains(alias.Addr()) || alias.Port() != 443 || !share.targets[0].alias.IsSingleIP() {
 			t.Fatalf("Globex received an unexpected alias: %s", alias)
 		}
-		sharePublicKey := assertUserNet4Scope(t, share, build, alias)
+		shareKeySha256 := assertUserNet4Scope(t, share, build, alias)
 		assertUserNet4SealedTables(t, ctx, share)
 		if qualification != nil {
 			t.Log("NET-4 verified the owner-approved share and its sealed target and alias tables")
@@ -125,7 +125,7 @@ func TestE2eUserNet4(t *testing.T) {
 
 		old := readUserNet4Signer(t, ctx, globex.owner, share.ShareId())
 		oldCert, err := bridge.VerifyShareCert(old.CertSigned, &bridge.ShareCertCheck{
-			ShareId: share.ShareId().Bytes(), SharePublicKey: sharePublicKey, NowMs: time.Now().UnixMilli(),
+			ShareId: share.ShareId().Bytes(), ShareKeySha256: shareKeySha256, NowMs: time.Now().UnixMilli(),
 		})
 		if err != nil || oldCert.GetConfigGeneration() != old.Generation {
 			t.Fatalf("verify the original share signer under Acme's pinned key: %v", err)
@@ -144,7 +144,7 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Log("NET-4 verified both original partner streams and their approved peer identities")
 		}
 		qualification.checkConfig(t, ctx, acme.world, globex.owner, globex.clients[0], net4OriginalCertificate, func(head *sidecar.ConfigHead) []byte {
-			return userNet4CertificateBytes(t, head, share.ShareId(), sharePublicKey, old)
+			return userNet4CertificateBytes(t, head, share.ShareId(), shareKeySha256, old)
 		}, first, build)
 		for _, flow := range first {
 			_ = flow.conn.Close()
@@ -152,7 +152,7 @@ func TestE2eUserNet4(t *testing.T) {
 
 		newSigner := rotateUserNet4Signer(t, ctx, globex, share.ShareId(), old.Generation)
 		newCert, err := bridge.VerifyShareCert(newSigner.CertSigned, &bridge.ShareCertCheck{
-			ShareId: share.ShareId().Bytes(), SharePublicKey: sharePublicKey, NowMs: time.Now().UnixMilli(),
+			ShareId: share.ShareId().Bytes(), ShareKeySha256: shareKeySha256, NowMs: time.Now().UnixMilli(),
 			Generation: newSigner.Generation,
 		})
 		if err != nil || newCert.GetConfigGeneration() != newSigner.Generation ||
@@ -181,7 +181,7 @@ func TestE2eUserNet4(t *testing.T) {
 			t.Log("NET-4 verified both partner streams under the rotated share signer")
 		}
 		qualification.checkConfig(t, ctx, acme.world, globex.owner, globex.clients[1], net4RotatedCertificate, func(head *sidecar.ConfigHead) []byte {
-			return userNet4CertificateBytes(t, head, share.ShareId(), sharePublicKey, newSigner)
+			return userNet4CertificateBytes(t, head, share.ShareId(), shareKeySha256, newSigner)
 		}, held, build)
 
 		withdrawUserNet4Share(t, ctx, share, build, held)
@@ -199,7 +199,7 @@ func TestE2eUserNet4(t *testing.T) {
 		// witness. The only traffic here used legitimate current certificates.
 		stopReach()
 		build.device.stopWire()
-		assertUserNet4GenerationFloor(t, build.device, share.ShareId(), sharePublicKey, old, newSigner)
+		assertUserNet4GenerationFloor(t, build.device, share.ShareId(), shareKeySha256, old, newSigner)
 		acme.Check(t)
 		globex.Check(t)
 		acme.Reconcile(ctx, t)
@@ -347,7 +347,7 @@ func userNet4ApprovedGrantBytes(t testing.TB, head *sidecar.ConfigHead, share *i
 	if err := proto.Unmarshal(data, &grant); err != nil || sidecar.CheckBridgeShareGrant(&grant) != nil ||
 		!bytes.Equal(grant.GetShareId(), share.ShareId().Bytes()) || !bytes.Equal(grant.GetGrantId(), share.grantId) ||
 		!bytes.Equal(grant.GetAcceptingNetworkId(), share.y.network.NetworkId.Bytes()) ||
-		!bytes.Equal(grant.GetSharePublicKey(), share.preview.SharePublicKey) ||
+		!worldAdmissionKeyMatchesHash(share.preview.SharePublicKey, grant.GetShareKeySha256()) ||
 		grant.GetTargetTableVersion() != share.preview.TargetTableVersion || !bytes.Equal(grant.GetTargetTableSha256(), share.preview.TargetTableSha256) ||
 		grant.GetAliasTableVersion() != share.preview.AliasTableVersion || !bytes.Equal(grant.GetAliasTableSha256(), share.preview.AliasTableSha256) {
 		t.Fatal("the signed configuration did not contain the exact owner-approved grant and sealed table pins")
@@ -356,7 +356,7 @@ func userNet4ApprovedGrantBytes(t testing.TB, head *sidecar.ConfigHead, share *i
 }
 
 // Reads only the signed certificate bytes as evidence of the accepting network's current signer.
-func userNet4CertificateBytes(t testing.TB, head *sidecar.ConfigHead, shareId sidecar.Id, sharePublicKey []byte,
+func userNet4CertificateBytes(t testing.TB, head *sidecar.ConfigHead, shareId sidecar.Id, shareKeySha256 []byte,
 	expected *sidecar.BridgeShareSignerFile,
 ) []byte {
 	t.Helper()
@@ -365,7 +365,7 @@ func userNet4CertificateBytes(t testing.TB, head *sidecar.ConfigHead, shareId si
 		t.Fatalf("the enrolled partner did not read the original signed certificate: %v", err)
 	}
 	if _, err := bridge.VerifyShareCert(signer.CertSigned, &bridge.ShareCertCheck{
-		ShareId: shareId.Bytes(), SharePublicKey: sharePublicKey, NowMs: time.Now().UnixMilli(), Generation: expected.Generation,
+		ShareId: shareId.Bytes(), ShareKeySha256: shareKeySha256, NowMs: time.Now().UnixMilli(), Generation: expected.Generation,
 	}); err != nil {
 		t.Fatalf("verify the current partner certificate against the owner-approved share key: %v", err)
 	}
@@ -467,7 +467,7 @@ func assertUserNet4Scope(t testing.TB, share *itBridgeShare, build *itBridgeTarg
 	if !bytes.Equal(hostShare.GetShareId(), shareId) ||
 		!bytes.Equal(hostShare.GetAcceptingNetworkId(), share.y.network.NetworkId.Bytes()) ||
 		!bytes.Equal(hostShare.GetGrantId(), share.grantId) || len(hostShare.GetTargets()) != 1 ||
-		!bytes.Equal(hostShare.GetSharePublicKey(), preview.SharePublicKey) {
+		!worldAdmissionKeyMatchesHash(preview.SharePublicKey, hostShare.GetShareKeySha256()) {
 		t.Fatal("Acme's hook compiled a different share, admitting network, grant or key")
 	}
 	mapped := hostShare.GetTargets()[0]
@@ -498,7 +498,7 @@ func assertUserNet4Scope(t testing.TB, share *itBridgeShare, build *itBridgeTarg
 			t.Fatalf("%s compiled %d links for the build share, want one", laptop.name, linkCount)
 		}
 	}
-	return bytes.Clone(hostShare.GetSharePublicKey())
+	return bytes.Clone(hostShare.GetShareKeySha256())
 }
 
 func userNet4OnlyTcp443(protocol uint32, ports []*bridge.BridgePortRange) bool {
@@ -685,7 +685,7 @@ func rotateUserNet4Signer(t testing.TB, ctx context.Context, globex *ItBridgeWor
 
 // The host role learned this floor from real partner flow admission. Run
 // the production verifier offline on the genuine earlier certificate.
-func assertUserNet4GenerationFloor(t testing.TB, host *itBridgeDevice, shareId sidecar.Id, sharePublicKey []byte, old, newest *sidecar.BridgeShareSignerFile) {
+func assertUserNet4GenerationFloor(t testing.TB, host *itBridgeDevice, shareId sidecar.Id, shareKeySha256 []byte, old, newest *sidecar.BridgeShareSignerFile) {
 	t.Helper()
 	store, err := device.NewFilePostureStore(host.postureDirectory)
 	if err != nil {
@@ -697,7 +697,7 @@ func assertUserNet4GenerationFloor(t testing.TB, host *itBridgeDevice, shareId s
 		t.Fatalf("the build host persisted share generation %d, want the one it admitted %d", floor, newest.Generation)
 	}
 	check := &bridge.ShareCertCheck{
-		ShareId: shareId.Bytes(), SharePublicKey: sharePublicKey, NowMs: time.Now().UnixMilli(), Generation: floor,
+		ShareId: shareId.Bytes(), ShareKeySha256: shareKeySha256, NowMs: time.Now().UnixMilli(), Generation: floor,
 	}
 	if _, err := bridge.VerifyShareCert(newest.CertSigned, check); err != nil {
 		t.Fatalf("the persisted floor refuses the certificate just admitted: %v", err)

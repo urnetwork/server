@@ -431,7 +431,7 @@ func (self *userStart1SignedDevice) verify(ctx context.Context, t testing.TB, ap
 	acl, err := state.Acl()
 	if err != nil || len(signers) != 1 || !bytes.Equal(signers[0], self.ownerId.Bytes()) ||
 		row.GetAdmittedAt() != self.pin.GetVersion() || !bytes.Equal(row.GetAdmissionSha256(), self.hash) ||
-		!bytes.Equal(row.GetMemberId(), self.memberId.Bytes()) || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+		!bytes.Equal(row.GetMemberId(), self.memberId.Bytes()) || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
 		row.GetRevokedAt() != 0 || !acl.ConsentedFor(identity.SidecarId, self.memberId) {
 		t.Fatal("Dana's SDK app did not verify the retained admission and consent for her device")
 	}

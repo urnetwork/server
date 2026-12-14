@@ -24,6 +24,12 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// The scripted receipt is 3,250 micro-USD. Its overrun is part of the charge.
+const (
+	userPay4OverrunNanoUsd = 250_000
+	userPay4ChargeNanoUsd  = directFixtureReserve + userPay4OverrunNanoUsd
+)
+
 // PAY-4 joins the real budget approval to the same enrolled agent's paid
 // direct retry. The private provider and cap fixture keep each boundary close
 // enough to reach in one call. The durable ledger applies all three lines.
@@ -91,8 +97,11 @@ func TestE2eUserPay4(t *testing.T) {
 			t.Fatal(err)
 		}
 		agentLine := &computemodel.ComputeBudgetLine{SubjectId: agentId, Budget: computemodel.ComputeBudgetAgent, Period: day, CapNanoUsd: directFixtureReserve}
-		deviceLine := &computemodel.ComputeBudgetLine{SubjectId: identity.SidecarId, Budget: computemodel.ComputeBudgetCeiling, Period: day, CapNanoUsd: 2 * directFixtureReserve}
-		memberLine := &computemodel.ComputeBudgetLine{SubjectId: laptop.device.MemberId, Budget: "member", Period: day, CapNanoUsd: 2 * directFixtureReserve}
+		// After the first full debit each line has room for exactly one more
+		// reservation. The second receipt takes both past their caps.
+		const sharedCap = userPay4ChargeNanoUsd + directFixtureReserve
+		deviceLine := &computemodel.ComputeBudgetLine{SubjectId: identity.SidecarId, Budget: computemodel.ComputeBudgetCeiling, Period: day, CapNanoUsd: sharedCap}
+		memberLine := &computemodel.ComputeBudgetLine{SubjectId: laptop.device.MemberId, Budget: "member", Period: day, CapNanoUsd: sharedCap}
 		lines := []*computemodel.ComputeBudgetLine{agentLine, deviceLine, memberLine}
 		world.ledger.stateLock.Lock()
 		world.ledger.budgetLines[identity.NetworkId] = lines
@@ -122,13 +131,16 @@ func TestE2eUserPay4(t *testing.T) {
 				t.Fatalf("the admitted inference did not finish: %+v", got)
 			}
 			kept := world.keptDirectCall(laptop, index)
-			if got := world.settleReceipt(ctx, kept); got.State != computeledger.ComputeSettleSettled || !got.Projected {
-				t.Fatalf("the capped receipt did not settle: %+v", got)
+			if got := world.settleReceipt(ctx, kept); got == nil || got.State != computeledger.ComputeSettleSettled || !got.Projected ||
+				got.Outcome == nil || got.Outcome.AmountNanoUsd != userPay4ChargeNanoUsd || got.Outcome.AbsorbedNanoUsd != 0 {
+				t.Fatalf("the ledger did not settle the full direct charge: %+v", got)
 			}
-			world.checkDirectSettlement(ctx, laptop, kept, directFixtureReserve, 250_000, 1)
+			world.checkDirectSettlement(ctx, laptop, kept, userPay4ChargeNanoUsd, 0, 1)
+			requireUserPay4Charges(ctx, ledger, laptop.device, lines, index)
 		}
 
 		callAndSettle(1)
+		requireUserPay4Balance(ctx, ledger, laptop.device, 1)
 		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, lines, agentLine)
 		stock.note(t, userPay4AgentCap)
@@ -203,15 +215,59 @@ func TestE2eUserPay4(t *testing.T) {
 		if len(world.provider.Calls()) != 2 {
 			t.Fatal("a request passed one of the exhausted budgets")
 		}
-		balance, err := ledger.client(laptop.device).Balance(ctx)
-		if err != nil || balance.HeldNanoUsd != 0 || balance.AvailableNanoUsd != directFixtureFunding-2*directFixtureReserve {
-			t.Fatalf("the caller paid more than the two capped receipts: %+v, %v", balance, err)
-		}
-		stock.note(t, userPay4CappedReceipts)
+		requireUserPay4Balance(ctx, ledger, laptop.device, 2)
+		stock.note(t, userPay4DirectOverruns)
 		point.charges = 2
-		stock.recover(ctx, t, ledger, approval, approvalId, userPay4CappedReceipts, point)
+		stock.recover(ctx, t, ledger, approval, approvalId, userPay4DirectOverruns, point)
 		stock.finish(t, ledger)
 	})
+}
+
+// The direct overrun is included once in the wallet debit, including on EVS recovery.
+func requireUserPay4Balance(ctx context.Context, world *computeLedgerWorld, device *sidecart3.T3Device, count int) *sidecar.ComputeBalance {
+	world.t.Helper()
+	balance, err := world.client(device).Balance(ctx)
+	want := directFixtureFunding - int64(count)*userPay4ChargeNanoUsd
+	if err != nil || balance == nil || balance.HeldNanoUsd != 0 || balance.AvailableNanoUsd != want || balance.BalanceNanoUsd != want {
+		world.t.Fatalf("wallet after %d direct charges: %+v, %v, want %d with zero holds", count, balance, err, want)
+	}
+	return balance
+}
+
+// Check the visible overrun and all three budgets independently of the
+// admission refusals. Each budget counts the full debit for the call's day.
+func requireUserPay4Charges(ctx context.Context, world *computeLedgerWorld, device *sidecart3.T3Device, lines []*computemodel.ComputeBudgetLine, count int) {
+	t := world.t
+	t.Helper()
+	view, err := world.client(device).Charges(ctx, "")
+	if err != nil || view == nil || len(view.Charges) != count || view.NextCursor != "" {
+		t.Fatalf("expected exactly %d direct charges: %+v, %v", count, view, err)
+	}
+	for _, row := range view.Charges {
+		if row == nil || row.Charge == nil || row.Charge.AmountNanoUsd != userPay4ChargeNanoUsd ||
+			row.Charge.OverrunNanoUsd != userPay4OverrunNanoUsd || row.Charge.AbsorbedNanoUsd != 0 {
+			t.Fatalf("the direct charge did not show its full debit and overrun: %+v", row)
+		}
+	}
+	redis, err := world.env.Redis()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strconv.FormatInt(int64(count)*userPay4ChargeNanoUsd, 10)
+	for _, line := range lines {
+		period, err := computemodel.ComputeBudgetPeriodField(line.Period, view.Charges[0].Charge.StartTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := computemodel.ComputeBudgetKey(device.Sidecar().Identity().NetworkId, line.SubjectId)
+		field := line.Budget + ":" + period
+		if charged, found, err := redis.HashGet(ctx, key, "c:"+field); err != nil || !found || string(charged) != want {
+			t.Fatalf("the %s line counted %q, want %s: %v", line.Budget, charged, want, err)
+		}
+		if _, found, err := redis.HashGet(ctx, key, "r:"+field); err != nil || found {
+			t.Fatalf("the %s line retained a reservation after settlement: %v", line.Budget, err)
+		}
+	}
 }
 
 // The direct fixture has already made the devices' shared vault. Bind their

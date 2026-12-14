@@ -194,7 +194,7 @@ func admitUserHome3Tablet(ctx context.Context, t testing.TB, world *World, netwo
 	if err != nil {
 		t.Fatal(err)
 	}
-	tabletNumber, err := sidecar.SafetyNumber(anchor.GenesisSha256, state.IdentityKey(nasIdentity.SidecarId))
+	tabletNumber, err := userHomeHolderSafetyNumber(anchor.GenesisSha256, state.IdentityKey(nasIdentity.SidecarId))
 	if err != nil || tabletNumber != nasNumber {
 		t.Fatalf("the NAS safety number did not match the tablet's independent config: %v", err)
 	}

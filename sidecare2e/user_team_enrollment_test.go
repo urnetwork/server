@@ -123,7 +123,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		phoneIdentity := benPhoneCore.Identity()
 		phonePin, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: sidecar.Id(team.NetworkId).Bytes(), SidecarId: phoneIdentity.SidecarId.Bytes(),
-			IdentityPublicKey: phoneIdentity.IdentityPublicKey, IdentityAlg: "ed25519", MemberId: ben.MemberId.Bytes(),
+			IdentityPublicKey: phoneIdentity.IdentityPublicKey, IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: ben.MemberId.Bytes(),
 		})
 		if err != nil {
 			t.Fatalf("admit the SDK phone as Ben's existing approval device: %v", err)
@@ -610,7 +610,7 @@ func userTeam3ObserveAdmission(ctx context.Context, t testing.TB, observer *side
 	}
 	for _, state := range []*sidecar.ConfigState{observedState, localState} {
 		row := state.SidecarRow(identity.SidecarId)
-		if row == nil || row.GetRevokedAt() != 0 || row.GetAdmittedAt() == 0 || !bytes.Equal(row.GetIdentityPublicKey(), identity.IdentityPublicKey) ||
+		if row == nil || row.GetRevokedAt() != 0 || row.GetAdmittedAt() == 0 || !worldAdmissionKeyEqual(state.IdentityKey(identity.SidecarId), identity.IdentityPublicKey) ||
 			len(row.GetAdmissionSigners()) != 1 || !bytes.Equal(row.GetAdmissionSigners()[0], signer.Bytes()) {
 			t.Fatalf("the verified admission for %s does not carry Ben's device signature", device.Name)
 		}

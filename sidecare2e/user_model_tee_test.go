@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -179,7 +178,7 @@ func TestE2eUserModel4(t *testing.T) {
 // Uses the existing enclave evidence script for this test's instance. It does
 // not encode a Chutes quote, hardware proof or provider request protocol.
 type userModelTeePath struct {
-	provider *computetest.FakeEnclaveProvider
+	provider *computetest.FakeScriptedEnclaveProvider
 	clock    sidecar.Clock
 	invokes  atomic.Int32
 }
@@ -189,7 +188,7 @@ func newUserModelTeePath(t testing.TB, ctx context.Context, clock sidecar.Clock)
 	t.Helper()
 	match := computetest.FakeEnclaveVmMatch{Incarnation: 1, ShapeId: "fixture", ImageVersion: "fixture-v1"}
 	proof := &computeservice.ComputeEvidence{Scheme: userTeeScheme, Document: []byte(userTeeEvidence)}
-	provider := computetest.NewFakeEnclaveProvider(computetest.FakeEnclaveProviderArgs{
+	provider := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Clock: clock, Scripts: []computetest.FakeEnclaveVmScript{{Match: match,
 			Vm: &computeservice.ComputeVm{VmId: userTeeInstance, State: computeservice.ComputeVmRunning},
 			Steps: []computetest.FakeEnclaveVmStep{
@@ -446,8 +445,8 @@ func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device 
 	}
 }
 
-// Two consented devices open the same member cache secret via EVS and its
-// GKM device seals. Another person's device in that team derives its own.
+// QD-1653 gives each independent run its own salt. The same member's
+// devices have separate keepers, even when given the same run id.
 func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -479,90 +478,57 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		read := func(device *sidecart3.T3Device) *sidecar.InferCacheKey {
+		before := owner.Follower().AclEngine().State().RepoIds()
+		run, independent := sidecar.NewId(), sidecar.NewId()
+		binding := &sidecar.InferBinding{GrantId: sidecar.NewId()}
+		read := func(device *sidecart3.T3Device, runId *sidecar.Id, model string) string {
 			t.Helper()
-			secret, err := device.Sidecar().InferCacheSecret()
-			if err != nil {
-				t.Fatal(err)
-			}
-			key, err := secret.Secret(ctx)
-			if err != nil || key.Source() != sidecar.InferCacheSecretMember {
-				t.Fatalf("%s did not open its member's sealed cache secret: %v (%v)", device.Name, key, err)
-			}
-			return key
+			request := sidecar.InferRequest{Model: model, RunId: runId, Binding: binding}
+			const system = "Check model readiness."
+			return computeFixtureCacheSalt(t, device, request, system, system)
 		}
-		ownerKey := read(owner)
-		ownerConfig := owner.Follower().Client()
-		if err := ownerConfig.CatchUp(ctx); err != nil {
+		first := read(owner, &run, userPolicyTee)
+		if read(owner, &run, directFixtureModel) != first {
+			t.Fatal("switching the run from the TEE model to the direct model changed its salt")
+		}
+		seen := map[string]bool{first: true}
+		for _, line := range []string{
+			read(owner, &independent, userPolicyTee),
+			read(peer, &run, userPolicyTee),
+			read(other, &run, userPolicyTee),
+		} {
+			if seen[line] {
+				t.Fatal("independent runs or devices shared a cache salt")
+			}
+			seen[line] = true
+		}
+		// With no run, even a salt-shaped first line must stay ordinary text.
+		system := first + "\nCheck model readiness."
+		for range 2 {
+			line := computeFixtureCacheSalt(t, owner, sidecar.InferRequest{Model: userPolicyTee}, system, system)
+			if seen[line] {
+				t.Fatal("a call outside a run reused a cache salt")
+			}
+			seen[line] = true
+		}
+		if read(owner, &run, userPolicyTee) != first {
+			t.Fatal("the owner's run lost its salt after unrelated calls")
+		}
+
+		// No member secret is distributed for cache reuse. Leave any existing
+		// secret repos alone and check that these calls created none for the owner.
+		if err := owner.Follower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
 		state := owner.Follower().AclEngine().State()
-		var cacheRepoId sidecar.Id
 		for _, id := range state.RepoIds() {
-			if repo := state.Repo(id); repo.GetKind() == protocol.RepoKind_REPO_KIND_SECRET && bytes.Equal(repo.GetOwnerMemberId(), team.Owner.MemberId.Bytes()) {
-				cacheRepoId = id
-				break
+			repo := state.Repo(id)
+			if !slices.Contains(before, id) && repo.GetKind() == protocol.RepoKind_REPO_KIND_SECRET &&
+				bytes.Equal(repo.GetOwnerMemberId(), team.Owner.MemberId.Bytes()) {
+				t.Fatal("cache salting created an owner-bound secret repo")
 			}
-		}
-		if cacheRepoId == (sidecar.Id{}) {
-			t.Fatal("the first device did not file its member's owner-bound secret repo")
-		}
-		awaitUserModelRunnerPolicy(t, ctx, peer.Sidecar(), ownerConfig.Pin().GetVersion())
-		awaitWorldRepoKeys(t, ctx, world, team.WorldNetwork, cacheRepoId)
-		peerKey, otherKey := read(peer), read(other)
-		checkUserModelTeeCacheCopies(t, ctx, cacheRepoId, owner, peer)
-		derive := func(key *sidecar.InferCacheKey, provider string) string {
-			t.Helper()
-			line, err := key.TeeSaltLine(provider)
-			if err != nil || line == "" {
-				t.Fatalf("the member's cache salt for %s did not derive: %v", provider, err)
-			}
-			return line
-		}
-		ownerSalt := derive(ownerKey, userTeeProvider)
-		if ownerSalt != derive(peerKey, userTeeProvider) || ownerSalt == derive(otherKey, userTeeProvider) || ownerSalt == derive(ownerKey, "hippius") {
-			t.Fatal("cache salts did not preserve same-member reuse and isolation by member and provider")
 		}
 	})
-}
-
-// The owner reads its authorized cache document and checks who received a
-// sealed copy. The fixture need not attempt to open any other device's copy.
-func checkUserModelTeeCacheCopies(t testing.TB, ctx context.Context, cacheRepoId sidecar.Id, owner, peer *sidecart3.T3Device) {
-	t.Helper()
-	evs, err := owner.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw bytes.Buffer
-	if _, err := evs.Repo(cacheRepoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "cache.json", MaxByteCount: 16 * 1024}, &raw); err != nil {
-		t.Fatalf("read the owner's sealed cache document: %v", err)
-	}
-	var file sidecar.InferCacheFile
-	if err := json.Unmarshal(raw.Bytes(), &file); err != nil {
-		t.Fatal("the cache document did not decode")
-	}
-	ownerId, peerId := owner.Sidecar().Identity().SidecarId, peer.Sidecar().Identity().SidecarId
-	if file.Format != 1 || file.DrawnBy != ownerId || len(file.Copies) != 2 {
-		t.Fatal("the owner did not persist exactly two cache envelopes in its draw")
-	}
-	remaining := map[sidecar.Id]bool{ownerId: true, peerId: true}
-	seenDigests := map[[sha256.Size]byte]bool{}
-	for _, copy := range file.Copies {
-		if copy == nil || !remaining[copy.SidecarId] || len(copy.Sealed) == 0 {
-			t.Fatal("an envelope was empty or targeted a device outside the authorized pair")
-		}
-		digestBytes, err := hex.DecodeString(copy.ReaderKeySha256)
-		if err != nil || len(digestBytes) != sha256.Size {
-			t.Fatal("a cache envelope did not name a reader key digest")
-		}
-		digest := [sha256.Size]byte(digestBytes)
-		if seenDigests[digest] {
-			t.Fatal("the member's devices shared a reader key digest")
-		}
-		seenDigests[digest] = true
-		delete(remaining, copy.SidecarId)
-	}
 }
 
 // Enrolls another consented member in the same team using its ordinary invitation.
