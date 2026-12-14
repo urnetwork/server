@@ -86,7 +86,7 @@ var (
 	)
 	stPublishStepDeadlineDesc = prometheus.NewDesc(
 		"urnetwork_st_publish_step_deadline_timestamp_seconds",
-		"The hard deadline of an outstanding step that has one: a deposit's epoch end, a v2 commit's window close (1,200 blocks after the epoch's end), a v2 finalize's approval close (the next epoch's end).",
+		"The hard deadline of an outstanding step that has one: a deposit's epoch end, a v2 commit's window close (the epoch's end plus the root commit window of the epoch's coordinator policy, read from the chain), a v2 finalize's approval close (the next epoch's end).",
 		[]string{"epoch", "step"},
 		nil,
 	)
