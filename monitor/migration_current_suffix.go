@@ -1249,6 +1249,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the provider list's day rows packed to 90%, which supersedes the
 		// rollup's contract and keeps its custody, versioned by its position
 		[]snMainnetMigrationContract{providerTransferDayFillfactorMigrationContract()},
+		// network_client's pages kept a tenth free and its vacuum at a pace of
+		// its own, versioned by its position
+		[]snMainnetMigrationContract{networkClientStorageMigrationContract()},
 		// an authorization code's refresh family, versioned by its position
 		[]snMainnetMigrationContract{oauthCodeRefreshFamilyMigrationContract()},
 		// the address a password reset code was sent to, kept while it lives,
