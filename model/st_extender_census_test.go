@@ -189,19 +189,21 @@ func TestBuildStExtenderCensusFlagsAndWallets(t *testing.T) {
 }
 
 // From the named epoch a census row the pool does not pay names no wallet: a
-// client's second, duplicate record and a gated record carry no coldkey, and
-// the row the pool pays keeps its client's (provider sweep Q12). Needs
-// sn's census rule that a client's nonzero coldkeys agree.
+// client's second, duplicate record and a record on the operator's durable
+// network (gated, E5) carry no coldkey, and the row the pool pays keeps its
+// client's (provider sweep Q12). A volunteer's record in the gated directory
+// tier is paid, so it is no example here. Needs sn's census rule that a
+// client's nonzero coldkeys agree.
 func TestBuildStExtenderCensusZeroIneligibleColdkeys(t *testing.T) {
 	duplicate := stCensusTestRecord(2, 1, "198.51.100.21")
 	gated := stCensusTestRecord(3, 3, "198.51.100.30")
-	gated.DirectoryTier = connect.ExtenderDirectoryTierGated
 	records := []*StExtenderCensusRecord{
 		stCensusTestRecord(1, 1, "198.51.100.11"),
 		duplicate,
 		gated,
 	}
 	rules := stCensusTestRules()
+	rules.DurableNetworkIds[gated.NetworkId] = true
 	for _, record := range records {
 		rules.ClientIdColdkeys[record.ClientId] = [32]byte{byte(record.ClientId[15]), 0xc0}
 	}
