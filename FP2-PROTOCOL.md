@@ -156,6 +156,7 @@ All dates are 2026-11-12 unless marked. Quotes are verbatim, typos included.
 | D14.1 (2026-12-07) | hosted proxies' normal windows ask with `ip: ipv4` and `protocol: dualproto`: the providers that carry UDP first, and `tcp` providers only as overflow where the `dualproto` ones cannot fill the window (§6.3), so a window is never short for want of UDP. There is still no IPv6 need and no limited window. With `any` a window could hold only `tcp` exits, and a SOCKS or WireGuard client's first UDP flow failed before the UDP swap brought a `dualproto` exit in. `any` stays a valid selector. | the owner asked that a SOCKS proxy select providers that support UDP by default | §6.3, §7.4 |
 | D14.2 (2026-12-11) | supersedes D14.1. Hosted proxies' normal windows ask with `ip: ipv4` and `protocol: any` again, every class by rank alone, and the window a UDP flow asks first (`quality` in auto, the profile's window otherwise) keeps one `dualproto` exit from its first fill on: its first request asks `dualproto` for one provider, and it swaps one in whenever it holds none (§7.7). D14.1 kept every `tcp` provider from hosted TCP flows: about four in ten of the candidates rank alone gave hosted windows, the best ranked among them, and hosted connection setup slowed from its roll on 2026-12-09 (p95 about 3.0–3.7 s to 4.9–6.9 s). | the owner chose "Isolate and fix" for the hosted setup regression, keeping UDP by default | §6.3, §7.4, §7.7 |
 | D15 (2026-12-14) | the payout-diversity cap stays at one exit of a party per window, and a discovery round no longer splits: a need fill, a selector-mode request whose count is its whole `target_count` and whose `held_count` is 0 (connect's UDP fill), is answered its own count instead of the block of 20. Before, the UDP fill's block took one exit of every party the window did not hold, and the round's main fill, which names that answer as its window's, came back empty in most small pools. | "Stop round splitting (Recommended)" | §6.2, §6.3, §7.7 |
+| D15.1 (2026-12-14) | a window that distinct parties cannot fill may hold a second exit of a party: once every level and fill of a selector-mode request that sends its `target_count` and names its window has drawn, and the answer still leaves `target_count` less `held_count` uncovered, a party the window and the answer hold one exit of may give one more, one for each slot left, the largest party first, up to two exits of a party in the window. Wherever parties suffice (the US, DE, FR and GB on 2026-12-13) every party keeps one exit exactly, and a legacy request, or one that names no window, gets no second exit. | "Shortfall-only second exit (Recommended)" | §6.2 |
 
 D11.8 applies D7.5 to the shipped IPv6 local downgrade (B5) too: it is
 retired (§7.9). No owner question is open.
@@ -866,6 +867,12 @@ FindProviders2(args, session):
             p.capabilities = labels(p)                          // §4.3
         if args.strict or no level left or a pool read had an admitted provider:
             break                                               // today's rule, over every pool read
+    // 4. the window's shortfall (D15.1): parties ran out before the window's
+    // open slots were covered; second exits of the parties it holds one of,
+    // from the last level's pools in their order, the largest party first
+    if args.window_destinations and sel.target_count was sent:
+        short := min(sel.target_count - sel.held_count, count) - len(answer + discovered)
+        discovered += shortfall(pools, short)                   // two exits of a party at most
     return answer + discovered, echo sel
 ```
 

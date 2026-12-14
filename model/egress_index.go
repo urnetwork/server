@@ -268,8 +268,10 @@ type EgressIndexSettings struct {
 	// and the coldkey the exit's settled epochs paid. One, the default, keeps
 	// every party to one slot of a window, so colluding exits need as many
 	// parties as slots; exits under one payout wallet carried over a quarter
-	// of all credited bytes (paper data, 2026-12-08). The api, alt and the
-	// proxy apply it as they answer. Non-positive turns the rule off, and zero
+	// of all credited bytes (paper data, 2026-12-08). A window that distinct
+	// parties cannot fill may hold up to PayoutGroupShortfallMaxCount of a
+	// party for the slots they leave. The api, alt and the proxy apply it as
+	// they answer. Non-positive turns the rule off, and zero
 	// in the block is the kill switch: a config release and a restart of
 	// those readers, each applying it within RequestSettingsMaxAge.
 	// `max_providers_per_payout_group` in the block.
@@ -328,6 +330,18 @@ type EgressIndexSettings struct {
 	// before, up to PayoutGroupStaleMaxAge, still join. Non-positive adds
 	// none. Code only.
 	PayoutGroupUnverifiedWindowMaxCount int
+	// The most exits of one payout group a window and its answer may hold
+	// when distinct parties run out before the window's open slots are
+	// covered (provider_payout_diversity.go, drawShortfall): a selector-mode
+	// request that sends its target and names its window may then be answered
+	// a second exit of a party the window and the answer hold one of, for
+	// each open slot its draws left, the largest party first. Wherever
+	// parties suffice, MaxProvidersPerPayoutGroup holds exactly. Two holds a
+	// party to two slots of a window, and only where no other party is left
+	// to take them (owner decision 2026-12-14); the unverified groups keep
+	// their own counts. At most MaxProvidersPerPayoutGroup answers no second
+	// exit. Code only.
+	PayoutGroupShortfallMaxCount int
 	// How often at most this process logs that payout group reads fail, with
 	// how many failed since its last line;
 	// urnetwork_findproviders2_payout_group_reads counts each one.
@@ -431,6 +445,9 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		PayoutGroupUnverifiedMaxCount: 1,
 		// see the field
 		PayoutGroupUnverifiedWindowMaxCount: 2,
+		// a second exit of a party, only for a window parties cannot fill
+		// (owner decision 2026-12-14)
+		PayoutGroupShortfallMaxCount: 2,
 		// a failing process says so once a minute
 		PayoutGroupReadFailureLogInterval: time.Minute,
 	}

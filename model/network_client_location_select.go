@@ -33,6 +33,12 @@
 // read was published without an admitted provider, so a level whose Online
 // members answer is not climbed past.
 //
+// Once every level and fill has drawn, a request that names its window and
+// still leaves the window's open slots uncovered for want of distinct payout
+// parties draws its shortfall: second exits of the parties it holds one of,
+// from the level's pools in their order (provider_payout_diversity.go,
+// drawShortfall). Legacy mode has none.
+//
 // This is the legacy body of FindProviders2 per pool. Legacy mode is left
 // exactly as it was, at the cost of the duplication; a fix to one is checked
 // against the other.
@@ -678,6 +684,31 @@ type findProviders2SelectAnswer struct {
 	fallback bool
 }
 
+// A pool a level's draws drew from, kept for the window's shortfall
+// (provider_payout_diversity.go, drawShortfall): its candidates, its draw,
+// and how an exit of it is answered, in its band.
+type findProviders2ShortfallPool struct {
+	candidateClientScores map[server.Id]*ClientScore
+	draw                  func(map[server.Id]*ClientScore, int) []server.Id
+	answer                func(server.Id)
+}
+
+// The window's open slots on the protocol axis (D11.2): the target_count the
+// request sends less its held_count, which the window's shortfall fills
+// (provider_payout_diversity.go, drawShortfall). A request that sends no
+// target has none: the target it defaults to is no window's.
+func findProviders2WindowOpenCount(findProviders2 *FindProviders2Args) int {
+	selectArgs := findProviders2.Select
+	if selectArgs == nil || selectArgs.TargetCount == nil {
+		return 0
+	}
+	heldCount := 0
+	if selectArgs.HeldCount != nil {
+		heldCount = *selectArgs.HeldCount
+	}
+	return max(0, *selectArgs.TargetCount-heldCount)
+}
+
 // FindProviders2 for a request with select (§6.2).
 func findProviders2WithSelect(
 	findProviders2 *FindProviders2Args,
@@ -854,6 +885,9 @@ func findProviders2WithSelect(
 			payoutRule.enterLevel()
 			// what the level knows of each candidate, shared by its phases
 			drawPools := make(findProviders2DrawPools, 0, 3)
+			// the pools the level's phases drew from, in their order, for the
+			// window's shortfall
+			shortfallPools := []findProviders2ShortfallPool{}
 			hardExcludedClientIds := map[server.Id]bool{}
 			qualityExcludedClientIds := map[server.Id]bool{}
 			offlineClientIds := map[server.Id]bool{}
@@ -1419,16 +1453,20 @@ func findProviders2WithSelect(
 				drawPools.record(nativeClientScores, n, rankMode)
 				// every draw for the answer keeps the payout rule
 				// (provider_payout_diversity.go)
-				clientIds := payoutRule.draw(providers, nativeClientScores, n, func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+				selectNative := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
 					if rankMode == RankModeOnline {
 						return selectOnlineUniformly(candidateClientScores, n)
 					}
 					return selectProviders(candidateClientScores, rankMode, n)
-				})
-				for _, clientId := range clientIds {
+				}
+				answerNative := func(clientId server.Id) {
 					clientScore := clientScores[clientId]
 					answer(clientScore, rankMode, clientScore.Tiers[rankMode], "native")
 				}
+				for _, clientId := range payoutRule.draw(providers, nativeClientScores, n, selectNative) {
+					answerNative(clientId)
+				}
+				shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: nativeClientScores, draw: selectNative, answer: answerNative})
 				if !need && !overflow {
 					mainClientScores = clientScores
 				}
@@ -1499,12 +1537,16 @@ func findProviders2WithSelect(
 					}
 					observation.enter("select")
 					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
+					answerFallback := func(clientId server.Id) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
 						clientIdAnswers[clientScore.ClientId].fallback = true
 					}
+					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
+						answerFallback(clientId)
+					}
+					shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: onlineClientScores, draw: selectOnlineUniformly, answer: answerFallback})
 					return nil
 				}
 				if findProviders2.ForceMinimum {
@@ -1581,10 +1623,14 @@ func findProviders2WithSelect(
 					selectOther := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
 						return selectProviders(candidateClientScores, otherRankMode, n)
 					}
-					for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), selectOther) {
+					answerBorrowed := func(clientId server.Id) {
 						clientScore := otherClientScores[clientId]
 						answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 					}
+					for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), selectOther) {
+						answerBorrowed(clientId)
+					}
+					shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: borrowableClientScores, draw: selectOther, answer: answerBorrowed})
 				}
 				// a best-available request's caller's country lends no Online
 				// provider: the US fill draws the rest first
@@ -1648,11 +1694,15 @@ func findProviders2WithSelect(
 					}
 				}
 				drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
+				answerOnline := func(clientId server.Id) {
 					clientScore := onlineClientScores[clientId]
 					findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 					answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
 				}
+				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
+					answerOnline(clientId)
+				}
+				shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: onlineClientScores, draw: selectOnline, answer: answerOnline})
 				return answered, nil
 			}
 
@@ -1774,6 +1824,31 @@ func findProviders2WithSelect(
 					specClientIds = nil
 					continue
 				}
+			}
+
+			// The window's shortfall (provider_payout_diversity.go,
+			// drawShortfall): with every level and fill drawn, distinct parties
+			// ran out before the window's open slots were covered. A party the
+			// window and the answer hold one exit of may give one more for each
+			// slot left, from the level's pools in the order they drew, past
+			// any candidate the level has since refused.
+			if short := min(findProviders2WindowOpenCount(findProviders2), count) - len(providers); 0 < short && payoutRule.shortfallAllowed() {
+				for _, pool := range shortfallPools {
+					if short <= 0 {
+						break
+					}
+					candidateClientScores := map[server.Id]*ClientScore{}
+					for clientId, clientScore := range pool.candidateClientScores {
+						if !hardExcludedClientIds[clientId] && !incapableClientIds[clientId] && !offlineClientIds[clientId] {
+							candidateClientScores[clientId] = clientScore
+						}
+					}
+					for _, clientId := range payoutRule.drawShortfall(providers, candidateClientScores, short, pool.draw) {
+						pool.answer(clientId)
+						short -= 1
+					}
+				}
+				discovered = discoveredCount(allDiscovered)
 			}
 			if fallback != nil {
 				fallback.record(observation.targetKind, match, 0 < discovered)
