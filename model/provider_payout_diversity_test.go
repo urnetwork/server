@@ -193,7 +193,10 @@ func payoutDiversityTestSelectProvider(ctx context.Context, t testing.TB, networ
 
 // Selector mode keeps the same rule, through the real score export: a fleet
 // of three passing dual-stack exits in one network and two exits of their own
-// answer one exit of the fleet, and none once the caller's window holds one.
+// answer a window of three one exit of the fleet, and none once the window
+// holds one and the two others cover its open slots. A window of ten that
+// holds one, which the three parties cannot fill, is answered the fleet's
+// second exit as well, and never a third (the window's shortfall).
 func TestFindProviders2SelectModeAnswersOneProviderPerPayoutGroup(t *testing.T) {
 	useSyntheticIpDb(t)
 	env := server.DefaultTestEnv()
@@ -214,7 +217,7 @@ func TestFindProviders2SelectModeAnswersOneProviderPerPayoutGroup(t *testing.T) 
 		}
 		egressTestPasses(ctx, t)
 
-		find := func(windowDestinations [][]server.Id) (fleetCount int, otherCount int) {
+		find := func(targetCount int, heldCount int, windowDestinations [][]server.Id) (fleetCount int, otherCount int) {
 			clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "payout-diversity-select-test", false, false))
 			result, err := FindProviders2(&FindProviders2Args{
 				Specs:               egressTestLocationSpec(city),
@@ -223,7 +226,7 @@ func TestFindProviders2SelectModeAnswersOneProviderPerPayoutGroup(t *testing.T) 
 				RankMode:            RankModeQuality,
 				ExcludeDestinations: windowDestinations,
 				WindowDestinations:  windowDestinations,
-				Select:              capabilityTestSelect("dualstack", "dualproto", 10, 0, 1, 0),
+				Select:              capabilityTestSelect("dualstack", "dualproto", targetCount, heldCount, 1, 0),
 			}, clientSession)
 			if err != nil || result == nil || result.Select == nil {
 				t.Fatalf("selector-mode find providers: %v", err)
@@ -239,11 +242,14 @@ func TestFindProviders2SelectModeAnswersOneProviderPerPayoutGroup(t *testing.T) 
 			}
 			return
 		}
-		if fleetCount, otherCount := find(nil); fleetCount != 1 || otherCount != 2 {
+		if fleetCount, otherCount := find(3, 0, nil); fleetCount != 1 || otherCount != 2 {
 			t.Errorf("a selector-mode answer holds %d exits of the fleet and %d of the others, want 1 and 2", fleetCount, otherCount)
 		}
-		if fleetCount, otherCount := find([][]server.Id{{fleetClientIds[0]}}); fleetCount != 0 || otherCount != 2 {
+		if fleetCount, otherCount := find(3, 1, [][]server.Id{{fleetClientIds[0]}}); fleetCount != 0 || otherCount != 2 {
 			t.Errorf("with a fleet exit in the window, a selector-mode answer holds %d exits of the fleet and %d of the others, want 0 and 2", fleetCount, otherCount)
+		}
+		if fleetCount, otherCount := find(10, 1, [][]server.Id{{fleetClientIds[0]}}); fleetCount != 1 || otherCount != 2 {
+			t.Errorf("with a fleet exit in a window of ten, a selector-mode answer holds %d exits of the fleet and %d of the others, want 1 and 2", fleetCount, otherCount)
 		}
 	})
 }
