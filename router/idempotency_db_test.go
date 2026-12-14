@@ -132,7 +132,7 @@ func idempotencyTestErrorCode(t testing.TB, w *httptest.ResponseRecorder) string
 // pepper of the test vault.
 func idempotencyTestSecrets(t testing.TB, scope string, routeId string, key string) *idempotencyKeySecrets {
 	t.Helper()
-	pepper, err := idempotencyPepper()
+	pepper, err := idempotencyPepper.get(time.Now())
 	if err != nil {
 		t.Fatalf("no server pepper in the test vault: %v", err)
 	}

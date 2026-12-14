@@ -635,7 +635,84 @@ func loadIdempotencyPepper() ([]byte, error) {
 	return hkdf.Key(sha256.New, []byte(values[0]), nil, "urnetwork http idempotency pepper v2", sha256.Size)
 }
 
-var idempotencyPepper = sync.OnceValues(loadIdempotencyPepper)
+// Tunables of the process's reads of the server pepper
+// (idempotencyPepperState).
+type IdempotencyPepperSettings struct {
+	// How long a read of the pepper that failed (idempotency.yml missing,
+	// unreadable or blank) answers for it. The first keyed request after it
+	// reads the vault again, so a server whose vault gets the pepper after it
+	// started serves keyed requests with it within this long, without a
+	// restart. Non-positive reads again for every keyed request.
+	RetryInterval time.Duration
+}
+
+// A new instance on every call.
+func DefaultIdempotencyPepperSettings() *IdempotencyPepperSettings {
+	return &IdempotencyPepperSettings{
+		// while the pepper is missing, one vault read and one log line a
+		// minute, against a minute of keyed requests answered without a
+		// record after it is put in place
+		RetryInterval: 1 * time.Minute,
+	}
+}
+
+// The server pepper as a process holds it: read from the vault
+// (loadIdempotencyPepper) by the first keyed request that needs it, and kept
+// for the process once a read finds it. A read that fails is kept only for
+// RetryInterval; until then keyed requests are answered as without a pepper
+// (idempotencyStoreUnavailable: 503 on Postgres, unrecorded on Redis) without
+// reading the vault, so a missing pepper is read and logged once per
+// RetryInterval. Safe for concurrent use: a read holds the lock, so requests
+// that need the pepper while it is missing wait for one read rather than each
+// making their own.
+type idempotencyPepperState struct {
+	settings *IdempotencyPepperSettings
+	load     func() ([]byte, error)
+
+	// set once a read finds the pepper
+	pepper atomic.Pointer[[]byte]
+
+	stateLock sync.Mutex
+	// the last read's failure and its time, nil before one fails
+	readErr  error
+	readTime time.Time
+}
+
+func newIdempotencyPepperState(settings *IdempotencyPepperSettings, load func() ([]byte, error)) *idempotencyPepperState {
+	return &idempotencyPepperState{
+		settings: settings,
+		load:     load,
+	}
+}
+
+// The pepper, or the last read's failure while it is younger than
+// RetryInterval. now is the keyed request's clock.
+func (self *idempotencyPepperState) get(now time.Time) ([]byte, error) {
+	if pepper := self.pepper.Load(); pepper != nil {
+		return *pepper, nil
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if pepper := self.pepper.Load(); pepper != nil {
+		// read by the request this one waited for
+		return *pepper, nil
+	}
+	if self.readErr != nil && now.Sub(self.readTime) < self.settings.RetryInterval {
+		return nil, self.readErr
+	}
+	pepper, err := self.load()
+	if err != nil {
+		self.readErr = err
+		self.readTime = now
+		return nil, err
+	}
+	self.pepper.Store(&pepper)
+	self.readErr = nil
+	return pepper, nil
+}
+
+// The process's server pepper. Replaceable only by tests.
+var idempotencyPepper = newIdempotencyPepperState(DefaultIdempotencyPepperSettings(), loadIdempotencyPepper)
 
 // The secrets of one key in one scope and route: where its record is, what
 // fingerprints its request, what seals its answer, and its provider key. Each
@@ -1342,7 +1419,7 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 
 		pepper := options.pepper
 		if pepper == nil {
-			pepper, err = idempotencyPepper()
+			pepper, err = idempotencyPepper.get(options.now())
 			if err != nil {
 				idempotencyStoreUnavailable(w, r, policy, routeId, settings, handler)
 				return
