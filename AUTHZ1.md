@@ -1009,3 +1009,32 @@ stays at zero, the old installs are gone and this path can be removed.
   refused, writes nothing and counts; an inactive caller gets no child either
   way. The existing `TestAuthNetworkClientClientTokenCreatesOnlyItsOwnChildren`
   still pins the refusal of a request whose spec is not the caller's device's.
+
+## 12. Purchases paid with the network's own money (`fix/gamma-intent-embed-refuse-1215`)
+
+The Client class is for a call that acts for the caller's own client, reads
+what every installation shows, or buys something **the caller** pays for. A
+purchase paid from what the network's operator funded is not one of those:
+it is the network's to start, and on an Embed network its client tokens are
+held by a third party's users. These routes left Client for App admin
+(2026-12-15): an Embed network's client token is refused with 403 before the
+handler, the network's root token and API keys are served, and so is an
+ordinary network's client token (decision 1 still governs those).
+
+| Route | Paid from | First-party callers |
+|---|---|---|
+| `POST /pay/gamma/intent` | the network's Gamma deposit hotkeys (a plan, a data pack to the account, or a data pack as a code) | ur.io (`pages/Gamma.jsx`) and scripts, with the network JWT or an API key |
+| `POST /pay/gift/gamma-intent` | the same deposit, for gift codes | ur.io (`gift/giftApi.js`), with the network JWT |
+
+No app calls either route, and the sdk has no method for them.
+
+**Tests** (`api/embed_pay_route_authz_db_test.go`, DB, through the routes the
+API serves with their gates and the database's Embed state):
+`TestEmbedClientTokenCannotStartAGammaPurchaseOfItsNetwork` (fails before the
+change: the Embed network's client token reached both handlers; passes
+after: 403 before the handler, the root token and the API key reach it, and
+the network's rows, its Gamma intents included, are unchanged) and
+`TestOrdinaryNetworkClientTokenStillStartsAGammaPurchase`. The generic gated
+route tests cover both routes too (`routeAccessAdminRequests`), and the spec
+documents their 403 (`EmbedClientJwtRefused`, connect
+`fix/spec-embed-pay-routes-1215`).

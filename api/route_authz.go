@@ -233,18 +233,18 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/crypto/status":                       routeAccessPublic, // the invoice's status token is the credential
 	"POST /pay/crypto/requote":                      routeAccessPublic, // the invoice's status token is the credential
 	"GET /pay/gift/config":                          routeAccessPublic,
-	"POST /pay/gift/checkout":                       routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/crypto-intent":                  routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/gamma-intent":                   routeAccessClient, // as POST /pay/gamma/intent: paid from the caller's network's deposit
-	"POST /pay/gift/gamma-cancel":                   routeAccessPublic, // the order's token, in the body, is the credential
-	"POST /pay/gift/order":                          routeAccessPublic, // the order's token, in the body, is the credential
-	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/checkout":                       routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/crypto-intent":                  routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/gamma-intent":                   routeAccessAppAdmin, // as POST /pay/gamma/intent: transferable codes paid from the network's deposit
+	"POST /pay/gift/gamma-cancel":                   routeAccessPublic,   // the order's token, in the body, is the credential
+	"POST /pay/gift/order":                          routeAccessPublic,   // the order's token, in the body, is the credential
+	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic,   // the order's token, in the body, is the credential
 	"POST /pay/gift/check-code":                     routeAccessPublic,
 	"GET /pay/gamma/services.json":                  routeAccessPublic,
 	"GET /pay/gamma/terms":                          routeAccessPublic,
-	"POST /pay/gamma/intent":                        routeAccessClient,
-	"POST /pay/gamma/status":                        routeAccessPublic,  // the intent's status token is the credential
-	"GET /pay/gamma/settings":                       routeAccessNetwork, // the automatic charges' switches
+	"POST /pay/gamma/intent":                        routeAccessAppAdmin, // spends the network's Gamma deposit, a code delivery included
+	"POST /pay/gamma/status":                        routeAccessPublic,   // the intent's status token is the credential
+	"GET /pay/gamma/settings":                       routeAccessNetwork,  // the automatic charges' switches
 	"POST /pay/gamma/settings":                      routeAccessNetwork,
 	"POST /pay/gamma/claim/challenge":               routeAccessClient, // as POST /pay/gamma/intent: credits the caller's network
 	"POST /pay/gamma/claim":                         routeAccessClient,

@@ -178,6 +178,7 @@ var routeAccessNetworkTables = []string{
 	"test_balance_drain",
 	"stripe_customer",
 	"gamma_account",
+	"gamma_payment_intent",
 	// sign-in session revocation (session/REVOKE.md): a served revoke
 	// prepares an operation row and queues the network's index review
 	"network_session_operation",
@@ -371,6 +372,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/change-name":               {path: "/account/change-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"POST /account/claim-name":                {path: "/account/claim-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"GET /account/balance-codes":              {path: "/account/balance-codes"},
+		// the network's Gamma deposit: a code to the attacker's address
+		"POST /pay/gamma/intent":      {path: "/pay/gamma/intent", body: map[string]any{"item_id": "data_1tib", "delivery": "code", "email": "attacker@example.com"}},
+		"POST /pay/gift/gamma-intent": {path: "/pay/gift/gamma-intent", body: map[string]any{"quantity": 1, "delivery": "me", "email": "attacker@example.com"}},
 		// network only: a new OpenVPN profile would show its keys, a revoke
 		// would end the victim's tunnel
 		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},
