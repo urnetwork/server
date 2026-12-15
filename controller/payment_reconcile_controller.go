@@ -3609,6 +3609,9 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 		switch {
 		case errors.Is(err, model.ErrPaymentNetworkNotFound):
 			run.recordCreditUnfulfillable(store, transaction, "destination_deleted")
+		case errors.Is(err, errX402SettleTransactionUsed):
+			// granted to another network already: one payment buys once
+			run.recordCreditUnfulfillable(store, transaction, x402ReconcileGrantedElsewhereReason)
 		case err != nil:
 			run.record(store, model.PaymentReconcileActionError, &networkId, transaction, map[string]any{
 				"error": err.Error(),
