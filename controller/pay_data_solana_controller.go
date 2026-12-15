@@ -175,12 +175,22 @@ var solanaWellKnownProgramIds = []string{
 // under either token program, or a well-known program id
 // (solanaWellKnownProgramIds).
 func solanaWellKnownAccount(account string) bool {
-	if account == solanaUsdcMint ||
-		slices.Contains(solanaWellKnownProgramIds, account) ||
-		slices.Contains(solanaReceiverAddresses, account) {
-		return true
+	return solanaWellKnownAccounts()[account]
+}
+
+// The set of solanaWellKnownAccount, for a caller that checks many accounts.
+func solanaWellKnownAccounts() map[string]bool {
+	accounts := map[string]bool{solanaUsdcMint: true}
+	for _, programId := range solanaWellKnownProgramIds {
+		accounts[programId] = true
 	}
-	return slices.Contains(solanaReceiverTokenAccounts(), account)
+	for _, receiver := range solanaReceiverAddresses {
+		accounts[receiver] = true
+	}
+	for _, tokenAccount := range solanaReceiverTokenAccounts() {
+		accounts[tokenAccount] = true
+	}
+	return accounts
 }
 
 // The USDC token accounts of our receiving addresses, under the token program
@@ -224,7 +234,7 @@ func solanaReceiverTokenAccounts() []string {
 // account (solanaWellKnownAccount). A reference is a read-only, non-signer
 // account the wallet adds to the transfer, so it is none of these.
 func solanaTransactionRoleAccounts(transaction *SolanaTransaction) map[string]bool {
-	roles := map[string]bool{}
+	roles := solanaWellKnownAccounts()
 	add := func(account string) {
 		if account = strings.TrimSpace(account); account != "" {
 			roles[account] = true
@@ -460,7 +470,7 @@ func solanaReferenceCandidates(transaction *SolanaTransaction) []string {
 	seen := map[string]bool{}
 	add := func(candidate string) {
 		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seen[candidate] || roles[candidate] || solanaWellKnownAccount(candidate) {
+		if candidate == "" || seen[candidate] || roles[candidate] {
 			return
 		}
 		seen[candidate] = true
