@@ -199,17 +199,21 @@ func reportStSettings(report *stCheckReport, cfg *controller.StConfig, profile s
 // will read them (controller/st_ledger_v2_payout_hold.go): one line per held
 // network epoch, or the refusal that would stop every epoch's new rows.
 func reportStPayoutHolds(report *stCheckReport, cfg *controller.StConfig) {
-	holds, err := controller.StLedgerV2PayoutHolds(cfg)
+	rules, err := controller.StLedgerV2PayoutHoldRules(cfg)
 	if err != nil {
 		report.add("FAIL", "%v", err)
 		return
 	}
-	if len(holds) == 0 {
+	if len(rules) == 0 {
 		report.add("note", "payout_holds: none")
 		return
 	}
-	for _, hold := range holds {
-		report.add("payout_hold", "network %s epoch %d pays %s (0x%x) instead of its selected wallet: %s", hold.NetworkId, hold.Epoch, hold.PayToSs58(), hold.PayTo, hold.Reason)
+	for _, rule := range rules {
+		ends := ""
+		if rule.Ends {
+			ends = fmt.Sprintf(" (lapses after epoch %d)", rule.LastEpoch)
+		}
+		report.add("payout_hold", "network %s, %s%s, pays %s (0x%x) instead of its selected wallet: %s", rule.NetworkId, rule.Epochs, ends, rule.PayToSs58(), rule.PayTo, rule.Reason)
 	}
 }
 

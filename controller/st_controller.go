@@ -2791,6 +2791,19 @@ func stReadBindingsAt(
 	return bindings, nil
 }
 
+// stBindingRowError is a row-level invariant of an epoch's two boundary
+// bindingAt answers that failed for one client: the evidence is contradictory
+// or impossible. The epoch step refuses it; past its window's midpoint it
+// quarantines the row instead (st_ledger_v2_quarantine.go).
+type stBindingRowError struct {
+	index   int
+	message string
+}
+
+func (self *stBindingRowError) Error() string {
+	return self.message
+}
+
 // Keeps an epoch head-excluded when the runtime identity was live at either
 // exact boundary. Two active responses must name the same immutable binding;
 // otherwise the archive evidence is contradictory. Only the validity's end may
@@ -2802,46 +2815,55 @@ func stMergeBindingBoundaries(startBindings []*StFleetBindingState, closeBinding
 	if len(startBindings) != len(closeBindings) {
 		return nil, fmt.Errorf("binding boundary row counts differ: start=%d close=%d", len(startBindings), len(closeBindings))
 	}
+	bindings := make([]*StFleetBindingState, len(startBindings))
+	for index := range startBindings {
+		merged, err := stMergeBindingBoundaryRow(index, startBindings[index], closeBindings[index], epoch)
+		if err != nil {
+			return nil, err
+		}
+		bindings[index] = merged
+	}
+	return bindings, nil
+}
+
+// One client's two boundary answers merged as stMergeBindingBoundaries merges
+// them, or the row's invariant that failed (*stBindingRowError).
+func stMergeBindingBoundaryRow(index int, startBinding *StFleetBindingState, closeBinding *StFleetBindingState, epoch uint64) (*StFleetBindingState, error) {
 	identityMatches := func(atStart *StFleetBindingState, atClose *StFleetBindingState) bool {
 		return atStart.FleetId == atClose.FleetId && atStart.Hotkey == atClose.Hotkey && atStart.ClientKey == atClose.ClientKey &&
 			atStart.CommitmentHash == atClose.CommitmentHash && atStart.Generation == atClose.Generation &&
 			atStart.ValidFrom == atClose.ValidFrom && atClose.ValidTo <= atStart.ValidTo && atStart.Uid == atClose.Uid
 	}
-	validateActive := func(boundary string, index int, binding *StFleetBindingState) error {
+	validateActive := func(boundary string, binding *StFleetBindingState) error {
 		if !binding.Active {
 			return nil
 		}
 		if binding.FleetId == ([32]byte{}) || binding.Hotkey == ([32]byte{}) || binding.ClientKey == ([32]byte{}) ||
 			binding.CommitmentHash == ([32]byte{}) || binding.Generation == 0 || epoch < binding.ValidFrom || binding.ValidTo < epoch ||
 			(binding.Cleaned && (binding.CleanedAtEpoch == 0 || binding.CleanedAtEpoch <= epoch)) || (!binding.Cleaned && binding.CleanedAtEpoch != 0) {
-			return fmt.Errorf("%s binding boundary row %d is active with an impossible record", boundary, index)
+			return &stBindingRowError{index: index, message: fmt.Sprintf("%s binding boundary row %d is active with an impossible record", boundary, index)}
 		}
 		return nil
 	}
-	bindings := make([]*StFleetBindingState, len(startBindings))
-	for index := range startBindings {
-		startBinding, closeBinding := startBindings[index], closeBindings[index]
-		if startBinding == nil || closeBinding == nil {
-			return nil, fmt.Errorf("binding boundary row %d is nil", index)
-		}
-		if err := validateActive("start", index, startBinding); err != nil {
-			return nil, err
-		}
-		if err := validateActive("close", index, closeBinding); err != nil {
-			return nil, err
-		}
-		if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
-			return nil, fmt.Errorf("binding boundary row %d has divergent active records", index)
-		}
-		selected := closeBinding
-		if startBinding.Active {
-			selected = startBinding
-		}
-		merged := *selected
-		merged.Active = startBinding.Active || closeBinding.Active
-		bindings[index] = &merged
+	if startBinding == nil || closeBinding == nil {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d is nil", index)}
 	}
-	return bindings, nil
+	if err := validateActive("start", startBinding); err != nil {
+		return nil, err
+	}
+	if err := validateActive("close", closeBinding); err != nil {
+		return nil, err
+	}
+	if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d has divergent active records", index)}
+	}
+	selected := closeBinding
+	if startBinding.Active {
+		selected = startBinding
+	}
+	merged := *selected
+	merged.Active = startBinding.Active || closeBinding.Active
+	return &merged, nil
 }
 
 // Selects exactly one finalized head, proves the closed interval is immutable,
