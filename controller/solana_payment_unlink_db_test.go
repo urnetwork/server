@@ -516,10 +516,10 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 		cryptoTestResetLimiters()
 
 		oldNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindowold", "reconcile-window-old-ref", "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindowold", solanaSyntheticReference("reconcile-window-old-ref"), "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
 		)
 		newNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindownew", "reconcile-window-new-ref", "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindownew", solanaSyntheticReference("reconcile-window-new-ref"), "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
 		)
 
 		result, err := RunPaymentReconciliationWithOptions(
