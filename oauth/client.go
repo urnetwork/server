@@ -16,6 +16,7 @@ package oauth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,10 @@ const (
 // Allows the integration tests to point a client id at a loopback document.
 // Production leaves this false; see the ssrf note in the file header.
 var cimdAllowPrivateTargets = false
+
+// Lets the tests trust their own https document server. Production leaves this
+// nil, which verifies a document host against the system roots.
+var cimdTlsClientConfig *tls.Config
 
 type Client struct {
 	ClientId        string
@@ -426,6 +431,7 @@ func cimdHttpClient() *http.Client {
 	return &http.Client{
 		Timeout: cimdFetchTimeout,
 		Transport: &http.Transport{
+			TLSClientConfig: cimdTlsClientConfig,
 			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
 				host, _, err := net.SplitHostPort(addr)
 				if err != nil {
