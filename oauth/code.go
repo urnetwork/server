@@ -567,13 +567,18 @@ func rotateRefreshToken(
 		// here would leave an honest client holding a dead token, and its next
 		// attempt would look like reuse and revoke the family
 		if 0 < len(requestedScopes) {
+			// each scope once, however often the request names it
+			narrowedScopes := []string{}
 			for _, requested := range requestedScopes {
 				if !HasScope(grantedScopes, requested) {
 					returnErr = fmt.Errorf("%w: scope exceeds the grant", ErrInvalidRefreshToken)
 					return
 				}
+				if !HasScope(narrowedScopes, requested) {
+					narrowedScopes = append(narrowedScopes, requested)
+				}
 			}
-			grantedScopes = requestedScopes
+			grantedScopes = narrowedScopes
 		}
 		scope = FormatScope(grantedScopes)
 
