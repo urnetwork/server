@@ -474,7 +474,9 @@ func StLedgerV2Sync(ctx context.Context, state *StEpochState) ([]*StLedgerV2Step
 				committed = committed || root.Epoch == epoch
 			}
 			switch {
-			case committed:
+			case committed, outcome == model.StPublishStatusConfirmed:
+				// a root committed for the epoch in its window: mirrored, or its
+				// commit's own row confirmed while the mirror has not applied it
 			case outcome == model.StPublishStatusSkipped && stLedgerV2SkipCovered(concluded):
 				// a root committed for the epoch before the step, or not a v2 epoch
 			case outcome == "":
