@@ -347,13 +347,17 @@ func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId 
 	readCtx, cancelRead := context.WithTimeout(ctx, revocationCheckBudget(ctx))
 	values, err := readRevocationRecord(readCtx, query.key, query.fields)
 	cancelRead()
+	key := newRevocationRefusalKey(byJwt, parentClientId)
 	if err != nil {
 		observeRevocationRecordCheck(ctx, byJwt, "record_unavailable")
 		if err := rememberedRevocationRefusal(ctx, byJwt, parentClientId); err != nil {
 			return err
 		}
-		return acceptUncheckedRevocation(ctx, byJwt)
+		return acceptUncheckedRevocation(ctx, byJwt, key)
 	}
+	// Redis answered: the credential's run of unanswered checks ends
+	// (revocation_unchecked_cap.go)
+	revocationUncheckedRuns.answered(key)
 	verdict, credentialChangeTime := query.verdict(byJwt, values)
 	switch verdict {
 	case revocationValid:

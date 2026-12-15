@@ -22,6 +22,12 @@
 //     session marker's, or the SQL fallback's (revocation_refusal_memory.go).
 //     A credential that keeps retrying after its refusal is not accepted at
 //     the checks Redis leaves unanswered;
+//   - after RevocationUncheckedCap, fifteen minutes, of a credential's checks
+//     going unanswered in this process with none answered, each further
+//     unanswered check answers 503 (ErrRevocationCheckStale), and a lease
+//     recheck that gets it closes its transport with 4002
+//     (revocation_unchecked_cap.go). A credential revoked during a failure
+//     keeps working on the failing host for at most that long;
 //   - a record that answers: its refusals, and its misses, which the SQL state
 //     query answers exactly as before;
 //   - an unavailable SQL state query, which is a database outage, not this
@@ -203,10 +209,15 @@ func noteUncheckedAcceptance(ctx context.Context, byJwt *ByJwt, path string) {
 }
 
 // The answer to a record check Redis did not answer: the credential is
-// accepted, unless its caller ended.
-func acceptUncheckedRevocation(ctx context.Context, byJwt *ByJwt) error {
+// accepted, unless its caller ended, or its run of unanswered checks under
+// key has reached RevocationUncheckedCap (revocation_unchecked_cap.go), which
+// answers 503.
+func acceptUncheckedRevocation(ctx context.Context, byJwt *ByJwt, key revocationRefusalKey) error {
 	if ctx.Err() != nil {
 		return errors.Join(ErrAuthUnavailable, ErrSessionStoreUnavailable)
+	}
+	if err := capUncheckedRevocation(ctx, byJwt, key); err != nil {
+		return err
 	}
 	noteUncheckedAcceptance(ctx, byJwt, revocationCheckPathFromContext(ctx))
 	return nil
@@ -221,20 +232,28 @@ var checkSessionMarker = CheckSession
 // did not answer while the caller still waits: the marker is skipped and the
 // caller's other checks decide, unless a marker read of this process found
 // the session revoked within RevocationRefusalMemoryTtl, which refuses it
-// again (revocation_refusal_memory.go).
+// again (revocation_refusal_memory.go), or the session's marker reads have
+// gone unanswered for RevocationUncheckedCap, which answers 503
+// (revocation_unchecked_cap.go).
 func checkSessionWithinBudget(ctx context.Context, byJwt *ByJwt, budget time.Duration) (unchecked bool, err error) {
+	key := newSessionMarkerRefusalKey(byJwt.NetworkId, *byJwt.SessionId)
 	checkCtx, cancel := context.WithTimeout(ctx, budget)
 	err = checkSessionMarker(checkCtx, byJwt.NetworkId, *byJwt.SessionId)
 	cancel()
 	if errors.Is(err, ErrSessionRevoked) {
+		revocationUncheckedRuns.answered(key)
 		rememberAnsweredRevocationRefusal(byJwt, nil, err)
 		return false, err
 	}
 	if err == nil {
+		revocationUncheckedRuns.answered(key)
 		return false, nil
 	}
 	if revocationCheckUnanswered(ctx, err) {
 		if err := rememberedSessionRevocation(ctx, byJwt); err != nil {
+			return false, err
+		}
+		if err := capUncheckedRevocation(ctx, byJwt, key); err != nil {
 			return false, err
 		}
 		return true, nil
