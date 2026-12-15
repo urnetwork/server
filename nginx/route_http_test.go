@@ -1023,10 +1023,45 @@ func TestRouteHttpRefusesAnH2ContentLengthNginxCantParse(t *testing.T) {
 // that differs from Host. A refused request is never forwarded, and on h1
 // the front's own 400 and 414 close the connection, as nginx's do; h2 and
 // h3 get no Connection header, and 405 keeps the connection. Header names
-// nginx ignores are dropped.
+// nginx ignores are dropped. The limits are the lb's
+// `large_client_header_buffers 8 16k` (owner decision 821), each one taken
+// to the byte: a request line, a header line and a head at the limit are
+// served, and one byte more is refused.
 func TestRouteHttpRequestValidation(t *testing.T) {
-	testFront := newTestFront(t, loadTestRouteTable(t), testFrontSettings())
+	settings := testFrontSettings()
+	testFront := newTestFront(t, loadTestRouteTable(t), settings)
 	handler := testFront.front.HttpsHandler("eth1")
+	httpSettings := settings.Http
+	if httpSettings.MaxRequestLineBytes != 16*1024 || httpSettings.MaxRequestHeaderBytes != 16*1024 || httpSettings.MaxRequestHeadersTotalBytes != 8*16*1024 {
+		t.Fatalf("header limits %d, %d and %d, want nginx's 8 16k: 16 KiB, 16 KiB and 128 KiB", httpSettings.MaxRequestLineBytes, httpSettings.MaxRequestHeaderBytes, httpSettings.MaxRequestHeadersTotalBytes)
+	}
+	// a GET of / whose request line is requestLineBytes long, CRLF included
+	requestLineRequest := func(method string, requestLineBytes int) *http.Request {
+		return newTestRequest(method, "api.service.example", "/"+strings.Repeat("a", requestLineBytes-len(method+" / HTTP/1.1\r\n")), true)
+	}
+	// a GET of / with one X-Big header whose line is headerLineBytes long
+	headerLineRequest := func(headerLineBytes int) *http.Request {
+		r := newTestRequest("GET", "api.service.example", "/", true)
+		r.Header.Set("X-Big", strings.Repeat("a", headerLineBytes-len("X-Big: \r\n")))
+		return r
+	}
+	// a GET of / whose whole head, request line, Host and the blank line
+	// included, is headBytes long, in header lines no longer than
+	// MaxRequestHeaderBytes
+	headRequest := func(headBytes int) *http.Request {
+		r := newTestRequest("GET", "api.service.example", "/", true)
+		remainingBytes := headBytes - len("GET / HTTP/1.1\r\n") - len("Host: api.service.example\r\n") - len("\r\n")
+		for i := 0; 0 < remainingBytes; i++ {
+			name := "X-Fill-" + strconv.Itoa(i)
+			lineBytes := min(remainingBytes, httpSettings.MaxRequestHeaderBytes)
+			if lineBytes < len(name+": \r\n") {
+				t.Fatalf("a head of %d bytes leaves %d for its last line", headBytes, lineBytes)
+			}
+			r.Header.Set(name, strings.Repeat("a", lineBytes-len(name+": \r\n")))
+			remainingBytes -= lineBytes
+		}
+		return r
+	}
 
 	cases := []struct {
 		name       string
@@ -1039,8 +1074,8 @@ func TestRouteHttpRequestValidation(t *testing.T) {
 		{name: "a mixed case method", request: func() *http.Request { return newTestRequest("Get", "api.service.example", "/v1", true) }, statusCode: 400, closes: true},
 		{name: "a method with a digit", request: func() *http.Request { return newTestRequest("M2", "api.service.example", "/v1", true) }, statusCode: 400, closes: true},
 		{name: "a method with a dot", request: func() *http.Request { return newTestRequest("FOO.BAR", "api.service.example", "/v1", true) }, statusCode: 400, closes: true},
-		{name: "an invalid method on a request line over 8 KiB", request: func() *http.Request {
-			return newTestRequest("get", "api.service.example", "/"+strings.Repeat("a", 8*1024), true)
+		{name: "an invalid method on a request line over 16 KiB", request: func() *http.Request {
+			return requestLineRequest("get", 16*1024+1)
 		}, statusCode: 400, closes: true},
 		{name: "an h2 lowercase method", request: func() *http.Request {
 			return asTestProtocol(newTestRequest("post", "api.service.example", "/v1", true), 2)
@@ -1064,20 +1099,14 @@ func TestRouteHttpRequestValidation(t *testing.T) {
 			return r
 		}, statusCode: 400, closes: true},
 		{name: "above the root", request: func() *http.Request { return newTestRequest("GET", "api.service.example", "/a/../..", true) }, statusCode: 400, closes: true},
-		{name: "request line over 8 KiB", request: func() *http.Request {
-			return newTestRequest("GET", "api.service.example", "/"+strings.Repeat("a", 8*1024), true)
+		{name: "a request line one byte over 16 KiB", request: func() *http.Request {
+			return requestLineRequest("GET", 16*1024+1)
 		}, statusCode: 414, closes: true},
-		{name: "a header over 8 KiB", request: func() *http.Request {
-			r := newTestRequest("GET", "api.service.example", "/", true)
-			r.Header.Set("X-Big", strings.Repeat("a", 8*1024))
-			return r
+		{name: "a header line one byte over 16 KiB", request: func() *http.Request {
+			return headerLineRequest(16*1024 + 1)
 		}, statusCode: 400, closes: true},
-		{name: "headers over 64 KiB", request: func() *http.Request {
-			r := newTestRequest("GET", "api.service.example", "/", true)
-			for i := range 10 {
-				r.Header.Set("X-Big-"+string(rune('a'+i)), strings.Repeat("a", 7*1024))
-			}
-			return r
+		{name: "a head one byte over 128 KiB", request: func() *http.Request {
+			return headRequest(8*16*1024 + 1)
 		}, statusCode: 400, closes: true},
 		{name: "h2 authority and a different Host", request: func() *http.Request {
 			r := asTestProtocol(newTestRequest("GET", "api.service.example", "/", true), 2)
@@ -1108,7 +1137,8 @@ func TestRouteHttpRequestValidation(t *testing.T) {
 	}
 
 	// what nginx accepts: any method of [A-Z_-]+, a Host equal to the h2
-	// :authority, and a header just under the limit
+	// :authority, and a request line, a header line and a head each at its
+	// limit, which 8 KiB buffers refused
 	accepted := []*http.Request{
 		newTestRequest("FOO_BAR-X", "api.service.example", "/v1", true),
 		func() *http.Request {
@@ -1116,16 +1146,14 @@ func TestRouteHttpRequestValidation(t *testing.T) {
 			r.Header.Set("Host", "api.service.example")
 			return r
 		}(),
-		func() *http.Request {
-			r := newTestRequest("GET", "api.service.example", "/", true)
-			r.Header.Set("X-Big", strings.Repeat("a", 8*1024-len("X-Big: \r\n")))
-			return r
-		}(),
+		requestLineRequest("GET", 16*1024),
+		headerLineRequest(16 * 1024),
+		headRequest(8 * 16 * 1024),
 	}
 	for _, r := range accepted {
 		method := r.Method
 		if response := serveTestRequest(handler, r); response.Code != http.StatusOK || response.Header().Get("Connection") != "" {
-			t.Errorf("%s %s = %d %q, want it forwarded", method, r.URL.Path, response.Code, response.Header().Get("Connection"))
+			t.Errorf("%s %.40s = %d %q, want it forwarded", method, r.URL.Path, response.Code, response.Header().Get("Connection"))
 		}
 	}
 	if forwards := testFront.forwarders["api"].recordedForwards(); len(forwards) != len(accepted) || forwards[0].method != "FOO_BAR-X" {

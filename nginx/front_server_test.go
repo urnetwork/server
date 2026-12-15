@@ -732,7 +732,7 @@ func TestFrontConfigureServerLetsTheFrontAnswerHeadsWithinTwiceTheBuffers(t *tes
 	statusWithHeaders := func(fillCount int) int {
 		t.Helper()
 		r := newTestServerRequest(t, server, "GET", "test-lb.service.example", "/hidden-example/status", nil)
-		// each header well under nginx's 8 KiB line
+		// each header well under nginx's 16 KiB line
 		for i := range fillCount {
 			r.Header.Set("X-Fill-"+strconv.Itoa(i), strings.Repeat("a", 1024))
 		}
