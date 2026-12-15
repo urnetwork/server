@@ -47,6 +47,7 @@ func cryptoTestResetLimiters() {
 		limiter.stateLock.Unlock()
 	}
 	cryptoCodeIntentLimiter.reset()
+	cryptoNetworkIntentLimiter.reset()
 }
 
 func cryptoDbExec(ctx context.Context, sql string, args ...any) {
@@ -1491,9 +1492,10 @@ func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 	})
 }
 
-// Invoice reuse is per delivery: the buy-data page naming a network never
-// gets the signed-in account's own invoice, nor the reverse (mmm/ZCASH-CONTRACT.md
-// §3.13.5). Open code invoices of a coin are capped (§3.13.15).
+// Invoice reuse is the signed-in account's only: the buy-data page naming a
+// network never gets the account's own invoice, nor its own earlier one
+// (mmm/ZCASH-CONTRACT.md §3.13.5). Open code invoices of a coin are capped
+// (§3.13.15).
 func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -1525,10 +1527,12 @@ func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: account.IntentId, StatusToken: named.StatusToken}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, CryptoPaymentStatusUnknown)
-		// each delivery reuses its own
+		// the account reuses its own; a page naming the network holds no
+		// credential, and gets a new invoice every time
 		namedAgain, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: "cryptoreuse"}, pageSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, namedAgain.IntentId, named.IntentId)
+		connect.AssertEqual(t, namedAgain.Error, (*CryptoPaymentError)(nil))
+		connect.AssertEqual(t, namedAgain.IntentId != named.IntentId, true)
 		accountAgain, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, accountAgain.IntentId, account.IntentId)
@@ -1544,7 +1548,7 @@ func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, third.Error.Code, PurchaseErrorCodeAssetUnavailable)
 		// what is left of the pool stays for everyone else
-		connect.AssertEqual(t, model.CountFreeCryptoPaymentAddresses(ctx, model.CryptoAssetXmr), 6)
+		connect.AssertEqual(t, model.CountFreeCryptoPaymentAddresses(ctx, model.CryptoAssetXmr), 5)
 	})
 }
 

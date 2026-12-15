@@ -219,7 +219,7 @@ func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
 			UserId:    userId,
 		})
 
-		reference := "intent-quote-1"
+		reference := solanaSyntheticReference("intent-quote-1")
 		solanaTestAmountSuffixes(t, 101)
 		// the quote is the price plus the reserved sub-cent suffix
 		quotedMonthlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(model.Pro().PriceMonthlyUsd()) + 101)
@@ -260,7 +260,7 @@ func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
 
 		// yearly quotes the yearly price
 		result, err = CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
-			Reference: "intent-quote-2",
+			Reference: solanaSyntheticReference("intent-quote-2"),
 			Plan:      model.SolanaPlanYearly,
 		}, userSession)
 		connect.AssertEqual(t, err, nil)
@@ -321,7 +321,7 @@ func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
 		// the webhook route is NoAuth -- Helius calls it, not a signed-in user
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "webhook-monthly-1"
+		reference := solanaSyntheticReference("webhook-monthly-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanMonthly,
@@ -384,7 +384,7 @@ func TestSolanaWebhookOverpaymentBuysThePlanQuotedNotAYear(t *testing.T) {
 		})
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "webhook-overpay-1"
+		reference := solanaSyntheticReference("webhook-overpay-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanMonthly,
@@ -432,7 +432,7 @@ func TestSolanaWebhookUnderpaymentTakesNothingAndKeepsTheQuote(t *testing.T) {
 		})
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "webhook-underpay-1"
+		reference := solanaSyntheticReference("webhook-underpay-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanYearly,
@@ -500,7 +500,7 @@ func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
 		})
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "webhook-batch-1"
+		reference := solanaSyntheticReference("webhook-batch-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanMonthly,
@@ -565,7 +565,7 @@ func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
 		})
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "webhook-late-1"
+		reference := solanaSyntheticReference("webhook-late-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanMonthly,
@@ -636,7 +636,7 @@ func TestSolanaWebhookRecordsUnmatchedAndUnderpaid(t *testing.T) {
 		connect.AssertEqual(t, unmatched.TokenAmountUsd, float64(40))
 
 		// an underpayment against an open quote
-		reference := "webhook-unfulfilled-underpay-1"
+		reference := solanaSyntheticReference("webhook-unfulfilled-underpay-1")
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
 			Plan:      model.SolanaPlanYearly,
@@ -703,7 +703,7 @@ func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
 
 		solanaTestAmountSuffixes(t, 4317)
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
-			Reference: "memoless-webhook-1",
+			Reference: solanaSyntheticReference("memoless-webhook-1"),
 			Plan:      model.SolanaPlanMonthly,
 		}, userSession)
 		connect.AssertEqual(t, err, nil)

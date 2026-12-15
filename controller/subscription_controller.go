@@ -2882,6 +2882,10 @@ type AccountData struct {
 	Account             string               `json:"account"`
 	NativeBalanceChange int64                `json:"nativeBalanceChange"`
 	TokenBalanceChanges []TokenBalanceChange `json:"tokenBalanceChanges"`
+	// a signer or a writable account of a transaction read from the chain
+	// (solanaTransactionFromParsed), which a Solana Pay reference never is.
+	// Helius does not deliver it; its balance changes stand for it there.
+	signerOrWritable bool
 }
 
 type TokenBalanceChange struct {
@@ -2954,7 +2958,7 @@ func solanaPaymentRecipient() string {
 // db lookups and writes HeliusWebhook makes, as seams so a test can drive a batch
 // (including a failed write) without Postgres
 var (
-	heliusSearchPaymentIntents           = model.SearchPaymentIntents
+	heliusSearchPaymentIntents           = model.SearchOpenPaymentIntentsInConn
 	heliusIsSolanaPaymentCompleted       = model.IsSolanaPaymentCompleted
 	heliusRecordUnfulfilledSolanaPayment = model.RecordUnfulfilledSolanaPayment
 	heliusListIntentsByAmountMicro       = model.ListSolanaPaymentIntentsByAmountMicro
@@ -3201,8 +3205,10 @@ type solanaPaymentDecision struct {
 // (solanaDbPaymentLookups); tests use an in-memory fake, so the matching rules
 // are exercised without Postgres.
 type solanaPaymentLookups interface {
-	// the open intent whose reference is one of references, or nil
-	searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error)
+	// the open intents whose reference is one of references, at most
+	// model.SolanaReferenceSearchLimit, leaving out those created after
+	// createdBy when it is set (model.SearchOpenPaymentIntentsInConn)
+	searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error)
 	// whether this transaction signature already consumed an intent
 	isPaymentCompleted(signature string) bool
 	// every intent, open or consumed, quoted exactly amountMicro that expires
@@ -3222,8 +3228,8 @@ func (self *solanaDbPaymentLookups) intentsQuotingPriceMicro(priceMicro int64, s
 	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(nil, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
 }
 
-func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
-	return heliusSearchPaymentIntents(references, self.clientSession)
+func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	return heliusSearchPaymentIntents(nil, references, createdBy, self.clientSession)
 }
 
 func (self *solanaDbPaymentLookups) isPaymentCompleted(signature string) bool {
@@ -3323,10 +3329,20 @@ func solanaDecidePaymentMatching(
 
 	// every string the reference could be found under: the account keys (a
 	// Solana Pay wallet attaches the reference as an account) and the memo
-	// texts (a payment sent by hand carries it as the transfer memo)
+	// texts (a payment sent by hand carries it as the transfer memo), less
+	// the accounts the transaction names in another role
 	accounts := solanaReferenceCandidates(transaction)
 
-	paymentSearchResult, err := lookups.searchIntentsByReference(accounts)
+	// on-chain time, when the webhook carried one, for the unfulfilled record
+	// and the search: an intent made after the payment did not give it its
+	// reference
+	var transactionTime *time.Time
+	if transaction.Timestamp != 0 {
+		t := time.Unix(transaction.Timestamp, 0).UTC()
+		transactionTime = &t
+	}
+
+	paymentSearchResults, err := lookups.searchIntentsByReference(accounts, solanaReferenceCreatedBy(transactionTime))
 
 	if err != nil {
 		glog.Infof("HeliusWebhook: error searching payment intents: %v", err)
@@ -3336,11 +3352,16 @@ func solanaDecidePaymentMatching(
 		}
 	}
 
-	// on-chain time, when the webhook carried one, for the unfulfilled record
-	var transactionTime *time.Time
-	if transaction.Timestamp != 0 {
-		t := time.Unix(transaction.Timestamp, 0).UTC()
-		transactionTime = &t
+	if 1 < len(paymentSearchResults) {
+		// the transaction names more than one open intent: crediting any one
+		// of them could give one buyer's payment to another. Nothing is
+		// credited, not even by amount; the payment is recorded for an
+		// operator with the intents it names, and counted
+		return solanaAmbiguousReferenceDecision(transaction, tokenAmountReceived, accounts, transactionTime, paymentSearchResults)
+	}
+	var paymentSearchResult *model.PaymentIntentSearchResult
+	if len(paymentSearchResults) == 1 {
+		paymentSearchResult = paymentSearchResults[0]
 	}
 
 	if paymentSearchResult == nil {
@@ -3801,6 +3822,17 @@ func CreateSolanaPaymentIntent(
 	regularUsd := priceUsd
 	if offerApplied {
 		regularUsd = tier.Tier.YearlyUsd
+	}
+
+	// The reference is the client's: a canonical 32-byte public key that no
+	// payment names in another role (solanaValidIntentReference).
+	if !solanaValidIntentReference(intent.Reference) {
+		return &SolanaPaymentIntentResult{
+			Error: &SolanaPaymentIntentError{
+				Code:    PurchaseErrorCodeInvalidRequest,
+				Message: "Invalid payment reference.",
+			},
+		}, nil
 	}
 
 	// The error used to be discarded here, so a duplicate or failed intent looked exactly

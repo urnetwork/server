@@ -275,7 +275,7 @@ func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 		cryptoUnlinkedAtCreditTestSolana(t)
 
 		networkId, _, userSession := cryptoDbTestNetwork(t, ctx, "solanashowscode")
-		reference := "SolanaShowsCodeRef11111111111111111111111"
+		reference := solanaSyntheticReference("SolanaShowsCodeRef")
 		quote, err := CreateSolanaPaymentIntent(
 			cryptoUnlinkedAtCreditTestArgs[SolanaPaymentIntentArgs](t, `{"reference": "`+reference+`", "plan": "yearly", "shows_refund_code": true}`),
 			userSession,
@@ -332,7 +332,7 @@ func TestSolanaPayPlanWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
 		cryptoUnlinkedAtCreditTestSolana(t)
 
 		networkId, _, userSession := cryptoDbTestNetwork(t, ctx, "solanahidescode")
-		reference := "SolanaHidesCodeRef11111111111111111111111"
+		reference := solanaSyntheticReference("SolanaHidesCodeRef")
 		quote, err := CreateSolanaPaymentIntent(
 			cryptoUnlinkedAtCreditTestArgs[SolanaPaymentIntentArgs](t, `{"reference": "`+reference+`", "plan": "yearly"}`),
 			userSession,
@@ -371,7 +371,7 @@ func TestPaymentReconcileSolanaEndsAVanishedCreditBeforeItsUnlink(t *testing.T) 
 		defer disableAllReconcileStores(t)()
 		cryptoUnlinkedAtCreditTestSolana(t)
 
-		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanalinked", "ReconcileSolanaLinkedRef1111111111111111", "sig-reconcile-solana-linked")
+		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanalinked", solanaSyntheticReference("ReconcileSolanaLinkedRef"), "sig-reconcile-solana-linked")
 		result, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),
 			&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketSolana}},
@@ -397,10 +397,10 @@ func TestPaymentReconcileSolanaLeavesAFinalUnlinkedCreditStanding(t *testing.T) 
 		defer disableAllReconcileStores(t)()
 		cryptoUnlinkedAtCreditTestSolana(t)
 
-		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanaunlinked", "ReconcileSolanaUnlinkedRef11111111111111", "sig-reconcile-solana-unlinked")
+		networkId := cryptoUnlinkedAtCreditTestSolanaPlan(t, ctx, "reconcilesolanaunlinked", solanaSyntheticReference("ReconcileSolanaUnlinkedRef"), "sig-reconcile-solana-unlinked")
 		_, err := RunCryptoPaymentUnlink(session.Testing_CreateClientSession(ctx, nil))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, "ReconcileSolanaUnlinkedRef11111111111111").NetworkId, server.Id{})
+		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, solanaSyntheticReference("ReconcileSolanaUnlinkedRef")).NetworkId, server.Id{})
 
 		result, err := RunPaymentReconciliationWithOptions(
 			reconcileTestSession(t, ctx),

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,24 +24,29 @@ type solanaFakePaymentLookups struct {
 	intents []*model.SolanaPaymentIntent
 }
 
-func (self *solanaFakePaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
+// as model.SearchOpenPaymentIntentsInConn: the open intents references name,
+// none created after createdBy, at most model.SolanaReferenceSearchLimit
+func (self *solanaFakePaymentLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	results := []*model.PaymentIntentSearchResult{}
 	for _, intent := range self.intents {
-		if intent.TxSignature != nil {
+		if intent.TxSignature != nil || !slices.Contains(references, intent.PaymentReference) {
 			continue
 		}
-		for _, reference := range references {
-			if intent.PaymentReference == reference {
-				networkId := intent.NetworkId
-				return &model.PaymentIntentSearchResult{
-					NetworkId:         &networkId,
-					PaymentReference:  intent.PaymentReference,
-					ExpectedAmountUsd: intent.ExpectedAmountUsd,
-					SubscriptionPlan:  intent.SubscriptionPlan,
-				}, nil
-			}
+		if createdBy != nil && intent.CreatedAt.After(*createdBy) {
+			continue
+		}
+		networkId := intent.NetworkId
+		results = append(results, &model.PaymentIntentSearchResult{
+			NetworkId:         &networkId,
+			PaymentReference:  intent.PaymentReference,
+			ExpectedAmountUsd: intent.ExpectedAmountUsd,
+			SubscriptionPlan:  intent.SubscriptionPlan,
+		})
+		if len(results) == model.SolanaReferenceSearchLimit {
+			break
 		}
 	}
-	return nil, nil
+	return results, nil
 }
 
 func (self *solanaFakePaymentLookups) isPaymentCompleted(signature string) bool {
