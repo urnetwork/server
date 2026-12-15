@@ -845,6 +845,11 @@ const (
 	solanaChainLegReferencePages = 1
 )
 
+// The chain reads in a row that may fail before the leg stops as the RPC's
+// failure. A read that fails alone is that reference's or that transaction's
+// error event, and the leg goes on to the next.
+const solanaChainLegMaxConsecutiveFailures = 3
+
 // The open references' read. Replaceable only by tests.
 var solanaChainOpenReferences = func(connOwner server.PgConn, ctx context.Context, createdBefore time.Time, expiresAfter time.Time, limit int) []string {
 	return model.ListOpenSolanaPaymentReferencesInConn(connOwner, ctx, createdBefore, expiresAfter, limit)
@@ -933,14 +938,43 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	)
 	lookups := solanaChainLookupsFor(run)
 	read := 0
+	skipped := 0
+	// the reads that failed in a row: a reference or a transaction whose read
+	// fails alone is its own error event, and the leg goes on; it used to stop
+	// the leg for every reference after it, run after run
+	failures := 0
+	failed := func(evidence string, err error) error {
+		failures += 1
+		if solanaChainLegMaxConsecutiveFailures <= failures {
+			return err
+		}
+		glog.Errorf("[reconcile]%s: the chain leg: %s\n", store, err)
+		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
+			"error": err.Error(),
+			"leg":   solanaChainLegName,
+		})
+		return nil
+	}
 	for _, reference := range references {
+		// a reference no wallet can carry (an empty or malformed one, or a
+		// well-known account, stored before the routes refused them) is not
+		// read: the RPC refuses it, and nothing can have paid it
+		if !solanaValidIntentReference(reference) {
+			skipped += 1
+			solanaChainReferencesSkipped.Inc()
+			continue
+		}
 		if !run.spend(store) {
 			return false, nil
 		}
 		signatures, err := solanaFinalizedSignatures(ctx, rpc, reference, solanaChainLegReferencePages)
 		if err != nil {
-			return false, fmt.Errorf("getSignaturesForAddress: %w", err)
+			if err := failed(reference, fmt.Errorf("getSignaturesForAddress: %w", err)); err != nil {
+				return false, err
+			}
+			continue
 		}
+		failures = 0
 		for i, signature := range signatures {
 			if solanaChainLegMaxSignatures <= i {
 				break
@@ -953,8 +987,12 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 			}
 			parsed, err := solanaFinalizedTransaction(ctx, rpc, signature.Signature)
 			if err != nil {
-				return false, fmt.Errorf("getTransaction: %w", err)
+				if err := failed(signature.Signature, fmt.Errorf("getTransaction: %w", err)); err != nil {
+					return false, err
+				}
+				continue
 			}
+			failures = 0
 			if parsed == nil {
 				continue
 			}
@@ -973,6 +1011,7 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 		}
 	}
 	run.storeDetail(store)["chain_references"] = len(references)
+	run.storeDetail(store)["chain_references_skipped"] = skipped
 	run.storeDetail(store)["chain_transactions"] = read
 	return true, nil
 }

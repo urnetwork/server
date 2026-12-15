@@ -33,12 +33,22 @@ var solanaReferenceAmbiguous = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "solana",
 	Name:      "reference_ambiguous_total",
-	Help:      "USDC payments whose references name more than one open Solana Pay intent, credited to none and left for an operator, by path",
+	Help:      "Decisions on USDC payments whose references name more than one open Solana Pay intent, credited to none and left for an operator, by path",
 }, []string{"path"})
 
-// Registers the counter with the default registry.
+// The open intents' references the chain leg does not read: not a canonical
+// public key, or a well-known account (solanaValidIntentReference).
+var solanaChainReferencesSkipped = prometheus.NewCounter(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "solana",
+	Name:      "chain_references_skipped_total",
+	Help:      "Open Solana Pay intent references the reconcile's chain leg skipped because no wallet can carry them (not a canonical public key, or a well-known account)",
+})
+
+// Registers the counters with the default registry.
 func init() {
 	prometheus.MustRegister(solanaReferenceAmbiguous)
+	prometheus.MustRegister(solanaChainReferencesSkipped)
 }
 
 // solanaReferenceCreatedBy is the latest creation time of an intent a payment
