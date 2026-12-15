@@ -328,8 +328,8 @@ func TestGateRunsEachEntryOnceAReport(t *testing.T) {
 }
 
 // sidecar-gate -list M1 on this tree: the path from catalog.yml through gates.yml to the report runs, every
-// row of M1's sweep names tests that are declared, FS-55 rides along as every Gn-out's, and the report names
-// the commit set it read.
+// row of M1's sweep names tests that are declared or explicitly pending, FS-55 rides along as every Gn-out's,
+// and the report names the commit set it read.
 func TestGateM1ListsOnThisTree(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -356,15 +356,37 @@ func TestGateM1ListsOnThisTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Owner decision 821 places these two cases at M1. When sig-fs150 declares their tests, remove the entries.
+	expectedMissing := map[string][]string{
+		"FS-150 (hello)": {
+			"sidecar/sidecartest/fault TestFs150Hello: no such test",
+			"server/sidecart3 TestFs150HelloOnT3: no such test",
+		},
+		"FS-150 (tokens)": {
+			"sidecar/sidecartest/fault TestFs150Tokens: no such test",
+			"server/sidecart3 TestFs150TokensOnT3: no such test",
+		},
+	}
 	labels := map[string]bool{}
 	for _, result := range report.rows {
 		labels[result.label] = true
 		t.Logf("%s: %s", result.label, result.outcome)
+		if details, pending := expectedMissing[result.label]; pending {
+			if result.outcome != gateMissing || !slices.Equal(result.details, details) {
+				t.Errorf("%s reads %s with %q, and owner decision 821 expects missing with %q until sig-fs150",
+					result.label, result.outcome, result.details, details)
+			}
+			delete(expectedMissing, result.label)
+			continue
+		}
 		switch result.outcome {
 		case gateListed, gateOpen:
 		default:
 			t.Errorf("%s reads %s on this tree: %s", result.label, result.outcome, strings.Join(result.details, "; "))
 		}
+	}
+	for label := range expectedMissing {
+		t.Errorf("M1's report lacks %s, which owner decision 821 places there", label)
 	}
 	if !labels["FS-54"] || !labels["FS-55"] || len(report.rows) < 10 {
 		t.Fatalf("M1's rows: %v", labels)

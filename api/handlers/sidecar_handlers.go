@@ -62,3 +62,21 @@ func GetSidecarIdentityByClient(w http.ResponseWriter, r *http.Request) {
 	}
 	router.WrapRequireAuth(impl, w, r)
 }
+
+// GET /sidecar/signing-key/<hex hash> (§5.15; owner decision 821): a found key carries a year's Cache-Control,
+// a refusal none.
+func GetSidecarSigningKey(w http.ResponseWriter, r *http.Request) {
+	hash, ok := controller.ParseSidecarSigningKeyHash(router.GetPathValues(r)[0])
+	if !ok {
+		http.Error(w, "Invalid signing key hash.", http.StatusBadRequest)
+		return
+	}
+	impl := func(clientSession *session.ClientSession) (*controller.GetSidecarSigningKeyResult, error) {
+		result, err := controller.GetSidecarSigningKey(hash, clientSession)
+		if err == nil {
+			w.Header().Set("Cache-Control", controller.SidecarSigningKeyCacheControl)
+		}
+		return result, err
+	}
+	router.WrapRequireAuth(impl, w, r)
+}

@@ -195,6 +195,7 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/bind",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
+	"GET /sidecar/signing-key/([^/]+)",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)
@@ -236,6 +237,8 @@ var sidecarAllowlist = []string{
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
 	"POST /sidecar/wake",
+	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
+	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
 	"POST /sidecar/close",
 	// §7.8's enrollment (TEAM-M1-04)
@@ -249,6 +252,8 @@ var sidecarAllowlist = []string{
 	"GET /network/config/projection",
 	// §7.9's site loss (TEAM-M3-02)
 	"POST /network/config/reseed",
+	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
+	"POST /network/config/adopt",
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
@@ -285,6 +290,7 @@ var sidecarRouteFamilies = []string{
 
 // The routes under those families whose own class keeps them refused (§7.4).
 var sidecarRouteFamilyRefusals = []string{
+	"/sidecar/availability",
 	"/smtp/appeal",
 	"/mail/direct-mx",
 }

@@ -18,7 +18,7 @@ package sidecare2e
 
 import (
 	"context"
-	"crypto/ed25519"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -27,7 +27,10 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
+
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -48,6 +51,9 @@ type WorldMailSenderSettings struct {
 	// Changes to sidecar.DefaultSmtpSenderSettings the composition takes: a scenario on real time shortens the
 	// retries' minutes and hours and the outbox's takeover there. nil takes the defaults.
 	Sender func(settings *sidecar.SmtpSenderSettings)
+	// Optional controls for the private MX fixture and the scripted proof engine.
+	FixtureRoots *x509.CertPool
+	Prover       func(settings *sidecartest.FakeSmtpProverSettings)
 }
 
 func DefaultWorldMailSenderSettings() *WorldMailSenderSettings {
@@ -127,6 +133,7 @@ type WorldMailSender struct {
 	Prover *sidecartest.FakeSmtpProver
 	Host   *sidecar.SmtpProverHost
 	Dkim   *sidecar.SmtpDkimKeys
+	Policy *sidecar.SmtpTlsPolicy
 	Sender *sidecar.SmtpSender
 	Runner *sidecar.SmtpOutboxRunner
 
@@ -193,16 +200,24 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	}
 	clock := sidecar.RealClock{}
 	log := &worldTeeLogger{world: self, names: []string{device.Name, worldMailSenderLogName(device)}, level: settings.LogLevel}
-	anchors, err := self.dnssec.Anchors()
+	var doh sidecar.SmtpDohForwarder = self.dnssec
+	var stsTransport http.RoundTripper = worldNoMtaStsTransport{}
+	var anchors *sidecar.SmtpDnssecAnchors
+	if mx := self.settings.SmtpFixtureMx; mx != nil {
+		doh = worldFixtureMxDoh{mx: mx}
+		stsTransport = mx.MtaStsTransport()
+		anchors, err = sidecar.NewSmtpDnssecAnchors(mx.TrustAnchorDs())
+	} else {
+		anchors, err = self.dnssec.Anchors()
+	}
 	if err != nil {
 		return nil, err
 	}
 	pins := sidecar.NewSmtpPinStore(store, senderSettings, clock, log)
 	policy := sidecar.NewSmtpTlsPolicy(
 		sidecar.NewSmtpDane(anchors, clock, nil),
-		// no MTA-STS policy is served for a .example name: the fetch finds none, as RFC 8461 §3.3's sender does
-		sidecar.NewSmtpMtaSts(self.dnssec, worldNoMtaStsTransport{}, store, senderSettings, clock),
-		pins, sidecar.NewSmtpTlsAllowanceStore(store, senderSettings, clock), running, self.dnssec, nil, senderSettings, clock)
+		sidecar.NewSmtpMtaSts(doh, stsTransport, store, senderSettings, clock),
+		pins, sidecar.NewSmtpTlsAllowanceStore(store, senderSettings, clock), running, doh, settings.FixtureRoots, senderSettings, clock)
 	proverSettings := sidecartest.SmtpSendWorldProver(settings.DataProofByteCount)
 	proverSettings.Measure = &sidecar.SmtpProverMeasure{
 		DataProofBytes:        settings.DataProofByteCount,
@@ -213,7 +228,10 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 		HeaderRecordByteCount: settings.HeaderRecordByteCount,
 		EnvelopeGroupCount:    settings.EnvelopeGroupCount,
 	}
-	sender := &WorldMailSender{Device: device, Prover: sidecartest.NewFakeSmtpProver(proverSettings), wake: make(chan struct{}, 1), secrets: secrets}
+	if settings.Prover != nil {
+		settings.Prover(proverSettings)
+	}
+	sender := &WorldMailSender{Device: device, Prover: sidecartest.NewFakeSmtpProver(proverSettings), Policy: policy, wake: make(chan struct{}, 1), secrets: secrets}
 	sender.Host, err = sidecar.NewSmtpProverHost(&sidecar.SmtpProverHostArgs{
 		Prover: sender.Prover, Mailbox: mailbox, SidecarId: identity.SidecarId, MailEnabled: func() bool { return true },
 		Settings: senderSettings, Clock: clock, Log: log,
@@ -227,7 +245,7 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	}
 	sender.Dkim = sidecar.NewSmtpDkimKeys(secrets, &worldDkimPublisher{world: self, device: device}, senderSettings, clock, log)
 	sender.Dkim.SetDomainAnswers(&sidecar.SmtpDkimDomainAnswers{Doh: self.dnssec, Root: strings.TrimSuffix(zone.Root, ".")})
-	memberKey := func(sidecarId sidecar.Id) ed25519.PublicKey {
+	memberKey := func(sidecarId sidecar.Id) []byte {
 		return worldConsentedMemberKey(device, sidecarId)
 	}
 	sender.Sender, err = sidecar.NewSmtpSender(&sidecar.SmtpSenderArgs{
@@ -303,8 +321,9 @@ func (self *WorldMailSender) Events() []sidecar.SidecarEvent {
 }
 
 // The identity key of sidecarId where device's verified state holds it a consented device of device's own member
-// (§8.5; owner decision 126), as the daemon's composition reads it, nil otherwise.
-func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) ed25519.PublicKey {
+// (§8.5; owner decision 126), as the daemon's composition reads it: the double key's 1,984 bytes (owner decision
+// 821), nil otherwise.
+func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) []byte {
 	follower := device.Follower()
 	identity := device.Sidecar().Identity()
 	if follower == nil || identity == nil {
@@ -326,11 +345,11 @@ func worldConsentedMemberKey(device *sidecart3.T3Device, sidecarId sidecar.Id) e
 	if !acl.ConsentedFor(identity.SidecarId, own.MemberId) || !acl.ConsentedFor(sidecarId, own.MemberId) {
 		return nil
 	}
-	key := other.Row.GetIdentityPublicKey()
-	if len(key) != ed25519.PublicKeySize {
+	key := other.IdentityKey
+	if len(key) != bridge.SigningPublicKeyByteCount {
 		return nil
 	}
-	return ed25519.PublicKey(slices.Clone(key))
+	return slices.Clone(key)
 }
 
 // device's network's zone, as its DnsClient reads it.
@@ -414,8 +433,39 @@ func (self *worldMemorySecrets) List(prefix string) ([]string, error) {
 	return names, nil
 }
 
-// The sender's MTA-STS fetch, which no world name serves a policy for: every fetch answered 404, as a domain that
-// publishes none.
+// The private sender view of the MX fixture. MTA-STS discovery uses TXT records,
+// which the fixture exposes separately from its DNSSEC MX and TLSA answers.
+type worldFixtureMxDoh struct {
+	mx *sidecartest.MxWorld
+}
+
+func (self worldFixtureMxDoh) Forward(ctx context.Context, qType dnsmessage.Type, name string) ([]byte, bool) {
+	if qType != dnsmessage.TypeTXT || !strings.HasPrefix(name, "_mta-sts.") {
+		return self.mx.ForwardDnssec(ctx, qType, name)
+	}
+	owner, err := dnsmessage.NewName(strings.TrimSuffix(name, ".") + ".")
+	if err != nil {
+		return nil, false
+	}
+	texts, err := self.mx.LookupTxt(ctx, name)
+	if err != nil {
+		return nil, false
+	}
+	response := dnsmessage.Message{
+		Header:    dnsmessage.Header{Response: true, RecursionAvailable: true},
+		Questions: []dnsmessage.Question{{Name: owner, Type: qType, Class: dnsmessage.ClassINET}},
+	}
+	for _, record := range texts {
+		response.Answers = append(response.Answers, dnsmessage.Resource{
+			Header: dnsmessage.ResourceHeader{Name: owner, Type: qType, Class: dnsmessage.ClassINET},
+			Body:   &dnsmessage.TXTResource{TXT: []string{record}},
+		})
+	}
+	wire, err := response.Pack()
+	return wire, err == nil
+}
+
+// The default world's MTA-STS fetch returns 404 because it publishes no policies.
 type worldNoMtaStsTransport struct{}
 
 func (worldNoMtaStsTransport) RoundTrip(request *http.Request) (*http.Response, error) {

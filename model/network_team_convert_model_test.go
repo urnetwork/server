@@ -115,7 +115,7 @@ func newTestConvertNetwork(t testing.TB, ctx context.Context, label string) *tes
 		`, self.labelRoot, strings.ReplaceAll(networkId.String(), "-", "")[16:32], networkId, now))
 		server.RaisePgResult(tx.Exec(ctx, `
 			INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-			VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+			VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
 		`, self.sidecarId, networkId, []byte("convert-identity-public-key-0000"), now))
 		server.RaisePgResult(tx.Exec(ctx, `
 			INSERT INTO network_auth_key (auth_key_id, network_id, secret_sha256, creator_user_id, create_time, expire_time, max_uses)

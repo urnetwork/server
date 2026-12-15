@@ -27,10 +27,19 @@ const SidecarPreviewRefusedMessage = "This network cannot hold sidecar clients y
 // read on a process's first read lists none either, so both refuse; a later
 // failed read keeps the last good list (server/sidecar_config.go).
 func SidecarPreviewAllowed(networkId server.Id) bool {
+	return sidecarPreviewAllowed(networkId, nil)
+}
+
+// Uses the supplied snapshot when a caller also checks its service gates.
+// A mint can leave the snapshot nil and skip the config read entirely in stage 2.
+func sidecarPreviewAllowed(networkId server.Id, config *server.SidecarConfig) bool {
 	if SidecarStage2Live() {
 		return true
 	}
-	return server.CurrentSidecarConfig().PreviewNetwork(networkId)
+	if config == nil {
+		config = server.CurrentSidecarConfig()
+	}
+	return config.PreviewNetwork(networkId)
 }
 
 // A test's stage 2 state in place of the build's, nil for the build's.

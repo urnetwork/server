@@ -57,6 +57,8 @@ type AbuseActionArgs struct {
 	// the staff member who acted; nil is a machine
 	ReviewerId   *server.Id
 	ReviewReason string
+	// The authenticated body that caused a machine host kill, or empty for another action.
+	FlaggerId string
 	// when a machine action's review falls due (AbuseReviewDue). Zero takes the
 	// short clock, MachineReview from now, since every doubt reviews early.
 	ReviewDueTime time.Time
@@ -94,6 +96,7 @@ type AbuseAction struct {
 	AppliedTime  *time.Time
 	MailedTime   *time.Time
 	CreateTime   time.Time
+	FlaggerId    string `json:"-"`
 }
 
 // Whether the kind is one a row records: every kind but none and §14.8's
@@ -109,8 +112,8 @@ func abuseActionKindRecorded(kind AbuseActionKind) bool {
 	return false
 }
 
-// Every column of an action, in scanAbuseAction's order.
-const abuseActionColumns = `
+// Every column present since MG5, in scanAbuseAction's order.
+const abuseActionBaseColumns = `
 	abuse_action.action_id,
 	abuse_action.case_id,
 	abuse_action.network_id,
@@ -127,6 +130,13 @@ const abuseActionColumns = `
 	abuse_action.mailed_time,
 	abuse_action.create_time
 `
+
+var abuseActionColumns = func() string {
+	if server.SidecarAbuseFlaggerAttributionLinked() {
+		return abuseActionBaseColumns + `, COALESCE(abuse_action.flagger_id, '')`
+	}
+	return abuseActionBaseColumns + `, ''`
+}()
 
 // One row of abuseActionColumns.
 func scanAbuseAction(result server.PgResult) *AbuseAction {
@@ -148,6 +158,7 @@ func scanAbuseAction(result server.PgResult) *AbuseAction {
 		&action.AppliedTime,
 		&action.MailedTime,
 		&action.CreateTime,
+		&action.FlaggerId,
 	))
 	action.Category = AbuseCategory(category)
 	action.Kind = AbuseActionKind(kind)
@@ -221,26 +232,9 @@ func GetAbuseCaseActions(ctx context.Context, caseId server.Id) (actions []*Abus
 // Inserts a row unless its id exists, and reads back what the id names.
 // inserted is false when the row was there already.
 func insertAbuseActionInTx(ctx context.Context, tx server.PgTx, action *AbuseAction) (stored *AbuseAction, inserted bool) {
-	tag := server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			INSERT INTO abuse_action (
-				action_id,
-				case_id,
-				network_id,
-				category,
-				kind,
-				target,
-				until_time,
-				by_machine,
-				review_state,
-				reviewer_id,
-				review_reason,
-				review_time,
-				create_time
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12, $13)
-			ON CONFLICT (action_id) DO NOTHING
-		`,
+	// An unregistered follow-up remains dark when only MG5 is available.
+	var flaggerColumn, flaggerValue string
+	values := []any{
 		action.ActionId,
 		action.CaseId,
 		action.NetworkId,
@@ -254,7 +248,30 @@ func insertAbuseActionInTx(ctx context.Context, tx server.PgTx, action *AbuseAct
 		action.ReviewReason,
 		action.ReviewTime,
 		action.CreateTime,
-	))
+	}
+	if server.SidecarAbuseFlaggerAttributionLinked() {
+		flaggerColumn = ", flagger_id"
+		flaggerValue = ", $14"
+		values = append(values, action.FlaggerId)
+	}
+	tag := server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO abuse_action (
+				action_id,
+				case_id,
+				network_id,
+				category,
+				kind,
+				target,
+				until_time,
+				by_machine,
+				review_state,
+				reviewer_id,
+				review_reason,
+				review_time,
+				create_time`+flaggerColumn+`
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, ''), $12, $13`+flaggerValue+`)
+			ON CONFLICT (action_id) DO NOTHING
+		`, values...))
 	return getAbuseActionInTx(ctx, tx, action.ActionId, false), tag.RowsAffected() == 1
 }
 
@@ -279,6 +296,9 @@ func RecordAbuseActionInTx(
 	}
 	if !abuseActionKindRecorded(args.Kind) {
 		return nil, nil, false, fmt.Errorf("%w: kind %q records no row", ErrAbuseActionInvalid, args.Kind)
+	}
+	if args.FlaggerId != "" && (!server.IsAbuseFlaggerId(args.FlaggerId) || args.Kind != AbuseActionKindHostKill || args.ReviewerId != nil) {
+		return nil, nil, false, fmt.Errorf("%w: a flagger names a machine host kill", ErrAbuseActionInvalid)
 	}
 	if args.Target == "" || abuseTargetMaxLength < len(args.Target) {
 		return nil, nil, false, fmt.Errorf("%w: a target of %d bytes", ErrAbuseActionInvalid, len(args.Target))
@@ -336,6 +356,7 @@ func RecordAbuseActionInTx(
 		ReviewerId:   args.ReviewerId,
 		ReviewReason: args.ReviewReason,
 		CreateTime:   now,
+		FlaggerId:    args.FlaggerId,
 	}
 	if !row.ByMachine {
 		row.ReviewState = AbuseReviewStateUpheld

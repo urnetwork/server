@@ -519,6 +519,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/member-invite", handlers.CreateNetworkMemberInvite),
 		router.NewRoute("POST", "/network/member-invite-accept", handlers.AcceptNetworkMemberInvite),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
+		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
+		// SCIM, domains and seats for its Owners and Admins
+		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
+		router.NewRoute("GET", "/network/team-settings", handlers.GetNetworkTeamSettings),
 		// §20.5's Becoming Team: the checkout that buys a team network its tier (QUOTA-M6-02)
 		router.NewRoute("POST", "/network/team-checkout", handlers.TeamCheckout),
 		router.NewRoute("POST", "/network/idp", handlers.CreateNetworkIdp),
@@ -542,10 +546,14 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §20.14's usage and limits (QUOTA-M2-12)
 		router.NewRoute("GET", "/network/usage", handlers.GetNetworkUsage),
 		router.NewRoute("POST", "/network/audit-webhook", handlers.SetNetworkAuditWebhook),
+		// AN-2's pre-enrollment read of the signed-in network's availability.
+		router.NewRoute("GET", "/sidecar/availability", handlers.GetSidecarAvailability),
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
 		router.NewRoute("GET", "/sidecar/identity", handlers.GetSidecarIdentityByClient),
+		// §5.15's signing key by its hash (owner decision 821; D-TEAM-44)
+		router.NewRoute("GET", "/sidecar/signing-key/([^/]+)", handlers.GetSidecarSigningKey),
 		// §6.8's sync routes: the long-poll, the versions reset and core (PROTO-M1-10); the topic route
 		// comes last, so poll and versions win their paths
 		router.NewRoute("GET", "/sidecar/sync/poll", handlers.GetSidecarSyncPoll),
@@ -562,6 +570,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §6.16's summons of another admitted device of the caller's member, dark until MG1 and the wake switch
 		// (PROTO-M8-02)
 		router.NewRoute("POST", "/sidecar/wake", handlers.SidecarWake),
+		// §6.8's Local stores: a Community store's holder asks for the content-free evs hints of its sleeping
+		// subscribers, dark until MG1 and the wake switch (D-PROTO-24; storage-hints-wake)
+		router.NewRoute("POST", "/sidecar/hint", handlers.SidecarHint),
 		// §18.8's unload beacon of an ephemeral page, by its close capability (TEAM-M1-10)
 		router.NewRoute("POST", "/sidecar/close", handlers.SidecarClose),
 		// §15.15's mail routes: mail on for a network, and its status; dark until MG7 and a dns root (MAIL-M7-22)
@@ -614,6 +625,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §7.9's site loss: devices upload the log they keep (TEAM-M3-02)
 		router.NewRoute("POST", "/network/config/reseed", handlers.NetworkConfigReseed),
 		router.NewRoute("GET", "/network/config/projection", handlers.NetworkConfigProjection),
+		// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
+		router.NewRoute("POST", "/network/config/adopt", handlers.NetworkConfigAdopt),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),
 		router.NewRoute("POST", "/account/circle-wallet", handlers.CircleWebhook),

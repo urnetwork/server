@@ -553,3 +553,31 @@ func TestSidecarConfigReadsTheDnsedgeSwitch(t *testing.T) {
 		}()
 	}
 }
+
+func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
+	for yaml, want := range map[string]SidecarDowngradeGraceMode{
+		"sidecar:\n  downgrade_grace: {mode: observe}\n": SidecarDowngradeGraceObserve,
+		"sidecar:\n  downgrade_grace: {mode: warn}\n":    SidecarDowngradeGraceWarn,
+		"sidecar:\n  downgrade_grace: {mode: on}\n":      SidecarDowngradeGraceOn,
+		"sidecar:\n  downgrade_grace: {mode: ON}\n":      SidecarDowngradeGraceObserve,
+		"sidecar:\n  downgrade_grace: {mode: delete}\n":  SidecarDowngradeGraceObserve,
+		"sidecar:\n  downgrade_grace: {}\n":              SidecarDowngradeGraceObserve,
+		"sidecar:\n  push: {enabled: true}\n":            SidecarDowngradeGraceObserve,
+		"sidecar: [\n":                                   SidecarDowngradeGraceObserve,
+	} {
+		func() {
+			defer Testing_PushSidecarConfig(yaml)()
+			mode := CurrentSidecarConfig().DowngradeGraceMode()
+			if mode != want {
+				t.Errorf("%q: mode %s, want %s", yaml, mode, want)
+			}
+			if mode.Deletes() != (want == SidecarDowngradeGraceOn) || mode.Sends() != (want != SidecarDowngradeGraceObserve) {
+				t.Errorf("%q: sends %t deletes %t", yaml, mode.Sends(), mode.Deletes())
+			}
+		}()
+	}
+	var config *SidecarConfig
+	if config.DowngradeGraceMode() != SidecarDowngradeGraceObserve {
+		t.Errorf("a nil config reads %s", config.DowngradeGraceMode())
+	}
+}

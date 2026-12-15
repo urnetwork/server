@@ -414,7 +414,7 @@ type t3EdgeDeviceCertificate struct {
 
 func newT3EdgeDeviceCertificate(t testing.TB, names []string, now time.Time) *t3EdgeDeviceCertificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +520,7 @@ func newT3EdgeWorld(t testing.TB, configure func(settings *HostSettings)) *t3Edg
 
 // newT3EdgeWorld on clock, which a world of other engines shares, for the network networkId when one is given: one an
 // authorization log of its own already names.
-func newT3EdgeWorldOn(t testing.TB, clock *sidecartest.FakeClock, givenNetworkId *sidecar.Id, configure func(settings *HostSettings)) *t3EdgeWorld {
+func newT3EdgeWorldOn(t testing.TB, clock *sidecartest.FakeClock, givenNetworkId *sidecar.Id, configure func(settings *HostSettings), configureDeps ...func(deps *HostDeps)) *t3EdgeWorld {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
@@ -575,6 +575,9 @@ func newT3EdgeWorldOn(t testing.TB, clock *sidecartest.FakeClock, givenNetworkId
 		Metrics: fakes.Metrics,
 		Clock:   clock,
 		Log:     log,
+	}
+	for _, configure := range configureDeps {
+		configure(deps)
 	}
 	host, err := NewBlockHost(ctx, settings, deps)
 	if err != nil {

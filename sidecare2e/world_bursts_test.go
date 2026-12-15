@@ -18,7 +18,9 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,15 +40,29 @@ type WorldBurstSettings struct {
 	Seed uint64
 	// The phase's bound, after which RunBursts answers an error and FailProgress shows where each burst stood.
 	PhaseTimeout time.Duration
+	// Report an invalid runner seed before any burst starts.
+	seedError error
 }
 
-// Pauses up to 50 ms, a seed from the clock, and a phase of 4 min, inside the conventions' 10-minute case.
+const worldBurstSeedEnv = "SIDECAR_E2E_SEED"
+
+// Pauses up to 50 ms and a four-minute phase. The runner can replay the logged
+// seed. An invocation without a runner seed gets one from the clock.
 func DefaultWorldBurstSettings() *WorldBurstSettings {
-	return &WorldBurstSettings{
+	settings := &WorldBurstSettings{
 		MaxPause:     50 * time.Millisecond,
 		Seed:         uint64(time.Now().UnixNano()),
 		PhaseTimeout: 4 * time.Minute,
 	}
+	if value, ok := os.LookupEnv(worldBurstSeedEnv); ok {
+		seed, err := strconv.ParseUint(value, 10, 64)
+		if err != nil || len(value) > 20 {
+			settings.seedError = fmt.Errorf("%s must be an unsigned 64-bit decimal seed", worldBurstSeedEnv)
+		} else {
+			settings.Seed = seed
+		}
+	}
+	return settings
 }
 
 // One burst: StepCount steps of one actor, run in order by RunBursts. Its progress is safe to read while it runs.
@@ -125,6 +141,9 @@ func RunBursts(ctx context.Context, t testing.TB, phase string, bursts []*WorldB
 	if settings == nil {
 		settings = DefaultWorldBurstSettings()
 	}
+	if settings.seedError != nil {
+		return settings.seedError
+	}
 	t.Logf("%s: %d bursts, seed %d", phase, len(bursts), settings.Seed)
 	phaseCtx, cancel := context.WithTimeout(ctx, settings.PhaseTimeout)
 	defer cancel()
@@ -140,6 +159,39 @@ func RunBursts(ctx context.Context, t testing.TB, phase string, bursts []*WorldB
 		return fmt.Errorf("%s did not finish: %w", phase, err)
 	}
 	return nil
+}
+
+// The test accepts the runner's full decimal range, including zero, and
+// validates a supplied seed before the actors execute.
+func TestWorldBurstSeedOverride(t *testing.T) {
+	for _, check := range []struct {
+		value string
+		seed  uint64
+		valid bool
+	}{
+		{value: "0", seed: 0, valid: true},
+		{value: "1796287613661410595", seed: 1796287613661410595, valid: true},
+		{value: "18446744073709551615", seed: ^uint64(0), valid: true},
+		{value: ""}, {value: "-1"}, {value: "+1"}, {value: "0x10"}, {value: "18446744073709551616"},
+		{value: "000000000000000000000"},
+	} {
+		t.Setenv(worldBurstSeedEnv, check.value)
+		settings := DefaultWorldBurstSettings()
+		settings.MaxPause = 0
+		called := false
+		burst := &WorldBurst{Name: "observe the runner seed", StepCount: 1, Step: func(context.Context, int, *rand.Rand) error {
+			called = true
+			return nil
+		}}
+		err := RunBursts(t.Context(), t, "seed validation", []*WorldBurst{burst}, settings)
+		if check.valid {
+			if err != nil || settings.Seed != check.seed || !called || len(burst.Errors()) != 0 {
+				t.Fatalf("seed %q selected %d and returned %v, burst errors %v", check.value, settings.Seed, err, burst.Errors())
+			}
+		} else if err == nil || called {
+			t.Fatalf("invalid seed %q returned %v and ran burst %t", check.value, err, called)
+		}
+	}
 }
 
 // Fails every burst's errors on t, one each.

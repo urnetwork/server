@@ -1,0 +1,58 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+)
+
+// Exposes the normal CLI control methods on an isolated socket for an enrolled device.
+func newUserPay2Cli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar) *userGatewayCli {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ur-pay2-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	const instance = "pay-terms"
+	home, stateRoot := filepath.Join(dir, "home"), filepath.Join(dir, "state")
+	state := filepath.Join(stateRoot, "ur", instance)
+	for _, path := range []string{home, state} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: instance, Home: home, StateDirectory: state, Version: sidecar.Version,
+		SocketPath: filepath.Join(dir, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the payment daemon: %v", err)
+		}
+	})
+	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range slices.Concat(sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil)) {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+		"HOME=" + home, "XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
+		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}
+}

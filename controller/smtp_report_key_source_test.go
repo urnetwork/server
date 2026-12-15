@@ -9,9 +9,6 @@ package controller
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -35,21 +32,8 @@ import (
 // The test's issuer and svc- key in place of auth.yml's, and a verifier of the tokens it signs.
 func installSmtpReportKeyTestSigner(t *testing.T) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.report.example"))
-	t.Cleanup(oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}))
+	t.Cleanup(oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://auth.report.example",
 		Keys:   oauth.PublicJwks(oauth.SignerKeySetService).Keys,
@@ -240,9 +224,18 @@ func TestSmtpReportKeySourceSealsToNoneWhenGkmRefusesTheRead(t *testing.T) {
 		if key, err := world.key(); err != nil || key != nil {
 			t.Fatalf("%d: %+v, %v", status, key, err)
 		}
+		// gkm's 401 refuses the token alone, so the read goes once more under a token minted after it (owner decision
+		// 411, GkmApi's do), and only gkm's 401 to that one is the refusal
+		reads := 1
+		if status == http.StatusUnauthorized {
+			reads = 2
+		}
+		if world.keys.DropKeyReadCount() != reads {
+			t.Fatalf("%d: %d reads of gkm", status, world.keys.DropKeyReadCount())
+		}
 		// kept as a key is: no read again within the bound
 		world.status.Store(http.StatusOK)
-		if key, err := world.key(); err != nil || key != nil || world.keys.DropKeyReadCount() != 1 {
+		if key, err := world.key(); err != nil || key != nil || world.keys.DropKeyReadCount() != reads {
 			t.Fatalf("%d: a kept refusal: %+v, %v, %d reads", status, key, err, world.keys.DropKeyReadCount())
 		}
 		world.keys.Clock.Advance(5 * time.Minute)

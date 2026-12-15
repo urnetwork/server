@@ -77,6 +77,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"bringyourctl/balance_move_redeemed.go": {
 		"redeemedBalanceMoveText": {count: 1, class: adminUserIdOwner, why: "an operator's report of the account"},
 	},
+	"computehost/host.go": {
+		"hostPersonalNetworkOwner": {count: 1, class: adminUserIdOwner, why: "the account a personal network's compute charges count to (D-CACL-9); a team answers no owner, never its owner of record"},
+	},
 	"connect/sim-latency/fleet.go": {
 		"Fleet.newSimProvider": {count: 2, class: adminUserIdOwner, why: "a simulation's provider networks"},
 	},
@@ -152,6 +155,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/network_client_owner_model.go": {
 		"readNetworkEnrollKey": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
 	},
+	"model/network_client_remove_signed.go": {
+		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
+	},
 	"model/network_member_auth_model.go": {
 		"GetNetworkSignInsOfUser": {count: 1, class: adminUserIdNetwork, why: "the user's own network beside its memberships; a network converted into a team is among the memberships"},
 		"NetworkOfOwnSignInSql":   {count: 1, class: adminUserIdNetwork, why: "the network a sign-in lands in, for the password, code, SSO, wallet and seed phrase sign-ins and the account read: the user's own personal network, else the team it converted in place, by the membership whose member_id is the user's id (owner decision 854), whose credential the state check takes as that membership"},
@@ -159,6 +165,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/network_member_leave_model.go": {
 		"networkMemberLeave.keepInTx": {count: 1, class: adminUserIdOwner, why: "the owner of the new personal network a person left with none is given (QD-1722): the person, never an owner of record"},
+	},
+	"model/network_membership_list_model.go": {
+		"getNetworkSignInsOfUserWithQuery": {count: 1, class: adminUserIdNetwork, why: "the account read's personal networks, those the user owns that are no team; a team, a network converted in place among them, is listed only by the user's live membership, never by its owner of record"},
 	},
 	"model/network_model.go": {
 		"<decl>":                           {count: 1, class: adminUserIdOwner, why: "Network's field"},
@@ -198,6 +207,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/onboarding_campaign_model.go": {
 		"NetworkEnrollmentFacts": {count: 1, class: adminUserIdOwner, why: "the account's onboarding"},
+	},
+	"model/pro_tier_model.go": {
+		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of a personal Community network's compute; a team's synthetic owner of record is never a payer"},
 	},
 	"model/prober_identity_model.go": {
 		"createProberNetwork":   {count: 1, class: adminUserIdOwner, why: "an internal prober network"},

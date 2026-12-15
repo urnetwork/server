@@ -139,7 +139,14 @@ func GetNetworkQuotaState(ctx context.Context, networkId server.Id) (state *Netw
 // storage_overage_max while storage_gib_month is priced, since storage past `storage` is then metered
 // up to it, and `storage` while it is unset (owner decision 122). A row that raises `storage` past
 // storage_overage_max raises the limit with it.
+//
+// Community's hosted storage is 0 and never over (D-QUOTA-13; owner decision 816): a free network answers none, so no
+// delta, nightly reconcile or downgrade job sets its storage_over, and a fall to Community shows on the over-limit list
+// only through its grace (network_downgrade_grace_model.go).
 func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig) int64 {
+	if tier == NetworkTierFree && !communityStorageLimited {
+		return proSidecarLimitNone
+	}
 	storage := limits.Limit(quotaStorageLimitKey)
 	if storage == proSidecarLimitNone || tier != NetworkTierTeam {
 		return storage
@@ -591,6 +598,7 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	overLimit := &sidecar.QuotaOverLimit{
 		StorageNetworkIdRefusals: map[connect.Id]*sidecar.QuotaRefusal{},
 		SpentNetworkIdRefusals:   map[connect.Id]*sidecar.QuotaRefusal{},
+		GraceNetworks:            map[connect.Id]*sidecar.QuotaGrace{},
 	}
 	for _, row := range rows {
 		if enforced && row.storageOver {
@@ -600,7 +608,83 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()
 		}
 	}
+	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
+		overLimit.GraceNetworks[connect.Id(networkId)] = grace
+	}
 	return overLimit, nil
+}
+
+// The over-limit list's grace map (§20.7; owner decision 816): every row with a grace end, whatever
+// enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
+// Community, so paying lifts it within the tier cache. A lapse's mail room reads the paid limit from the snapshot.
+func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
+	settings := networkQuotaStateSettings
+	type graceRow struct {
+		networkId       server.Id
+		storedByteCount int64
+		kind            *string
+		endTime         time.Time
+	}
+	rows := []*graceRow{}
+	var afterEnd *time.Time
+	var afterId *server.Id
+	for {
+		page := []*graceRow{}
+		server.Db(ctx, func(conn server.PgConn) {
+			args := []any{settings.OverLimitPageSize}
+			cursor := ``
+			if afterEnd != nil {
+				args = append(args, *afterEnd, *afterId)
+				cursor = ` AND (grace_end_time, network_id) > ($2, $3)`
+			}
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT network_id, stored_byte_count, grace_kind, grace_end_time
+					FROM network_quota_state
+					WHERE grace_end_time IS NOT NULL`+cursor+`
+					ORDER BY grace_end_time, network_id
+					LIMIT $1
+				`,
+				args...,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					row := &graceRow{}
+					server.Raise(result.Scan(&row.networkId, &row.storedByteCount, &row.kind, &row.endTime))
+					page = append(page, row)
+				}
+			})
+		})
+		rows = append(rows, page...)
+		if len(page) < settings.OverLimitPageSize {
+			break
+		}
+		if settings.OverLimitMaxNetworkCount <= len(rows) {
+			quotaOverLimitTruncatedCounter.Inc()
+			glog.Warningf("[quota]over limit grace answer cut at %d networks\n", len(rows))
+			break
+		}
+		last := page[len(page)-1]
+		afterEnd, afterId = &last.endTime, &last.networkId
+	}
+	graces := map[server.Id]*sidecar.QuotaGrace{}
+	for _, row := range rows {
+		if NetworkTierOf(ctx, row.networkId) != NetworkTierFree {
+			continue
+		}
+		grace := &NetworkDowngradeGrace{NetworkId: row.networkId, EndTime: row.endTime.UTC(), StoredByteCount: row.storedByteCount}
+		if row.kind != nil {
+			grace.Kind = *row.kind
+		}
+		if grace.EffectiveKind() == NetworkDowngradeGraceKindLapse {
+			if snapshot := NetworkDowngradeGraceOf(ctx, row.networkId); snapshot != nil {
+				grace.PaidStorageLimitByteCount = snapshot.PaidStorageLimitByteCount
+			}
+		}
+		graces[row.networkId] = networkDowngradeGraceOverLimit(grace, row.storedByteCount)
+	}
+	return graces
 }
 
 // Removes the network's row in its deletion transaction, the one way a row goes.

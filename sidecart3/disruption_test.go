@@ -40,6 +40,8 @@ func TestLbFixtureKeepsWarpsDirectives(t *testing.T) {
 	for _, directive := range []string{
 		"keepalive_timeout 1m;",
 		"client_header_buffer_size 4k;",
+		// owner decision 821's 16 KiB for the two-signature tokens (§19)
+		"large_client_header_buffers 8 16k;",
 		"client_max_body_size 16m;",
 		"proxy_buffering off;",
 		"proxy_request_buffering on;",
@@ -90,10 +92,6 @@ func TestLbFixtureKeepsWarpsDirectives(t *testing.T) {
 		if !slices.Contains(fixtureLines, rendered.directive) {
 			t.Errorf("the fixture lacks warp's %q", rendered.directive)
 		}
-	}
-	// large_client_header_buffers sits in warp's source with a trailing space
-	if !strings.Contains(string(warpConfig), "large_client_header_buffers 8 8k;") || !slices.Contains(fixtureLines, "large_client_header_buffers 8 8k;") {
-		t.Error("large_client_header_buffers differs between warp and the fixture")
 	}
 	const segmentPath = "/evs/v1/repos/[^/]+/segments/[^/]+"
 	if !strings.Contains(string(evsBlock), "- "+segmentPath) {

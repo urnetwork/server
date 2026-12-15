@@ -84,7 +84,8 @@ GRANT SELECT (host, root, network_id, owner, state, caa_mode, effective_caa_chai
 GRANT SELECT (network_id, host, reason, until_time) ON TABLE network_tls_suspension TO tlsedge;
 
 -- the records, and the key their ON CONFLICT reads
-GRANT INSERT (connection_id, network_id, host, start_time, end_time, byte_count, visitor_hash) ON TABLE tls_connection_record TO tlsedge;
+-- for an existing role, apply the INSERT grant after the charge columns migrate and before deploying tlsedge
+GRANT INSERT (connection_id, network_id, host, start_time, end_time, byte_count, visitor_hash, grant_id, payer_network_id, bound_byte_count) ON TABLE tls_connection_record TO tlsedge;
 GRANT SELECT (connection_id, end_time) ON TABLE tls_connection_record TO tlsedge;
 
 COMMIT;

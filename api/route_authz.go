@@ -387,6 +387,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite":                   routeAccessNetwork,  // invites a person to a team (§7.5), Owners and Admins by the role gate
 	"POST /network/member-invite-accept":            routeAccessNetwork,  // a person joins a team from an invite with its own sign-in (§7.5)
 	"POST /auth/network-switch":                     routeAccessNetwork,  // a person's credential for another network it signs in to (§7.5)
+	"GET /account/networks":                         routeAccessNetwork,  // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
+	"GET /network/team-settings":                    routeAccessNetwork,  // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
 	"POST /network/team-checkout":                   routeAccessNetwork,  // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork,  // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
 	"GET /auth/sso/callback":                        routeAccessPublic,   // the state names its flow, taken once (§7.6)
@@ -404,9 +406,11 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/admin-events":                     routeAccessNetwork,  // a team's admin events (§7.11), Auditors and above by the role gate
 	"GET /network/usage":                            routeAccessNetwork,  // the network's usage and limits (§20.14), the read roles by the role gate
 	"POST /network/audit-webhook":                   routeAccessNetwork,  // sends a team's admin events to a SIEM (§7.11), the Owner's by its role gate
+	"GET /sidecar/availability":                     routeAccessNetwork,  // the signed-in network's rollout (AN-2). The handler also refuses API keys.
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
+	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
 	"GET /sidecar/sync/poll":                        routeAccessClient,   // the bearer's own client's hints (§6.8)
 	"GET /sidecar/sync/versions":                    routeAccessClient,   // the bearer's own client's versions (§6.8)
 	"GET /sidecar/sync/([^/]+)":                     routeAccessClient,   // core: the bearer's own client's state (§6.8)
@@ -420,6 +424,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /internal/gate/usage-batch":               routeAccessPublic,   // a host's internal bearer; the batch's producer is its own (QD-055)
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
+	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
@@ -444,6 +449,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
 	"POST /network/config/reseed":                   routeAccessClient,   // a member device's upload of the log it keeps after a site loss (§7.9)
+	"POST /network/config/adopt":                    routeAccessClient,   // a local store's log handed over at an upgrade or a renewal (§7.9)
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
 	"POST /account/circle-wallet":                   routeAccessPublic,
@@ -544,7 +550,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04): a sidecar's token, for the sidecar its client is bound
 	// to, or the network's own credential, which the mount resolves into the caller and the frame narrows by §9.10's
 	// rights, as /smtp/reports' handler narrows a client token (sidecar_handler_mount.go); on the strict_exp
-	// allowlist, so a sidecar reaches them, and off the forwarding one, so a forwarding client's token is refused
+	// allowlist, so a sidecar reaches them, and off the forwarding one, so a forwarding client's token is refused. On
+	// Community (D-CACL-9), where api holds no projection, the purchases, the charges and the spend view take the
+	// network credential, the owner's sign-in, counting to the owner, and a sidecar's token reads the balance alone
 	"GET /compute/balance":       routeAccessClient,
 	"POST /compute/checkout":     routeAccessClient,
 	"GET /compute/auto-renew":    routeAccessClient,
@@ -605,9 +613,10 @@ var strictExpRoutes = map[string]bool{
 	"GET /key/([^/]+)":            true,
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
-	"POST /sidecar/bind":            true,
-	"GET /sidecar/identity/([^/]+)": true,
-	"GET /sidecar/identity":         true,
+	"POST /sidecar/bind":               true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
 	// §6.8's sync routes (PROTO-M1-10)
 	"GET /sidecar/sync/poll":     true,
 	"GET /sidecar/sync/versions": true,
@@ -624,6 +633,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)
 	"POST /sidecar/wake": true,
+	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
+	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
 	"POST /sidecar/close": true,
 	// §7.8's enrollment (TEAM-M1-04), Public: a bearer is ignored there
@@ -668,6 +679,8 @@ var strictExpRoutes = map[string]bool{
 	"GET /network/config/projection":  true,
 	// §7.9's site loss, only while sidecar.yml's reseed is true (TEAM-M3-02)
 	"POST /network/config/reseed": true,
+	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
+	"POST /network/config/adopt": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":       true,
@@ -694,15 +707,16 @@ var strictExpRoutes = map[string]bool{
 // the Public token route's, which takes F's token in its form (oauth's
 // exchange_scopes.go gives it the config's r alone).
 var forwardOnlyRoutes = map[string]bool{
-	"GET /auth/refresh":              true,
-	"POST /network/auth-client":      true,
-	"POST /network/remove-client":    true,
-	"GET /network/config/projection": true,
-	"GET /sidecar/identity/([^/]+)":  true,
-	"GET /sidecar/identity":          true,
-	"GET /sidecar/sync/poll":         true,
-	"GET /key/([^/]+)":               true,
-	"POST /connect/control":          true,
+	"GET /auth/refresh":                true,
+	"POST /network/auth-client":        true,
+	"POST /network/remove-client":      true,
+	"GET /network/config/projection":   true,
+	"GET /sidecar/identity/([^/]+)":    true,
+	"GET /sidecar/identity":            true,
+	"GET /sidecar/signing-key/([^/]+)": true,
+	"GET /sidecar/sync/poll":           true,
+	"GET /key/([^/]+)":                 true,
+	"POST /connect/control":            true,
 }
 
 // The routes where a strict_exp bearer proves its ClientKey (§7.4). The third

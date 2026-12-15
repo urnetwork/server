@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
@@ -53,7 +54,7 @@ func InstallConnectAuthorization(ctx context.Context, host *sidecar.ServiceHost)
 		if _, err := credential(); err != nil {
 			return nil, errors.New("the connect projection credential is unavailable")
 		}
-		source, err := sidecar.NewAclGateApiSource(apiUrl, nil, credential, nil)
+		source, err := newConnectAclGateApiSource(apiUrl, credential)
 		if err != nil {
 			return nil, err
 		}
@@ -70,4 +71,18 @@ func InstallConnectAuthorization(ctx context.Context, host *sidecar.ServiceHost)
 		}, nil
 	}, nil)
 	return runAuthorizationInstall(ctx, install)
+}
+
+// Connect's source over api's internal gate surface on its bearer, with the tier
+// fact a host that holds Postgres reads beside api's local_store marker
+// (model.AclGateCommunityTier; storage-community-gates, D-ACL-26): a Community
+// network's load ends as a local store, and a marker for one on another tier
+// fails the load, as every marker did before.
+func newConnectAclGateApiSource(apiUrl string, credential func() (string, error)) (*sidecar.AclGateApiSource, error) {
+	source, err := sidecar.NewAclGateApiSource(apiUrl, nil, credential, nil)
+	if err != nil {
+		return nil, err
+	}
+	source.CommunityTier = model.AclGateCommunityTier
+	return source, nil
 }

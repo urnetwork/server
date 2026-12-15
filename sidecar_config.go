@@ -17,6 +17,7 @@ import (
 // so a gate changes with a config push and no deploy:
 //
 //	sidecar:
+//	  availability: {enabled: false}
 //	  evs: {enabled: false, writes: true, networks: [], percent: 0, blocks: <n>}
 //	  format2: {enabled: false, networks: [], percent: 0, purge: observe, drop: observe}
 //	  gkm: {enabled: false, networks: [], percent: 0}  # sockets, tlsedge, mxedge, smtpedge alike
@@ -99,6 +100,11 @@ import (
 // The file's name under config/<env>.
 const sidecarConfigResourceName = "sidecar.yml"
 
+// Enables the pre-enrollment availability response. Leave it off until the
+// issuers that omitted API-key provenance are retired and their affected JWTs
+// can no longer authenticate.
+const SidecarSwitchAvailability = "availability"
+
 // §12.6's edge role in connect's blocks (owner decision 808; QD-1458's eighth
 // answer), read at a block's start; the other switches are sidecar_gates.go's.
 const SidecarSwitchDnsedge = "dnsedge"
@@ -143,10 +149,16 @@ type sidecarSwitchYaml struct {
 	Enabled bool `yaml:"enabled"`
 }
 
+// A key that is only `mode`.
+type sidecarModeYaml struct {
+	Mode string `yaml:"mode"`
+}
+
 // The keys this reader reads.
 type sidecarConfigYaml struct {
 	Sidecar struct {
 		PreviewNetworks   []string           `yaml:"preview_networks"`
+		Availability      *sidecarSwitchYaml `yaml:"availability"`
 		Evs               *sidecarGateYaml   `yaml:"evs"`
 		Format2           *sidecarGateYaml   `yaml:"format2"`
 		Gkm               *sidecarGateYaml   `yaml:"gkm"`
@@ -163,6 +175,7 @@ type sidecarConfigYaml struct {
 		AclContractGate   *sidecarSwitchYaml `yaml:"acl_contract_gate"`
 		Certs             *sidecarSwitchYaml `yaml:"certs"`
 		Dnsedge           *sidecarSwitchYaml `yaml:"dnsedge"`
+		DowngradeGrace    *sidecarModeYaml   `yaml:"downgrade_grace"`
 		Reseed            bool               `yaml:"reseed"`
 		RestoreHold       bool               `yaml:"restore_hold"`
 		PlaceNew          string             `yaml:"place_new"`
@@ -216,6 +229,9 @@ type SidecarConfig struct {
 
 	// the authorization features each log-reading service implements, by name (sidecar_gates.go)
 	authFeatures map[string]sidecar.AuthFeature
+
+	// §19.4's downgrade grace pass's mode (sidecar_gates.go)
+	downgradeGraceMode SidecarDowngradeGraceMode
 }
 
 // Whether the network is listed in preview_networks.
@@ -309,6 +325,7 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		}
 	}
 	for name, value := range map[string]*sidecarSwitchYaml{
+		SidecarSwitchAvailability:    y.Sidecar.Availability,
 		SidecarSwitchPush:            y.Sidecar.Push,
 		SidecarSwitchWake:            y.Sidecar.Wake,
 		SidecarSwitchBridge:          y.Sidecar.Bridge,
@@ -320,6 +337,9 @@ func newSidecarConfig(y *sidecarConfigYaml) *SidecarConfig {
 		config.switches[name] = value != nil && value.Enabled
 	}
 	config.escrowDrawOrderNamed = y.Sidecar.EscrowDrawOrder != nil
+	if grace := y.Sidecar.DowngradeGrace; grace != nil {
+		config.downgradeGraceMode = parseSidecarDowngradeGraceMode(grace.Mode)
+	}
 	for _, name := range y.Sidecar.Drained {
 		if name != "" {
 			config.drained = append(config.drained, name)

@@ -8,7 +8,8 @@
 // into tlsedgehost.HostDeps: Quota over api's internal gate at -api_url on internal-gate-tlsedge.yml
 // (quotahost.NewBlockQuota), the store on the block's Postgres role (pg-tlsedge.yml, which server's main pool reads
 // for the process's own service), and the platform clients on the edge bearer (internal-gate-edge.yml), with every
-// Find sent to the sockets service at -sockets_url. Each URL flag's default is the variable tlsedge.yml's env_vars
+// Find sent to the sockets service at -sockets_url. Charge grants are verified with oauth-jwks-chg.json from the
+// block's secret files. Each URL flag's default is the variable tlsedge.yml's env_vars
 // give a deployed block, $UR_API_URL and $UR_SOCKETS_URL (sidecarhost.ServiceUrlFlag). It sets the process's Env,
 // operator's global one (QD-1027), before the block serves.
 package main
@@ -39,6 +40,9 @@ const hostService = "tlsedge"
 // The block's file under config/<env>.
 const hostSettingsResourceName = "tlsedge.yml"
 
+// The public key set of api's charge grant signer in the block's secret files (QD-1501).
+const chargeKeysResourceName = "oauth-jwks-chg.json"
+
 // tlsedge.yml from config. A file the engine refuses, main's without its blocks among them, starts no engine.
 func loadTlsEdgeSettings() (*tlsedgeservice.TlsEdgeSettings, error) {
 	resource, err := server.Config.SimpleResource(hostSettingsResourceName)
@@ -52,9 +56,17 @@ func loadTlsEdgeSettings() (*tlsedgeservice.TlsEdgeSettings, error) {
 	return tlsedgeservice.LoadTlsEdgeSettings(data)
 }
 
-// The pool as the block's clients.
-type poolClients struct {
-	*sidecar.EdgeClientPool
+// Resolves and reads the block's current public key file on every engine load.
+func loadChargeKeys() (*sidecar.TlsChargeGrantKeys, error) {
+	resource, err := server.Vault.SimpleResource(chargeKeysResourceName)
+	if err != nil {
+		return nil, err
+	}
+	data, err := resource.BytesE()
+	if err != nil {
+		return nil, err
+	}
+	return sidecar.ParseTlsChargeGrantKeys(data)
 }
 
 // The block's own deps: Quota over api's internal gate at apiUrl on the tlsedge bearer, the store on the block's
@@ -62,7 +74,7 @@ type poolClients struct {
 // is left out, and said, when what it needs is missing. quotaCtx outlives the drain, so the open usage window is
 // sent. The returned call drains the quota and ends the source.
 func blockDeps(quotaCtx context.Context, settings *tlsedgehost.HostSettings, apiUrl string, socketsUrl string) (*tlsedgehost.HostDeps, func()) {
-	deps := &tlsedgehost.HostDeps{Store: model.NewTlsEdgeStore(nil)}
+	deps := &tlsedgehost.HostDeps{Store: model.NewTlsEdgeStore(nil), ChargeKeys: loadChargeKeys}
 	ends := []func(){}
 	end := func() {
 		for _, end := range ends {
@@ -112,15 +124,11 @@ func blockDeps(quotaCtx context.Context, settings *tlsedgehost.HostSettings, api
 	}
 	deps.Source = source
 	deps.NewClients = func(ctx context.Context) (tlsedgehost.HostClients, error) {
-		pool, err := sidecar.NewEdgeClientPool(ctx, &sidecar.EdgeClientPoolArgs{
+		return tlsedgehost.NewEdgeClients(ctx, sidecar.EdgeClientPoolArgs{
 			Source:   source,
 			Settings: settings.Clients,
 			Log:      tlsedgehost.HostLogger(),
 		})
-		if err != nil {
-			return nil, err
-		}
-		return poolClients{EdgeClientPool: pool}, nil
 	}
 	deps.NewDial = func(clients tlsedgehost.HostClients) (tlsedgehost.HostSocketDial, error) {
 		dialer, err := sidecar.NewSocketEdgeDialer(&sidecar.SocketEdgeDialerArgs{

@@ -12,6 +12,23 @@ package model
 // verification (owner decision 630), which changes with no write to the zone,
 // so a verification refresh reconciles the network's zones whose _mta-sts it
 // would change (ReconcileNetworkZoneMailPolicy).
+//
+// On Community (owner decision 816; D-DNS-13) the verification is a second
+// input: no projection reaches dns, so no grant sets the zone's * and @, which
+// carry A and AAAA while the network holds network_verified, with no grant or
+// registration behind them. Every write of the zone sets both flags from the
+// verification it reads under the zone's lock (ensureNetworkZoneInTx), the
+// first one, the label's draw, included, and the refresh that reconciles
+// _mta-sts reconciles them too, so they are written at the verification change
+// and taken away when it ends. The hourly pass mends a change no writer made
+// (dns_edge_grants_model.go). A network is Community here while Community's
+// rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
+// network_acl_head row and its tier, read at the source of truth, is free
+// (dnsZoneVerificationWithQuery). A downgrade's grace, whose head row stands,
+// stays grant-driven from the frozen projection, and a paid network whose log
+// stays local until its upgrade's adoption keeps Pro's and Team's reading, as
+// the gates do (sidecar's AclGateLocalStore takes the tier fact too): its
+// flags stand as they are until the adoption's grants move them.
 
 import (
 	"context"
@@ -86,7 +103,9 @@ func getDnsZoneStateInTx(ctx context.Context, query server.PgCanQuery, root stri
 // zone that exists has its set reconciled, which writes nothing when nothing
 // changed. ttl nil takes dns.yml's. Returns the write, or nil when nothing was
 // written. A suspended zone answers ErrDnsZoneSuspended, and its set waits for
-// Restore.
+// Restore. A Community network's * and @ are set here from the verification
+// read under both locks (the file header; D-DNS-13), whatever the caller wrote
+// of them.
 //
 // The label's lock comes first and the zone's second, here and in every writer
 // of the zone's state, so two of them never wait on each other, and the state
@@ -132,7 +151,15 @@ func ensureNetworkZoneInTx(ctx context.Context, tx server.PgTx, networkId server
 	case 0 < len(*directMx):
 		state.DirectMx = *directMx
 	}
-	state.MailPolicy = getDnsZoneMailPolicyInTx(ctx, tx, root, networkId)
+	// Read the same verification for mail and edge addresses under both locks.
+	verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, server.NowUtc())
+	// D-DNS-13: a Community zone's * and @ follow the verification, with no grant behind them
+	communityMoved := community && (state.EdgeWildcard != verified || state.EdgeApex != verified)
+	if communityMoved {
+		state.EdgeWildcard = verified
+		state.EdgeApex = verified
+	}
+	state.MailPolicy = getDnsZoneMailPolicyVerifiedInTx(ctx, tx, root, networkId, verified)
 	desired, err := DnsSystemRecords(state, ttl)
 	if err != nil {
 		return nil, err
@@ -140,6 +167,17 @@ func ensureNetworkZoneInTx(ctx context.Context, tx server.PgTx, networkId server
 	result, err := reconcileDnsSystemRowsInTx(ctx, tx, root, networkId, dnsZoneSystemKeys(state.Apex), desired)
 	if err != nil {
 		return nil, err
+	}
+	if communityMoved {
+		// the flags move once their rows have, so a write a suspension refuses, which a label's draw or a reclaim
+		// commits beside, moves neither, and once restored the zone's next refresh, write or pass finds them stale
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network_dns_zone SET edge_wildcard = $3, edge_apex = $3 WHERE root = $1 AND network_id = $2`,
+			root,
+			networkId,
+			verified,
+		))
 	}
 	if result != nil && 0 < result.Serial {
 		touchDnsLabelMapInTx(ctx, tx, root, networkId, result.Serial)
@@ -180,8 +218,15 @@ func newDnsReportToken() (string, error) {
 // yet: that waits for the review phase (DESIGN-DEFER.md's
 // dns-mta-sts-certificate-gate).
 func getDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id) *DnsZoneMailPolicy {
+	return getDnsZoneMailPolicyVerifiedInTx(ctx, tx, root, networkId, isNetworkVerifiedWithQuery(ctx, tx, networkId, server.NowUtc()))
+}
+
+// getDnsZoneMailPolicyInTx for a writer that read network_verified already, in
+// the same transaction: ensureNetworkZoneInTx, whose Community * and @ follow
+// the same read.
+func getDnsZoneMailPolicyVerifiedInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, verified bool) *DnsZoneMailPolicy {
 	policy := &DnsZoneMailPolicy{}
-	if isNetworkVerifiedWithQuery(ctx, tx, networkId, server.NowUtc()) {
+	if verified {
 		policy.MtaSts = sidecar.DefaultMtaStsSettings()
 	}
 	if records := dnsZoneSettings().RootRecords[root]; records != nil && records.ReportMx != "" {
@@ -258,7 +303,10 @@ func EnsureNetworkZone(ctx context.Context, networkId server.Id, root string) (*
 // or the system publish, @ while it holds @), creating the zone on first need,
 // in the caller's transaction. One journal write a transition, none otherwise.
 // Its callers are api's sync after each accepted config entry and the hourly
-// pass over the published names (dns_edge_grants_model.go).
+// pass over the published names (dns_edge_grants_model.go). A Community
+// network's flags follow its verification whatever wildcard and apex say
+// (ensureNetworkZoneInTx; D-DNS-13), so a sync of no grants changes nothing
+// there.
 func DnsSyncEdgeRecordsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string, wildcard bool, apex bool, ttl *dnsservice.DnsTtlSettings) (*DnsWriteResult, error) {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() {
 		return nil, ErrDnsUnlinked
@@ -314,18 +362,21 @@ func IsDnsZoneWaiting(err error) bool {
 // verification only when a zone's set is written. UpdateNetworkVerified runs
 // it after each refresh, wherever a balance lands or ends or a sign-in
 // verifies, so verifying a network with mail on publishes the record at that
-// refresh and losing verification takes it away.
+// refresh and losing verification takes it away. A Community network's * and
+// @ follow its verification here too (the file header; D-DNS-13): the same
+// refresh writes them, mail on or off, and takes them away.
 //
 //   - Only an unsuspended zone with mail on, or one still holding an _mta-sts
-//     row, its apex's or a Team scope's, is looked at: one indexed read for a
-//     network with none.
+//     row, its apex's or a Team scope's, is looked at, and every unsuspended
+//     zone of a Community network: one indexed read for a network with none.
 //   - Each such zone is checked first, under its lock held shared, which waits
 //     out a writer in flight: a reconcile that read the verification before it
 //     changed commits before the check reads the rows, so the check sees what
 //     that reconcile wrote. Checks never wait on one another.
-//   - Only a zone whose _mta-sts would change is written, in a transaction of
-//     its own, the label's lock first as every zone writer takes them: its own
-//     set (EnsureNetworkZoneInTx) and each Team scope's that still holds an
+//   - Only a zone whose _mta-sts, or a Community zone whose * and @ flags,
+//     would change is written, in a transaction of its own, the label's lock
+//     first as every zone writer takes them: its own set
+//     (EnsureNetworkZoneInTx) and each Team scope's that still holds an
 //     _mta-sts, which a scope's set no longer publishes (QD-1206), so the whole
 //     set is recomputed, never the one row patched.
 //   - A suspended zone is left: its writes are refused until Restore, which
@@ -335,7 +386,8 @@ func IsDnsZoneWaiting(err error) bool {
 // Nothing here fails its caller, a sign-in or a payment: a refusal or a failure
 // is logged, and the next refresh checks again. A verification that changes
 // with no writer, a paid balance's window ending, reaches the zone at the
-// network's next refresh or write.
+// network's next refresh or write, and a Community zone's flags at the hourly
+// pass besides (ReconcileDnsEdgeRecords).
 func ReconcileNetworkZoneMailPolicy(ctx context.Context, networkId server.Id) {
 	ReconcileNetworkZoneMailPolicyInConn(nil, ctx, networkId)
 }
@@ -384,28 +436,31 @@ func ReconcileNetworkZoneMailPolicyInConn(connOwner server.PgConn, ctx context.C
 }
 
 // The roots of the network's unsuspended zones whose _mta-sts can follow its
-// verification: mail on, or an _mta-sts row still held.
+// verification: mail on, or an _mta-sts row still held; and where the network
+// is Community (dnsZoneVerificationWithQuery), every other one, whose * and
+// @ follow it (D-DNS-13). The network's tier is read only when it has such
+// another zone, so a network with no zone costs one indexed read.
 func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) []string {
 	roots := []string{}
+	others := []string{}
 	result, err := query.Query(
 		ctx,
 		`
-			SELECT network_dns_zone.root
+			SELECT
+				network_dns_zone.root,
+				network_dns_zone.mail OR EXISTS (
+					SELECT 1
+					FROM network_dns_record
+					WHERE
+						network_dns_record.network_id = network_dns_zone.network_id AND
+						network_dns_record.root = network_dns_zone.root AND
+						network_dns_record.rrtype = $2 AND
+						starts_with(network_dns_record.owner, $3)
+				)
 			FROM network_dns_zone
 			WHERE
 				network_dns_zone.network_id = $1 AND
-				network_dns_zone.suspend_reason IS NULL AND (
-					network_dns_zone.mail OR
-					EXISTS (
-						SELECT 1
-						FROM network_dns_record
-						WHERE
-							network_dns_record.network_id = network_dns_zone.network_id AND
-							network_dns_record.root = network_dns_zone.root AND
-							network_dns_record.rrtype = $2 AND
-							starts_with(network_dns_record.owner, $3)
-					)
-				)
+				network_dns_zone.suspend_reason IS NULL
 			ORDER BY network_dns_zone.root
 		`,
 		networkId,
@@ -415,10 +470,21 @@ func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery,
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			var root string
-			server.Raise(result.Scan(&root))
-			roots = append(roots, root)
+			var mailPolicy bool
+			server.Raise(result.Scan(&root, &mailPolicy))
+			if mailPolicy {
+				roots = append(roots, root)
+			} else {
+				others = append(others, root)
+			}
 		}
 	})
+	if 0 < len(others) && GetNetworkLogLocalSettings().CommunityLocal {
+		if _, community := dnsZoneVerificationWithQuery(ctx, query, networkId, server.NowUtc()); community {
+			roots = append(roots, others...)
+			slices.Sort(roots)
+		}
+	}
 	return roots
 }
 
@@ -486,9 +552,11 @@ func isDnsMtaStsRowStale(rows []*dnsStoredRow, owner string, publishes bool) boo
 // (isDnsMtaStsRowStale): one at its apex while mail is on and the network is
 // verified at now, and none elsewhere, so none at any Team scope's apex its
 // rows hold, whose set publishes none (DnsScopeRecords; QD-1206) though its
-// rows may still hold one from before. It takes the zone's lock shared first,
-// so a writer in flight commits before the rows are read. A zone with no row
-// or no label has nothing to change.
+// rows may still hold one from before; or, for a Community network, whether
+// its * and @ flags differ from its verification at now (D-DNS-13), the
+// zone's state whose rows every write of the zone follows. It takes the
+// zone's lock shared first, so a writer in flight commits before the rows are
+// read. A zone with no row or no label has nothing to change.
 func isDnsZoneMailPolicyStaleInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, now time.Time) bool {
 	lockDnsZoneSharedInTx(ctx, tx, root, networkId)
 	state := getDnsZoneStateInTx(ctx, tx, root, networkId)
@@ -501,7 +569,11 @@ func isDnsZoneMailPolicyStaleInTx(ctx context.Context, tx server.PgTx, root stri
 	}
 	apex := label + "." + root
 	stored := getDnsZoneRowsInTx(ctx, tx, root, networkId)
-	publishes := state.Mail && isNetworkVerifiedWithQuery(ctx, tx, networkId, now)
+	verified, community := dnsZoneVerificationWithQuery(ctx, tx, networkId, now)
+	if community && (state.EdgeWildcard != verified || state.EdgeApex != verified) {
+		return true
+	}
+	publishes := state.Mail && verified
 	if isDnsMtaStsRowStale(stored, dnsMtaStsLabel+"."+apex, publishes) {
 		return true
 	}
@@ -520,7 +592,8 @@ func isDnsZoneMailPolicyStaleInTx(ctx context.Context, tx server.PgTx, root stri
 // (QD-1206), so only a scope whose rows still hold one is written, which takes
 // it away. A scope's state is read back from its rows, as
 // DnsSetScopeRecordsInTx reads it, so only what the policy changes moves, one
-// journal row a set changed.
+// journal row a set changed. A Community zone's * and @ move with the zone's
+// own set (EnsureNetworkZoneInTx), in the same journal row.
 func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string) error {
 	if _, err := EnsureNetworkZoneInTx(ctx, tx, networkId, root, nil); err != nil {
 		return err
@@ -553,4 +626,46 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 		}
 	}
 	return nil
+}
+
+// Whether Community's rules reach the network (owner decision 816): they hold
+// at api (NetworkLogLocalSettings.CommunityLocal) and its tier, read through
+// query from the source of truth, never the cache, is free. No cache is
+// refreshed: NetworkTierOfFresh's refresh runs UpdateNetworkVerified, whose
+// reconcile reads this, and the caller may hold the zone's locks.
+func isNetworkCommunityTierWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return false
+	}
+	_, tierEntitlement := loadNetworkTierWithConn(ctx, query, networkId)
+	return tierEntitlement.tier == NetworkTierFree
+}
+
+// Reads network_verified and whether it controls the zone's edge addresses.
+// Community eligibility requires both no hosted head and no active Pro
+// balance. Team balances imply Pro. One statement and timestamp keep the
+// decision on a single snapshot when adoption and payment change concurrently.
+func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
+	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
+		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
+	}
+	result, err := query.Query(ctx, `
+		SELECT
+			COALESCE((
+				SELECT `+networkVerifiedSql()+`
+				FROM network
+				WHERE network.network_id = $1
+			), false),
+			NOT EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) AND
+			NOT EXISTS (
+				SELECT 1 FROM transfer_balance
+				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
+			)
+	`, networkId, now.UTC())
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&verified, &community))
+		}
+	})
+	return
 }

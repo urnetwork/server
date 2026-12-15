@@ -8,6 +8,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -78,6 +80,48 @@ func TestNetworkSwitchAcrossNetworks(t *testing.T) {
 		client := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: personalNetworkId, UserId: userId, ClientId: &clientId})
 		if _, err := NetworkSwitch(&NetworkSwitchArgs{NetworkId: *created.NetworkId}, client); err == nil {
 			t.Fatal("a client token switched networks")
+		}
+
+		apiKey, err := model.CreateApiKey(&model.CreateApiKeyArgs{Name: "switch fixture"}, personal)
+		if err != nil || apiKey == nil || apiKey.Error != nil || apiKey.ApiKey == "" {
+			t.Fatal("could not create the test API key")
+		}
+		req := httptest.NewRequest(http.MethodPost, "/auth/code-create", nil)
+		req.Header.Set("Authorization", "Bearer "+apiKey.ApiKey)
+		keySession, err := session.NewClientSessionFromRequest(req)
+		if err != nil {
+			t.Fatal("could not create the test request session")
+		}
+		defer keySession.Cancel()
+		if err := keySession.Auth(req); err != nil {
+			t.Fatal("could not authenticate the test API key")
+		}
+		loginSession := session.Testing_CreateClientSession(ctx, nil)
+		defer loginSession.Cancel()
+		for _, creator := range []*session.ClientSession{personal, keySession} {
+			code, err := model.AuthCodeCreate(&model.AuthCodeCreateArgs{DurationMinutes: 5}, creator)
+			if err != nil || code == nil || code.Error != nil || code.AuthCode == "" {
+				t.Fatal("could not create the test auth code")
+			}
+			login, err := model.AuthCodeLogin(&model.AuthCodeLoginArgs{AuthCode: code.AuthCode}, loginSession)
+			if err != nil || login == nil || login.Error != nil || login.ByJwt == "" {
+				t.Fatal("could not redeem the test auth code")
+			}
+			credential, err := session.ParseByJwt(ctx, login.ByJwt)
+			if err != nil || credential == nil || (credential.ApiKeyId != nil) != creator.ApiKeyAuthenticated {
+				t.Fatal("the login did not preserve the expected key provenance")
+			}
+			if credential.ApiKeyId != nil && *credential.ApiKeyId != apiKey.Id {
+				t.Fatal("the login named a different API key")
+			}
+			switched, err := NetworkSwitch(&NetworkSwitchArgs{NetworkId: *created.NetworkId}, loginSession.WithByJwt(credential))
+			if creator.ApiKeyAuthenticated {
+				if switched != nil || err == nil || err.Error() != fmt.Sprintf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage) {
+					t.Fatal("the API key's auth-code login did not receive the switch refusal")
+				}
+			} else if err != nil || switched == nil || switched.Error != nil || switched.NetworkId == nil || *switched.NetworkId != *created.NetworkId {
+				t.Fatal("the person's auth-code login could not switch to its team")
+			}
 		}
 
 		server.Tx(ctx, func(tx server.PgTx) {

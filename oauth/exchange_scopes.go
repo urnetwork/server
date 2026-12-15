@@ -48,6 +48,21 @@ package oauth
 // that network again, while every network whose log has not resumed stays in
 // re-seed mode until the operator turns reseed off.
 //
+// Community (§7.8's Community rows, D-TEAM-38; owner decision 816;
+// storage-community-api): a network whose log is in a local store has no
+// projection here, its stores authorizing each caller by its socket identity
+// (§7.9's Local stores), so the exchange asks no source for it and takes
+// exchangeCommunityGrant instead: sockets, dns, certs and mail tokens to any
+// active sidecar client of the network, with no admission checked, no scope,
+// no member and proj_v 0, the gates behind them checking only that both ends
+// are the network's clients (§8.10). compute's token is issued alike, as
+// sockets' is (DESIGN-COMPUTE §14.2's Auth row, D-CACL-9): the broker applies
+// its defaults to a Community caller, and until its Community rule reads one it
+// finds no state for the network and answers 503, allowing nothing. evs and
+// gkm are refused it outside a downgrade's grace (exchange.go). In a grace evs
+// and gkm come from Grant as for any network, over api's last state, the tip at
+// which api stopped writing.
+//
 // Refused whole: a client whose sidecar the state revoked, reaped, parked or
 // suspended, whose not_after passed or whose member left (invalid_grant); an
 // unadmitted client asking anything but its own recovery scope at gkm
@@ -152,6 +167,50 @@ func exchangeAclAudience(audience string) (sidecar.AclTokenAudience, bool) {
 		return 0, true
 	}
 	return 0, false
+}
+
+// Whether the audience is a hosted store's, evs's or gkm's, which a Community
+// network's local stores stand in for outside a downgrade's grace.
+func exchangeHostedAudience(audience string) bool {
+	return audience == "evs" || audience == "gkm"
+}
+
+// The audiences §7.8's Community row issues with no admission, and compute's,
+// issued as sockets' is (D-CACL-9).
+var exchangeCommunityAudiences = map[string]bool{
+	"sockets": true,
+	"dns":     true,
+	"certs":   true,
+	"mail":    true,
+	"compute": true,
+}
+
+// The grant for a client of a network whose log is in a local store, outside
+// evs and gkm (see the file header): no scope, no member and proj_v 0, to a
+// client bound to a sidecar that is no forwarding client, whatever any log
+// says of it. The exchange checked the client active and its proof before.
+func exchangeCommunityGrant(ctx context.Context, request *ExchangeScopeRequest) (*ExchangeScopeGrant, error) {
+	if request == nil {
+		return nil, fmt.Errorf("%w: no request", ErrInvalidRequest)
+	}
+	if !exchangeCommunityAudiences[request.Audience] {
+		return nil, fmt.Errorf("%w: a Community network's exchange issues sockets, dns, certs, mail and compute alone", ErrInvalidTarget)
+	}
+	if 0 < len(request.Scopes) {
+		return nil, fmt.Errorf("%w: a Community network's tokens carry no scope", ErrInvalidScope)
+	}
+	forwardOnly, err := exchangeScopeClientForwardOnly(ctx, request.NetworkId, request.ClientId)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the client's marks: %w", ErrExchangeUnavailable, err)
+	}
+	if forwardOnly {
+		// as Grant's grantForwardOnly: the config's r at evs and gkm alone
+		return nil, fmt.Errorf("%w: a forwarding client exchanges for the config's r at evs and gkm alone", ErrInvalidScope)
+	}
+	if request.SidecarId == nil {
+		return nil, fmt.Errorf("%w: a client bound to no sidecar is no sidecar client", ErrInvalidGrant)
+	}
+	return &ExchangeScopeGrant{Scopes: []string{}}, nil
 }
 
 // One repo scope parsed, false for a scope that is not repo:<id>:<role>.

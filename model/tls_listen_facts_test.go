@@ -273,7 +273,7 @@ func TestTlsListenFactsReadMailAndHostedSidecars(t *testing.T) {
 					ctx,
 					`
 						INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
-						VALUES ($1, $2, $3, 'ed25519', 'active', $4)
+						VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
 					`,
 					sidecarId,
 					networkId,

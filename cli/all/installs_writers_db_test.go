@@ -37,9 +37,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -303,17 +300,8 @@ type allWritersWorld struct {
 func newAllWritersWorld(tb testing.TB, ctx context.Context) *allWritersWorld {
 	tb.Helper()
 	self := &allWritersWorld{tb: tb, ctx: ctx}
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	self.closes = append(self.closes, oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-		Kid: oauth.SignerKeySetService.KidPrefix() + thumbprint, Alg: "ES256", Set: oauth.SignerKeySetService, PrivateKey: privateKey,
-	}))
+	self.closes = append(self.closes, oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)))
+	var err error
 	self.verifier, err = oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: "https://issuer.allwriters.example", Keys: oauth.PublicJwks(oauth.SignerKeySetService).Keys,
 	})
