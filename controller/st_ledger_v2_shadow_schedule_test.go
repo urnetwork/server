@@ -12,6 +12,8 @@ package controller
 // days) was found with four hours left.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -397,4 +399,63 @@ func TestStUsageStatementMissingAfterTheRootCommits(t *testing.T) {
 	if slices.Contains(asked, 9) {
 		t.Fatal("an epoch whose commit missed was asked for its statement")
 	}
+}
+
+// The break-glass step's --epoch=open: the latest ended epoch, only while the
+// finalized head is inside its root window (read from its policy, here 1,200
+// blocks for epoch 5 and 14,400 for epoch 6) and no root covers it; otherwise
+// refused, so a standing rule acts only on the current epoch inside its own
+// window.
+func TestStLedgerV2OpenWindowEpoch(t *testing.T) {
+	cfg := ledgerV2TestConfig()
+	resetLedgerV2Caches()
+	t.Cleanup(resetLedgerV2Caches)
+	chain := newFakeLedgerV2Chain(&[]string{})
+	windows := &shadowScheduleWindows{fakeLedgerV2Chain: chain, windows: map[uint64]uint64{5: 1_200, 6: 14_400}}
+	open := func(running uint64, head uint64, mutate func(*StLedgerV2State)) (uint64, error) {
+		t.Helper()
+		chain.head = head
+		state, err := chain.LedgerV2State(context.Background(), cfg.NoId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mutate != nil {
+			mutate(state)
+		}
+		return stLedgerV2OpenWindowEpoch(context.Background(), cfg, windows, running, state)
+	}
+	refused := func(name string, epoch uint64, err error, why string) {
+		t.Helper()
+		if !errors.Is(err, ErrStLedgerV2NoOpenWindow) || !strings.Contains(err.Error(), why) {
+			t.Fatalf("%s: epoch %d, %v; want a refusal saying %q", name, epoch, err, why)
+		}
+	}
+	end5, end6 := chain.end(5), chain.end(6)
+	if epoch, err := open(6, end5+600, nil); err != nil || epoch != 5 {
+		t.Fatalf("inside epoch 5's window: %d, %v", epoch, err)
+	}
+	epoch, err := open(6, end5+1_201, nil)
+	refused("past a 1,200-block window", epoch, err, "root window closed at block")
+	epoch, err = open(5, end5-10, nil)
+	refused("before the first v2 epoch ends", epoch, err, "no v2 epoch of pool")
+	epoch, err = open(6, end5+600, func(state *StLedgerV2State) { state.Pending = &StLedgerV2Pending{Epoch: 5} })
+	refused("a root committed", epoch, err, "already committed")
+	epoch, err = open(6, end5+600, func(state *StLedgerV2State) { state.Registered = false })
+	refused("an unregistered pool", epoch, err, "has not registered")
+	// under the two-day window a step 1,201 blocks after the end is in time
+	if epoch, err := open(7, end6+1_201, nil); err != nil || epoch != 6 {
+		t.Fatalf("inside epoch 6's 14,400-block window: %d, %v", epoch, err)
+	}
+	epoch, err = open(7, end6+14_401, nil)
+	refused("past the two-day window", epoch, err, "root window closed at block")
+}
+
+// vault2 with a root window per epoch.
+type shadowScheduleWindows struct {
+	*fakeLedgerV2Chain
+	windows map[uint64]uint64
+}
+
+func (self *shadowScheduleWindows) LedgerV2EpochWindow(ctx context.Context, epoch uint64) (uint64, uint64, error) {
+	return self.end(epoch), self.windows[epoch], nil
 }

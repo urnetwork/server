@@ -156,15 +156,33 @@ func stV2ShadowClose(opts docopt.Opts) {
 // st v2-epoch-step: one attempt of the epoch step for --epoch, as the task
 // worker runs it, bounded by --max_time. It prints the outcome and exits 0
 // once the step concluded the epoch (confirmed, skipped or missed), 1 while
-// it is still to be retried, as the task worker would.
+// it is still to be retried, as the task worker would. --epoch=open names the
+// epoch whose root window is open now with no root (controller
+// StLedgerV2OpenWindowEpoch), so a standing break-glass rule names no epoch;
+// with none open it exits 2 and runs nothing.
 func stV2EpochStep(opts docopt.Opts) {
-	epoch := stV2ExtenderEpoch(opts)
 	by, _ := opts.String("--by")
 	if by == "" {
 		panic(errors.New("--by must name the operator who runs the step"))
 	}
 	if !controller.InstallStLedgerBuilder() {
 		panic(errors.New("settlement v2 is not configured in st.yml"))
+	}
+	var epoch uint64
+	if text, _ := opts.String("--epoch"); text == "open" {
+		readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		open, err := controller.StLedgerV2OpenWindowEpoch(readCtx)
+		cancel()
+		if err != nil {
+			glog.Errorf("[st]v2 break-glass epoch step by %s refused: %s\n", by, err)
+			glog.Flush()
+			fmt.Printf("EPOCH-STEP refused: %s\n", err)
+			os.Exit(2)
+		}
+		epoch = open
+		fmt.Printf("EPOCH-STEP --epoch=open is epoch %d: its root window is open with no root\n", epoch)
+	} else {
+		epoch = stV2ExtenderEpoch(opts)
 	}
 	maxTime := stV2DurationOption(opts, "--max_time", stV2EpochStepDefaultMaxTime)
 	glog.Infof("[st]v2 break-glass epoch step epoch %d run by %s, bounded by %s\n", epoch, by, maxTime)

@@ -423,3 +423,64 @@ func stShadowCloseFailing(states []*stShadowCloseState) *stShadowCloseState {
 	}
 	return latest
 }
+
+// ---------------------------------------------------------------------------
+// The break-glass epoch step's epoch, with no epoch named (sn
+// EPOCH-CLOSE-AUTONOMY.md A7, D8)
+// ---------------------------------------------------------------------------
+
+// ErrStLedgerV2NoOpenWindow refuses the break-glass epoch step when no root
+// window is open with no root.
+var ErrStLedgerV2NoOpenWindow = errors.New("st ledger v2: no root commit window is open with no root")
+
+// StLedgerV2OpenWindowEpoch names the epoch whose root commit window is open
+// now with no root committed for it: the latest ended epoch on the chain's
+// epoch clock, while vault2's finalized head is inside [end, end + window] of
+// its coordinator policy and vault2 holds no pending or finalized root that
+// covers it. `bringyourctl st v2-epoch-step --epoch=open` runs it, so a
+// standing break-glass rule names no epoch and still acts only on the current
+// epoch inside its own window. Anything else is ErrStLedgerV2NoOpenWindow.
+func StLedgerV2OpenWindowEpoch(ctx context.Context) (uint64, error) {
+	cfg, v2, err := stLedgerV2Require()
+	if err != nil {
+		return 0, err
+	}
+	_, chain, err := stRequire()
+	if err != nil {
+		return 0, err
+	}
+	epochState, err := chain.Epoch(ctx)
+	if err != nil {
+		return 0, err
+	}
+	state, err := v2.LedgerV2State(ctx, cfg.NoId)
+	if err != nil {
+		return 0, err
+	}
+	return stLedgerV2OpenWindowEpoch(ctx, cfg, v2, epochState.Epoch, state)
+}
+
+// As StLedgerV2OpenWindowEpoch with the running epoch and vault2's state read.
+func stLedgerV2OpenWindowEpoch(ctx context.Context, cfg *StConfig, v2 StLedgerV2Client, running uint64, state *StLedgerV2State) (uint64, error) {
+	if !state.Registered {
+		return 0, fmt.Errorf("%w: vault2 has not registered pool %d", ErrStLedgerV2NoOpenWindow, cfg.NoId)
+	}
+	if running == 0 || running-1 < state.FirstEpoch {
+		return 0, fmt.Errorf("%w: no v2 epoch of pool %d has ended (the running epoch is %d, the first %d)", ErrStLedgerV2NoOpenWindow, cfg.NoId, running, state.FirstEpoch)
+	}
+	ended := running - 1
+	if (state.Pending != nil && ended <= state.Pending.Epoch) || (state.Latest != nil && ended <= state.Latest.Epoch) {
+		return 0, fmt.Errorf("%w: a root for epoch %d is already committed", ErrStLedgerV2NoOpenWindow, ended)
+	}
+	end, window, err := stLedgerV2Window(ctx, cfg, v2, ended)
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case state.HeadBlock < end:
+		return 0, fmt.Errorf("%w: epoch %d ends at block %d and the finalized head is %d", ErrStLedgerV2NoOpenWindow, ended, end, state.HeadBlock)
+	case end+window < state.HeadBlock:
+		return 0, fmt.Errorf("%w: epoch %d's root window closed at block %d and the finalized head is %d", ErrStLedgerV2NoOpenWindow, ended, end+window, state.HeadBlock)
+	}
+	return ended, nil
+}
