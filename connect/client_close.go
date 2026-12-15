@@ -254,6 +254,16 @@ func closeRemovedClient(closes []func()) {
 	clientRemovedCloses.WithLabelValues("transport").Add(float64(len(closes)))
 }
 
+// The notice settings of an exchange process: the bucket channels, and the
+// process's own channel, on which senders will publish the removals of the
+// clients connected to it (model.ClientRemovedProcessChannel). The process
+// reads its channel before any sender relies on it (CPUOPT20 connect 6).
+func exchangeClientRemovedNoticeSettings(settings *model.ClientRemovedNoticeSettings, host string, service string, block string) *model.ClientRemovedNoticeSettings {
+	exchangeSettings := *settings
+	exchangeSettings.ProcessChannel = model.ClientRemovedProcessChannel(host, service, block)
+	return &exchangeSettings
+}
+
 // The exchange's side of the removal notices.
 func (self *Exchange) clientRemovedNoticeHandler() *model.ClientRemovedNoticeHandler {
 	return &model.ClientRemovedNoticeHandler{

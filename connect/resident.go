@@ -1127,10 +1127,10 @@ func newExchange(
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
-		// every client's removal notices
+		// every client's removal notices, and those sent to this process
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
 			cancelCtx,
-			&settings.ClientRemovedNotices,
+			exchangeClientRemovedNoticeSettings(&settings.ClientRemovedNotices, host, service, block),
 			exchange.clientRemovedNoticeHandler(),
 		)
 		// the residents' webrtc offers wake this process on its own channel,
