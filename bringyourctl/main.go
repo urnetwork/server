@@ -158,6 +158,7 @@ Usage:
     bringyourctl task release <task_id>
     bringyourctl task kick <run_once_key>
     bringyourctl auth login <auth_code>
+    bringyourctl oauth client-delete --client_ids_file=<path> [--allow_network_ids=<network_ids>] [(--commit --expect=<digest>)]
     bringyourctl account-points backfill-blocks [--blocks=<blocks>] [--file=<file>] [(--commit --expect=<digest>)]
     bringyourctl client connection fix
     bringyourctl migrate-user-auth
@@ -456,8 +457,10 @@ Options:
     --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
     --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
-    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names or payments goodwill dry run printed; --commit and --apply refuse any other census.
+    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill or oauth client-delete dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
+    --client_ids_file=<path>  With oauth client-delete, the OAuth clients to delete: one client id a line (a cimd client id is its url); blank lines and lines starting with # are skipped.
+    --allow_network_ids=<network_ids>  With oauth client-delete, the networks, comma separated, whose consents, codes and refresh tokens may be deleted or revoked with the clients; a client with a row of any other network is refused. Omitted, a client with any such row is refused.
     --transaction_id=<transaction_id>  With payments goodwill, the App Store transaction id that paid the window the marker keeps.
     --purchase_token=<purchase_token>  With payments goodwill, the Google Play purchase token of the window the marker keeps.
     --order_id=<order_id>  With payments goodwill, the Google Play order id (the GPA. id on the receipt) that paid the window the marker keeps.
@@ -494,7 +497,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -814,6 +817,10 @@ func main() {
 	} else if auth, _ := opts.Bool("auth"); auth {
 		if login, _ := opts.Bool("login"); login {
 			authLogin(opts)
+		}
+	} else if oauthCommand, _ := opts.Bool("oauth"); oauthCommand {
+		if clientDelete, _ := opts.Bool("client-delete"); clientDelete {
+			os.Exit(oauthClientDeleteCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if accountPoints, _ := opts.Bool("account-points"); accountPoints {
 		// populate --plan_id is retired (owner, 2026-11-13: "yes retire it"): its

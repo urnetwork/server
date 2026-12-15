@@ -189,6 +189,11 @@ type SecurityWalletChange struct {
 	// network's sign-in, one device's client token, an API key), or "" when
 	// unknown. Unlike Via, the server decides it
 	Credential string `json:"credential,omitempty"`
+	// the wallet before (after) the change could not be read, so its chain and
+	// wallet are empty, and whether the wallet changed is not known. The trail
+	// records such a change all the same; a notice never lists one
+	PreviousUnread bool `json:"previous_unread,omitempty"`
+	NewUnread      bool `json:"new_unread,omitempty"`
 }
 
 // The payout wallet notice: the changes it lists, oldest first.
@@ -677,6 +682,37 @@ func newSecurityWalletChange(
 	if sameSecurityWallet(previous, next) {
 		return nil
 	}
+	return securityWalletChange(ctx, destination, previous, next, fromEpoch, throughEpoch)
+}
+
+// The change at the destination for the trail when the wallet before it
+// (previousUnread, previous nil) or after it (nextUnread, next nil) could not be
+// read. Unlike newSecurityWalletChange it is never nil: whether the wallets
+// differ is not known.
+func newUnreadSecurityWalletChange(
+	ctx context.Context,
+	destination string,
+	previous *securityWallet,
+	previousUnread bool,
+	next *securityWallet,
+	nextUnread bool,
+	fromEpoch uint64,
+	throughEpoch uint64,
+) *SecurityWalletChange {
+	change := securityWalletChange(ctx, destination, previous, next, fromEpoch, throughEpoch)
+	change.PreviousUnread = previousUnread
+	change.NewUnread = nextUnread
+	return change
+}
+
+func securityWalletChange(
+	ctx context.Context,
+	destination string,
+	previous *securityWallet,
+	next *securityWallet,
+	fromEpoch uint64,
+	throughEpoch uint64,
+) *SecurityWalletChange {
 	change := &SecurityWalletChange{
 		ChangeTime:   server.NowUtc(),
 		Destination:  destination,
@@ -707,32 +743,58 @@ func securityNoticeChain(chain string) string {
 
 // Owes the payout wallet notice for the changes `read` returns, and records
 // them in the payout wallet change trail (security_payout_wallet_trail.go).
-// `read` runs under the notice's savepoint, after the change, and returns
-// nothing when the wallets did not change. The trail is written after the
-// savepoint, so a notice that fails, and is rolled back, never takes the
-// change's record with it.
+// `read` runs after the change under a savepoint of its own and returns nothing
+// when the wallets did not change; the notice is then owed under the next
+// savepoint. Every change reaches the trail, which is written after both:
+//   - a notice that fails, and is rolled back, keeps the changes `read` returned;
+//   - a `read` that fails (counted as the notice's failure) owes no notice, and
+//     the trail records the changes `unread` returns, as far as they are known
+//     without reading, their unread wallets marked so.
+//
+// A notice never lists a change with an unread wallet (a watch whose read
+// before the change failed returns such changes): the owner can't be told what
+// changed (owner decision 2026-10-29), while the trail still records that a
+// change was made, and by whom.
 func oweSecurityWalletNoticeInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
 	notice string,
 	read func() []*SecurityWalletChange,
+	unread func() []*SecurityWalletChange,
 ) {
-	changes := []*SecurityWalletChange{}
-	guardSecurityNoticeInTx(ctx, tx, notice, func() string {
-		for _, change := range read() {
+	nonNil := func(changes []*SecurityWalletChange) []*SecurityWalletChange {
+		kept := []*SecurityWalletChange{}
+		for _, change := range changes {
 			if change != nil {
-				changes = append(changes, change)
+				kept = append(kept, change)
 			}
 		}
-		if len(changes) == 0 {
-			return ""
+		return kept
+	}
+
+	var changes []*SecurityWalletChange
+	if !guardSecurityNoticeInTx(ctx, tx, notice, func() string {
+		changes = nonNil(read())
+		return ""
+	}) {
+		changes = nonNil(unread())
+	}
+
+	noticeChanges := []*SecurityWalletChange{}
+	for _, change := range changes {
+		if !change.PreviousUnread && !change.NewUnread {
+			noticeChanges = append(noticeChanges, change)
 		}
-		recipients := securityNoticeRecipientsInTx(ctx, tx, networkId)
-		return oweSecurityNoticeInTx(ctx, tx, networkId, recipients, SecurityPayoutWalletTemplateName, func(templateJson string) (string, error) {
-			return applySecurityNoticeChanges(templateJson, (*SecurityWalletNotice).add, changes)
+	}
+	if 0 < len(noticeChanges) {
+		guardSecurityNoticeInTx(ctx, tx, notice, func() string {
+			recipients := securityNoticeRecipientsInTx(ctx, tx, networkId)
+			return oweSecurityNoticeInTx(ctx, tx, networkId, recipients, SecurityPayoutWalletTemplateName, func(templateJson string) (string, error) {
+				return applySecurityNoticeChanges(templateJson, (*SecurityWalletNotice).add, noticeChanges)
+			})
 		})
-	})
+	}
 	recordPayoutWalletChangeTrailInTx(ctx, tx, networkId, changes)
 }
 
@@ -773,7 +835,8 @@ type payoutWalletWatch struct {
 }
 
 // Reads the payout wallet before a change. A failed read leaves the change
-// unwatched; the change goes on.
+// unwatched: the change goes on, and owes no notice, but is still recorded in
+// the trail.
 func watchPayoutWalletInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *payoutWalletWatch {
 	watch := &payoutWalletWatch{networkId: networkId}
 	var previous *securityWallet
@@ -787,15 +850,23 @@ func watchPayoutWalletInTx(ctx context.Context, tx server.PgTx, networkId server
 	return watch
 }
 
-// Owes the payout wallet notice when the change set, replaced or removed it.
+// Owes the payout wallet notice when the change set, replaced or removed it,
+// and records the change in the trail. An unwatched change is recorded with
+// its wallet before unread, whatever the wallet after.
 func (self *payoutWalletWatch) noticeInTx(ctx context.Context, tx server.PgTx) {
-	if !self.watching {
-		return
-	}
 	oweSecurityWalletNoticeInTx(ctx, tx, self.networkId, SecurityNoticePayoutWallet, func() []*SecurityWalletChange {
 		next := securityPayoutWalletInTx(ctx, tx, self.networkId)
+		if !self.watching {
+			return []*SecurityWalletChange{
+				newUnreadSecurityWalletChange(ctx, SecurityWalletDestinationUsdc, nil, true, next, false, 0, 0),
+			}
+		}
 		return []*SecurityWalletChange{
 			newSecurityWalletChange(ctx, SecurityWalletDestinationUsdc, self.previous, next, 0, 0),
+		}
+	}, func() []*SecurityWalletChange {
+		return []*SecurityWalletChange{
+			newUnreadSecurityWalletChange(ctx, SecurityWalletDestinationUsdc, self.previous, !self.watching, nil, true, 0, 0),
 		}
 	})
 }
@@ -812,7 +883,8 @@ type subnetWalletWatch struct {
 }
 
 // Reads the subnet wallets before a set. A failed read leaves the set
-// unwatched; the set goes on.
+// unwatched: the set goes on, and owes no notice, but is still recorded in the
+// trail.
 func watchSubnetWalletInTx(ctx context.Context, tx server.PgTx, networkId server.Id, clientId *server.Id) *subnetWalletWatch {
 	watch := &subnetWalletWatch{networkId: networkId, clientId: clientId}
 	var previousNetwork, previousClient *securityWallet
@@ -831,19 +903,31 @@ func watchSubnetWalletInTx(ctx context.Context, tx server.PgTx, networkId server
 }
 
 // Owes the payout wallet notice for the subnet wallets the set changed: the
-// provider's wallet (with a consent's epochs) and the network's claim wallet.
+// provider's wallet (with a consent's epochs) and the network's claim wallet;
+// and records the changes in the trail. An unwatched set is recorded with its
+// wallets before unread, whatever the wallets after.
 func (self *subnetWalletWatch) noticeInTx(ctx context.Context, tx server.PgTx, fromEpoch uint64, throughEpoch uint64) {
-	if !self.watching {
-		return
+	change := func(destination string, previous *securityWallet, next *securityWallet, nextUnread bool, fromEpoch uint64, throughEpoch uint64) *SecurityWalletChange {
+		if !self.watching || nextUnread {
+			return newUnreadSecurityWalletChange(ctx, destination, previous, !self.watching, next, nextUnread, fromEpoch, throughEpoch)
+		}
+		return newSecurityWalletChange(ctx, destination, previous, next, fromEpoch, throughEpoch)
 	}
 	oweSecurityWalletNoticeInTx(ctx, tx, self.networkId, SecurityNoticeSubnetWallet, func() []*SecurityWalletChange {
 		changes := []*SecurityWalletChange{}
 		if self.clientId != nil {
 			next := securitySubnetProviderWalletInTx(ctx, tx, *self.clientId)
-			changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetProvider, self.previousClient, next, fromEpoch, throughEpoch))
+			changes = append(changes, change(SecurityWalletDestinationSubnetProvider, self.previousClient, next, false, fromEpoch, throughEpoch))
 		}
 		next := securitySubnetNetworkWalletInTx(ctx, tx, self.networkId)
-		changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetNetwork, self.previousNetwork, next, 0, 0))
+		changes = append(changes, change(SecurityWalletDestinationSubnetNetwork, self.previousNetwork, next, false, 0, 0))
+		return changes
+	}, func() []*SecurityWalletChange {
+		changes := []*SecurityWalletChange{}
+		if self.clientId != nil {
+			changes = append(changes, change(SecurityWalletDestinationSubnetProvider, self.previousClient, nil, true, fromEpoch, throughEpoch))
+		}
+		changes = append(changes, change(SecurityWalletDestinationSubnetNetwork, self.previousNetwork, nil, true, 0, 0))
 		return changes
 	})
 }

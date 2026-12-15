@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mr-tron/base58"
+	"github.com/solana-foundation/solana-go/v2"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
@@ -43,9 +44,6 @@ const (
 	// a hand-typed transfer from an exchange can take a while; the plan intents
 	// made by a signed-in wallet flow expire after an hour
 	payDataSolanaIntentDuration = 24 * time.Hour
-
-	payDataSolanaReferenceMinLength = 8
-	payDataSolanaReferenceMaxLength = 128
 )
 
 const (
@@ -80,9 +78,9 @@ type PayDataSolanaIntentResult struct {
 	// what to put in the transfer memo when paying by hand: the reference
 	Memo      string     `json:"memo,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	// the resolved network
-	NetworkName string     `json:"network_name,omitempty"`
-	NetworkId   *server.Id `json:"network_id,omitempty"`
+	// the resolved network's name, as stored. Never its id: anyone may quote
+	// for any network name, and the id is not theirs to learn
+	NetworkName string `json:"network_name,omitempty"`
 	// where to pay: the merchant address and the SPL token mint (USDC), both
 	// base58, the same as a plan intent's. Empty from a server that predates
 	// them, and then a client has nowhere to pay: it must not substitute an
@@ -111,14 +109,17 @@ type PayDataSolanaStatusArgs struct {
 	Reference string `json:"reference"`
 }
 
+// The status of a data pack intent names no network: its reference is on the
+// chain for anyone to read, and anyone may ask for it, so an answer that named
+// the network would link the payer's wallet to it. The page that polls already
+// knows the network it named.
 type PayDataSolanaStatusResult struct {
 	// "pending", "paid", "expired" or "unknown"
 	Status string `json:"status"`
 	// the data item the intent is for, when known
-	ItemId      string     `json:"item_id,omitempty"`
-	NetworkName string     `json:"network_name,omitempty"`
-	AmountUsd   float64    `json:"amount_usd,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ItemId    string     `json:"item_id,omitempty"`
+	AmountUsd float64    `json:"amount_usd,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // solanaIsDataPackPlan reports whether an intent's subscription_plan names a
@@ -129,21 +130,161 @@ func solanaIsDataPackPlan(subscriptionPlan string) bool {
 	return isDataPackItem(subscriptionPlan)
 }
 
-// payDataSolanaValidReference is a shape check on the client-generated
-// reference. A Solana Pay reference is a base58 public key (32 to 44
-// characters); the check only refuses what could never be matched or stored
-// sensibly: too short to be unique, too long to be a memo, whitespace or
-// control characters (the memo is compared trimmed and exact).
-func payDataSolanaValidReference(reference string) bool {
-	if len(reference) < payDataSolanaReferenceMinLength || payDataSolanaReferenceMaxLength < len(reference) {
+// solanaValidIntentReference reports whether a client may open an intent
+// under reference: a Solana Pay reference, which the Solana Pay spec makes a
+// base58 32-byte public key, in its canonical form (the memo of a payment sent
+// by hand and the account key a wallet attaches are both that form), and not
+// an account every payment, or any payment, names in another role
+// (solanaWellKnownAccount). Every client makes it from 32 random bytes
+// (sdk CreatePaymentReference, createPaymentReference in the sdk's js).
+func solanaValidIntentReference(reference string) bool {
+	key, err := solana.PublicKeyFromBase58(reference)
+	if err != nil || key.String() != reference {
 		return false
 	}
-	for _, r := range reference {
-		if r <= ' ' || '~' < r {
-			return false
+	return !solanaWellKnownAccount(reference)
+}
+
+// The program ids a payment's transaction can name: the system program (also
+// the all-zero key), the token programs, the associated token account program,
+// both memo programs, the compute budget program, the address lookup table
+// program and the sysvars. A reference is never one of them.
+var solanaWellKnownProgramIds = []string{
+	"11111111111111111111111111111111",
+	"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+	"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+	"ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+	"Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo",
+	"MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+	"ComputeBudget111111111111111111111111111111",
+	"AddressLookupTab1e1111111111111111111111111",
+	"Sysvar1nstructions1111111111111111111111111",
+	"SysvarC1ock11111111111111111111111111111111",
+	"SysvarRent111111111111111111111111111111111",
+	"SysvarRecentB1ockHashes11111111111111111111",
+	"SysvarS1otHashes111111111111111111111111111",
+	"SysvarStakeHistory1111111111111111111111111",
+	"SysvarEpochSchedu1e111111111111111111111111",
+	"SysvarFees111111111111111111111111111111111",
+	"SysvarRewards111111111111111111111111111111",
+	"BPFLoaderUpgradeab1e11111111111111111111111",
+	"Stake11111111111111111111111111111111111111",
+	"Vote111111111111111111111111111111111111111",
+}
+
+// solanaWellKnownAccount reports whether account is one every USDC payment to
+// us names in a role other than the reference: the USDC mint, one of our
+// receiving addresses (solanaReceiverAddresses) or its USDC token account
+// under either token program, or a well-known program id
+// (solanaWellKnownProgramIds).
+func solanaWellKnownAccount(account string) bool {
+	return solanaWellKnownAccounts()[account]
+}
+
+// The set of solanaWellKnownAccount, for a caller that checks many accounts.
+func solanaWellKnownAccounts() map[string]bool {
+	accounts := map[string]bool{solanaUsdcMint: true}
+	for _, programId := range solanaWellKnownProgramIds {
+		accounts[programId] = true
+	}
+	for _, receiver := range solanaReceiverAddresses {
+		accounts[receiver] = true
+	}
+	for _, tokenAccount := range solanaReceiverTokenAccounts() {
+		accounts[tokenAccount] = true
+	}
+	return accounts
+}
+
+// The USDC token accounts of our receiving addresses, under the token program
+// and token-2022: the accounts a payment to us credits.
+func solanaReceiverTokenAccounts() []string {
+	mint, err := solana.PublicKeyFromBase58(solanaUsdcMint)
+	if err != nil {
+		return nil
+	}
+	tokenPrograms := []solana.PublicKey{}
+	for _, programId := range solanaTokenProgramIds {
+		if tokenProgram, err := solana.PublicKeyFromBase58(programId); err == nil {
+			tokenPrograms = append(tokenPrograms, tokenProgram)
 		}
 	}
-	return true
+	tokenAccounts := []string{}
+	for _, receiver := range solanaReceiverAddresses {
+		owner, err := solana.PublicKeyFromBase58(receiver)
+		if err != nil {
+			continue
+		}
+		for _, tokenProgram := range tokenPrograms {
+			tokenAccount, _, err := solana.FindProgramAddress(
+				[][]byte{owner[:], tokenProgram[:], mint[:]},
+				solana.SPLAssociatedTokenAccountProgramID,
+			)
+			if err == nil {
+				tokenAccounts = append(tokenAccounts, tokenAccount.String())
+			}
+		}
+	}
+	return tokenAccounts
+}
+
+// solanaTransactionRoleAccounts are the accounts a transaction names in a role
+// a Solana Pay reference never has, which therefore never identify its
+// intent: the fee payer, a signer or a writable account (when the chain read
+// says so), an account whose SOL or token balance changed, either side of a
+// token or SOL transfer, a mint, an invoked program, an account of an
+// instruction of any program but the token programs, and every well-known
+// account (solanaWellKnownAccount). A reference is a read-only, non-signer
+// account the wallet adds to the transfer, so it is none of these.
+func solanaTransactionRoleAccounts(transaction *SolanaTransaction) map[string]bool {
+	roles := solanaWellKnownAccounts()
+	add := func(account string) {
+		if account = strings.TrimSpace(account); account != "" {
+			roles[account] = true
+		}
+	}
+	add(transaction.FeePayer)
+	for _, accountData := range transaction.AccountData {
+		if accountData.signerOrWritable || accountData.NativeBalanceChange != 0 || 0 < len(accountData.TokenBalanceChanges) {
+			add(accountData.Account)
+		}
+		for _, change := range accountData.TokenBalanceChanges {
+			add(change.Mint)
+			add(change.TokenAccount)
+			add(change.UserAccount)
+		}
+	}
+	for _, tokenTransfer := range transaction.TokenTransfers {
+		add(tokenTransfer.Mint)
+		add(tokenTransfer.FromTokenAccount)
+		add(tokenTransfer.FromUserAccount)
+		add(tokenTransfer.ToTokenAccount)
+		add(tokenTransfer.ToUserAccount)
+	}
+	for _, nativeTransfer := range transaction.NativeTransfers {
+		add(nativeTransfer.FromUserAccount)
+		add(nativeTransfer.ToUserAccount)
+	}
+	// a program's own accounts: every instruction's program, and the accounts
+	// of an instruction of any program but the token programs (a durable
+	// nonce's account, a swap's pools). A wallet attaches the reference to the
+	// token transfer alone
+	addInstruction := func(programId string, accounts []string) {
+		add(programId)
+		if slices.Contains(solanaTokenProgramIds, programId) {
+			return
+		}
+		for _, account := range accounts {
+			add(account)
+		}
+	}
+	for _, instruction := range transaction.Instructions {
+		addInstruction(instruction.ProgramId, instruction.Accounts)
+		for _, inner := range instruction.InnerInstructions {
+			addInstruction(inner.ProgramId, inner.Accounts)
+		}
+	}
+	return roles
 }
 
 // -----------------------------------------------------------------------------
@@ -164,7 +305,7 @@ func PayDataSolanaIntent(
 		return payDataSolanaIntentError(PurchaseErrorCodeInvalidRequest, "Unknown item."), nil
 	}
 	reference := strings.TrimSpace(args.Reference)
-	if !payDataSolanaValidReference(reference) {
+	if !solanaValidIntentReference(reference) {
 		return payDataSolanaIntentError(PurchaseErrorCodeInvalidRequest, "Invalid payment reference."), nil
 	}
 	networkName := strings.TrimSpace(args.NetworkName)
@@ -232,7 +373,6 @@ func PayDataSolanaIntent(
 		Memo:         reference,
 		ExpiresAt:    &expiresAt,
 		NetworkName:  storedName,
-		NetworkId:    networkId,
 		Recipient:    solanaPaymentRecipient(),
 		SplTokenMint: solanaUsdcMint,
 		RefundCode:   model.FormatCryptoRefundCode(refundSecret),
@@ -248,7 +388,7 @@ func PayDataSolanaStatus(
 	clientSession *session.ClientSession,
 ) (*PayDataSolanaStatusResult, error) {
 	reference := strings.TrimSpace(args.Reference)
-	if !payDataSolanaValidReference(reference) {
+	if !solanaValidIntentReference(reference) {
 		return &PayDataSolanaStatusResult{Status: PayDataSolanaStatusUnknown}, nil
 	}
 	if !payDataLookupLimiter.allow(clientSession) {
@@ -270,16 +410,12 @@ func PayDataSolanaStatus(
 	// a payment its webhook has not delivered is found on the chain
 	intent = payDataSolanaStatusCheck(clientSession, intent)
 
-	result := &PayDataSolanaStatusResult{
+	return &PayDataSolanaStatusResult{
 		Status:    payDataSolanaStatusOf(intent, server.NowUtc()),
 		ItemId:    intent.SubscriptionPlan,
 		AmountUsd: intent.ExpectedAmountUsd,
 		ExpiresAt: intent.ExpiresAt,
-	}
-	if networkName, _, ok := model.GetNetworkAdminUserAuth(clientSession.Ctx, intent.NetworkId); ok {
-		result.NetworkName = networkName
-	}
-	return result, nil
+	}, nil
 }
 
 // payDataSolanaStatusOf maps an intent row to the status the page shows. A
@@ -320,14 +456,19 @@ const solanaMemoMaxBytes = 566
 //
 // Helius carries instruction data base58 encoded; the decoded utf8 text is the
 // memo. The raw data string is kept as a candidate too, so a payload that
-// carries the memo text verbatim still matches. Matching is exact, so an extra
-// candidate can never credit the wrong intent.
+// carries the memo text verbatim still matches.
+//
+// An account the transaction names in another role (the payer, a signer, an
+// account whose balance changed, a transfer's side, a mint, a program, our
+// receivers and their token accounts: solanaTransactionRoleAccounts) is never
+// a candidate, and neither is a memo naming one.
 func solanaReferenceCandidates(transaction *SolanaTransaction) []string {
+	roles := solanaTransactionRoleAccounts(transaction)
 	candidates := []string{}
 	seen := map[string]bool{}
 	add := func(candidate string) {
 		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || seen[candidate] {
+		if candidate == "" || seen[candidate] || roles[candidate] {
 			return
 		}
 		seen[candidate] = true

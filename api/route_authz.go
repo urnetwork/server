@@ -219,7 +219,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/alchemy":                             routeAccessPublic, // each delivery verified by its webhook's signing key
 	"POST /solana/payment-intent":                   routeAccessClient,
 	"POST /solana/payment-transaction":              routeAccessClient,
-	"POST /stripe/payment-intent":                   routeAccessClient,
+	"POST /stripe/payment-intent":                   routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"POST /stripe/customer-portal":                  routeAccessAppAdmin, // Stripe billing portal (cancel, payment methods, invoices)
 	"POST /stripe/create-checkout-session":          routeAccessClient,
 	"POST /pay/data/checkout":                       routeAccessPublic,
@@ -233,19 +233,19 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/crypto/status":                       routeAccessPublic, // the invoice's status token is the credential
 	"POST /pay/crypto/requote":                      routeAccessPublic, // the invoice's status token is the credential
 	"GET /pay/gift/config":                          routeAccessPublic,
-	"POST /pay/gift/checkout":                       routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/crypto-intent":                  routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/gamma-intent":                   routeAccessClient, // as POST /pay/gamma/intent: paid from the caller's network's deposit
-	"POST /pay/gift/gamma-cancel":                   routeAccessPublic, // the order's token, in the body, or without one the bearer of the network whose deposit pays the order
-	"GET /pay/gift/gamma-orders":                    routeAccessClient, // as POST /pay/gift/gamma-intent: the orders paid from the caller's network's deposit
-	"POST /pay/gift/order":                          routeAccessPublic, // the order's token, in the body, is the credential
-	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/checkout":                       routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/crypto-intent":                  routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/gamma-intent":                   routeAccessAppAdmin, // as POST /pay/gamma/intent: transferable codes paid from the network's deposit
+	"POST /pay/gift/gamma-cancel":                   routeAccessPublic,   // the order's token, in the body, or without one the bearer of the network whose deposit pays the order
+	"GET /pay/gift/gamma-orders":                    routeAccessAppAdmin, // as POST /pay/gift/gamma-intent: the orders paid from the network's deposit
+	"POST /pay/gift/order":                          routeAccessPublic,   // the order's token, in the body, is the credential
+	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic,   // the order's token, in the body, is the credential
 	"POST /pay/gift/check-code":                     routeAccessPublic,
 	"GET /pay/gamma/services.json":                  routeAccessPublic,
 	"GET /pay/gamma/terms":                          routeAccessPublic,
-	"POST /pay/gamma/intent":                        routeAccessClient,
-	"POST /pay/gamma/status":                        routeAccessPublic,  // the intent's status token is the credential
-	"GET /pay/gamma/settings":                       routeAccessNetwork, // the automatic charges' switches
+	"POST /pay/gamma/intent":                        routeAccessAppAdmin, // spends the network's Gamma deposit, a code delivery included
+	"POST /pay/gamma/status":                        routeAccessPublic,   // the intent's status token is the credential
+	"GET /pay/gamma/settings":                       routeAccessNetwork,  // the automatic charges' switches
 	"POST /pay/gamma/settings":                      routeAccessNetwork,
 	"POST /pay/gamma/claim/challenge":               routeAccessClient, // as POST /pay/gamma/intent: credits the caller's network
 	"POST /pay/gamma/claim":                         routeAccessClient,
@@ -265,7 +265,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
 	"GET /admin/onboarding/experiments":             routeAccessPublic,
 	"GET /admin/reengagement/results":               routeAccessPublic,
-	"POST /subscription/stripe/payment-sheet":       routeAccessClient,
+	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"GET /subscription/stripe/prices":               routeAccessClient,
 	"GET /subscription/details":                     routeAccessNetwork, // subscription and billing details
 	"POST /subscription/cancel":                     routeAccessNetwork, // cancels the subscription

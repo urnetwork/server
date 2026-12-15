@@ -13,13 +13,15 @@ package controller
 //
 //   - credited elsewhere (its signature consumed an intent): the record is
 //     cleared;
-//   - its reference resolves to an open intent and it is not under the
+//   - its reference resolves to exactly one open intent made before the
+//     payment was sent (solana_reference_guard.go) and it is not under the
 //     quote: credited through the intent's one-shot (solanaChainCredit), its
 //     onboarding recorded on the run's session (the price tier and the welcome
 //     offer, as the webhook records them after its credit), and the record
 //     cleared;
-//   - its reference resolves but it is under the quote: left, with a match
-//     note saying so (solanaNoteUnfulfilledPayment);
+//   - its reference resolves but it is under the quote, or it names more
+//     than one open intent: left, with a match note saying so
+//     (solanaNoteUnfulfilledPayment);
 //   - otherwise left as it is.
 //
 // Each record is its own step (paymentReconcileRun.isolatePurchase): a panic
@@ -116,13 +118,27 @@ func solanaReconcileUnfulfilledReference(
 		}
 		return
 	}
-	if len(payment.ReferenceCandidates) == 0 {
+	// the candidates that can still name the payment's intent, and only an
+	// intent made before the payment was sent (solana_reference_guard.go)
+	candidates := solanaStoredReferenceCandidates(payment)
+	if len(candidates) == 0 {
 		return
 	}
-	searchResult, err := model.SearchPaymentIntentsInConn(run.connOwner, payment.ReferenceCandidates, run.clientSession)
-	if err != nil || searchResult == nil {
+	sentAt := payment.TransactionTime
+	if sentAt == nil && !payment.RecordTime.IsZero() {
+		sentAt = &payment.RecordTime
+	}
+	searchResults, err := model.SearchOpenPaymentIntentsInConn(run.connOwner, candidates, solanaReferenceCreatedBy(sentAt), run.clientSession)
+	if err != nil || len(searchResults) == 0 {
 		return
 	}
+	if 1 < len(searchResults) {
+		// more than one open intent: none is credited; support decides
+		solanaReferenceAmbiguous.WithLabelValues("reference").Inc()
+		solanaNoteUnfulfilledPayment(run, payment, noteSince, solanaAmbiguousReferenceNote(searchResults))
+		return
+	}
+	searchResult := searchResults[0]
 	// the webhook's amount rule: underpaying the resolved quote still buys
 	// nothing
 	if solanaAmountTolerance < searchResult.ExpectedAmountUsd-payment.TokenAmountUsd {

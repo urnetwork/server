@@ -152,7 +152,7 @@ func TestGiftEmailTemplatesRenderEveryLanguage(t *testing.T) {
 				t.Errorf("%s %s: the text part has markup", language, name)
 			}
 			for _, match := range linkHref.FindAllStringSubmatch(bodyHtml, -1) {
-				if match[1] != "https://ur.io" && !strings.HasPrefix(match[1], "https://ur.io/") {
+				if match[1] != "https://ur.io" && !strings.HasPrefix(match[1], "https://ur.io/") && !isStarAndRatingAskLink(match[1]) {
 					t.Errorf("%s %s: link %q leaves ur.io", language, name, match[1])
 				}
 			}
