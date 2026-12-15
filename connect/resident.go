@@ -3001,7 +3001,16 @@ type exchangeIOCountingReader struct {
 	conn   net.Conn
 }
 
+// A message read installs its read deadline here, at its first socket read
+// (ReadMessage): a frame already in the read buffer cannot wait, so it needs
+// none. A failed installation fails the read before any socket I/O.
 func (self *exchangeIOCountingReader) Read(b []byte) (int, error) {
+	if self.buffer.readDeadlinePending {
+		self.buffer.readDeadlinePending = false
+		if err := self.buffer.readDeadline.refresh(self.conn, self.buffer.settings.ExchangeReadTimeout, self.conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
+			return 0, err
+		}
+	}
 	exchangeIOCallsByLabel[self.buffer.ioOp][exchangeIODirectionReceived].Inc()
 	return self.conn.Read(b)
 }
@@ -3031,10 +3040,12 @@ type ExchangeBuffer struct {
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
 
-	// the message deadlines this buffer installed, re-armed only once a third
-	// of their timeout has passed
+	// the message deadlines this buffer installed
 	readDeadline  exchangeDeadline
 	writeDeadline exchangeDeadline
+	// a message read has not installed its read deadline yet; its first
+	// socket read does (exchangeIOCountingReader)
+	readDeadlinePending bool
 
 	// the op label of the frames this buffer records. An accepted
 	// connection's buffer learns it from the header it reads.
@@ -3264,11 +3275,15 @@ func (self *ExchangeBuffer) writevFrames(conn net.Conn, transferFrameBytesBatch 
 	return err
 }
 
+// A frame that waits on the socket gets the whole ExchangeReadTimeout from its
+// first socket read, its other pieces included. A frame already in the read
+// buffer is read with no deadline change: about 35% of frames were, and each
+// set a deadline that no wait could use (CPUOPT10 8a, CPUOPT20 connect 7).
 func (self *ExchangeBuffer) ReadMessage(conn net.Conn) ([]byte, error) {
-	if err := self.readDeadline.refresh(conn, self.settings.ExchangeReadTimeout, conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
-		return nil, err
-	}
-	transferFrameBytes, err := self.framer.Read(self.connReader(conn))
+	reader := self.connReader(conn)
+	self.readDeadlinePending = true
+	transferFrameBytes, err := self.framer.Read(reader)
+	self.readDeadlinePending = false
 	if err != nil {
 		return nil, err
 	}
