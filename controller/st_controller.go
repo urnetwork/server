@@ -2349,6 +2349,9 @@ func (self *CoreStClient) stakeMoveGasFloor(to common.Address, calldata []byte, 
 		return stV1ClaimGasFloor
 	case bytes.HasPrefix(calldata, stLedgerV2AbsorbStakeSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.VaultV2:
 		return stLedgerV2StakeMoveGasFloor
+	case bytes.HasPrefix(calldata, stMakeupTopUpSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.SettlementV2:
+		// a make-up's topUp absorbs vault2's coldkey's stake (st_makeup.go)
+		return stLedgerV2StakeMoveGasFloor
 	case bytes.HasPrefix(calldata, stCtfRecycleSelector) && self.cfg.Ctf.CarryAddress != (common.Address{}) && to == self.cfg.Ctf.CarryAddress:
 		// the carry's recycle claims and makes two stake moves from its own
 		// coldkey, whose StakingHotkeys list third parties can lengthen

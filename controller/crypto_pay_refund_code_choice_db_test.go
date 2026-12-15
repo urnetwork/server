@@ -24,10 +24,10 @@ import (
 // An invoice keeps the choice it was made with. One made without the refund
 // code has none, and gets none when a client that shows the code asks for the
 // same plan again (the open invoice is handed out again), reads its status or
-// requotes it; it stays linked. One made with the code answers that same code
-// to every caller while it is open, a client that does not show it included,
-// and once it is credited the status shows it no more: the invoice keeps only
-// its keyed hash.
+// requotes it; it stays linked. One made with the code answers it to its
+// creator while it is open, by its first answer, its status and its requote,
+// and never to a caller it is handed out to again; once it is credited the
+// status shows it no more: the invoice keeps only its keyed hash.
 func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -54,7 +54,8 @@ func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 		hiddenIntent := model.GetCryptoPaymentIntent(ctx, server.RequireParseId(hidden.IntentId))
 		connect.AssertEqual(t, hiddenIntent.RefundSecret, []byte(nil))
 
-		// made with: the same code to every caller while it is open
+		// made with: the code to its creator while it is open, and to no
+		// caller it is handed out to again
 		_, _, shownSession := cryptoDbTestNetwork(t, ctx, "refundchoiceshown")
 		shown, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, shownSession)
 		connect.AssertEqual(t, err, nil)
@@ -63,7 +64,12 @@ func TestCryptoInvoiceKeepsItsRefundCodeChoice(t *testing.T) {
 		again, err = CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}, shownSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, again.IntentId, shown.IntentId)
-		connect.AssertEqual(t, again.RefundCode, shown.RefundCode)
+		connect.AssertEqual(t, again.RefundCode, "")
+		connect.AssertEqual(t, again.Status.RefundCode, "")
+		status, err = CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: shown.IntentId, StatusToken: again.StatusToken}, shownSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, status.Status, CryptoPaymentStatusPending)
+		connect.AssertEqual(t, status.RefundCode, "")
 		status, err = CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: shown.IntentId, StatusToken: shown.StatusToken}, shownSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.RefundCode, shown.RefundCode)

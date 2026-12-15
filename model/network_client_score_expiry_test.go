@@ -54,6 +54,10 @@ type clientScoreQueuedExpiryHook struct {
 	expiredAt     time.Time
 	beforeExecute func() error
 	intercepted   bool
+	// The command went by digest, so a node without the script answers
+	// NOSCRIPT and the same call comes once more as text.
+	interceptedByDigest bool
+	resent              bool
 }
 
 // Preserves the fixture's guarded dialer.
@@ -74,7 +78,7 @@ func (self *clientScoreQueuedExpiryHook) ProcessPipelineHook(next redis.ProcessP
 			args := cmd.Args()
 			expiryIndex := -1
 			switch cmd.Name() {
-			case "eval":
+			case "eval", "evalsha":
 				if len(args) == 6 && args[3] == self.key {
 					expiryIndex = 5
 				}
@@ -87,6 +91,13 @@ func (self *clientScoreQueuedExpiryHook) ProcessPipelineHook(next redis.ProcessP
 			if expiryIndex < 0 {
 				continue
 			}
+			if self.intercepted && self.interceptedByDigest && !self.resent && cmd.Name() == "eval" &&
+				args[expiryIndex] == self.expiresAt.UnixMilli() {
+				// the text after NOSCRIPT is the same queued command
+				self.resent = true
+				args[expiryIndex] = self.expiredAt.UnixMilli()
+				continue
+			}
 			if self.intercepted || args[expiryIndex] != self.expiresAt.UnixMilli() {
 				return fmt.Errorf("test: unexpected queued export deadline %v", args[expiryIndex])
 			}
@@ -94,6 +105,7 @@ func (self *clientScoreQueuedExpiryHook) ProcessPipelineHook(next redis.ProcessP
 				return err
 			}
 			self.intercepted = true
+			self.interceptedByDigest = cmd.Name() == "evalsha"
 			args[expiryIndex] = self.expiredAt.UnixMilli()
 		}
 		return next(ctx, cmds)

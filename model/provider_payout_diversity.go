@@ -171,7 +171,13 @@ type providerPayoutGroup struct {
 }
 
 // Each client's network, the network's subnet claim wallet and its selected
-// payout address, a wallet that is no longer active read as none.
+// payout address, a wallet that is no longer active read as none. Only
+// top-level clients are grouped, as every exit is one: a child client (an
+// app's window client, a hosted proxy's client) holds no row, so it stands
+// alone. A request names its window members and the route takes no sign-in,
+// so grouping any client by its network would let anyone holding a window
+// client id find the exits of that client's network, and so the network, by
+// which of the exits it names the rule leaves out.
 const providerPayoutGroupsSql = `
 	SELECT
 		network_client.client_id,
@@ -187,7 +193,9 @@ const providerPayoutGroupsSql = `
 		account_wallet.wallet_id = payout_wallet.wallet_id AND
 		account_wallet.network_id = payout_wallet.network_id AND
 		account_wallet.active = true
-	WHERE network_client.client_id = ANY($1::uuid[])
+	WHERE
+		network_client.client_id = ANY($1::uuid[]) AND
+		network_client.source_client_id IS NULL
 `
 
 // The coldkeys each client earned to in the newest $2 settled epochs of every
@@ -799,21 +807,23 @@ func (self *findProviders2PayoutRule) draw(
 			return self.settings.payoutGroupMaxCount(key) <= heldCounts[key]
 		})
 	}
+	// A candidate the rule has not read is grouped by its score's network
+	// alone, and so is full when that network's key is. A prune finds those
+	// networks once, from the few keys held, rather than building the key of
+	// every such candidate, which allocated for most of the pool every prune.
 	prune := func() {
+		fullNetworkIds := self.fullNetworkIds(heldCounts)
 		for clientId, clientScore := range pool {
-			var keys []string
 			if group, ok := self.clientPayoutGroups[clientId]; ok {
-				if self.own(group) {
+				if self.own(group) || !full(group.keys) {
 					continue
 				}
-				keys = group.keys
-			} else if clientScore.NetworkId != (server.Id{}) && clientScore.NetworkId != self.callerNetworkId {
-				keys = []string{"network:" + clientScore.NetworkId.String()}
+			} else if clientScore.NetworkId == (server.Id{}) || clientScore.NetworkId == self.callerNetworkId ||
+				!fullNetworkIds[clientScore.NetworkId] {
+				continue
 			}
-			if full(keys) {
-				delete(pool, clientId)
-				self.levelWithheldClientIds[clientId] = true
-			}
+			delete(pool, clientId)
+			self.levelWithheldClientIds[clientId] = true
 		}
 	}
 	kept := []server.Id{}
@@ -856,6 +866,22 @@ func (self *findProviders2PayoutRule) draw(
 		}
 	}
 	return kept
+}
+
+// The networks whose group key ("network:" and the id) heldCounts fills.
+func (self *findProviders2PayoutRule) fullNetworkIds(heldCounts map[string]int) map[server.Id]bool {
+	fullNetworkIds := map[server.Id]bool{}
+	for key, count := range heldCounts {
+		encodedNetworkId, ok := strings.CutPrefix(key, "network:")
+		if !ok || count < self.settings.payoutGroupMaxCount(key) {
+			continue
+		}
+		// only the key a network's group is built with
+		if networkId, err := server.ParseId(encodedNetworkId); err == nil && networkId.String() == encodedNetworkId {
+			fullNetworkIds[networkId] = true
+		}
+	}
+	return fullNetworkIds
 }
 
 // Starts a level of the request: the rule has kept none of its candidates out.

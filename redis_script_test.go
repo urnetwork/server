@@ -344,3 +344,82 @@ func TestRedisScriptRunsOnceForEachCall(t *testing.T) {
 		})
 	})
 }
+
+// A mixed pipeline: its script calls go by digest, those that got NOSCRIPT are
+// sent once more as text, and the commands the caller queued hold the final
+// replies, script calls and other commands alike. In steady state no text is sent.
+func TestRedisPipelinedWithScriptsSendsTheTextOnlyForNoScript(t *testing.T) {
+	peer := newScriptRedisPeer(t)
+	client := newScriptTestClient(t, peer)
+	held := NewRedisScript("held", "return redis.call('INCR', KEYS[1]) -- held")
+	cold := NewRedisScript("cold", "return redis.call('INCR', KEYS[1]) -- cold")
+	ctx := t.Context()
+	if err := held.Run(ctx, client, []string{"warm-up"}).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	for round, wantEval := range []int64{2, 0} {
+		evals, evalShas := peer.commandCount("eval"), peer.commandCount("evalsha")
+		var heldCmd, coldCmd, coldAgainCmd *redis.Cmd
+		var setCmd *redis.StatusCmd
+		cmds, err := RedisPipelinedWithScripts(ctx, client, func(pipe *RedisScriptPipeline) error {
+			heldCmd = pipe.RunScript(ctx, held, []string{"a"})
+			setCmd = pipe.Set(ctx, "plain", "value", 0)
+			coldCmd = pipe.RunScript(ctx, cold, []string{"b"})
+			coldAgainCmd = pipe.RunScript(ctx, cold, []string{"c"})
+			return nil
+		})
+		if err != nil || len(cmds) != 4 {
+			t.Fatalf("[%d]err=%v commands=%d", round, err, len(cmds))
+		}
+		for i, check := range []struct {
+			cmd  *redis.Cmd
+			want int64
+		}{{heldCmd, int64(round + 1)}, {coldCmd, int64(round + 1)}, {coldAgainCmd, int64(round + 1)}} {
+			if count, err := check.cmd.Int64(); err != nil || count != check.want {
+				t.Fatalf("[%d %d]count=%d err=%v", round, i, count, err)
+			}
+		}
+		if status, err := setCmd.Result(); err != nil || status != "OK" {
+			t.Fatalf("[%d]set=%q err=%v", round, status, err)
+		}
+		if n := peer.commandCount("eval") - evals; n != wantEval {
+			t.Fatalf("[%d]eval %d, want %d", round, n, wantEval)
+		}
+		if n := peer.commandCount("evalsha") - evalShas; n != 3 {
+			t.Fatalf("[%d]evalsha %d, want 3", round, n)
+		}
+	}
+	if peer.count("a") != 2 || peer.count("b") != 2 || peer.count("c") != 2 {
+		t.Fatalf("a=%d b=%d c=%d", peer.count("a"), peer.count("b"), peer.count("c"))
+	}
+}
+
+// A script's own error is the pipeline's error, after NOSCRIPT as without it,
+// and an error from queuing sends nothing.
+func TestRedisPipelinedWithScriptsReturnsTheFirstError(t *testing.T) {
+	peer := newScriptRedisPeer(t)
+	client := newScriptTestClient(t, peer)
+	held := NewRedisScript("held", "return redis.call('INCR', KEYS[1]) -- held")
+	refused := NewRedisScript("refused", "return redis.error_reply('refuse')")
+	ctx := t.Context()
+	for round := range 2 {
+		var heldCmd *redis.Cmd
+		_, err := RedisPipelinedWithScripts(ctx, client, func(pipe *RedisScriptPipeline) error {
+			heldCmd = pipe.RunScript(ctx, held, []string{"a"})
+			pipe.RunScript(ctx, refused, []string{"b"})
+			return nil
+		})
+		if err == nil || err.Error() != "ERR synthetic refusal" || heldCmd.Err() != nil {
+			t.Fatalf("[%d]err=%v held=%v", round, err, heldCmd.Err())
+		}
+	}
+	runs := peer.runs.Load()
+	queueErr := errors.New("synthetic queue refusal")
+	if _, err := RedisPipelinedWithScripts(ctx, client, func(pipe *RedisScriptPipeline) error {
+		pipe.RunScript(ctx, held, []string{"a"})
+		return queueErr
+	}); err != queueErr || peer.runs.Load() != runs {
+		t.Fatalf("err=%v runs=%d, want %d", err, peer.runs.Load(), runs)
+	}
+}

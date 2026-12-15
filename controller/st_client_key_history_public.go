@@ -97,15 +97,38 @@ type GetClientKeyHistoryResult struct {
 	PostQuantum *connect.ClientKeyHistoryPostQuantum `json:"post_quantum,omitempty"`
 }
 
-// Reads of a child client's history the route refused (404): app window
-// clients and other clients created on behalf of another client.
+// Reads of a child client's history refused (404): app window clients and
+// other clients created on behalf of another client. GET /key/<client_id>/
+// history and the observation routes count here.
 var clientKeyHistoryChildRefusalCounter = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "urnetwork_client_key_history_child_refusals_total",
-	Help: "GET /key/<client_id>/history reads of a child client (network_client.source_client_id), answered 404",
+	Help: "Reads of a child client's key history (network_client.source_client_id) answered 404: GET /key/<client_id>/history, and POST /sn/client-key/observation(s) by any client other than the child itself",
 })
 
 func init() {
 	prometheus.MustRegister(clientKeyHistoryChildRefusalCounter)
+}
+
+// Refuses (404) an observation that names another client's child client, as
+// GET /key/<client_id>/history refuses every child (owner, 2026-12-12;
+// docs/operations/client-key-history-children.md). A v1 registration names
+// the client's network, and any network's client token reaches the
+// observation routes, so a party that sees a window client id could look up
+// the user's account. A client may observe itself. Validators observe bound
+// providers, which are top-level clients, and their own client. A failed read
+// is unavailable, never served.
+func refuseChildClientKeyObservations(ctx context.Context, callerClientId server.Id, clientIds []server.Id) error {
+	children, err := model.ChildNetworkClients(ctx, clientIds)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if child != callerClientId {
+			clientKeyHistoryChildRefusalCounter.Inc()
+			return errors.New("404 client key history is not published for this client")
+		}
+	}
+	return nil
 }
 
 // GetClientKeyHistory backs `GET /key/<client_id>/history`. Unauthenticated,
