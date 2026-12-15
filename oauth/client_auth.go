@@ -93,8 +93,13 @@ func AuthenticateClient(ctx context.Context, r *http.Request) (*AuthenticatedCli
 
 	client, err := GetClient(ctx, clientId)
 	if err != nil {
-		if errors.Is(err, ErrUnknownClient) {
-			return nil, fmt.Errorf("%w: unknown client", ErrInvalidClient)
+		// a client id that resolves to no client is the client's mistake,
+		// answered invalid_client (rfc 6749 5.2) and never a server error: an
+		// unregistered id, or a metadata document that cannot be fetched or
+		// does not hold (a client_id other than its url, no or bad
+		// redirect_uris, a reserved name)
+		if errors.Is(err, ErrUnknownClient) || errors.Is(err, ErrInvalidClientMeta) || errors.Is(err, ErrInvalidRedirect) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidClient, err)
 		}
 		return nil, err
 	}
@@ -122,7 +127,8 @@ func AuthenticateClient(ctx context.Context, r *http.Request) (*AuthenticatedCli
 }
 
 // Answers a failed client authentication, per rfc 6749 5.2: 401 with a Basic
-// challenge when the client tried basic, otherwise 400.
+// challenge when the client tried basic, otherwise 400. An error that is not
+// ErrInvalidClient is a server fault, answered 500.
 func writeClientAuthError(w http.ResponseWriter, authErr error, usedBasic bool) {
 	if !errors.Is(authErr, ErrInvalidClient) {
 		writeOauthError(w, http.StatusInternalServerError, "server_error", "Please try again.")
