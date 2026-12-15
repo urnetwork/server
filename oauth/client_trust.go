@@ -135,10 +135,11 @@ func httpsSite(uri string) string {
 }
 
 // Reports whether a client name reads as URnetwork's own: it starts, after any
-// words like "the" or "official", with UR, URnetwork, BringYour or ur.io.
-// Names are compared by their skeleton, so case, spacing, punctuation,
-// accents, invisible characters, compatibility forms and letters drawn alike
-// do not make a different name.
+// words like "the" or "official", with UR, URnetwork, BringYour or ur.io, or
+// with a host under one of those names ("www.urnetwork.com", "https://ur.io",
+// "mcp.bringyour.com"). Names are compared by their skeleton, so case,
+// spacing, punctuation, accents, invisible characters, compatibility forms and
+// letters drawn alike do not make a different name.
 //
 // A name that only mentions URnetwork after its own is allowed: clients name
 // the server they connect to, as "Claude Code (urnetwork)".
@@ -147,12 +148,27 @@ func reservedClientName(name string) bool {
 	// letter. Compatibility forms (fullwidth, circled, mathematical letters)
 	// fold to their plain letters and accents are dropped. Invisible
 	// characters are dropped without splitting a word; any other character
-	// that is not a letter or digit splits words.
-	words := []string{}
+	// that is not a letter or digit splits words. A word joined to the one
+	// before by a single dot is a label of the same host.
+	type nameWord struct {
+		text   string
+		dotted bool
+	}
+	words := []nameWord{}
 	var word strings.Builder
+	// the characters between the last word and the next
+	separator := ""
+	dotted := false
+	writeLetter := func(c rune) {
+		if word.Len() == 0 {
+			dotted = 0 < len(words) && separator == "."
+			separator = ""
+		}
+		word.WriteRune(c)
+	}
 	endWord := func() {
 		if 0 < word.Len() {
-			words = append(words, word.String())
+			words = append(words, nameWord{text: word.String(), dotted: dotted})
 			word.Reset()
 		}
 	}
@@ -160,39 +176,56 @@ func reservedClientName(name string) bool {
 		switch {
 		case unicode.Is(unicode.M, c), unicode.Is(unicode.Cf, c), unicode.Is(unicode.Other_Default_Ignorable_Code_Point, c):
 		case c == '@':
-			word.WriteRune('a')
+			writeLetter('a')
 		case c == '$':
-			word.WriteRune('s')
+			writeLetter('s')
 		case unicode.IsLetter(c) || unicode.IsDigit(c):
 			if latin, ok := lookalikes[c]; ok {
 				c = latin
 			}
-			word.WriteRune(unicode.ToLower(c))
+			writeLetter(unicode.ToLower(c))
 		default:
 			endWord()
+			// the ideographic full stop separates the labels of a host too
+			if c == '\u3002' {
+				c = '.'
+			}
+			separator += string(c)
 		}
 	}
 	endWord()
 
-	for 0 < len(words) && fillerWords[skeleton(words[0])] {
+	for 0 < len(words) && fillerWords[skeleton(words[0].text)] {
 		words = words[1:]
 	}
 	if len(words) == 0 {
 		return false
 	}
 	// "BringYour" is one word, since "bring your own ..." is a common name
-	if strings.HasPrefix(skeleton(words[0]), skeleton("bringyour")) {
+	if strings.HasPrefix(skeleton(words[0].text), skeleton("bringyour")) {
 		return true
 	}
 	// the first words run together, so "UR network" and "U.R." are caught
 	joined := ""
 	for i := 0; i < len(words) && i < 3; i += 1 {
-		joined += words[i]
+		joined += words[i].text
 		joinedSkeleton := skeleton(joined)
 		if strings.HasPrefix(joinedSkeleton, skeleton("urnetwork")) {
 			return true
 		}
 		if joinedSkeleton == skeleton("ur") || joinedSkeleton == skeleton("urio") {
+			return true
+		}
+	}
+	// a name that starts with a host whose name, below its top level, is
+	// UR, URnetwork or BringYour: "mcp.bringyour.com", "api.ur.io"
+	hostLabels := 1
+	for hostLabels < len(words) && words[hostLabels].dotted {
+		hostLabels += 1
+	}
+	for i := 0; i+1 < hostLabels; i += 1 {
+		label := skeleton(words[i].text)
+		if strings.HasPrefix(label, skeleton("urnetwork")) || strings.HasPrefix(label, skeleton("bringyour")) || label == skeleton("ur") {
 			return true
 		}
 	}
@@ -207,6 +240,8 @@ var fillerWords = func() map[string]bool {
 		"official", "verified", "secure",
 		"sign", "signin", "log", "login", "in", "into", "on", "to", "with", "for", "via", "by", "of", "and",
 		"app", "application", "account", "auth", "oauth",
+		// the start of a url or a host
+		"http", "https", "www",
 	} {
 		words[skeleton(word)] = true
 	}

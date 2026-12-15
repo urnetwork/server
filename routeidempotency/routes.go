@@ -506,8 +506,9 @@ var byRoute = map[string]Entry{
 	// invoice of the purchase handed out again (crypto_payment_intent_reusable)
 	"POST /pay/crypto/intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a crypto invoice for a named network or a code; reads no credential.
-	// Second operation: a named network's open invoice again; a code is a
-	// second invoice and pool address, and an unpaid one expires
+	// Second operation: a second invoice and pool address, for a named
+	// network as for a code (a name is no credential, so no open invoice is
+	// handed out again), and an unpaid one expires
 	"POST /pay/data/crypto-intent": {Policy: refundCodeIdempotencyPolicy(router.IdempotencyScopeRoute)},
 	// a gift order and its crypto invoice; an optional bearer names the
 	// referring network. Second operation: a second order and invoice; each
