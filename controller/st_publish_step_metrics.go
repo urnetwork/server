@@ -114,6 +114,12 @@ var (
 		[]string{"epoch", "offset"},
 		nil,
 	)
+	stUsageStatementMissingSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_usage_statement_missing_since_timestamp_seconds",
+		"When a v2 epoch's root commit confirmed, while 45 minutes later its usage statement is still not recorded: the next epoch's priced deposit is sized from it, validators audit the deposit against it, and the site's price watcher waits for it at /sn/evidence/history (kind epoch-usage-v2) before publishing the next entry.",
+		[]string{"epoch"},
+		nil,
+	)
 	stPublishStepUnrecordedSinceDesc = prometheus.NewDesc(
 		"urnetwork_st_publish_epoch_unrecorded_since_timestamp_seconds",
 		"The current epoch's start, while st_publish holds no row of the epoch.",
@@ -189,7 +195,23 @@ type stPublishStepReport struct {
 	unrecordedSince time.Time
 	// the current epoch's scheduled shadow closes (st_ledger_v2_shadow_schedule.go)
 	shadows []*stShadowCloseState
+	// the epochs whose root commit confirmed stUsageStatementGrace or more
+	// before the report with no usage statement recorded, and when it confirmed
+	statementsMissing []*stUsageStatementMissing
 }
+
+// A v2 epoch whose root is committed and whose usage statement is not recorded.
+type stUsageStatementMissing struct {
+	epoch     uint64
+	committed time.Time
+}
+
+// How long after its root's commit confirms an epoch's usage statement may
+// take before it is reported missing. The statement step runs on the sync turn
+// after the mirror applies the commit, a minute or two at the finalized head,
+// reads the root's provider chunks and publishes one small object; its task is
+// bound at 30 minutes, and a failed read retries 15 seconds later.
+const stUsageStatementGrace = 45 * time.Minute
 
 // Reports the epochs at now; current is the epoch the chain is in, and
 // challenge the time from a v2 commit to the end of its challenge window.
@@ -444,6 +466,8 @@ type stPublishStepSources struct {
 	v2Window func(epoch uint64) (uint64, uint64, error)
 	// the epoch's st_publish rows, oldest first
 	publishes func(epoch uint64) []*model.StPublish
+	// reports whether the epoch's usage statement is recorded; nil reads none
+	statementRecorded func(epoch uint64) (bool, error)
 }
 
 // Reads a report at now from the settlement: whether v2 settles each epoch
@@ -464,6 +488,10 @@ func stPublishStepRead(ctx context.Context, cfg *StConfig, state *StEpochState, 
 		},
 		publishes: func(epoch uint64) []*model.StPublish {
 			return model.GetStPublishes(ctx, cfg.DeploymentKey(), epoch)
+		},
+		statementRecorded: func(epoch uint64) (bool, error) {
+			record, err := stDemandReadEpochUsage(ctx, cfg, epoch)
+			return record != nil && 0 < len(record.Statement), err
 		},
 	}
 	return stPublishStepReadFrom(state, stLedgerV2BlockSeconds(cfg), now, sources)
@@ -498,7 +526,30 @@ func stPublishStepReadFrom(state *StEpochState, blockSeconds int64, now time.Tim
 		epoch.publishes = sources.publishes(epoch.epoch)
 	}
 	challenge := time.Duration(stLedgerV2ChallengeBlocks*blockSeconds) * time.Second
-	return stPublishStepReportAt(now, current, epochs, challenge), nil
+	report := stPublishStepReportAt(now, current, epochs, challenge)
+	// a root committed with no usage statement recorded after the grace
+	if sources.statementRecorded != nil {
+		for _, epoch := range epochs {
+			commits := []*model.StPublish{}
+			for _, publish := range epoch.publishes {
+				if publish.Kind == model.StPublishKindV2Commit {
+					commits = append(commits, publish)
+				}
+			}
+			commit := stPublishStepConcluded(commits, model.StPublishStatusConfirmed)
+			if !epoch.v2 || commit == nil || now.Before(commit.UpdateTime.Add(stUsageStatementGrace)) {
+				continue
+			}
+			recorded, err := sources.statementRecorded(epoch.epoch)
+			if err != nil {
+				return nil, err
+			}
+			if !recorded {
+				report.statementsMissing = append(report.statementsMissing, &stUsageStatementMissing{epoch: epoch.epoch, committed: commit.UpdateTime})
+			}
+		}
+	}
+	return report, nil
 }
 
 // Serves the latest report. A report replaces the last one whole and is never
@@ -572,6 +623,7 @@ func (self *stPublishStepCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stShadowCloseOutcomeDesc
 	descs <- stShadowCloseFailingSinceDesc
 	descs <- stShadowCloseOverdueSinceDesc
+	descs <- stUsageStatementMissingSinceDesc
 }
 
 // A step reported twice keeps its first state: a repeated series would fail
@@ -612,6 +664,9 @@ func (self *stPublishStepCollector) Collect(metrics chan<- prometheus.Metric) {
 		if !shadow.overdueFrom.IsZero() {
 			metrics <- prometheus.MustNewConstMetric(stShadowCloseOverdueSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.overdueFrom), epoch, shadow.offset)
 		}
+	}
+	for _, missing := range report.statementsMissing {
+		metrics <- prometheus.MustNewConstMetric(stUsageStatementMissingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(missing.committed), strconv.FormatUint(missing.epoch, 10))
 	}
 	if failing := stShadowCloseFailing(report.shadows); failing != nil {
 		metrics <- prometheus.MustNewConstMetric(stShadowCloseFailingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(failing.outcomeTime), strconv.FormatUint(failing.epoch, 10), failing.offset)

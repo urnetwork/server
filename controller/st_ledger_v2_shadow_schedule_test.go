@@ -12,6 +12,7 @@ package controller
 // days) was found with four hours left.
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -332,4 +333,68 @@ func TestStLedgerV2ShadowCloseSyncPlansTheDueOffset(t *testing.T) {
 			t.Fatalf("after its run: %+v, %v", steps, err)
 		}
 	})
+}
+
+// A root committed for epoch 10 with no usage statement recorded is reported
+// 45 minutes after its commit confirmed, with the commit's time, until the
+// statement is recorded (asked by the site's price watcher, which waits for the
+// statement at /sn/evidence/history before it publishes the next entry: a
+// statement that never comes would hold the entry back silently). An epoch
+// whose commit did not confirm, or whose statement is recorded, is not.
+func TestStUsageStatementMissingAfterTheRootCommits(t *testing.T) {
+	const epochBlocks = 50_400
+	committed := time.Date(2026, 12, 18, 19, 30, 0, 0, time.UTC)
+	head := uint64(11*epochBlocks + 600)
+	recorded := map[uint64]bool{}
+	asked := []uint64{}
+	sources := &stPublishStepSources{
+		v2Epoch:  func(epoch uint64) (bool, error) { return true, nil },
+		v2Window: func(epoch uint64) (uint64, uint64, error) { return (epoch + 1) * epochBlocks, 14_400, nil },
+		publishes: func(epoch uint64) []*model.StPublish {
+			switch epoch {
+			case 10:
+				return []*model.StPublish{
+					shadowScheduleRow(model.StPublishKindV2Close, model.StPublishStatusConfirmed, "", committed.Add(-time.Hour)),
+					shadowScheduleRow(model.StPublishKindV2Commit, model.StPublishStatusFailed, "build", committed.Add(-30*time.Minute)),
+					shadowScheduleRow(model.StPublishKindV2Commit, model.StPublishStatusConfirmed, "", committed),
+				}
+			case 9:
+				return []*model.StPublish{shadowScheduleRow(model.StPublishKindV2Commit, model.StPublishStatusMissed, "commit window closed", committed.Add(-7*24*time.Hour))}
+			}
+			return nil
+		},
+		statementRecorded: func(epoch uint64) (bool, error) {
+			asked = append(asked, epoch)
+			return recorded[epoch], nil
+		},
+	}
+	missing := func(now time.Time) []string {
+		t.Helper()
+		state := &StEpochState{Epoch: 11, PendingEpoch: 11, EpochStartBlock: 11 * epochBlocks, TEpochBlocks: epochBlocks, HeadBlock: head, HeadBlockTime: now}
+		report, err := stPublishStepReadFrom(state, 12, now, sources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, m := range report.statementsMissing {
+			out = append(out, fmt.Sprintf("%d %s", m.epoch, m.committed.Format("01-02T15:04")))
+		}
+		return out
+	}
+	if got := missing(committed.Add(44 * time.Minute)); len(got) != 0 {
+		t.Fatalf("inside the grace: %v", got)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("the statement was read inside the grace: %v", asked)
+	}
+	if got := missing(committed.Add(46 * time.Minute)); !slices.Equal(got, []string{"10 12-18T19:30"}) {
+		t.Fatalf("after the grace: %v", got)
+	}
+	recorded[10] = true
+	if got := missing(committed.Add(2 * time.Hour)); len(got) != 0 {
+		t.Fatalf("a recorded statement: %v", got)
+	}
+	if slices.Contains(asked, 9) {
+		t.Fatal("an epoch whose commit missed was asked for its statement")
+	}
 }
