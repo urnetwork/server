@@ -58,10 +58,10 @@ package controller
 // edit per epoch. The listed form, the only one before, is read exactly as it
 // always was, so a block written in it needs no change: each listed epoch is
 // held and no other. An entry may name both, a list and a range, as when a
-// listed hold is continued with from_epoch. A key that names an epoch other
-// than epochs, from_epoch and through_epoch refuses the block, and so does any
-// key not documented here in an entry with from_epoch: a misspelled
-// through_epoch would otherwise hold for good.
+// listed hold is continued with from_epoch. Any key not documented here in an
+// entry with from_epoch refuses the block: a misspelled through_epoch would
+// otherwise hold for good. An entry in the listed form alone ignores keys it
+// does not know, as it always has.
 
 import (
 	"cmp"
@@ -346,8 +346,7 @@ func (self *stPayoutHolds) list() []*StPayoutHold {
 // empty list. An entry whose network id does not parse or is zero; that names
 // no epoch (neither a nonempty epochs list nor from_epoch), epoch 0, a
 // through_epoch without from_epoch or before it, or an epoch its network is
-// already held in by another entry; that has a key naming an epoch other than
-// epochs, from_epoch and through_epoch, or, beside from_epoch, any key not
+// already held in by another entry; that has, beside from_epoch, any key not
 // documented above; whose pay_to is not a nonzero coldkey (a
 // Bittensor ss58 address, or 0x and 64 hex digits); or whose reason is not one
 // printable line, refuses the whole block (ErrStLedgerV2PayoutHoldsRefused),
@@ -426,12 +425,11 @@ func stLedgerV2PayoutHolds(cfg *StConfig) (*stPayoutHolds, error) {
 // The keys an entry may have.
 var stPayoutHoldKeys = []string{"network_id", "epochs", "from_epoch", "through_epoch", "pay_to", "reason"}
 
-// The first key of an entry that may change which epochs it holds without
-// being one of stPayoutHoldEpochKeys, with its entry's index, or "": in any
-// entry, a key that names an epoch; in an entry with from_epoch, any key that
-// is not one of stPayoutHoldKeys, since a misspelled through_epoch would hold
-// for good. An entry in the listed form alone ignores other keys, as it
-// always has.
+// The first key of an entry with from_epoch that is not one of
+// stPayoutHoldKeys, with its entry's index, or "": a misspelled through_epoch
+// would hold for good. An entry in the listed form alone ignores keys it does
+// not know, exactly as it always has, so no block written before ranges
+// existed reads differently.
 func stPayoutHoldUnknownEpochKey(block *yaml.Node) (string, int) {
 	if block.Kind != yaml.SequenceNode {
 		return "", 0
@@ -444,12 +442,11 @@ func stPayoutHoldUnknownEpochKey(block *yaml.Node) (string, int) {
 		for k := 0; k+1 < len(entry.Content); k += 2 {
 			keys = append(keys, entry.Content[k].Value)
 		}
-		ranged := slices.Contains(keys, "from_epoch")
+		if !slices.Contains(keys, "from_epoch") {
+			continue
+		}
 		for _, key := range keys {
-			if slices.Contains(stPayoutHoldKeys, key) {
-				continue
-			}
-			if ranged || strings.Contains(strings.ToLower(key), "epoch") {
+			if !slices.Contains(stPayoutHoldKeys, key) {
 				return key, i
 			}
 		}

@@ -106,8 +106,9 @@ func TestStLedgerV2PayoutHoldRangesLastOrLapseWithNoEdit(t *testing.T) {
 	cfg := stAmendmentTestConfig(t, "enabled: false\npayout_holds:\n"+
 		payoutHoldRange(open.String(), "from_epoch: 9", address, "open")+
 		payoutHoldRange(bounded.String(), "from_epoch: 9\n    through_epoch: 11", address, "bounded")+
-		// the listed form alone still ignores a key it does not know
-		payoutHoldRange(listed.String(), "epochs: [7, 9]\n    ticket: 72", address, "listed")+
+		// the listed form alone still ignores a key it does not know, even one
+		// that names an epoch, as it always has
+		payoutHoldRange(listed.String(), "epochs: [7, 9]\n    ticket: 72\n    until_epoch: 9", address, "listed")+
 		// a listed hold continued with a range in the same entry
 		payoutHoldRange(listed.String(), "epochs: [12]\n    from_epoch: 14", address, "continued"))
 	holds, err := stLedgerV2PayoutHolds(cfg)
