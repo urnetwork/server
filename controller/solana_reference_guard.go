@@ -102,10 +102,11 @@ func solanaAmbiguousReferenceDecision(
 // the reference leg also bounds the intent's creation by the payment's time
 // (solanaReferenceCreatedBy) and credits no ambiguous match.
 func solanaStoredReferenceCandidates(payment *model.UnfulfilledSolanaPayment) []string {
+	wellKnown := solanaWellKnownAccounts()
 	candidates := []string{}
 	for _, candidate := range payment.ReferenceCandidates {
 		candidate = strings.TrimSpace(candidate)
-		if candidate == "" || solanaWellKnownAccount(candidate) || slices.Contains(candidates, candidate) {
+		if candidate == "" || wellKnown[candidate] || slices.Contains(candidates, candidate) {
 			continue
 		}
 		if payment.SenderAccount != nil && candidate == *payment.SenderAccount {
