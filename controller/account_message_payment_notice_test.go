@@ -200,7 +200,7 @@ func TestSolanaDataPackAppliedNoteCommitsWithTheCredit(t *testing.T) {
 		pageSession := session.Testing_CreateClientSession(ctx, nil)
 		webhookSession := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "8Hk4tRy0qMnO3wC5dE7fG9iK2lN6oQ8sT1uV3xZ5aB7C"
+		reference := solanaSyntheticReference("payment-notice")
 		solanaTestAmountSuffixes(t, 204)
 		intentResult, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{
 			ItemId:      StripeItemData1Tib,

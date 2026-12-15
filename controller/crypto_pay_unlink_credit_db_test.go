@@ -382,7 +382,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	// a plan and a data pack of the old Solana Pay endpoints, which hand out
 	// a refund code too
 	oldPlanNetworkId, oldPlanEmail, oldPlanSession := cryptoDbTestNetwork(t, ctx, name+"oldplan")
-	oldPlanReference := "UnlinkOldPlanRef" + name + "1111111111111111"
+	oldPlanReference := solanaSyntheticReference("UnlinkOldPlanRef" + name)
 	oldPlan, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: oldPlanReference, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, oldPlanSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, oldPlan.Error, (*SolanaPaymentIntentError)(nil))
@@ -395,7 +395,7 @@ func cryptoUnlinkTestPay(t testing.TB, ctx context.Context, wallet *fakeCryptoWa
 	payments.oldPlanRefundCode = oldPlan.RefundCode
 
 	oldPackNetworkId, oldPackEmail, _ := cryptoDbTestNetwork(t, ctx, name+"oldpack")
-	oldPackReference := "UnlinkOldPackRef" + name + "2222222222222222"
+	oldPackReference := solanaSyntheticReference("UnlinkOldPackRef" + name)
 	oldPack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: name + "oldpack", Reference: oldPackReference, ShowsRefundCode: true}, pageSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, oldPack.Error, (*PayDataCheckoutError)(nil))

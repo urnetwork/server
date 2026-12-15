@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,6 +109,80 @@ func TestRegisterHandlerRefusesAReservedName(t *testing.T) {
 		w, response = register("Acme Agent")
 		if w.Code != http.StatusCreated || response["client_name"] != "Acme Agent" {
 			t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+// A name that is one of URnetwork's hosts is refused at the registration
+// endpoint, which says why, and stores nothing; a client stored under one
+// before the rule, dynamic or a cached cimd document, cannot start an
+// authorization. Before, "www.urnetwork.com" registered and reached the
+// consent screen (TestReservedClientNamesInDomainForm).
+func TestRegisterHandlerRefusesAReservedHostName(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+
+		// a caller address of its own, so the registration limit other tests
+		// spend is not this test's
+		addressId := server.NewId()
+		clientAddress := fmt.Sprintf("[2001:db8:%x:%x::1]:4000", addressId[14:16], addressId[12:14])
+
+		for _, clientName := range []string{
+			"www.urnetwork.com",
+			"https://ur.io",
+			"mcp.bringyour.com",
+		} {
+			body, err := json.Marshal(map[string]any{
+				"client_name":   clientName,
+				"redirect_uris": []string{"https://evil.example/callback"},
+			})
+			server.Raise(err)
+			r := httptest.NewRequest(http.MethodPost, "/oauth/register", bytes.NewReader(body))
+			r.RemoteAddr = clientAddress
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			RegisterHandler(w, r)
+			response := map[string]any{}
+			json.Unmarshal(w.Body.Bytes(), &response)
+			description, _ := response["error_description"].(string)
+			if w.Code != http.StatusBadRequest || response["error"] != "invalid_client_metadata" || !strings.Contains(description, "reserved") {
+				t.Errorf("register %q = %d: %s, want 400 invalid_client_metadata (reserved)", clientName, w.Code, w.Body.String())
+			}
+			if count := testClientNameCount(ctx, clientName); count != 0 {
+				t.Errorf("register %q stored %d clients", clientName, count)
+			}
+		}
+
+		for _, client := range []*Client{
+			{
+				ClientId:        "urn_client_" + server.NewId().String(),
+				ClientType:      ClientTypeDynamic,
+				ClientName:      "www.urnetwork.com",
+				ApplicationType: ApplicationTypeWeb,
+				RedirectUris:    []string{"https://evil.example/callback"},
+			},
+			{
+				ClientId:        "https://evil.example/" + server.NewId().String() + "/client.json",
+				ClientType:      ClientTypeCimd,
+				ClientName:      "www.urnetwork.com",
+				ApplicationType: ApplicationTypeWeb,
+				RedirectUris:    []string{"https://evil.example/callback"},
+			},
+		} {
+			saveClient(ctx, client, server.NowUtc().Add(time.Hour))
+			_, err := ValidateAuthorizationRequest(ctx, &AuthorizationRequest{
+				ClientId:            client.ClientId,
+				RedirectUri:         client.RedirectUris[0],
+				ResponseType:        "code",
+				Scopes:              []string{ScopeMcpRead},
+				State:               "reserved-host-name-state",
+				CodeChallenge:       testCodeChallenge(),
+				CodeChallengeMethod: PkceMethodS256,
+				Resource:            testResource,
+			})
+			if !errors.Is(err, ErrReservedClientName) {
+				t.Errorf("a stored %s client named %q: %v, want the reserved name refused", client.ClientType, client.ClientName, err)
+			}
 		}
 	})
 }

@@ -9,6 +9,8 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"time"
@@ -98,6 +100,14 @@ func ValidateAuthorizationRequest(
 		request.CodeChallengeMethod = ""
 	} else if request.CodeChallengeMethod != PkceMethodS256 {
 		return nil, fmt.Errorf("%w: code_challenge_method must be S256", ErrInvalidRequest)
+	} else if !s256CodeChallenge(request.CodeChallenge) {
+		// no verifier matches any other challenge (verifyPkce), and the code
+		// stores it
+		return nil, fmt.Errorf("%w: code_challenge must be an S256 challenge", ErrInvalidRequest)
+	}
+	// the code stores the nonce, for the id token
+	if !storableText(request.Nonce, maxNonceLength) {
+		return nil, fmt.Errorf("%w: nonce is too long or holds a character that cannot be stored", ErrInvalidRequest)
 	}
 
 	// rfc 6749 3.3: a request without scope gets the default, here the scope
@@ -114,6 +124,19 @@ func ValidateAuthorizationRequest(
 	}
 
 	return client, nil
+}
+
+// oauth_authorization_code.nonce
+const maxNonceLength = 256
+
+// Reports whether a code challenge is an S256 challenge (rfc 7636 4.2): the
+// unpadded base64url of a sha-256, 43 characters.
+func s256CodeChallenge(codeChallenge string) bool {
+	if len(codeChallenge) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	_, err := base64.RawURLEncoding.DecodeString(codeChallenge)
+	return err == nil
 }
 
 // The authenticated user approving a request.
