@@ -218,6 +218,11 @@ func sdkSignedControlLiteralTun(t *testing.T, loss sdkSignedControlLoss) {
 	clientSettings := clientconnect.DefaultClientSettingsNoNetworkEvents()
 	clientSettings.ControlPingTimeout = 0
 	clientSettings.EncryptionSettings.Mode = clientconnect.EncryptionModeOff
+	// the ClientKey stays local: since connect 540ba533 a published key is its
+	// own POST /connect/control, which this fake does not answer and which
+	// would warm the route so the create skips /hello. These tests are about the
+	// one qualified create POST
+	clientSettings.SkipClientKeyPublication = true
 	clientSettings.Log = clientconnect.NewNoopLogger()
 	client := clientconnect.NewClient(ctx, authority.source, control, clientSettings)
 	defer func() {
