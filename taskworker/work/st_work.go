@@ -166,6 +166,9 @@ func StSyncChain(
 	controller.StEpochStepDepositMetrics(state.Epoch, controller.StEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, state.EpochStartBlock), concluded, publishes, server.NowUtc())
 	// a price published after the epoch's zero-price skip (st_deposit_late_entry_work.go)
 	scheduleStDepositLateEntry(clientSession, deploymentKey, state.Epoch)
+	// the automatic make-up of a pool's lost share (st_makeup_work.go); its own
+	// chain, which cannot stop the steps below
+	scheduleStMakeup(clientSession, deploymentKey)
 
 	// Before the epoch's close and census: the users count is exact only at the
 	// boundary. It cannot stop the steps below.
