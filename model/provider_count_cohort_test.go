@@ -167,13 +167,16 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 			t.Fatalf("location count mismatch: expected=%d err=%v", wantLocation, err)
 		}
 		server.Redis(ctx, func(r server.RedisClient) {
-			m, err := r.SMIsMember(ctx, providerHardExclusionsKey, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember, providerHardExclusionsCheckedMember(cohortTestId(1)), providerHardExclusionsCheckedMember(cohortTestId(6)), providerHardExclusionsCheckedMember(cohortTestId(7))).Result()
-			if err != nil || !reflect.DeepEqual(m, []bool{false, true, true, false, false}) {
-				t.Fatal("publication falsely claimed complete or unrelated coverage")
-			}
-			ttl, err := r.TTL(ctx, providerHardExclusionsKey).Result()
-			if err != nil || ttl <= 0 || ttl > time.Hour {
-				t.Fatal("publication TTL changed")
+			for i, want := range map[int]bool{1: true, 6: false, 7: false} {
+				key := providerHardExclusionsShardKeys[providerSetShard(cohortTestId(i), providerHardExclusionsShardCount)]
+				m, err := r.SMIsMember(ctx, key.setKey, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember, providerHardExclusionsCheckedMember(cohortTestId(i))).Result()
+				if err != nil || !reflect.DeepEqual(m, []bool{false, true, want}) {
+					t.Fatal("publication falsely claimed complete or unrelated coverage")
+				}
+				ttl, err := r.TTL(ctx, key.setKey).Result()
+				if err != nil || ttl <= 0 || ttl > time.Hour {
+					t.Fatal("publication TTL changed")
+				}
 			}
 		})
 		t.Log("cohort control: dashboard/location parity; public-only publication; atomic version/coverage/TTL")
@@ -345,17 +348,21 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		if err != nil || len(got) != 2 || !got[known] || !got[outside] || got[allowed] {
 			t.Fatal("uncovered historical failure was treated as absent/allowed")
 		}
-		// Exercise the v2 reader's exact decision boundary against the new
-		// publication: no completeness marker means read all requested ids.
-		var oldComplete bool
+		// The new publication claims no complete coverage in any shard: no
+		// completeness marker means read all requested ids. The single key
+		// is no longer written.
 		server.Redis(ctx, func(r server.RedisClient) {
-			members, err := r.SMIsMember(ctx, providerHardExclusionsKey, "ready:v2", known.String(), outside.String()).Result()
-			server.Raise(err)
-			oldComplete = members[0]
+			for _, key := range providerHardExclusionsShardKeys {
+				complete, err := r.SIsMember(ctx, key.setKey, "ready:v2").Result()
+				server.Raise(err)
+				if complete {
+					t.Fatal("new cohort claimed complete coverage")
+				}
+			}
+			if count, err := r.Exists(ctx, providerHardExclusionsKey).Result(); err != nil || count != 0 {
+				t.Fatal("the publication wrote the single key")
+			}
 		})
-		if oldComplete {
-			t.Fatal("new cohort claimed complete coverage to a rolling old reader")
-		}
 		got, err = readProviderHardExclusions(ctx, []server.Id{known, outside})
 		if err != nil || len(got) != 1 || !got[outside] {
 			t.Fatal("old reader fallback lost the failure outside the new cohort")
@@ -415,8 +422,8 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		if err := publishProviderHardExclusions(ctx, []server.Id{known}, f, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		// Each key's publication is one ordered transaction, the single key's
-		// and each changed shard's. Until the publication returns, this process's
+		// Each changed shard's publication is one ordered transaction. Until
+		// the publication returns, this process's
 		// copy answers the old generation for every candidate, read once and
 		// held by a clock that does not move; after it, the new one.
 		snapshotNow := providerHardExclusionsSnapshot.now
@@ -436,14 +443,13 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		if err := publishProviderHardExclusions(ctx, []server.Id{allowed}, providerCountFilter{arinRisk: map[server.Id]bool{allowed: true}}, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		// the single key, and each shard whose members changed: those of
-		// known and allowed
+		// each shard whose members changed: those of known and allowed
 		changedShards := map[int]bool{
 			providerSetShard(known, providerHardExclusionsShardCount):   true,
 			providerSetShard(allowed, providerHardExclusionsShardCount): true,
 		}
-		if hook.transactions != 1+len(changedShards) {
-			t.Fatalf("publication crossed %d transaction boundaries, want %d", hook.transactions, 1+len(changedShards))
+		if hook.transactions != len(changedShards) {
+			t.Fatalf("publication crossed %d transaction boundaries, want %d", hook.transactions, len(changedShards))
 		}
 		got, err = getProviderHardExclusions(ctx, []server.Id{known, allowed})
 		if err != nil || len(got) != 1 || !got[allowed] {

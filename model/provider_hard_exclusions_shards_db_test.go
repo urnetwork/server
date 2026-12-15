@@ -88,7 +88,14 @@ func TestProviderHardExclusionsUnpublishedShardReadsTheSingleKey(t *testing.T) {
 			for _, key := range providerHardExclusionsShardKeys {
 				server.Raise(r.Del(ctx, key.setKey, key.generationKey).Err())
 			}
-			server.Raise(r.SAdd(ctx, providerHardExclusionsKey, late.String()).Err())
+			members := []any{providerHardExclusionsCohortReadyMember, late.String()}
+			for _, clientId := range clientIds {
+				members = append(members, providerHardExclusionsCheckedMember(clientId))
+				if excluded[clientId] {
+					members = append(members, clientId.String())
+				}
+			}
+			server.Raise(r.SAdd(ctx, providerHardExclusionsKey, members...).Err())
 		})
 		providerHardExclusionsSnapshot.invalidate()
 		got, err := getProviderHardExclusions(ctx, clientIds)
