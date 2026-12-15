@@ -77,7 +77,10 @@ type fakeSolanaRpc struct {
 	blockTime    int64
 	genesis      string
 	err          error
-	calls        map[string]int
+	// the error a getSignaturesForAddress of an address answers, as the RPC
+	// refuses an address that is not a public key
+	addressErrs map[string]error
+	calls       map[string]int
 }
 
 func newFakeSolanaRpc(t testing.TB) *fakeSolanaRpc {
@@ -109,6 +112,9 @@ func (self *fakeSolanaRpc) call(ctx context.Context, method string, params any, 
 		address, _ := args[0].(string)
 		options, _ := args[1].(map[string]any)
 		connect.AssertEqual(self.t, options["commitment"], "finalized")
+		if err, ok := self.addressErrs[address]; ok {
+			return err
+		}
 		fixture, ok := self.signatures[address]
 		if !ok {
 			return self.answer([]any{}, result)
@@ -672,13 +678,16 @@ func TestSolanaChainLegDecisions(t *testing.T) {
 	connect.AssertEqual(t, complete, false)
 	connect.AssertEqual(t, len(budget.credits), 0)
 
-	// the RPC failing fails the leg
+	// the RPC failing for every read fails the leg: each read before the
+	// last allowed in a row is its own error event
 	down := newSolanaChainLegTest(t)
 	down.intent()
+	down.references = append(down.references, solanaSyntheticReference("chain-down-1"), solanaSyntheticReference("chain-down-2"))
 	down.rpc.err = errors.New("getSignaturesForAddress: http status 503")
 	complete, err = reconcileSolanaChainReferences(solanaChainLegTestRun(false))
 	connect.AssertEqual(t, err != nil, true)
 	connect.AssertEqual(t, complete, false)
+	connect.AssertEqual(t, len(down.events), solanaChainLegMaxConsecutiveFailures-1)
 
 	// no Helius key: nothing to read, complete
 	off := newSolanaChainLegTest(t)
@@ -814,4 +823,55 @@ func TestSolanaChainLegRetriesAReferenceReadThatFailedOnce(t *testing.T) {
 	connect.AssertEqual(t, run.storeDetails[model.SubscriptionMarketSolana]["retries"], 1)
 	// the reference's read and its retry, and each transaction's read
 	connect.AssertEqual(t, run.budget, DefaultPaymentReconcileSettings().LegApiBudget-2-bridge.requestCount("getTransaction"))
+}
+
+// An open intent's reference no wallet can carry (here empty, and malformed,
+// as rows stored before the routes refused them) is not read: the RPC refuses
+// it ("String is the wrong size"), which used to end the leg on every run
+// before it read the references after it. The valid reference after them is
+// still read and its lost delivery credited.
+func TestSolanaChainLegSkipsAReferenceNoWalletCanCarry(t *testing.T) {
+	test := newSolanaChainLegTest(t)
+	test.intent()
+	test.rpc.addressErrs = map[string]error{
+		"":             errors.New("rpc error -32602: Invalid param: String is the wrong size"),
+		"not-a-key":    errors.New("rpc error -32602: Invalid param: Invalid"),
+		solanaUsdcMint: errors.New("synthetic: a well-known account is never read"),
+	}
+	test.references = append([]string{"", "not-a-key", solanaUsdcMint}, test.references...)
+
+	run := solanaChainLegTestRun(false)
+	complete, err := reconcileSolanaChainReferences(run)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, complete, true)
+	connect.AssertEqual(t, test.credits, []string{fmt.Sprintf("%s %s %.3f", solanaFixtureUsdcReference, solanaFixtureUsdcSignature, solanaFixtureUsdcAmount)})
+	connect.AssertEqual(t, test.rpc.calls["getSignaturesForAddress"], 1)
+	connect.AssertEqual(t, run.storeDetails[model.SubscriptionMarketSolana]["chain_references_skipped"], 3)
+	connect.AssertEqual(t, run.storeResult(model.SubscriptionMarketSolana).Errors, 0)
+}
+
+// A reference whose read fails alone is its own error event: the leg goes on
+// and credits the lost delivery of the reference after it.
+func TestSolanaChainLegGoesOnPastAReferenceReadThatFails(t *testing.T) {
+	test := newSolanaChainLegTest(t)
+	test.intent()
+	failing := solanaSyntheticReference("chain-read-fails")
+	test.rpc.addressErrs = map[string]error{
+		failing: errors.New("rpc error -32603: synthetic internal error"),
+	}
+	test.references = append([]string{failing}, test.references...)
+
+	run := solanaChainLegTestRun(false)
+	complete, err := reconcileSolanaChainReferences(run)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, complete, true)
+	connect.AssertEqual(t, test.credits, []string{fmt.Sprintf("%s %s %.3f", solanaFixtureUsdcReference, solanaFixtureUsdcSignature, solanaFixtureUsdcAmount)})
+	errorEvents := 0
+	for _, event := range test.events {
+		if event.Action == model.PaymentReconcileActionError {
+			errorEvents += 1
+			connect.AssertEqual(t, event.Evidence, failing)
+		}
+	}
+	connect.AssertEqual(t, errorEvents, 1)
 }
