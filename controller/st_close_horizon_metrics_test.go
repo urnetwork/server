@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -111,7 +112,7 @@ func TestStCloseHorizonReport(t *testing.T) {
 
 	// no policy, no coordinator reader: nothing to report, and no error
 	report, err = stCloseHorizonReadFrom(now, &stCloseHorizonSources{gasPolicy: func() *server.StOperatorGasPolicy { return nil }})
-	if err != nil || len(report.until) != 0 || len(report.remaining) != 0 || len(report.epochs) != 0 {
+	if err != nil || len(report.until) != 0 || len(report.remaining) != 0 || len(report.epochs) != 0 || len(report.runway) != 0 {
 		t.Fatalf("%+v %v", report, err)
 	}
 }
@@ -132,6 +133,7 @@ func TestStCloseHorizonCollector(t *testing.T) {
 		until:      map[string]time.Time{StCloseHorizonOperatorGasPolicy: time.Unix(1_822_953_600, 0)},
 		remaining:  map[string]float64{StCloseHorizonOperatorGasLifetimeLiability: 0.8, StCloseHorizonOperatorGasLifetimeAttempts: 0.75},
 		epochs:     map[string]float64{StCloseHorizonCampaignDepositCap: 51},
+		runway:     map[string]float64{StCloseRunwayFunderUsdc: 4.25, StCloseRunwayRootSignerTao: math.Inf(1)},
 	})
 	want := []string{
 		"urnetwork_st_close_horizon_remaining_epochs{authority=campaign_deposit_cap,} 51",
@@ -139,19 +141,37 @@ func TestStCloseHorizonCollector(t *testing.T) {
 		"urnetwork_st_close_horizon_remaining_ratio{authority=operator_gas_lifetime_liability,} 0.8",
 		"urnetwork_st_close_horizon_sample_timestamp_seconds{} 1.797e+09",
 		"urnetwork_st_close_horizon_timestamp_seconds{authority=operator_gas_policy,} 1.8229536e+09",
+		"urnetwork_st_close_runway_epochs{wallet=funder_usdc,} 4.25",
+		"urnetwork_st_close_runway_epochs{wallet=root_signer_tao,} +Inf",
 	}
 	if got := stCloseHorizonTestGather(t, registry, ""); !slices.Equal(got, want) {
 		t.Errorf("served\n  %q\nwant\n  %q", got, want)
 	}
-	if !collector.begin(at) || collector.begin(at.Add(stCloseHorizonReportInterval-time.Second)) || !collector.begin(at.Add(stCloseHorizonReportInterval)) {
+	begin := func(at time.Time) bool {
+		done, ok := collector.begin(at)
+		if ok {
+			collector.end(done)
+		}
+		return ok
+	}
+	if !begin(at) || begin(at.Add(stCloseHorizonReportInterval-time.Second)) || !begin(at.Add(stCloseHorizonReportInterval)) {
 		t.Error("reports are not spaced by stCloseHorizonReportInterval")
+	}
+	// while a report reads, no other starts, even when one is due
+	done, ok := collector.begin(at.Add(2 * stCloseHorizonReportInterval))
+	if !ok || begin(at.Add(3*stCloseHorizonReportInterval)) {
+		t.Fatal("a second report started while one was reading")
+	}
+	collector.end(done)
+	if !begin(at.Add(3 * stCloseHorizonReportInterval)) {
+		t.Error("no report started after the reading one ended")
 	}
 }
 
 // The root cause: the operator gas policy that every deposit, v2 close, commit
 // and finalize signs under expires and spends its lifetime caps, and nothing
 // reported either, so the close would stop the day it lapsed with no warning
-// (factury sn25/EPOCH-CLOSE-AUTONOMY.md). A sync turn's step report call now also
+// (sn EPOCH-CLOSE-AUTONOMY.md). A sync turn's step report call now also
 // serves when the policy lapses and what its lifetime caps have left, read from
 // st.yml and the gas journal.
 func TestStCloseHorizonMetricsReadTheSettlement(t *testing.T) {
@@ -166,6 +186,8 @@ func TestStCloseHorizonMetricsReadTheSettlement(t *testing.T) {
 		Testing_ResetStPublishStepReports()
 		Testing_ResetStCloseHorizonReports()
 		StPublishStepMetrics(f.ctx, state)
+		// the report reads beside the turn
+		Testing_WaitStCloseHorizonReport()
 		want := []string{
 			"urnetwork_st_close_horizon_remaining_ratio{authority=operator_gas_lifetime_attempts,} 1",
 			"urnetwork_st_close_horizon_remaining_ratio{authority=operator_gas_lifetime_liability,} 1",

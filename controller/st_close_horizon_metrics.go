@@ -1,10 +1,10 @@
 package controller
 
 // st_close_horizon_metrics.go — how long each standing authority the settlement
-// close depends on still holds, so that each one pages weeks before it lapses,
-// with no configuration (factury sn25/EPOCH-CLOSE-AUTONOMY.md; owner rule
-// 2026-12-15: every epoch closes itself, with no deploy, configuration or vault
-// change per epoch).
+// close depends on still holds, and how long each wallet it spends from still
+// pays, so that each one warns and pages weeks before it lapses, with no
+// configuration (sn EPOCH-CLOSE-AUTONOMY.md; owner rule 2026-12-15: every epoch
+// closes itself, with no deploy, configuration or vault change per epoch).
 //
 // Each authority below is renewed by a person every so many epochs, and when it
 // lapses the close stops with no other warning:
@@ -20,10 +20,17 @@ package controller
 // The report reads the policy from st.yml, what its lifetime caps have charged
 // from the gas journal, and the caps from the coordinator at a finalized block.
 // It serves when the policy lapses, the unspent fraction of each lifetime cap,
-// and how many more epochs the campaign cap covers at the epoch cap in force. An
-// authority that cannot be read this time is left out of the report and logged
-// at Error; the others are still served. Authority names only: no address, key
-// or hash in a label.
+// and how many more epochs the campaign cap covers at the epoch cap in force. It
+// also serves each spending wallet's runway (st_close_runway.go). An authority
+// or wallet that cannot be read this time is left out of the report and logged
+// at Error; the others are still served. Authority and wallet names only: no
+// address, key or hash in a label.
+//
+// The report runs beside the sync turn, never in it: the turn only starts it,
+// and it reads on its own context, bounded by stCloseHorizonReadTimeout, at most
+// one at a time in a process. A read that hangs, fails or panics therefore
+// cannot delay or stop the turn that schedules the close, the commit and the
+// deposit.
 
 import (
 	"context"
@@ -33,6 +40,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/ethclient"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
@@ -53,8 +63,13 @@ const (
 )
 
 // The horizons move by days, so a report every ten minutes is plenty, and it
-// costs one small journal sum and two coordinator reads.
+// costs a few small journal sums, a few chain reads and the funder's status.
 const stCloseHorizonReportInterval = 10 * time.Minute
+
+// How long one report may read. Each chain read is bounded on its own as well.
+// A report that runs out of time serves what it read; the next one is due on
+// the interval as usual.
+var stCloseHorizonReadTimeout = 3 * time.Minute
 
 var (
 	stCloseHorizonUntilDesc = prometheus.NewDesc(
@@ -75,9 +90,15 @@ var (
 		[]string{"authority"},
 		nil,
 	)
+	stCloseRunwayEpochsDesc = prometheus.NewDesc(
+		"urnetwork_st_close_runway_epochs",
+		"How many more epochs a wallet the settlement close spends from can pay for at the current burn, by wallet: funder_usdc, the funder's USDC (at the newest swap's TAO price and the pool's alpha price now) with the alpha its wallet holds, in deposits at the coordinator's epoch deposit cap; funder_sol, the funder's SOL in conversions, none of which starts below conversion.min_sol; root_signer_tao and deposit_signer_tao, each signer's TAO against the gas its transactions charged over the trailing 4 epochs (+Inf when they charged none). When one runs dry the deposit is refused or the signer signs nothing until the owner refills it.",
+		[]string{"wallet"},
+		nil,
+	)
 	stCloseHorizonSampleDesc = prometheus.NewDesc(
 		"urnetwork_st_close_horizon_sample_timestamp_seconds",
-		"When this process last reported the close horizons. Each process serves its last report, so readers take the newest sample's series; a process that has not reported has none.",
+		"When this process last reported the close horizons and runways. Each process serves its last report, so readers take the newest sample's series; a process that has not reported has none.",
 		nil,
 		nil,
 	)
@@ -91,6 +112,8 @@ type stCloseHorizonSources struct {
 	gasUsed func(policy *server.StOperatorGasPolicy) (*big.Int, uint64, error)
 	// the coordinator's campaign reserve, campaign cap and epoch cap in force
 	campaign func() (reserved *big.Int, campaignCap *big.Int, epochCap *big.Int, err error)
+	// the wallets the close spends from (st_close_runway.go); nil for none
+	runway *stCloseRunwaySources
 }
 
 type stCloseHorizonReport struct {
@@ -98,26 +121,57 @@ type stCloseHorizonReport struct {
 	until      map[string]time.Time
 	remaining  map[string]float64
 	epochs     map[string]float64
+	// epochs of runway, by wallet
+	runway map[string]float64
 }
 
-// Reads a report at now. Each authority is read on its own: one that fails is
-// left out and its error returned with the rest of the report.
+// Runs one part of a report with a panic in it as its error, so that a reader
+// that panics leaves only its own series out.
+func stCloseHorizonContain(read func() error) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("panic: %v", recovered)
+		}
+	}()
+	return read()
+}
+
+// Reads a report at now. Each authority and wallet is read on its own: one that
+// fails or panics is left out and its error returned with the rest of the report.
 func stCloseHorizonReadFrom(now time.Time, sources *stCloseHorizonSources) (*stCloseHorizonReport, error) {
-	report := &stCloseHorizonReport{sampleTime: now, until: map[string]time.Time{}, remaining: map[string]float64{}, epochs: map[string]float64{}}
+	report := &stCloseHorizonReport{sampleTime: now, until: map[string]time.Time{}, remaining: map[string]float64{}, epochs: map[string]float64{}, runway: map[string]float64{}}
 	var errs []error
-	if policy := sources.gasPolicy(); policy != nil {
-		report.until[StCloseHorizonOperatorGasPolicy] = time.Unix(policy.ValidUntil, 0).UTC()
-		if err := stCloseHorizonGasLifetime(report, policy, sources.gasUsed); err != nil {
+	if sources.gasPolicy != nil {
+		if err := stCloseHorizonContain(func() error {
+			policy := sources.gasPolicy()
+			if policy == nil {
+				return nil
+			}
+			report.until[StCloseHorizonOperatorGasPolicy] = time.Unix(policy.ValidUntil, 0).UTC()
+			return stCloseHorizonGasLifetime(report, policy, sources.gasUsed)
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("operator gas lifetime: %w", err))
 		}
 	}
+	var epochCapRao *big.Int
 	if sources.campaign != nil {
-		reserved, campaignCap, epochCap, err := sources.campaign()
-		if err == nil {
-			err = stCloseHorizonCampaign(report, reserved, campaignCap, epochCap)
-		}
-		if err != nil {
+		if err := stCloseHorizonContain(func() error {
+			reserved, campaignCap, epochCap, err := sources.campaign()
+			if err != nil {
+				return err
+			}
+			if err := stCloseHorizonCampaign(report, reserved, campaignCap, epochCap); err != nil {
+				return err
+			}
+			epochCapRao = epochCap
+			return nil
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("campaign deposit cap: %w", err))
+		}
+	}
+	if sources.runway != nil {
+		if err := stCloseRunwayRead(report, now, sources.runway, epochCapRao); err != nil {
+			errs = append(errs, fmt.Errorf("runway: %w", err))
 		}
 	}
 	return report, errors.Join(errs...)
@@ -162,8 +216,8 @@ func stCloseHorizonCampaign(report *stCloseHorizonReport, reserved *big.Int, cam
 }
 
 // The report's sources on this process's settlement: st.yml's policy, the gas
-// journal, and the coordinator at a finalized block for the epoch the sync
-// turn's clock is in.
+// journal, the coordinator at a finalized block for the epoch the sync turn's
+// clock is in, and the wallets the close spends from.
 func stCloseHorizonSourcesFor(ctx context.Context, cfg *StConfig, state *StEpochState) *stCloseHorizonSources {
 	sources := &stCloseHorizonSources{
 		gasPolicy: func() *server.StOperatorGasPolicy {
@@ -186,6 +240,87 @@ func stCloseHorizonSourcesFor(ctx context.Context, cfg *StConfig, state *StEpoch
 			}
 			return reserved, policy.CampaignDepositCapRao, policy.EpochDepositCapRao, nil
 		}
+		sources.runway = stCloseRunwaySourcesFor(ctx, client, cfg, state)
+	}
+	return sources
+}
+
+// The wallets' sources: the funder's status and its recorded swaps and bridge
+// sends, the pool's alpha price, and each signer's balance and gas journal.
+func stCloseRunwaySourcesFor(ctx context.Context, client *CoreStClient, cfg *StConfig, state *StEpochState) *stCloseRunwaySources {
+	blockSeconds := cfg.BlockSeconds
+	if blockSeconds <= 0 {
+		blockSeconds = stDefaultBlockSeconds
+	}
+	sources := &stCloseRunwaySources{
+		epochDuration: time.Duration(state.TEpochBlocks) * time.Duration(blockSeconds) * time.Second,
+		balanceWei: func(address common.Address) (*big.Int, error) {
+			var balance *big.Int
+			err := client.eachRpc(ctx, func(ctx context.Context, rpc *ethclient.Client) error {
+				callCtx, cancel := context.WithTimeout(ctx, stCallTimeout)
+				defer cancel()
+				value, err := rpc.BalanceAt(callCtx, address, nil)
+				if err != nil {
+					return err
+				}
+				balance = value
+				return nil
+			})
+			return balance, err
+		},
+		chargedSinceWei: func(address common.Address, since time.Time) (*big.Int, error) {
+			return model.StSignerGasChargedSince(ctx, cfg.ChainId, address.Hex(), since)
+		},
+	}
+	if cfg.RootKey != nil {
+		sources.signers = append(sources.signers, stCloseRunwaySigner{wallet: StCloseRunwayRootSignerTao, address: crypto.PubkeyToAddress(cfg.RootKey.PublicKey)})
+	}
+	if cfg.DepositKey != nil {
+		sources.signers = append(sources.signers, stCloseRunwaySigner{wallet: StCloseRunwayDepositSignerTao, address: crypto.PubkeyToAddress(cfg.DepositKey.PublicKey)})
+	}
+	// A deployment with no demand.yml has no funder; one whose demand.yml could
+	// not be read is reported as an error.
+	if wallets, err := stDemandConfig(); err != nil || wallets != nil {
+		deploymentKey := cfg.DeploymentKey()
+		sources.funder = func() (*stCloseRunwayFunder, error) {
+			wallets, err := stDemandConfig()
+			if err != nil || wallets == nil {
+				return nil, err
+			}
+			funder, err := client.demandFunder()
+			if err != nil || funder == nil {
+				return nil, err
+			}
+			status, err := funder.Status(ctx)
+			if err != nil {
+				return nil, err
+			}
+			alpha, ok := new(big.Int).SetString(status.AlphaRao, 10)
+			if !ok {
+				return nil, errors.New("the alpha wallet's holding does not parse")
+			}
+			return &stCloseRunwayFunder{
+				usdcMicro: status.USDCMicro, lamports: status.Lamports, alphaRao: alpha,
+				minSolLamports: wallets.Conversion.MinSOLLamports, maxBridgeFeeLamports: wallets.Conversion.MaxBridgeFeeLamports,
+			}, nil
+		}
+		sources.lastSwap = func() (*model.StDemandSwapPrice, error) {
+			return model.GetStDemandLastSwap(ctx, deploymentKey), nil
+		}
+		sources.alphaPriceWei = func() (*big.Int, error) {
+			call := make([]byte, 36)
+			copy(call[:4], snClaimRelayGetAlphaPriceSelector)
+			new(big.Int).SetUint64(cfg.Netuid).FillBytes(call[4:])
+			return stViewAt(client, ctx, snClaimRelayAlphaPrecompile, call, func(word []byte) (*big.Int, error) {
+				if len(word) != 32 {
+					return nil, fmt.Errorf("getAlphaPrice returned %d bytes", len(word))
+				}
+				return new(big.Int).SetBytes(word), nil
+			})
+		}
+		sources.bridgeSpends = func() ([]uint64, error) {
+			return model.GetStDemandBridgeSpends(ctx, deploymentKey, stCloseRunwayBridgeSamples), nil
+		}
 	}
 	return sources
 }
@@ -195,47 +330,89 @@ type stCloseHorizonCollector struct {
 	stateLock  sync.Mutex
 	report     *stCloseHorizonReport
 	reportTime time.Time
+	// a report is reading
+	reading bool
+	// closed when the reading report ends; nil while none reads
+	done chan struct{}
 }
 
 var stCloseHorizonReports = &stCloseHorizonCollector{}
+
+// The sources a report reads; tests replace it.
+var stCloseHorizonSourcesOf = stCloseHorizonSourcesFor
 
 func init() {
 	prometheus.MustRegister(stCloseHorizonReports)
 }
 
-// Reports the close horizons on a sync turn, at most every
-// stCloseHorizonReportInterval in this process. It never stops the turn: what
-// fails is logged at Error, and the rest is served.
+// Starts a report of the close horizons on a sync turn, at most every
+// stCloseHorizonReportInterval in this process and never while the last one is
+// still reading, and returns at once. The report reads on its own context,
+// cut at stCloseHorizonReadTimeout, which keeps ctx's values but not its
+// cancellation or deadline: the turn never waits for it, and it never takes
+// the turn's time. What fails is logged at Error, and the rest is served.
 func stCloseHorizonMetrics(ctx context.Context, cfg *StConfig, state *StEpochState, now time.Time) {
-	if cfg == nil || !cfg.Enabled || state == nil || !stCloseHorizonReports.begin(now) {
+	if cfg == nil || !cfg.Enabled || state == nil {
 		return
 	}
-	server.HandleError(func() {
-		report, err := stCloseHorizonReadFrom(now, stCloseHorizonSourcesFor(ctx, cfg, state))
-		if err != nil {
-			glog.Errorf("[st]close horizons were not all reported: %s\n", stScrubEndpoints(err.Error()))
-		}
-		stCloseHorizonReports.set(report)
-	})
+	done, ok := stCloseHorizonReports.begin(now)
+	if !ok {
+		return
+	}
+	turnState := *state
+	go func() {
+		defer stCloseHorizonReports.end(done)
+		server.HandleError(func() {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stCloseHorizonReadTimeout)
+			defer cancel()
+			report, err := stCloseHorizonReadFrom(now, stCloseHorizonSourcesOf(readCtx, cfg, &turnState))
+			if err != nil {
+				glog.Errorf("[st]close horizons were not all reported: %s\n", stScrubEndpoints(err.Error()))
+			}
+			stCloseHorizonReports.set(report)
+		})
+	}()
 }
 
-// Testing_ResetStCloseHorizonReports forgets this process's last report, so the
-// next sync turn reports at once.
+// Testing_ResetStCloseHorizonReports waits for a report that is reading, then
+// forgets this process's last report, so the next sync turn reports at once.
 func Testing_ResetStCloseHorizonReports() {
+	Testing_WaitStCloseHorizonReport()
 	stCloseHorizonReports.stateLock.Lock()
 	defer stCloseHorizonReports.stateLock.Unlock()
 	stCloseHorizonReports.report, stCloseHorizonReports.reportTime = nil, time.Time{}
 }
 
-// Reports whether a report is due at now, and if so takes it.
-func (self *stCloseHorizonCollector) begin(now time.Time) bool {
+// Testing_WaitStCloseHorizonReport waits until no report is reading.
+func Testing_WaitStCloseHorizonReport() {
+	stCloseHorizonReports.stateLock.Lock()
+	done := stCloseHorizonReports.done
+	stCloseHorizonReports.stateLock.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+// Reports whether a report is due at now and none is reading, and if so takes
+// it, with the channel its end closes.
+func (self *stCloseHorizonCollector) begin(now time.Time) (chan struct{}, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if !self.reportTime.IsZero() && now.Sub(self.reportTime) < stCloseHorizonReportInterval {
-		return false
+	if self.reading || !self.reportTime.IsZero() && now.Sub(self.reportTime) < stCloseHorizonReportInterval {
+		return nil, false
 	}
-	self.reportTime = now
-	return true
+	self.reportTime, self.reading, self.done = now, true, make(chan struct{})
+	return self.done, true
+}
+
+// Ends the reading report.
+func (self *stCloseHorizonCollector) end(done chan struct{}) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.done == done {
+		self.reading, self.done = false, nil
+	}
+	close(done)
 }
 
 func (self *stCloseHorizonCollector) set(report *stCloseHorizonReport) {
@@ -248,6 +425,7 @@ func (self *stCloseHorizonCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stCloseHorizonUntilDesc
 	descs <- stCloseHorizonRemainingDesc
 	descs <- stCloseHorizonEpochsDesc
+	descs <- stCloseRunwayEpochsDesc
 	descs <- stCloseHorizonSampleDesc
 }
 
@@ -266,6 +444,9 @@ func (self *stCloseHorizonCollector) Collect(metrics chan<- prometheus.Metric) {
 	}
 	for authority, epochs := range report.epochs {
 		metrics <- prometheus.MustNewConstMetric(stCloseHorizonEpochsDesc, prometheus.GaugeValue, epochs, authority)
+	}
+	for wallet, epochs := range report.runway {
+		metrics <- prometheus.MustNewConstMetric(stCloseRunwayEpochsDesc, prometheus.GaugeValue, epochs, wallet)
 	}
 	metrics <- prometheus.MustNewConstMetric(stCloseHorizonSampleDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.sampleTime))
 }
