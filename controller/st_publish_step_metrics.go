@@ -96,6 +96,36 @@ var (
 		[]string{"epoch", "step", "outcome"},
 		nil,
 	)
+	stShadowCloseOutcomeDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_outcome_timestamp_seconds",
+		"When the current epoch's latest scheduled shadow close of an offset before its boundary (B-72h, B-24h, B-4h) concluded, by outcome: pass, fail (a failing check, a build past 60 minutes, or a run that kept stopping), or skip. From st_publish, so every task worker reports the same.",
+		[]string{"epoch", "offset", "outcome"},
+		nil,
+	)
+	stShadowCloseFailingSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_failing_since_timestamp_seconds",
+		"While the current epoch's latest concluded scheduled shadow close failed: when it concluded, by its offset. A defect the epoch step would hit in the commit window; it clears when a later run passes.",
+		[]string{"epoch", "offset"},
+		nil,
+	)
+	stShadowCloseOverdueSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_overdue_since_timestamp_seconds",
+		"When an offset's scheduled shadow close of the current epoch became due, while 30 minutes later no run of it is recorded and the next offset is not due yet.",
+		[]string{"epoch", "offset"},
+		nil,
+	)
+	stUsageStatementMissingSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_usage_statement_missing_since_timestamp_seconds",
+		"When a v2 epoch's root commit confirmed, while 45 minutes later its usage statement is still not recorded: the next epoch's priced deposit is sized from it, validators audit the deposit against it, and the site's price watcher waits for it at /sn/evidence/history (kind epoch-usage-v2) before publishing the next entry.",
+		[]string{"epoch"},
+		nil,
+	)
+	stQuarantineDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_quarantine_timestamp_seconds",
+		"When an epoch's root quarantined provider rows past its commit window's midpoint (a v2quarantine st_publish row): each row whose boundary binding answers failed a row-level invariant took the validators' semantics. The row's error names the count, the first rows and the ledger object that lists them all.",
+		[]string{"epoch"},
+		nil,
+	)
 	stPublishStepUnrecordedSinceDesc = prometheus.NewDesc(
 		"urnetwork_st_publish_epoch_unrecorded_since_timestamp_seconds",
 		"The current epoch's start, while st_publish holds no row of the epoch.",
@@ -166,9 +196,31 @@ type stPublishStepReport struct {
 	sampleTime time.Time
 	steps      []*stPublishStepState
 	// the current epoch and its start, while st_publish holds no row of it
+	// other than a scheduled shadow close's
 	unrecordedEpoch uint64
 	unrecordedSince time.Time
+	// the current epoch's scheduled shadow closes (st_ledger_v2_shadow_schedule.go)
+	shadows []*stShadowCloseState
+	// the epochs whose root commit confirmed stUsageStatementGrace or more
+	// before the report with no usage statement recorded, and when it confirmed
+	statementsMissing []*stUsageStatementMissing
+	// the epochs whose root quarantined rows, and when it was recorded
+	// (st_ledger_v2_quarantine.go)
+	quarantines map[uint64]time.Time
 }
+
+// A v2 epoch whose root is committed and whose usage statement is not recorded.
+type stUsageStatementMissing struct {
+	epoch     uint64
+	committed time.Time
+}
+
+// How long after its root's commit confirms an epoch's usage statement may
+// take before it is reported missing. The statement step runs on the sync turn
+// after the mirror applies the commit, a minute or two at the finalized head,
+// reads the root's provider chunks and publishes one small object; its task is
+// bound at 30 minutes, and a failed read retries 15 seconds later.
+const stUsageStatementGrace = 45 * time.Minute
 
 // Reports the epochs at now; current is the epoch the chain is in, and
 // challenge the time from a v2 commit to the end of its challenge window.
@@ -177,11 +229,25 @@ func stPublishStepReportAt(now time.Time, current uint64, epochs []*stPublishSte
 	report := &stPublishStepReport{sampleTime: now}
 	for _, epoch := range epochs {
 		kindPublishes := map[string][]*model.StPublish{}
+		recorded := 0
 		for _, publish := range epoch.publishes {
 			kindPublishes[publish.Kind] = append(kindPublishes[publish.Kind], publish)
+			// a scheduled shadow close is not a step of the epoch
+			if !StLedgerV2ShadowCloseKind(publish.Kind) {
+				recorded++
+			}
 		}
-		if epoch.epoch == current && len(epoch.publishes) == 0 {
+		if epoch.epoch == current && recorded == 0 {
 			report.unrecordedEpoch, report.unrecordedSince = epoch.epoch, epoch.start
+		}
+		if epoch.epoch == current {
+			report.shadows = stShadowCloseStatesAt(now, epoch.epoch, epoch.end, epoch.publishes)
+		}
+		if quarantine := stLedgerV2QuarantineRow(epoch.publishes); quarantine != nil {
+			if report.quarantines == nil {
+				report.quarantines = map[uint64]time.Time{}
+			}
+			report.quarantines[epoch.epoch] = quarantine.UpdateTime
 		}
 		states := stPublishStepDeposit(now, epoch, kindPublishes)
 		states = append(states, stPublishStepCloseAndCommit(now, epoch, kindPublishes)...)
@@ -415,6 +481,8 @@ type stPublishStepSources struct {
 	v2Window func(epoch uint64) (uint64, uint64, error)
 	// the epoch's st_publish rows, oldest first
 	publishes func(epoch uint64) []*model.StPublish
+	// reports whether the epoch's usage statement is recorded; nil reads none
+	statementRecorded func(epoch uint64) (bool, error)
 }
 
 // Reads a report at now from the settlement: whether v2 settles each epoch
@@ -435,6 +503,10 @@ func stPublishStepRead(ctx context.Context, cfg *StConfig, state *StEpochState, 
 		},
 		publishes: func(epoch uint64) []*model.StPublish {
 			return model.GetStPublishes(ctx, cfg.DeploymentKey(), epoch)
+		},
+		statementRecorded: func(epoch uint64) (bool, error) {
+			record, err := stDemandReadEpochUsage(ctx, cfg, epoch)
+			return record != nil && 0 < len(record.Statement), err
 		},
 	}
 	return stPublishStepReadFrom(state, stLedgerV2BlockSeconds(cfg), now, sources)
@@ -469,7 +541,30 @@ func stPublishStepReadFrom(state *StEpochState, blockSeconds int64, now time.Tim
 		epoch.publishes = sources.publishes(epoch.epoch)
 	}
 	challenge := time.Duration(stLedgerV2ChallengeBlocks*blockSeconds) * time.Second
-	return stPublishStepReportAt(now, current, epochs, challenge), nil
+	report := stPublishStepReportAt(now, current, epochs, challenge)
+	// a root committed with no usage statement recorded after the grace
+	if sources.statementRecorded != nil {
+		for _, epoch := range epochs {
+			commits := []*model.StPublish{}
+			for _, publish := range epoch.publishes {
+				if publish.Kind == model.StPublishKindV2Commit {
+					commits = append(commits, publish)
+				}
+			}
+			commit := stPublishStepConcluded(commits, model.StPublishStatusConfirmed)
+			if !epoch.v2 || commit == nil || now.Before(commit.UpdateTime.Add(stUsageStatementGrace)) {
+				continue
+			}
+			recorded, err := sources.statementRecorded(epoch.epoch)
+			if err != nil {
+				return nil, err
+			}
+			if !recorded {
+				report.statementsMissing = append(report.statementsMissing, &stUsageStatementMissing{epoch: epoch.epoch, committed: commit.UpdateTime})
+			}
+		}
+	}
+	return report, nil
 }
 
 // Serves the latest report. A report replaces the last one whole and is never
@@ -488,14 +583,18 @@ func init() {
 }
 
 // StPublishStepMetrics reports the epoch steps on a sync turn's chain clock, at
-// most every stPublishStepReportInterval in this process. It never stops the
-// turn: a report that fails is logged at Error and leaves the last one.
+// most every stPublishStepReportInterval in this process, and the close
+// horizons at most every stCloseHorizonReportInterval. It never stops the turn:
+// a report that fails is logged at Error and leaves the last one.
 func StPublishStepMetrics(ctx context.Context, state *StEpochState) {
 	cfg := stConfig()
 	if cfg == nil || !cfg.Enabled || state == nil {
 		return
 	}
 	now := server.NowUtc()
+	// The standing authorities the close depends on, on their own interval
+	// (st_close_horizon_metrics.go).
+	stCloseHorizonMetrics(ctx, cfg, state, now)
 	if !stPublishStepReports.begin(now) {
 		return
 	}
@@ -540,6 +639,11 @@ func (self *stPublishStepCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stPublishStepOutcomeDesc
 	descs <- stPublishStepUnrecordedSinceDesc
 	descs <- stPublishStepSampleDesc
+	descs <- stShadowCloseOutcomeDesc
+	descs <- stShadowCloseFailingSinceDesc
+	descs <- stShadowCloseOverdueSinceDesc
+	descs <- stUsageStatementMissingSinceDesc
+	descs <- stQuarantineDesc
 }
 
 // A step reported twice keeps its first state: a repeated series would fail
@@ -572,4 +676,22 @@ func (self *stPublishStepCollector) Collect(metrics chan<- prometheus.Metric) {
 		metrics <- prometheus.MustNewConstMetric(stPublishStepUnrecordedSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.unrecordedSince), strconv.FormatUint(report.unrecordedEpoch, 10))
 	}
 	metrics <- prometheus.MustNewConstMetric(stPublishStepSampleDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.sampleTime))
+	for _, shadow := range report.shadows {
+		epoch := strconv.FormatUint(shadow.epoch, 10)
+		if shadow.outcome != "" {
+			metrics <- prometheus.MustNewConstMetric(stShadowCloseOutcomeDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.outcomeTime), epoch, shadow.offset, shadow.outcome)
+		}
+		if !shadow.overdueFrom.IsZero() {
+			metrics <- prometheus.MustNewConstMetric(stShadowCloseOverdueSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.overdueFrom), epoch, shadow.offset)
+		}
+	}
+	for epoch, recorded := range report.quarantines {
+		metrics <- prometheus.MustNewConstMetric(stQuarantineDesc, prometheus.GaugeValue, stLedgerV2Timestamp(recorded), strconv.FormatUint(epoch, 10))
+	}
+	for _, missing := range report.statementsMissing {
+		metrics <- prometheus.MustNewConstMetric(stUsageStatementMissingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(missing.committed), strconv.FormatUint(missing.epoch, 10))
+	}
+	if failing := stShadowCloseFailing(report.shadows); failing != nil {
+		metrics <- prometheus.MustNewConstMetric(stShadowCloseFailingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(failing.outcomeTime), strconv.FormatUint(failing.epoch, 10), failing.offset)
+	}
 }

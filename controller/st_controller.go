@@ -2349,6 +2349,9 @@ func (self *CoreStClient) stakeMoveGasFloor(to common.Address, calldata []byte, 
 		return stV1ClaimGasFloor
 	case bytes.HasPrefix(calldata, stLedgerV2AbsorbStakeSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.VaultV2:
 		return stLedgerV2StakeMoveGasFloor
+	case bytes.HasPrefix(calldata, stMakeupTopUpSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.SettlementV2:
+		// a make-up's topUp absorbs vault2's coldkey's stake (st_makeup.go)
+		return stLedgerV2StakeMoveGasFloor
 	case bytes.HasPrefix(calldata, stCtfRecycleSelector) && self.cfg.Ctf.CarryAddress != (common.Address{}) && to == self.cfg.Ctf.CarryAddress:
 		// the carry's recycle claims and makes two stake moves from its own
 		// coldkey, whose StakingHotkeys list third parties can lengthen
@@ -2788,6 +2791,19 @@ func stReadBindingsAt(
 	return bindings, nil
 }
 
+// stBindingRowError is a row-level invariant of an epoch's two boundary
+// bindingAt answers that failed for one client: the evidence is contradictory
+// or impossible. The epoch step refuses it; past its window's midpoint it
+// quarantines the row instead (st_ledger_v2_quarantine.go).
+type stBindingRowError struct {
+	index   int
+	message string
+}
+
+func (self *stBindingRowError) Error() string {
+	return self.message
+}
+
 // Keeps an epoch head-excluded when the runtime identity was live at either
 // exact boundary. Two active responses must name the same immutable binding;
 // otherwise the archive evidence is contradictory. Only the validity's end may
@@ -2799,46 +2815,55 @@ func stMergeBindingBoundaries(startBindings []*StFleetBindingState, closeBinding
 	if len(startBindings) != len(closeBindings) {
 		return nil, fmt.Errorf("binding boundary row counts differ: start=%d close=%d", len(startBindings), len(closeBindings))
 	}
+	bindings := make([]*StFleetBindingState, len(startBindings))
+	for index := range startBindings {
+		merged, err := stMergeBindingBoundaryRow(index, startBindings[index], closeBindings[index], epoch)
+		if err != nil {
+			return nil, err
+		}
+		bindings[index] = merged
+	}
+	return bindings, nil
+}
+
+// One client's two boundary answers merged as stMergeBindingBoundaries merges
+// them, or the row's invariant that failed (*stBindingRowError).
+func stMergeBindingBoundaryRow(index int, startBinding *StFleetBindingState, closeBinding *StFleetBindingState, epoch uint64) (*StFleetBindingState, error) {
 	identityMatches := func(atStart *StFleetBindingState, atClose *StFleetBindingState) bool {
 		return atStart.FleetId == atClose.FleetId && atStart.Hotkey == atClose.Hotkey && atStart.ClientKey == atClose.ClientKey &&
 			atStart.CommitmentHash == atClose.CommitmentHash && atStart.Generation == atClose.Generation &&
 			atStart.ValidFrom == atClose.ValidFrom && atClose.ValidTo <= atStart.ValidTo && atStart.Uid == atClose.Uid
 	}
-	validateActive := func(boundary string, index int, binding *StFleetBindingState) error {
+	validateActive := func(boundary string, binding *StFleetBindingState) error {
 		if !binding.Active {
 			return nil
 		}
 		if binding.FleetId == ([32]byte{}) || binding.Hotkey == ([32]byte{}) || binding.ClientKey == ([32]byte{}) ||
 			binding.CommitmentHash == ([32]byte{}) || binding.Generation == 0 || epoch < binding.ValidFrom || binding.ValidTo < epoch ||
 			(binding.Cleaned && (binding.CleanedAtEpoch == 0 || binding.CleanedAtEpoch <= epoch)) || (!binding.Cleaned && binding.CleanedAtEpoch != 0) {
-			return fmt.Errorf("%s binding boundary row %d is active with an impossible record", boundary, index)
+			return &stBindingRowError{index: index, message: fmt.Sprintf("%s binding boundary row %d is active with an impossible record", boundary, index)}
 		}
 		return nil
 	}
-	bindings := make([]*StFleetBindingState, len(startBindings))
-	for index := range startBindings {
-		startBinding, closeBinding := startBindings[index], closeBindings[index]
-		if startBinding == nil || closeBinding == nil {
-			return nil, fmt.Errorf("binding boundary row %d is nil", index)
-		}
-		if err := validateActive("start", index, startBinding); err != nil {
-			return nil, err
-		}
-		if err := validateActive("close", index, closeBinding); err != nil {
-			return nil, err
-		}
-		if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
-			return nil, fmt.Errorf("binding boundary row %d has divergent active records", index)
-		}
-		selected := closeBinding
-		if startBinding.Active {
-			selected = startBinding
-		}
-		merged := *selected
-		merged.Active = startBinding.Active || closeBinding.Active
-		bindings[index] = &merged
+	if startBinding == nil || closeBinding == nil {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d is nil", index)}
 	}
-	return bindings, nil
+	if err := validateActive("start", startBinding); err != nil {
+		return nil, err
+	}
+	if err := validateActive("close", closeBinding); err != nil {
+		return nil, err
+	}
+	if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d has divergent active records", index)}
+	}
+	selected := closeBinding
+	if startBinding.Active {
+		selected = startBinding
+	}
+	merged := *selected
+	merged.Active = startBinding.Active || closeBinding.Active
+	return &merged, nil
 }
 
 // Selects exactly one finalized head, proves the closed interval is immutable,
@@ -3520,6 +3545,10 @@ type StDepositSizing struct {
 	// are then informational and may be absent (see Note).
 	ZeroPrice bool
 	Note      string
+	// CapSafeHarbor says why the deposit is exactly the cap under the cap safe
+	// harbor (st_cap_safe_harbor.go): the source epoch's root is not committed,
+	// so it has no totals, and RequiredRao is the cap.
+	CapSafeHarbor string
 }
 
 func (self *StDepositSizing) String() string {
@@ -3535,6 +3564,9 @@ func (self *StDepositSizing) String() string {
 	}
 	if self.Epoch == 0 {
 		return "epoch 0 has no prior usage artifact: no deposit"
+	}
+	if self.CapSafeHarbor != "" {
+		return fmt.Sprintf("epoch %d requires the cap, %s rao: %s (conviction %s rao; tier >= %d rao)", self.Epoch, self.RequiredRao, self.CapSafeHarbor, self.ConvictionRao, self.Tier.MinConvictionRao)
 	}
 	return fmt.Sprintf("epoch %d requires %s rao (epoch %d artifact: %d bytes, %d users; conviction %s rao; tier >= %d rao at %d rao/GiB, %d rao/user over %d)", self.Epoch, self.RequiredRao, self.SourceEpoch, self.UsageBytes, self.Users, self.ConvictionRao, self.Tier.MinConvictionRao, self.Tier.RateNumeratorRaoPerGiB, self.Tier.RateNumeratorRaoPerUser, self.Tier.RateDenominator)
 }
@@ -3586,7 +3618,9 @@ func stEpochDepositSizing(ctx context.Context, cfg *StConfig, client StClient, s
 // usage and sizes to zero. Under a zero-price schedule the requirement is zero
 // without reading the source, so a total that is not published yet neither blocks
 // nor retries the task; the artifact's totals are still reported when available. A
-// priced source epoch's totals come from what settled it (stDepositSourceTotals).
+// priced source epoch's totals come from what settled it (stDepositSourceTotals),
+// except that while its v2 root is not committed and the cap safe harbor's signed
+// entry is in force the deposit is exactly the cap (st_cap_safe_harbor.go).
 func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClient, state *StEpochState, epoch uint64, policy protocol.DepositPolicy) (*StDepositSizing, *StPublishOutcome, error) {
 	sizing := &StDepositSizing{Epoch: epoch, ConvictionRao: big.NewInt(0), RequiredRao: big.NewInt(0), ZeroPrice: policy.IsZeroPrice()}
 	if epoch == 0 {
@@ -3595,17 +3629,22 @@ func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClie
 	sizing.SourceEpoch = epoch - 1
 	var usageBytes, users uint64
 	var failed *StPublishOutcome
+	head := uint64(0)
+	if state != nil {
+		head = state.HeadBlock
+	}
 	if sizing.ZeroPrice {
 		usageBytes, users, failed = stDepositArtifactTotals(ctx, cfg, client, sizing.SourceEpoch)
 	} else {
-		head := uint64(0)
-		if state != nil {
-			head = state.HeadBlock
-		}
 		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch, head)
 	}
 	if failed != nil {
 		if !sizing.ZeroPrice {
+			// While the source epoch's root is not committed, the cap safe harbor's
+			// signed entry makes the deposit the cap (st_cap_safe_harbor.go).
+			if harbor := stDepositCapSafeHarbor(ctx, cfg, client, epoch, sizing.SourceEpoch, head, policy); harbor != "" {
+				return stCapSafeHarborSizing(ctx, cfg, client, sizing, policy, harbor)
+			}
 			return nil, failed, nil
 		}
 		sizing.Note = failed.Reason

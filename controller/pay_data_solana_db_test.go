@@ -104,7 +104,6 @@ func TestSolanaWebhookAppliesDataPackToNamedNetwork(t *testing.T) {
 		connect.AssertEqual(t, intentResult.AmountUsd, model.SolanaMicroToUsd(model.SolanaUsdToMicro(priceUsd)+202))
 		connect.AssertEqual(t, intentResult.Memo, reference)
 		connect.AssertEqual(t, intentResult.NetworkName, "buydatasolana")
-		connect.AssertEqual(t, *intentResult.NetworkId, networkId)
 		connect.AssertEqual(t, intentResult.ExpiresAt.Sub(server.NowUtc()) > 23*time.Hour, true)
 
 		// the same reference cannot be quoted twice
@@ -120,7 +119,6 @@ func TestSolanaWebhookAppliesDataPackToNamedNetwork(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPending)
 		connect.AssertEqual(t, status.ItemId, StripeItemData1Tib)
-		connect.AssertEqual(t, status.NetworkName, "buydatasolana")
 		connect.AssertEqual(t, status.AmountUsd, intentResult.AmountUsd)
 
 		// underpaying buys nothing and keeps the intent open

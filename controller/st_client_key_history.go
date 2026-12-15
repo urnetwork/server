@@ -264,6 +264,10 @@ func SnClientKeyObservation(args *SnClientKeyObservationArgs, clientSession *ses
 	if err := request.Validate(); err != nil {
 		return nil, fmt.Errorf("400 %w", err)
 	}
+	// before any chain read, signature or publication
+	if err := refuseChildClientKeyObservations(ctx, *clientSession.ByJwt.ClientId, []server.Id{clientID}); err != nil {
+		return nil, err
+	}
 	owner, err := newStClientKeyAuthorityOwner()
 	if err != nil {
 		return nil, err

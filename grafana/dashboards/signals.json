@@ -4476,7 +4476,7 @@
     {
       "type": "timeseries",
       "title": "credentials accepted unchecked / s by service, path and credential",
-      "description": "Credentials accepted without their revocation check because their Redis keys could not be reached, per second by service, check path and credential (session or tagged client). Owner decision 3 of 2026-11-18 (REVOKE-FINAL.md \u00a715): such a check accepts the credential and counts it here, and never answers 503 for that reason, so a credential revoked during the failure keeps working until Redis answers again. A caller that cancelled its request is not counted. Redis pool timeouts per service are drawn on the same axis: when both rise together the services cannot reach Redis. Read it beside the Redis pool dial failures panel and urnetwork / redis cluster. The share alerts read the share in the next panel; SessionChecksUncheckedRising (warp session-auth.yml) reads this count per service, warning when the last hour is over 3 times the same hour a week before and over 10,000 an hour on connect or 2,000 elsewhere, for 90 minutes. Each process also samples these acceptances by credential into its log (owner decision 2026-12-14, \"Alert + sampled log\"): bringyourctl log unchecked-audit checks revoked ids against the samples, within the 7 days Loki keeps them (session/REVOKE-OPERATIONS.md).",
+      "description": "Credentials accepted without their revocation check because their Redis keys could not be reached, per second by service, check path and credential (session or tagged client). Owner decision 3 of 2026-11-18 (REVOKE-FINAL.md \u00a715): such a check accepts the credential and counts it here, and never answers 503 for that reason, so a credential revoked during the failure keeps working until Redis answers again. A caller that cancelled its request is not counted. An unanswered check of a credential that a check of the same process was answered a refusal for within the last ten minutes (its record's, its session marker's or the SQL fallback's) refuses it again instead, drawn as refused from memory (urnetwork_session_check_unavailable_refused_total, session/revocation_refusal_memory.go): a refused credential that keeps retrying is not accepted at the checks Redis leaves unanswered. Once a credential's checks in a process have gone unanswered for fifteen minutes with none answered (RevocationUncheckedCap), each further unanswered check answers 503 instead, and a lease recheck closes its transport with 4002, drawn as capped 503 (urnetwork_session_check_unavailable_capped_total, session/revocation_unchecked_cap.go): a credential revoked during a failure keeps working on the failing host for at most that long, and while one Redis master stays unanswered longer, the credentials whose keys it holds get 503 until it answers. Redis pool timeouts per service are drawn on the same axis: when both rise together the services cannot reach Redis. Read it beside the Redis pool dial failures panel and urnetwork / redis cluster. The share alerts read the share in the next panel; SessionChecksUncheckedRising (warp session-auth.yml) reads this count per service, warning when the last hour is over 3 times the same hour a week before and over 10,000 an hour on connect or 2,000 elsewhere, for 90 minutes. Each process also samples these acceptances by credential into its log (owner decision 2026-12-14, \"Alert + sampled log\"): bringyourctl log unchecked-audit checks revoked ids against the samples, within the 7 days Loki keeps them (session/REVOKE-OPERATIONS.md).",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -4515,6 +4515,16 @@
           "refId": "B",
           "expr": "sum by (service) (rate(urnetwork_redis_pool_timeouts_total{env=\"$env\"}[$__rate_interval]))",
           "legendFormat": "redis pool timeouts {{service}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_refused_total{env=\"$env\"}[$__rate_interval]))",
+          "legendFormat": "refused from memory {{service}} {{path}} {{credential}}"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_capped_total{env=\"$env\"}[$__rate_interval]))",
+          "legendFormat": "capped 503 {{service}} {{path}} {{credential}}"
         }
       ]
     },
@@ -5460,6 +5470,172 @@
           "legendFormat": "all {{algorithm}}"
         }
       ]
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals by payer bucket / min (largest 5)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "topk(5, sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) * 60",
+          "refId": "A",
+          "legendFormat": "bucket {{payer_bucket}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+          "refId": "B",
+          "legendFormat": "all buckets"
+        }
+      ],
+      "description": "Escrow admission refusals for the payer's exhaustion (urnetwork_contract_exhausted_payer_refusals_total), by payer_bucket: a fixed hash of the payer network into 32 buckets, the same in every process. One payer's refusals fill one bucket; a fleet's spread over all 32. The five largest buckets and the total. The insufficient_balance cause of the contract failures panel counts the same refusals by cause, less the ones the degradation valve turned into zero-escrow contracts. A bucket holds one network or a few; the exhausted payers log line names the payer with the most refusals each minute as a log id."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals: largest payer bucket share %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "100 * max (sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) / (sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0)",
+          "refId": "A",
+          "legendFormat": "largest bucket %"
+        }
+      ],
+      "description": "The largest payer bucket's share of the exhaustion refusals. Out-of-data users spread over the 32 buckets, a few percent each; one payer out of balance takes most of its bucket, toward 100%. The ContractInsufficientBalanceSpike alert discounts this share: it fires on the refusals the other buckets make."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 distinct payers refused for exhaustion (last minute, largest process)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (job) (urnetwork_contract_exhausted_payers{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
     }
   ]
 }

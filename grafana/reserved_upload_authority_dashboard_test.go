@@ -18,7 +18,7 @@ func TestApiDashboardShowsTheValidatorAuthorityTheLaneHolds(t *testing.T) {
 	if slices.Contains(dashboard.Tags, PublicTag) {
 		t.Fatal("the api dashboard must remain authenticated")
 	}
-	if row := dashboardPanelById(dashboard, 140); row == nil || row.Type != "row" || !strings.Contains(row.Title, "api/reserved_upload_authority_metrics.go") {
+	if row := dashboardPanelById(dashboard, 146); row == nil || row.Type != "row" || !strings.Contains(row.Title, "api/reserved_upload_authority_metrics.go") {
 		t.Fatalf("the api dashboard has no validator authority row naming its source: %+v", row)
 	}
 	const selector = `{env="$env",service="api",block=~"$block",host=~"$host",instance!=""}`
@@ -28,13 +28,13 @@ func TestApiDashboardShowsTheValidatorAuthorityTheLaneHolds(t *testing.T) {
 		exprs []string
 		parts []string
 	}{
-		{141, "s", []string{"min by (host, block, instance) (urnetwork_api_reserved_upload_approval_valid_through_timestamp_seconds" + selector + ") - time()"},
+		{147, "s", []string{"min by (host, block, instance) (urnetwork_api_reserved_upload_approval_valid_through_timestamp_seconds" + selector + ") - time()"},
 			[]string{"12 s for each block", "60 days", "14", "reserve mode", "safe default", "old pin", "sn-validator-authority.yml"}},
-		{142, "none", []string{
+		{148, "none", []string{
 			"max by (host, block, instance) (urnetwork_api_reserved_upload_approval_valid_through_native_block" + selector + ")",
 			"max by (host, block, instance) (urnetwork_api_reserved_upload_approval_valid_through_native_epoch" + selector + ")",
 		}, []string{"last native block", "last native epoch", "restart onto the new pin"}},
-		{143, "short", []string{"max by (host, block, instance, spec_version, transaction_version) (urnetwork_api_reserved_upload_native_runtime_admitted" + selector + ")"},
+		{149, "short", []string{"max by (host, block, instance, spec_version, transaction_version) (urnetwork_api_reserved_upload_native_runtime_admitted" + selector + ")"},
 			[]string{"successor", "unreviewed", "spec and transaction version", "SnValidatorApiRuntimeNotAdmitted", "5 minutes"}},
 	} {
 		panel := dashboardPanelById(dashboard, c.id)

@@ -199,7 +199,17 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	// an empty candidate set still proves the boundaries final
 	bindings, err := client.BindingsAt(ctx, candidates, epoch, startBlock, closeBlock)
 	if err != nil {
-		return nil, fmt.Errorf("bindingAt batch: %w", err)
+		// past the commit window's midpoint, a row whose two answers fail a
+		// row-level invariant takes the validators' semantics and is recorded
+		// (st_ledger_v2_quarantine.go)
+		if quarantine := stLedgerV2QuarantineOf(ctx); quarantine != nil && stLedgerV2Quarantinable(err) {
+			if answers, ok := client.(stLedgerV2BindingAnswers); ok {
+				bindings, err = quarantine.bindings(ctx, answers, candidates, epoch, startBlock, closeBlock)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("bindingAt batch: %w", err)
+		}
 	}
 	if len(bindings) != len(candidates) {
 		return nil, fmt.Errorf("bindingAt batch returned %d rows for %d clients", len(bindings), len(candidates))

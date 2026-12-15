@@ -293,7 +293,8 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 				now,
 			))
 		}
-		oweSecurityWalletNoticeInTx(ctx, tx, networkId, SecurityNoticeSubnetWallet, func() []*SecurityWalletChange {
+		// the changes are known without a read
+		disconnectChanges := func() []*SecurityWalletChange {
 			changes := []*SecurityWalletChange{}
 			if networkColdkey != nil {
 				changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetNetwork, subnetKeyWallet(*networkColdkey), nil, 0, 0))
@@ -302,7 +303,8 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 				changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetProvider, subnetKeyWallet(provider.coldkey), nil, 0, 0))
 			}
 			return changes
-		})
+		}
+		oweSecurityWalletNoticeInTx(ctx, tx, networkId, SecurityNoticeSubnetWallet, disconnectChanges, disconnectChanges)
 		// the code is used up last: a failure before this leaves it to try
 		// again, and a copy that used it first rolls this one back
 		if !removeAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, state.Id) {

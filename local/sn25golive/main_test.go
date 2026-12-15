@@ -460,9 +460,9 @@ func TestStCheckChecksTheV2Activation(t *testing.T) {
 }
 
 // st-check reports the owner's payout holds as the builder will read them: a
-// line per held network epoch with its pay_to, a note without any, and a
-// FAIL for a block the builder would refuse, which would stop every epoch's
-// new rows.
+// line per entry with its epochs, when it lapses, and its pay_to, a note
+// without any, and a FAIL for a block the builder would refuse, which would
+// stop every epoch's new rows.
 func TestStCheckReportsThePayoutHolds(t *testing.T) {
 	var payTo [32]byte
 	payTo[0] = 0xa1
@@ -479,10 +479,15 @@ func TestStCheckReportsThePayoutHolds(t *testing.T) {
 	if err != nil || !strings.HasSuffix(out, "result: ok\n") {
 		t.Fatalf("a valid hold was refused: %v\n%s", err, out)
 	}
-	for _, epoch := range []int{9, 11} {
-		if want := fmt.Sprintf("payout_hold: network %s epoch %d pays %s (0x%x) instead of its selected wallet: security inbox test\n", networkId, epoch, address, payTo); !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
-		}
+	if want := fmt.Sprintf("payout_hold: network %s, epochs 9, 11 (lapses after epoch 11), pays %s (0x%x) instead of its selected wallet: security inbox test\n", networkId, address, payTo); !strings.Contains(out, want) {
+		t.Fatalf("missing %q:\n%s", want, out)
+	}
+	// a hold from an epoch with no end, in the same block
+	open := block(address) + fmt.Sprintf("  - network_id: %q\n    from_epoch: 12\n    pay_to: %q\n    reason: \"continued\"\n", networkId.String(), address)
+	check, _ = goLiveStCheck(t, open, "")
+	out, err = check(goLiveReadiness)
+	if want := fmt.Sprintf("payout_hold: network %s, every epoch from 12 until the entry is removed, pays %s (0x%x) instead of its selected wallet: continued\n", networkId, address, payTo); err != nil || !strings.Contains(out, want) {
+		t.Fatalf("missing %q: %v\n%s", want, err, out)
 	}
 	if strings.Contains(out, "payout_holds\" is read by neither") {
 		t.Fatalf("payout_holds is reported as an unknown key:\n%s", out)

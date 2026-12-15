@@ -36,7 +36,7 @@ siblings:
     ref: 594f1fd9723bfa5adfd0328642bb8ed9637ba990
   - repository: urfoundation/sn
     path: sn
-    ref: b40380a2270515e9a99fb5a37803c8a71cfb142c
+    ref: 429defda7dec28aa5a13ab303abb37ae8354ba1b
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
