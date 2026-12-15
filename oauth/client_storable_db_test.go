@@ -107,3 +107,40 @@ func TestTokenEndpointUnstorableClientDocumentIsInvalidClient(t *testing.T) {
 		}
 	})
 }
+
+// A refresh may narrow its grant's scope, and a scope it names more than once
+// is still one scope. Before, the narrowed scope kept every repetition, the
+// successor's scope no longer fit its column, the handler panicked, and the
+// router answered 500 to a client refreshing its own grant.
+func TestTokenEndpointRefreshWithARepeatedScopeIsAnswered(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		installTestOauthSigner(t)
+		client, refreshToken := testRefreshGrant(t, ctx)
+
+		tokenRouter := router.NewRouter(ctx, []*router.Route{
+			router.NewRoute("POST", "/oauth/token", TokenHandler),
+		})
+		form := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {refreshToken},
+			"client_id":     {client.ClientId},
+			"scope":         {strings.Repeat(ScopeMcpRead+" ", 200)},
+		}
+		r := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		tokenRouter.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("refresh naming its scope 200 times = %d: %s, want 200", w.Code, w.Body.String())
+		}
+		var response TokenResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Scope != ScopeMcpRead || response.RefreshToken == "" {
+			t.Fatalf("refresh = scope %q, refresh token %t, want scope %q and a successor", response.Scope, response.RefreshToken != "", ScopeMcpRead)
+		}
+	})
+}
