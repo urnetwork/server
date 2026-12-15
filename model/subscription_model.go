@@ -3478,6 +3478,24 @@ func applyContractCloseReportWithExpiryInTx(ctx context.Context, tx server.PgTx,
 	return
 }
 
+// A close the server writes for one named party: the expiry sweep's missing
+// peer or finalized checkpoint, and a report owner's completion of the
+// receiver. A self-pair (source_id = destination_id) has one client for both
+// parties, so its client id resolves only to the source
+// (applyContractCloseReportOrderInTx); naming the party is what lets the
+// server write the destination's close. clientId must still be that party's
+// client.
+func applyContractPartyCloseReportInTx(ctx context.Context, tx server.PgTx,
+	contractId, clientId server.Id, party ContractParty, usedTransferByteCount ByteCount,
+	checkpoint bool, expiry *contractExpiryState,
+) (applied, terminalReplay bool, returnErr error) {
+	if party != ContractPartySource && party != ContractPartyDestination {
+		return false, false, fmt.Errorf("invalid contract party: %s", party)
+	}
+	applied, terminalReplay, _, _, _, returnErr = applyContractCloseReportPartyOrderInTx(ctx, tx, contractId, clientId, party, usedTransferByteCount, checkpoint, nil, expiry, false)
+	return
+}
+
 // The contract lock serializes each report and its returned accounting delta.
 // A legacy checkpoint establishes a lower bound, not an identifiable increment.
 // Mixed transports take max(legacy bound, sum of identified checkpoints), since
@@ -3519,8 +3537,21 @@ var contractCloseReportOrderPriorSql = `
 
 // Also retains the applied report's completion decision. Legacy client reports
 // may authorize zero-final completion; internal legacy closes may not.
+// The client id names the party: the source when it is the source's client,
+// else the destination. A self-pair's client is both, so its reports all
+// apply to the source.
 func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 	contractId, clientId server.Id, usedTransferByteCount ByteCount,
+	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
+	clientReport bool,
+) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
+	return applyContractCloseReportPartyOrderInTx(ctx, tx, contractId, clientId, "", usedTransferByteCount, checkpoint, reportId, expiry, clientReport)
+}
+
+// requestedParty, when set, is the party the report applies to, and clientId
+// must be that party's client; empty resolves the party from the client id.
+func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
+	contractId, clientId server.Id, requestedParty ContractParty, usedTransferByteCount ByteCount,
 	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
 	clientReport bool,
 ) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
@@ -3543,9 +3574,15 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 		if result.Next() {
 			found = true
 			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute))
-			if clientId == sourceId {
+			switch {
+			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
-			} else if clientId == destinationId {
+			case requestedParty == ContractPartyDestination && clientId == destinationId:
+				party = ContractPartyDestination
+			case requestedParty != "":
+			case clientId == sourceId:
+				party = ContractPartySource
+			case clientId == destinationId:
 				party = ContractPartyDestination
 			}
 		}
@@ -4015,7 +4052,8 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 			if outcome == nil && !dispute && !expiryStarted &&
 				sourceOk && !sourceClose.checkpoint && !sourceClose.conservative &&
 				(zeroFinal || destinationOk && destinationClose.checkpoint && countsAgree) {
-				applied, _, _, err := applyContractCloseReportUsageInTx(ctx, tx, contractId, destinationId, 0, false, nil, nil)
+				// Name the receiver: a self-pair's client id alone resolves to the source.
+				applied, _, err := applyContractPartyCloseReportInTx(ctx, tx, contractId, destinationId, ContractPartyDestination, 0, false, nil)
 				server.Raise(err)
 				if applied {
 					completedCheckpoint = true
