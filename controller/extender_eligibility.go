@@ -113,6 +113,10 @@ func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StCli
 	if err != nil {
 		return nil, err
 	}
+	pool, err := stExtenderPoolSettings(cfg)
+	if err != nil {
+		return nil, err
+	}
 	// Labeled under the build's own key, a unit needs only the prefix lengths.
 	// Keyed as the head's egress prefix, units are under the census epoch's
 	// egress key (model/verify_egress_epoch_key_model.go), as the epoch's pins
@@ -132,6 +136,9 @@ func stExtenderEligibilityRules(ctx context.Context, cfg *StConfig, client StCli
 		CanaryNetworkIds:   ownNetworks.canaryNetworkIds,
 		ClientIdColdkeys:   map[server.Id][32]byte{},
 		HeadBoundClientIds: map[server.Id]bool{},
+		// from the named epoch a census row the pool does not pay names no
+		// wallet (provider sweep Q12)
+		ZeroIneligibleColdkeys: pool.ZeroIneligibleColdkeysFromEpoch != nil && *pool.ZeroIneligibleColdkeysFromEpoch <= authority.Epoch,
 	}
 	if len(records) == 0 {
 		return rules, nil

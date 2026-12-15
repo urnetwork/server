@@ -88,6 +88,13 @@ func BuildStExtenderCensus(records []*StExtenderCensusRecord, rules *ExtenderEli
 		return nil, fmt.Errorf("extender census: %w", err)
 	}
 	rows := eligibilities.censusRows()
+	if rules.ZeroIneligibleColdkeys {
+		for i := range rows {
+			if !rows[i].Eligible() {
+				rows[i].Coldkey = [32]byte{}
+			}
+		}
+	}
 	if err := ledger.CheckCensusRows(rows); err != nil {
 		return nil, fmt.Errorf("extender census: %w", err)
 	}
