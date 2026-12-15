@@ -111,7 +111,12 @@ func GiftOrderStatus(
 	if order == nil {
 		return nil, errGiftOrderNotFound
 	}
-	order = giftReportCardOrder(clientSession, order)
+	return giftOrderStatusResult(giftReportCardOrder(clientSession, order)), nil
+}
+
+// The order's status as POST /pay/gift/order answers it, and GET
+// /pay/gift/gamma-orders for each order it lists.
+func giftOrderStatusResult(order *model.GiftOrder) *GiftOrderStatusResult {
 	result := &GiftOrderStatusResult{
 		Status:        order.Status,
 		Quantity:      order.Quantity,
@@ -123,7 +128,7 @@ func GiftOrderStatus(
 	if order.SendOn != nil {
 		result.SendOn = order.SendOn.UTC().Format(time.DateOnly)
 	}
-	return result, nil
+	return result
 }
 
 // How often a poll of a pending card order may read its session from Stripe.

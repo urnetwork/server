@@ -250,6 +250,7 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/pay/gift/crypto-intent", argType: rt(controller.GiftCryptoIntentArgs{}), resultType: rt(controller.GiftCryptoIntentResult{})},
 		{method: "POST", path: "/pay/gift/gamma-intent", argType: rt(controller.GiftGammaIntentArgs{}), resultType: rt(controller.GiftGammaIntentResult{})},
 		{method: "POST", path: "/pay/gift/gamma-cancel", argType: rt(controller.GiftOrderStatusArgs{}), resultType: rt(controller.GiftGammaCancelResult{})},
+		{method: "GET", path: "/pay/gift/gamma-orders", argType: nil, resultType: rt(controller.GiftGammaOrdersResult{})},
 		{method: "POST", path: "/pay/gift/order", argType: rt(controller.GiftOrderStatusArgs{}), resultType: rt(controller.GiftOrderStatusResult{})},
 		{method: "POST", path: "/pay/gift/check-code", argType: rt(controller.GiftCheckCodeArgs{}), resultType: rt(controller.GiftCheckCodeResult{})},
 		{method: "POST", path: "/pay/alchemy", argType: rt(controller.AlchemyWebhookArgs{}), resultType: rt(controller.AlchemyWebhookResult{})},

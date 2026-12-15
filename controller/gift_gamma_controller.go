@@ -2,7 +2,8 @@ package controller
 
 // Paying for a gift order with Gamma (mmm/GIFTOFPRIVACY.md §10.2, mmm/BTCPAY.md
 // §18; the owner, 2026-11-14: "yes add gamma for gift payments"): POST
-// /pay/gift/gamma-intent, and the gift branch of the Gamma biller's credit.
+// /pay/gift/gamma-intent, GET /pay/gift/gamma-orders, and the gift branch of
+// the Gamma biller's credit.
 //
 // A gift order's Gamma intent is a purchase like any other the caller's
 // network makes with Gamma (gamma_controller.go): paid from the network's
@@ -26,6 +27,21 @@ package controller
 // price is charged on the biller's next run, so an intent is never recorded
 // without its order. A refusal after the order is stored removes it, never
 // started.
+//
+// A keyed request's answer, the purchase and its order, commits in that same
+// transaction (the route's RecordsInTransaction, as POST /pay/gamma/intent's:
+// gammaPurchaseStart.issue), and a refusal is recorded in a transaction of its
+// own (gammaRecordRefusal), so a key's outcome is never lost by the server: a
+// copy that ended after the commit (its process died, or the COMMIT's reply
+// was lost and its record could not be read) leaves the order for its
+// repeats, and one that ended before it committed no purchase, so a repeat
+// takes its claim over once the claim's time ends. Before, the record was
+// written after the handler, and such a key was answered outcome unknown for
+// its day: the app could not learn whether the order existed, and a second
+// Give made a second order, which the deposit also paid once the first was
+// paid (ur.io audit URIO-3, SDK-W8). GET /pay/gift/gamma-orders is the server
+// re-check that answers which of the account's gift orders can still be
+// charged, are being charged, or were paid (GiftGammaOrders).
 //
 // An account has one open gift purchase at a time, since all of them draw on
 // its one deposit hotkey: a buyer who changes the gift (a new order) or leaves
@@ -71,6 +87,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -134,13 +151,20 @@ func giftGammaIntentRefusal(refusal *GammaPaymentIntentResult) *GiftGammaIntentR
 }
 
 // GiftGammaIntent answers POST /pay/gift/gamma-intent: a Pay with Gamma intent
-// for a new gift order, from the caller's network's deposit hotkey. Every
-// answer counts in urnetwork_gift_purchases_total (gift_purchase_metrics.go).
+// for a new gift order, from the caller's network's deposit hotkey. The order
+// is recorded as its key's answer with its purchase, and a refusal before it
+// is answered, as CreateGammaPaymentIntent records them. Every answer counts
+// in urnetwork_gift_purchases_total (gift_purchase_metrics.go).
 func GiftGammaIntent(
 	args *GiftGammaIntentArgs,
 	clientSession *session.ClientSession,
 ) (*GiftGammaIntentResult, error) {
 	result, err := giftGammaIntent(args, clientSession)
+	if err == nil && result != nil && result.Error != nil {
+		if recordErr := gammaRecordRefusal(clientSession, result); recordErr != nil {
+			result, err = nil, recordErr
+		}
+	}
 	refused, code := false, ""
 	if result != nil && result.Error != nil {
 		refused, code = true, result.Error.Code
@@ -231,8 +255,8 @@ func giftGammaIntent(
 	}
 
 	// the account's other open gift purchases voided, the intent and the
-	// order's link to it, committed together or not at all. The answer is
-	// more than the purchase's result, so it is recorded after this
+	// order's link to it, and a keyed request's answer, committed together or
+	// not at all
 	result, err := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
 		voided, inFlight := model.VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, intent.CreateTime)
 		if inFlight {
@@ -242,21 +266,28 @@ func giftGammaIntent(
 			glog.Infof("[gift]gamma intent %s voided: a newer gift purchase replaces it\n", voidedIntentId)
 		}
 		return nil, model.SetGiftOrderGammaIntentIdInTx(tx, ctx, order.GiftOrderId, intent.IntentId)
-	}, false)
+	}, func(result *GammaPaymentIntentResult) any {
+		return giftGammaIntentAnswer(result, order)
+	})
 	if err != nil || result.Error != nil {
-		// no intent was recorded, so the order was never started
-		if !model.RemoveUnstartedGiftOrder(ctx, order.GiftOrderId) {
-			glog.Errorf("[gift]gift order %s paid with gamma was never started and could not be removed\n", order.GiftOrderId)
+		// No intent was recorded, so the order was never started; or whether
+		// it was could not be read (router.IdempotencyOutcomeUnknown), and an
+		// order linked to its intent is never removed. A removal that fails
+		// (the database is out of reach) leaves an order no purchase pays,
+		// and the answer stands: an outcome unknown is never turned into a
+		// server error.
+		removed := false
+		server.HandleError(func() {
+			removed = model.RemoveUnstartedGiftOrder(ctx, order.GiftOrderId)
+		})
+		if !removed {
+			glog.Errorf("[gift]gift order %s paid with gamma was not removed: its purchase was not recorded, or whether it was could not be read\n", order.GiftOrderId)
 		}
 		if err != nil {
 			return nil, err
 		}
 		return giftGammaIntentRefusal(result), nil
 	}
-	// a gift starts no automatic charge: the deposit needs a cap for this
-	// purchase alone, and there is nothing automatic to describe
-	result.AutomaticNotice = ""
-	result.AutoMinDailyCapGamma = result.MinDailyCapGamma
 
 	// The log never names an intent and its gift order together: the 30-day
 	// unlink forgets which order an intent paid for
@@ -265,12 +296,156 @@ func giftGammaIntent(
 		"[gift]gamma intent %s started for a gift order: %d gifts, %d cents\n",
 		result.IntentId, order.Quantity, order.TotalCents,
 	)
-	return &GiftGammaIntentResult{
+	return giftGammaIntentAnswer(result, order), nil
+}
+
+// The route's answer for its purchase's result: the purchase, which starts no
+// automatic charge, so the deposit needs a cap for this purchase alone and
+// there is nothing automatic to describe, and the order. The same answer is
+// recorded with the purchase (gammaIssueAnswer) and answered after it.
+func giftGammaIntentAnswer(result *GammaPaymentIntentResult, order *model.GiftOrder) *GiftGammaIntentResult {
+	answer := &GiftGammaIntentResult{
 		GammaPaymentIntentResult: *result,
 		OrderId:                  order.GiftOrderId.String(),
 		OrderToken:               order.OrderToken,
 		BittensorFooter:          order.BittensorFooter,
-	}, nil
+	}
+	answer.AutomaticNotice = ""
+	answer.AutoMinDailyCapGamma = answer.MinDailyCapGamma
+	return answer
+}
+
+// Tunables of GET /pay/gift/gamma-orders (GiftGammaOrders).
+type GiftGammaOrdersSettings struct {
+	// How long a paid order is listed after its purchase was credited: as
+	// long as a money route's key answers (the RecordTimeout of
+	// router.DefaultDurableIdempotencySettings, a day), so an app whose
+	// operation ended without the order's answer, at any time its key could
+	// have answered, learns that the order was paid before it gives again.
+	// Non-positive lists no paid order.
+	PaidWindow time.Duration
+	// The most orders an answer lists, newest first. An account has one open
+	// gift purchase at a time (a new one voids it), so the rest are being
+	// charged or were paid. Non-positive lists none.
+	MaxOrderCount int
+}
+
+// A new instance on every call.
+func DefaultGiftGammaOrdersSettings() *GiftGammaOrdersSettings {
+	return &GiftGammaOrdersSettings{
+		PaidWindow:    router.DefaultDurableIdempotencySettings().RecordTimeout,
+		MaxOrderCount: 10,
+	}
+}
+
+// GiftGammaOrdersResult is GET /pay/gift/gamma-orders.
+type GiftGammaOrdersResult struct {
+	// newest purchase first; empty when there is none
+	Orders []*GiftGammaOrder `json:"orders"`
+}
+
+// GiftGammaOrder is one of the account's gift orders paid with Gamma, as GET
+// /pay/gift/gamma-orders lists it.
+type GiftGammaOrder struct {
+	OrderId string `json:"order_id"`
+	// the order as POST /pay/gift/order answers it: pending until its
+	// purchase is credited, then paid
+	GiftOrderStatusResult
+	// "Made with Bittensor" on the cards and the friend emails, as ordered
+	BittensorFooter bool `json:"bittensor_footer"`
+	// the order's purchase as POST /pay/gift/gamma-intent answered it, its
+	// status read now (status.status: pending or seen while it can be
+	// charged, confirming while it is charged, review with credit_failed
+	// while its credit is retried, paid), and with no status token
+	Purchase *GammaPaymentIntentResult `json:"purchase"`
+}
+
+// The read's own limit, at the order status's (giftReadLimiter's) rate, with
+// counts of its own: a dialog polling an order never uses up its re-check.
+var giftGammaOrdersLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLimitPerMinute}
+
+// GiftGammaOrders answers GET /pay/gift/gamma-orders: the caller's network's
+// gift orders paid with Gamma that an app must show before it gives again, and
+// that it cancels (POST /pay/gift/gamma-cancel) while it holds their token:
+// those whose purchase can still be charged, is being charged, or was paid
+// within the settings' PaidWindow (model.ListGammaGiftOrders), newest first.
+// A voided purchase, by a newer gift purchase or a cancel, and one that
+// expired unpaid, are never charged, and are not listed.
+//
+// It is the server re-check of a gift whose answer the app never got: a lost
+// answer, an operation that ended at its deadline, or a reload while the
+// purchase ran (ur.io audit URIO-3, SDK-W8). The order and its purchase are
+// answered as POST /pay/gift/order and POST /pay/gift/gamma-intent answer
+// them, without the order token and the status token, which are stored only
+// as digests: the read hands out no credential. Authenticated as POST
+// /pay/gift/gamma-intent is, by any credential of the network, since the
+// orders are paid from its deposit; a read, so it takes no idempotency key and
+// writes nothing. Rate limited per address as POST /pay/gift/order is.
+func GiftGammaOrders(clientSession *session.ClientSession) (*GiftGammaOrdersResult, error) {
+	return giftGammaOrders(clientSession, DefaultGiftGammaOrdersSettings())
+}
+
+// GiftGammaOrders' answer, under settings.
+func giftGammaOrders(clientSession *session.ClientSession, settings *GiftGammaOrdersSettings) (*GiftGammaOrdersResult, error) {
+	if !giftGammaOrdersLimiter.allow(clientSession) {
+		return nil, errGiftReadRateLimited
+	}
+	result := &GiftGammaOrdersResult{
+		Orders: []*GiftGammaOrder{},
+	}
+	if settings.MaxOrderCount <= 0 {
+		return result, nil
+	}
+	ctx := clientSession.Ctx
+	now := gammaNow()
+	var paidSince *time.Time
+	if 0 < settings.PaidWindow {
+		since := now.Add(-settings.PaidWindow)
+		paidSince = &since
+	}
+	giftOrders := model.ListGammaGiftOrders(ctx, clientSession.ByJwt.NetworkId, now, paidSince, settings.MaxOrderCount)
+	if len(giftOrders) == 0 {
+		return result, nil
+	}
+	view := gammaLoadView(clientSession)
+	// the account's purchases share its deposit hotkeys
+	hotkeys := map[string]*model.GammaDepositHotkey{}
+	for _, giftOrder := range giftOrders {
+		intent := giftOrder.Intent
+		var purchase *GammaPaymentIntentResult
+		if view.settings == nil {
+			// Gamma is not configured in this process, so there is no mint
+			// to describe: the purchase's status alone
+			status := gammaStatusResult(clientSession, view, intent, now)
+			purchase = &GammaPaymentIntentResult{
+				IntentId:      status.IntentId,
+				ItemId:        status.ItemId,
+				Delivery:      status.Delivery,
+				AmountGamma:   status.AmountGamma,
+				Reference:     status.Reference,
+				DepositHotkey: status.DepositHotkey,
+				ExpiresAt:     status.ExpiresAt,
+				Status:        status,
+			}
+		} else {
+			hotkey, ok := hotkeys[intent.Hotkey]
+			if !ok {
+				hotkey = model.GetGammaDepositHotkey(ctx, intent.Hotkey)
+				if hotkey == nil {
+					hotkey = &model.GammaDepositHotkey{Hotkey: intent.Hotkey}
+				}
+				hotkeys[intent.Hotkey] = hotkey
+			}
+			purchase = &giftGammaIntentAnswer(gammaIntentResult(clientSession, view, intent, hotkey, "", now), giftOrder.Order).GammaPaymentIntentResult
+		}
+		result.Orders = append(result.Orders, &GiftGammaOrder{
+			OrderId:               giftOrder.Order.GiftOrderId.String(),
+			GiftOrderStatusResult: *giftOrderStatusResult(giftOrder.Order),
+			BittensorFooter:       giftOrder.Order.BittensorFooter,
+			Purchase:              purchase,
+		})
+	}
+	return result, nil
 }
 
 // GiftGammaCancelResult is POST /pay/gift/gamma-cancel.

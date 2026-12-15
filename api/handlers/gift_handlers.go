@@ -13,8 +13,9 @@ import (
 // mmm/GIFTOFPRIVACY.md §10.2). Every route but the Gamma purchase is public;
 // the card and coin purchases take an optional sign-in, which only
 // `referral_credit` reads. The Gamma purchase is paid from the signed-in
-// network's deposit, so it needs a bearer, as POST /pay/gamma/intent does; its
-// cancel takes the order's token, as the order's status does.
+// network's deposit, so it needs a bearer, as POST /pay/gamma/intent does, and
+// so does the read of the account's gift orders paid with Gamma; its cancel
+// takes the order's token, as the order's status does.
 
 // GiftConfig is GET /pay/gift/config: whether gifts are sold, the tiers and
 // the coins.
@@ -39,6 +40,20 @@ func GiftCryptoIntent(w http.ResponseWriter, r *http.Request) {
 // POST /pay/gamma/intent (controller/gift_gamma_controller.go).
 func GiftGammaIntent(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.GiftGammaIntent, w, r)
+}
+
+// GiftGammaOrders is GET /pay/gift/gamma-orders: the signed-in network's gift
+// orders paid with Gamma that can still be charged, are being charged, or were
+// paid, for the gift dialog's re-check of an order whose answer it never got
+// (controller/gift_gamma_controller.go). A bearer is required, as for POST
+// /pay/gift/gamma-intent.
+func GiftGammaOrders(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(controller.GiftGammaOrders, w, r, func(_ *session.ClientSession, _ *controller.GiftGammaOrdersResult) bool {
+		// it carries the buyer's masked address and changes as an order is
+		// paid: never cached
+		w.Header().Set("Cache-Control", "no-store")
+		return false
+	})
 }
 
 // GiftGammaCancel is POST /pay/gift/gamma-cancel {order_id, token}: the
