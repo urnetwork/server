@@ -69,7 +69,7 @@ func (self *routeMetrics) wrap(handler http.Handler) http.Handler {
 			self.requests.Add(1, route, strconv.Itoa(code))
 			self.seconds.Observe(self.clock.Now().Sub(startTime).Seconds(), route)
 		}()
-		handler.ServeHTTP(recorder, r)
+		handler.ServeHTTP(recorder.response(), r)
 		completed = true
 	})
 }
@@ -93,20 +93,63 @@ func (self *routeStatusRecorder) WriteHeader(statusCode int) {
 
 // See http.ResponseWriter.
 func (self *routeStatusRecorder) Write(data []byte) (int, error) {
-	if !self.wroteHeader {
-		self.status = http.StatusOK
-		self.wroteHeader = true
-	}
+	self.beginBody()
 	return self.ResponseWriter.Write(data)
 }
 
-// See http.Flusher.
-func (self *routeStatusRecorder) Flush() {
+// A write or flush sends an implicit 200 unless the handler already sent the final status.
+func (self *routeStatusRecorder) beginBody() {
 	if !self.wroteHeader {
 		self.status = http.StatusOK
 		self.wroteHeader = true
 	}
-	http.NewResponseController(self.ResponseWriter).Flush()
+}
+
+// Follow the controller's flush order through transparent writers. The recorder must see the implicit
+// status even when the first flush lives behind Unwrap. Stop at a plain Flusher, which owns that flush.
+func (self *routeStatusRecorder) response() http.ResponseWriter {
+	writer := self.ResponseWriter
+	for {
+		switch target := writer.(type) {
+		case interface{ FlushError() error }:
+			return &routeErrorFlusher{routeFlusher: routeFlusher{self, writer}, flusher: target}
+		case http.Flusher:
+			return &routeFlusher{self, writer}
+		case interface{ Unwrap() http.ResponseWriter }:
+			writer = target.Unwrap()
+		default:
+			return self
+		}
+	}
+}
+
+// Preserve plain Flush when the writer can flush.
+type routeFlusher struct {
+	*routeStatusRecorder
+	target http.ResponseWriter
+}
+
+// See http.Flusher.
+func (self *routeFlusher) Flush() {
+	self.beginBody()
+	if flusher, ok := self.target.(http.Flusher); ok {
+		flusher.Flush()
+		return
+	}
+	http.NewResponseController(self.target).Flush()
+}
+
+// Only expose an error-reporting flush when the underlying writer supports it. A void Flush gives no
+// delivery error to propagate.
+type routeErrorFlusher struct {
+	routeFlusher
+	flusher interface{ FlushError() error }
+}
+
+// Preserve the native error while accounting for the status exactly as Flush does.
+func (self *routeErrorFlusher) FlushError() error {
+	self.beginBody()
+	return self.flusher.FlushError()
 }
 
 // The writer underneath, for http.ResponseController.
