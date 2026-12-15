@@ -78,6 +78,30 @@ const (
 	EventProductUpdatesPromptDismissed = "product_updates.prompt.dismissed"
 )
 
+// The apps' out-of-data upsell and data and plan alerts (owner 2026-12-15).
+// The apps send them best-effort: a refusal never blocks the screen. They
+// carry no experiment.
+const (
+	// the low-data banner: a free account with at most 20% of today's free
+	// data left
+	EventAlertDataLowShown = "alert.data_low.shown"
+	// the banner of a year of Pro that does not renew on its own, from 14
+	// days before its end
+	EventAlertProEndingShown = "alert.pro_ending.shown"
+	// the out-of-data screen: Pro for a free account (the welcome offer, else
+	// the regular trial), data packs for a Pro account
+	EventUpsellOutOfDataShown = "upsell.out_of_data.shown"
+	// the out-of-data screen's action, tapped
+	EventUpsellOutOfDataTapped = "upsell.out_of_data.tapped"
+)
+
+// The out-of-data screen's props: the account's plan, and what the screen
+// offers (the welcome offer, the regular trial, or data).
+var (
+	EventUpsellPlans  = []string{"free", "pro"}
+	EventUpsellOffers = []string{"welcome", "trial", "data"}
+)
+
 // ReengagementReasonValues are the R2 answers, which the welcome-back sheet
 // offers too.
 var ReengagementReasonValues = []string{"stopped", "slow", "not_needed", "switched", "other"}
@@ -256,7 +280,7 @@ func propText(maxLen int) *EventPropSpec {
 var (
 	EventPlans          = []string{PlanYearly, PlanMonthly}
 	EventStores         = []string{OnboardingStoreApple, OnboardingStorePlay, OnboardingStoreStripe, OnboardingStoreSolana, OnboardingStoreZcash, OnboardingStoreMonero, OnboardingStoreBittensor, OnboardingStoreBitcoin, OnboardingStoreEthereum}
-	EventOfferSurfaces  = []string{OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen, OnboardingOfferSurfaceEmailLink, OnboardingOfferSurfaceAccount}
+	EventOfferSurfaces  = []string{OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen, OnboardingOfferSurfaceEmailLink, OnboardingOfferSurfaceAccount, OnboardingOfferSurfaceOutOfData}
 	EventDeclineControl = []string{"free_plan_link", "back", "system_dismiss"}
 	EventTiers          = []string{"standard", "regional"}
 	// EventDeclineControlAliases are the decline controls shipped clients send
@@ -303,6 +327,13 @@ func reengageEmailProps() map[string]*EventPropSpec {
 		"variant":    propToken(false),
 		"experiment": propToken(false),
 		"arm":        propToken(false),
+	}
+}
+
+func upsellOutOfDataProps() map[string]*EventPropSpec {
+	return map[string]*EventPropSpec{
+		"plan":  propEnum(true, EventUpsellPlans...),
+		"offer": propEnum(true, EventUpsellOffers...),
 	}
 }
 
@@ -423,6 +454,10 @@ var eventSpecs = func() map[string]*EventSpec {
 		{Name: EventProductUpdatesPromptDismissed, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"connected_days": propInt(false, 0, 100000),
 		}},
+		{Name: EventAlertDataLowShown, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{}},
+		{Name: EventAlertProEndingShown, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{}},
+		{Name: EventUpsellOutOfDataShown, Owner: EventOwnerClient, Props: upsellOutOfDataProps()},
+		{Name: EventUpsellOutOfDataTapped, Owner: EventOwnerClient, Props: upsellOutOfDataProps()},
 
 		// server-written
 		{Name: EventLandingClicked, ServerOnly: true, Owner: EventOwnerS1, Props: map[string]*EventPropSpec{
