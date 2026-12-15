@@ -17,6 +17,11 @@
 // What still refuses:
 //   - every check that needs no Redis: the signature and claims, the session
 //     horizon, and this process's remembered refusals;
+//   - a credential that a check of this process was answered a refusal for
+//     within RevocationRefusalMemoryTtl, ten minutes: the record's or the
+//     session marker's, or the SQL fallback's (revocation_refusal_memory.go).
+//     A credential that keeps retrying after its refusal is not accepted at
+//     the checks Redis leaves unanswered;
 //   - a record that answers: its refusals, and its misses, which the SQL state
 //     query answers exactly as before;
 //   - an unavailable SQL state query, which is a database outage, not this
@@ -207,19 +212,31 @@ func acceptUncheckedRevocation(ctx context.Context, byJwt *ByJwt) error {
 	return nil
 }
 
+// The session marker read, a test's stand-in for Redis.
+var checkSessionMarker = CheckSession
+
 // The session marker read within budget: the check budget outside a
 // transaction (revocationCheckBudget), the transaction's Redis budget inside
 // one (SessionMintRedisBudgetFor). unchecked is true, and err nil, when Redis
 // did not answer while the caller still waits: the marker is skipped and the
-// caller's other checks decide.
+// caller's other checks decide, unless a marker read of this process found
+// the session revoked within RevocationRefusalMemoryTtl, which refuses it
+// again (revocation_refusal_memory.go).
 func checkSessionWithinBudget(ctx context.Context, byJwt *ByJwt, budget time.Duration) (unchecked bool, err error) {
 	checkCtx, cancel := context.WithTimeout(ctx, budget)
-	err = CheckSession(checkCtx, byJwt.NetworkId, *byJwt.SessionId)
+	err = checkSessionMarker(checkCtx, byJwt.NetworkId, *byJwt.SessionId)
 	cancel()
-	if err == nil || errors.Is(err, ErrSessionRevoked) {
+	if errors.Is(err, ErrSessionRevoked) {
+		rememberAnsweredRevocationRefusal(byJwt, nil, err)
 		return false, err
 	}
+	if err == nil {
+		return false, nil
+	}
 	if revocationCheckUnanswered(ctx, err) {
+		if err := rememberedSessionRevocation(ctx, byJwt); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	return false, err
