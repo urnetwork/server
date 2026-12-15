@@ -218,6 +218,13 @@ func (self *CryptoPaymentIntent) MatchesStatusToken(tokenHash []byte) bool {
 	return match == 1
 }
 
+// MatchesCreatorStatusToken reports whether the hash of a presented status
+// token is the one the invoice was made with: its creator's, not one handed
+// out with it again (ExtraStatusTokenHashes). Compared in constant time.
+func (self *CryptoPaymentIntent) MatchesCreatorStatusToken(tokenHash []byte) bool {
+	return subtle.ConstantTimeCompare(self.StatusTokenHash, tokenHash) == 1
+}
+
 const cryptoPaymentIntentColumns = `
 	intent_id,
 	status_token_hash,
