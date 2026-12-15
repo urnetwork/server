@@ -46,8 +46,9 @@ func GiftGammaIntent(w http.ResponseWriter, r *http.Request) {
 // GiftGammaOrders is GET /pay/gift/gamma-orders: the signed-in network's gift
 // orders paid with Gamma that can still be charged, are being charged, or were
 // paid, for the gift dialog's re-check of an order whose answer it never got
-// (controller/gift_gamma_controller.go). A bearer is required, as for POST
-// /pay/gift/gamma-intent.
+// (controller/gift_gamma_controller.go). A bearer is required, and the route
+// is App admin, as POST /pay/gift/gamma-intent is: an Embed network's client
+// token is refused with 403 before this handler.
 func GiftGammaOrders(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(controller.GiftGammaOrders, w, r, func(_ *session.ClientSession, _ *controller.GiftGammaOrdersResult) bool {
 		// it carries the buyer's masked address and changes as an order is
@@ -61,8 +62,9 @@ func GiftGammaOrders(w http.ResponseWriter, r *http.Request) {
 // voided, for "pay another way". {order_id, token}: the token travels in the
 // body, as for POST /pay/gift/order, and no bearer is read. {order_id} with no
 // token: the bearer of the account whose deposit pays the order, authenticated
-// as POST /pay/gift/gamma-intent's is (a bearer that does not verify is 401),
-// for an app that has no token (controller/gift_gamma_controller.go).
+// as POST /pay/gift/gamma-intent's is (a bearer that does not verify is 401,
+// an Embed network's client token is 403), for an app that has no token
+// (controller/gift_gamma_controller.go).
 func GiftGammaCancel(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputOptionalAuthWhen(controller.GiftGammaCancelBySignIn, controller.GiftGammaCancel, w, r, func(_ *session.ClientSession, _ *controller.GiftGammaCancelResult) bool {
 		w.Header().Set("Cache-Control", "no-store")

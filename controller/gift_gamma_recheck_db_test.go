@@ -31,6 +31,8 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 // A gift of two Pro years for the buyer.
@@ -462,6 +464,82 @@ func TestGiftGammaCancelBySignInRefusesWhatItMayNotCancel(t *testing.T) {
 		}
 		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 0 {
 			t.Errorf("the cancel of a paid order voided %d purchases", voided)
+		}
+	})
+}
+
+// The re-check and the cancel by sign-in reach the gift orders paid from the
+// network's Gamma deposit, which only the network may spend, so they are App
+// admin as POST /pay/gift/gamma-intent is (owner 2026-12-15, after main's
+// e67d2f853; AUTHZ1.md section 12). A client token of an ordinary network,
+// which the URnetwork apps send, reads the order. Once the network is Embed,
+// whose operator hands its client tokens to every user of its app, the same
+// token is answered 403 with the client token gate's message by both: the
+// re-check names no order and the cancel voids nothing. The network's root
+// token still reads the order and cancels it. Before, the cancel served the
+// Embed network's client token and voided the order's purchase, and the
+// re-check named the order to it.
+func TestGiftGammaOrdersAndCancelBySignInRefuseAnEmbedClientToken(t *testing.T) {
+	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		gamma := controller.NewMoneyIdempotencyTestGamma(t)
+		t.Cleanup(model.Testing_SetGiftConfig(model.Testing_GiftConfig()))
+		f := newMoneyRouteFixture(t, ctx)
+		gamma.Run()
+
+		// the network's root token makes the order
+		f.post(ctx, "/pay/gift/gamma-intent", f.bearer(), server.NewId().String(), giftGammaRecheckTestBody())
+		if made := giftGammaRecheckTestOrdersMade(t, ctx, f.networkId); len(made) != 1 {
+			t.Fatalf("the gift order made %v, want one", made)
+		}
+		orderId, _ := giftGammaRecheckTestReadOpenOrder(t, ctx, f)
+
+		// an installation's client token, while the network is not Embed
+		deviceId, clientId := server.NewId(), server.NewId()
+		model.Testing_CreateDevice(ctx, f.networkId, deviceId, clientId, "synthetic app user", "test")
+		clientBearer := "Bearer " + session.NewByJwt(f.networkId, f.userId, f.networkName, false, false).Client(deviceId, clientId).Testing_Sign()
+		readW := giftGammaRecheckTestRead(ctx, f, clientBearer)
+		if read := moneyTestAnswer[giftGammaRecheckTestOrders](t, "an ordinary network's client token's re-check", readW); len(read.Orders) != 1 || read.Orders[0].OrderId != orderId {
+			t.Fatalf("an ordinary network's client token's re-check was answered %s, not the order %s", readW.Body.String(), orderId)
+		}
+
+		clientLimit := 1000
+		if err := model.EnableNetworkEmbed(ctx, f.networkId, &clientLimit); err != nil {
+			t.Fatal(err)
+		}
+		if !model.NetworkRefusesClientAdmin(ctx, f.networkId) {
+			t.Fatal("the Embed network is not known as one")
+		}
+		refused := []struct {
+			what string
+			w    *httptest.ResponseRecorder
+		}{
+			{"the re-check", giftGammaRecheckTestRead(ctx, f, clientBearer)},
+			{"the cancel by sign-in", giftGammaRecheckTestCancelBySignIn(ctx, f, clientBearer, orderId)},
+		}
+		for _, c := range refused {
+			if c.w.Code != http.StatusForbidden || strings.TrimSpace(c.w.Body.String()) != router.ClientCredentialRefusedMessage {
+				t.Errorf("%s with the Embed network's client token was answered %d %s, not 403 refused", c.what, c.w.Code, c.w.Body.String())
+			}
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 0 {
+			t.Fatalf("the Embed network's client token voided %d gift purchases", voided)
+		}
+
+		// the network's root token reads the order, still open, and cancels it
+		if readOrderId, _ := giftGammaRecheckTestReadOpenOrder(t, ctx, f); readOrderId != orderId {
+			t.Fatalf("the root token's re-check names the order %s, not %s", readOrderId, orderId)
+		}
+		cancelW := giftGammaRecheckTestCancelBySignIn(ctx, f, f.bearer(), orderId)
+		cancelled := moneyTestAnswer[giftGammaRecheckTestCancelled](t, "the root token's cancel by sign-in", cancelW)
+		if !cancelled.Cancelled || cancelled.Status != model.GiftOrderStatusPending || cancelled.Error != nil {
+			t.Fatalf("the root token's cancel by sign-in was answered %s, not cancelled", cancelW.Body.String())
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 1 {
+			t.Fatalf("the root token's cancel voided %d gift purchases, want one", voided)
 		}
 	})
 }

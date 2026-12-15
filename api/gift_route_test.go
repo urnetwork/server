@@ -233,9 +233,10 @@ func serveGiftRouteWithAuthorization(handler http.Handler, method string, path s
 
 // GET /pay/gift/gamma-orders reads the orders paid from the signed-in
 // network's Gamma deposit, so it is classified and authenticated as POST
-// /pay/gift/gamma-intent is, which made them: any credential of the network,
-// a client token included, and a signed-out request is refused before the
-// handler. A read takes no idempotency key, and no POST serves it.
+// /pay/gift/gamma-intent is, which made them: App admin, the network's
+// credential and an ordinary network's client token, never an Embed network's
+// client token (AUTHZ1.md section 12), and a signed-out request is refused
+// before the handler. A read takes no idempotency key, and no POST serves it.
 func TestGiftGammaOrdersRouteIsAuthenticatedAsTheGiftGammaIntent(t *testing.T) {
 	routes := map[string]*router.Route{}
 	for _, route := range Routes() {
@@ -246,8 +247,8 @@ func TestGiftGammaOrdersRouteIsAuthenticatedAsTheGiftGammaIntent(t *testing.T) {
 		t.Fatal("GET /pay/gift/gamma-orders is not served")
 	}
 	gift := routes["POST /pay/gift/gamma-intent"]
-	if access := routeAccessFor(orders); access != routeAccessClient || access != routeAccessFor(gift) {
-		t.Fatalf("gift gamma orders access %d, gift gamma intent access %d, want both client", access, routeAccessFor(gift))
+	if access := routeAccessFor(orders); access != routeAccessAppAdmin || access != routeAccessFor(gift) {
+		t.Fatalf("gift gamma orders access %d, gift gamma intent access %d, want both app admin", access, routeAccessFor(gift))
 	}
 	if orders.RefusesClientCredentials() != gift.RefusesClientCredentials() ||
 		orders.RefusesIntendedNetworkMismatch() != gift.RefusesIntendedNetworkMismatch() {

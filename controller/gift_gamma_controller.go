@@ -380,9 +380,10 @@ var giftGammaOrdersLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLi
 // answered as POST /pay/gift/order and POST /pay/gift/gamma-intent answer
 // them, without the order token and the status token, which are stored only
 // as digests: the read hands out no credential. Authenticated as POST
-// /pay/gift/gamma-intent is, by any credential of the network, since the
-// orders are paid from its deposit; a read, so it takes no idempotency key and
-// writes nothing. Rate limited per address as POST /pay/gift/order is.
+// /pay/gift/gamma-intent is, App admin, since the orders are paid from the
+// network's deposit: an Embed network's client token is refused with 403
+// before the handler (api/route_authz.go). A read, so it takes no idempotency
+// key and writes nothing. Rate limited per address as POST /pay/gift/order is.
 func GiftGammaOrders(clientSession *session.ClientSession) (*GiftGammaOrdersResult, error) {
 	return giftGammaOrders(clientSession, DefaultGiftGammaOrdersSettings())
 }
@@ -471,6 +472,10 @@ var giftGammaCancelLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLi
 // credential.
 var errGiftGammaCancelCredentialRequired = errors.New("401 Send the order's token, or sign in as the account whose Gamma deposit pays the order.")
 
+// The answer to a cancel by sign-in with an Embed network's client token: the
+// client token gate's 403, as POST /pay/gift/gamma-intent answers it.
+var errGiftGammaCancelClientCredentialRefused = errors.New("403 " + router.ClientCredentialRefusedMessage)
+
 // GiftGammaCancelBySignIn reports whether a cancel names its order by the
 // signed-in account that pays it rather than by the order's token: a request
 // whose token is empty. The handler authenticates only such a request
@@ -490,14 +495,16 @@ func GiftGammaCancelBySignIn(args *GiftOrderStatusArgs) bool {
 //     and an order not paid with Gamma, are invalid_request. Unchanged since
 //     before the sign-in path.
 //   - {order_id} with no token, and the bearer of the network whose Gamma
-//     deposit pays the order (any credential of the network, as POST
-//     /pay/gift/gamma-intent takes): for an app that never got the order's
-//     answer, and so has no token, and found the order with GET
-//     /pay/gift/gamma-orders (owner, 2026-12-15). An order that is not that
-//     network's Gamma purchase, another network's included, is answered as
-//     an order that does not exist: invalid_request with no status, so the
-//     answer says nothing about which orders exist. A signed-out request is
-//     401. A bearer that does not verify is 401 from the handler.
+//     deposit pays the order (the credentials POST /pay/gift/gamma-intent
+//     takes, as App admin): for an app that never got the order's answer, and
+//     so has no token, and found the order with GET /pay/gift/gamma-orders
+//     (owner, 2026-12-15). An order that is not that network's Gamma
+//     purchase, another network's included, is answered as an order that
+//     does not exist: invalid_request with no status, so the answer says
+//     nothing about which orders exist. A signed-out request is 401. A bearer
+//     that does not verify is 401 from the handler. An Embed network's client
+//     token, which its operator hands to every user of its app, is 403 before
+//     any order is read (AUTHZ1.md section 12).
 //
 // The sign-in grants no power its bearer lacks: a new gift purchase with it
 // voids the account's open gift purchase too.
@@ -512,6 +519,9 @@ func GiftGammaCancel(
 	if GiftGammaCancelBySignIn(args) {
 		if clientSession.ByJwt == nil {
 			return nil, errGiftGammaCancelCredentialRequired
+		}
+		if clientSession.ByJwt.ClientId != nil && model.NetworkRefusesClientAdmin(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+			return nil, errGiftGammaCancelClientCredentialRefused
 		}
 		orderId := ""
 		if args != nil {
