@@ -146,8 +146,9 @@ func streamFrameTexts(worker *streamAuthorizationWorker, stream *streamRecordFix
 }
 
 // A withdrawn stream is read once, whether the read finds it withdrawn or
-// withdraws it. One not bound yet, one with nothing stored, one whose reads
-// fail and a live one are read every 30 s. The reads not made are counted.
+// withdraws it. One with nothing stored is read once per re-read timeout. One
+// not bound yet, one whose reads fail and a live one are read every 30 s. The
+// reads not made are counted.
 func TestResidentReadsAWithdrawnStreamOnce(t *testing.T) {
 	useStreamRecords(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -190,7 +191,7 @@ func TestResidentReadsAWithdrawnStreamOnce(t *testing.T) {
 		requireStreamReads(t, sweep, worker, "the stream with only a fence", fenceOnly, start, listed)
 		requireStreamReads(t, sweep, worker, "the stream that lapsed", lapsing, start, listed, 30*time.Second, 60*time.Second, 90*time.Second)
 		requireStreamReads(t, sweep, worker, "the stream not bound", notBound, start, always...)
-		requireStreamReads(t, sweep, worker, "the stream with nothing stored", missing, start, always...)
+		requireStreamReads(t, sweep, worker, "the stream with nothing stored", missing, start, listed, 330*time.Second)
 		requireStreamReads(t, sweep, worker, "the live stream", live, start, always...)
 		requireStreamReads(t, sweep, worker, "the stream whose reads fail", failing, start, always...)
 
@@ -205,8 +206,9 @@ func TestResidentReadsAWithdrawnStreamOnce(t *testing.T) {
 				t.Errorf("a stream that was never allowed sent %v", texts)
 			}
 		}
-		// each tick after a stream's first withdrawn answer skips it
-		want := 2*len(ticks) + len(streamAuthorizationTicks(90*time.Second, end))
+		// each tick after a stream's first withdrawn answer skips it, and each
+		// tick but the re-read skips the stream with nothing stored
+		want := 2*len(ticks) + len(streamAuthorizationTicks(90*time.Second, end)) + len(ticks) - 1
 		if remembered := testutil.ToFloat64(streamAuthorizationsRemembered) - rememberedBefore; remembered != float64(want) {
 			t.Errorf("%v reads counted as remembered, want %d", remembered, want)
 		}
@@ -335,9 +337,9 @@ func TestResidentRemembersNoFailedRead(t *testing.T) {
 }
 
 // A first list that a failed read holds back is read again in full, withdrawn
-// streams included, and the reset goes out on the same tick as before. The
-// list has many withdrawn streams, so the worker, which visits it in the order
-// of a map, reads some of them before the failure.
+// streams and streams with nothing stored included, and the reset goes out on
+// the same tick as before. The list has many of them, so the worker, which
+// visits it in the order of a map, reads some of them before the failure.
 func TestResidentReadsAFirstListAgainInFull(t *testing.T) {
 	useStreamRecords(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -350,9 +352,14 @@ func TestResidentReadsAFirstListAgainInFull(t *testing.T) {
 		worker.records.setLive(live)
 		worker.records.setLive(failing)
 		worker.records.update(func() { worker.records.failedReadStreamIds[failing.streamId] = true })
-		for range 20 {
+		// withdrawn streams and streams with nothing stored
+		for i := range 40 {
 			stream := newStreamRecordFixture()
-			worker.records.setWithdrawn(stream)
+			if i%2 == 0 {
+				worker.records.setWithdrawn(stream)
+			} else {
+				worker.records.setMissing(stream)
+			}
 			withdrawn = append(withdrawn, stream)
 		}
 		worker.list(append([]*streamRecordFixture{live, failing}, withdrawn...)...)
@@ -365,7 +372,7 @@ func TestResidentReadsAFirstListAgainInFull(t *testing.T) {
 			heldBackReads += len(worker.records.readTimes(stream))
 		}
 		if heldBackReads == 0 {
-			t.Fatal("no withdrawn stream was read before the failure")
+			t.Fatal("no remembered stream was read before the failure")
 		}
 		worker.records.update(func() { delete(worker.records.failedReadStreamIds, failing.streamId) })
 		time.Sleep(225 * time.Second)
@@ -380,7 +387,7 @@ func TestResidentReadsAFirstListAgainInFull(t *testing.T) {
 		}
 		for _, stream := range withdrawn {
 			if reads := fromReset(stream); len(reads) != 1 || !reads[0].Equal(frames[0].time) {
-				t.Fatalf("from the reset at %s on a withdrawn stream was read at %v", frames[0].time, reads)
+				t.Fatalf("from the reset at %s on a remembered stream was read at %v", frames[0].time, reads)
 			}
 		}
 		if reads := fromReset(live); len(reads) < 7 {
@@ -465,11 +472,12 @@ func (self *streamAuthorizationRun) each(run func(*streamAuthorizationWorker)) {
 }
 
 // The worker sends exactly the frames it sent before it remembered withdrawn
-// streams, at the same times, over generated lists, records and failures. A
-// stream stays withdrawn while it is listed, as its fence makes it
-// (TestWithdrawnStreamStaysWithdrawnUntilItsRecordsAreGone in model); once it
-// left the list anything may be stored for it. Every read it makes, the old
-// worker made at the same time.
+// streams and streams with nothing stored, at the same times, over generated
+// lists, records and failures. A stream stays withdrawn while it is listed, as
+// its fence makes it (TestWithdrawnStreamStaysWithdrawnUntilItsRecordsAreGone
+// in model), and one with nothing stored stays so, as a lapsed stream is never
+// published again; once it left the list anything may be stored for it. Every
+// read it makes, the old worker made at the same time.
 func TestResidentWithdrawnMemoryChangesNoFrame(t *testing.T) {
 	useStreamRecords(t)
 	readCounts, frameCount := [2]int{}, 0
@@ -488,10 +496,22 @@ func TestResidentWithdrawnMemoryChangesNoFrame(t *testing.T) {
 			for range 1 + r.IntN(5) {
 				streams = append(streams, newStreamRecordFixture())
 			}
-			// the streams whose records say withdrawn, or will once they are
-			// read, and the listed ones that were among them since they were
-			// listed: their fence lets no other answer come
+			// the streams whose records say withdrawn or nothing stored, or will
+			// once they are read, and the listed ones that were among them
+			// since they were listed: no other answer can come
 			isListed, closed, final := map[*streamRecordFixture]bool{}, map[*streamRecordFixture]bool{}, map[*streamRecordFixture]bool{}
+			// each stream starts published, live or not bound yet: one with
+			// nothing stored would be a lapsed stream
+			for _, stream := range streams {
+				live := r.IntN(2) == 0
+				run.each(func(worker *streamAuthorizationWorker) {
+					if live {
+						worker.records.setLive(stream)
+					} else {
+						worker.records.setNotBound(stream)
+					}
+				})
+			}
 			steps := []string{}
 			for range 60 {
 				// never on a tick, so the order of a step and a pass is the same
@@ -520,8 +540,10 @@ func TestResidentWithdrawnMemoryChangesNoFrame(t *testing.T) {
 						})
 					})
 				case final[stream] || choice < 7:
+					// nothing stored is final too: a lapsed stream is never
+					// published again (model.RemoveLapsedStreamHop)
 					step = "missing"
-					closed[stream] = false
+					closed[stream], final[stream] = true, isListed[stream]
 					run.each(func(worker *streamAuthorizationWorker) { worker.records.setMissing(stream) })
 				case choice < 8:
 					step = "not bound"

@@ -280,14 +280,16 @@ type streamAuthorizationFrame struct {
 }
 
 // One resident's stream authorization worker in a bubble. Its client is closed,
-// so every frame is noted and then refused.
+// so every frame is noted and then refused. The hops it removes from its
+// client's hop set are noted, and its list changes only as the test sends it.
 type streamAuthorizationWorker struct {
 	records   *streamReaderRecords
 	snapshots chan []model.StreamHop
 	stop      func()
 
-	stateLock sync.Mutex
-	frames    []streamAuthorizationFrame
+	stateLock   sync.Mutex
+	frames      []streamAuthorizationFrame
+	hopRemovals map[server.Id][]time.Time
 }
 
 // Starts run as the worker of a new resident on sweep, reading records.
@@ -304,6 +306,12 @@ func startStreamAuthorizationWorker(t testing.TB, sweep *bubbleTimerSweep, recor
 		t.Fatal(err)
 	}
 	resident := &Resident{ctx: ctx, client: client, clientId: server.NewId(), exchange: &Exchange{timerSweep: sweep.sweep}}
+	worker.hopRemovals = map[server.Id][]time.Time{}
+	resident.removeLapsedStreamHopForTest = func(hop model.StreamHop) {
+		worker.stateLock.Lock()
+		defer worker.stateLock.Unlock()
+		worker.hopRemovals[hop.StreamId()] = append(worker.hopRemovals[hop.StreamId()], time.Now())
+	}
 	resident.beforeListenerFrameSendForTest = func(frame *protocol.Frame) {
 		worker.stateLock.Lock()
 		defer worker.stateLock.Unlock()
@@ -337,6 +345,13 @@ func (self *streamAuthorizationWorker) sentFrames() []streamAuthorizationFrame {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.frames)
+}
+
+// When the worker removed the stream's hop from its client's hop set.
+func (self *streamAuthorizationWorker) hopRemovalTimes(stream *streamRecordFixture) []time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.hopRemovals[stream.streamId])
 }
 
 // A message's every field the worker sets, with the streams of a reset in the

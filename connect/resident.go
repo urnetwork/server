@@ -606,6 +606,13 @@ type ExchangeSettings struct {
 	NetworkPeersPollInterval time.Duration
 	StreamHopsPollInterval   time.Duration
 	ListenerFullReadEvery    int
+	// How long a resident waits before it reads again the permission of a
+	// listed stream whose last read found nothing stored for it
+	// (runStreamAuthorizations). Such a stream has lapsed: its records ended
+	// before its hop left the client's hop set. 5 minutes: 97% of the reads,
+	// 13k a second, found nothing stored when every listed stream was read
+	// every 30 s (CPUOPT20 connect 1). Non-positive reads it every 30 s.
+	StreamAuthorizationMissingRereadTimeout time.Duration
 
 	// redis key-event delta delivery for the peers + stream-hops listeners
 	// (PEERSSTREAMS2.md). Off -> pure PEERS2 poll behavior above.
@@ -791,6 +798,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		NetworkPeersPollInterval: 5 * time.Second,
 		StreamHopsPollInterval:   5 * time.Second,
 		ListenerFullReadEvery:    10,
+
+		StreamAuthorizationMissingRereadTimeout: 5 * time.Minute,
+
 		KeyEventDelivery: KeyEventDeliverySettings{
 			// ON (2026-07-18). PREREQUISITE: `notify-keyspace-events "Kg$sx"`
 			// must be live on every data node BEFORE this build deploys (xops
@@ -4842,6 +4852,9 @@ type Resident struct {
 	// Nil in production; tests capture the exact listener frame before its
 	// ownership is offered to the internal client.
 	beforeListenerFrameSendForTest func(*protocol.Frame)
+	// Nil in production, where a lapsed stream's hop is removed from the
+	// client's hop set in Redis (model.RemoveLapsedStreamHop); tests note it.
+	removeLapsedStreamHopForTest func(model.StreamHop)
 	// Nil in production; tests observe construction and joined shutdown of the
 	// stream-hop listener owned by Run.
 	afterStreamHopListenerStartForTest     func(*model.StreamHopListener)
