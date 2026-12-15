@@ -158,3 +158,35 @@ func TestOrdinaryNetworkClientTokenStillStartsAGammaPurchase(t *testing.T) {
 		})
 	})
 }
+
+// The Stripe purchase starts hand out an ephemeral key of the network's Stripe
+// customer, which reads and uses the payment methods its operator saved, and
+// change that customer's subscriptions: they are the network's to start, as
+// App admin routes. An Embed network's client token is refused them before
+// the handler, and changes nothing; the network's root token and API key are
+// served.
+func TestEmbedClientTokenGetsNoStripeKeyOfItsNetworksCustomer(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		requirePayRoutesRefuseTheEmbedClientToken(t, ctx, []string{
+			"POST /stripe/payment-intent",
+			"POST /subscription/stripe/payment-sheet",
+		})
+	})
+}
+
+// An ordinary network's client token, which the Stripe-billed apps (the
+// non-Play Android flavors, Windows, Linux and the direct-download macOS
+// build) send for the payment sheet, still starts a Stripe purchase of its own
+// network (AUTHZ1.md, decision 1).
+func TestOrdinaryNetworkClientTokenStillStartsAStripePurchase(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		requirePayRoutesServeAnOrdinaryClientToken(t, ctx, []string{
+			"POST /stripe/payment-intent",
+			"POST /subscription/stripe/payment-sheet",
+		})
+	})
+}

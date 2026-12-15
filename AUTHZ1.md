@@ -522,7 +522,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /pay/solana` | `handlers.HeliusWebhook` → `controller.VerifyHeliusBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /solana/payment-intent` | `handlers.CreateSolanaPaymentIntent` → `controller.CreateSolanaPaymentIntent` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /solana/payment-transaction` | `handlers.CreateSolanaPaymentTransaction` → `controller.CreateSolanaPaymentTransaction` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
-| `POST /stripe/payment-intent` | `handlers.CreateStripePaymentIntent` → `controller.StripeCreatePaymentIntent` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
+| `POST /stripe/payment-intent` | `handlers.CreateStripePaymentIntent` → `controller.StripeCreatePaymentIntent` | WrapWithInputRequireAuth | yes | App admin | — | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `POST /stripe/customer-portal` | `handlers.StripeCreateCustomerPortal` → `controller.StripeCreateCustomerPortal` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:143, android SettingsViewModel.kt:532 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
 | `POST /stripe/create-checkout-session` | `handlers.StripeCreateCheckoutSession` → `controller.StripeCreateCheckoutSession` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /pay/data/checkout` | `handlers.PayDataCheckout` → `controller.PayDataCheckout` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
@@ -543,7 +543,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `GET /admin/onboarding/results` | `handlers.AdminOnboardingResults` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /admin/onboarding/email-tracker` | `handlers.AdminOnboardingEmailTracker` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /admin/onboarding/experiments` | `handlers.AdminOnboardingExperiments` → `controller.AdminOnboardingExperiments` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
+| `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:163, android StripeSheetRequest.kt:38, windows BalanceSheets.cpp:1209, linux UpgradeSheet.cpp:746 | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `GET /subscription/stripe/prices` | `handlers.StripePrices` | WrapRequireAuth | yes | Client | — | unchanged |
 | `GET /subscription/details` | `handlers.SubscriptionDetails` → `controller.SubscriptionDetails` | WrapRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
 | `POST /subscription/cancel` | `handlers.SubscriptionCancel` → `controller.SubscriptionCancel` | WrapWithInputRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
@@ -1010,7 +1010,7 @@ stays at zero, the old installs are gone and this path can be removed.
   way. The existing `TestAuthNetworkClientClientTokenCreatesOnlyItsOwnChildren`
   still pins the refusal of a request whose spec is not the caller's device's.
 
-## 12. Purchases paid with the network's own money (`fix/gamma-intent-embed-refuse-1215`)
+## 12. Purchases paid with the network's own money (`fix/gamma-intent-embed-refuse-1215`, `fix/stripe-intent-embed-refuse-1215`)
 
 The Client class is for a call that acts for the caller's own client, reads
 what every installation shows, or buys something **the caller** pays for. A
@@ -1025,8 +1025,13 @@ ordinary network's client token (decision 1 still governs those).
 |---|---|---|
 | `POST /pay/gamma/intent` | the network's Gamma deposit hotkeys (a plan, a data pack to the account, or a data pack as a code) | ur.io (`pages/Gamma.jsx`) and scripts, with the network JWT or an API key |
 | `POST /pay/gift/gamma-intent` | the same deposit, for gift codes | ur.io (`gift/giftApi.js`), with the network JWT |
+| `POST /stripe/payment-intent` | the network's Stripe customer: an ephemeral key, which reads and uses its saved payment methods, and two incomplete subscriptions | none (the sdk's `CreateStripePaymentIntent` has no caller) |
+| `POST /subscription/stripe/payment-sheet` | the same customer: an ephemeral key, a new subscription, and the cancel of its abandoned sheets' subscriptions | the Stripe-billed apps through the sdk's `StripePaymentSheet`, with the device's client token, on ordinary networks |
 
-No app calls either route, and the sdk has no method for them.
+No app calls the Gamma routes, and the sdk has no method for them. The apps
+that call the payment sheet keep working on an ordinary network; on an Embed
+network the operator's own app users are refused it, as on the other App
+admin routes.
 
 **Tests** (`api/embed_pay_route_authz_db_test.go`, DB, through the routes the
 API serves with their gates and the database's Embed state):
@@ -1034,7 +1039,10 @@ API serves with their gates and the database's Embed state):
 change: the Embed network's client token reached both handlers; passes
 after: 403 before the handler, the root token and the API key reach it, and
 the network's rows, its Gamma intents included, are unchanged) and
-`TestOrdinaryNetworkClientTokenStillStartsAGammaPurchase`. The generic gated
-route tests cover both routes too (`routeAccessAdminRequests`), and the spec
-documents their 403 (`EmbedClientJwtRefused`, connect
+`TestOrdinaryNetworkClientTokenStillStartsAGammaPurchase`; for Stripe,
+`TestEmbedClientTokenGetsNoStripeKeyOfItsNetworksCustomer` (fails before,
+passes after, as above, `stripe_customer` unchanged) and
+`TestOrdinaryNetworkClientTokenStillStartsAStripePurchase`. The generic gated
+route tests cover all four routes too (`routeAccessAdminRequests`), and the
+spec documents their 403 (`EmbedClientJwtRefused`, connect
 `fix/spec-embed-pay-routes-1215`).
