@@ -42,8 +42,8 @@ func TestFindProviders2PayoutRuleReadsAnExitOnceWithinItsFreshAge(t *testing.T) 
 		return groups, nil
 	}
 	settings := DefaultEgressIndexSettings()
-	if settings.PayoutGroupFreshMaxAge < 5*time.Minute || 10*time.Minute < settings.PayoutGroupFreshMaxAge {
-		t.Fatalf("the fresh age is %v, want 5 to 10 minutes", settings.PayoutGroupFreshMaxAge)
+	if settings.PayoutGroupFreshMaxAge < 15*time.Minute || 30*time.Minute < settings.PayoutGroupFreshMaxAge {
+		t.Fatalf("the fresh age is %v, want 15 to 30 minutes", settings.PayoutGroupFreshMaxAge)
 	}
 	clientIds := []server.Id{server.NewId(), server.NewId()}
 	fresh := findProviders2PayoutGroupReads.WithLabelValues("fresh")
@@ -102,5 +102,36 @@ func TestFindProviders2PayoutRuleWithoutAFreshAgeReadsEveryDraw(t *testing.T) {
 	}
 	if readCount != 3 {
 		t.Errorf("three requests without a fresh age made %d reads, want 3", readCount)
+	}
+}
+
+// At five minutes half the proxies' draws still read (2026-12-14): an exit a
+// process draws every ten minutes was read on every draw. Draws of the same
+// exits ten minutes apart now read them once, under the default settings.
+func TestFindProviders2PayoutRuleReadsAnExitDrawnTenMinutesApartOnce(t *testing.T) {
+	payoutGroupCache.clear()
+	t.Cleanup(payoutGroupCache.clear)
+	clock := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	readCount := 0
+	previous := readFindProviders2PayoutGroups
+	t.Cleanup(func() { readFindProviders2PayoutGroups = previous })
+	readFindProviders2PayoutGroups = func(_ context.Context, clientIds []server.Id) (map[server.Id]providerPayoutGroup, error) {
+		readCount += 1
+		groups := map[server.Id]providerPayoutGroup{}
+		for _, clientId := range clientIds {
+			groups[clientId] = providerPayoutGroup{networkId: server.NewId()}
+		}
+		return groups, nil
+	}
+	settings := DefaultEgressIndexSettings()
+	clientId := server.NewId()
+	for range 2 {
+		rule := newFindProviders2PayoutRule(context.Background(), settings, &FindProviders2Args{}, server.Id{}, map[server.Id]bool{})
+		rule.now = func() time.Time { return clock }
+		rule.read([]server.Id{clientId}, nil)
+		clock = clock.Add(10 * time.Minute)
+	}
+	if readCount != 1 {
+		t.Errorf("two draws ten minutes apart made %d reads, want 1", readCount)
 	}
 }
