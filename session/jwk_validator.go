@@ -17,8 +17,21 @@ import (
 	"github.com/urnetwork/server"
 )
 
-const JwkRefreshTimeout = 30 * time.Minute
-const JwkParseRetryTimeout = 5 * time.Second
+// Tunables of a JwkValidator.
+type JwkValidatorSettings struct {
+	// How long a fetched key set is kept before the next fetch when its
+	// response sets no `Cache-Control` expiry, or one already past.
+	RefreshTimeout time.Duration
+	// The wait before a failed fetch is tried again.
+	RetryTimeout time.Duration
+}
+
+func DefaultJwkValidatorSettings() *JwkValidatorSettings {
+	return &JwkValidatorSettings{
+		RefreshTimeout: 30 * time.Minute,
+		RetryTimeout:   5 * time.Second,
+	}
+}
 
 var ssoJwkKeysOverride atomic.Pointer[[]any]
 
@@ -43,10 +56,11 @@ func Testing_SetSsoJwkKeys(keys []any) func() {
 
 // actively refreshed based on the `Cache-Control` of the JWK response
 type JwkValidator struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	name   string
-	jwkUrl string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	name     string
+	jwkUrl   string
+	settings *JwkValidatorSettings
 
 	stateLock  *sync.Mutex
 	keySetCond *sync.Cond
@@ -54,6 +68,10 @@ type JwkValidator struct {
 }
 
 func NewJwkValidator(ctx context.Context, name string, jwkUrl string) *JwkValidator {
+	return NewJwkValidatorWithSettings(ctx, name, jwkUrl, DefaultJwkValidatorSettings())
+}
+
+func NewJwkValidatorWithSettings(ctx context.Context, name string, jwkUrl string, settings *JwkValidatorSettings) *JwkValidator {
 	cancelCtx, cancel := context.WithCancel(ctx)
 
 	stateLock := &sync.Mutex{}
@@ -63,6 +81,7 @@ func NewJwkValidator(ctx context.Context, name string, jwkUrl string) *JwkValida
 		cancel:     cancel,
 		name:       name,
 		jwkUrl:     jwkUrl,
+		settings:   settings,
 		stateLock:  stateLock,
 		keySetCond: keySetCond,
 		keySet:     nil,
@@ -142,7 +161,7 @@ func (self *JwkValidator) refresh() {
 		// look at the `Cache-Control` header to find the expiration time
 		reasons, expireTime, _ := cachecontrol.CachableResponse(req, res, cachecontrol.Options{})
 		if 0 < len(reasons) {
-			returnExpireTime = time.Now().Add(JwkRefreshTimeout)
+			returnExpireTime = time.Now().Add(self.settings.RefreshTimeout)
 		} else {
 			returnExpireTime = expireTime
 		}
@@ -162,7 +181,7 @@ func (self *JwkValidator) refresh() {
 		var timeout time.Duration
 		if err != nil {
 			// retry
-			timeout = JwkParseRetryTimeout
+			timeout = self.settings.RetryTimeout
 		} else {
 			func() {
 				self.stateLock.Lock()
@@ -175,7 +194,7 @@ func (self *JwkValidator) refresh() {
 
 			timeout = expireTime.Sub(time.Now())
 			if timeout <= 0 {
-				timeout = JwkRefreshTimeout
+				timeout = self.settings.RefreshTimeout
 			}
 		}
 		glog.Infof("[jwk]%s refresh in %.2fh\n", self.name, (float64(timeout) / float64(time.Hour)))
