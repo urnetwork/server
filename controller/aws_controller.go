@@ -144,13 +144,50 @@ func TemplateFuncs(template Template) texttemplate.FuncMap {
 
 func templateFuncs(template Template, unsubscribeUrl string) texttemplate.FuncMap {
 	lang, dir := templateLanguage(template)
+	askStarsAndRatings := asksForStarsAndRatings(template, lang)
 	funcs := texttemplate.FuncMap{
-		"Lang":           func() string { return lang },
-		"Dir":            func() string { return dir },
-		"UnsubscribeUrl": func() string { return unsubscribeUrl },
+		"Lang":               func() string { return lang },
+		"Dir":                func() string { return dir },
+		"UnsubscribeUrl":     func() string { return unsubscribeUrl },
+		"AskStarsAndRatings": func() bool { return askStarsAndRatings },
 	}
 	template.Funcs(funcs)
 	return funcs
+}
+
+// The payment and product emails whose footer asks the reader to star the
+// product builds on GitHub and to rate the app on Google Play and the App
+// Store (owner, 2026-12-15): the welcome, the provider notices and earnings,
+// and the receipts and confirmations of a payment. Never the sign-in,
+// security or code emails, nor an email about a failed payment or an ending
+// plan, trial or gift, where the ask would read wrong. The line is English
+// only until it has translations, so a localized email (the trial and gift
+// mail) shows it only in English.
+var starAndRatingAskTemplateNames = map[string]bool{
+	"network_welcome":                    true,
+	"provider_upgrade_notice":            true,
+	"subscription_epoch_earnings":        true,
+	"gamma_receipt":                      true,
+	"x402_receipt":                       true,
+	"subscription_transfer_balance_code": true,
+	"subscription_data_applied":          true,
+	"trial_converted":                    true,
+	giftCardsBuyerTemplateName:           true,
+}
+
+// The pages the ask links: the product builds' repository and the app's
+// store listings. With the Stripe invoice page, the only links in these
+// emails that leave ur.io and ur.xyz.
+var starAndRatingAskLinks = []string{
+	"https://github.com/urnetwork/build",
+	"https://play.google.com/store/apps/details?id=com.bringyour.network",
+	"https://apps.apple.com/app/id6741000606?action=write-review",
+}
+
+// asksForStarsAndRatings is whether the template's footer carries the ask.
+func asksForStarsAndRatings(template Template, lang string) bool {
+	base, _, _ := strings.Cut(lang, "-")
+	return base == "en" && starAndRatingAskTemplateNames[template.Name()]
 }
 
 type BaseTemplate struct {
