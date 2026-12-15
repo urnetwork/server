@@ -109,7 +109,7 @@ func TestStLedgerV2SkipCovered(t *testing.T) {
 		"the total 0 does not exceed the finalized total 0":   false,
 		"the total 10 does not exceed the finalized total 10": false,
 		ErrStLedgerV2NoRoot.Error() + ": epoch 12":            false,
-		"":                                                    false,
+		"": false,
 	} {
 		if got := stLedgerV2SkipCovered(row(reason)); got != want {
 			t.Errorf("%q: covered %t, want %t", reason, got, want)
