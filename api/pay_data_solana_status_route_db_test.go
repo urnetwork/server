@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-tron/base58"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
@@ -34,8 +36,11 @@ func TestPayDataSolanaStatusNamesNoNetwork(t *testing.T) {
 		networkName := fmt.Sprintf("solstatus%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
 		model.Testing_CreateNetwork(ctx, networkId, networkName, server.NewId())
 
-		// the reference the payer's wallet put on the chain
-		reference := "SyntheticStatusRef" + strings.ReplaceAll(server.NewId().String(), "-", "")
+		// the reference the payer's wallet put on the chain: a Solana Pay
+		// reference, 32 random bytes in base58, as every client makes one
+		referenceKey := server.NewId()
+		referenceKeyTail := server.NewId()
+		reference := base58.Encode(append(referenceKey[:], referenceKeyTail[:]...))
 		if err := model.CreateSolanaPaymentIntentForNetwork(ctx, reference, networkId, 3.000202, "data_1tib", server.NowUtc().Add(24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
