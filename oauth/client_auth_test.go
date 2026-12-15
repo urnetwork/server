@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +22,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-const testZapierRedirectUri = "https://zapier.com/dashboard/auth/oauth/return/App252875CLIAPI/"
+const testZapierRedirectUri = "https://automation.example/dashboard/auth/oauth/return/App000000CLIAPI/"
 
 type testTokenRequest struct {
 	form        url.Values
@@ -255,6 +256,11 @@ func TestPublicClientRulesUnchanged(t *testing.T) {
 
 func clientAuthTestRequest(path string, form url.Values, authorization string) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+	// each request from a caller of its own, in its own /56, so the
+	// metadata fetches these tests make are not metered against one caller
+	// (rate_limit.go)
+	callerId := server.NewId()
+	r.RemoteAddr = fmt.Sprintf("[2001:db8:%x:%x00::1]:4000", callerId[12:14], callerId[14:15])
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if authorization != "" {
 		r.Header.Set("Authorization", authorization)

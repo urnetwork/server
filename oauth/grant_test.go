@@ -20,7 +20,7 @@ import (
 const (
 	testResource     = "https://mcp.bringyour.com"
 	testClientId     = "urn_client_test"
-	testRedirectUri  = "https://claude.ai/api/mcp/auth_callback"
+	testRedirectUri  = "https://client.example/api/mcp/auth_callback"
 	testCodeVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 )
 
