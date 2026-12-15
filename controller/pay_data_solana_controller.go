@@ -80,9 +80,9 @@ type PayDataSolanaIntentResult struct {
 	// what to put in the transfer memo when paying by hand: the reference
 	Memo      string     `json:"memo,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	// the resolved network
-	NetworkName string     `json:"network_name,omitempty"`
-	NetworkId   *server.Id `json:"network_id,omitempty"`
+	// the resolved network's name, as stored. Never its id: anyone may quote
+	// for any network name, and the id is not theirs to learn
+	NetworkName string `json:"network_name,omitempty"`
 	// where to pay: the merchant address and the SPL token mint (USDC), both
 	// base58, the same as a plan intent's. Empty from a server that predates
 	// them, and then a client has nowhere to pay: it must not substitute an
@@ -232,7 +232,6 @@ func PayDataSolanaIntent(
 		Memo:         reference,
 		ExpiresAt:    &expiresAt,
 		NetworkName:  storedName,
-		NetworkId:    networkId,
 		Recipient:    solanaPaymentRecipient(),
 		SplTokenMint: solanaUsdcMint,
 		RefundCode:   model.FormatCryptoRefundCode(refundSecret),
