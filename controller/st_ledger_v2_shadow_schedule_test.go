@@ -1,0 +1,335 @@
+package controller
+
+// st_ledger_v2_shadow_schedule_test.go — the scheduled shadow close
+// (st_ledger_v2_shadow_schedule.go): when each offset before the boundary is
+// due, what a run records in the task worker's own read-write process, and
+// what the epoch step report says of it.
+//
+// The root cause these pin (2026-12-14 review, RC1 and A7): the close's build
+// ran for the first time inside its own commit window, and the only earlier
+// run was an operator's shadow close armed by hand on a Main host for one
+// window. A defect present days before the window (epoch 9's binding row, 4.1
+// days) was found with four hours left.
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+)
+
+func shadowScheduleRow(kind string, status string, reason string, at time.Time) *model.StPublish {
+	publish := &model.StPublish{Kind: kind, Status: status, CreateTime: at, UpdateTime: at}
+	if reason != "" {
+		publish.Error = &reason
+	}
+	return publish
+}
+
+func shadowScheduleDueKind(offset *stLedgerV2ShadowOffset) string {
+	if offset == nil {
+		return ""
+	}
+	return offset.kind
+}
+
+// Each offset is due from B minus its offset until the next offset is due:
+// a run recorded for it, concluded or under way, ends it; a task worker that
+// starts late runs only the latest offset due; a pending row left by a run
+// that is gone, past the stale bound, makes it due again, as does a row only
+// a stopped run left; nothing is due before B-72h or from B on.
+func TestStLedgerV2ShadowCloseDueAtEachOffset(t *testing.T) {
+	boundary := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	before := func(d time.Duration) time.Time { return boundary.Add(-d) }
+	b72 := StLedgerV2UsageStepShadowCloseB72h
+	b24 := StLedgerV2UsageStepShadowCloseB24h
+	b4 := StLedgerV2UsageStepShadowCloseB4h
+	for _, c := range []struct {
+		name      string
+		now       time.Time
+		publishes []*model.StPublish
+		want      string
+	}{
+		{name: "a week ahead", now: before(7 * 24 * time.Hour), want: ""},
+		{name: "a minute before B-72h", now: before(72*time.Hour + time.Minute), want: ""},
+		{name: "at B-72h", now: before(72 * time.Hour), want: b72},
+		{name: "B-72h passed", now: before(60 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusConfirmed, "", before(72*time.Hour))}, want: ""},
+		{name: "B-72h failed is not run again", now: before(30 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusFailed, "x", before(72*time.Hour))}, want: ""},
+		{name: "B-72h under way", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: ""},
+		{name: "B-72h run gone", now: before(69 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: b72},
+		{name: "only a stopped run's row", now: before(70 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseStoppedReason, before(72*time.Hour))}, want: b72},
+		{name: "started late at B-30h", now: before(30 * time.Hour), want: b72},
+		{name: "at B-24h", now: before(24 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusConfirmed, "", before(72*time.Hour))}, want: b24},
+		{name: "started late at B-10h skips B-72h", now: before(10 * time.Hour), want: b24},
+		{name: "at B-4h", now: before(4 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b24, model.StPublishStatusConfirmed, "", before(24*time.Hour))}, want: b4},
+		{name: "B-4h done", now: before(time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b4, model.StPublishStatusConfirmed, "", before(4*time.Hour))}, want: ""},
+		{name: "started at B-1h", now: before(time.Hour), want: b4},
+		{name: "at B", now: boundary, want: ""},
+		{name: "after B", now: boundary.Add(time.Hour), want: ""},
+		{name: "other kinds say nothing", now: before(72 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(model.StPublishKindDeposit, model.StPublishStatusConfirmed, "", before(100*time.Hour))}, want: b72},
+	} {
+		if got := shadowScheduleDueKind(stLedgerV2ShadowCloseDue(c.now, boundary, c.publishes)); got != c.want {
+			t.Errorf("%s: due %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// What the step report says of the current epoch's runs: each offset's latest
+// concluded run by outcome (a stopped run's skip says nothing), an offset 30
+// minutes past due with no run while its window lasts, and the failing run
+// while the latest concluded run failed, until a later one passes.
+func TestStShadowCloseStatesReportOutcomesOverdueAndFailing(t *testing.T) {
+	boundary := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	before := func(d time.Duration) time.Time { return boundary.Add(-d) }
+	b72 := StLedgerV2UsageStepShadowCloseB72h
+	b24 := StLedgerV2UsageStepShadowCloseB24h
+	lines := func(states []*stShadowCloseState) []string {
+		out := []string{}
+		for _, state := range states {
+			if state.outcome != "" {
+				out = append(out, state.offset+" "+state.outcome+" "+state.outcomeTime.Format("01-02T15"))
+			}
+			if !state.overdueFrom.IsZero() {
+				out = append(out, state.offset+" overdue "+state.overdueFrom.Format("01-02T15"))
+			}
+		}
+		if failing := stShadowCloseFailing(states); failing != nil {
+			out = append(out, "failing "+failing.offset)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name      string
+		now       time.Time
+		publishes []*model.StPublish
+		want      []string
+	}{
+		{name: "nothing due", now: before(80 * time.Hour), want: []string{}},
+		{name: "due, inside the grace", now: before(72*time.Hour - 20*time.Minute), want: []string{}},
+		{name: "overdue", now: before(71 * time.Hour), want: []string{"B-72h overdue 12-22T18"}},
+		{name: "under way is not overdue", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: []string{}},
+		{name: "a stopped run is still overdue", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseStoppedReason, before(72*time.Hour))}, want: []string{"B-72h overdue 12-22T18"}},
+		{name: "passed", now: before(60 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusConfirmed, "B-72h PASS", before(72*time.Hour))}, want: []string{"B-72h pass 12-22T18"}},
+		{name: "failed pages", now: before(60 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusFailed, "B-72h FAIL", before(72*time.Hour))}, want: []string{"B-72h fail 12-22T18", "failing B-72h"}},
+		{name: "a later pass clears it", now: before(20 * time.Hour), publishes: []*model.StPublish{
+			shadowScheduleRow(b72, model.StPublishStatusFailed, "B-72h FAIL", before(72*time.Hour)),
+			shadowScheduleRow(b24, model.StPublishStatusConfirmed, "B-24h PASS", before(24*time.Hour)),
+		}, want: []string{"B-72h fail 12-22T18", "B-24h pass 12-24T18"}},
+		{name: "a later failure after a pass pages", now: before(20 * time.Hour), publishes: []*model.StPublish{
+			shadowScheduleRow(b72, model.StPublishStatusConfirmed, "B-72h PASS", before(72*time.Hour)),
+			shadowScheduleRow(b24, model.StPublishStatusFailed, "B-24h FAIL", before(24*time.Hour)),
+		}, want: []string{"B-72h pass 12-22T18", "B-24h fail 12-24T18", "failing B-24h"}},
+		{name: "B-72h passed over by a late start is never overdue", now: before(10 * time.Hour), publishes: []*model.StPublish{
+			shadowScheduleRow(b24, model.StPublishStatusConfirmed, "B-24h PASS", before(10*time.Hour)),
+		}, want: []string{"B-24h pass 12-25T08"}},
+	} {
+		if got := lines(stShadowCloseStatesAt(c.now, 11, boundary, c.publishes)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A scheduled shadow close's row is not a step of the epoch: an epoch whose
+// only row is one is still reported as having nothing recorded, and its runs
+// are reported beside the steps.
+func TestStPublishStepReportLeavesShadowRowsOutOfTheSteps(t *testing.T) {
+	start := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	end := start.Add(7 * 24 * time.Hour)
+	now := end.Add(-60 * time.Hour)
+	epoch := &stPublishStepEpoch{epoch: 11, start: start, end: end, publishes: []*model.StPublish{
+		shadowScheduleRow(StLedgerV2UsageStepShadowCloseB72h, model.StPublishStatusFailed, "B-72h FAIL", end.Add(-72*time.Hour)),
+	}}
+	report := stPublishStepReportAt(now, 11, []*stPublishStepEpoch{epoch}, 48*time.Hour)
+	if report.unrecordedEpoch != 11 || !report.unrecordedSince.Equal(start) {
+		t.Fatalf("unrecorded %d since %s, want epoch 11 since its start", report.unrecordedEpoch, report.unrecordedSince)
+	}
+	for _, state := range report.steps {
+		if StLedgerV2ShadowCloseKind(state.step) {
+			t.Fatalf("a shadow close reported as a step: %+v", state)
+		}
+	}
+	if failing := stShadowCloseFailing(report.shadows); failing == nil || failing.offset != "B-72h" || failing.epoch != 11 {
+		t.Fatalf("shadows %+v", report.shadows)
+	}
+}
+
+// The row's reason: offset, outcome, where the epoch was read to, the first
+// failing check, the build against the hour, and each phase summed over the
+// covered epochs, within st_publish's limit.
+func TestStLedgerV2ShadowCloseReason(t *testing.T) {
+	report := &StLedgerV2ShadowCloseReport{
+		Status: StLedgerV2ShadowFail, Epoch: 11, ProvisionalEndBlock: 9_800_000, EndBlock: 9_801_000, BuildSeconds: 1078, Seconds: 1089,
+		FirstFailure: &StLedgerV2ShadowCheck{Name: StLedgerV2ShadowCheckBuild, Detail: "binding boundary row 34 has divergent active records"},
+		Phases:       []*StLedgerV2ShadowPhase{{Name: "epoch 10 usage", Seconds: 300}, {Name: "epoch 11 usage", Seconds: 200}, {Name: "epoch 11 bindings", Seconds: 40}, {Name: "build", Seconds: 1078}},
+	}
+	got := stLedgerV2ShadowCloseReason(stLedgerV2ShadowCloseOffsetOf(StLedgerV2UsageStepShadowCloseB24h), report, "")
+	want := "B-24h shadow close FAIL epoch 11 to block 9800000 of 9801000; first failing check build: binding boundary row 34 has divergent active records; build 1078 s of 3600 s, run 1089 s; phases: usage 500 s, bindings 40 s, build 1078 s"
+	if got != want {
+		t.Fatalf("reason\n%s\nwant\n%s", got, want)
+	}
+	if long := stPublishReason(strings.Repeat(got, 10)); len([]rune(long)) > stPublishReasonMaxChars {
+		t.Fatalf("a reason of %d characters", len([]rune(long)))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Over the real database, in the task worker's own read-write process
+// ---------------------------------------------------------------------------
+
+func shadowScheduleRows(t testing.TB, f *shadowCloseFixture, epoch uint64) []*model.StPublish {
+	t.Helper()
+	rows := []*model.StPublish{}
+	for _, publish := range model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), epoch) {
+		if StLedgerV2ShadowCloseKind(publish.Kind) {
+			rows = append(rows, publish)
+		}
+	}
+	return rows
+}
+
+func shadowScheduleVerifiedConsents(t testing.TB, f *shadowCloseFixture) int {
+	t.Helper()
+	var count int
+	server.Db(f.ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(f.ctx, `SELECT count(*) FROM st_verified_wallet_consent`).Scan(&count))
+	})
+	return count
+}
+
+// A scheduled run mid epoch 2, in a process that is NOT read only (the task
+// worker's), builds the root the epoch step will build, passes, and records
+// one confirmed row of its offset's kind whose reason says so. Nothing else
+// is written: no wallet resolution, FleetBound log, epoch rows, census,
+// object, send or verified consent. Its transactions began READ ONLY, so a
+// write the shadow's design missed would have failed the run.
+func TestStLedgerV2ScheduledShadowClosePassesAndWritesOnlyItsRow(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		consents := shadowScheduleVerifiedConsents(t, f)
+		outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, StLedgerV2UsageStepShadowCloseB72h, 2)
+		if outcome.Status != model.StPublishStatusConfirmed || outcome.Retry {
+			t.Fatalf("outcome %+v", outcome)
+		}
+		rows := shadowScheduleRows(t, f, 2)
+		if len(rows) != 1 || rows[0].Kind != StLedgerV2UsageStepShadowCloseB72h || rows[0].Status != model.StPublishStatusConfirmed || rows[0].Error == nil ||
+			!strings.HasPrefix(*rows[0].Error, "B-72h shadow close PASS epoch 2 to block 250 of 300; build ") || !strings.Contains(*rows[0].Error, "audit approve; statement compliant") {
+			t.Fatalf("rows %+v (%q)", rows, shadowScheduleReasons(rows))
+		}
+		f.requireNothingWritten(t)
+		if got := shadowScheduleVerifiedConsents(t, f); got != consents {
+			t.Fatalf("verified consents %d, then %d", consents, got)
+		}
+		states := stShadowCloseStatesAt(server.NowUtc(), 2, server.NowUtc().Add(70*time.Hour), model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2))
+		if len(states) != 1 || states[0].outcome != "pass" || stShadowCloseFailing(states) != nil {
+			t.Fatalf("states %+v", states)
+		}
+	})
+}
+
+func shadowScheduleReasons(rows []*model.StPublish) []string {
+	reasons := []string{}
+	for _, row := range rows {
+		if row.Error != nil {
+			reasons = append(reasons, *row.Error)
+		}
+	}
+	return reasons
+}
+
+// The injected defect (epoch 9's, 2026-12-11): the B-72h run finds the
+// failing binding row three days before the window, records a failed row
+// naming the build's error, and the report pages (failing) until a later run
+// passes. The next offset's run, after the fix, passes and clears it.
+func TestStLedgerV2ScheduledShadowCloseCatchesTheEpoch9DefectDaysAhead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		f.chain.bindings = func(clientIds [][16]byte, epoch uint64, startBlock uint64, closeBlock uint64) ([]*StFleetBindingState, error) {
+			starts, closes := make([]*StFleetBindingState, len(clientIds)), make([]*StFleetBindingState, len(clientIds))
+			for index := range clientIds {
+				starts[index], closes[index] = shadowRevokedBindingAt(startBlock), shadowRevokedBindingAt(closeBlock)
+			}
+			return shadowEpoch9BindingMerge(starts, closes)
+		}
+		outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, StLedgerV2UsageStepShadowCloseB72h, 2)
+		if outcome.Status != model.StPublishStatusFailed || outcome.Retry || !strings.Contains(outcome.Reason, "first failing check build: ") || !strings.Contains(outcome.Reason, "binding boundary row 0 has divergent active records") {
+			t.Fatalf("outcome %+v", outcome)
+		}
+		boundary := server.NowUtc().Add(71 * time.Hour)
+		failing := stShadowCloseFailing(stShadowCloseStatesAt(server.NowUtc(), 2, boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2)))
+		if failing == nil || failing.offset != "B-72h" {
+			t.Fatalf("the failed run does not page: %+v", failing)
+		}
+		f.requireNothingWritten(t)
+
+		// fixed in a normal nightly: the merge as it stands since c0439b9f3
+		f.chain.bindings = nil
+		resetLedgerV2Caches()
+		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, StLedgerV2UsageStepShadowCloseB24h, 2); outcome.Status != model.StPublishStatusConfirmed {
+			t.Fatalf("after the fix: %+v", outcome)
+		}
+		if failing := stShadowCloseFailing(stShadowCloseStatesAt(server.NowUtc(), 2, boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2))); failing != nil {
+			t.Fatalf("still failing after a later pass: %+v", failing)
+		}
+		f.requireNothingWritten(t)
+	})
+}
+
+// A run that stopped (a restart) leaves its row pending; the next run of the
+// offset resolves it skipped as stopped and runs. At two stopped runs the
+// offset is recorded failed without another run. A run of an epoch that has
+// ended is skipped.
+func TestStLedgerV2ScheduledShadowCloseStoppedRuns(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		key, kind := f.cfg.DeploymentKey(), StLedgerV2UsageStepShadowCloseB4h
+		model.AddStPublish(f.ctx, key, 2, kind)
+		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2); outcome.Status != model.StPublishStatusConfirmed {
+			t.Fatalf("after one stopped run: %+v", outcome)
+		}
+		statuses := []string{}
+		for _, row := range shadowScheduleRows(t, f, 2) {
+			statuses = append(statuses, row.Status)
+		}
+		if !slices.Equal(statuses, []string{model.StPublishStatusSkipped, model.StPublishStatusConfirmed}) {
+			t.Fatalf("statuses %v (%q)", statuses, shadowScheduleReasons(shadowScheduleRows(t, f, 2)))
+		}
+
+		kind = StLedgerV2UsageStepShadowCloseB24h
+		model.AddStPublish(f.ctx, key, 2, kind)
+		model.AddStPublish(f.ctx, key, 2, kind)
+		outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2)
+		if outcome.Status != model.StPublishStatusFailed || !strings.Contains(outcome.Reason, "stopped before it concluded 2 times") {
+			t.Fatalf("after two stopped runs: %+v", outcome)
+		}
+
+		f.ledgerV2BuildFixture.chain.state.Epoch = 3
+		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, StLedgerV2UsageStepShadowCloseB72h, 2); outcome.Status != model.StPublishStatusSkipped || !strings.Contains(outcome.Reason, "the running epoch is 3") {
+			t.Fatalf("an ended epoch: %+v", outcome)
+		}
+		f.requireNothingWritten(t)
+	})
+}
+
+// The sync plans the running epoch's due offset from vault2's end block at
+// the head's block time, on a registered pool: at the fixture's head, block
+// 250 of an epoch ending at 300 (50 blocks, 10 minutes at 12 s), only B-4h is
+// due; once its row is recorded, nothing is.
+func TestStLedgerV2ShadowCloseSyncPlansTheDueOffset(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		f.vault.fakeLedgerV2Chain.registered, f.vault.fakeLedgerV2Chain.firstEpoch = true, 1
+		state := *f.ledgerV2BuildFixture.chain.state
+		state.HeadBlockTime = server.NowUtc()
+		steps, err := StLedgerV2ShadowCloseSync(f.ctx, &state)
+		if err != nil || len(steps) != 1 || steps[0].Kind != StLedgerV2UsageStepShadowCloseB4h || steps[0].Epoch != 2 {
+			t.Fatalf("steps %+v, %v", steps, err)
+		}
+		stResolvePublish(f.ctx, model.AddStPublish(f.ctx, f.cfg.DeploymentKey(), 2, StLedgerV2UsageStepShadowCloseB4h), &StPublishOutcome{Status: model.StPublishStatusConfirmed, Reason: "B-4h shadow close PASS"})
+		if steps, err := StLedgerV2ShadowCloseSync(f.ctx, &state); err != nil || len(steps) != 0 {
+			t.Fatalf("after its run: %+v, %v", steps, err)
+		}
+	})
+}

@@ -96,6 +96,24 @@ var (
 		[]string{"epoch", "step", "outcome"},
 		nil,
 	)
+	stShadowCloseOutcomeDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_outcome_timestamp_seconds",
+		"When the current epoch's latest scheduled shadow close of an offset before its boundary (B-72h, B-24h, B-4h) concluded, by outcome: pass, fail (a failing check, a build past 60 minutes, or a run that kept stopping), or skip. From st_publish, so every task worker reports the same.",
+		[]string{"epoch", "offset", "outcome"},
+		nil,
+	)
+	stShadowCloseFailingSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_failing_since_timestamp_seconds",
+		"While the current epoch's latest concluded scheduled shadow close failed: when it concluded, by its offset. A defect the epoch step would hit in the commit window; it clears when a later run passes.",
+		[]string{"epoch", "offset"},
+		nil,
+	)
+	stShadowCloseOverdueSinceDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_shadow_close_overdue_since_timestamp_seconds",
+		"When an offset's scheduled shadow close of the current epoch became due, while 30 minutes later no run of it is recorded and the next offset is not due yet.",
+		[]string{"epoch", "offset"},
+		nil,
+	)
 	stPublishStepUnrecordedSinceDesc = prometheus.NewDesc(
 		"urnetwork_st_publish_epoch_unrecorded_since_timestamp_seconds",
 		"The current epoch's start, while st_publish holds no row of the epoch.",
@@ -166,8 +184,11 @@ type stPublishStepReport struct {
 	sampleTime time.Time
 	steps      []*stPublishStepState
 	// the current epoch and its start, while st_publish holds no row of it
+	// other than a scheduled shadow close's
 	unrecordedEpoch uint64
 	unrecordedSince time.Time
+	// the current epoch's scheduled shadow closes (st_ledger_v2_shadow_schedule.go)
+	shadows []*stShadowCloseState
 }
 
 // Reports the epochs at now; current is the epoch the chain is in, and
@@ -177,11 +198,19 @@ func stPublishStepReportAt(now time.Time, current uint64, epochs []*stPublishSte
 	report := &stPublishStepReport{sampleTime: now}
 	for _, epoch := range epochs {
 		kindPublishes := map[string][]*model.StPublish{}
+		recorded := 0
 		for _, publish := range epoch.publishes {
 			kindPublishes[publish.Kind] = append(kindPublishes[publish.Kind], publish)
+			// a scheduled shadow close is not a step of the epoch
+			if !StLedgerV2ShadowCloseKind(publish.Kind) {
+				recorded++
+			}
 		}
-		if epoch.epoch == current && len(epoch.publishes) == 0 {
+		if epoch.epoch == current && recorded == 0 {
 			report.unrecordedEpoch, report.unrecordedSince = epoch.epoch, epoch.start
+		}
+		if epoch.epoch == current {
+			report.shadows = stShadowCloseStatesAt(now, epoch.epoch, epoch.end, epoch.publishes)
 		}
 		states := stPublishStepDeposit(now, epoch, kindPublishes)
 		states = append(states, stPublishStepCloseAndCommit(now, epoch, kindPublishes)...)
@@ -540,6 +569,9 @@ func (self *stPublishStepCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stPublishStepOutcomeDesc
 	descs <- stPublishStepUnrecordedSinceDesc
 	descs <- stPublishStepSampleDesc
+	descs <- stShadowCloseOutcomeDesc
+	descs <- stShadowCloseFailingSinceDesc
+	descs <- stShadowCloseOverdueSinceDesc
 }
 
 // A step reported twice keeps its first state: a repeated series would fail
@@ -572,4 +604,16 @@ func (self *stPublishStepCollector) Collect(metrics chan<- prometheus.Metric) {
 		metrics <- prometheus.MustNewConstMetric(stPublishStepUnrecordedSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.unrecordedSince), strconv.FormatUint(report.unrecordedEpoch, 10))
 	}
 	metrics <- prometheus.MustNewConstMetric(stPublishStepSampleDesc, prometheus.GaugeValue, stLedgerV2Timestamp(report.sampleTime))
+	for _, shadow := range report.shadows {
+		epoch := strconv.FormatUint(shadow.epoch, 10)
+		if shadow.outcome != "" {
+			metrics <- prometheus.MustNewConstMetric(stShadowCloseOutcomeDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.outcomeTime), epoch, shadow.offset, shadow.outcome)
+		}
+		if !shadow.overdueFrom.IsZero() {
+			metrics <- prometheus.MustNewConstMetric(stShadowCloseOverdueSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.overdueFrom), epoch, shadow.offset)
+		}
+	}
+	if failing := stShadowCloseFailing(report.shadows); failing != nil {
+		metrics <- prometheus.MustNewConstMetric(stShadowCloseFailingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(failing.outcomeTime), strconv.FormatUint(failing.epoch, 10), failing.offset)
+	}
 }
