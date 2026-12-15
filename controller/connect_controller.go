@@ -897,6 +897,29 @@ func CreateContract(
 		// Answered before the client state query: only a refusal prepared
 		// from this request is reported, and nothing is read.
 		rejection, replayRejection = refusals.rejection(clientId, destinationId, createContract.Companion)
+		if !replayRejection && routeRejectable {
+			// A route refused for its payer's balance, which a proof of the
+			// payer's grants refused again before the query
+			// (connect_control_balance_refusal.go). Its request id held no
+			// record then, and is not claimed: nothing is created.
+			if balanceRefusal := refusals.balanceRefusal(clientId, destinationId, createContract.Companion); balanceRefusal != nil {
+				rejectionCause = contractFailureClass(balanceRefusal)
+				recordContractFailure(
+					clientId,
+					destinationId,
+					createContract.Companion,
+					model.ByteCount(createContract.TransferByteCount),
+					balanceRefusal,
+				)
+				contractError := contractResultError(balanceRefusal)
+				frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
+				if err != nil {
+					return nil, err
+				}
+				timingResult = server.ContractCreationRejected
+				return []*protocol.Frame{frame}, nil
+			}
+		}
 		if !replayRejection || !routeRejectable {
 			return nil, errConnectControlRefusalNotPrepared
 		}
@@ -1576,6 +1599,9 @@ func newContract(
 			contractTransferByteCount,
 		)
 		if err != nil {
+			// a repeat may be answered before its client state query
+			// (connect_control_balance_refusal.go)
+			noteContractBalanceRefusal(ctx, sourceId, destinationId, sourceNetworkId, usageOriginIsSource && len(intermediaryIds) == 0, err)
 			returnErr = err
 			return
 		}
@@ -1766,6 +1792,9 @@ func newContract(
 			contractTransferByteCount,
 		)
 		if err != nil {
+			// a repeat may be answered before its client state query
+			// (connect_control_balance_refusal.go)
+			noteContractBalanceRefusal(ctx, sourceId, destinationId, sourceNetworkId, usageOriginIsSource && len(intermediaryIds) == 0, err)
 			returnErr = err
 			return
 		}

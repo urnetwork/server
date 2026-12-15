@@ -233,8 +233,9 @@ func NewDeferredClientSession(ctx context.Context, byJwt *ByJwt) *ClientSession 
 // claims, the session horizon, the session revocation marker and this
 // process's remembered state refusals, and returns whether it replied. A
 // reply must grant nothing: it may only report again a refusal this process
-// recorded for that same client, or refuse the request because that client
-// is over its rate limit. No result of the state query is assumed.
+// recorded for that same client (one for the payer's balance only when the
+// balance, read then, refuses it again), or refuse the request because that
+// client is over its rate limit. No result of the state query is assumed.
 type BeforeStateAnswer func(ctx context.Context, clientId server.Id) bool
 
 // Sets authentication claims or returns an authentication error. A non-nil
