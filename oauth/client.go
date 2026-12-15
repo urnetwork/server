@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -419,21 +420,75 @@ func validateCimdUrl(documentUrl *url.URL) error {
 	return nil
 }
 
+// Reports whether an address is a public internet host a client id metadata
+// document may be fetched from. An ipv4-mapped address is judged as the ipv4
+// address it carries.
 func publicAddr(addr netip.Addr) bool {
-	return !addr.IsLoopback() &&
-		!addr.IsPrivate() &&
-		!addr.IsLinkLocalUnicast() &&
-		!addr.IsLinkLocalMulticast() &&
-		!addr.IsMulticast() &&
-		!addr.IsUnspecified()
+	addr = addr.Unmap()
+	// global unicast leaves out loopback, link-local, multicast, unspecified
+	// and the ipv4 broadcast address
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
-// The dialer re-checks the resolved address, which closes the dns rebinding
-// gap that a url-only check leaves open: a hostname that passes validation can
-// still resolve to a private address.
+// Global unicast ranges that are not public internet hosts (the iana
+// special-purpose registries), or that carry an ipv4 address a host
+// translates or tunnels to. The documentation ranges are left out: nothing is
+// reached at one.
+var nonPublicPrefixes = []netip.Prefix{
+	// "this network"
+	netip.MustParsePrefix("0.0.0.0/8"),
+	// shared address space: carrier-grade nat, and the overlay networks that
+	// number hosts from it
+	netip.MustParsePrefix("100.64.0.0/10"),
+	// ietf protocol assignments
+	netip.MustParsePrefix("192.0.0.0/24"),
+	// benchmarking
+	netip.MustParsePrefix("198.18.0.0/15"),
+	// reserved
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// ipv4-compatible (deprecated): carries an ipv4 address
+	netip.MustParsePrefix("::/96"),
+	// nat64, well-known and local-use: carries an ipv4 address
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	// discard-only
+	netip.MustParsePrefix("100::/64"),
+	// ietf protocol assignments, teredo among them
+	netip.MustParsePrefix("2001::/23"),
+	// 6to4: carries an ipv4 address
+	netip.MustParsePrefix("2002::/16"),
+	// site-local (deprecated)
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// The fetch's connections are checked at the address each one is made to,
+// after the dialer has resolved the name: a check of an earlier lookup of the
+// name would pass a host whose next answer is private (dns rebinding). An
+// earlier lookup still refuses a host every address of which is private,
+// with the reason.
 func cimdHttpClient() *http.Client {
 	dialer := server.NewDialer(cimdFetchTimeout)
 	dialer.Resolver = cimdResolver
+	if !cimdAllowPrivateTargets {
+		dialer.ControlContext = func(ctx context.Context, network string, address string, c syscall.RawConn) error {
+			addrPort, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if !publicAddr(addrPort.Addr()) {
+				return fmt.Errorf("refusing a connection to the private address %s", addrPort.Addr())
+			}
+			return nil
+		}
+	}
 
 	return &http.Client{
 		Timeout: cimdFetchTimeout,
@@ -450,7 +505,7 @@ func cimdHttpClient() *http.Client {
 						return nil, err
 					}
 					for _, ip := range ips {
-						if !publicAddr(ip.Unmap()) {
+						if !publicAddr(ip) {
 							return nil, fmt.Errorf("refusing a private address for %s", host)
 						}
 					}
