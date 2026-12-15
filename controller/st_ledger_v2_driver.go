@@ -736,6 +736,19 @@ func stLedgerV2CommitEpoch(ctx context.Context, cfg *StConfig, client StLedgerV2
 		return stLedgerV2Retry(errors.New("st ledger v2: no ledger builder is installed")), nil
 	}
 	build, err := builder.Build(ctx, input)
+	// Past the window's midpoint, a build that fails on a row-level invariant
+	// is built again with the failing rows quarantined (st_ledger_v2_quarantine.go).
+	var quarantined []*StLedgerV2QuarantinedRow
+	if err != nil && stLedgerV2Quarantinable(err) {
+		end, window, windowErr := stLedgerV2Window(ctx, cfg, client, epoch)
+		if windowErr == nil && stLedgerV2QuarantineDue(state.HeadBlock, end, window) {
+			glog.Errorf("[st]v2 epoch %d build failed on a row-level invariant past its window's midpoint (block %d of %d to %d); building again with the failing rows quarantined: %s\n", epoch, state.HeadBlock, end, end+window, err)
+			quarantine := &stLedgerV2Quarantine{}
+			if build, err = builder.Build(withStLedgerV2Quarantine(ctx, quarantine), input); err == nil {
+				quarantined = quarantine.list()
+			}
+		}
+	}
 	if errors.Is(err, ErrStLedgerV2NoRoot) {
 		return stLedgerV2Conclude(ctx, cfg, epoch, model.StPublishKindV2Commit, model.StPublishStatusSkipped, "%s", err), nil
 	}
@@ -747,7 +760,14 @@ func stLedgerV2CommitEpoch(ctx context.Context, cfg *StConfig, client StLedgerV2
 		return stLedgerV2Retry(err), nil
 	}
 
-	// 5. Publish the chunks, then the header.
+	// 5. Publish the chunks, then the header. The record of any quarantined
+	// row is written first: the publish records the epoch's rows, which a
+	// retry reuses with no binding read, so no quarantine would be seen again.
+	if 0 < len(quarantined) {
+		if err := stLedgerV2RecordQuarantine(ctx, cfg, epoch, quarantined); err != nil {
+			return stLedgerV2Retry(err), nil
+		}
+	}
 	if err := stLedgerV2Publish(ctx, cfg, input, build); err != nil {
 		return stLedgerV2Retry(err), nil
 	}

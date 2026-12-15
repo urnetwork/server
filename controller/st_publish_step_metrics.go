@@ -120,6 +120,12 @@ var (
 		[]string{"epoch"},
 		nil,
 	)
+	stQuarantineDesc = prometheus.NewDesc(
+		"urnetwork_st_ledger_v2_quarantine_timestamp_seconds",
+		"When an epoch's root quarantined provider rows past its commit window's midpoint (a v2quarantine st_publish row): each row whose boundary binding answers failed a row-level invariant took the validators' semantics. The row's error names the count, the first rows and the ledger object that lists them all.",
+		[]string{"epoch"},
+		nil,
+	)
 	stPublishStepUnrecordedSinceDesc = prometheus.NewDesc(
 		"urnetwork_st_publish_epoch_unrecorded_since_timestamp_seconds",
 		"The current epoch's start, while st_publish holds no row of the epoch.",
@@ -198,6 +204,9 @@ type stPublishStepReport struct {
 	// the epochs whose root commit confirmed stUsageStatementGrace or more
 	// before the report with no usage statement recorded, and when it confirmed
 	statementsMissing []*stUsageStatementMissing
+	// the epochs whose root quarantined rows, and when it was recorded
+	// (st_ledger_v2_quarantine.go)
+	quarantines map[uint64]time.Time
 }
 
 // A v2 epoch whose root is committed and whose usage statement is not recorded.
@@ -233,6 +242,12 @@ func stPublishStepReportAt(now time.Time, current uint64, epochs []*stPublishSte
 		}
 		if epoch.epoch == current {
 			report.shadows = stShadowCloseStatesAt(now, epoch.epoch, epoch.end, epoch.publishes)
+		}
+		if quarantine := stLedgerV2QuarantineRow(epoch.publishes); quarantine != nil {
+			if report.quarantines == nil {
+				report.quarantines = map[uint64]time.Time{}
+			}
+			report.quarantines[epoch.epoch] = quarantine.UpdateTime
 		}
 		states := stPublishStepDeposit(now, epoch, kindPublishes)
 		states = append(states, stPublishStepCloseAndCommit(now, epoch, kindPublishes)...)
@@ -624,6 +639,7 @@ func (self *stPublishStepCollector) Describe(descs chan<- *prometheus.Desc) {
 	descs <- stShadowCloseFailingSinceDesc
 	descs <- stShadowCloseOverdueSinceDesc
 	descs <- stUsageStatementMissingSinceDesc
+	descs <- stQuarantineDesc
 }
 
 // A step reported twice keeps its first state: a repeated series would fail
@@ -664,6 +680,9 @@ func (self *stPublishStepCollector) Collect(metrics chan<- prometheus.Metric) {
 		if !shadow.overdueFrom.IsZero() {
 			metrics <- prometheus.MustNewConstMetric(stShadowCloseOverdueSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(shadow.overdueFrom), epoch, shadow.offset)
 		}
+	}
+	for epoch, recorded := range report.quarantines {
+		metrics <- prometheus.MustNewConstMetric(stQuarantineDesc, prometheus.GaugeValue, stLedgerV2Timestamp(recorded), strconv.FormatUint(epoch, 10))
 	}
 	for _, missing := range report.statementsMissing {
 		metrics <- prometheus.MustNewConstMetric(stUsageStatementMissingSinceDesc, prometheus.GaugeValue, stLedgerV2Timestamp(missing.committed), strconv.FormatUint(missing.epoch, 10))
