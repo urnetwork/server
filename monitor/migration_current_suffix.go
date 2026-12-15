@@ -1257,6 +1257,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the address a password reset code was sent to, kept while it lives,
 		// versioned by its position
 		[]snMainnetMigrationContract{userAuthResetAddressMigrationContract()},
+		// an x402 settle transaction's renewal, once: a unique index built
+		// online, versioned by its position
+		[]snMainnetMigrationContract{x402SettleTransactionIndexMigrationContract()},
 	))
 })
 

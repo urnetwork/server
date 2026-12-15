@@ -125,7 +125,22 @@ func payoutHoldMalformedBlocks(t testing.TB, networkId server.Id, payTo [32]byte
 		"two lines of reason":  block + payoutHoldEntry(networkId.String(), "[2]", address, "one\ntwo"),
 		"a long reason":        block + payoutHoldEntry(networkId.String(), "[2]", address, strings.Repeat("r", 201)),
 		"a misspelled pay_to":  block + "  - network_id: " + networkId.String() + "\n    epochs: [2]\n    payto: " + address + "\n    reason: r\n",
+		// a hold's own end (sn EPOCH-CLOSE-AUTONOMY.md A9)
+		"from_epoch 0":                    block + payoutHoldRange(networkId.String(), "from_epoch: 0", address, "r"),
+		"through_epoch alone":             block + payoutHoldRange(networkId.String(), "through_epoch: 5", address, "r"),
+		"through_epoch before from_epoch": block + payoutHoldRange(networkId.String(), "from_epoch: 5\n    through_epoch: 4", address, "r"),
+		"a misspelled through_epoch":      block + payoutHoldRange(networkId.String(), "from_epoch: 5\n    through_epcoh: 6", address, "r"),
+		"an until_epoch":                  block + payoutHoldRange(networkId.String(), "from_epoch: 5\n    until_epoch: 6", address, "r"),
+		"a list inside another's range":   block + payoutHoldRange(networkId.String(), "from_epoch: 5", address, "r") + payoutHoldEntry(networkId.String(), "[9]", address, "r"),
+		"two open ranges":                 block + payoutHoldRange(networkId.String(), "from_epoch: 5", address, "r") + payoutHoldRange(networkId.String(), "from_epoch: 50", address, "r"),
+		"ranges that meet":                block + payoutHoldRange(networkId.String(), "from_epoch: 5\n    through_epoch: 8", address, "r") + payoutHoldRange(networkId.String(), "from_epoch: 8\n    through_epoch: 9", address, "r"),
 	}
+}
+
+// One payout hold entry that names its epochs with the given lines (from_epoch,
+// through_epoch), under the block key.
+func payoutHoldRange(networkId string, epochs string, payTo string, reason string) string {
+	return fmt.Sprintf("  - network_id: %q\n    %s\n    pay_to: %q\n    reason: %q\n", networkId, epochs, payTo, reason)
 }
 
 // A process that installs the builder reports st.yml's payout holds at start:

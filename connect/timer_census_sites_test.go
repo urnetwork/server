@@ -137,8 +137,8 @@ func TestStartTimerCensusOffAndRefused(t *testing.T) {
 	if _, err := startTimerCensus(&server.TimerCensusSettings{SamplePeriod: 100}); err == nil {
 		t.Fatal("a sample period of 100 was taken")
 	}
-	if period := DefaultExchangeSettings().TimerCensus.SamplePeriod; period != 64 {
-		t.Fatalf("the default sample period is %d, want 64", period)
+	if period := DefaultExchangeSettings().TimerCensus.SamplePeriod; 0 < period {
+		t.Fatalf("the default sample period is %d, want the census off", period)
 	}
 }
 
@@ -174,8 +174,8 @@ func newTimerCensusTcpPair(t testing.TB) (net.Conn, net.Conn) {
 	return dialed, conn
 }
 
-// Each exchange write and read refreshes its socket deadline once, a full
-// WriteTimeout or ExchangeReadTimeout out.
+// Each exchange write, and each read that waits on the socket, refreshes its
+// socket deadline once, a full WriteTimeout or ExchangeReadTimeout out.
 func TestTimerCensusCountsTheExchangeDeadlines(t *testing.T) {
 	startTestTimerCensus(t)
 	settings := DefaultExchangeSettings()
@@ -185,24 +185,29 @@ func TestTimerCensusCountsTheExchangeDeadlines(t *testing.T) {
 	sendBuffer := NewDefaultExchangeBuffer(settings)
 	receiveBuffer := NewDefaultExchangeBuffer(settings)
 
-	before := timerCensusCounts(server.TimerCensusSiteExchangeWriteDeadline)
-	if err := sendBuffer.WriteMessage(sendConn, clientconnect.MessagePoolGet(16)); err != nil {
-		t.Fatal(err)
-	}
-	if err := sendBuffer.WriteMessages(sendConn, [][]byte{clientconnect.MessagePoolGet(16), clientconnect.MessagePoolGet(16)}); err != nil {
-		t.Fatal(err)
-	}
-	requireTimerCensusCounts(t, "a write and a batch", server.TimerCensusSiteExchangeWriteDeadline, before, map[string]float64{"1s_10s": 2})
-
-	before = timerCensusCounts(server.TimerCensusSiteExchangeReadDeadline)
-	for range 3 {
+	writeBefore := timerCensusCounts(server.TimerCensusSiteExchangeWriteDeadline)
+	readBefore := timerCensusCounts(server.TimerCensusSiteExchangeReadDeadline)
+	read := func() {
 		message, err := receiveBuffer.ReadMessage(receiveConn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		clientconnect.MessagePoolReturn(message)
 	}
-	requireTimerCensusCounts(t, "three reads", server.TimerCensusSiteExchangeReadDeadline, before, map[string]float64{"ge_10s": 3})
+	// each frame is read before the next is written, so each read waits on
+	// the socket and sets its deadline
+	for range 2 {
+		if err := sendBuffer.WriteMessage(sendConn, clientconnect.MessagePoolGet(16)); err != nil {
+			t.Fatal(err)
+		}
+		read()
+	}
+	if err := sendBuffer.WriteMessages(sendConn, [][]byte{clientconnect.MessagePoolGet(16)}); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	requireTimerCensusCounts(t, "two writes and a batch", server.TimerCensusSiteExchangeWriteDeadline, writeBefore, map[string]float64{"1s_10s": 3})
+	requireTimerCensusCounts(t, "three reads", server.TimerCensusSiteExchangeReadDeadline, readBefore, map[string]float64{"ge_10s": 3})
 }
 
 // A send into a full queue resets the write timer once, for its timeout; a

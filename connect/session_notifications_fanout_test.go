@@ -4,11 +4,14 @@ package connect
 // stands in for one authoritative lease check, a PostgreSQL read in
 // production, and the injected revision read stands in for the Redis script
 // that returns every live session of the network. The per-network
-// notification goroutine runs in a synctest bubble, so its 60 second ticker
-// and 5 second hint coalescing advance on the bubble's virtual clock.
+// notification goroutine runs in a synctest bubble, so its corrective timer
+// (the key-event delivery's corrective period) and 5 second hint coalescing
+// advance on the bubble's virtual clock.
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -222,7 +225,7 @@ func TestSessionCorrectivePassRefreshesHintsWithoutRechecks(t *testing.T) {
 		hintsBefore := hints.Load()
 
 		// three corrective passes
-		time.Sleep(3*time.Minute + 30*time.Second)
+		time.Sleep(3*defaultKeyEventCorrectivePollInterval + 30*time.Second)
 		synctest.Wait()
 
 		for i := range listenerCount {
@@ -263,8 +266,8 @@ func TestSessionNotificationsSkipRevisionReadWithoutHintListeners(t *testing.T) 
 
 		networkId := server.NewId()
 		removeTransport := subscriber.AddSessionListener(networkId, func() {}, nil)
-		// the registration kick and three corrective ticks
-		time.Sleep(3*time.Minute + 30*time.Second)
+		// the registration kick and three corrective passes
+		time.Sleep(3*defaultKeyEventCorrectivePollInterval + 30*time.Second)
 		synctest.Wait()
 		if got := revisionReads.Load(); got != 0 {
 			t.Fatalf("read the session revision %d times with no hint listener", got)
@@ -345,14 +348,15 @@ func TestSessionHintsSkipAnUnchangedRevision(t *testing.T) {
 		removeFirst := subscriber.AddSessionListener(networkId, nil, func(*protocol.NetworkSessionsChanged) { firstHints.Add(1) })
 		defer removeFirst()
 		// the registration's hint, then three corrective passes
-		time.Sleep(3*time.Minute + 30*time.Second)
+		time.Sleep(3*defaultKeyEventCorrectivePollInterval + 30*time.Second)
 		synctest.Wait()
 		if got := firstHints.Load(); got != 1 {
 			t.Fatalf("an unchanged revision was hinted %d times, want once", got)
 		}
 
+		// no event: the next corrective pass finds the change
 		eventId.Store(8)
-		time.Sleep(time.Minute)
+		time.Sleep(defaultKeyEventCorrectivePollInterval)
 		synctest.Wait()
 		if got := firstHints.Load(); got != 2 {
 			t.Fatalf("a changed revision brought the listener to %d hints, want 2", got)
@@ -365,5 +369,70 @@ func TestSessionHintsSkipAnUnchangedRevision(t *testing.T) {
 		if firstHints.Load() != 2 || secondHints.Load() != 1 {
 			t.Fatalf("a new listener got %d hints and the first %d, want 1 and still 2", secondHints.Load(), firstHints.Load())
 		}
+	})
+}
+
+// Main 12-14 (CPUOPT20 connect 4): each network's group re-read its session
+// revision every 60 s whatever happened, about 5k reads a second over the
+// fleet, almost all of them finding nothing new. A change already kicks the
+// read through the network's eid event, and a resync (a resubscribe, or the
+// subscriber's own corrective poll) kicks every group. With no event the group
+// now reads once per corrective period after its last read; an eid event and a
+// resync still read at once, and the next period counts from that read.
+func TestSessionHintsRereadTheRevisionOncePerCorrectivePeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		start := time.Now()
+		var readsLock sync.Mutex
+		readTimes := []time.Duration{}
+		subscriber := &keyEventSubscriber{
+			ctx: ctx,
+			sessionRevision: func(ctx context.Context, networkId server.Id) (string, int64, error) {
+				readsLock.Lock()
+				defer readsLock.Unlock()
+				readTimes = append(readTimes, time.Since(start))
+				return "synthetic-generation", 1, nil
+			},
+			settings: &KeyEventDeliverySettings{CorrectivePollInterval: 5 * time.Minute},
+		}
+		requireReads := func(what string, want ...time.Duration) {
+			t.Helper()
+			synctest.Wait()
+			readsLock.Lock()
+			defer readsLock.Unlock()
+			if !slices.Equal(readTimes, want) {
+				t.Fatalf("%s: the revision was read at %v, want %v", what, readTimes, want)
+			}
+		}
+		at := func(after time.Duration) {
+			time.Sleep(time.Until(start.Add(after)))
+		}
+
+		networkId := server.NewId()
+		remove := subscriber.AddSessionListener(networkId, nil, func(*protocol.NetworkSessionsChanged) {})
+		defer remove()
+		at(30*time.Minute + time.Second)
+		// the registration's read, then one each 5 minutes
+		periodic := []time.Duration{0}
+		for after := 5 * time.Minute; after <= 30*time.Minute; after += 5 * time.Minute {
+			periodic = append(periodic, after)
+		}
+		requireReads("thirty minutes without an event", periodic...)
+
+		// an inventory event reads at once, and the next pass is a period
+		// after it
+		at(32 * time.Minute)
+		subscriber.dispatch("__keyspace@0__:{ns_"+networkId.String()+"}eid", "incr")
+		at(36 * time.Minute)
+		requireReads("an inventory event", append(slices.Clone(periodic), 32*time.Minute)...)
+		at(37*time.Minute + time.Second)
+		requireReads("a period after the event", append(slices.Clone(periodic), 32*time.Minute, 37*time.Minute)...)
+
+		// a resync reads at once too
+		at(39 * time.Minute)
+		subscriber.resyncAll()
+		at(44*time.Minute + time.Second)
+		requireReads("a resync", append(slices.Clone(periodic), 32*time.Minute, 37*time.Minute, 39*time.Minute, 44*time.Minute)...)
 	})
 }

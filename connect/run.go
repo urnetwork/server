@@ -160,7 +160,8 @@ func runWithDependencies(
 	settings := exchangeSettingsForRun(options)
 	// counts the process's runtime timer changes by site and horizon
 	// (timer_census.go, CPUOPT7 §11) for its whole life, as the pprof
-	// listener below profiles it
+	// listener below profiles it, when the settings give a sample period.
+	// The default leaves it off (CPUOPT20).
 	stopTimerCensus, timerCensusErr := startTimerCensus(&settings.TimerCensus)
 	if timerCensusErr != nil {
 		// Optional diagnostics must not gate serving.

@@ -92,6 +92,95 @@ func TestStLedgerV2PayoutHoldsParse(t *testing.T) {
 	}
 }
 
+// A hold names its own end once (sn EPOCH-CLOSE-AUTONOMY.md A9). Before, every
+// held epoch had to be listed, so a hold that continued needed a vault edit
+// each epoch, and one forgotten lapsed. Now from_epoch alone holds every epoch
+// from it until the entry is removed, and with through_epoch the hold lapses by
+// itself after it; the listed form reads exactly as before, alone or beside a
+// range; two entries of a network may not hold a common epoch; an entry in the
+// listed form alone still ignores a key it does not know.
+func TestStLedgerV2PayoutHoldRangesLastOrLapseWithNoEdit(t *testing.T) {
+	open, bounded, listed := server.NewId(), server.NewId(), server.NewId()
+	payTo := payoutHoldColdkey(0xa1)
+	address := payoutHoldSs58(t, payTo, ss58.BittensorPrefix)
+	cfg := stAmendmentTestConfig(t, "enabled: false\npayout_holds:\n"+
+		payoutHoldRange(open.String(), "from_epoch: 9", address, "open")+
+		payoutHoldRange(bounded.String(), "from_epoch: 9\n    through_epoch: 11", address, "bounded")+
+		// the listed form alone still ignores a key it does not know, even one
+		// that names an epoch, as it always has
+		payoutHoldRange(listed.String(), "epochs: [7, 9]\n    ticket: 72\n    until_epoch: 9", address, "listed")+
+		// a listed hold continued with a range in the same entry
+		payoutHoldRange(listed.String(), "epochs: [12]\n    from_epoch: 14", address, "continued"))
+	holds, err := stLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func(networkId server.Id, epochs ...uint64) []uint64 {
+		out := []uint64{}
+		for _, epoch := range epochs {
+			if hold := holds.at(networkId, epoch); hold != nil {
+				if hold.PayTo != payTo || hold.Epoch != epoch || hold.NetworkId != networkId {
+					t.Fatalf("hold %+v", hold)
+				}
+				out = append(out, epoch)
+			}
+		}
+		return out
+	}
+	epochs := []uint64{6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1_000}
+	if got := held(open, epochs...); !slices.Equal(got, []uint64{9, 10, 11, 12, 13, 14, 15, 1_000}) {
+		t.Fatalf("from_epoch 9 holds %v", got)
+	}
+	if got := held(bounded, epochs...); !slices.Equal(got, []uint64{9, 10, 11}) {
+		t.Fatalf("epochs 9 through 11 hold %v", got)
+	}
+	if got := held(listed, epochs...); !slices.Equal(got, []uint64{7, 9, 12, 14, 15, 1_000}) {
+		t.Fatalf("the listed and continued hold %v", got)
+	}
+	if !holds.covers(1_000) || holds.covers(6) || holds.covers(8) {
+		t.Fatalf("covers 1000 %t, 6 %t, 8 %t", holds.covers(1_000), holds.covers(6), holds.covers(8))
+	}
+	if got := holds.networks(10); len(got) != 2 || !slices.Contains(got, open) || !slices.Contains(got, bounded) {
+		t.Fatalf("networks held in 10: %v", got)
+	}
+	if got := holds.heldNetworks(); len(got) != 3 {
+		t.Fatalf("held networks %v", got)
+	}
+	rules, err := StLedgerV2PayoutHoldRules(cfg)
+	if err != nil || len(rules) != 4 {
+		t.Fatalf("rules %+v, %v", rules, err)
+	}
+	described := map[string]string{}
+	for _, rule := range rules {
+		ends := "no end"
+		if rule.Ends {
+			ends = fmt.Sprintf("lapses after %d", rule.LastEpoch)
+		}
+		described[rule.Reason] = fmt.Sprintf("%s from %d, %s", rule.Epochs, rule.FirstEpoch, ends)
+	}
+	want := map[string]string{
+		"open":      "every epoch from 9 until the entry is removed from 9, no end",
+		"bounded":   "epochs 9 through 11 from 9, lapses after 11",
+		"listed":    "epochs 7, 9 from 7, lapses after 9",
+		"continued": "epochs 12 and every epoch from 14 until the entry is removed from 12, no end",
+	}
+	if !reflect.DeepEqual(described, want) {
+		t.Fatalf("rules %v, want %v", described, want)
+	}
+	// the per-epoch list lists a hold with no end through its first epoch
+	listedHolds, err := StLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[server.Id]int{}
+	for _, hold := range listedHolds {
+		count[hold.NetworkId]++
+	}
+	if count[open] != 1 || count[bounded] != 3 || count[listed] != 4 {
+		t.Fatalf("listed %v", count)
+	}
+}
+
 // A hold on network N in epoch 9: N's rows that have a coldkey pay the hold's
 // pay_to, keeping their usage and head flags; N's row without a coldkey stays
 // unpaid; every other row, of another network, of no known network, or one

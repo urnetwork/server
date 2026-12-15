@@ -1,8 +1,18 @@
 // The notice of a client's removal (CLIENTCLOSE.md section 3). A process that
 // removes clients writes each client's removed flag (client_close_model.go),
 // and then publishes one notice for each client, its id, on a sharded channel.
-// Every connect and proxy process subscribes every channel, and closes what it
-// holds of the client.
+// Every connect and proxy process subscribes every bucket channel, and closes
+// what it holds of the client.
+//
+// Each connect process also subscribes a channel of its own
+// (ClientRemovedProcessChannel), the first of three builds that send a connect
+// process only the removals of the clients connected to it (CPUOPT20 connect
+// 6): this build reads it; the next publishes each removal there for every
+// process the client is connected to, and stops publishing a hosted proxy's
+// own window-client retirements on the bucket channels, which only connect
+// needs; the last stops connect reading the bucket channels. Each build rolls
+// out in its own nightly, so every listener reads a channel before any sender
+// relies on it alone.
 //
 // A removal is then one message to each of those processes. The flag's
 // keyspace events, which carried the removal before, were three (set and
@@ -68,6 +78,44 @@ func clientRemovedNoticeBucket(clientId server.Id) int {
 
 func clientRemovedNoticeChannel(clientId server.Id) string {
 	return clientRemovedNoticeChannels[clientRemovedNoticeBucket(clientId)]
+}
+
+// The channel of one connect process: the host, service and block that its
+// transports' connection rows name (network_client_connection), which are the
+// process's own (server.Host, server.Service, server.Block). A sender
+// publishes on it the removals of the clients connected to the process. The
+// format is part of the wire format between senders and connect.
+func ClientRemovedProcessChannel(host string, service string, block string) string {
+	return fmt.Sprintf("client-removed:v2:{%s.%s.%s}", host, service, block)
+}
+
+// The host, service and block of this process as its transports' connection
+// rows record them (ConnectNetworkClientWithOptions), whatever its exchange was
+// built with: the identity a sender reads back from those rows.
+func connectionProcessIdentity() (host string, service string, block string) {
+	host, _ = server.Host()
+	service, _ = server.Service()
+	block, _ = server.Block()
+	return
+}
+
+// The channel of this process's removal notices: the one a sender publishes on
+// for the clients whose connection rows this process wrote.
+func ClientRemovedProcessChannelOfThisProcess() string {
+	host, service, block := connectionProcessIdentity()
+	return ClientRemovedProcessChannel(host, service, block)
+}
+
+// The bucket of a reader that covers every client: its subscription's start
+// has the flags of every client the process holds read.
+const clientRemovedNoticeEveryBucket = -1
+
+// One channel a process reads, and the clients whose flags a check after its
+// subscription starts reads: those of a bucket, or all
+// (clientRemovedNoticeEveryBucket).
+type clientRemovedNoticeReader struct {
+	channel string
+	bucket  int
 }
 
 // One process's side of the removals, by event class. Sending: sent, send_failed
@@ -250,6 +298,13 @@ func spublishClientRemovedNotices(ctx context.Context, clientIds []server.Id) []
 type ClientRemovedNoticeSettings struct {
 	// each channel's detection and reconnect bounds
 	Subscription server.RedisShardSubscriptionSettings
+	// Whether the process reads every client's bucket channel. Proxies do, and
+	// connect does until every sender publishes the removals of its clients on
+	// its process channel.
+	ReadBucketChannels bool
+	// The process's own channel (ClientRemovedProcessChannel), or empty for
+	// none: connect's.
+	ProcessChannel string
 	// The most removed flags one round trip of a check reads. A check reads its
 	// batches one after another.
 	CheckBatchSize int
@@ -265,9 +320,10 @@ type ClientRemovedNoticeSettings struct {
 
 func DefaultClientRemovedNoticeSettings() *ClientRemovedNoticeSettings {
 	return &ClientRemovedNoticeSettings{
-		Subscription:   *server.DefaultRedisShardSubscriptionSettings(),
-		CheckBatchSize: 256,
-		CheckTimeout:   5 * time.Second,
+		Subscription:       *server.DefaultRedisShardSubscriptionSettings(),
+		ReadBucketChannels: true,
+		CheckBatchSize:     256,
+		CheckTimeout:       5 * time.Second,
 	}
 }
 
@@ -281,17 +337,18 @@ type ClientRemovedNoticeHandler struct {
 	HeldClientIds func() []server.Id
 }
 
-// A process's subscriptions to the removal notices of every client. Each
-// channel has one reader goroutine, which hands its notices to the handler, and
-// one goroutine runs the checks. All of them end with the context. Safe for
-// concurrent use.
+// A process's subscriptions to the removal notices: every client's bucket
+// channels, its own process channel, or both. Each channel has one reader
+// goroutine, which hands its notices to the handler, and one goroutine runs the
+// checks. All of them end with the context. Safe for concurrent use.
 type ClientRemovedNotices struct {
 	ctx      context.Context
 	settings *ClientRemovedNoticeSettings
 	handler  *ClientRemovedNoticeHandler
 
 	stateLock sync.Mutex
-	// the buckets whose subscription started since a check last took them
+	// the buckets whose subscription started since a check last took them,
+	// clientRemovedNoticeEveryBucket for the process channel's
 	checkBuckets map[int]bool
 	checkWake    chan struct{}
 
@@ -305,7 +362,8 @@ func NewClientRemovedNotices(
 	settings *ClientRemovedNoticeSettings,
 	handler *ClientRemovedNoticeHandler,
 ) *ClientRemovedNotices {
-	if settings.CheckBatchSize <= 0 || settings.CheckTimeout <= 0 || handler.Removed == nil || handler.HeldClientIds == nil {
+	if settings.CheckBatchSize <= 0 || settings.CheckTimeout <= 0 || handler.Removed == nil || handler.HeldClientIds == nil ||
+		(!settings.ReadBucketChannels && settings.ProcessChannel == "") {
 		panic(errors.New("invalid client removed notice settings"))
 	}
 	notices := &ClientRemovedNotices{
@@ -328,30 +386,44 @@ func (self *ClientRemovedNotices) Done() <-chan struct{} {
 	return self.done
 }
 
+// The channels the settings read.
+func (self *ClientRemovedNotices) readers() []clientRemovedNoticeReader {
+	readers := []clientRemovedNoticeReader{}
+	if self.settings.ReadBucketChannels {
+		for bucket, channel := range clientRemovedNoticeChannels {
+			readers = append(readers, clientRemovedNoticeReader{channel: channel, bucket: bucket})
+		}
+	}
+	if self.settings.ProcessChannel != "" {
+		readers = append(readers, clientRemovedNoticeReader{channel: self.settings.ProcessChannel, bucket: clientRemovedNoticeEveryBucket})
+	}
+	return readers
+}
+
 func (self *ClientRemovedNotices) run() {
 	var readers sync.WaitGroup
 	defer readers.Wait()
-	for bucket := range clientRemovedNoticeBucketCount {
+	for _, reader := range self.readers() {
 		readers.Add(1)
 		go server.HandleError(func() {
 			defer readers.Done()
-			self.runReader(bucket)
+			self.runReader(reader)
 		})
 	}
 	self.runChecks()
 }
 
-// Keeps the subscription of the bucket's channel until the context ends. A
+// Keeps the subscription of the reader's channel until the context ends. A
 // raise would otherwise end it for the life of the process.
-func (self *ClientRemovedNotices) runReader(bucket int) {
+func (self *ClientRemovedNotices) runReader(reader clientRemovedNoticeReader) {
 	for {
 		server.HandleError(func() {
 			server.RunRedisShardSubscription(
 				self.ctx,
-				clientRemovedNoticeChannels[bucket],
+				reader.channel,
 				&self.settings.Subscription,
 				self.settings.SubscriptionSource,
-				self.bucketHandler(bucket),
+				self.readerHandler(reader),
 			)
 		})
 		select {
@@ -362,8 +434,7 @@ func (self *ClientRemovedNotices) runReader(bucket int) {
 	}
 }
 
-func (self *ClientRemovedNotices) bucketHandler(bucket int) *server.RedisShardSubscriptionHandler {
-	channel := clientRemovedNoticeChannels[bucket]
+func (self *ClientRemovedNotices) readerHandler(reader clientRemovedNoticeReader) *server.RedisShardSubscriptionHandler {
 	return &server.RedisShardSubscriptionHandler{
 		Subscribed: func(resubscribed bool) {
 			if resubscribed {
@@ -371,11 +442,11 @@ func (self *ClientRemovedNotices) bucketHandler(bucket int) *server.RedisShardSu
 			} else {
 				clientRemovedSubscribedCounter.Inc()
 			}
-			self.requestCheck(bucket)
+			self.requestCheck(reader.bucket)
 		},
 		Message: func(message server.RedisMessage) bool {
 			clientId, err := server.ParseId(message.Payload)
-			if message.Channel != channel || err != nil {
+			if message.Channel != reader.channel || err != nil {
 				clientRemovedInvalidCounter.Inc()
 				return false
 			}
@@ -398,7 +469,8 @@ func (self *ClientRemovedNotices) removed(clientId server.Id, trigger ClientRemo
 	return
 }
 
-// Notices published while the bucket's channel had no subscription are gone.
+// Notices published while the bucket's channel, or the process channel
+// (clientRemovedNoticeEveryBucket), had no subscription are gone.
 func (self *ClientRemovedNotices) requestCheck(bucket int) {
 	func() {
 		self.stateLock.Lock()
@@ -424,9 +496,10 @@ func (self *ClientRemovedNotices) runChecks() {
 }
 
 // Reads the removed flags of the clients the process holds in the buckets
-// whose subscription started, and hands the removed ones to the handler. A
-// flag that cannot be read counts as not set: the next subscription reads it
-// again, and what closes the client without a notice remains.
+// whose subscription started, or of all of them after the process channel's
+// started, and hands the removed ones to the handler. A flag that cannot be
+// read counts as not set: the next subscription reads it again, and what
+// closes the client without a notice remains.
 func (self *ClientRemovedNotices) check() {
 	checkBuckets := func() map[int]bool {
 		self.stateLock.Lock()
@@ -437,7 +510,7 @@ func (self *ClientRemovedNotices) check() {
 	}()
 	checkClientIds := []server.Id{}
 	for _, clientId := range self.handler.HeldClientIds() {
-		if checkBuckets[clientRemovedNoticeBucket(clientId)] {
+		if checkBuckets[clientRemovedNoticeEveryBucket] || checkBuckets[clientRemovedNoticeBucket(clientId)] {
 			checkClientIds = append(checkClientIds, clientId)
 		}
 	}

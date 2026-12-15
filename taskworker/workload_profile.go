@@ -234,6 +234,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.StCommitRoot)},
 		{target: task.NewTaskTarget(work.StDeposit)},
 		{target: task.NewTaskTarget(work.StDepositLateEntry)},
+		{target: task.NewTaskTarget(work.StMakeup)},
 		{target: task.NewTaskTarget(work.StFinalizePoke)},
 		{target: task.NewTaskTarget(work.StLedgerV2Step)},
 		{target: task.NewTaskTarget(work.StLedgerV2UsageStep)},

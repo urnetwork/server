@@ -263,50 +263,73 @@ func publishProviderCapabilitySets(ctx context.Context, clientIdCapabilities map
 	return returnErr
 }
 
-// Batches set membership and proof deadlines in one same-slot transaction.
+// Reads set membership and proof deadlines in commands of at most
+// DirectReadMaxMembers members (providerSetSnapshotSettings), each led by the
+// ready member, in one pipeline: a carrier listing names thousands of
+// providers, and one command for all of them held the set's node.
 // Old exports keep their set format; absence, malformed or expired proof
 // refuses strict membership without a per-provider database read.
+//
+// The commands of a chunk are not one transaction. A publication between
+// the membership and the proof read leaves a member of the older
+// publication beside the newer proof: present there, it carries the newer
+// proof's deadline; absent there, it has no proof and is refused. A chunk
+// without both ready members refuses its providers. Every outcome is one a
+// publication answers, or a refusal.
 func readProviderPostQuantumSet(ctx context.Context, key string, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
 	members := map[server.Id]bool{}
 	if len(clientIds) == 0 {
 		return members, nil
 	}
-	fields := make([]string, 1, len(clientIds)+1)
-	args := make([]any, 1, len(clientIds)+1)
-	fields[0], args[0] = providerCapabilitySetReadyMember, providerCapabilitySetReadyMember
-	for _, clientId := range clientIds {
-		member := clientId.String()
-		fields = append(fields, member)
-		args = append(args, member)
+	chunkUnits := providerSetChunkUnits(defaultProviderSetSnapshotSettings().DirectReadMaxMembers, 1, 1)
+	type chunkRead struct {
+		clientIds  []server.Id
+		membership *redis.BoolSliceCmd
+		proof      *redis.SliceCmd
 	}
+	chunks := []*chunkRead{}
 	var returnErr error
 	server.Redis(ctx, func(r server.RedisClient) {
-		var membership *redis.BoolSliceCmd
-		var proof *redis.SliceCmd
-		_, returnErr = r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-			membership = pipe.SMIsMember(ctx, key, args...)
-			proof = pipe.HMGet(ctx, providerPostQuantumProofKey(key), fields...)
+		_, returnErr = r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for start := 0; start < len(clientIds); start += chunkUnits {
+				chunkClientIds := clientIds[start:min(start+chunkUnits, len(clientIds))]
+				fields := make([]string, 1, len(chunkClientIds)+1)
+				args := make([]any, 1, len(chunkClientIds)+1)
+				fields[0], args[0] = providerCapabilitySetReadyMember, providerCapabilitySetReadyMember
+				for _, clientId := range chunkClientIds {
+					member := clientId.String()
+					fields = append(fields, member)
+					args = append(args, member)
+				}
+				chunks = append(chunks, &chunkRead{
+					clientIds:  chunkClientIds,
+					membership: pipe.SMIsMember(ctx, key, args...),
+					proof:      pipe.HMGet(ctx, providerPostQuantumProofKey(key), fields...),
+				})
+			}
 			return nil
 		})
 		if returnErr != nil {
 			return
 		}
-		present, deadlines := membership.Val(), proof.Val()
-		if len(present) != len(fields) || len(deadlines) != len(fields) {
-			returnErr = fmt.Errorf("incomplete %s proof response", key)
-			return
-		}
-		if !present[0] || deadlines[0] != "1" {
-			return
-		}
-		for i, clientId := range clientIds {
-			value, ok := deadlines[i+1].(string)
-			if !present[i+1] || !ok {
+		for _, chunk := range chunks {
+			present, deadlines := chunk.membership.Val(), chunk.proof.Val()
+			if len(present) != len(chunk.clientIds)+1 || len(deadlines) != len(chunk.clientIds)+1 {
+				returnErr = fmt.Errorf("incomplete %s proof response", key)
+				return
+			}
+			if !present[0] || deadlines[0] != "1" {
 				continue
 			}
-			deadline, err := strconv.ParseInt(value, 10, 64)
-			if err == nil && now.Before(time.Unix(0, deadline)) {
-				members[clientId] = true
+			for i, clientId := range chunk.clientIds {
+				value, ok := deadlines[i+1].(string)
+				if !present[i+1] || !ok {
+					continue
+				}
+				deadline, err := strconv.ParseInt(value, 10, 64)
+				if err == nil && now.Before(time.Unix(0, deadline)) {
+					members[clientId] = true
+				}
 			}
 		}
 	})
@@ -315,34 +338,60 @@ func readProviderPostQuantumSet(ctx context.Context, key string, clientIds []ser
 
 // Which of clientIds a published set holds; ready false when the set has no
 // ready member (no export of this schema, or expired), and then every id is
-// absent.
+// absent. Read in commands of at most DirectReadMaxMembers members, each led
+// by the ready member, in one pipeline; a command whose set has no ready
+// member reads its ids as absent.
 func readProviderCapabilitySet(ctx context.Context, key string, clientIds []server.Id) (members map[server.Id]bool, ready bool, returnErr error) {
 	members = map[server.Id]bool{}
 	if len(clientIds) == 0 {
 		return
 	}
-	args := make([]any, 0, len(clientIds)+1)
-	args = append(args, providerCapabilitySetReadyMember)
-	for _, clientId := range clientIds {
-		args = append(args, clientId.String())
+	chunkUnits := providerSetChunkUnits(defaultProviderSetSnapshotSettings().DirectReadMaxMembers, 1, 1)
+	type chunkRead struct {
+		clientIds []server.Id
+		cmd       *redis.BoolSliceCmd
 	}
+	chunks := []*chunkRead{}
 	server.Redis(ctx, func(r server.RedisClient) {
-		memberships, err := r.SMIsMember(ctx, key, args...).Result()
+		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for start := 0; start < len(clientIds); start += chunkUnits {
+				chunkClientIds := clientIds[start:min(start+chunkUnits, len(clientIds))]
+				args := make([]any, 0, len(chunkClientIds)+1)
+				args = append(args, providerCapabilitySetReadyMember)
+				for _, clientId := range chunkClientIds {
+					args = append(args, clientId.String())
+				}
+				chunks = append(chunks, &chunkRead{
+					clientIds: chunkClientIds,
+					cmd:       pipe.SMIsMember(ctx, key, args...),
+				})
+			}
+			return nil
+		})
 		if err != nil {
 			returnErr = err
 			return
 		}
-		if len(memberships) != len(args) {
-			returnErr = fmt.Errorf("incomplete %s membership response", key)
-			return
-		}
-		ready = memberships[0]
-		if !ready {
-			return
-		}
-		for i, clientId := range clientIds {
-			if memberships[i+1] {
-				members[clientId] = true
+		for i, chunk := range chunks {
+			memberships, err := chunk.cmd.Result()
+			if err != nil {
+				returnErr = err
+				return
+			}
+			if len(memberships) != len(chunk.clientIds)+1 {
+				returnErr = fmt.Errorf("incomplete %s membership response", key)
+				return
+			}
+			if i == 0 {
+				ready = memberships[0]
+			}
+			if !memberships[0] {
+				continue
+			}
+			for j, clientId := range chunk.clientIds {
+				if memberships[j+1] {
+					members[clientId] = true
+				}
 			}
 		}
 	})

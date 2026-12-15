@@ -606,6 +606,13 @@ type ExchangeSettings struct {
 	NetworkPeersPollInterval time.Duration
 	StreamHopsPollInterval   time.Duration
 	ListenerFullReadEvery    int
+	// How long a resident waits before it reads again the permission of a
+	// listed stream whose last read found nothing stored for it
+	// (runStreamAuthorizations). Such a stream has lapsed: its records ended
+	// before its hop left the client's hop set. 5 minutes: 97% of the reads,
+	// 13k a second, found nothing stored when every listed stream was read
+	// every 30 s (CPUOPT20 connect 1). Non-positive reads it every 30 s.
+	StreamAuthorizationMissingRereadTimeout time.Duration
 
 	// redis key-event delta delivery for the peers + stream-hops listeners
 	// (PEERSSTREAMS2.md). Off -> pure PEERS2 poll behavior above.
@@ -791,6 +798,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		NetworkPeersPollInterval: 5 * time.Second,
 		StreamHopsPollInterval:   5 * time.Second,
 		ListenerFullReadEvery:    10,
+
+		StreamAuthorizationMissingRereadTimeout: 5 * time.Minute,
+
 		KeyEventDelivery: KeyEventDeliverySettings{
 			// ON (2026-07-18). PREREQUISITE: `notify-keyspace-events "Kg$sx"`
 			// must be live on every data node BEFORE this build deploys (xops
@@ -1127,10 +1137,12 @@ func newExchange(
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
-		// every client's removal notices
+		// every client's removal notices, and those sent to this process: the
+		// process its transports' connection rows name, which in production
+		// is the exchange's host, service and block
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
 			cancelCtx,
-			&settings.ClientRemovedNotices,
+			exchangeClientRemovedNoticeSettings(&settings.ClientRemovedNotices, model.ClientRemovedProcessChannelOfThisProcess()),
 			exchange.clientRemovedNoticeHandler(),
 		)
 		// the residents' webrtc offers wake this process on its own channel,
@@ -3001,7 +3013,16 @@ type exchangeIOCountingReader struct {
 	conn   net.Conn
 }
 
+// A message read installs its read deadline here, at its first socket read
+// (ReadMessage): a frame already in the read buffer cannot wait, so it needs
+// none. A failed installation fails the read before any socket I/O.
 func (self *exchangeIOCountingReader) Read(b []byte) (int, error) {
+	if self.buffer.readDeadlinePending {
+		self.buffer.readDeadlinePending = false
+		if err := self.buffer.readDeadline.refresh(self.conn, self.buffer.settings.ExchangeReadTimeout, self.conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
+			return 0, err
+		}
+	}
 	exchangeIOCallsByLabel[self.buffer.ioOp][exchangeIODirectionReceived].Inc()
 	return self.conn.Read(b)
 }
@@ -3031,10 +3052,12 @@ type ExchangeBuffer struct {
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
 
-	// the message deadlines this buffer installed, re-armed only once a third
-	// of their timeout has passed
+	// the message deadlines this buffer installed
 	readDeadline  exchangeDeadline
 	writeDeadline exchangeDeadline
+	// a message read has not installed its read deadline yet; its first
+	// socket read does (exchangeIOCountingReader)
+	readDeadlinePending bool
 
 	// the op label of the frames this buffer records. An accepted
 	// connection's buffer learns it from the header it reads.
@@ -3264,11 +3287,15 @@ func (self *ExchangeBuffer) writevFrames(conn net.Conn, transferFrameBytesBatch 
 	return err
 }
 
+// A frame that waits on the socket gets the whole ExchangeReadTimeout from its
+// first socket read, its other pieces included. A frame already in the read
+// buffer is read with no deadline change: about 35% of frames were, and each
+// set a deadline that no wait could use (CPUOPT10 8a, CPUOPT20 connect 7).
 func (self *ExchangeBuffer) ReadMessage(conn net.Conn) ([]byte, error) {
-	if err := self.readDeadline.refresh(conn, self.settings.ExchangeReadTimeout, conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
-		return nil, err
-	}
-	transferFrameBytes, err := self.framer.Read(self.connReader(conn))
+	reader := self.connReader(conn)
+	self.readDeadlinePending = true
+	transferFrameBytes, err := self.framer.Read(reader)
+	self.readDeadlinePending = false
 	if err != nil {
 		return nil, err
 	}
@@ -4842,6 +4869,9 @@ type Resident struct {
 	// Nil in production; tests capture the exact listener frame before its
 	// ownership is offered to the internal client.
 	beforeListenerFrameSendForTest func(*protocol.Frame)
+	// Nil in production, where a lapsed stream's hop is removed from the
+	// client's hop set in Redis (model.RemoveLapsedStreamHop); tests note it.
+	removeLapsedStreamHopForTest func(model.StreamHop)
 	// Nil in production; tests observe construction and joined shutdown of the
 	// stream-hop listener owned by Run.
 	afterStreamHopListenerStartForTest     func(*model.StreamHopListener)
