@@ -267,22 +267,23 @@ func (self *salesLedgerTx) Query(ctx context.Context, sql string, args ...any) (
 		return &salesLedgerRows{}, nil
 
 	case strings.Contains(sql, "FROM subscription_renewal") && strings.Contains(sql, "UNION ALL"):
-		// x402AlreadyGrantedForTransaction
-		self.log = append(self.log, "x402_granted "+args[2].(string))
-		networkId := args[0].(server.Id)
-		market := args[1].(string)
-		transaction := args[2].(string)
+		// x402SettleTransactionUseInTx: the networks granted the settle
+		// transaction, in either grant shape, whichever network asks
+		self.log = append(self.log, "x402_granted "+args[1].(string))
+		market := args[0].(string)
+		transaction := args[1].(string)
+		rows := [][]any{}
 		for _, renewal := range self.renewals {
-			if renewal.networkId == networkId && renewal.market == market && renewal.transactionId == transaction {
-				return &salesLedgerRows{rows: [][]any{{1}}}, nil
+			if renewal.market == market && renewal.transactionId == transaction {
+				rows = append(rows, []any{renewal.networkId})
 			}
 		}
 		for _, balance := range self.balances {
-			if balance.networkId == networkId && balance.purchaseToken == transaction {
-				return &salesLedgerRows{rows: [][]any{{1}}}, nil
+			if balance.purchaseToken == transaction {
+				rows = append(rows, []any{balance.networkId})
 			}
 		}
-		return &salesLedgerRows{}, nil
+		return &salesLedgerRows{rows: rows}, nil
 
 	case strings.Contains(sql, "FROM transfer_balance_code") && strings.Contains(sql, "purchase_event_id = $1"):
 		if self.rows["transfer_balance_code/"+args[0].(string)] {
