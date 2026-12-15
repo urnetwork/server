@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/urnetwork/server"
 )
@@ -54,6 +55,49 @@ const (
 	cimdMaxBodyBytes  = 256 * 1024
 	cimdMaxRedirects  = 3
 )
+
+// The widths of the oauth_client columns (db_migrations.go), in characters.
+// Metadata that does not fit is refused as the client's mistake: postgres
+// would refuse the row, and the request would fail as a server error.
+const (
+	maxClientIdLength        = 1024
+	maxClientNameLength      = 256
+	maxClientUriLength       = 1024
+	maxApplicationTypeLength = 16
+	maxScopeLength           = 1024
+	// oauth_authorization_code.redirect_uri
+	maxRedirectUriLength = 1024
+)
+
+// Reports whether a value can be stored in, or compared with, a postgres text
+// column of the width: valid utf-8 with no NUL, which postgres text cannot
+// hold, and no more characters than the width.
+func storableText(value string, maxLength int) bool {
+	return utf8.ValidString(value) &&
+		!strings.ContainsRune(value, 0) &&
+		utf8.RuneCountInString(value) <= maxLength
+}
+
+// Refuses a client whose metadata its oauth_client row cannot hold.
+func checkClientStorable(client *Client) error {
+	for _, field := range []struct {
+		name      string
+		value     string
+		maxLength int
+	}{
+		{"client_id", client.ClientId, maxClientIdLength},
+		{"client_name", client.ClientName, maxClientNameLength},
+		{"client_uri", client.ClientUri, maxClientUriLength},
+		{"logo_uri", client.LogoUri, maxClientUriLength},
+		{"application_type", client.ApplicationType, maxApplicationTypeLength},
+		{"scope", FormatScope(client.Scopes), maxScopeLength},
+	} {
+		if !storableText(field.value, field.maxLength) {
+			return fmt.Errorf("%w: %s is too long or holds a character that cannot be stored", ErrInvalidClientMeta, field.name)
+		}
+	}
+	return nil
+}
 
 // Allows the integration tests to point a client id at a loopback document.
 // Production leaves this false; see the ssrf note in the file header.
@@ -167,6 +211,12 @@ func isLoopbackHost(host string) bool {
 // document url and is fetched (or served from the cached row); anything else
 // must already be registered.
 func GetClient(ctx context.Context, clientId string) (*Client, error) {
+	// no client holds an id its row could not: one postgres cannot compare
+	// with a stored id (a NUL, invalid utf-8) is the client's mistake, not a
+	// failed query
+	if !storableText(clientId, maxClientIdLength) {
+		return nil, fmt.Errorf("%w: the client_id cannot be stored", ErrUnknownClient)
+	}
 	if isCimdClientId(clientId) {
 		return getCimdClient(ctx, clientId)
 	}
@@ -297,6 +347,9 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
 	}
+	if err := checkClientStorable(client); err != nil {
+		return nil, err
+	}
 	// a document names its client as it likes (client_trust.go)
 	if err := checkClientName(client); err != nil {
 		return nil, err
@@ -351,6 +404,9 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (clie
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
 		SecretHash:      secretHash,
+	}
+	if err := checkClientStorable(client); err != nil {
+		return nil, "", err
 	}
 	// open registration: anyone may send any name (client_trust.go)
 	if err := checkClientName(client); err != nil {
@@ -805,5 +861,13 @@ func CanonicalResource(resource string) (string, error) {
 		return "", fmt.Errorf("resource must not have a fragment")
 	}
 	resourceUrl.Path = strings.TrimSuffix(resourceUrl.Path, "/")
-	return resourceUrl.String(), nil
+	canonical := resourceUrl.String()
+	// the width of the code's and the refresh token's resource column
+	if !storableText(canonical, maxResourceLength) {
+		return "", fmt.Errorf("resource is too long")
+	}
+	return canonical, nil
 }
+
+// oauth_authorization_code.resource and oauth_refresh_token.resource
+const maxResourceLength = 1024
