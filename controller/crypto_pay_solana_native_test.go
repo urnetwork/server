@@ -40,9 +40,11 @@ const (
 	solanaFixtureUsdcSignature = "2cHjqh6JDhfnCQdhXMq8r1uBciSWJ3sXtci35caxst3Kdpv8FWx7n2fAuwwHfbC27VBAdMdANjXex6BxiBX2bQaj"
 	// the USDC transfer's receiving owner, our receiver in these tests
 	solanaFixtureUsdcReceiver = "H8BgJgae6qhMtf7BM2JtddywSQt11WdxHHxkGLNX5hss"
-	// an account key of the USDC transfer (its durable nonce account), the
-	// reference the tests' intent is found by
-	solanaFixtureUsdcReference = "7B1tVMUE6zGyPFsx6fun6VoX1yCwfeX6D1r1CM3L1fct"
+	// the Solana Pay reference of the USDC transfer: a read-only, non-signer
+	// account key, synthetic, appended to the captured transaction (a
+	// writable key such as its durable nonce account is never a reference:
+	// solanaTransactionRoleAccounts)
+	solanaFixtureUsdcReference = "tFHJdmgMeNib4EaeTmedgtdjZfd1cMY5XgXNx5SCyDB"
 	// what the USDC transfer moved: 732,773,872.399 USDC
 	solanaFixtureUsdcAmount = 732773872.399
 )
@@ -377,10 +379,10 @@ type fakeSolanaChainLookups struct {
 	completed map[string]bool
 }
 
-func (self *fakeSolanaChainLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
+func (self *fakeSolanaChainLookups) searchIntentsByReference(references []string, _ *time.Time) ([]*model.PaymentIntentSearchResult, error) {
 	for _, reference := range references {
 		if intent, ok := self.intents[reference]; ok {
-			return intent, nil
+			return []*model.PaymentIntentSearchResult{intent}, nil
 		}
 	}
 	return nil, nil
