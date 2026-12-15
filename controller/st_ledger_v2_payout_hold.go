@@ -42,12 +42,26 @@ package controller
 //
 //	payout_holds:
 //	  - network_id: <network id>
-//	    epochs: [<epoch>, ...]   # v2 epochs, each named
+//	    epochs: [<epoch>, ...]   # v2 epochs, each named, and/or
+//	    from_epoch: <epoch>      # every v2 epoch from this one ...
+//	    through_epoch: <epoch>   # ... through this one; without it, every
+//	                             # epoch until the entry is removed
 //	    pay_to: <coldkey>        # ss58, or 0x and 64 hex digits as the
 //	                             # database keeps it; receives the share
 //	    reason: <one line>       # logged with every application
 //
 // with testnet-payout-holds for the testnet profile.
+//
+// A hold names its own end once (sn EPOCH-CLOSE-AUTONOMY.md A9): from_epoch
+// with through_epoch lapses by itself after through_epoch, and from_epoch alone
+// lasts until the entry is removed, so a hold that continues needs no vault
+// edit per epoch. The listed form, the only one before, is read exactly as it
+// always was, so a block written in it needs no change: each listed epoch is
+// held and no other. An entry may name both, a list and a range, as when a
+// listed hold is continued with from_epoch. A key that names an epoch other
+// than epochs, from_epoch and through_epoch refuses the block, and so does any
+// key not documented here in an entry with from_epoch: a misspelled
+// through_epoch would otherwise hold for good.
 
 import (
 	"cmp"
@@ -63,6 +77,7 @@ import (
 	"unicode"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/glog"
 
@@ -92,7 +107,7 @@ const (
 var (
 	stLedgerV2PayoutHoldNetworkEpochs = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "payout_hold_network_epochs",
-		Help: "The network epochs st.yml's payout_holds names, as this process read it at start; 0 without holds and while the block is refused.",
+		Help: "The network epochs st.yml's payout_holds names, as this process read it at start, a hold from an epoch with no end counted once; 0 without holds and while the block is refused.",
 	})
 	stLedgerV2PayoutHoldRefused = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "st_ledger_v2", Name: "payout_hold_refused",
@@ -110,10 +125,102 @@ func init() {
 
 // One payout_holds entry as st.yml writes it.
 type stPayoutHoldEntry struct {
-	NetworkId string   `yaml:"network_id"`
-	Epochs    []uint64 `yaml:"epochs"`
-	PayTo     string   `yaml:"pay_to"`
-	Reason    string   `yaml:"reason"`
+	NetworkId    string   `yaml:"network_id"`
+	Epochs       []uint64 `yaml:"epochs"`
+	FromEpoch    *uint64  `yaml:"from_epoch"`
+	ThroughEpoch *uint64  `yaml:"through_epoch"`
+	PayTo        string   `yaml:"pay_to"`
+	Reason       string   `yaml:"reason"`
+}
+
+// The keys of an entry that name its epochs.
+var stPayoutHoldEpochKeys = []string{"epochs", "from_epoch", "through_epoch"}
+
+// One entry's hold of its network: the epochs it lists, and its range from
+// from through through, or from on when through is 0; from is 0 without a
+// range.
+type stPayoutHoldRule struct {
+	networkId server.Id
+	listed    map[uint64]bool
+	from      uint64
+	through   uint64
+	payTo     [32]byte
+	reason    string
+}
+
+// Reports whether the rule holds its network in epoch.
+func (self *stPayoutHoldRule) holds(epoch uint64) bool {
+	if self.listed[epoch] {
+		return true
+	}
+	return 0 < self.from && self.from <= epoch && (self.through == 0 || epoch <= self.through)
+}
+
+// Reports whether two rules hold a common epoch.
+func (self *stPayoutHoldRule) overlaps(other *stPayoutHoldRule) bool {
+	for epoch := range self.listed {
+		if other.holds(epoch) {
+			return true
+		}
+	}
+	for epoch := range other.listed {
+		if self.holds(epoch) {
+			return true
+		}
+	}
+	if self.from == 0 || other.from == 0 {
+		return false
+	}
+	// two ranges meet unless one ends before the other starts
+	return !((self.through != 0 && self.through < other.from) || (other.through != 0 && other.through < self.from))
+}
+
+// The first epoch the rule holds.
+func (self *stPayoutHoldRule) first() uint64 {
+	first := self.from
+	for epoch := range self.listed {
+		if first == 0 || epoch < first {
+			first = epoch
+		}
+	}
+	return first
+}
+
+// The last epoch the rule holds, and false for a range with no end.
+func (self *stPayoutHoldRule) last() (uint64, bool) {
+	if 0 < self.from && self.through == 0 {
+		return 0, false
+	}
+	last := self.through
+	for epoch := range self.listed {
+		last = max(last, epoch)
+	}
+	return last, true
+}
+
+// The rule's epochs as st.yml names them, for the logs.
+func (self *stPayoutHoldRule) describe() string {
+	parts := []string{}
+	if 0 < len(self.listed) {
+		listed := slices.Sorted(maps.Keys(self.listed))
+		names := make([]string, len(listed))
+		for i, epoch := range listed {
+			names[i] = fmt.Sprintf("%d", epoch)
+		}
+		parts = append(parts, "epochs "+strings.Join(names, ", "))
+	}
+	switch {
+	case self.from == 0:
+	case self.through == 0:
+		parts = append(parts, fmt.Sprintf("every epoch from %d until the entry is removed", self.from))
+	default:
+		parts = append(parts, fmt.Sprintf("epochs %d through %d", self.from, self.through))
+	}
+	return strings.Join(parts, " and ")
+}
+
+func (self *stPayoutHoldRule) at(epoch uint64) *StPayoutHold {
+	return &StPayoutHold{NetworkId: self.networkId, Epoch: epoch, PayTo: self.payTo, Reason: self.reason}
 }
 
 // One held network epoch: the network's provider rows in Epoch pay PayTo
@@ -138,21 +245,18 @@ func stPayoutHoldSs58(coldkey [32]byte) string {
 	return address
 }
 
-type stPayoutHoldKey struct {
-	networkId server.Id
-	epoch     uint64
-}
-
-// st.yml's payout holds by network and epoch. The nil and empty holds hold
-// nothing.
+// st.yml's payout holds, one rule per entry in network order. The nil and
+// empty holds hold nothing.
 type stPayoutHolds struct {
-	byKey  map[stPayoutHoldKey]*StPayoutHold
-	epochs map[uint64]bool
+	rules []*stPayoutHoldRule
 }
 
 // Reports whether a hold names epoch.
 func (self *stPayoutHolds) covers(epoch uint64) bool {
-	return self != nil && self.epochs[epoch]
+	if self == nil {
+		return false
+	}
+	return slices.ContainsFunc(self.rules, func(rule *stPayoutHoldRule) bool { return rule.holds(epoch) })
 }
 
 // The hold of a network's rows in epoch, nil for none.
@@ -160,55 +264,97 @@ func (self *stPayoutHolds) at(networkId server.Id, epoch uint64) *StPayoutHold {
 	if self == nil {
 		return nil
 	}
-	return self.byKey[stPayoutHoldKey{networkId: networkId, epoch: epoch}]
+	for _, rule := range self.rules {
+		if rule.networkId == networkId && rule.holds(epoch) {
+			return rule.at(epoch)
+		}
+	}
+	return nil
 }
 
 // The networks held in epoch, in network order.
 func (self *stPayoutHolds) networks(epoch uint64) []server.Id {
 	networkIds := []server.Id{}
-	for _, hold := range self.list() {
-		if hold.Epoch == epoch {
-			networkIds = append(networkIds, hold.NetworkId)
+	if self == nil {
+		return networkIds
+	}
+	for _, rule := range self.rules {
+		if rule.holds(epoch) {
+			networkIds = append(networkIds, rule.networkId)
 		}
 	}
 	return networkIds
+}
+
+// The holds of epoch, in network order.
+func (self *stPayoutHolds) of(epoch uint64) []*StPayoutHold {
+	holds := []*StPayoutHold{}
+	if self == nil {
+		return holds
+	}
+	for _, rule := range self.rules {
+		if rule.holds(epoch) {
+			holds = append(holds, rule.at(epoch))
+		}
+	}
+	return holds
 }
 
 // The networks a hold names in any epoch, in network order.
 func (self *stPayoutHolds) heldNetworks() []server.Id {
 	networkIds := []server.Id{}
-	for _, hold := range self.list() {
-		if len(networkIds) == 0 || networkIds[len(networkIds)-1] != hold.NetworkId {
-			networkIds = append(networkIds, hold.NetworkId)
+	if self == nil {
+		return networkIds
+	}
+	for _, rule := range self.rules {
+		if len(networkIds) == 0 || networkIds[len(networkIds)-1] != rule.networkId {
+			networkIds = append(networkIds, rule.networkId)
 		}
 	}
 	return networkIds
 }
 
-// The holds in network then epoch order.
-func (self *stPayoutHolds) list() []*StPayoutHold {
+// The holds in network then epoch order, one per held network epoch: every
+// listed epoch and every epoch of a range with an end. A range with no end is
+// listed from its first epoch through through, or through its first epoch
+// when through is 0.
+func (self *stPayoutHolds) listThrough(through uint64) []*StPayoutHold {
+	holds := []*StPayoutHold{}
 	if self == nil {
-		return nil
+		return holds
 	}
-	holds := slices.Collect(maps.Values(self.byKey))
-	slices.SortFunc(holds, func(a *StPayoutHold, b *StPayoutHold) int {
-		if c := a.NetworkId.Cmp(b.NetworkId); c != 0 {
-			return c
+	for _, rule := range self.rules {
+		last, ends := rule.last()
+		if !ends {
+			last = max(through, rule.from)
 		}
-		return cmp.Compare(a.Epoch, b.Epoch)
-	})
+		for epoch := rule.first(); 0 < epoch && epoch <= last; epoch++ {
+			if rule.holds(epoch) {
+				holds = append(holds, rule.at(epoch))
+			}
+		}
+	}
 	return holds
 }
 
+// The holds in network then epoch order, as listThrough(0).
+func (self *stPayoutHolds) list() []*StPayoutHold {
+	return self.listThrough(0)
+}
+
 // Parses cfg's payout_holds block: no holds without the block or with an
-// empty list. An entry whose network id does not parse or is
-// zero, that names no epoch, epoch 0 or an epoch its network already holds,
-// whose pay_to is not a nonzero coldkey (a Bittensor ss58 address, or 0x and
-// 64 hex digits), or whose reason is not one printable line, refuses the whole
-// block (ErrStLedgerV2PayoutHoldsRefused), never only the entry: a dropped
-// entry would pay the coldkey it was meant to hold.
+// empty list. An entry whose network id does not parse or is zero; that names
+// no epoch (neither a nonempty epochs list nor from_epoch), epoch 0, a
+// through_epoch without from_epoch or before it, or an epoch its network is
+// already held in by another entry; that has a key naming an epoch other than
+// epochs, from_epoch and through_epoch, or, beside from_epoch, any key not
+// documented above; whose pay_to is not a nonzero coldkey (a
+// Bittensor ss58 address, or 0x and 64 hex digits); or whose reason is not one
+// printable line, refuses the whole block (ErrStLedgerV2PayoutHoldsRefused),
+// never only the entry: a dropped entry would pay the coldkey it was meant to
+// hold.
 func stLedgerV2PayoutHolds(cfg *StConfig) (*stPayoutHolds, error) {
-	holds := &stPayoutHolds{byKey: map[stPayoutHoldKey]*StPayoutHold{}, epochs: map[uint64]bool{}}
+	holds := &stPayoutHolds{}
 	if cfg == nil || cfg.PayoutHolds.IsZero() {
 		return holds, nil
 	}
@@ -219,35 +365,96 @@ func stLedgerV2PayoutHolds(cfg *StConfig) (*stPayoutHolds, error) {
 	if err := cfg.PayoutHolds.Decode(&entries); err != nil {
 		return nil, refuse("st.yml %s payout_holds is not a list of holds: %s", cfg.Profile, err)
 	}
+	if key, i := stPayoutHoldUnknownEpochKey(&cfg.PayoutHolds); key != "" {
+		return nil, refuse("entry %d: %q is not a payout hold key (%s); a hold's epochs are named only by %s", i, key, strings.Join(stPayoutHoldKeys, ", "), strings.Join(stPayoutHoldEpochKeys, ", "))
+	}
 	for i, entry := range entries {
 		networkId, err := server.ParseId(strings.TrimSpace(entry.NetworkId))
 		if err != nil || networkId == (server.Id{}) {
 			return nil, refuse("entry %d: network_id %q is not a network id", i, entry.NetworkId)
 		}
-		if len(entry.Epochs) == 0 {
+		rule := &stPayoutHoldRule{networkId: networkId, listed: map[uint64]bool{}}
+		for _, epoch := range entry.Epochs {
+			if epoch == 0 {
+				return nil, refuse("entry %d: epoch 0 is not a v2 epoch", i)
+			}
+			rule.listed[epoch] = true
+		}
+		switch {
+		case entry.FromEpoch != nil && *entry.FromEpoch == 0:
+			return nil, refuse("entry %d: from_epoch 0 is not a v2 epoch", i)
+		case entry.FromEpoch == nil && entry.ThroughEpoch != nil:
+			return nil, refuse("entry %d: through_epoch needs from_epoch", i)
+		case entry.FromEpoch != nil && entry.ThroughEpoch != nil && *entry.ThroughEpoch < *entry.FromEpoch:
+			return nil, refuse("entry %d: through_epoch %d is before from_epoch %d", i, *entry.ThroughEpoch, *entry.FromEpoch)
+		}
+		if entry.FromEpoch != nil {
+			rule.from = *entry.FromEpoch
+			if entry.ThroughEpoch != nil {
+				rule.through = *entry.ThroughEpoch
+			}
+		}
+		if len(rule.listed) == 0 && rule.from == 0 {
 			return nil, refuse("entry %d: names no epochs", i)
 		}
 		payTo, err := stPayoutHoldColdkey(entry.PayTo)
 		if err != nil || payTo == ([32]byte{}) {
 			return nil, refuse("entry %d: pay_to %q is not a nonzero coldkey, as a Bittensor ss58 address or 0x and 64 hex digits", i, entry.PayTo)
 		}
+		rule.payTo = payTo
 		reason := strings.TrimSpace(entry.Reason)
 		if reason == "" || stPayoutHoldReasonMaxLength < len(reason) || strings.ContainsFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }) {
 			return nil, refuse("entry %d: reason must be one printable line of 1 to %d bytes", i, stPayoutHoldReasonMaxLength)
 		}
-		for _, epoch := range entry.Epochs {
-			key := stPayoutHoldKey{networkId: networkId, epoch: epoch}
-			if epoch == 0 {
-				return nil, refuse("entry %d: epoch 0 is not a v2 epoch", i)
+		rule.reason = reason
+		for _, other := range holds.rules {
+			if other.networkId == networkId && other.overlaps(rule) {
+				return nil, refuse("entry %d: network %s is held twice in an epoch (%s, and %s)", i, networkId, other.describe(), rule.describe())
 			}
-			if holds.byKey[key] != nil {
-				return nil, refuse("entry %d: network %s epoch %d is held twice", i, networkId, epoch)
+		}
+		holds.rules = append(holds.rules, rule)
+	}
+	slices.SortStableFunc(holds.rules, func(a *stPayoutHoldRule, b *stPayoutHoldRule) int {
+		if c := a.networkId.Cmp(b.networkId); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.first(), b.first())
+	})
+	return holds, nil
+}
+
+// The keys an entry may have.
+var stPayoutHoldKeys = []string{"network_id", "epochs", "from_epoch", "through_epoch", "pay_to", "reason"}
+
+// The first key of an entry that may change which epochs it holds without
+// being one of stPayoutHoldEpochKeys, with its entry's index, or "": in any
+// entry, a key that names an epoch; in an entry with from_epoch, any key that
+// is not one of stPayoutHoldKeys, since a misspelled through_epoch would hold
+// for good. An entry in the listed form alone ignores other keys, as it
+// always has.
+func stPayoutHoldUnknownEpochKey(block *yaml.Node) (string, int) {
+	if block.Kind != yaml.SequenceNode {
+		return "", 0
+	}
+	for i, entry := range block.Content {
+		if entry.Kind != yaml.MappingNode {
+			continue
+		}
+		keys := []string{}
+		for k := 0; k+1 < len(entry.Content); k += 2 {
+			keys = append(keys, entry.Content[k].Value)
+		}
+		ranged := slices.Contains(keys, "from_epoch")
+		for _, key := range keys {
+			if slices.Contains(stPayoutHoldKeys, key) {
+				continue
 			}
-			holds.byKey[key] = &StPayoutHold{NetworkId: networkId, Epoch: epoch, PayTo: payTo, Reason: reason}
-			holds.epochs[epoch] = true
+			if ranged || strings.Contains(strings.ToLower(key), "epoch") {
+				return key, i
+			}
 		}
 	}
-	return holds, nil
+	return "", 0
 }
 
 // A coldkey as a Bittensor ss58 address, or as 0x and 64 hex digits.
@@ -265,13 +472,48 @@ func stPayoutHoldColdkey(value string) ([32]byte, error) {
 	return ss58.DecodeWithPrefix(value, ss58.BittensorPrefix)
 }
 
-// cfg's payout holds, in network then epoch order, or the block's refusal.
+// cfg's payout holds, one per held network epoch in network then epoch order
+// (a range with no end listed through its first epoch), or the block's
+// refusal.
 func StLedgerV2PayoutHolds(cfg *StConfig) ([]*StPayoutHold, error) {
 	holds, err := stLedgerV2PayoutHolds(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return holds.list(), nil
+}
+
+// StPayoutHoldRule is one payout_holds entry as the builder reads it: its
+// network, the epochs it names in st.yml's words, the first epoch it holds and
+// the last, or Ends false for a hold that lasts until its entry is removed.
+type StPayoutHoldRule struct {
+	NetworkId  server.Id
+	Epochs     string
+	FirstEpoch uint64
+	LastEpoch  uint64
+	Ends       bool
+	PayTo      [32]byte
+	Reason     string
+}
+
+// PayTo as a Bittensor ss58 address.
+func (self *StPayoutHoldRule) PayToSs58() string {
+	return stPayoutHoldSs58(self.PayTo)
+}
+
+// cfg's payout holds, one rule per entry in network order, or the block's
+// refusal.
+func StLedgerV2PayoutHoldRules(cfg *StConfig) ([]*StPayoutHoldRule, error) {
+	holds, err := stLedgerV2PayoutHolds(cfg)
+	if err != nil {
+		return nil, err
+	}
+	rules := make([]*StPayoutHoldRule, len(holds.rules))
+	for i, rule := range holds.rules {
+		last, ends := rule.last()
+		rules[i] = &StPayoutHoldRule{NetworkId: rule.networkId, Epochs: rule.describe(), FirstEpoch: rule.first(), LastEpoch: last, Ends: ends, PayTo: rule.payTo, Reason: rule.reason}
+	}
+	return rules, nil
 }
 
 // What one hold did to one epoch's rows.
@@ -459,10 +701,7 @@ func stLedgerV2ReportHeldAmounts(holds *stPayoutHolds, rootEpoch uint64, epoch u
 	}
 	payToNetworks := map[[32]byte][]string{}
 	payTos := [][32]byte{}
-	for _, hold := range holds.list() {
-		if hold.Epoch != epoch {
-			continue
-		}
+	for _, hold := range holds.of(epoch) {
 		if _, ok := payToNetworks[hold.PayTo]; !ok {
 			payTos = append(payTos, hold.PayTo)
 		}
@@ -490,10 +729,13 @@ func stLedgerV2ObservePayoutHolds(cfg *StConfig) {
 		return
 	}
 	stLedgerV2PayoutHoldRefused.Set(0)
-	list := holds.list()
-	stLedgerV2PayoutHoldNetworkEpochs.Set(float64(len(list)))
-	for _, hold := range list {
-		glog.Warningf("[st]v2 payout hold configured: network %s epoch %d pays %s instead of its selected wallet (%s)\n", hold.NetworkId, hold.Epoch, hold.PayToSs58(), hold.Reason)
+	stLedgerV2PayoutHoldNetworkEpochs.Set(float64(len(holds.list())))
+	for _, rule := range holds.rules {
+		ends := "it lasts until its entry is removed"
+		if last, ok := rule.last(); ok {
+			ends = fmt.Sprintf("it lapses after epoch %d", last)
+		}
+		glog.Warningf("[st]v2 payout hold configured: network %s, %s, pays %s instead of its selected wallet (%s); %s\n", rule.networkId, rule.describe(), stPayoutHoldSs58(rule.payTo), rule.reason, ends)
 	}
 }
 
