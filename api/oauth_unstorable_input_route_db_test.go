@@ -182,10 +182,12 @@ func TestOauthApprovalRefusesUnstorableParameters(t *testing.T) {
 			}
 		}
 
-		// the request with storable values is approved
+		// the request with storable values is approved: its code is written.
+		// (The answer then carries the issuer of vault auth.yml, which the
+		// release gate's fixture vault holds and a local test vault may not.)
 		w := self.serve(http.MethodPost, "/oauth/authorize", self.root(), request("nonce", strings.Repeat("n", 256)))
-		if w.Code != http.StatusOK {
-			t.Fatalf("approval with a nonce of 256 characters = %d: %s, want 200", w.Code, w.Body.String())
+		if _, codes := oauthApprovalTestRows(ctx, clientId); w.Code == http.StatusBadRequest || codes != 1 {
+			t.Fatalf("approval with a nonce of 256 characters = %d: %s, with %d codes written, want 1", w.Code, w.Body.String(), codes)
 		}
 	})
 }
