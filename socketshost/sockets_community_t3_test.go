@@ -39,41 +39,52 @@ func newT3CommunityTwin(t testing.TB, community bool) *t3World {
 	})
 }
 
+// The Pro twin: a policy that grants nothing refuses the listen and the Find at the gate, with no lease to find. One
+// twin a test, since a T3 world's Net holds the process's test hooks while it is open.
+func TestT3ProGatesRefuseAPolicyThatGrantsNothing(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.Run(t, func(t testing.TB) {
+		world := newT3CommunityTwin(t, false)
+		result := world.register(world.listener, 1, nil, nil, []*sidecar.SocketRegistration{world.registration(world.listener, "app/db")})
+		if result.Error != nil || len(result.Statuses) != 1 {
+			t.Fatalf("a page answered %+v", result.Error)
+		}
+		if result.Statuses[0] == sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("the listen answered %s", result.Statuses[0])
+		}
+		if code := world.find(world.dialer, "app/db"); code == "" {
+			t.Fatal("the Pro twin's Find passed a policy that grants nothing")
+		}
+	})
+}
+
+// The Community twin: the same policy passes the listen and a member's Find on membership alone, and a caller of
+// another network is refused as any non-client.
 func TestT3CommunityGatesCheckMembershipAlone(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.Run(t, func(t testing.TB) {
-		for _, community := range []bool{false, true} {
-			world := newT3CommunityTwin(t, community)
-			result := world.register(world.listener, 1, nil, nil, []*sidecar.SocketRegistration{world.registration(world.listener, "app/db")})
-			if result.Error != nil || len(result.Statuses) != 1 {
-				t.Fatalf("community %v: a page answered %+v", community, result.Error)
-			}
-			listened := result.Statuses[0] == sidecar.SocketRegistrationStatusOk
-			if listened != community {
-				t.Fatalf("community %v: the listen answered %s", community, result.Statuses[0])
-			}
-			if !community {
-				// the Pro twin: the gate refuses the Find too, with no lease to find
-				if code := world.find(world.dialer, "app/db"); code == "" {
-					t.Fatal("the Pro twin's Find passed a policy that grants nothing")
-				}
-				continue
-			}
-			if code := world.find(world.dialer, "app/db"); code != "" {
-				t.Fatalf("the Community twin's member Find answered %s", code)
-			}
-			// a non-client of the network is refused on Community as before
-			otherToken, _ := world.world.sidecarToken(connect.NewId())
-			networkId := world.networkId
-			nameToken, err := world.keys.TokenPath("app/db")
-			if err != nil {
-				t.Fatal(err)
-			}
-			recorder := hostTestServe(world.host, http.MethodPost, "/socket/find", otherToken, &sidecar.SocketFindArgs{NameToken: nameToken, NetworkId: &networkId}, "")
-			answer := &sidecar.SocketFindResult{}
-			if recorder.Code == http.StatusOK && (json.Unmarshal(recorder.Body.Bytes(), answer) != nil || answer.Error == nil) {
-				t.Fatal("another network's caller found a Community network's listener")
-			}
+		world := newT3CommunityTwin(t, true)
+		result := world.register(world.listener, 1, nil, nil, []*sidecar.SocketRegistration{world.registration(world.listener, "app/db")})
+		if result.Error != nil || len(result.Statuses) != 1 {
+			t.Fatalf("a page answered %+v", result.Error)
+		}
+		if result.Statuses[0] != sidecar.SocketRegistrationStatusOk {
+			t.Fatalf("the listen answered %s", result.Statuses[0])
+		}
+		if code := world.find(world.dialer, "app/db"); code != "" {
+			t.Fatalf("the Community twin's member Find answered %s", code)
+		}
+		// a non-client of the network is refused on Community as before
+		otherToken, _ := world.world.sidecarToken(connect.NewId())
+		networkId := world.networkId
+		nameToken, err := world.keys.TokenPath("app/db")
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := hostTestServe(world.host, http.MethodPost, "/socket/find", otherToken, &sidecar.SocketFindArgs{NameToken: nameToken, NetworkId: &networkId}, "")
+		answer := &sidecar.SocketFindResult{}
+		if recorder.Code == http.StatusOK && (json.Unmarshal(recorder.Body.Bytes(), answer) != nil || answer.Error == nil) {
+			t.Fatal("another network's caller found a Community network's listener")
 		}
 	})
 }
