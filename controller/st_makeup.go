@@ -898,6 +898,10 @@ func (self *CoreStClient) makeupFacts(ctx context.Context, state *StEpochState, 
 	cfg := self.cfg
 	facts = &stMakeupFacts{Current: current, Epochs: map[uint64]*stMakeupEpochFacts{}}
 	first := stMakeupFirst(current)
+	if current <= first {
+		// no epoch to judge yet (before epoch 13 runs): nothing to read
+		return facts, nil
+	}
 	from := uint64(1)
 	if first > stMakeupLookbackEpochs {
 		from = first - stMakeupLookbackEpochs
