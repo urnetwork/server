@@ -135,8 +135,9 @@ func TestGiftRoutesThroughTheRouter(t *testing.T) {
 
 // POST /pay/gift/gamma-intent is paid from the signed-in network's Gamma
 // deposit, so it is classified and authenticated exactly as POST
-// /pay/gamma/intent is: any credential of the network, a client token
-// included, and a signed-out request is refused before the handler.
+// /pay/gamma/intent is: App admin, the network's credential and an ordinary
+// network's client token, never an Embed network's client token (AUTHZ1.md
+// section 12), and a signed-out request is refused before the handler.
 func TestGiftGammaRouteIsAuthenticatedAsTheGammaIntent(t *testing.T) {
 	routes := map[string]*router.Route{}
 	for _, route := range Routes() {
@@ -150,8 +151,8 @@ func TestGiftGammaRouteIsAuthenticatedAsTheGammaIntent(t *testing.T) {
 	if !ok {
 		t.Fatal("POST /pay/gamma/intent is not served")
 	}
-	if access := routeAccessFor(gift); access != routeAccessClient || access != routeAccessFor(gamma) {
-		t.Fatalf("gift gamma intent access %d, gamma intent access %d, want both client", access, routeAccessFor(gamma))
+	if access := routeAccessFor(gift); access != routeAccessAppAdmin || access != routeAccessFor(gamma) {
+		t.Fatalf("gift gamma intent access %d, gamma intent access %d, want both app admin", access, routeAccessFor(gamma))
 	}
 	if gift.RefusesClientCredentials() != gamma.RefusesClientCredentials() ||
 		gift.RefusesIntendedNetworkMismatch() != gamma.RefusesIntendedNetworkMismatch() {

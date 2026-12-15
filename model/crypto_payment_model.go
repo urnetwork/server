@@ -736,8 +736,11 @@ func GetCryptoPaymentIntentsByAddressIndexesInConn(
 }
 
 // GetOpenCryptoPaymentIntentForReuse is the network's newest invoice for the
-// coin, item and delivery that is not credited, not voided and not expired,
-// and none of whose receipts waits for an operator; nil when there is none. A
+// coin, item and delivery that holds its purchase's reuse slot (reusable), is
+// not credited, not voided and not expired, and none of whose receipts waits
+// for an operator; nil when there is none. An invoice made without reuse (an
+// Embed network's app user's, a named network's without sign-in, a code) is
+// never handed out again: it stays with whoever made it. A
 // second request returns this invoice (same address, same quote) instead of
 // drawing another address: one open invoice per network, coin, item and
 // delivery (decision 13, mmm/ZCASH-CONTRACT.md §3.13.5). The delivery is part of the
@@ -775,6 +778,7 @@ func getOpenCryptoPaymentIntentForReuse(
 			  AND asset = $2
 			  AND item = $3
 			  AND delivery = $5
+			  AND reusable
 			  AND credited_at IS NULL
 			  AND $4 < expires_at
 			  AND voided_at IS NULL

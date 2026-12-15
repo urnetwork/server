@@ -81,6 +81,10 @@ type fakeSolanaRpc struct {
 	// refuses an address that is not a public key
 	addressErrs map[string]error
 	calls       map[string]int
+	// when set, every recorded transaction reads as made at its answer: a
+	// payment made after an invoice made during the test. nil: the recorded
+	// block times
+	transactionTime func() time.Time
 }
 
 func newFakeSolanaRpc(t testing.TB) *fakeSolanaRpc {
@@ -148,7 +152,15 @@ func (self *fakeSolanaRpc) call(ctx context.Context, method string, params any, 
 		connect.AssertEqual(self.t, options["commitment"], "finalized")
 		switch transaction := self.transactions[signature].(type) {
 		case string:
-			return json.Unmarshal(solanaTestFixture(self.t, transaction), result)
+			if self.transactionTime == nil {
+				return json.Unmarshal(solanaTestFixture(self.t, transaction), result)
+			}
+			var recorded map[string]any
+			if err := json.Unmarshal(solanaTestFixture(self.t, transaction), &recorded); err != nil {
+				return err
+			}
+			recorded["blockTime"] = self.transactionTime().Unix()
+			return self.answer(recorded, result)
 		case nil:
 			return self.answer(nil, result)
 		default:
