@@ -606,6 +606,13 @@ type ExchangeSettings struct {
 	NetworkPeersPollInterval time.Duration
 	StreamHopsPollInterval   time.Duration
 	ListenerFullReadEvery    int
+	// How long a resident waits before it reads again the permission of a
+	// listed stream whose last read found nothing stored for it
+	// (runStreamAuthorizations). Such a stream has lapsed: its records ended
+	// before its hop left the client's hop set. 5 minutes: 97% of the reads,
+	// 13k a second, found nothing stored when every listed stream was read
+	// every 30 s (CPUOPT20 connect 1). Non-positive reads it every 30 s.
+	StreamAuthorizationMissingRereadTimeout time.Duration
 
 	// redis key-event delta delivery for the peers + stream-hops listeners
 	// (PEERSSTREAMS2.md). Off -> pure PEERS2 poll behavior above.
@@ -648,11 +655,30 @@ type ExchangeSettings struct {
 	EnableDrainExcuse       bool
 	EnableDrainCoordination bool
 	// ttl for the drain excuse markers; bounds a stale marker to one excuse
-	// window. Must cover redial + announce delay + the first sync (~2-3 min)
+	// window. Must cover redial + announce delay + the first sync (~2-3 min).
+	// A drain's own markers live longer when its pacing needs it
+	// (drainPacingFor)
 	DrainExcuseTtl time.Duration
-	// the window over which migrate times are jittered across the drained
-	// clients; the straggler sweep starts after the window
+	// how long a drained client's excuse outlives the drain's last scheduled
+	// migration or eviction: its redial, the announce delay and the first
+	// sync (~2-3 min)
+	DrainExcuseRedialTimeout time.Duration
+	// the shortest window over which migrate times are jittered across the
+	// drained clients; the straggler sweep starts after the window
 	DrainMigrateWindow time.Duration
+	// the most migrations a second a draining process schedules on average.
+	// A process with more residents than DrainMigrateWindow holds at this
+	// rate jitters them over a longer window, up to DrainMigrateMaxWindow.
+	// Each migration is a reconnect elsewhere, whose admission and contracts
+	// write to the database: on 2026-12-15 one block's clients migrating
+	// within two minutes held the api's p95 at 5 s for about three minutes
+	DrainMigratePerSecond int
+	// the longest window over which migrate times are jittered. A client
+	// waits at most five minutes for a scheduled migration (connect
+	// MigrateMaxScheduleDelay, in the multi-client and the provider paths),
+	// counted from the frame's arrival. This stays under that, with room for
+	// the broadcast and clock skew, so no client cuts its wait short
+	DrainMigrateMaxWindow time.Duration
 	// bound on enqueueing one migrate frame during the broadcast, so a
 	// wedged client cannot stall the drain
 	DrainMigrateSendTimeout time.Duration
@@ -667,6 +693,9 @@ type ExchangeSettings struct {
 	// target duration for the straggler sweep; the per-resident pace adapts
 	// to the remaining count within this budget, capped by `DrainOneTimeout`
 	DrainStragglerSweepTimeout time.Duration
+	// Replaces the Redis write of a drain excuse marker (markClientDrained)
+	// in tests. Nil in production.
+	drainExcuseWriteForTest func(clientId server.Id, residentId server.Id, ttl time.Duration)
 
 	IngressSecurityPolicyGenerator func(*connect.SecurityPolicyStatsCollector) connect.SecurityPolicy
 	EgressSecurityPolicyGenerator  func(*connect.SecurityPolicyStatsCollector) connect.SecurityPolicy
@@ -769,6 +798,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		NetworkPeersPollInterval: 5 * time.Second,
 		StreamHopsPollInterval:   5 * time.Second,
 		ListenerFullReadEvery:    10,
+
+		StreamAuthorizationMissingRereadTimeout: 5 * time.Minute,
+
 		KeyEventDelivery: KeyEventDeliverySettings{
 			// ON (2026-07-18). PREREQUISITE: `notify-keyspace-events "Kg$sx"`
 			// must be live on every data node BEFORE this build deploys (xops
@@ -799,11 +831,14 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		EnableDrainExcuse:            true,
 		EnableDrainCoordination:      true,
 		DrainExcuseTtl:               5 * time.Minute,
+		DrainExcuseRedialTimeout:     3 * time.Minute,
 		DrainMigrateWindow:           2 * time.Minute,
+		DrainMigratePerSecond:        40,
+		DrainMigrateMaxWindow:        4*time.Minute + 30*time.Second,
 		DrainMigrateSendTimeout:      1 * time.Second,
 		DrainMigrateFanout:           64,
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
-		DrainStragglerSweepTimeout:   60 * time.Second,
+		DrainStragglerSweepTimeout:   2 * time.Minute,
 
 		ContractManagerCheckTimeout: 5 * time.Second,
 
@@ -961,6 +996,9 @@ type Exchange struct {
 	// evicted clients land on a sibling service instead of bouncing on this
 	// one (CONNECTDRAIN2.md §3.3)
 	draining atomic.Bool
+	// the ttl of this drain's excuse markers, set before the drain writes
+	// them (drainPacingFor); zero before a drain, which writes DrainExcuseTtl
+	drainExcuseTtl atomic.Int64
 
 	stateLock sync.Mutex
 	// client id -> resident
@@ -1099,10 +1137,12 @@ func newExchange(
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
-		// every client's removal notices
+		// every client's removal notices, and those sent to this process: the
+		// process its transports' connection rows name, which in production
+		// is the exchange's host, service and block
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
 			cancelCtx,
-			&settings.ClientRemovedNotices,
+			exchangeClientRemovedNoticeSettings(&settings.ClientRemovedNotices, model.ClientRemovedProcessChannelOfThisProcess()),
 			exchange.clientRemovedNoticeHandler(),
 		)
 		// the residents' webrtc offers wake this process on its own channel,
@@ -2371,13 +2411,68 @@ func (self *Exchange) markClientDrained(clientId server.Id, residentId server.Id
 	self.stateLock.Unlock()
 
 	if self.settings.EnableDrainExcuse {
-		model.SetDrainExcuse(
-			self.ctx,
-			clientId,
-			residentId,
-			self.settings.DrainExcuseTtl,
-		)
+		ttl := self.settings.DrainExcuseTtl
+		if drainTtl := time.Duration(self.drainExcuseTtl.Load()); 0 < drainTtl {
+			ttl = drainTtl
+		}
+		if write := self.settings.drainExcuseWriteForTest; write != nil {
+			write(clientId, residentId, ttl)
+		} else {
+			model.SetDrainExcuse(
+				self.ctx,
+				clientId,
+				residentId,
+				ttl,
+			)
+		}
 		drainExcusesWrittenCounter.Inc()
+	}
+}
+
+// The pace of a drain of residentCount residents: the window its migrate times
+// are jittered over, and the ttl of its excuse markers.
+//
+// The window is DrainMigrateWindow, or as long as DrainMigratePerSecond needs
+// for the residents, up to DrainMigrateMaxWindow, so a large process's clients
+// reconnect at a bounded rate rather than all within the shortest window.
+// Each reconnect lands its admission and contracts on the database; on
+// 2026-12-15 a block of about 65k clients migrating within two minutes held
+// the api's p95 at 5 s for about three minutes.
+//
+// The excuses are written before the broadcast, so they must outlive the
+// drain's last eviction by the redial, the announce and the first sync
+// (DrainExcuseRedialTimeout); otherwise a client migrated late in a long
+// window, or swept at the end, reconnects unexcused. The last eviction comes
+// after the migrate window, the last drain move's deadline
+// (MoveCompulsoryTimeout past its migrate time) and the straggler sweep.
+func (self *Exchange) drainPacingFor(residentCount int) (migrateWindow time.Duration, excuseTtl time.Duration) {
+	migrateWindow = self.settings.DrainMigrateWindow
+	if perSecond := self.settings.DrainMigratePerSecond; 0 < perSecond && 0 < residentCount {
+		paced := time.Duration(residentCount) * time.Second / time.Duration(perSecond)
+		if migrateWindow < paced {
+			migrateWindow = max(min(paced, self.settings.DrainMigrateMaxWindow), self.settings.DrainMigrateWindow)
+		}
+	}
+	lastEviction := migrateWindow + max(self.settings.MoveCompulsoryTimeout, 0) + self.settings.DrainStragglerSweepTimeout
+	excuseTtl = max(
+		self.settings.DrainExcuseTtl,
+		lastEviction+self.settings.DrainExcuseRedialTimeout,
+	)
+	return
+}
+
+// Marks and excuses every client a drain starts with, before the broadcast,
+// with excuses that outlive the drain's own pace (drainPacingFor): its
+// migrate window, which broadcastResidentMigrates sets for the same
+// residents, and its straggler sweep.
+func (self *Exchange) markDrainStart(residents []*Resident, connectionOnlyClientIds []server.Id) {
+	_, excuseTtl := self.drainPacingFor(len(residents))
+	self.drainExcuseTtl.Store(int64(excuseTtl))
+	for _, resident := range residents {
+		self.markDrained(resident)
+	}
+	for _, clientId := range connectionOnlyClientIds {
+		self.markClientDrained(clientId, server.Id{})
 	}
 }
 
@@ -2418,7 +2513,8 @@ func (self *Exchange) sendResidentMigrate(
 }
 
 // broadcastResidentMigrates sends one migrate (or move) per resident with
-// migrate times jittered across `DrainMigrateWindow`. Bounded fanout and an
+// migrate times jittered across the drain's migrate window (drainPacingFor:
+// `DrainMigrateWindow`, longer for many residents). Bounded fanout and an
 // aggregate broadcast deadline prevent a large number of wedged send queues
 // from serially consuming the migration window; residents that cannot be
 // attempted inside the budget fall through to the straggler sweep. send
@@ -2431,7 +2527,8 @@ func (self *Exchange) broadcastResidentMigrates(
 	send func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool,
 ) (int, map[server.Id]struct{}, time.Time) {
 	startTime := time.Now()
-	migrateEndTime := startTime.Add(self.settings.DrainMigrateWindow)
+	migrateWindow, _ := self.drainPacingFor(len(residents))
+	migrateEndTime := startTime.Add(migrateWindow)
 	if drainEndTime.Before(migrateEndTime) {
 		migrateEndTime = drainEndTime
 	}
@@ -2580,8 +2677,11 @@ func (self *Exchange) drainClientCountLocked() int {
 //     exchange handshake for a resident that is not here is refused at once
 //  2. mark and excuse every current resident up front, so the reconnect is
 //     excused no matter when the client redials
-//  3. broadcast migrate frames with jittered migrate times and wait for
-//     clients to move themselves (make-before-break, when coordination is on).
+//  3. broadcast migrate frames with migrate times jittered over a window
+//     long enough for the residents at `DrainMigratePerSecond`, between
+//     `DrainMigrateWindow` and `DrainMigrateMaxWindow` (drainPacingFor), and
+//     wait for clients to move themselves (make-before-break, when
+//     coordination is on).
 //     With drain moves on (EnableMove, EnableDrainMoves and the move control)
 //     the frames are compulsory moves to this host with intents, and the wait
 //     enforces each move's deadline (MOVE.md §5.6)
@@ -2618,12 +2718,7 @@ func (self *Exchange) drainFor(timeout time.Duration) {
 		}
 		return residents, connectionOnlyClientIds
 	}()
-	for _, resident := range residents {
-		self.markDrained(resident)
-	}
-	for _, clientId := range connectionOnlyClientIds {
-		self.markClientDrained(clientId, server.Id{})
-	}
+	self.markDrainStart(residents, connectionOnlyClientIds)
 
 	if self.settings.EnableDrainCoordination {
 		if self.drainMovesEnabled() {
@@ -2918,7 +3013,16 @@ type exchangeIOCountingReader struct {
 	conn   net.Conn
 }
 
+// A message read installs its read deadline here, at its first socket read
+// (ReadMessage): a frame already in the read buffer cannot wait, so it needs
+// none. A failed installation fails the read before any socket I/O.
 func (self *exchangeIOCountingReader) Read(b []byte) (int, error) {
+	if self.buffer.readDeadlinePending {
+		self.buffer.readDeadlinePending = false
+		if err := self.buffer.readDeadline.refresh(self.conn, self.buffer.settings.ExchangeReadTimeout, self.conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
+			return 0, err
+		}
+	}
 	exchangeIOCallsByLabel[self.buffer.ioOp][exchangeIODirectionReceived].Inc()
 	return self.conn.Read(b)
 }
@@ -2948,10 +3052,12 @@ type ExchangeBuffer struct {
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
 
-	// the message deadlines this buffer installed, re-armed only once a third
-	// of their timeout has passed
+	// the message deadlines this buffer installed
 	readDeadline  exchangeDeadline
 	writeDeadline exchangeDeadline
+	// a message read has not installed its read deadline yet; its first
+	// socket read does (exchangeIOCountingReader)
+	readDeadlinePending bool
 
 	// the op label of the frames this buffer records. An accepted
 	// connection's buffer learns it from the header it reads.
@@ -3181,11 +3287,15 @@ func (self *ExchangeBuffer) writevFrames(conn net.Conn, transferFrameBytesBatch 
 	return err
 }
 
+// A frame that waits on the socket gets the whole ExchangeReadTimeout from its
+// first socket read, its other pieces included. A frame already in the read
+// buffer is read with no deadline change: about 35% of frames were, and each
+// set a deadline that no wait could use (CPUOPT10 8a, CPUOPT20 connect 7).
 func (self *ExchangeBuffer) ReadMessage(conn net.Conn) ([]byte, error) {
-	if err := self.readDeadline.refresh(conn, self.settings.ExchangeReadTimeout, conn.SetReadDeadline, server.TimerCensusSiteExchangeReadDeadline); err != nil {
-		return nil, err
-	}
-	transferFrameBytes, err := self.framer.Read(self.connReader(conn))
+	reader := self.connReader(conn)
+	self.readDeadlinePending = true
+	transferFrameBytes, err := self.framer.Read(reader)
+	self.readDeadlinePending = false
 	if err != nil {
 		return nil, err
 	}
@@ -4759,6 +4869,9 @@ type Resident struct {
 	// Nil in production; tests capture the exact listener frame before its
 	// ownership is offered to the internal client.
 	beforeListenerFrameSendForTest func(*protocol.Frame)
+	// Nil in production, where a lapsed stream's hop is removed from the
+	// client's hop set in Redis (model.RemoveLapsedStreamHop); tests note it.
+	removeLapsedStreamHopForTest func(model.StreamHop)
 	// Nil in production; tests observe construction and joined shutdown of the
 	// stream-hop listener owned by Run.
 	afterStreamHopListenerStartForTest     func(*model.StreamHopListener)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -35,10 +36,10 @@ func (self *solanaFakeUnfulfilledStore) install(t *testing.T) {
 		heliusRecordUnfulfilledSolanaPayment = record
 	})
 
-	heliusSearchPaymentIntents = func(references []string, _ *session.ClientSession) (*model.PaymentIntentSearchResult, error) {
+	heliusSearchPaymentIntents = func(_ server.PgConn, references []string, _ *time.Time, _ *session.ClientSession) ([]*model.PaymentIntentSearchResult, error) {
 		for _, reference := range references {
 			if result, ok := self.searchResults[reference]; ok {
-				return result, nil
+				return []*model.PaymentIntentSearchResult{result}, nil
 			}
 		}
 		return nil, nil

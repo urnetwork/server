@@ -26,8 +26,10 @@ Conventions:
 - `refund_code` is the invoice's other secret: the value its buyer presents to claim a refund once it is paid, which
   names no account (`REFUND-` and 32 base32 characters, A to Z and 2 to 7, in eight groups of four:
   `REFUND-K7Q4-M2XD-3PLF-Z6WN-5RTB-2HJV-YC4A-QE5G`). Only a client that shows it to its buyer asks for one, with
-  `shows_refund_code: true` on the call that starts the invoice; the invoice then answers it, and its status repeats
-  it while the invoice is open. Show it with the invoice and keep it with the receipt, as the status token is kept,
+  `shows_refund_code: true` on the call that starts the invoice; the invoice then answers it to that call, and its
+  status repeats it while the invoice is open, to the `status_token` that call got only: an open invoice handed out
+  again (`/pay/crypto/intent`) comes with a new `status_token` and without the code, which neither that token's status
+  nor its requote shows. Show it with the invoice and keep it with the receipt, as the status token is kept,
   and never email it. Once the payment is credited and final, the server unlinks it from the account it paid for and
   keeps only the code's keyed hash, so it cannot show the code again (The unlink once final, below). Without the flag
   an invoice has no code, and its payment stays linked for 30 days, as before refund codes.
@@ -237,8 +239,12 @@ Refusals, in the order they are checked:
 
 An open invoice of this network for the same asset, item and delivery (not credited, not expired, nothing in
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays
-valid). The delivery is part of the key: `/pay/data/crypto-intent` naming a network never returns the network's
-signed-in invoice, and the reverse.
+valid). Only this route, whose caller holds the network's credential, does so: `/pay/data/crypto-intent` naming a
+network takes no credential, and never returns an open invoice, the network's signed-in one or one an earlier caller
+started there. A client token of an Embed network (one that hands its client tokens to the users of its operator's
+app) gets a new invoice on every call, and its invoice is never returned to anyone else, another user of the app or
+the network's own credential: the network's open invoice may be another user's. The network's root token, its API
+keys and an ordinary network's client tokens get the network's open invoice back as above.
 
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.
@@ -268,7 +274,7 @@ Response `CryptoPaymentIntentResult`:
 |---|---|---|
 | `intent_id` | string (uuid) | for TAO, Bitcoin, ETH and SOL also the name of the invoice's Coinbase deposit address |
 | `status_token` | string | 32 random bytes, base64url without padding (43 characters) |
-| `refund_code` | string | the buyer's refund code (`REFUND-` and 20 random bytes in base32, in groups of four): the value presented to claim a refund once the invoice is paid. Only for an invoice made with `shows_refund_code`, and the same for every caller of a reused one; left out for any other invoice. Never kept in the call's idempotency record: a repeat of the call answers without it, and the invoice's status shows it while the invoice is open |
+| `refund_code` | string | the buyer's refund code (`REFUND-` and 20 random bytes in base32, in groups of four): the value presented to claim a refund once the invoice is paid. Only for an invoice made with `shows_refund_code`, and only in the answer of the call that made it; left out of an open invoice handed out again (one credential may serve many people, such as an Embed network's users), and for any other invoice. Never kept in the call's idempotency record: a repeat of the call answers without it, and the invoice's status shows it while the invoice is open |
 | `asset`, `plan`, `item_id` | string | `plan` is `""` for a data pack, `item_id` is `""` for a plan |
 | `delivery` | string | `account`, `network` or `code` |
 | `network_name` | string | the named network (delivery `network`), else `""` |
@@ -324,9 +330,13 @@ No auth. Limited per client address (10 a minute). Request `CreateDataCryptoPaym
 | `shows_refund_code` | boolean, optional | as for `/pay/crypto/intent` |
 
 Refusals: as for `/pay/crypto/intent` without the plan rules, plus `invalid_email` (an email that does not look
-like one) and `network_not_found` (no network has that name). Delivery `network` reuses an open invoice for the
-network, asset and item as above; delivery `code` is a new invoice every time. The response is
+like one) and `network_not_found` (no network has that name). Every call is a new invoice, delivery `network` as
+delivery `code`: a network's name is no credential, so an open invoice, its `status_token` and its `refund_code` stay
+with the caller that started it, which reads it again with `/pay/crypto/status`. The response is
 `CryptoPaymentIntentResult`.
+
+Delivery `network` is limited per client address too: `rate_limited` past a few invoices an hour from one address
+(counted as for delivery `code`, in a budget of its own).
 
 Delivery `code` (no network named) has limits of its own, so anonymous invoices cannot take every receive address:
 
@@ -378,7 +388,7 @@ Response `CryptoPaymentStatusResult`:
 | `confirmation_grace_seconds` | integer | as the invoice's: 10800 for Bitcoin, left out for every other coin |
 | `credited_at` | string (time) or `null` | |
 | `balance_code` | string | delivery `code`, once paid: the code to redeem, until it is redeemed or 30 days pass; else `""` |
-| `refund_code` | string | the invoice's refund code while it is open, for an invoice made with `shows_refund_code`; left out for any other invoice, and once credited or voided: the server keeps only its keyed hash once the payment is final |
+| `refund_code` | string | the invoice's refund code while it is open, for an invoice made with `shows_refund_code`, to the `status_token` the invoice was made with only; left out for a token handed out with the invoice again, for any other invoice, and once credited or voided: the server keeps only its keyed hash once the payment is final |
 | `error` | `CryptoPaymentError` | `quote_expired` with `expired`; `underpaid` with `review`/`underpaid` and `review`/`late_underpaid`; else left out |
 
 `status`:
@@ -408,7 +418,7 @@ No auth; the token is the credential. Limited per client address (10 a minute; `
 `CryptoPaymentRequoteArgs`: `CryptoPaymentStatusArgs` and `shows_refund_code`, which a client that shows the code
 sends as it did to start the invoice, and which changes nothing: the invoice keeps the choice it was made with.
 Response `CryptoPaymentIntentResult`, carrying the caller's own `status_token`, and the invoice's `refund_code` when
-it has one.
+it has one and that token is the one the invoice was made with.
 
 - Allowed only while nothing was received (`pending` or `expired`) and the invoice is not closed; otherwise
   `invalid_request`. An unknown invoice or token is `invalid_request`.

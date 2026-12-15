@@ -413,10 +413,12 @@ func WrapWithInputBodyFormatterRequireClient[T any, R any](
 // and the request's headers, reading nothing else and verifying nothing,
 // whether to answer before any credential is read; nil discards nothing. prepare decides from the credential's verified
 // client id and the input whether to answer, reading nothing but that
-// client's own rate limit. reply then produces either answer. All three must
-// grant nothing: a discarded input is answered the same for every caller,
-// only a refusal already recorded for that client may be reported again, or
-// the request refused as over the client's rate limit. Every other request
+// client's own rate limit and, for a route recorded as refused for its payer's
+// balance, that payer's balance. reply then produces either answer. All three
+// must grant nothing: a discarded input is answered the same for every caller,
+// only a refusal already recorded for that client may be reported again (a
+// balance refusal only when the payer's balance, read now, refuses it again),
+// or the request refused as over the client's rate limit. Every other request
 // authenticates and runs impl exactly as WrapWithInputRequireClient.
 func WrapWithInputRequireClientUnlessAnswered[T any, A any, R any](
 	discard func(*http.Request, T) (A, bool),

@@ -25,8 +25,8 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 }
 
 // The real list: its last migrations are an authorization code's refresh
-// family, 1065, and the address a password reset code was sent to, 1066
-// (below). Before them is network_client's pages kept a tenth free and its
+// family, 1065, the address a password reset code was sent to, 1066, and the
+// x402 renewals' unique settle transaction index, 1067 (below). Before them is network_client's pages kept a tenth free and its
 // vacuum at a pace of its own, 1064 (network_client_storage_schema.go), table
 // settings no binary reads; it takes no allowance, as a catalog change the
 // migrate applies within 35 s (a routine autovacuum of the table yields to it
@@ -121,12 +121,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // code was sent to, 1066 (user_auth_reset_address_schema.go), a nullable
 // column and a partial index that every reset code the api sends, uses or
 // replaces reads or writes, which the running release neither reads nor
-// writes, so it takes no allowance. Binaries require the full head 1066.
-// Pinned to this list: whoever appends migration 1067 updates this test, and
-// decides there whether binaries with it run against a head without it.
+// writes, so it takes no allowance. Then the x402 renewals' unique settle
+// transaction index, 1067 (x402_settle_transaction_schema.go), built online,
+// which the api's x402 grants read; the running release writes x402 renewals
+// it keeps unique, so it takes no allowance either. Binaries require the full
+// head 1067. Pinned to this list: whoever appends migration 1068 updates this
+// test, and decides there whether binaries with it run against a head without
+// it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1066 || required != 1066 {
-		t.Fatalf("%d migrations require head %d, want 1066 requiring 1066", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1067 || required != 1067 {
+		t.Fatalf("%d migrations require head %d, want 1067 requiring 1067", count, required)
 	}
 }
 

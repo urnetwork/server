@@ -293,6 +293,11 @@ func (self *CoreStClient) validateDepositAttempt(ctx context.Context, client *et
 	if self.demandTransferIntent(intent) {
 		return nil
 	}
+	// The automatic make-up's transfer to vault2's own coldkey and its topUp of
+	// this pool, each under the operation its bytes name (st_makeup.go).
+	if self.makeupTransferIntent(intent) || self.makeupTopUpIntent(intent) {
+		return nil
+	}
 	state, err := self.readDepositCustody(ctx, client, nil)
 	if err != nil {
 		return err

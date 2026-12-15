@@ -198,6 +198,56 @@ func TestStLedgerV2RecoveryPlanFollowsThePoolsAssignments(t *testing.T) {
 	})
 }
 
+// An operator top-up (sn STSettlement2TopUp.topUp) is mirrored as an
+// OperatorTopUp beside vault2's SurplusAssigned of the same amount. It is the
+// operator's own alpha, ordinary funding: the plan places the recovery only
+// in the owner's assignments, as the validator's does (ledger.RecoverySurplus),
+// and a top-up above its epoch's assigned surplus stops the build.
+func TestStLedgerV2RecoveryPlanKeepsOperatorTopUpsOrdinary(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2RecoveryFixture(t)
+		f.snapshot(8, 9_650_500)
+		plan := func(want map[uint64]uint256.Int) map[uint64][]ledger.Recovery {
+			t.Helper()
+			got, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if validator := ledger.PlanRecovery(f.schedule, want, 7, 6, 8); !reflect.DeepEqual(got, validator) {
+				t.Fatalf("the builder plans %+v, the validator %+v", got, validator)
+			}
+			return got
+		}
+		// A top-up of epoch 7 alone places nothing, however large.
+		f.assign(1, 7, ledgerV2RecoverySurplus, 9_620_000, 1)
+		f.topUp(1, 7, ledgerV2RecoverySurplus, 9_620_000, 2)
+		if got := plan(map[uint64]uint256.Int{}); got != nil {
+			t.Fatalf("a plan with a top-up only: %+v", got)
+		}
+		// The owner's assignment to epoch 8 places it there, past the earlier
+		// top-up that would otherwise have taken it.
+		f.assign(1, 8, ledgerV2RecoverySurplus, 9_641_000, 0)
+		if got := plan(map[uint64]uint256.Int{8: *uint256.NewInt(ledgerV2RecoverySurplus)}); !reflect.DeepEqual(got, map[uint64][]ledger.Recovery{8: {{Epoch: 3, Amount: ledgerV2RecoveryAmount}}}) {
+			t.Fatalf("the plan beside a top-up: %+v", got)
+		}
+		surplus, err := stLedgerV2RecoverySurplus(f.ctx, f.cfg, f.schedule)
+		eight := surplus[8]
+		if err != nil || len(surplus) != 1 || eight.Uint64() != ledgerV2RecoverySurplus {
+			t.Fatalf("the recovery surplus %v: %v", surplus, err)
+		}
+		// Another pool's top-up is not this pool's.
+		f.topUp(2, 8, 1, 9_642_000, 0)
+		if _, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8); err != nil {
+			t.Fatalf("another pool's top-up: %v", err)
+		}
+		// A top-up above what vault2 assigned to its epoch is a broken mirror.
+		f.topUp(1, 8, ledgerV2RecoverySurplus+1, 9_643_000, 0)
+		if _, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8); !errors.Is(err, ledger.ErrRecoveryTopUp) {
+			t.Fatalf("top-ups above the assigned surplus: %v", err)
+		}
+	})
+}
+
 // The test's step clock for the recovery build: a slice read costs its close
 // time times num/den, which makes one of the fixture's 20-minute epochs cost
 // 48 minutes, about what a 7-day epoch's hour slices cost on Main (15 to 20 s

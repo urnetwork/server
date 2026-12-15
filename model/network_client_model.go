@@ -4791,9 +4791,7 @@ func ConnectNetworkClientWithOptions(
 		}
 		providerWorkSessionGenesisInTx(ctx, tx, clientId)
 
-		host, _ := server.Host()
-		service, _ := server.Service()
-		block, _ := server.Block()
+		host, service, block := connectionProcessIdentity()
 
 		// client_address_port is never written: its default stands. The
 		// client's row keeps what outlives the connection, which is deleted

@@ -188,6 +188,56 @@ func TestBuildStExtenderCensusFlagsAndWallets(t *testing.T) {
 	}
 }
 
+// From the named epoch a census row the pool does not pay names no wallet: a
+// client's second, duplicate record and a record on the operator's durable
+// network (gated, E5) carry no coldkey, and the row the pool pays keeps its
+// client's (provider sweep Q12). A volunteer's record in the gated directory
+// tier is paid, so it is no example here. Needs sn's census rule that a
+// client's nonzero coldkeys agree.
+func TestBuildStExtenderCensusZeroIneligibleColdkeys(t *testing.T) {
+	duplicate := stCensusTestRecord(2, 1, "198.51.100.21")
+	gated := stCensusTestRecord(3, 3, "198.51.100.30")
+	records := []*StExtenderCensusRecord{
+		stCensusTestRecord(1, 1, "198.51.100.11"),
+		duplicate,
+		gated,
+	}
+	rules := stCensusTestRules()
+	rules.DurableNetworkIds[gated.NetworkId] = true
+	for _, record := range records {
+		rules.ClientIdColdkeys[record.ClientId] = [32]byte{byte(record.ClientId[15]), 0xc0}
+	}
+	kept, err := BuildStExtenderCensus(records, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules.ZeroIneligibleColdkeys = true
+	rows, err := BuildStExtenderCensus(records, rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid := stCensusRowOf(t, rows, 1)
+	if !paid.Eligible() || paid.Coldkey != rules.ClientIdColdkeys[records[0].ClientId] {
+		t.Fatal("the paid row lost its coldkey")
+	}
+	for _, extender := range []byte{2, 3} {
+		row := stCensusRowOf(t, rows, extender)
+		if row.Eligible() || row.Coldkey != ([32]byte{}) {
+			t.Fatalf("extender %d: an unpaid row names a coldkey", extender)
+		}
+		if keptRow := stCensusRowOf(t, kept, extender); keptRow.Coldkey == ([32]byte{}) {
+			t.Fatalf("extender %d: without the rule the row named no coldkey", extender)
+		}
+	}
+	// only the coldkeys change
+	for i := range rows {
+		rows[i].Coldkey, kept[i].Coldkey = [32]byte{}, [32]byte{}
+	}
+	if !slices.Equal(rows, kept) {
+		t.Fatal("the rule changed more than the unpaid rows' coldkeys")
+	}
+}
+
 // A stored census decodes to its rows, and a stored census that breaks the
 // census rules does not decode.
 func TestStExtenderCensusStorage(t *testing.T) {
