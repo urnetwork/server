@@ -104,6 +104,9 @@ type CryptoPaymentScanResult struct {
 	ScreeningHeld int `json:"screening_held,omitempty"`
 	// held payments whose senders screened clean this scan
 	ScreeningReleased int `json:"screening_released,omitempty"`
+	// ETH and SOL: payments to an invoice address from before its invoice
+	// was made, which are not that invoice's (cryptoPaidBeforeInvoice)
+	PaidBeforeInvoice int `json:"paid_before_invoice,omitempty"`
 }
 
 // One default-level report a minute per coin of a failing scan or refill.
@@ -267,6 +270,14 @@ func cryptoScan(
 	// records one reported receipt, new or seen again, and notes its invoice
 	// for judgment
 	recordReceipt := func(walletReceipt *cryptoWalletReceipt, intents map[int64]*model.CryptoPaymentIntent) {
+		if cryptoPaidBeforeInvoice(asset, walletReceipt, intents) {
+			// not that invoice's, as a block reader would not report it
+			result.PaidBeforeInvoice += 1
+			if glog.V(1) {
+				glog.Infof("[cryptopay]%s payment to an invoice address from before its invoice was made: not that invoice's\n", asset)
+			}
+			return
+		}
 		receipt := cryptoReceiptOf(asset, walletReceipt, intents, now)
 		receipt.FirstSeenHeight = &firstSeenHeight
 		reported[receipt.Key()] = true
@@ -526,6 +537,38 @@ func cryptoFirstSeenAt(timestamp time.Time, intent *model.CryptoPaymentIntent, n
 		firstSeen = intent.QuotedAt
 	}
 	return firstSeen
+}
+
+// The coins whose readers read an invoice address's whole history (ETH,
+// SOL): a Coinbase deposit address can hold payments from before the invoice
+// it serves was made, which the block readers (Bitcoin, TAO) never report.
+var cryptoPaidBeforeInvoiceAssets = []string{model.CryptoAssetEth, model.CryptoAssetSol}
+
+// How far before its invoice was made a payment's chain time may be and still
+// be the invoice's: our clock against the chain's. ETH's block times are its
+// slots'; SOL's are the cluster's stake-weighted estimate, which can drift
+// from wall time.
+const cryptoPaidBeforeInvoiceTolerance = time.Hour
+
+// cryptoPaidBeforeInvoice reports a payment an ETH or SOL reader reported to
+// an invoice address whose chain time is before the invoice was made, less
+// cryptoPaidBeforeInvoiceTolerance: no buyer can pay an address before it is
+// handed out, so the payment is not that invoice's. The scan passes it over,
+// as the Bitcoin and TAO readers pass over a block mined before the invoice
+// (cryptoBitcoinInvoiceAddresses, bittensorWallet.blockReceipts). A payment
+// with no chain time, or to an address no invoice was given, is not judged.
+func cryptoPaidBeforeInvoice(asset string, walletReceipt *cryptoWalletReceipt, intents map[int64]*model.CryptoPaymentIntent) bool {
+	if !slices.Contains(cryptoPaidBeforeInvoiceAssets, asset) || walletReceipt.Timestamp.IsZero() {
+		return false
+	}
+	if walletReceipt.AddressIndex == nil || 1<<62 < *walletReceipt.AddressIndex {
+		return false
+	}
+	intent, ok := intents[int64(*walletReceipt.AddressIndex)]
+	if !ok || intent.CreateTime.IsZero() {
+		return false
+	}
+	return walletReceipt.Timestamp.Add(cryptoPaidBeforeInvoiceTolerance).Before(intent.CreateTime)
 }
 
 // cryptoReceiptOf is a reported receipt as a row: its invoice (by the
