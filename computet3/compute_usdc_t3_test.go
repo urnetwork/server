@@ -271,3 +271,68 @@ func TestComputeUsdcBalanceReflectionOnT3(t *testing.T) {
 		}
 	})
 }
+
+// compute-1's ttl (QD-1793): a prune deletes released requests and reflected served ones past its cutoff, oldest
+// first and at most its count a run, and keeps an open hold and a served cost no balance reflects yet, whatever their
+// age, so no account's exposure changes.
+func TestComputeUsdcRequestPruneOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		account, now := testComputeUsdcT3Account(t3, 80)
+		open, released, reflected, unreflected, recent := sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
+		for _, requestId := range []operator.Id{open, released, reflected, unreflected, recent} {
+			if err := model.ComputeUsdcReserve(t3.env, t3.ctx, account, requestId, 8, now,
+				func(model.ComputeUsdcAccountState) error { return nil }); err != nil {
+				t3.t.Fatal(err)
+			}
+		}
+		if err := model.ComputeUsdcRelease(t3.env, t3.ctx, account, released, now); err != nil {
+			t3.t.Fatal(err)
+		}
+		for i, requestId := range []operator.Id{reflected, unreflected} {
+			if matched, err := testComputeUsdcT3Settle(t3, model.ComputeUsdcCharge{
+				Account: account, RequestId: requestId, BillingScope: "test-scope",
+				ProviderRequestId: fmt.Sprintf("test-bill-%d", i), Units: 5,
+			}, now.Add(time.Duration(i)*time.Second)); !matched || err != nil {
+				t3.t.Fatalf("settlement %d: %v, %v", i, matched, err)
+			}
+		}
+		if err := model.ComputeUsdcObserveBalance(t3.env, t3.ctx, account,
+			model.ComputeUsdcBalance{Units: 75, ReadTime: now.Add(time.Minute)}, []operator.Id{reflected}); err != nil {
+			t3.t.Fatal(err)
+		}
+		if err := model.ComputeUsdcRelease(t3.env, t3.ctx, account, recent, now.Add(2*time.Hour)); err != nil {
+			t3.t.Fatal(err)
+		}
+		remaining := func() map[operator.Id]bool {
+			rows := map[operator.Id]bool{}
+			for _, requestId := range []operator.Id{open, released, reflected, unreflected, recent} {
+				if t3.queryInt(`SELECT count(*) FROM compute_usdc_request WHERE request_id = $1`, requestId) == 1 {
+					rows[requestId] = true
+				}
+			}
+			return rows
+		}
+
+		cutoff := now.Add(time.Hour)
+		for i, want := range []int64{1, 1, 0} {
+			if deleted, err := model.ComputeUsdcRequestPrune(t3.env, t3.ctx, cutoff, 1); deleted != want || err != nil {
+				t3.t.Fatalf("prune %d before the cutoff: %d, %v", i, deleted, err)
+			}
+		}
+		if rows := remaining(); len(rows) != 3 || !rows[open] || !rows[unreflected] || !rows[recent] {
+			t3.t.Fatalf("after the first cutoff the rows %v remain", rows)
+		}
+		if deleted, err := model.ComputeUsdcRequestPrune(t3.env, t3.ctx, now.Add(3*time.Hour), 10); deleted != 1 || err != nil {
+			t3.t.Fatalf("prune past the recent release: %d, %v", deleted, err)
+		}
+		if rows := remaining(); len(rows) != 2 || !rows[open] || !rows[unreflected] {
+			t3.t.Fatalf("after the second cutoff the rows %v remain", rows)
+		}
+		if held := t3.queryInt(`SELECT held_units FROM compute_usdc_account`); held != 8 {
+			t3.t.Fatalf("account holds %d units after the prunes", held)
+		}
+		if unreflectedUnits := t3.queryInt(`SELECT unreflected_units FROM compute_usdc_account`); unreflectedUnits != 5 {
+			t3.t.Fatalf("account has %d units still to reflect after the prunes", unreflectedUnits)
+		}
+	})
+}
