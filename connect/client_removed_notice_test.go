@@ -470,11 +470,11 @@ func TestExchangeReadsTheRemovalsSentToItsProcess(t *testing.T) {
 		exchange := newClientRemovedTestExchange(t)
 		broker := redisshardtest.NewBroker()
 		defaults := model.DefaultClientRemovedNoticeSettings()
-		settings := exchangeClientRemovedNoticeSettings(defaults, "synthetic-host", "connect", "g1")
+		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g1")
+		settings := exchangeClientRemovedNoticeSettings(defaults, processChannel)
 		if defaults.ProcessChannel != "" {
 			t.Fatal("the exchange's settings changed the settings they came from")
 		}
-		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g1")
 		if settings.ProcessChannel != processChannel || !settings.ReadBucketChannels {
 			t.Fatalf("the exchange reads the process channel %q and the bucket channels %t, want %q and true", settings.ProcessChannel, settings.ReadBucketChannels, processChannel)
 		}
