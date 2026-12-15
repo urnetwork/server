@@ -7,10 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
@@ -327,6 +329,100 @@ func TestAuthorityRealContractAccountingAndPublicKeyReads(t *testing.T) {
 		var history connect.GetClientKeyHistoryResult
 		if json.Unmarshal(raw, &history) != nil {
 			t.Fatal("local history schema changed")
+		}
+	})
+}
+
+// Main 12-14 (CPUOPT20 proxy 4, connect 6): a hosted proxy's retirement of its
+// own window client went on the bucket channel every proxy and every connect
+// process reads, though no proxy holds a window client. It now goes on the
+// channel of the connect process the client is connected to, and nowhere else;
+// an api removal goes there and on the bucket channel, for the proxies.
+func TestAuthorityWindowClientRetirementReachesOnlyItsConnectProcess(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		owner, ownerClaims := authorityTestOwner(t, ctx)
+		_, windowClaims := authorityTestMint(t, ctx, owner)
+		_, otherClaims := authorityTestMint(t, ctx, owner)
+		windowClientId, otherClientId := *windowClaims.ClientId, *otherClaims.ClientId
+		// both connected to one synthetic connect process
+		server.Tx(ctx, func(tx server.PgTx) {
+			for _, clientId := range []server.Id{windowClientId, otherClientId} {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_connection
+						(client_id, connection_id, connect_time, connection_host, connection_service, connection_block)
+					VALUES ($1, $2, $3, 'synthetic-host', 'connect', 'g9')
+				`, clientId, server.NewId(), server.NowUtc()))
+			}
+		})
+		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g9")
+
+		type notice struct{ channel, payload string }
+		notices := make(chan notice, 16)
+		subscribed := map[string]bool{}
+		for _, channel := range []string{processChannel, model.ClientRemovedNoticeChannel(windowClientId), model.ClientRemovedNoticeChannel(otherClientId)} {
+			if subscribed[channel] {
+				continue
+			}
+			subscribed[channel] = true
+			var pubsub *redis.PubSub
+			server.Redis(ctx, func(r server.RedisClient) {
+				pubsub = r.SSubscribe(ctx, channel)
+			})
+			defer pubsub.Close()
+			if _, err := pubsub.Receive(ctx); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for {
+					message, err := pubsub.ReceiveMessage(ctx)
+					if err != nil {
+						return
+					}
+					notices <- notice{message.Channel, message.Payload}
+				}
+			}()
+		}
+
+		if _, err := owner.RemoveNetworkClient(ctx, &connect.RemoveNetworkClientArgs{ClientId: connect.Id(windowClientId)}); err != nil {
+			t.Fatal(err)
+		}
+		networkClaims := session.NewByJwt(ownerClaims.NetworkId, ownerClaims.UserId, ownerClaims.NetworkName, false, false)
+		networkSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", networkClaims)
+		defer networkSession.Cancel()
+		result, err := model.RemoveNetworkClient(&model.RemoveNetworkClientArgs{ClientId: otherClientId}, networkSession)
+		if err != nil || result.Error != nil {
+			t.Fatal("the api removal failed", err)
+		}
+		// a barrier on each channel after the removals' notices
+		for channel := range subscribed {
+			server.Redis(ctx, func(r server.RedisClient) {
+				server.Raise(r.SPublish(ctx, channel, "barrier").Err())
+			})
+		}
+		got := map[notice]int{}
+		for barriers := 0; barriers < len(subscribed); {
+			select {
+			case received := <-notices:
+				if received.payload == "barrier" {
+					barriers += 1
+				} else {
+					got[received] += 1
+				}
+			case <-ctx.Done():
+				t.Fatal("the barriers did not arrive")
+			}
+		}
+		want := map[notice]int{
+			{processChannel, windowClientId.String()}:                                 1,
+			{processChannel, otherClientId.String()}:                                  1,
+			{model.ClientRemovedNoticeChannel(otherClientId), otherClientId.String()}: 1,
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("the removals sent %v, want %v", got, want)
 		}
 	})
 }

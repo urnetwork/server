@@ -1963,8 +1963,13 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 		return 0, 0, err
 	}
 	// the connect and proxy processes close what they hold of the clients, and
-	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
-	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// the clients' counterparties close their contracts (CLIENTCLOSE.md). The
+	// connect processes are the ones the clients are connected to now.
+	processChannels, err := clientRemovedProcessChannelsInTx(ctx, tx, deactivatedClientIds)
+	if err != nil {
+		return 0, 0, err
+	}
+	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
 	return lockedCount, deactivatedCount, nil
 }
 

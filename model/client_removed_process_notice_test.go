@@ -139,3 +139,70 @@ func TestClientRemovedNoticesRefuseNoChannel(t *testing.T) {
 	}()
 	NewClientRemovedNotices(t.Context(), settings, newClientRemovedTestListener().handler())
 }
+
+// Publishes notices on the broker as the sender's pipeline does.
+func clientRemovedTestBrokerPublish(broker *redisshardtest.Broker) func(context.Context, []clientRemovedNotice) []clientRemovedPublication {
+	return func(_ context.Context, notices []clientRemovedNotice) []clientRemovedPublication {
+		publications := make([]clientRemovedPublication, len(notices))
+		for i, notice := range notices {
+			publications[i].receiverCount = int64(broker.Publish(notice.channel, notice.clientId.String()))
+		}
+		return publications
+	}
+}
+
+// Main 12-14 (CPUOPT20 connect 6, proxy 4): every removal went on the bucket
+// channels, so every connect process and every proxy read it, though only the
+// processes a client was connected to, and the proxy holding it as a device,
+// act on it; about half were a hosted proxy's retirements of its own window
+// clients, which no proxy holds. A removal now goes to the connect processes
+// its client is connected to, and an api removal also on the bucket channels:
+// a window-client retirement reaches its connect process and no proxy, an api
+// retirement still reaches every proxy, and a retirement of a client with no
+// connection sends nothing.
+func TestClientRemovedRoutesReachOnlyTheProcessesThatNeedThem(t *testing.T) {
+	clientRemovedTestBubble(t, func(t *testing.T, ctx context.Context) {
+		broker := redisshardtest.NewBroker()
+		flags := newClientRemovedTestFlags()
+		clientIds := clientRemovedTestIds(22, 3)
+		window, device, idle := clientIds[0], clientIds[1], clientIds[2]
+		channels := []string{
+			ClientRemovedProcessChannel("synthetic-host-1", "connect", "g1"),
+			ClientRemovedProcessChannel("synthetic-host-2", "connect", "g1"),
+		}
+		// the first connect process holds the window client and the device's
+		// client; connect still reads the bucket channels in this build
+		first, second, proxy := newClientRemovedTestListener(window, device), newClientRemovedTestListener(), newClientRemovedTestListener(device)
+		first.startProcess(ctx, broker, flags, channels[0], true)
+		second.startProcess(ctx, broker, flags, channels[1], true)
+		proxy.start(ctx, broker, flags)
+		synctest.Wait()
+
+		processChannels := map[server.Id][]string{window: {channels[0]}, device: {channels[0]}}
+		send := func(routes *ClientRemovedRoutes, clientIds ...server.Id) {
+			publishClientRemovedNotices(ctx, routes.notices(clientIds), DefaultClientRemovedSendSettings(), clientRemovedTestBrokerPublish(broker))
+			synctest.Wait()
+		}
+		send(clientRemovedRoutesOf(WithClientRemovedOwnRetirement(ctx), processChannels), window, idle)
+		if reports := first.reported(window); !slices.Equal(reports, []ClientRemovedTrigger{ClientRemovedTriggerNotice}) || first.closeCount(window) != 1 {
+			t.Fatalf("the window client's connect process heard of its retirement by %v", reports)
+		}
+		if count := second.reportCount() + proxy.reportCount(); count != 0 {
+			t.Fatalf("a window-client retirement reached another connect process or a proxy %d times", count)
+		}
+		if count := len(first.reported(idle)); count != 0 {
+			t.Fatalf("the retirement of a client with no connection was sent %d times", count)
+		}
+
+		send(clientRemovedRoutesOf(ctx, processChannels), device)
+		if first.closeCount(device) != 1 || len(first.reported(device)) != 2 {
+			t.Fatalf("the device's connect process closed it %d times on %d reports, want once on its channel's and its bucket's", first.closeCount(device), len(first.reported(device)))
+		}
+		if reports := proxy.reported(device); !slices.Equal(reports, []ClientRemovedTrigger{ClientRemovedTriggerNotice}) || proxy.closeCount(device) != 1 {
+			t.Fatalf("the proxy heard of an api removal by %v", reports)
+		}
+		if reports := second.reported(device); len(reports) != 1 {
+			t.Fatalf("another connect process heard of an api removal %d times on the bucket channel, want once", len(reports))
+		}
+	})
+}
