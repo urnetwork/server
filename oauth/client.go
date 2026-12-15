@@ -472,8 +472,8 @@ var nonPublicPrefixes = []netip.Prefix{
 // The fetch's connections are checked at the address each one is made to,
 // after the dialer has resolved the name: a check of an earlier lookup of the
 // name would pass a host whose next answer is private (dns rebinding). An
-// earlier lookup still refuses a host every address of which is private,
-// with the reason.
+// earlier lookup still refuses, with its reason, a host that names any
+// private address.
 func cimdHttpClient() *http.Client {
 	dialer := server.NewDialer(cimdFetchTimeout)
 	dialer.Resolver = cimdResolver
