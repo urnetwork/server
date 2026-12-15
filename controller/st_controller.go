@@ -3520,6 +3520,10 @@ type StDepositSizing struct {
 	// are then informational and may be absent (see Note).
 	ZeroPrice bool
 	Note      string
+	// CapSafeHarbor says why the deposit is exactly the cap under the cap safe
+	// harbor (st_cap_safe_harbor.go): the source epoch's root is not committed,
+	// so it has no totals, and RequiredRao is the cap.
+	CapSafeHarbor string
 }
 
 func (self *StDepositSizing) String() string {
@@ -3535,6 +3539,9 @@ func (self *StDepositSizing) String() string {
 	}
 	if self.Epoch == 0 {
 		return "epoch 0 has no prior usage artifact: no deposit"
+	}
+	if self.CapSafeHarbor != "" {
+		return fmt.Sprintf("epoch %d requires the cap, %s rao: %s (conviction %s rao; tier >= %d rao)", self.Epoch, self.RequiredRao, self.CapSafeHarbor, self.ConvictionRao, self.Tier.MinConvictionRao)
 	}
 	return fmt.Sprintf("epoch %d requires %s rao (epoch %d artifact: %d bytes, %d users; conviction %s rao; tier >= %d rao at %d rao/GiB, %d rao/user over %d)", self.Epoch, self.RequiredRao, self.SourceEpoch, self.UsageBytes, self.Users, self.ConvictionRao, self.Tier.MinConvictionRao, self.Tier.RateNumeratorRaoPerGiB, self.Tier.RateNumeratorRaoPerUser, self.Tier.RateDenominator)
 }
@@ -3586,7 +3593,9 @@ func stEpochDepositSizing(ctx context.Context, cfg *StConfig, client StClient, s
 // usage and sizes to zero. Under a zero-price schedule the requirement is zero
 // without reading the source, so a total that is not published yet neither blocks
 // nor retries the task; the artifact's totals are still reported when available. A
-// priced source epoch's totals come from what settled it (stDepositSourceTotals).
+// priced source epoch's totals come from what settled it (stDepositSourceTotals),
+// except that while its v2 root is not committed and the cap safe harbor's signed
+// entry is in force the deposit is exactly the cap (st_cap_safe_harbor.go).
 func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClient, state *StEpochState, epoch uint64, policy protocol.DepositPolicy) (*StDepositSizing, *StPublishOutcome, error) {
 	sizing := &StDepositSizing{Epoch: epoch, ConvictionRao: big.NewInt(0), RequiredRao: big.NewInt(0), ZeroPrice: policy.IsZeroPrice()}
 	if epoch == 0 {
@@ -3595,17 +3604,22 @@ func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClie
 	sizing.SourceEpoch = epoch - 1
 	var usageBytes, users uint64
 	var failed *StPublishOutcome
+	head := uint64(0)
+	if state != nil {
+		head = state.HeadBlock
+	}
 	if sizing.ZeroPrice {
 		usageBytes, users, failed = stDepositArtifactTotals(ctx, cfg, client, sizing.SourceEpoch)
 	} else {
-		head := uint64(0)
-		if state != nil {
-			head = state.HeadBlock
-		}
 		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch, head)
 	}
 	if failed != nil {
 		if !sizing.ZeroPrice {
+			// While the source epoch's root is not committed, the cap safe harbor's
+			// signed entry makes the deposit the cap (st_cap_safe_harbor.go).
+			if harbor := stDepositCapSafeHarbor(ctx, cfg, client, epoch, sizing.SourceEpoch, head, policy); harbor != "" {
+				return stCapSafeHarborSizing(ctx, cfg, client, sizing, policy, harbor)
+			}
 			return nil, failed, nil
 		}
 		sizing.Note = failed.Reason
