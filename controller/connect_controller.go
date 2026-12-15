@@ -966,12 +966,10 @@ func CreateContract(
 			timingResult = server.ContractCreationRejected
 			return []*protocol.Frame{frame}, nil
 		}
-		var metadata model.ClientContractMetadata
 		leaveMetadata := server.EnterContractCreationStage(ctx, server.ContractStageMetadata)
-		server.HandleError(func() {
-			// as for a creation, optional metadata failure does not reject
-			metadata, _ = model.GetClientContractMetadata(ctx, destinationId)
-		})
+		// as for a creation, a failed metadata read does not reject
+		// (connect_contract_metadata.go)
+		metadata := readContractMetadata(ctx, destinationId, contractMetadataPathRepeat)
 		leaveMetadata()
 		leaveResponse := server.EnterContractCreationStage(ctx, server.ContractStageResponse)
 		defer leaveResponse()
@@ -1211,13 +1209,11 @@ func CreateContract(
 	// the per-peer TLS handshake (nil chain → skip), and cross-checks the public
 	// key against the unauthenticated `/key/<client_id>` lookup to defeat a
 	// man-in-the-middle platform that swaps both cert and key in lockstep.
-	var metadata model.ClientContractMetadata
 	leaveMetadata := server.EnterContractCreationStage(ctx, server.ContractStageMetadata)
-	server.HandleError(func() {
-		// As before, optional metadata failure does not reject the contract.
-		// A public-key verification/fallback error preserves the valid cert.
-		metadata, _ = model.GetClientContractMetadata(ctx, destinationId)
-	})
+	// A failed metadata read does not reject the contract; it is counted and
+	// reported (connect_contract_metadata.go). A public-key
+	// verification/fallback error preserves the valid cert.
+	metadata := readContractMetadata(ctx, destinationId, contractMetadataPathCreate)
 	leaveMetadata()
 	provideTlsCertificatePem := metadata.TLSCertificatePEM
 	clientKeySignedTlsCertificate := metadata.ClientKeySignedTLSCertificate
