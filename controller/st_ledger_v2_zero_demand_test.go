@@ -43,6 +43,17 @@ func TestStLedgerV2SkippedCommitWithNoRootIsAMissedWindow(t *testing.T) {
 		}
 		missed := testutil.ToFloat64(stLedgerV2MissedCommitWindows)
 		a := ledgerV2Coldkey(1)
+		// the missed-window alerts raised; the fake chain mirrors no funding, so
+		// every closed window also says v2_missed_close
+		windowAlerts := func() []string {
+			out := []string{}
+			for _, alert := range *f.alerts {
+				if strings.HasPrefix(alert, StLedgerV2AlertMissedCommitWindow) {
+					out = append(out, alert)
+				}
+			}
+			return out
+		}
 
 		// epoch 5 captured nothing: the commit is skipped at the window's start
 		f.chain.head = f.chain.end(5) + 10
@@ -59,8 +70,8 @@ func TestStLedgerV2SkippedCommitWithNoRootIsAMissedWindow(t *testing.T) {
 		if got := testutil.ToFloat64(stLedgerV2MissedCommitWindows) - missed; got != 1 {
 			t.Fatalf("a skipped commit with no root counted %v times, want once", got)
 		}
-		if !reflect.DeepEqual(*f.alerts, []string{StLedgerV2AlertMissedCommitWindow + " epoch 5"}) {
-			t.Fatalf("alerts %v", *f.alerts)
+		if got := windowAlerts(); !reflect.DeepEqual(got, []string{StLedgerV2AlertMissedCommitWindow + " epoch 5"}) {
+			t.Fatalf("missed-window alerts %v", got)
 		}
 
 		// epoch 6 is funded but has no eligible usage: it does not allocate
@@ -86,10 +97,8 @@ func TestStLedgerV2SkippedCommitWithNoRootIsAMissedWindow(t *testing.T) {
 		stLedgerV2Alerted.Clear()
 		stLedgerV2Conclude(f.ctx, f.cfg, 7, model.StPublishKindV2Commit, model.StPublishStatusSkipped, "a root for epoch %d is already committed", 7)
 		sync(8)
-		for _, alert := range *f.alerts {
-			if strings.HasPrefix(alert, StLedgerV2AlertMissedCommitWindow) {
-				t.Fatalf("a covered epoch alerted: %v", *f.alerts)
-			}
+		if got := windowAlerts(); len(got) != 0 {
+			t.Fatalf("a covered epoch alerted: %v", got)
 		}
 		if got := testutil.ToFloat64(stLedgerV2MissedCommitWindows) - missed; got != 2 {
 			t.Fatalf("a covered epoch counted: %v", got)
