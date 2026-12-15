@@ -375,6 +375,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// the network's Gamma deposit: a code to the attacker's address
 		"POST /pay/gamma/intent":      {path: "/pay/gamma/intent", body: map[string]any{"item_id": "data_1tib", "delivery": "code", "email": "attacker@example.com"}},
 		"POST /pay/gift/gamma-intent": {path: "/pay/gift/gamma-intent", body: map[string]any{"quantity": 1, "delivery": "me", "email": "attacker@example.com"}},
+		// the network's Stripe customer: an ephemeral key, and its subscriptions
+		"POST /stripe/payment-intent":             {path: "/stripe/payment-intent", body: map[string]any{}},
+		"POST /subscription/stripe/payment-sheet": {path: "/subscription/stripe/payment-sheet", body: map[string]any{"plan": "monthly"}},
 		// network only: a new OpenVPN profile would show its keys, a revoke
 		// would end the victim's tunnel
 		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},

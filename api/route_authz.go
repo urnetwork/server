@@ -219,7 +219,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/alchemy":                             routeAccessPublic, // each delivery verified by its webhook's signing key
 	"POST /solana/payment-intent":                   routeAccessClient,
 	"POST /solana/payment-transaction":              routeAccessClient,
-	"POST /stripe/payment-intent":                   routeAccessClient,
+	"POST /stripe/payment-intent":                   routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"POST /stripe/customer-portal":                  routeAccessAppAdmin, // Stripe billing portal (cancel, payment methods, invoices)
 	"POST /stripe/create-checkout-session":          routeAccessClient,
 	"POST /pay/data/checkout":                       routeAccessPublic,
@@ -264,7 +264,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
 	"GET /admin/onboarding/experiments":             routeAccessPublic,
 	"GET /admin/reengagement/results":               routeAccessPublic,
-	"POST /subscription/stripe/payment-sheet":       routeAccessClient,
+	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"GET /subscription/stripe/prices":               routeAccessClient,
 	"GET /subscription/details":                     routeAccessNetwork, // subscription and billing details
 	"POST /subscription/cancel":                     routeAccessNetwork, // cancels the subscription
