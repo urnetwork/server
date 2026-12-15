@@ -137,8 +137,8 @@ func TestStartTimerCensusOffAndRefused(t *testing.T) {
 	if _, err := startTimerCensus(&server.TimerCensusSettings{SamplePeriod: 100}); err == nil {
 		t.Fatal("a sample period of 100 was taken")
 	}
-	if period := DefaultExchangeSettings().TimerCensus.SamplePeriod; period != 64 {
-		t.Fatalf("the default sample period is %d, want 64", period)
+	if period := DefaultExchangeSettings().TimerCensus.SamplePeriod; 0 < period {
+		t.Fatalf("the default sample period is %d, want the census off", period)
 	}
 }
 

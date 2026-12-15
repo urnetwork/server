@@ -4427,7 +4427,7 @@
         {
             "id": 118,
             "type": "row",
-            "title": "runtime timer changes (CPUOPT7 §11, timer_census.go)",
+            "title": "runtime timer changes (CPUOPT7 §11, timer_census.go; off by default)",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -4441,7 +4441,7 @@
             "id": 119,
             "type": "timeseries",
             "title": "timer changes / s by block and horizon",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Stops and deadline clears, which leave zombies and set off no walk, are left out here.",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Stops and deadline clears, which leave zombies and set off no walk, are left out here.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -4482,7 +4482,7 @@
             "id": 120,
             "type": "timeseries",
             "title": "timer changes due within 100 ms / s by block and site",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Only the buckets under 100 ms (lt_1ms, 1ms_10ms, 10ms_100ms): the candidates for the trigger. The front_* sites count every deadline on a public TCP socket, the h1 transport's (h1_*) among them; client_* are the connect library's waits in residents' clients, quic_* and http3_* quic-go's.",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Only the buckets under 100 ms (lt_1ms, 1ms_10ms, 10ms_100ms): the candidates for the trigger. The front_* sites count every deadline on a public TCP socket, the h1 transport's (h1_*) among them; client_* are the connect library's waits in residents' clients, quic_* and http3_* quic-go's.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -4523,7 +4523,7 @@
             "id": 121,
             "type": "timeseries",
             "title": "timer changes / s by site, every horizon",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11).",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11).",
             "gridPos": {
                 "h": 8,
                 "w": 12,
