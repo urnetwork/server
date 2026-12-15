@@ -18,8 +18,10 @@ import (
 )
 
 // A destination interruption on either side of its final projection write
-// leaves an immutable prefix to retry. Fresh readers must distinguish that
-// prefix from the full source authority, including its last revocation.
+// leaves an immutable prefix to retry, which no fresh reader takes for a log:
+// the sequencer publishes the Genesis only once every entry is confirmed, as a
+// log moves between holders only whole (D-TEAM-36), so only the retry makes
+// the full source authority, its last revocation included, readable.
 func TestConfigReseedAdoptionRetriesAroundFinalRevocation(t *testing.T) {
 	source := newReseedWorld(t, true)
 	ctx, networkId := t.Context(), source.networkId
@@ -81,6 +83,13 @@ func TestConfigReseedAdoptionRetriesAroundFinalRevocation(t *testing.T) {
 		t.Helper()
 		checkRead(NewConfigLogSequencer(source.sequencer.cluster, settings, nil), completeTip, completeTip.GetVersion())
 	}
+	// entries without their Genesis: a fresh reader refuses them as a log
+	checkPartial := func(when string) {
+		t.Helper()
+		if read, err := NewConfigLogSequencer(target, settings, nil).Read(ctx, networkId, 0); !errors.Is(err, ErrConfigLogGenesisMissing) {
+			t.Fatalf("%s: a partial adoption read as a log: %v, %v", when, read, err)
+		}
+	}
 
 	// Two attempts fail, first before the last entry and then after it
 	// reaches the target but before the writer can confirm the outcome.
@@ -91,18 +100,27 @@ func TestConfigReseedAdoptionRetriesAroundFinalRevocation(t *testing.T) {
 	if _, err := target.Head(ctx, finalKey); !errors.Is(err, sidecar.ErrBlobNotFound) {
 		t.Fatalf("the held final entry changed the target: %v", err)
 	}
-	checkRead(NewConfigLogSequencer(target, settings, nil), prefixTip, 0)
+	checkPartial("held before the final entry")
 	checkSource()
 
 	arm(sidecartest.FaultOpPut, sidecartest.ApplyThenDrop)
-	arm(sidecartest.FaultOpGet, sidecartest.FailBeforeApply)
+	// the writer reads the final key twice before its PUT, comparing the
+	// store's objects and then creating once, so the third read is the one
+	// that would confirm the dropped answer
+	if _, err := faults.Add(&sidecartest.FaultPlan{Op: sidecartest.FaultOpGet, KeyPrefix: finalKey, Nth: 3, Result: sidecartest.FailBeforeApply}); err != nil {
+		t.Fatal(err)
+	}
 	if err := NewConfigLogSequencer(target, settings, nil).WriteAdoptedRun(ctx, networkId, adoption); err == nil {
 		t.Fatal("an unconfirmed final object was reported as a successful write")
 	}
 	if pending := faults.Unfired(); len(pending) != 0 {
 		t.Fatalf("an interruption missed its write or verification: %v", pending)
 	}
-	checkRead(NewConfigLogSequencer(target, settings, nil), completeTip, completeTip.GetVersion())
+	// the final entry reached the target, its Genesis did not
+	if _, err := target.Head(ctx, finalKey); err != nil {
+		t.Fatalf("the dropped final entry is not on the target: %v", err)
+	}
+	checkPartial("the final entry unconfirmed")
 	checkSource()
 
 	// A later writer must recognize the committed bytes instead of allocating
