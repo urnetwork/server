@@ -171,7 +171,13 @@ type providerPayoutGroup struct {
 }
 
 // Each client's network, the network's subnet claim wallet and its selected
-// payout address, a wallet that is no longer active read as none.
+// payout address, a wallet that is no longer active read as none. Only
+// top-level clients are grouped, as every exit is one: a child client (an
+// app's window client, a hosted proxy's client) holds no row, so it stands
+// alone. A request names its window members and the route takes no sign-in,
+// so grouping any client by its network would let anyone holding a window
+// client id find the exits of that client's network, and so the network, by
+// which of the exits it names the rule leaves out.
 const providerPayoutGroupsSql = `
 	SELECT
 		network_client.client_id,
@@ -187,7 +193,9 @@ const providerPayoutGroupsSql = `
 		account_wallet.wallet_id = payout_wallet.wallet_id AND
 		account_wallet.network_id = payout_wallet.network_id AND
 		account_wallet.active = true
-	WHERE network_client.client_id = ANY($1::uuid[])
+	WHERE
+		network_client.client_id = ANY($1::uuid[]) AND
+		network_client.source_client_id IS NULL
 `
 
 // The coldkeys each client earned to in the newest $2 settled epochs of every
