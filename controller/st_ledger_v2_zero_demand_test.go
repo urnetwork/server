@@ -73,15 +73,18 @@ func TestStLedgerV2SkippedCommitWithNoRootIsAMissedWindow(t *testing.T) {
 			t.Fatalf("an epoch that does not allocate counted %v, want 2 in all", got)
 		}
 
-		// epoch 7 allocates and commits; a later skip of its step says the root
-		// is already committed, which covers it
+		// epoch 7 allocates and commits: its confirmed commit covers it, whether
+		// the mirror has applied the commit or not, and so does a later skip of
+		// its step that says the root is already committed
 		f.chain.emission[7] = 2_000
 		f.builder.earners[7] = [][32]byte{a}
 		f.chain.head = f.chain.end(7) + 10
 		requireLedgerV2Outcome(t, f.run(StLedgerV2StepEpoch, 7, 0, 0), model.StPublishStatusConfirmed, false, "")
-		stLedgerV2Conclude(f.ctx, f.cfg, 7, model.StPublishKindV2Commit, model.StPublishStatusSkipped, "a root for epoch %d is already committed", 7)
 		*f.alerts = nil
 		f.chain.head = f.chain.end(7) + f.chain.window + 1
+		sync(8)
+		stLedgerV2Alerted.Clear()
+		stLedgerV2Conclude(f.ctx, f.cfg, 7, model.StPublishKindV2Commit, model.StPublishStatusSkipped, "a root for epoch %d is already committed", 7)
 		sync(8)
 		for _, alert := range *f.alerts {
 			if strings.HasPrefix(alert, StLedgerV2AlertMissedCommitWindow) {
