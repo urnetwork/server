@@ -199,7 +199,7 @@ func TestRevocationRecordUnansweredKeepsTheChecksThatNeedNoRedis(t *testing.T) {
 // client_golang push.go), and Mimir adds service from the grouping.
 func TestUncheckedAcceptanceMetricsCarryNoPushGroupingLabel(t *testing.T) {
 	grouping := []string{"env", "service", "block", "host", "instance", "job"}
-	for _, collector := range []prometheus.Collector{sessionCheckUnavailableCounter, sessionMintUntaggedCounter, sessionMintUnextendedCounter} {
+	for _, collector := range []prometheus.Collector{sessionCheckUnavailableCounter, sessionCheckUnavailableRefusedCounter, sessionMintUntaggedCounter, sessionMintUnextendedCounter} {
 		descs := make(chan *prometheus.Desc, 8)
 		collector.Describe(descs)
 		close(descs)
@@ -213,7 +213,7 @@ func TestUncheckedAcceptanceMetricsCarryNoPushGroupingLabel(t *testing.T) {
 		}
 	}
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(sessionCheckUnavailableCounter, sessionMintUntaggedCounter, sessionMintUnextendedCounter)
+	registry.MustRegister(sessionCheckUnavailableCounter, sessionCheckUnavailableRefusedCounter, sessionMintUntaggedCounter, sessionMintUnextendedCounter)
 	families, err := registry.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +231,7 @@ func TestUncheckedAcceptanceMetricsCarryNoPushGroupingLabel(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"urnetwork_session_check_unavailable_total", "urnetwork_session_mint_untagged_total", "urnetwork_session_mint_unextended_total"} {
+	for _, name := range []string{"urnetwork_session_check_unavailable_total", "urnetwork_session_check_unavailable_refused_total", "urnetwork_session_mint_untagged_total", "urnetwork_session_mint_unextended_total"} {
 		if !names[name] {
 			t.Errorf("%s is not exported", name)
 		}
@@ -239,6 +239,9 @@ func TestUncheckedAcceptanceMetricsCarryNoPushGroupingLabel(t *testing.T) {
 	// every label value exists from the start, so a rate is zero, not absent
 	if got := testutil.CollectAndCount(sessionCheckUnavailableCounter); got < len(revocationCheckPaths)*2 {
 		t.Errorf("the unchecked count exports %d series, want every path and credential", got)
+	}
+	if got := testutil.CollectAndCount(sessionCheckUnavailableRefusedCounter); got < len(revocationCheckPaths)*2 {
+		t.Errorf("the unanswered refusal count exports %d series, want every path and credential", got)
 	}
 	if got := testutil.CollectAndCount(sessionMintUntaggedCounter); got < 3 {
 		t.Errorf("the untagged mint count exports %d series, want signin, code and client", got)

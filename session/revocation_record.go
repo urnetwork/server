@@ -333,8 +333,11 @@ func injectedRevocationRecordWriteFailure() error {
 // read within its check budget (revocationCheckBudget: two seconds on the
 // hosted path, else RevocationCheckBudget), the credential is accepted
 // unchecked (decision 3, revocation_check.go): SQL is not asked instead, so an
-// outage of Redis does not move every tagged check onto PgBouncer. The record
-// is never read inside a transaction (ValidateByJwtStateInTx asks SQL).
+// outage of Redis does not move every tagged check onto PgBouncer. A
+// credential this process was answered a refusal for within
+// RevocationRefusalMemoryTtl is refused again instead
+// (revocation_refusal_memory.go). The record is never read inside a
+// transaction (ValidateByJwtStateInTx asks SQL).
 func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId *server.Id) error {
 	if err := refuseRememberedByJwtState(ctx, byJwt, parentClientId); err != nil {
 		return err
@@ -346,6 +349,9 @@ func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId 
 	cancelRead()
 	if err != nil {
 		observeRevocationRecordCheck(ctx, byJwt, "record_unavailable")
+		if err := rememberedRevocationRefusal(ctx, byJwt, parentClientId); err != nil {
+			return err
+		}
 		return acceptUncheckedRevocation(ctx, byJwt)
 	}
 	verdict, credentialChangeTime := query.verdict(byJwt, values)
@@ -355,13 +361,19 @@ func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId 
 		return nil
 	case revocationSessionRevoked:
 		observeRevocationRecordCheck(ctx, byJwt, "record_refused")
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, ErrSessionRevoked)
 		return ErrSessionRevoked
 	case revocationNoActiveRow:
-		// Not remembered: a tombstone outlives a deactivation that failed to
-		// commit by minutes, and a remembered refusal would hold it for the
-		// refusal ttl. The record answers again for one read.
+		// Not in the remembered refusals, which answer before any read: a
+		// tombstone outlives a deactivation that failed to commit by minutes,
+		// and a remembered refusal would hold it for the refusal ttl. The
+		// record answers again for one read. The answered refusals serve it
+		// only to a read Redis leaves unanswered, and no longer than the
+		// tombstone's own lifetime.
 		observeRevocationRecordCheck(ctx, byJwt, "record_refused")
-		return rejectNoActiveRow(byJwt)
+		err := rejectNoActiveRow(byJwt)
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, err)
+		return err
 	case revocationRotated, revocationNetworkDeleted:
 		return confirmNetworkRevocation(ctx, byJwt, lineage, parentClientId, verdict, credentialChangeTime)
 	}
@@ -464,6 +476,10 @@ func validateByJwtStateRecordFallback(ctx context.Context, byJwt *ByJwt, lineage
 		stateRefusalCounters[source][stateRefusalStored].Inc()
 	}
 	if returnErr != nil {
+		// SQL answered: a refusal here is definitive, the session journal's
+		// and the state query's, including a rotation or deletion that
+		// confirmNetworkRevocation asked it to confirm
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, returnErr)
 		return
 	}
 	if markerUnchecked {
