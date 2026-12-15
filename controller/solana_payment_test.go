@@ -260,7 +260,7 @@ func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
 
 		// yearly quotes the yearly price
 		result, err = CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
-			Reference: "intent-quote-2",
+			Reference: solanaSyntheticReference("intent-quote-2"),
 			Plan:      model.SolanaPlanYearly,
 		}, userSession)
 		connect.AssertEqual(t, err, nil)
@@ -703,7 +703,7 @@ func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
 
 		solanaTestAmountSuffixes(t, 4317)
 		intentResult, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
-			Reference: "memoless-webhook-1",
+			Reference: solanaSyntheticReference("memoless-webhook-1"),
 			Plan:      model.SolanaPlanMonthly,
 		}, userSession)
 		connect.AssertEqual(t, err, nil)
