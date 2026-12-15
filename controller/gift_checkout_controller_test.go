@@ -49,7 +49,7 @@ func giftPurchaseTestSession() *session.ClientSession {
 // giftPurchaseTestResetLimiters starts the gift routes' per-address windows,
 // and the crypto rail's, afresh: every test session shares one address.
 func giftPurchaseTestResetLimiters() {
-	for _, limiter := range []*payDataIpLimiter{giftPurchaseLimiter, giftReadLimiter, giftCheckCodeLimiter, giftGammaOrdersLimiter} {
+	for _, limiter := range []*payDataIpLimiter{giftPurchaseLimiter, giftReadLimiter, giftCheckCodeLimiter, giftGammaOrdersLimiter, giftGammaCancelLimiter} {
 		limiter.stateLock.Lock()
 		limiter.window = time.Time{}
 		limiter.stateLock.Unlock()

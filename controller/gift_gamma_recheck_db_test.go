@@ -304,3 +304,164 @@ func TestGiftGammaOrdersAnswerAnOrderWhoseAnswerWasLost(t *testing.T) {
 		}
 	})
 }
+
+// POST /pay/gift/gamma-cancel as the app answers it.
+type giftGammaRecheckTestCancelled struct {
+	Cancelled bool            `json:"cancelled"`
+	Status    string          `json:"status"`
+	Error     *moneyTestError `json:"error"`
+}
+
+// Cancels a gift order by its id alone, with the credential when
+// authorization is not "": the sign-in path, for an app that has no token.
+func giftGammaRecheckTestCancelBySignIn(ctx context.Context, f *moneyRouteFixture, authorization string, orderId string) *httptest.ResponseRecorder {
+	return f.post(ctx, "/pay/gift/gamma-cancel", authorization, "", map[string]any{"order_id": orderId})
+}
+
+// The open gift order the re-check lists, the only one, and its purchase's
+// deposit hotkey: all the app knows of an order whose answer it never got.
+func giftGammaRecheckTestReadOpenOrder(t testing.TB, ctx context.Context, f *moneyRouteFixture) (orderId string, depositHotkey string) {
+	t.Helper()
+	readW := giftGammaRecheckTestRead(ctx, f, f.bearer())
+	read := moneyTestAnswer[giftGammaRecheckTestOrders](t, "the re-check", readW)
+	if len(read.Orders) != 1 || read.Orders[0].Status != model.GiftOrderStatusPending || read.Orders[0].Purchase == nil {
+		t.Fatalf("the re-check was answered %s, not one open order", readW.Body.String())
+	}
+	return read.Orders[0].OrderId, read.Orders[0].Purchase.DepositHotkey
+}
+
+// The network's gift purchases that are voided.
+func giftGammaRecheckTestVoided(t testing.TB, ctx context.Context, f *moneyRouteFixture) int {
+	t.Helper()
+	return moneyTestCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent WHERE network_id = $1 AND item = 'gift_pro_year' AND voided_at IS NOT NULL`, f.networkId)
+}
+
+// The root cause for cancelling an order whose answer was lost: POST
+// /pay/gift/gamma-cancel took only the order's token, which the app never got
+// and which is stored only as a digest, so the app could not cancel the order
+// it found with GET /pay/gift/gamma-orders, and a deposit the buyer filled
+// later for something else paid the abandoned gift first. With the order's id
+// from the re-check and the paying account's sign-in, the cancel voids its
+// purchase: the re-check no longer lists it, and the deposit never pays it.
+func TestGiftGammaCancelBySignInCancelsAnOrderWhoseAnswerWasLost(t *testing.T) {
+	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		gamma := controller.NewMoneyIdempotencyTestGamma(t)
+		t.Cleanup(model.Testing_SetGiftConfig(model.Testing_GiftConfig()))
+		f := newMoneyRouteFixture(t, ctx)
+		gamma.Run()
+
+		// the order is made, and its answer never reaches the app
+		f.post(ctx, "/pay/gift/gamma-intent", f.bearer(), server.NewId().String(), giftGammaRecheckTestBody())
+		made := giftGammaRecheckTestOrdersMade(t, ctx, f.networkId)
+		if len(made) != 1 {
+			t.Fatalf("the gift order made %v, want one", made)
+		}
+		orderId, depositHotkey := giftGammaRecheckTestReadOpenOrder(t, ctx, f)
+
+		cancelW := giftGammaRecheckTestCancelBySignIn(ctx, f, f.bearer(), orderId)
+		cancelled := moneyTestAnswer[giftGammaRecheckTestCancelled](t, "the cancel by sign-in", cancelW)
+		if !cancelled.Cancelled || cancelled.Status != model.GiftOrderStatusPending || cancelled.Error != nil {
+			t.Fatalf("the cancel by sign-in was answered %s, not cancelled", cancelW.Body.String())
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 1 {
+			t.Fatalf("the cancel by sign-in voided %d purchases, want one", voided)
+		}
+		readW := giftGammaRecheckTestRead(ctx, f, f.bearer())
+		if read := moneyTestAnswer[giftGammaRecheckTestOrders](t, "the re-check after the cancel", readW); len(read.Orders) != 0 {
+			t.Errorf("the re-check after the cancel was answered %s, not no order", readW.Body.String())
+		}
+		// a repeat answers the same
+		againW := giftGammaRecheckTestCancelBySignIn(ctx, f, f.bearer(), orderId)
+		if againW.Code != http.StatusOK || againW.Body.String() != cancelW.Body.String() {
+			t.Errorf("the repeated cancel was answered %d %s, not %s", againW.Code, againW.Body.String(), cancelW.Body.String())
+		}
+
+		// the buyer fills the deposit later: the cancelled gift is never paid
+		gamma.FundDeposit(depositHotkey, 100_000_000_000)
+		for range 2 {
+			gamma.Run()
+			gamma.Mine()
+		}
+		gamma.Run()
+		if spent := gamma.Spent(depositHotkey); spent != 0 {
+			t.Errorf("the deposit paid %d units for a cancelled gift", spent)
+		}
+		if credited := moneyTestCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent WHERE network_id = $1 AND credited_at IS NOT NULL`, f.networkId); credited != 0 {
+			t.Errorf("%d cancelled gift purchases were credited", credited)
+		}
+	})
+}
+
+// The cancel by sign-in cancels only the signed-in account's own unpaid
+// orders: another account's sign-in is answered exactly as an order that does
+// not exist, and voids nothing; a signed-out request without a token is 401;
+// an order whose spend is in flight is payment_in_progress, and a paid order
+// cancelled false with its paid status, as the cancel by token answers them.
+func TestGiftGammaCancelBySignInRefusesWhatItMayNotCancel(t *testing.T) {
+	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		gamma := controller.NewMoneyIdempotencyTestGamma(t)
+		t.Cleanup(model.Testing_SetGiftConfig(model.Testing_GiftConfig()))
+		f := newMoneyRouteFixture(t, ctx)
+		other := newMoneyRouteFixture(t, ctx)
+		gamma.Run()
+		f.post(ctx, "/pay/gift/gamma-intent", f.bearer(), server.NewId().String(), giftGammaRecheckTestBody())
+		orderId, depositHotkey := giftGammaRecheckTestReadOpenOrder(t, ctx, f)
+
+		// another account: the answer of an order that does not exist
+		otherW := giftGammaRecheckTestCancelBySignIn(ctx, other, other.bearer(), orderId)
+		unknownW := giftGammaRecheckTestCancelBySignIn(ctx, other, other.bearer(), server.NewId().String())
+		otherAnswer := moneyTestAnswer[giftGammaRecheckTestCancelled](t, "another account's cancel", otherW)
+		if otherAnswer.Cancelled || otherAnswer.Status != "" || otherAnswer.Error == nil || otherAnswer.Error.Code != controller.PurchaseErrorCodeInvalidRequest {
+			t.Errorf("another account's cancel was answered %s", otherW.Body.String())
+		}
+		if unknownW.Code != otherW.Code || unknownW.Body.String() != otherW.Body.String() {
+			t.Errorf("another account's cancel was answered %d %s, an unknown order's %d %s", otherW.Code, otherW.Body.String(), unknownW.Code, unknownW.Body.String())
+		}
+		// signed out, without a token
+		if signedOutW := giftGammaRecheckTestCancelBySignIn(ctx, f, "", orderId); signedOutW.Code != http.StatusUnauthorized {
+			t.Errorf("a signed-out cancel without a token was answered %d %s, not 401", signedOutW.Code, signedOutW.Body.String())
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 0 {
+			t.Fatalf("refused cancels voided %d purchases", voided)
+		}
+
+		// its spend in flight: payment_in_progress, and nothing is voided
+		gamma.FundDeposit(depositHotkey, 100_000_000_000)
+		gamma.Run()
+		inFlightW := giftGammaRecheckTestCancelBySignIn(ctx, f, f.bearer(), orderId)
+		inFlight := moneyTestAnswer[giftGammaRecheckTestCancelled](t, "the cancel in flight", inFlightW)
+		if inFlight.Cancelled || inFlight.Status != model.GiftOrderStatusPending || inFlight.Error == nil || inFlight.Error.Code != controller.GiftErrorCodePaymentInProgress {
+			t.Errorf("the cancel of an order whose spend is in flight was answered %s, not payment_in_progress", inFlightW.Body.String())
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 0 {
+			t.Fatalf("the cancel in flight voided %d purchases", voided)
+		}
+
+		// paid: cancelled false, with the paid status
+		for range 2 {
+			gamma.Mine()
+			gamma.Run()
+		}
+		readW := giftGammaRecheckTestRead(ctx, f, f.bearer())
+		read := moneyTestAnswer[giftGammaRecheckTestOrders](t, "the re-check after payment", readW)
+		if len(read.Orders) != 1 || read.Orders[0].Status != model.GiftOrderStatusPaid {
+			t.Fatalf("the re-check after payment was answered %s, not the paid order", readW.Body.String())
+		}
+		paidW := giftGammaRecheckTestCancelBySignIn(ctx, f, f.bearer(), orderId)
+		paid := moneyTestAnswer[giftGammaRecheckTestCancelled](t, "the cancel of a paid order", paidW)
+		if paid.Cancelled || paid.Status != model.GiftOrderStatusPaid || paid.Error != nil {
+			t.Errorf("the cancel of a paid order was answered %s, not cancelled false and paid", paidW.Body.String())
+		}
+		if voided := giftGammaRecheckTestVoided(t, ctx, f); voided != 0 {
+			t.Errorf("the cancel of a paid order voided %d purchases", voided)
+		}
+	})
+}

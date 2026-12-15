@@ -49,11 +49,12 @@ package controller
 // twice. The same transaction voids the account's other open gift purchases
 // (model.VoidOpenGammaGiftIntentsInTx; never a plan or a data purchase), and
 // POST /pay/gift/gamma-cancel voids an order's (GiftGammaCancel), for "pay
-// another way". Neither voids a purchase whose spend is in flight (in a spend
-// batch that can still land, or spent and not yet credited): a new purchase is
-// refused meanwhile, and so is the cancel (payment_in_progress). A voided
-// purchase is never charged, and its order, which stays pending, no longer
-// counts against the buyer's daily friend emails.
+// another way", named by the order's token or, with the paying account's
+// sign-in, by its id alone. Neither voids a purchase whose spend is in flight
+// (in a spend batch that can still land, or spent and not yet credited): a new
+// purchase is refused meanwhile, and so is the cancel (payment_in_progress). A
+// voided purchase is never charged, and its order, which stays pending, no
+// longer counts against the buyer's daily friend emails.
 //
 // The credit (gammaCreditIntent hands a gift intent here) wins the intent's
 // one-shot, then, in the same transaction, fulfils the order with the purchase
@@ -81,6 +82,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -365,11 +367,11 @@ type GiftGammaOrder struct {
 var giftGammaOrdersLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLimitPerMinute}
 
 // GiftGammaOrders answers GET /pay/gift/gamma-orders: the caller's network's
-// gift orders paid with Gamma that an app must show before it gives again, and
-// that it cancels (POST /pay/gift/gamma-cancel) while it holds their token:
-// those whose purchase can still be charged, is being charged, or was paid
-// within the settings' PaidWindow (model.ListGammaGiftOrders), newest first.
-// A voided purchase, by a newer gift purchase or a cancel, and one that
+// gift orders paid with Gamma that an app must show before it gives again, or
+// cancel (POST /pay/gift/gamma-cancel with an order_id it lists and the same
+// sign-in): those whose purchase can still be charged, is being charged, or
+// was paid within the settings' PaidWindow (model.ListGammaGiftOrders), newest
+// first. A voided purchase, by a newer gift purchase or a cancel, and one that
 // expired unpaid, are never charged, and are not listed.
 //
 // It is the server re-check of a gift whose answer the app never got: a lost
@@ -456,7 +458,7 @@ type GiftGammaCancelResult struct {
 	Cancelled bool `json:"cancelled"`
 	// the order's status, as POST /pay/gift/order answers it: pending | paid |
 	// refunded. A cancelled order stays pending. "" when no order matches the
-	// id and token.
+	// id and token, or, with no token, no order of the signed-in account.
 	Status string     `json:"status"`
 	Error  *GiftError `json:"error,omitempty"`
 }
@@ -465,12 +467,40 @@ type GiftGammaCancelResult struct {
 // counts of its own: a dialog polling the order never uses up its cancel.
 var giftGammaCancelLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLimitPerMinute}
 
-// GiftGammaCancel answers POST /pay/gift/gamma-cancel {order_id, token}: the
-// order's Gamma purchase is voided, unless its spend is in flight
-// (payment_in_progress) or the order is paid (cancelled false, with the paid
-// status). The order's token is the credential, as for POST /pay/gift/order;
-// an order it does not open, and an order not paid with Gamma, are
-// invalid_request. Rate limited per address as POST /pay/gift/order is.
+// The answer to a cancel with no token and no sign-in: one of the two is the
+// credential.
+var errGiftGammaCancelCredentialRequired = errors.New("401 Send the order's token, or sign in as the account whose Gamma deposit pays the order.")
+
+// GiftGammaCancelBySignIn reports whether a cancel names its order by the
+// signed-in account that pays it rather than by the order's token: a request
+// whose token is empty. The handler authenticates only such a request
+// (router.WrapWithInputOptionalAuthWhen), so a request with a token reads no
+// credential, as before the sign-in path.
+func GiftGammaCancelBySignIn(args *GiftOrderStatusArgs) bool {
+	return args == nil || strings.TrimSpace(args.Token) == ""
+}
+
+// GiftGammaCancel answers POST /pay/gift/gamma-cancel: the order's Gamma
+// purchase is voided, unless its spend is in flight (payment_in_progress) or
+// the order is paid (cancelled false, with the paid status). Rate limited per
+// address as POST /pay/gift/order is. The order is named one of two ways:
+//
+//   - {order_id, token}: the order's token is the credential, as for POST
+//     /pay/gift/order, and any bearer is not read. An order it does not open,
+//     and an order not paid with Gamma, are invalid_request. Unchanged since
+//     before the sign-in path.
+//   - {order_id} with no token, and the bearer of the network whose Gamma
+//     deposit pays the order (any credential of the network, as POST
+//     /pay/gift/gamma-intent takes): for an app that never got the order's
+//     answer, and so has no token, and found the order with GET
+//     /pay/gift/gamma-orders (owner, 2026-12-15). An order that is not that
+//     network's Gamma purchase, another network's included, is answered as
+//     an order that does not exist: invalid_request with no status, so the
+//     answer says nothing about which orders exist. A signed-out request is
+//     401. A bearer that does not verify is 401 from the handler.
+//
+// The sign-in grants no power its bearer lacks: a new gift purchase with it
+// voids the account's open gift purchase too.
 func GiftGammaCancel(
 	args *GiftOrderStatusArgs,
 	clientSession *session.ClientSession,
@@ -478,21 +508,39 @@ func GiftGammaCancel(
 	if !giftGammaCancelLimiter.allow(clientSession) {
 		return nil, errGiftReadRateLimited
 	}
-	order := giftOrderForToken(clientSession, args)
-	if order == nil {
-		return &GiftGammaCancelResult{Error: &GiftError{
-			Code:    PurchaseErrorCodeInvalidRequest,
-			Message: "No gift order matches this id and token.",
-		}}, nil
-	}
-	if order.Rail != model.GiftRailGamma {
-		return &GiftGammaCancelResult{
-			Status: order.Status,
-			Error: &GiftError{
+	var order *model.GiftOrder
+	if GiftGammaCancelBySignIn(args) {
+		if clientSession.ByJwt == nil {
+			return nil, errGiftGammaCancelCredentialRequired
+		}
+		orderId := ""
+		if args != nil {
+			orderId = args.OrderId
+		}
+		order = giftGammaOrderOfPayer(clientSession, orderId)
+		if order == nil {
+			return &GiftGammaCancelResult{Error: &GiftError{
 				Code:    PurchaseErrorCodeInvalidRequest,
-				Message: "This gift order is not paid with Gamma.",
-			},
-		}, nil
+				Message: "No gift order of this account paid with Gamma matches this id.",
+			}}, nil
+		}
+	} else {
+		order = giftOrderForToken(clientSession, args)
+		if order == nil {
+			return &GiftGammaCancelResult{Error: &GiftError{
+				Code:    PurchaseErrorCodeInvalidRequest,
+				Message: "No gift order matches this id and token.",
+			}}, nil
+		}
+		if order.Rail != model.GiftRailGamma {
+			return &GiftGammaCancelResult{
+				Status: order.Status,
+				Error: &GiftError{
+					Code:    PurchaseErrorCodeInvalidRequest,
+					Message: "This gift order is not paid with Gamma.",
+				},
+			}, nil
+		}
 	}
 	if order.Status != model.GiftOrderStatusPending || order.GammaIntentId == nil {
 		// paid (or refunded): nothing to cancel. Pending with no purchase
@@ -528,6 +576,28 @@ func GiftGammaCancel(
 		}
 		return &GiftGammaCancelResult{Status: status}, nil
 	}
+}
+
+// The gift order giftOrderId names whose Gamma purchase the caller's network
+// made, from its deposit; nil for every other: a malformed id, no order, an
+// order not paid with Gamma or no longer linked to its purchase (the 30-day
+// unlink, which passes only purchases that can no longer be charged), and
+// another network's order, which reads as no order at all.
+func giftGammaOrderOfPayer(clientSession *session.ClientSession, giftOrderIdText string) *model.GiftOrder {
+	giftOrderId, err := server.ParseId(strings.TrimSpace(giftOrderIdText))
+	if err != nil {
+		return nil
+	}
+	ctx := clientSession.Ctx
+	order := model.GetGiftOrder(ctx, giftOrderId)
+	if order == nil || order.Rail != model.GiftRailGamma || order.GammaIntentId == nil {
+		return nil
+	}
+	intent := model.GetGammaPaymentIntent(ctx, *order.GammaIntentId)
+	if intent == nil || intent.Item != GiftGammaItem || intent.NetworkId != clientSession.ByJwt.NetworkId {
+		return nil
+	}
+	return order
 }
 
 // gammaGiftIntent reports a gift order's intent.

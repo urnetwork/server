@@ -171,35 +171,63 @@ func TestGiftGammaRouteIsAuthenticatedAsTheGammaIntent(t *testing.T) {
 
 // POST /pay/gift/gamma-cancel takes the order's token in the body, signed out,
 // and answers an order it cannot open in-band with invalid_request and no
-// status; it takes no GET, so a token can never be sent in a url.
+// status, whatever bearer the request carries, since the token path reads
+// none; it takes no GET, so a token can never be sent in a url. A request
+// without a token names the order by the paying account's sign-in: signed
+// out, or with a bearer that does not verify, it is 401.
 func TestGiftGammaCancelRouteThroughTheRouter(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	apiRouter := router.NewRouter(ctx, Routes())
-	for _, body := range []string{
-		`{"order_id": "nonsense", "token": "ORDERTOKEN"}`,
-		`{"order_id": "01a1d62a-ad5a-c336-67d9-73f0321321f8", "token": ""}`,
-		`{}`,
-	} {
-		w := serveGiftRoute(apiRouter, "POST", "/pay/gift/gamma-cancel", body)
-		if w.Code != http.StatusOK {
-			t.Fatalf("%s: status %d body %q", body, w.Code, w.Body.String())
+	for _, authorization := range []string{"", "Bearer not-a-token"} {
+		for _, body := range []string{
+			`{"order_id": "nonsense", "token": "ORDERTOKEN"}`,
+			`{"order_id": "", "token": "ORDERTOKEN"}`,
+		} {
+			w := serveGiftRouteWithAuthorization(apiRouter, "POST", "/pay/gift/gamma-cancel", body, authorization)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s (%q): status %d body %q", body, authorization, w.Code, w.Body.String())
+			}
+			var result controller.GiftGammaCancelResult
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatalf("%s (%q): %v", body, authorization, err)
+			}
+			if result.Cancelled || result.Status != "" || result.Error == nil || result.Error.Code != controller.PurchaseErrorCodeInvalidRequest {
+				t.Fatalf("%s (%q): %s", body, authorization, w.Body.String())
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s (%q): cache control %q", body, authorization, w.Header().Get("Cache-Control"))
+			}
 		}
-		var result controller.GiftGammaCancelResult
-		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-			t.Fatalf("%s: %v", body, err)
-		}
-		if result.Cancelled || result.Status != "" || result.Error == nil || result.Error.Code != controller.PurchaseErrorCodeInvalidRequest {
-			t.Fatalf("%s: %s", body, w.Body.String())
-		}
-		if w.Header().Get("Cache-Control") != "no-store" {
-			t.Fatalf("%s: cache control %q", body, w.Header().Get("Cache-Control"))
+		for _, body := range []string{
+			`{"order_id": "01a1d62a-ad5a-c336-67d9-73f0321321f8", "token": ""}`,
+			`{"order_id": "01a1d62a-ad5a-c336-67d9-73f0321321f8"}`,
+			`{}`,
+		} {
+			w := serveGiftRouteWithAuthorization(apiRouter, "POST", "/pay/gift/gamma-cancel", body, authorization)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s (%q): status %d body %q, want 401", body, authorization, w.Code, w.Body.String())
+			}
 		}
 	}
 	w := serveGiftRoute(apiRouter, "GET", "/pay/gift/gamma-cancel?order_id=nonsense&token=ORDERTOKEN", "")
 	if w.Code == http.StatusOK {
 		t.Fatal("GET /pay/gift/gamma-cancel is served")
 	}
+}
+
+// serveGiftRouteWithAuthorization serves one request with a JSON body and the
+// Authorization header authorization, none when it is "".
+func serveGiftRouteWithAuthorization(handler http.Handler, method string, path string, body string, authorization string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.RemoteAddr = "198.51.100.41:4000"
+	r.Header.Set("Content-Type", "application/json")
+	if authorization != "" {
+		r.Header.Set("Authorization", authorization)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
 }
 
 // GET /pay/gift/gamma-orders reads the orders paid from the signed-in

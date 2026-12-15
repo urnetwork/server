@@ -709,6 +709,10 @@ var byRoute = map[string]Entry{
 	"POST /auth/verify": {OptionalCredential: true, SecretBody: true},
 	// the caller's network's tier and welcome offer
 	"POST /pay/crypto/quote": {OptionalCredential: true},
+	// voids a Gamma gift order's purchase, named by the order's token or,
+	// without one, by the bearer of the network that pays it; a repeat finds
+	// it voided and answers the same (naturally idempotent)
+	"POST /pay/gift/gamma-cancel": {OptionalCredential: true},
 	// the caller's own row
 	"POST /stats/points-leaderboard": {OptionalCredential: true},
 	// a request with exit_class is answered for its caller, and the Quality
