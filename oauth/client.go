@@ -63,6 +63,10 @@ var cimdAllowPrivateTargets = false
 // nil, which verifies a document host against the system roots.
 var cimdTlsClientConfig *tls.Config
 
+// The resolver the document fetch looks up and dials a host's addresses with.
+// Production leaves the default; a test answers from its own dns server.
+var cimdResolver = net.DefaultResolver
+
 type Client struct {
 	ClientId        string
 	ClientType      string
@@ -429,6 +433,7 @@ func publicAddr(addr netip.Addr) bool {
 // still resolve to a private address.
 func cimdHttpClient() *http.Client {
 	dialer := server.NewDialer(cimdFetchTimeout)
+	dialer.Resolver = cimdResolver
 
 	return &http.Client{
 		Timeout: cimdFetchTimeout,
@@ -440,7 +445,7 @@ func cimdHttpClient() *http.Client {
 					return nil, err
 				}
 				if !cimdAllowPrivateTargets {
-					ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+					ips, err := cimdResolver.LookupNetIP(ctx, "ip", host)
 					if err != nil {
 						return nil, err
 					}
