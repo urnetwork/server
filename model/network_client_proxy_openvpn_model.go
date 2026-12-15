@@ -11,9 +11,10 @@ package model
 //
 // A proxy has a current profile and, for PreviousProfileTimeout after a new
 // one, the profile before it. Revoking deletes rows; the proxy's hosts read the
-// change and end the revoked profiles' sessions. A replaced profile's row goes
-// at the first run after it expires of the taskworker's hourly sweep
-// (RemoveExpiredProxyOpenVpnProfiles).
+// change and end the revoked profiles' sessions. The revoke records what it
+// revoked (proxy_client_openvpn_profile_revoke), so a repeat answers as it did.
+// A replaced profile's row goes at the first run after it expires of the
+// taskworker's hourly sweep (RemoveExpiredProxyOpenVpnProfiles).
 //
 // OpenVPN is the plan feature openvpn_proxy (pro.yml), read live. The bridge
 // runs inside the operator, so its tunnel has no sealed session, as for the
@@ -713,6 +714,7 @@ type ProxyOpenVpnRevokeArgs struct {
 }
 
 type ProxyOpenVpnRevokeResult struct {
+	// in id order, which is the order they were made in
 	RevokedProfileIds []server.Id              `json:"revoked_profile_ids"`
 	Error             *ProxyOpenVpnRevokeError `json:"error,omitempty"`
 }
@@ -723,13 +725,27 @@ type ProxyOpenVpnRevokeError struct {
 
 // RevokeProxyOpenVpnProfiles revokes one or every profile of a hosted proxy of
 // the caller's network. The proxy's hosts end the revoked profiles' sessions
-// when they read the change, within seconds. Idempotent.
+// when they read the change, within seconds.
+//
+// Idempotent, and a repeat answers as the revoke did (owner 2026-12-15): the
+// revoke records each profile it deletes (proxy_client_openvpn_profile_revoke)
+// in its transaction, with the change row it writes, so a request whose answer
+// was lost and is sent again finds them revoked, names them again and writes
+// nothing. With a profile id, a profile of the proxy that a revoke revoked is
+// named again, and an id that was never the proxy's, another proxy's profile
+// among them, is refused. Without one, a proxy left with no profile names the
+// profiles of the revoke that left it so: only a revoke leaves a proxy that had
+// profiles with none, since a new profile always leaves a current one and the
+// sweep never takes a current one. A proxy that never had a profile names none.
+// Profiles ended other ways (replaced, revoke_previous, expired) are not
+// recorded, and naming one is refused, as before.
 func RevokeProxyOpenVpnProfiles(
 	args *ProxyOpenVpnRevokeArgs,
 	clientSession *session.ClientSession,
 ) (*ProxyOpenVpnRevokeResult, error) {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
+	now := proxyOpenVpnNow()
 	notFound := func(message string) (*ProxyOpenVpnRevokeResult, error) {
 		countProxyOpenVpnProfileRequest(proxyOpenVpnOpRevoke, proxyOpenVpnResultNotFound)
 		return &ProxyOpenVpnRevokeResult{RevokedProfileIds: []server.Id{}, Error: &ProxyOpenVpnRevokeError{Message: message}}, nil
@@ -741,29 +757,88 @@ func RevokeProxyOpenVpnProfiles(
 	var proxyId server.Id
 	var proxyHost, block string
 	found := false
+	// whether this revoke deleted rows, rather than found them revoked
+	changed := false
 	revoked := []server.Id{}
 	server.Tx(ctx, func(tx server.PgTx) {
+		// reset in case the tx is retried
+		changed = false
 		revoked = []server.Id{}
 		proxyId, proxyHost, block, _, found = findNetworkProxyInConn(ctx, tx, networkId, args.ClientId, true)
 		if !found {
 			return
 		}
-		query := `DELETE FROM proxy_client_openvpn_profile WHERE proxy_id = $1 RETURNING profile_id`
-		queryArgs := []any{proxyId}
-		if args.ProfileId != nil {
-			query = `DELETE FROM proxy_client_openvpn_profile WHERE proxy_id = $1 AND profile_id = $2 RETURNING profile_id`
-			queryArgs = append(queryArgs, *args.ProfileId)
+		scanProfileIds := func(query string, queryArgs ...any) {
+			result, err := tx.Query(ctx, query, queryArgs...)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var profileId server.Id
+					server.Raise(result.Scan(&profileId))
+					revoked = append(revoked, profileId)
+				}
+			})
 		}
-		result, err := tx.Query(ctx, query, queryArgs...)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var profileId server.Id
-				server.Raise(result.Scan(&profileId))
-				revoked = append(revoked, profileId)
-			}
-		})
+		if args.ProfileId != nil {
+			scanProfileIds(
+				`DELETE FROM proxy_client_openvpn_profile WHERE proxy_id = $1 AND profile_id = $2 RETURNING profile_id`,
+				proxyId,
+				*args.ProfileId,
+			)
+		} else {
+			scanProfileIds(
+				`DELETE FROM proxy_client_openvpn_profile WHERE proxy_id = $1 RETURNING profile_id`,
+				proxyId,
+			)
+		}
 		if 0 < len(revoked) {
-			insertProxyClientChangeInTx(ctx, tx, proxyHost, block, proxyId)
+			changed = true
+			changeId := insertProxyClientChangeInTx(ctx, tx, proxyHost, block, proxyId)
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				INSERT INTO proxy_client_openvpn_profile_revoke (
+					profile_id,
+					proxy_id,
+					change_id,
+					revoke_time
+				)
+				SELECT revoked.profile_id, $2::uuid, $3::bigint, $4::timestamp
+				FROM unnest($1::uuid[]) AS revoked(profile_id)
+				`,
+				idStrings(revoked),
+				proxyId,
+				changeId,
+				now,
+			))
+			return
+		}
+		// nothing left to revoke: what a revoke of the proxy revoked before,
+		// the named profile, or the profiles of the proxy's last revoke
+		if args.ProfileId != nil {
+			scanProfileIds(
+				`
+				SELECT profile_id
+				FROM proxy_client_openvpn_profile_revoke
+				WHERE proxy_id = $1 AND profile_id = $2
+				`,
+				proxyId,
+				*args.ProfileId,
+			)
+		} else {
+			scanProfileIds(
+				`
+				SELECT profile_id
+				FROM proxy_client_openvpn_profile_revoke
+				WHERE
+					proxy_id = $1 AND
+					change_id = (
+						SELECT max(change_id)
+						FROM proxy_client_openvpn_profile_revoke
+						WHERE proxy_id = $1
+					)
+				`,
+				proxyId,
+			)
 		}
 	})
 	if !found {
@@ -772,11 +847,14 @@ func RevokeProxyOpenVpnProfiles(
 	if args.ProfileId != nil && len(revoked) == 0 {
 		return notFound("Not an OpenVPN profile of this proxy.")
 	}
-	if 0 < len(revoked) {
+	if changed {
 		server.HandleError(func() {
 			publishProxyClient(ctx, &ProxyClient{ProxyId: proxyId, ProxyHost: proxyHost, Block: block})
 		})
 	}
+	slices.SortFunc(revoked, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
 	countProxyOpenVpnProfileRequest(proxyOpenVpnOpRevoke, proxyOpenVpnResultOk)
 	return &ProxyOpenVpnRevokeResult{RevokedProfileIds: revoked}, nil
 }

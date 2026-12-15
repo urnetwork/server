@@ -12422,6 +12422,15 @@ var migrations = []any{
 	// for a transaction granted to two networks before it is applied: the
 	// build fails on one.
 	x402SettleTransactionIndexMigration,
+
+	// The OpenVPN profiles a hosted proxy's revoke revoked
+	// (proxy_client_openvpn_profile_revoke_schema.go; owner 2026-12-15), so a
+	// repeated revoke answers as the first did: one new empty table and its
+	// index, created only when absent, under a five-second lock bound. The
+	// foreign key takes a short lock on proxy_client and scans nothing. The
+	// running release never reads it. Apply before deploying the api that
+	// writes it; the nightly's migrate does.
+	newSqlMigration(proxyClientOpenVpnProfileRevokeSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

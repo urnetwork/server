@@ -1260,6 +1260,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// an x402 settle transaction's renewal, once: a unique index built
 		// online, versioned by its position
 		[]snMainnetMigrationContract{x402SettleTransactionIndexMigrationContract()},
+		// the OpenVPN profiles a proxy's revoke revoked, versioned by its
+		// position
+		[]snMainnetMigrationContract{proxyClientOpenVpnProfileRevokeMigrationContract()},
 	))
 })
 
