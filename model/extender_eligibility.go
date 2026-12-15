@@ -65,6 +65,14 @@ type ExtenderEligibilityRules struct {
 	// provider clients with an active fleet binding at either of the epoch's
 	// boundaries (E4)
 	HeadBoundClientIds map[server.Id]bool
+	// ZeroIneligibleColdkeys leaves the coldkey off every census row that is
+	// not eligible (ledger.CensusRow.Eligible), so a published census names a
+	// wallet only beside a row the pool pays (provider sweep Q12). A
+	// client's rows then name its coldkey on its eligible row and none on the
+	// rest, which sn's census rule accepts once it reads "a client's nonzero
+	// coldkeys agree". Only the census rows change: capture the flag reads
+	// each judged record's coldkey (ExtenderEligibility.Coldkey) as before.
+	ZeroIneligibleColdkeys bool
 }
 
 // One record judged under E1 and E3–E5, with the flags of its census row

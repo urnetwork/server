@@ -16,6 +16,7 @@ package oauth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,10 @@ const (
 // Allows the integration tests to point a client id at a loopback document.
 // Production leaves this false; see the ssrf note in the file header.
 var cimdAllowPrivateTargets = false
+
+// Lets the tests trust their own https document server. Production leaves this
+// nil, which verifies a document host against the system roots.
+var cimdTlsClientConfig *tls.Config
 
 type Client struct {
 	ClientId        string
@@ -251,7 +256,9 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, cimdMaxBodyBytes+1))
 	if err != nil {
-		return nil, err
+		// the document host broke off the body, as much the client's
+		// document failing as a refused connection above
+		return nil, fmt.Errorf("%w: %s", ErrInvalidClientMeta, err)
 	}
 	if cimdMaxBodyBytes < len(body) {
 		return nil, fmt.Errorf("%w: document too large", ErrInvalidClientMeta)
@@ -426,6 +433,7 @@ func cimdHttpClient() *http.Client {
 	return &http.Client{
 		Timeout: cimdFetchTimeout,
 		Transport: &http.Transport{
+			TLSClientConfig: cimdTlsClientConfig,
 			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
 				host, _, err := net.SplitHostPort(addr)
 				if err != nil {
