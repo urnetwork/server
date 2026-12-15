@@ -62,6 +62,9 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The request is malformed.")
 	case errors.Is(err, ErrInvalidRedirect):
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The redirect_uri is not registered for this client.")
+	case errors.Is(err, ErrCimdFetchLimited):
+		w.Header().Set("Retry-After", cimdFetchRetryAfterSeconds())
+		writeOauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many client lookups. Try again later.")
 	case errors.Is(err, ErrUnknownClient), errors.Is(err, ErrInvalidClientMeta):
 		writeOauthError(w, http.StatusBadRequest, "invalid_client", "The client could not be resolved.")
 	case errors.Is(err, ErrPkceFailed), errors.Is(err, ErrInvalidCode),
@@ -99,8 +102,10 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// a public client is identified by client_id; a confidential one must
-	// authenticate, by basic or by its secret in the body (client_auth.go)
-	client, err := AuthenticateClient(r.Context(), r)
+	// authenticate, by basic or by its secret in the body (client_auth.go).
+	// A metadata document its client id names is fetched for this caller.
+	callerAddress, _ := session.ResolveClientAddress(r)
+	client, err := AuthenticateClient(withCimdFetchCaller(r.Context(), callerAddress), r)
 	if err != nil {
 		glog.Infof("[oauth]token client auth error = %s\n", err)
 		writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
@@ -226,7 +231,8 @@ func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	// that names no client at all is still served, as before, since a public
 	// client's revocation carries nothing to check.
 	if r.PostFormValue("client_id") != "" || r.Header.Get("Authorization") != "" {
-		if _, err := AuthenticateClient(r.Context(), r); err != nil {
+		callerAddress, _ := session.ResolveClientAddress(r)
+		if _, err := AuthenticateClient(withCimdFetchCaller(r.Context(), callerAddress), r); err != nil {
 			writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
 			return
 		}
@@ -354,7 +360,8 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 
 	authorizationRequest := consentRequest.authorizationRequest()
 
-	client, err := ValidateAuthorizationRequest(clientSession.Ctx, authorizationRequest)
+	// a metadata document the client id names is fetched for this caller
+	client, err := ValidateAuthorizationRequest(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest)
 	if err != nil {
 		writeGrantError(w, err)
 		return
@@ -414,7 +421,8 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	authorizationRequest := consentRequest.authorizationRequest()
 
 	byJwt := clientSession.ByJwt
-	code, err := Authorize(clientSession.Ctx, authorizationRequest, &AuthorizingUser{
+	// a metadata document the client id names is fetched for this caller
+	code, err := Authorize(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest, &AuthorizingUser{
 		UserId:      byJwt.UserId,
 		NetworkId:   byJwt.NetworkId,
 		NetworkName: byJwt.NetworkName,

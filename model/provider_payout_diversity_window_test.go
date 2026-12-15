@@ -230,6 +230,52 @@ func TestFindProviders2PayoutRuleHoldsTheNamedExitsOfARequestWithAWindow(t *test
 	})
 }
 
+// A request that sends a child client (an app's window client) as its window
+// and names an exit is answered the exit whatever network the child is of:
+// the rule groups no child client. It used to group the child by its network
+// and leave out a named exit of that network, so a request without sign-in
+// could tell, by the answer alone, which exits share a network with any
+// window client id it held.
+func TestFindProviders2PayoutRuleGroupsNoChildClientOfTheWindow(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		locationId := server.NewId()
+		fleetClientIds, rememberedClientId := payoutWindowTestPool(ctx, t, locationId)
+		var fleetNetworkId server.Id
+		var sourceClientId server.Id
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, rememberedClientId).Scan(&fleetNetworkId))
+		})
+		for clientId := range fleetClientIds {
+			sourceClientId = clientId
+			break
+		}
+		// a window client of the fleet's network, and one of another network
+		fleetChildClientId := server.NewId()
+		otherChildClientId := server.NewId()
+		otherSourceClientId := server.NewId()
+		otherNetworkId := server.NewId()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id, network_id) VALUES ($1, $2)`, otherSourceClientId, otherNetworkId))
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id, network_id, source_client_id) VALUES ($1, $2, $3)`, fleetChildClientId, fleetNetworkId, sourceClientId))
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id, network_id, source_client_id) VALUES ($1, $2, $3)`, otherChildClientId, otherNetworkId, otherSourceClientId))
+		})
+
+		if !payoutWindowTestFindNamed(ctx, t, rememberedClientId, [][]server.Id{{fleetChildClientId}}) {
+			t.Errorf("an exit named with a window client of its own network as the window was not answered")
+		}
+		if !payoutWindowTestFindNamed(ctx, t, rememberedClientId, [][]server.Id{{otherChildClientId}}) {
+			t.Errorf("an exit named with a window client of another network as the window was not answered")
+		}
+		// a top-level exit of the network in the window still holds the party
+		if payoutWindowTestFindNamed(ctx, t, rememberedClientId, [][]server.Id{{sourceClientId}}) {
+			t.Errorf("an exit named with an exit of its own network as the window was answered")
+		}
+	})
+}
+
 // A find over http whose caller's credential verified names no caller, but
 // hands the rule the caller's network (WithFindProviders2PayoutCaller): the
 // caller's own exits are no other party, so all three are answered beside one
