@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mr-tron/base58"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
@@ -39,7 +41,11 @@ func TestPayDataSolanaIntentAnswersNoNetworkId(t *testing.T) {
 		networkName := fmt.Sprintf("solintent%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
 		model.Testing_CreateNetwork(ctx, networkId, networkName, server.NewId())
 
-		reference := "SyntheticIntentRef" + strings.ReplaceAll(server.NewId().String(), "-", "")
+		// a Solana Pay reference, 32 random bytes in base58, as every client
+		// makes one
+		referenceKey := server.NewId()
+		referenceKeyTail := server.NewId()
+		reference := base58.Encode(append(referenceKey[:], referenceKeyTail[:]...))
 		body, err := json.Marshal(map[string]any{
 			"item_id":      "data_1tib",
 			"network_name": strings.ToUpper(networkName),
