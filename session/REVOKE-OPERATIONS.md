@@ -165,6 +165,14 @@ Local fixture environment: Go 1.27.2, PostgreSQL and Redis 8 containers, 2026-10
 
 The maximum-state profile includes 1,000 live sessions and 10,000 retained IDs, including 9,000 real markers. Redis keys used 2,717,332 bytes; complete list was 26.884ms and atomic bulk revoke 20.790ms. A sequential 1,000-client common SQL/Redis validation pass took 1.082s (p50 1.017ms, p99 2.064ms). A 1,000-stream two-endpoint grant renewal pass took 1.577s (p50 1.292ms, p99 3.941ms). Local figures do not establish fleet capacity. The owner replaced the production load gates with local performance tests at production-like rates (2026-11-18, REVOKE-FINAL.md §15).
 
+**Switch-on burst (2026-12-14).** Before the second switch-on, `SESSION_PERF_PHASES=burst` (perf/README.md) ran at the build then running (c5cc04a75) for 60 s at that day's production shape: hosted window clients 270/s, auth-client 171/s, refreshes 33/s, hosted device opens 5/s and sign-ins 8/s, every load at its target.
+- 23,313 mints.
+- 0.090 client row binding updates per mint (2,096): one for each refresh of an untagged client token and for each hosted proxy's first device open. On 2026-12-08 every mint did one.
+- Every first check was answered by the revocation record (23,313), with 0 SQL fallbacks. On 2026-12-08 the first checks of new sessions missed the record.
+- 16.1 SQL statements per mint for the whole process, including the untagged parents' SQL state checks (1.25 per mint).
+- p99: 38 ms for a hosted child, 95 ms for auth-client, 29 ms for a refresh, 44 ms for a device open, 16 ms for a sign-in.
+- The fixture's 64 networks refused 5,902 auth-client attempts at their client limit, before any mint.
+
 The unrestricted full session suite encounters the pre-existing live Apple JWK fetch wait in `TestAppleJwk` and timed out; affected offline/local tests pass. Root server-package tests on this macOS host have pre-existing Linux-only ARIN helper references. No production rollout, external SSO verification or whole-repository integration-suite success is claimed.
 
 ## Redis revocation authority (2026-10-26)
