@@ -70,11 +70,11 @@ func (self *WarpStatusState) Handler(w http.ResponseWriter, r *http.Request) {
 	responseJson, err := json.Marshal(result)
 	if err != nil {
 		glog.Infof("[h]status encoding error: %s\n", err)
-		http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+		writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(responseJson)
+	WriteResponse(w, http.StatusOK, responseJson)
 }
 
 // warpStatusOverride is the latched status served by `WarpStatus`. Services
