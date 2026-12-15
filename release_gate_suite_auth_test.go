@@ -6,9 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -260,19 +257,23 @@ func TestReleaseGateServicesSuiteAuthenticationAdapters(t *testing.T) {
 }
 
 // Replacing only the private key leaves the original kid wrong. The actual
-// loader must refuse that mismatch, even though both keys are genuine P-256.
+// loader must refuse that mismatch, even though both keys are genuine
+// RSA-3072 and ML-DSA-65 pairs, the only OAuth signer alg (D-TEAM-43).
 func TestReleaseGateServicesSuiteRejectsChangedOauthKey(t *testing.T) {
 	if os.Getenv("RELEASE_GATE_SUITE_AUTH_CHILD") == "" {
 		runReleaseGateSuiteAuthChild(t, "changed-oauth", func(root string) {
-			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)
+			rsaDer, err := x509.MarshalPKCS8PrivateKey(key.RsaKey)
 			if err != nil {
 				t.Fatal(err)
 			}
-			der, err := x509.MarshalECPrivateKey(key)
+			mlDsaDer, err := x509.MarshalPKCS8PrivateKey(key.MlDsaKey)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(root, "vault", "fixture-oauth.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0600); err != nil {
+			encoded := append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rsaDer}),
+				pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: mlDsaDer})...)
+			if err := os.WriteFile(filepath.Join(root, "vault", "fixture-oauth.key"), encoded, 0600); err != nil {
 				t.Fatal(err)
 			}
 		})

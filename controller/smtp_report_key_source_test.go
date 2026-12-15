@@ -224,9 +224,18 @@ func TestSmtpReportKeySourceSealsToNoneWhenGkmRefusesTheRead(t *testing.T) {
 		if key, err := world.key(); err != nil || key != nil {
 			t.Fatalf("%d: %+v, %v", status, key, err)
 		}
+		// gkm's 401 refuses the token alone, so the read goes once more under a token minted after it (owner decision
+		// 411, GkmApi's do), and only gkm's 401 to that one is the refusal
+		reads := 1
+		if status == http.StatusUnauthorized {
+			reads = 2
+		}
+		if world.keys.DropKeyReadCount() != reads {
+			t.Fatalf("%d: %d reads of gkm", status, world.keys.DropKeyReadCount())
+		}
 		// kept as a key is: no read again within the bound
 		world.status.Store(http.StatusOK)
-		if key, err := world.key(); err != nil || key != nil || world.keys.DropKeyReadCount() != 1 {
+		if key, err := world.key(); err != nil || key != nil || world.keys.DropKeyReadCount() != reads {
 			t.Fatalf("%d: a kept refusal: %+v, %v, %d reads", status, key, err, world.keys.DropKeyReadCount())
 		}
 		world.keys.Clock.Advance(5 * time.Minute)
