@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"path"
 	"slices"
@@ -460,24 +461,25 @@ func TestExchangeClosesOnNoticesAndChecks(t *testing.T) {
 	})
 }
 
-// An exchange process reads the removals sent to it on its own channel
-// (model.ClientRemovedProcessChannel of its host, service and block) beside the
-// bucket channels, before any sender relies on that channel (CPUOPT20 connect
-// 6). A notice there closes the client's transports once; another process's
-// channel reaches it not at all.
-func TestExchangeReadsTheRemovalsSentToItsProcess(t *testing.T) {
+// Main 12-14 (CPUOPT20 connect 6): every connect process read every client's
+// removal notice on the bucket channels, about 400 a second each, and about 3
+// of them closed anything. An exchange process now reads its own channel
+// (model.ClientRemovedProcessChannel of its host, service and block) alone, on
+// which every sender publishes the removals of the clients connected to it. A
+// removal of a client connected elsewhere, on its bucket channel and its own
+// process's channel as an api removal goes, does not reach it at all; one of a
+// client connected here closes its transports once.
+func TestExchangeHearsOnlyTheRemovalsOfItsClients(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		exchange := newClientRemovedTestExchange(t)
 		broker := redisshardtest.NewBroker()
 		defaults := model.DefaultClientRemovedNoticeSettings()
 		settings := exchangeClientRemovedNoticeSettings(defaults, "synthetic-host", "connect", "g1")
-		if defaults.ProcessChannel != "" {
+		if defaults.ProcessChannel != "" || !defaults.ReadBucketChannels {
 			t.Fatal("the exchange's settings changed the settings they came from")
 		}
 		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g1")
-		if settings.ProcessChannel != processChannel || !settings.ReadBucketChannels {
-			t.Fatalf("the exchange reads the process channel %q and the bucket channels %t, want %q and true", settings.ProcessChannel, settings.ReadBucketChannels, processChannel)
-		}
+		otherChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g2")
 		settings.SubscriptionSource = &server.RedisShardSubscriptionSource{
 			Open: func(ctx context.Context, channel string) (server.RedisShardSubscription, error) {
 				socket, err := broker.Open(ctx, channel)
@@ -488,32 +490,41 @@ func TestExchangeReadsTheRemovalsSentToItsProcess(t *testing.T) {
 			},
 		}
 		settings.ReadRemovedClientIds = func(context.Context, []server.Id) ([]server.Id, int) { return nil, 0 }
+		var reportLock sync.Mutex
+		reports := map[server.Id]int{}
+		handler := exchange.clientRemovedNoticeHandler()
+		removed := handler.Removed
+		handler.Removed = func(clientId server.Id, trigger model.ClientRemovedTrigger) model.ClientRemovedOutcome {
+			reportLock.Lock()
+			reports[clientId] += 1
+			reportLock.Unlock()
+			return removed(clientId, trigger)
+		}
 		noticesCtx, noticesCancel := context.WithCancel(t.Context())
-		notices := model.NewClientRemovedNotices(noticesCtx, settings, exchange.clientRemovedNoticeHandler())
+		notices := model.NewClientRemovedNotices(noticesCtx, settings, handler)
 		defer func() {
 			noticesCancel()
 			<-notices.Done()
 		}()
 		synctest.Wait()
-		if count := broker.Subscribers(processChannel); count != 1 {
-			t.Fatalf("the process channel has %d subscribers, want 1", count)
+		if count := broker.SubscriptionCount(); count != 1 || broker.Subscribers(processChannel) != 1 {
+			t.Fatalf("the exchange holds %d subscriptions, want its process channel's alone", count)
 		}
 
-		removed, live := server.NewId(), server.NewId()
-		transports := map[server.Id]*clientRemovedTestTransport{
-			removed: registerClientRemovedTestTransport(exchange, removed, true),
-			live:    registerClientRemovedTestTransport(exchange, live, true),
-		}
-		if count := broker.Publish(model.ClientRemovedProcessChannel("synthetic-host", "connect", "g2"), live.String()); count != 0 {
-			t.Fatalf("another process's notice reached %d sockets", count)
-		}
-		if count := broker.Publish(processChannel, removed.String()); count != 1 {
-			t.Fatalf("the process's notice reached %d sockets, want 1", count)
-		}
+		held, elsewhere := server.NewId(), server.NewId()
+		transport := registerClientRemovedTestTransport(exchange, held, true)
+		// an api removal of a client connected to another process
+		broker.Publish(model.ClientRemovedNoticeChannel(elsewhere), elsewhere.String())
+		broker.Publish(otherChannel, elsewhere.String())
+		// an api removal of the client connected here
+		broker.Publish(model.ClientRemovedNoticeChannel(held), held.String())
+		broker.Publish(processChannel, held.String())
 		synctest.Wait()
-		requireClientRemovedTestClose(t, transports[removed], true)
-		if count := transports[live].closeCount(); count != 0 {
-			t.Fatalf("another client's transport closed %d times", count)
+		reportLock.Lock()
+		defer reportLock.Unlock()
+		if !maps.Equal(reports, map[server.Id]int{held: 1}) {
+			t.Fatalf("the exchange heard of removals %v, want its client's once", reports)
 		}
+		requireClientRemovedTestClose(t, transport, true)
 	})
 }

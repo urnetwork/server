@@ -8,11 +8,12 @@
 // (ClientRemovedProcessChannel), and a removal's notice goes there for every
 // connect process its client is connected to, as the removal's transaction
 // read them (ClientRemovedRoutes). A hosted proxy's retirement of its own
-// window client goes there alone: no proxy holds a window client. This is the
-// second of three builds (CPUOPT20 connect 6): the first had connect read its
-// channel, and the last stops connect reading the bucket channels. Each build
-// rolls out in its own nightly, so every listener reads a channel before any
-// sender relies on it alone.
+// window client goes there alone: no proxy holds a window client. Connect
+// reads its own channel alone; the proxies read the bucket channels. This is
+// the last of three builds (CPUOPT20 connect 6): the first had connect read
+// its channel, the second had the senders publish there. Each build rolls out
+// in its own nightly, so every listener reads a channel before any sender
+// relies on it alone.
 //
 // A removal is then one message to each of those processes. The flag's
 // keyspace events, which carried the removal before, were three (set and
