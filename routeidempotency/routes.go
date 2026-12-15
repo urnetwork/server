@@ -765,13 +765,18 @@ func withoutRefundCode(body []byte) []byte {
 }
 
 // The byte spans of the non-empty string values of every refund_code key in a
-// JSON document, in order; none when it does not parse.
+// JSON document, in order; none when it does not parse. Every document
+// json.Valid accepts parses, whatever its numbers.
 func refundCodeValueSpans(body []byte) (spans [][2]int) {
 	type container struct {
 		object  bool
 		wantKey bool
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
+	// a number stays its text (json.Number): read as a float64, one outside
+	// its range (1e400) would end the scan, and the answer would be recorded
+	// with its codes
+	decoder.UseNumber()
 	stack := []*container{}
 	refundCodeKey := false
 	keyEnd := 0
