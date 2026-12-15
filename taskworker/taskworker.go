@@ -989,6 +989,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.StDepositLateEntryPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.StMakeup,
+			work.StMakeupPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.StFinalizePoke,
 			work.StFinalizePokePost,
 		),
