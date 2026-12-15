@@ -256,7 +256,9 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, cimdMaxBodyBytes+1))
 	if err != nil {
-		return nil, err
+		// the document host broke off the body, as much the client's
+		// document failing as a refused connection above
+		return nil, fmt.Errorf("%w: %s", ErrInvalidClientMeta, err)
 	}
 	if cimdMaxBodyBytes < len(body) {
 		return nil, fmt.Errorf("%w: document too large", ErrInvalidClientMeta)
