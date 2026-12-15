@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/server"
 )
 
@@ -95,14 +97,16 @@ func TestProveContractRefusalBeforeAdmissionMatchesTheProvenRefusal(t *testing.T
 		}
 
 		before := redisExhaustionCounts()
+		skippedBefore := testutil.ToFloat64(redisContractReservationResults.WithLabelValues("recovery", "skipped"))
 		held := redisExhaustionHeld(ctx, ids)
 		err := ProveContractRefusalBeforeAdmission(ctx, clients.payerNetworkId, clients.payerId, 512)
 		if !errors.Is(err, ErrContractBalanceExhausted) || err.Error() != provenErr.Error() {
 			t.Fatal("the early proof's refusal differs from admission's", err, provenErr)
 		}
 		counts := redisExhaustionCountsSince(before)
-		if counts["exhaustion-proof proven"] != 1 || counts["recovery skipped"] != 1 {
-			t.Fatal("the early proof was not counted as a proven refusal without a page", counts)
+		skipped := testutil.ToFloat64(redisContractReservationResults.WithLabelValues("recovery", "skipped")) - skippedBefore
+		if counts["exhaustion-proof proven"] != 1 || skipped != 1 {
+			t.Fatal("the early proof was not counted as a proven refusal without a page", counts, skipped)
 		}
 		for _, name := range []string{"reserve-pending accepted", "release-pending accepted", "compensation completed"} {
 			if counts[name] != 0 {
