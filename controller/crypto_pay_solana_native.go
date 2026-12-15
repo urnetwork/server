@@ -131,8 +131,9 @@ type solanaParsedTransaction struct {
 		Signatures []string `json:"signatures"`
 		Message    struct {
 			AccountKeys []struct {
-				Pubkey string `json:"pubkey"`
-				Signer bool   `json:"signer"`
+				Pubkey   string `json:"pubkey"`
+				Signer   bool   `json:"signer"`
+				Writable bool   `json:"writable"`
 			} `json:"accountKeys"`
 			Instructions []solanaParsedInstruction `json:"instructions"`
 		} `json:"message"`
@@ -582,7 +583,12 @@ func solanaTransactionFromParsed(signature string, parsed *solanaParsedTransacti
 	keys := []string{}
 	for _, key := range parsed.Transaction.Message.AccountKeys {
 		keys = append(keys, key.Pubkey)
-		transaction.AccountData = append(transaction.AccountData, AccountData{Account: key.Pubkey})
+		// a signer or a writable key is never a Solana Pay reference
+		// (solanaTransactionRoleAccounts)
+		transaction.AccountData = append(transaction.AccountData, AccountData{
+			Account:          key.Pubkey,
+			signerOrWritable: key.Signer || key.Writable,
+		})
 	}
 	if 0 < len(keys) {
 		transaction.FeePayer = keys[0]
@@ -878,9 +884,9 @@ type solanaReconcileLookups struct {
 	clientSession *session.ClientSession
 }
 
-// The open intent one of references names, on the run's session.
-func (self *solanaReconcileLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
-	return model.SearchPaymentIntentsInConn(self.connOwner, references, self.clientSession)
+// The open intents references name, on the run's session.
+func (self *solanaReconcileLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	return model.SearchOpenPaymentIntentsInConn(self.connOwner, references, createdBy, self.clientSession)
 }
 
 // Whether the signature consumed an intent, on the run's session.
