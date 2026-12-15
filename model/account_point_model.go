@@ -176,6 +176,84 @@ func FetchAccountPoints(ctx context.Context, networkId server.Id) (accountPoints
 	return accountPoints
 }
 
+// Reads a page of the network's points: at most `limit` after `cursor` (the
+// empty cursor is the start), in the order of the index
+// account_point_network_id_event (network_id, event, create_time,
+// account_point_id), so a page reads its own rows and no others. The readers
+// sum the points, and no sum depends on their order. The next cursor is nil on
+// the last page. An invalid cursor is a 400.
+func FetchAccountPointsPage(
+	ctx context.Context,
+	networkId server.Id,
+	cursor string,
+	limit int,
+) (accountPoints []AccountPoint, nextCursor *string, returnErr error) {
+	afterCursor, err := decodeAccountPointsPageCursor(cursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	// non-nil, as FetchAccountPoints
+	accountPoints = []AccountPoint{}
+
+	afterFilter := ""
+	args := []any{networkId, limit + 1}
+	if afterCursor != nil {
+		afterFilter = ` AND ($3, $4, $5) < (event, create_time, account_point_id)`
+		args = append(args, afterCursor.event, afterCursor.createTime, afterCursor.accountPointId)
+	}
+
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT
+						account_point_id,
+						network_id,
+						event,
+						point_value,
+						account_payment_id,
+						payment_plan_id,
+						create_time
+				FROM
+						account_point
+				WHERE
+						network_id = $1`+afterFilter+`
+				ORDER BY event, create_time, account_point_id
+				LIMIT $2
+			`,
+			args...,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				accountPoint := AccountPoint{}
+				server.Raise(result.Scan(
+					&accountPoint.AccountPointId,
+					&accountPoint.NetworkId,
+					&accountPoint.Event,
+					&accountPoint.PointValue,
+					&accountPoint.AccountPaymentId,
+					&accountPoint.PaymentPlanId,
+					&accountPoint.CreateTime,
+				))
+				accountPoints = append(accountPoints, accountPoint)
+			}
+		})
+	})
+
+	// a row past the page says there is a next page
+	if limit < len(accountPoints) {
+		accountPoints = accountPoints[:limit]
+		last := accountPoints[limit-1]
+		encodedCursor := encodeAccountPointsPageCursor(&accountPointsPageCursor{
+			event:          last.Event,
+			createTime:     last.CreateTime,
+			accountPointId: last.AccountPointId,
+		})
+		nextCursor = &encodedCursor
+	}
+	return accountPoints, nextCursor, nil
+}
+
 type AccountPointReport struct {
 	NetworkId          server.Id  `json:"network_id"`
 	PaymentId          server.Id  `json:"payment_id"`

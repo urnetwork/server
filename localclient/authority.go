@@ -465,8 +465,9 @@ func (self *Authority) requestPath(requestUrl string) (string, error) {
 }
 
 // The path and, for a key history read only, whether it asks for registration
-// v2 (connect ClientKeyHistoryRegistrationV2Query, "registration=v2"). Any
-// other query is refused, as before.
+// v2 (connect ClientKeyHistoryRegistrationV2Query, "registration=v2"). A
+// devices list read may carry its page or one-device query
+// (networkClientsListQuery). Any other query is refused, as before.
 func (self *Authority) requestPathQuery(requestUrl string) (path string, registrationV2 bool, resultErr error) {
 	if !strings.HasPrefix(requestUrl, self.apiUrl+"/") {
 		return "", false, errors.New("local API request escaped its origin")
@@ -480,11 +481,46 @@ func (self *Authority) requestPathQuery(requestUrl string) (path string, registr
 		return path, false, nil
 	}
 	path = strings.TrimSuffix(path, "?"+u.RawQuery)
+	if path == "/network/clients" {
+		if _, ok := networkClientsListQuery(u.RawQuery); ok {
+			return path, false, nil
+		}
+		return "", false, errors.New("local API request URL is invalid")
+	}
 	query := controller.ClientKeyHistoryRegistrationParameter + "=" + controller.ClientKeyHistoryRegistrationV2
 	if !strings.HasPrefix(path, "/key/") || !strings.HasSuffix(path, "/history") || u.RawQuery != query {
 		return "", false, errors.New("local API request URL is invalid")
 	}
 	return path, true, nil
+}
+
+// Reads a devices list read's query (`?` and after): its `client_id`,
+// `limit` and `cursor`, each at most once, and no other parameter. Nil when
+// the read has none of them, or only empty ones: the whole list.
+func networkClientsListQuery(rawQuery string) (*model.ListNetworkClientsArgs, bool) {
+	query, err := url.ParseQuery(strings.TrimPrefix(rawQuery, "?"))
+	if err != nil {
+		return nil, false
+	}
+	for key, values := range query {
+		switch key {
+		case "client_id", "cursor", "limit":
+		default:
+			return nil, false
+		}
+		if len(values) != 1 {
+			return nil, false
+		}
+	}
+	listNetworkClients := &model.ListNetworkClientsArgs{
+		ClientId: query.Get("client_id"),
+		Cursor:   query.Get("cursor"),
+		Limit:    query.Get("limit"),
+	}
+	if listNetworkClients.ClientId == "" && listNetworkClients.Cursor == "" && listNetworkClients.Limit == "" {
+		return nil, true
+	}
+	return listNetworkClients, true
 }
 
 // Only owned control operations are dispatched. Unsupported calls fail closed
@@ -527,7 +563,14 @@ func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byt
 		case "/network/provider-locations":
 			result, err = model.GetProviderLocations(s)
 		case "/network/clients":
-			result, err = model.GetNetworkClients(s)
+			// the sdk reads the devices a page or one device at a time, as
+			// GET /network/clients serves them (handlers.NetworkClients)
+			listNetworkClients, _ := networkClientsListQuery(strings.TrimPrefix(requestUrl, self.apiUrl+path))
+			if listNetworkClients == nil {
+				result, err = model.GetNetworkClients(s)
+			} else {
+				result, err = model.ListNetworkClients(listNetworkClients, s)
+			}
 		case "/network/peers":
 			result, err = model.GetNetworkPeersForSession(s)
 		default:
