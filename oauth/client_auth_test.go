@@ -21,7 +21,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-const testZapierRedirectUri = "https://zapier.com/dashboard/auth/oauth/return/App252875CLIAPI/"
+const testZapierRedirectUri = "https://automation.example/dashboard/auth/oauth/return/App000000CLIAPI/"
 
 type testTokenRequest struct {
 	form        url.Values
