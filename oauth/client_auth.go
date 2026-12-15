@@ -127,9 +127,16 @@ func AuthenticateClient(ctx context.Context, r *http.Request) (*AuthenticatedCli
 }
 
 // Answers a failed client authentication, per rfc 6749 5.2: 401 with a Basic
-// challenge when the client tried basic, otherwise 400. An error that is not
-// ErrInvalidClient is a server fault, answered 500.
+// challenge when the client tried basic, otherwise 400. A metadata fetch over
+// the caller's limit is 429. Any other error is a server fault, answered 500.
 func writeClientAuthError(w http.ResponseWriter, authErr error, usedBasic bool) {
+	// the client's metadata document is not fetched for this caller now
+	// (rate_limit.go): neither the client's mistake nor a server fault
+	if errors.Is(authErr, ErrCimdFetchLimited) {
+		w.Header().Set("Retry-After", cimdFetchRetryAfterSeconds())
+		writeOauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many client lookups. Try again later.")
+		return
+	}
 	if !errors.Is(authErr, ErrInvalidClient) {
 		writeOauthError(w, http.StatusInternalServerError, "server_error", "Please try again.")
 		return
