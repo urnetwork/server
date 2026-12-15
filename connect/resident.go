@@ -648,11 +648,30 @@ type ExchangeSettings struct {
 	EnableDrainExcuse       bool
 	EnableDrainCoordination bool
 	// ttl for the drain excuse markers; bounds a stale marker to one excuse
-	// window. Must cover redial + announce delay + the first sync (~2-3 min)
+	// window. Must cover redial + announce delay + the first sync (~2-3 min).
+	// A drain's own markers live longer when its pacing needs it
+	// (drainPacingFor)
 	DrainExcuseTtl time.Duration
-	// the window over which migrate times are jittered across the drained
-	// clients; the straggler sweep starts after the window
+	// how long a drained client's excuse outlives the drain's last scheduled
+	// migration or eviction: its redial, the announce delay and the first
+	// sync (~2-3 min)
+	DrainExcuseRedialTimeout time.Duration
+	// the shortest window over which migrate times are jittered across the
+	// drained clients; the straggler sweep starts after the window
 	DrainMigrateWindow time.Duration
+	// the most migrations a second a draining process schedules on average.
+	// A process with more residents than DrainMigrateWindow holds at this
+	// rate jitters them over a longer window, up to DrainMigrateMaxWindow.
+	// Each migration is a reconnect elsewhere, whose admission and contracts
+	// write to the database: on 2026-12-15 one block's clients migrating
+	// within two minutes held the api's p95 at 5 s for about three minutes
+	DrainMigratePerSecond int
+	// the longest window over which migrate times are jittered. A client
+	// waits at most five minutes for a scheduled migration (connect
+	// MigrateMaxScheduleDelay, in the multi-client and the provider paths),
+	// counted from the frame's arrival. This stays under that, with room for
+	// the broadcast and clock skew, so no client cuts its wait short
+	DrainMigrateMaxWindow time.Duration
 	// bound on enqueueing one migrate frame during the broadcast, so a
 	// wedged client cannot stall the drain
 	DrainMigrateSendTimeout time.Duration
@@ -667,6 +686,9 @@ type ExchangeSettings struct {
 	// target duration for the straggler sweep; the per-resident pace adapts
 	// to the remaining count within this budget, capped by `DrainOneTimeout`
 	DrainStragglerSweepTimeout time.Duration
+	// Replaces the Redis write of a drain excuse marker (markClientDrained)
+	// in tests. Nil in production.
+	drainExcuseWriteForTest func(clientId server.Id, residentId server.Id, ttl time.Duration)
 
 	IngressSecurityPolicyGenerator func(*connect.SecurityPolicyStatsCollector) connect.SecurityPolicy
 	EgressSecurityPolicyGenerator  func(*connect.SecurityPolicyStatsCollector) connect.SecurityPolicy
@@ -799,11 +821,14 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		EnableDrainExcuse:            true,
 		EnableDrainCoordination:      true,
 		DrainExcuseTtl:               5 * time.Minute,
+		DrainExcuseRedialTimeout:     3 * time.Minute,
 		DrainMigrateWindow:           2 * time.Minute,
+		DrainMigratePerSecond:        40,
+		DrainMigrateMaxWindow:        4*time.Minute + 30*time.Second,
 		DrainMigrateSendTimeout:      1 * time.Second,
 		DrainMigrateFanout:           64,
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
-		DrainStragglerSweepTimeout:   60 * time.Second,
+		DrainStragglerSweepTimeout:   2 * time.Minute,
 
 		ContractManagerCheckTimeout: 5 * time.Second,
 
@@ -961,6 +986,9 @@ type Exchange struct {
 	// evicted clients land on a sibling service instead of bouncing on this
 	// one (CONNECTDRAIN2.md §3.3)
 	draining atomic.Bool
+	// the ttl of this drain's excuse markers, set before the drain writes
+	// them (drainPacingFor); zero before a drain, which writes DrainExcuseTtl
+	drainExcuseTtl atomic.Int64
 
 	stateLock sync.Mutex
 	// client id -> resident
@@ -2371,13 +2399,68 @@ func (self *Exchange) markClientDrained(clientId server.Id, residentId server.Id
 	self.stateLock.Unlock()
 
 	if self.settings.EnableDrainExcuse {
-		model.SetDrainExcuse(
-			self.ctx,
-			clientId,
-			residentId,
-			self.settings.DrainExcuseTtl,
-		)
+		ttl := self.settings.DrainExcuseTtl
+		if drainTtl := time.Duration(self.drainExcuseTtl.Load()); 0 < drainTtl {
+			ttl = drainTtl
+		}
+		if write := self.settings.drainExcuseWriteForTest; write != nil {
+			write(clientId, residentId, ttl)
+		} else {
+			model.SetDrainExcuse(
+				self.ctx,
+				clientId,
+				residentId,
+				ttl,
+			)
+		}
 		drainExcusesWrittenCounter.Inc()
+	}
+}
+
+// The pace of a drain of residentCount residents: the window its migrate times
+// are jittered over, and the ttl of its excuse markers.
+//
+// The window is DrainMigrateWindow, or as long as DrainMigratePerSecond needs
+// for the residents, up to DrainMigrateMaxWindow, so a large process's clients
+// reconnect at a bounded rate rather than all within the shortest window.
+// Each reconnect lands its admission and contracts on the database; on
+// 2026-12-15 a block of about 65k clients migrating within two minutes held
+// the api's p95 at 5 s for about three minutes.
+//
+// The excuses are written before the broadcast, so they must outlive the
+// drain's last eviction by the redial, the announce and the first sync
+// (DrainExcuseRedialTimeout); otherwise a client migrated late in a long
+// window, or swept at the end, reconnects unexcused. The last eviction comes
+// after the migrate window, the last drain move's deadline
+// (MoveCompulsoryTimeout past its migrate time) and the straggler sweep.
+func (self *Exchange) drainPacingFor(residentCount int) (migrateWindow time.Duration, excuseTtl time.Duration) {
+	migrateWindow = self.settings.DrainMigrateWindow
+	if perSecond := self.settings.DrainMigratePerSecond; 0 < perSecond && 0 < residentCount {
+		paced := time.Duration(residentCount) * time.Second / time.Duration(perSecond)
+		if migrateWindow < paced {
+			migrateWindow = max(min(paced, self.settings.DrainMigrateMaxWindow), self.settings.DrainMigrateWindow)
+		}
+	}
+	lastEviction := migrateWindow + max(self.settings.MoveCompulsoryTimeout, 0) + self.settings.DrainStragglerSweepTimeout
+	excuseTtl = max(
+		self.settings.DrainExcuseTtl,
+		lastEviction+self.settings.DrainExcuseRedialTimeout,
+	)
+	return
+}
+
+// Marks and excuses every client a drain starts with, before the broadcast,
+// with excuses that outlive the drain's own pace (drainPacingFor): its
+// migrate window, which broadcastResidentMigrates sets for the same
+// residents, and its straggler sweep.
+func (self *Exchange) markDrainStart(residents []*Resident, connectionOnlyClientIds []server.Id) {
+	_, excuseTtl := self.drainPacingFor(len(residents))
+	self.drainExcuseTtl.Store(int64(excuseTtl))
+	for _, resident := range residents {
+		self.markDrained(resident)
+	}
+	for _, clientId := range connectionOnlyClientIds {
+		self.markClientDrained(clientId, server.Id{})
 	}
 }
 
@@ -2418,7 +2501,8 @@ func (self *Exchange) sendResidentMigrate(
 }
 
 // broadcastResidentMigrates sends one migrate (or move) per resident with
-// migrate times jittered across `DrainMigrateWindow`. Bounded fanout and an
+// migrate times jittered across the drain's migrate window (drainPacingFor:
+// `DrainMigrateWindow`, longer for many residents). Bounded fanout and an
 // aggregate broadcast deadline prevent a large number of wedged send queues
 // from serially consuming the migration window; residents that cannot be
 // attempted inside the budget fall through to the straggler sweep. send
@@ -2431,7 +2515,8 @@ func (self *Exchange) broadcastResidentMigrates(
 	send func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool,
 ) (int, map[server.Id]struct{}, time.Time) {
 	startTime := time.Now()
-	migrateEndTime := startTime.Add(self.settings.DrainMigrateWindow)
+	migrateWindow, _ := self.drainPacingFor(len(residents))
+	migrateEndTime := startTime.Add(migrateWindow)
 	if drainEndTime.Before(migrateEndTime) {
 		migrateEndTime = drainEndTime
 	}
@@ -2580,8 +2665,11 @@ func (self *Exchange) drainClientCountLocked() int {
 //     exchange handshake for a resident that is not here is refused at once
 //  2. mark and excuse every current resident up front, so the reconnect is
 //     excused no matter when the client redials
-//  3. broadcast migrate frames with jittered migrate times and wait for
-//     clients to move themselves (make-before-break, when coordination is on).
+//  3. broadcast migrate frames with migrate times jittered over a window
+//     long enough for the residents at `DrainMigratePerSecond`, between
+//     `DrainMigrateWindow` and `DrainMigrateMaxWindow` (drainPacingFor), and
+//     wait for clients to move themselves (make-before-break, when
+//     coordination is on).
 //     With drain moves on (EnableMove, EnableDrainMoves and the move control)
 //     the frames are compulsory moves to this host with intents, and the wait
 //     enforces each move's deadline (MOVE.md §5.6)
@@ -2618,12 +2706,7 @@ func (self *Exchange) drainFor(timeout time.Duration) {
 		}
 		return residents, connectionOnlyClientIds
 	}()
-	for _, resident := range residents {
-		self.markDrained(resident)
-	}
-	for _, clientId := range connectionOnlyClientIds {
-		self.markClientDrained(clientId, server.Id{})
-	}
+	self.markDrainStart(residents, connectionOnlyClientIds)
 
 	if self.settings.EnableDrainCoordination {
 		if self.drainMovesEnabled() {

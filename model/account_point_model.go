@@ -27,8 +27,10 @@ type AccountPoint struct {
 	PointValue       NanoPoints `json:"point_value"`
 	PaymentPlanId    *server.Id `json:"payment_plan_id,omitempty"`
 	AccountPaymentId *server.Id `json:"account_payment_id,omitempty"`
-	LinkedNetworkId  *server.Id `json:"linked_network_id,omitempty"`
-	CreateTime       time.Time  `json:"create_time"`
+	// no linked network: the row a referral earns names the other network of
+	// the referral, whose id is not the reader's to learn. The column stays for
+	// the payout plan and operators
+	CreateTime time.Time `json:"create_time"`
 }
 
 type ApplyAccountPointsArgs struct {
@@ -145,7 +147,6 @@ func FetchAccountPoints(ctx context.Context, networkId server.Id) (accountPoints
 						point_value,
 						account_payment_id,
 						payment_plan_id,
-						linked_network_id,
 						create_time
 				FROM
 						account_point
@@ -165,7 +166,6 @@ func FetchAccountPoints(ctx context.Context, networkId server.Id) (accountPoints
 					&accountPoint.PointValue,
 					&accountPoint.AccountPaymentId,
 					&accountPoint.PaymentPlanId,
-					&accountPoint.LinkedNetworkId,
 					&accountPoint.CreateTime,
 				))
 				accountPoints = append(accountPoints, accountPoint)

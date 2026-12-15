@@ -68,6 +68,41 @@ func TestReservedClientNames(t *testing.T) {
 	}
 }
 
+// A name that is one of URnetwork's hosts reads as URnetwork's own as much as
+// the name does. The rule read "www" in "www.urnetwork.com" as the client's
+// own first word and URnetwork as a mention after it, so a client registered
+// dynamically or by a client id metadata document under that name. A url's
+// scheme, "www", and any host whose name below its top level is UR,
+// URnetwork or BringYour are refused, in every spelling the rule folds.
+func TestReservedClientNamesInDomainForm(t *testing.T) {
+	for _, name := range []string{
+		// the 2026-12-15 name
+		"www.urnetwork.com",
+		"WWW.URNETWORK.COM",
+		"www urnetwork",
+		"https://www.urnetwork.com",
+		"https://ur.io",
+		"http://ur.io/",
+		"https://ur.io/oauth",
+		"http://bringyour.com",
+		"https://www.bringyour.com",
+		"api.ur.io",
+		"mcp.bringyour.com",
+		"mcp.ur.io.client.example",
+		"auth.urnetwork.com",
+		"MCP.BringYour.com",
+		// lookalike letters, fullwidth dots and the ideographic full stop
+		"mcp.bringyоur.com",
+		"api．ur．io",
+		"api。ur。io",
+		"www.urnetvvork.com",
+	} {
+		if !reservedClientName(name) {
+			t.Errorf("%q (%+q) is not reserved", name, name)
+		}
+	}
+}
+
 // Names that only mention URnetwork after their own, as clients name the
 // server they connect to, and names that merely share letters, stay allowed:
 // a legitimate third party is labeled on the consent page, not refused.
@@ -99,6 +134,15 @@ func TestUnreservedClientNames(t *testing.T) {
 		"Official App",
 		"Network Monitor",
 		"クロード",
+		// a client that names the server by its host, after its own name
+		"Claude Code (mcp.bringyour.com)",
+		"Claude Code (ur.io)",
+		// hosts that only share letters
+		"client.example",
+		"www.client.example",
+		"https://urban.example",
+		"mcp.ursa.example",
+		"turnetwork.example",
 	} {
 		if reservedClientName(name) {
 			t.Errorf("%q is reserved", name)

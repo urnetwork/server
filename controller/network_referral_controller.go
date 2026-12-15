@@ -88,8 +88,15 @@ type GetNetworkReferralError struct {
 	Message string `json:"message"`
 }
 
+// The network that referred the caller's network, as the caller's account
+// shows it: its name only. Its id is another network's and is never answered:
+// a referral code is shared widely, and any network may link to it.
+type ReferringNetwork struct {
+	Name string `json:"name"`
+}
+
 type GetNetworkReferralResult struct {
-	Network *model.ReferralNetwork   `json:"network,omitempty"`
+	Network *ReferringNetwork        `json:"network,omitempty"`
 	Error   *GetNetworkReferralError `json:"error,omitempty"`
 }
 
@@ -108,7 +115,9 @@ func GetReferralNetwork(
 	}
 
 	return &GetNetworkReferralResult{
-		Network: referralNetwork,
+		Network: &ReferringNetwork{
+			Name: referralNetwork.Name,
+		},
 	}, nil
 }
 

@@ -191,6 +191,9 @@ func TestSolanaReconcileReferenceLegRecordsOnboarding(t *testing.T) {
 			func() int64 { return 2531 },
 		)
 		connect.AssertEqual(t, err, nil)
+		// quoted before the payment was sent: a reference resolves only to an
+		// intent made by then
+		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET created_at = $2 WHERE payment_reference = $1`, reference, test.now.Add(-30*time.Minute))
 		signature := test.recordNamed("offer", reference, model.SolanaUsdToMicro(amountUsd))
 
 		result := test.reconcile(false)
