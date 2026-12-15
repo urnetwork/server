@@ -513,7 +513,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `GET /network/embed` | `handlers.NetworkEmbedGet` → `model.GetNetworkEmbedStatus` | WrapRequireAuth | model refuses | Network only | none (ur.io /app reads it with the root token) | **FIXED** at the router (403); the model already refused |
 | `POST /services/contact-sales` | `handlers.ServicesContactSales` → `model.ServicesContactSales` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /preferences/set-preferences` | `handlers.AccountPreferencesSet` → `controller.AccountPreferencesSet` | WrapWithInputRequireAuth | yes | App admin | apple AccountPreferencesViewModel.swift:144 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `GET /preferences` | `handlers.AccountPreferencesGet` → `controller.AccountPreferencesGet` | WrapRequireAuth | yes | Client | apple | unchanged |
+| `GET /preferences` | `handlers.AccountPreferencesGet` → `controller.AccountPreferencesGet` | WrapRequireAuth | yes | Client | apple | served; an Embed network's client token reads no product-updates address (`email`, `confirmed`, `confirm_sent_at` left out; owner decision 2026-12-15, `TestPreferencesOmitsTheEmailForAnEmbedNetworksClientToken`) |
 | `POST /feedback/send-feedback` | `handlers.FeedbackSend` → `model.FeedbackSend` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /pay/stripe` | `handlers.StripeWebhook` → `controller.VerifyStripeBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /pay/coinbase` | `handlers.CoinbaseWebhook` → `controller.VerifyCoinbaseBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
