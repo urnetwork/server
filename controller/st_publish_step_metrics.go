@@ -488,14 +488,18 @@ func init() {
 }
 
 // StPublishStepMetrics reports the epoch steps on a sync turn's chain clock, at
-// most every stPublishStepReportInterval in this process. It never stops the
-// turn: a report that fails is logged at Error and leaves the last one.
+// most every stPublishStepReportInterval in this process, and the close
+// horizons at most every stCloseHorizonReportInterval. It never stops the turn:
+// a report that fails is logged at Error and leaves the last one.
 func StPublishStepMetrics(ctx context.Context, state *StEpochState) {
 	cfg := stConfig()
 	if cfg == nil || !cfg.Enabled || state == nil {
 		return
 	}
 	now := server.NowUtc()
+	// The standing authorities the close depends on, on their own interval
+	// (st_close_horizon_metrics.go).
+	stCloseHorizonMetrics(ctx, cfg, state, now)
 	if !stPublishStepReports.begin(now) {
 		return
 	}
