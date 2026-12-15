@@ -530,6 +530,10 @@ type DeviceShareStatusError struct {
 	Message string `json:"message"`
 }
 
+// The share's source network polls it to learn which network added its device
+// before it confirms the share (DeviceConfirmShare). Only the source is
+// answered: the answer names the guest network, so any other network, the
+// guest included, is answered as for an unknown code.
 func DeviceShareStatus(
 	shareStatus *DeviceShareStatusArgs,
 	clientSession *session.ClientSession,
@@ -548,9 +552,12 @@ func DeviceShareStatus(
                     device_association_code.device_association_id = device_share.device_association_id AND
                     device_association_code.code = $1 AND
                     device_association_code.code_type = $2
+                WHERE
+                    device_share.source_network_id = $3
             `,
 			shareStatus.ShareCode,
 			CodeTypeShare,
+			clientSession.ByJwt.NetworkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {

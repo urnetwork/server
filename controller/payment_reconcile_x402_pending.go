@@ -64,6 +64,10 @@ const x402SettlementPendingLeg = "settlement_pending"
 // The reason of the support record of a settlement the chain never showed.
 const x402SettlementUnconfirmedReason = "settlement_unconfirmed"
 
+// The reason of the support record of a settlement another network was
+// granted already (x402SettleTransactionUseInTx).
+const x402ReconcileGrantedElsewhereReason = "granted_to_another_network"
+
 // The reason of a settlement_failed event.
 const x402SettlementFailedOnChainReason = "failed_on_chain"
 
@@ -180,6 +184,10 @@ func reconcileX402SettlementPendingEvent(
 		switch {
 		case errors.Is(err, model.ErrPaymentNetworkNotFound):
 			run.recordCreditUnfulfillable(store, transaction, "destination_deleted")
+			return true
+		case errors.Is(err, errX402SettleTransactionUsed):
+			// granted to another network already: one payment buys once
+			run.recordCreditUnfulfillable(store, transaction, x402ReconcileGrantedElsewhereReason)
 			return true
 		case err != nil:
 			errorDetails := details()

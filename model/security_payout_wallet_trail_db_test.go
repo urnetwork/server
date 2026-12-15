@@ -30,9 +30,12 @@ const payoutWalletTrailTestUserAgent = "synthetic-trail-agent/1.0"
 
 type payoutWalletTrailTestRecord struct {
 	Changes []struct {
-		Destination string `json:"destination"`
-		NewWallet   string `json:"new_wallet"`
-		Credential  string `json:"credential"`
+		Destination    string `json:"destination"`
+		PreviousWallet string `json:"previous_wallet"`
+		NewWallet      string `json:"new_wallet"`
+		PreviousUnread bool   `json:"previous_unread"`
+		NewUnread      bool   `json:"new_unread"`
+		Credential     string `json:"credential"`
 	} `json:"changes"`
 	Actor *struct {
 		Credential   string     `json:"credential"`
@@ -370,6 +373,136 @@ func TestPayoutWalletChangeFailsWithoutItsTrail(t *testing.T) {
 		}
 		if notices := allTestSecurityNotices(ctx, network.networkId); notices != 0 {
 			t.Fatalf("the failed change owed %d notices", notices)
+		}
+	})
+}
+
+// A fault that fails the nth read of the notice's wallets in a change, counting
+// from 1 (a watch's read before the change, then the read after it): the read
+// runs, and its savepoint is then rolled back as a failed read's is.
+func payoutWalletTrailTestFailedRead(ctx context.Context, notice string, n int) context.Context {
+	reads := 0
+	return context.WithValue(ctx, securityNoticeFaultKey{}, func(faultNotice string, result string) {
+		// a read owes nothing; the notice's owe returns its result
+		if faultNotice != notice || result != "" {
+			return
+		}
+		reads += 1
+		if reads == n {
+			panic(errors.New("synthetic wallet read failure"))
+		}
+	})
+}
+
+// The USDC payout wallet removed while the watch's read before the removal
+// fails: the removal goes on and owes no notice (owner decision 2026-10-29),
+// and the trail still records it, the wallet before unread. Before, an
+// unwatched change skipped its trail record along with its notice, so the
+// removal kept nothing of who made it.
+func TestPayoutWalletChangeTrailRecordsAnUnwatchedPayoutWalletRemoval(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, _, clientSession := authParityAccount(t, ctx, "trail-unwatched")
+		networkId := clientSession.ByJwt.NetworkId
+		walletId := CreateAccountWalletExternal(clientSession, &CreateAccountWalletExternalArgs{
+			NetworkId: networkId, Blockchain: SOL.String(), WalletAddress: testSolanaAddress(t), DefaultTokenType: "USDC",
+		})
+		if walletId == nil {
+			t.Fatal("the wallet was not created")
+		}
+		testingSelectPayoutWallet(ctx, networkId, *walletId)
+
+		request := payoutWalletTrailTestRequest(t, clientSession.ByJwt, false)
+		request.Ctx = payoutWalletTrailTestFailedRead(request.Ctx, SecurityNoticePayoutWallet, 1)
+		if removed := RemoveWallet(*walletId, request); !removed.Success {
+			t.Fatalf("remove the payout wallet: %+v", removed)
+		}
+		if payoutWalletId := GetPayoutWalletId(ctx, networkId); payoutWalletId != nil {
+			t.Fatalf("the payout wallet is %v, want none", payoutWalletId)
+		}
+		requireNoTestNotice(t, ctx, networkId, "an unwatched payout wallet removal")
+
+		records := payoutWalletTrailTestRecords(t, ctx, networkId)
+		if len(records) != 1 || len(records[0].Changes) != 1 {
+			t.Fatalf("%d trail records of the unwatched removal, want one with one change", len(records))
+		}
+		change := records[0].Changes[0]
+		if change.Destination != SecurityWalletDestinationUsdc || !change.PreviousUnread || change.PreviousWallet != "" || change.NewUnread || change.NewWallet != "" {
+			t.Fatalf("the unwatched removal's change %+v", change)
+		}
+		if actor := records[0].Actor; actor == nil || actor.Credential != "sign_in" || actor.UserId == nil {
+			t.Fatalf("the unwatched removal's actor %+v", actor)
+		}
+	})
+}
+
+// The subnet claim wallet set while the watch's read before the set fails: the
+// set goes on and owes no notice, and the trail still records it, with the
+// wallet after the set. Before, the set kept no trail record.
+func TestPayoutWalletChangeTrailRecordsAnUnwatchedSubnetWalletSet(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		network := newPayoutWalletTrailTestNetwork(t, ctx)
+		request := payoutWalletTrailTestRequest(t, network.signIn(t, ctx, "password"), false)
+		_, coldkey, pubkey := testBittensorKey(t, 244)
+
+		SetStWalletOriginal(payoutWalletTrailTestFailedRead(request.Ctx, SecurityNoticeSubnetWallet, 1), network.networkId, nil, coldkey, pubkey, nil, nil)
+		if wallet := GetStWallet(ctx, network.networkId); wallet == nil || wallet.ColdkeySs58 != coldkey {
+			t.Fatalf("the subnet wallet is %+v after an unwatched set, want the one set", wallet)
+		}
+		if notices := allTestSecurityNotices(ctx, network.networkId); notices != 0 {
+			t.Fatalf("an unwatched set owed %d notices", notices)
+		}
+
+		records := payoutWalletTrailTestRecords(t, ctx, network.networkId)
+		if len(records) != 1 || len(records[0].Changes) != 1 {
+			t.Fatalf("%d trail records of the unwatched set, want one with one change", len(records))
+		}
+		change := records[0].Changes[0]
+		if change.Destination != SecurityWalletDestinationSubnetNetwork || !change.PreviousUnread || change.NewUnread || change.NewWallet != testMasked(coldkey) {
+			t.Fatalf("the unwatched set's change %+v", change)
+		}
+		if actor := records[0].Actor; actor == nil || actor.SessionKind != "password" {
+			t.Fatalf("the unwatched set's actor %+v", actor)
+		}
+	})
+}
+
+// A watched set whose read after the set fails owes no notice (what changed is
+// not known), and the trail records the set with the wallet before it and the
+// wallet after unread. Before, a failed read after the change, under the
+// notice's savepoint, left the trail no changes to record.
+func TestPayoutWalletChangeTrailRecordsAChangeWhoseReadAfterFailed(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		network := newPayoutWalletTrailTestNetwork(t, ctx)
+		request := payoutWalletTrailTestRequest(t, network.signIn(t, ctx, "password"), false)
+		_, coldkeyX, pubkeyX := testBittensorKey(t, 245)
+		_, coldkeyY, pubkeyY := testBittensorKey(t, 246)
+		SetStWalletOriginal(request.Ctx, network.networkId, nil, coldkeyX, pubkeyX, nil, nil)
+		noticesBefore := allTestSecurityNotices(ctx, network.networkId)
+
+		SetStWalletOriginal(payoutWalletTrailTestFailedRead(request.Ctx, SecurityNoticeSubnetWallet, 2), network.networkId, nil, coldkeyY, pubkeyY, nil, nil)
+		if wallet := GetStWallet(ctx, network.networkId); wallet == nil || wallet.ColdkeySs58 != coldkeyY {
+			t.Fatalf("the subnet wallet is %+v, want the one set", wallet)
+		}
+		if notices := allTestSecurityNotices(ctx, network.networkId); notices != noticesBefore {
+			t.Fatalf("a set whose read after failed owed %d more notices", notices-noticesBefore)
+		}
+
+		records := payoutWalletTrailTestRecords(t, ctx, network.networkId)
+		if len(records) != 2 || len(records[1].Changes) != 1 {
+			t.Fatalf("%d trail records, want the first set's and this one's", len(records))
+		}
+		change := records[1].Changes[0]
+		if change.Destination != SecurityWalletDestinationSubnetNetwork || change.PreviousUnread || change.PreviousWallet != testMasked(coldkeyX) || !change.NewUnread || change.NewWallet != "" {
+			t.Fatalf("the change whose read after failed %+v", change)
 		}
 	})
 }
