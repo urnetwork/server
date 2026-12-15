@@ -59,7 +59,9 @@ func TestSessionRolloutPanelsChartFailOpenLimitAndFrees(t *testing.T) {
 		{"credentials accepted unchecked / s by service, path and credential", "ops", [][2]string{
 			{`sum by (service, path, credential) (rate(` + unchecked + `[$__rate_interval]))`, "unchecked {{service}} {{path}} {{credential}}"},
 			{`sum by (service) (rate(urnetwork_redis_pool_timeouts_total{env="$env"}[$__rate_interval]))`, "redis pool timeouts {{service}}"},
-		}, []string{"decision 3", "REVOKE-FINAL.md §15", "never answers 503", "revoked during the failure", "cancelled", "Redis pool timeouts", "dial failures"}},
+			{`sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_refused_total{env="$env"}[$__rate_interval]))`, "refused from memory {{service}} {{path}} {{credential}}"},
+			{`sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_capped_total{env="$env"}[$__rate_interval]))`, "capped 503 {{service}} {{path}} {{credential}}"},
+		}, []string{"decision 3", "REVOKE-FINAL.md §15", "never answers 503", "revoked during the failure", "cancelled", "refused from memory", "ten minutes", "fifteen minutes", "RevocationUncheckedCap", "4002", "capped 503", "Redis pool timeouts", "dial failures"}},
 		{"unchecked share of tagged credential checks by service", "percentunit", [][2]string{
 			{`sum by (service) (rate(` + unchecked + `[5m])) / (sum by (service) (rate(urnetwork_jwt_state_record_checks_total{env="$env"}[5m])) or sum by (service) (rate(` + unchecked + `[5m])))`, "{{service}}"},
 		}, []string{"session-auth.yml", "SessionChecksUnchecked", "5% held for 10 minutes", "at least 1", "SessionChecksUncheckedSevere", "25% held for 5 minutes", "at least 10", "record_unavailable", "reads 100%"}},

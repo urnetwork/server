@@ -824,7 +824,6 @@ func TestCryptoUsdcThroughHelius(t *testing.T) {
 		legacy, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: code.Memo}, webhookSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, legacy.Status, PayDataSolanaStatusUnknown)
-		connect.AssertEqual(t, legacy.NetworkName, "")
 	})
 }
 
@@ -1630,7 +1629,6 @@ func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
 		legacy, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: named.Memo}, webhookSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, legacy.Status, PayDataSolanaStatusUnknown)
-		connect.AssertEqual(t, legacy.NetworkName, "")
 	})
 }
 

@@ -62,13 +62,14 @@ type PayDataCheckoutArgs struct {
 	Email string `json:"email,omitempty"`
 }
 
+// The checkout names no network id: anyone may start one for any network
+// name, and the id of the network a name resolves to is not theirs to learn.
+// The webhook reads the resolved network from the checkout's metadata.
 type PayDataCheckoutResult struct {
 	// the hosted checkout url to send the customer to
-	Url      string `json:"url,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	// the resolved network when a network name was given
-	NetworkId *server.Id            `json:"network_id,omitempty"`
-	Error     *PayDataCheckoutError `json:"error,omitempty"`
+	Url      string                `json:"url,omitempty"`
+	Provider string                `json:"provider,omitempty"`
+	Error    *PayDataCheckoutError `json:"error,omitempty"`
 }
 
 type PayDataCheckoutError struct {
@@ -245,9 +246,8 @@ func PayDataCheckout(
 	)
 
 	return &PayDataCheckoutResult{
-		Url:       checkoutUrl,
-		Provider:  provider,
-		NetworkId: target.NetworkId,
+		Url:      checkoutUrl,
+		Provider: provider,
 	}, nil
 }
 
