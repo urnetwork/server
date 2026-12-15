@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -1360,30 +1361,121 @@ func providerHardExclusionsMembers(clientId server.Id) (member string, checkedMe
 	return checkedMember[len(checkedPrefix):], checkedMember
 }
 
-// Replace exclusions, checked identities and their expiry in one transaction.
+// The hard exclusions are also published sharded by client id
+// (provider_set_shards.go), so readers spread over the cluster and keep a
+// per-process copy (provider_set_snapshot.go) instead of reading the one
+// {provider_hard_exclusions} slot for every page of every find request.
+// Every shard holds the cohort ready member and the checked and excluded
+// members of its clients; a shard without a ready member holds no
+// publication.
+//
+// Rollout: this build writes both layouts, and reads a shard's clients from
+// the single key while that shard holds no publication (a publisher of an
+// older build, or none yet). Builds before it read only the single key. Once
+// every reader runs a build that reads the shards, a later build stops
+// writing the single key, which its ttl then removes; a shard without a
+// publication then reads through to the database, as a missing single key
+// does today.
+const providerHardExclusionsShardCount = 16
+
+var providerHardExclusionsShardKeys = providerSetShardKeys("provider_hard_exclusions", providerHardExclusionsShardCount)
+
+// The flags of a client in a hard-exclusion shard.
+const (
+	providerHardExclusionsFlagExcluded uint8 = 1 << iota
+	providerHardExclusionsFlagChecked
+)
+
+// A member as a shard holds it: a ready member, a checked id or an excluded
+// id. Other members, which a newer publisher may add, are skipped.
+func parseProviderHardExclusionsMember(member string) (providerSetMember, bool) {
+	switch member {
+	case providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember:
+		return providerSetMember{marker: member}, true
+	}
+	flag := providerHardExclusionsFlagExcluded
+	if idString, ok := strings.CutPrefix(member, "checked:"); ok {
+		member = idString
+		flag = providerHardExclusionsFlagChecked
+	}
+	clientId, err := server.ParseId(member)
+	if err != nil {
+		return providerSetMember{}, false
+	}
+	return providerSetMember{clientId: clientId, flag: flag}, true
+}
+
+// This process's copy of the sharded hard exclusions.
+var providerHardExclusionsSnapshot = newProviderSetSnapshot(
+	"hard_exclusions",
+	defaultProviderSetSnapshotSettings(),
+	providerHardExclusionsShardKeys,
+	parseProviderHardExclusionsMember,
+	redisProviderSetSnapshotIo{},
+	time.Now,
+)
+
+// A reset environment reads the shards again.
+func init() {
+	server.OnReset(func() {
+		providerHardExclusionsSnapshot.reset()
+	})
+}
+
+// Replace exclusions, checked identities and their expiry, in one
+// transaction for the single key and one for each shard (with its
+// generation). A shard that fails keeps its previous publication until its
+// ttl, and the error fails the export, which runs again.
 func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, filter providerCountFilter, ttl time.Duration) error {
 	members := []any{providerHardExclusionsCohortReadyMember}
+	shardMembers := make([][]any, providerHardExclusionsShardCount)
+	for i := range shardMembers {
+		shardMembers[i] = []any{providerHardExclusionsCohortReadyMember}
+	}
 	seen := map[server.Id]bool{}
 	for _, clientId := range clientIds {
 		if seen[clientId] {
 			continue
 		}
 		seen[clientId] = true
-		members = append(members, providerHardExclusionsCheckedMember(clientId))
+		shard := providerSetShard(clientId, providerHardExclusionsShardCount)
+		member, checkedMember := providerHardExclusionsMembers(clientId)
+		members = append(members, checkedMember)
+		shardMembers[shard] = append(shardMembers[shard], checkedMember)
 		if filter.hasHardEgressFailure(clientId) {
-			members = append(members, clientId.String())
+			members = append(members, member)
+			shardMembers[shard] = append(shardMembers[shard], member)
 		}
 	}
-	var err error
+	generation := server.NewId().String()
+	var returnErr error
 	server.Redis(ctx, func(r server.RedisClient) {
-		_, err = r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 			pipe.Del(ctx, providerHardExclusionsKey)
 			pipe.SAdd(ctx, providerHardExclusionsKey, members...)
 			pipe.Expire(ctx, providerHardExclusionsKey, ttl)
 			return nil
 		})
+		if err != nil {
+			returnErr = err
+			return
+		}
+		for i, key := range providerHardExclusionsShardKeys {
+			_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Del(ctx, key.setKey)
+				pipe.SAdd(ctx, key.setKey, shardMembers[i]...)
+				pipe.Expire(ctx, key.setKey, ttl)
+				pipe.Set(ctx, key.generationKey, generation, ttl)
+				return nil
+			})
+			if err != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("publish hard-exclusion shard %d: %w", i, err))
+			}
+		}
 	})
-	return err
+	// this process's own readers see the publication at once
+	providerHardExclusionsSnapshot.invalidate()
+	return returnErr
 }
 
 // Bound every input before evaluating the shared fleet policy. Without these
@@ -1431,42 +1523,66 @@ func providerHardExclusionsSql(witnessRequired bool) string {
 // Read complete v2 snapshots during a rolling upgrade, or the checked members
 // of a v3 cohort. Missing coverage uses only those candidates on the primary
 // database. Backend errors never become an empty exclusion set.
+//
+// A candidate is answered from this process's copy of its shard; without a
+// usable copy, from its shard in redis; and while its shard holds no
+// publication, from the single key. Every redis read carries at most
+// DirectReadMaxMembers members a command, pipelined, so neither a page of a
+// thousand candidates nor a fleet-wide read holds one node's thread.
 func getProviderHardExclusions(ctx context.Context, clientIds []server.Id) (excludedClientIds map[server.Id]bool, returnErr error) {
 	excludedClientIds = map[server.Id]bool{}
 	if len(clientIds) == 0 {
 		return
 	}
-	members := make([]any, 0, 2*len(clientIds)+2)
-	members = append(members, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember)
-	for _, clientId := range clientIds {
-		member, checkedMember := providerHardExclusionsMembers(clientId)
-		members = append(members, member, checkedMember)
+	settings := providerHardExclusionsSnapshot.settings
+	unknownClientIds := []server.Id{}
+	unpublishedClientIds := []server.Id{}
+	observe := func(source string, count int) {
+		if 0 < count {
+			providerSetCandidates.WithLabelValues(providerHardExclusionsSnapshot.name, source).Add(float64(count))
+		}
 	}
-	unknownClientIds := make([]server.Id, 0, len(clientIds))
-	server.Redis(ctx, func(r server.RedisClient) {
-		memberships, err := r.SMIsMember(ctx, providerHardExclusionsKey, members...).Result()
-		if err != nil {
-			returnErr = err
-			return
-		}
-		if len(memberships) != len(members) {
-			returnErr = fmt.Errorf("incomplete provider hard-exclusion membership response")
-			return
-		}
-		complete, cohort := memberships[0], memberships[1]
-		for i, clientId := range clientIds {
-			// A mixed-version set is not a valid atomic publication.
-			covered := complete && !cohort || cohort && !complete && memberships[2*i+3]
+	if snapshot := providerHardExclusionsSnapshot.get(ctx); snapshot != nil {
+		for _, clientId := range clientIds {
+			shard := snapshot.shards[providerSetShard(clientId, providerHardExclusionsShardCount)]
+			complete := shard.markers[providerHardExclusionsReadyMember]
+			cohort := shard.markers[providerHardExclusionsCohortReadyMember]
+			if !complete && !cohort {
+				unpublishedClientIds = append(unpublishedClientIds, clientId)
+				continue
+			}
+			flags := shard.clientIdFlags[clientId]
+			// a mixed-version set is not a valid atomic publication
+			covered := complete && !cohort || cohort && !complete && flags&providerHardExclusionsFlagChecked != 0
 			if !covered {
 				unknownClientIds = append(unknownClientIds, clientId)
-			} else if memberships[2*i+2] {
+			} else if flags&providerHardExclusionsFlagExcluded != 0 {
 				excludedClientIds[clientId] = true
 			}
 		}
-	})
-	if returnErr != nil {
-		return nil, returnErr
+		observe("copy", len(clientIds)-len(unknownClientIds)-len(unpublishedClientIds))
+	} else {
+		var err error
+		unknownClientIds, unpublishedClientIds, err = readProviderHardExclusionsDirect(ctx, clientIds, func(clientId server.Id) string {
+			return providerHardExclusionsShardKeys[providerSetShard(clientId, providerHardExclusionsShardCount)].setKey
+		}, settings.DirectReadMaxMembers, excludedClientIds)
+		if err != nil {
+			return nil, err
+		}
+		observe("shards", len(clientIds)-len(unknownClientIds)-len(unpublishedClientIds))
 	}
+	if 0 < len(unpublishedClientIds) {
+		unknown, unpublished, err := readProviderHardExclusionsDirect(ctx, unpublishedClientIds, func(server.Id) string {
+			return providerHardExclusionsKey
+		}, settings.DirectReadMaxMembers, excludedClientIds)
+		if err != nil {
+			return nil, err
+		}
+		observe("single_key", len(unpublishedClientIds)-len(unknown)-len(unpublished))
+		unknownClientIds = append(unknownClientIds, unknown...)
+		unknownClientIds = append(unknownClientIds, unpublished...)
+	}
+	observe("database", len(unknownClientIds))
 	if len(unknownClientIds) != 0 {
 		unknownExcluded, err := readProviderHardExclusions(ctx, unknownClientIds)
 		if err != nil {
@@ -1476,6 +1592,86 @@ func getProviderHardExclusions(ctx context.Context, clientIds []server.Id) (excl
 			excludedClientIds[clientId] = true
 		}
 	}
+	return
+}
+
+// Reads clientIds' exclusion and checked members from the set keyOf names
+// for each, in SMISMEMBER commands of at most maxMembers members, each led by
+// the two ready members so it reads as a publication of its own, in one
+// pipeline. Adds the excluded to excludedClientIds; returns the candidates
+// their set does not cover, and those whose set holds no publication.
+func readProviderHardExclusionsDirect(
+	ctx context.Context,
+	clientIds []server.Id,
+	keyOf func(server.Id) string,
+	maxMembers int,
+	excludedClientIds map[server.Id]bool,
+) (unknownClientIds []server.Id, unpublishedClientIds []server.Id, returnErr error) {
+	keyClientIds := map[string][]server.Id{}
+	keys := []string{}
+	for _, clientId := range clientIds {
+		key := keyOf(clientId)
+		if _, ok := keyClientIds[key]; !ok {
+			keys = append(keys, key)
+		}
+		keyClientIds[key] = append(keyClientIds[key], clientId)
+	}
+	chunkUnits := providerSetChunkUnits(maxMembers, 2, 2)
+	type chunkRead struct {
+		clientIds []server.Id
+		cmd       *redis.BoolSliceCmd
+	}
+	chunks := []*chunkRead{}
+	server.Redis(ctx, func(r server.RedisClient) {
+		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for _, key := range keys {
+				ids := keyClientIds[key]
+				for start := 0; start < len(ids); start += chunkUnits {
+					chunkClientIds := ids[start:min(start+chunkUnits, len(ids))]
+					members := make([]any, 0, 2*len(chunkClientIds)+2)
+					members = append(members, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember)
+					for _, clientId := range chunkClientIds {
+						member, checkedMember := providerHardExclusionsMembers(clientId)
+						members = append(members, member, checkedMember)
+					}
+					chunks = append(chunks, &chunkRead{
+						clientIds: chunkClientIds,
+						cmd:       pipe.SMIsMember(ctx, key, members...),
+					})
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			returnErr = err
+			return
+		}
+		for _, chunk := range chunks {
+			memberships, err := chunk.cmd.Result()
+			if err != nil {
+				returnErr = err
+				return
+			}
+			if len(memberships) != 2*len(chunk.clientIds)+2 {
+				returnErr = fmt.Errorf("incomplete provider hard-exclusion membership response")
+				return
+			}
+			complete, cohort := memberships[0], memberships[1]
+			if !complete && !cohort {
+				unpublishedClientIds = append(unpublishedClientIds, chunk.clientIds...)
+				continue
+			}
+			for i, clientId := range chunk.clientIds {
+				// a mixed-version set is not a valid atomic publication
+				covered := complete && !cohort || cohort && !complete && memberships[2*i+3]
+				if !covered {
+					unknownClientIds = append(unknownClientIds, clientId)
+				} else if memberships[2*i+2] {
+					excludedClientIds[clientId] = true
+				}
+			}
+		}
+	})
 	return
 }
 
