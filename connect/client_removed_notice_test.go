@@ -474,12 +474,12 @@ func TestExchangeHearsOnlyTheRemovalsOfItsClients(t *testing.T) {
 		exchange := newClientRemovedTestExchange(t)
 		broker := redisshardtest.NewBroker()
 		defaults := model.DefaultClientRemovedNoticeSettings()
-		settings := exchangeClientRemovedNoticeSettings(defaults, "synthetic-host", "connect", "g1")
+		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g1")
+		otherChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g2")
+		settings := exchangeClientRemovedNoticeSettings(defaults, processChannel)
 		if defaults.ProcessChannel != "" || !defaults.ReadBucketChannels {
 			t.Fatal("the exchange's settings changed the settings they came from")
 		}
-		processChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g1")
-		otherChannel := model.ClientRemovedProcessChannel("synthetic-host", "connect", "g2")
 		settings.SubscriptionSource = &server.RedisShardSubscriptionSource{
 			Open: func(ctx context.Context, channel string) (server.RedisShardSubscription, error) {
 				socket, err := broker.Open(ctx, channel)

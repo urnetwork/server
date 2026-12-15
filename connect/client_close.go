@@ -254,14 +254,14 @@ func closeRemovedClient(closes []func()) {
 	clientRemovedCloses.WithLabelValues("transport").Add(float64(len(closes)))
 }
 
-// The notice settings of an exchange process: its own channel alone, on which
-// every sender publishes the removals of the clients connected to it
-// (model.ClientRemovedProcessChannel). The bucket channels carry every
-// removal to every process, about 400 a second each of which about 3 closed
-// anything (CPUOPT20 connect 6); the proxies still read them.
-func exchangeClientRemovedNoticeSettings(settings *model.ClientRemovedNoticeSettings, host string, service string, block string) *model.ClientRemovedNoticeSettings {
+// The notice settings of an exchange process: its own channel alone
+// (processChannel), on which every sender publishes the removals of the
+// clients connected to it. The bucket channels carry every removal to every
+// process, about 400 a second each of which about 3 closed anything (CPUOPT20
+// connect 6); the proxies still read them.
+func exchangeClientRemovedNoticeSettings(settings *model.ClientRemovedNoticeSettings, processChannel string) *model.ClientRemovedNoticeSettings {
 	exchangeSettings := *settings
-	exchangeSettings.ProcessChannel = model.ClientRemovedProcessChannel(host, service, block)
+	exchangeSettings.ProcessChannel = processChannel
 	exchangeSettings.ReadBucketChannels = false
 	return &exchangeSettings
 }
