@@ -47,6 +47,21 @@ func TestClientRemovedProcessChannel(t *testing.T) {
 	}
 }
 
+// A process's channel is named by the identity its transports' connection rows
+// record, the process environment's host, service and block, which a sender
+// reads back from those rows.
+func TestClientRemovedProcessChannelOfThisProcess(t *testing.T) {
+	t.Setenv("WARP_HOST", "synthetic-host-4")
+	t.Setenv("WARP_SERVICE", "connect")
+	t.Setenv("WARP_BLOCK", "g3")
+	if host, service, block := connectionProcessIdentity(); host != "synthetic-host-4" || service != "connect" || block != "g3" {
+		t.Fatalf("the connection rows record %s, %s, %s", host, service, block)
+	}
+	if channel := ClientRemovedProcessChannelOfThisProcess(); channel != ClientRemovedProcessChannel("synthetic-host-4", "connect", "g3") {
+		t.Fatalf("this process reads %s", channel)
+	}
+}
+
 // A notice on a process's channel reaches that process alone, and a listener
 // of the bucket channels does not hear it. A notice for a client the process
 // does not hold closes nothing.

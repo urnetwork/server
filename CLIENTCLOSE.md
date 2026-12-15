@@ -273,7 +273,7 @@ Within minutes the rule settled about 124 unused contracts per second.
 
 | Build | What it does | Branch |
 |---|---|---|
-| A, connect listens | Each connect process also subscribes its own channel, `client-removed:v2:{<host>.<service>.<block>}` (`model.ClientRemovedProcessChannel`), and checks the flags of every client it holds when that subscription starts. Senders are unchanged. | `perf/client-removed-notices-to-holders-1215` |
+| A, connect listens | Each connect process also subscribes its own channel, `client-removed:v2:{<host>.<service>.<block>}` (`model.ClientRemovedProcessChannel`), named by the identity its transports' connection rows record (`WARP_HOST`, `WARP_SERVICE`, `WARP_BLOCK`), and checks the flags of every client it holds when that subscription starts. Senders are unchanged. | `perf/client-removed-notices-to-holders-1215` |
 | B, senders route | The removal transaction reads, after the revocation records, the processes its clients are connected to (`network_client_connection`, `connected`), and after commit sends each client's notice on each of those processes' channels. A hosted proxy's own window-client retirement (`localclient.Authority.RemoveNetworkClient`) no longer goes on the bucket channels; every other removal still does, for the proxies. | `perf/client-removed-notices-routed-1215` |
 | C, connect leaves the buckets | Connect reads only its own channel. The proxies keep the bucket channels. | `perf/client-removed-notices-connect-only-1215` |
 

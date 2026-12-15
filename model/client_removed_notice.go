@@ -89,6 +89,23 @@ func ClientRemovedProcessChannel(host string, service string, block string) stri
 	return fmt.Sprintf("client-removed:v2:{%s.%s.%s}", host, service, block)
 }
 
+// The host, service and block of this process as its transports' connection
+// rows record them (ConnectNetworkClientWithOptions), whatever its exchange was
+// built with: the identity a sender reads back from those rows.
+func connectionProcessIdentity() (host string, service string, block string) {
+	host, _ = server.Host()
+	service, _ = server.Service()
+	block, _ = server.Block()
+	return
+}
+
+// The channel of this process's removal notices: the one a sender publishes on
+// for the clients whose connection rows this process wrote.
+func ClientRemovedProcessChannelOfThisProcess() string {
+	host, service, block := connectionProcessIdentity()
+	return ClientRemovedProcessChannel(host, service, block)
+}
+
 // The bucket of a reader that covers every client: its subscription's start
 // has the flags of every client the process holds read.
 const clientRemovedNoticeEveryBucket = -1
