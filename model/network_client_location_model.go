@@ -667,6 +667,9 @@ end
 return redis.call('SET', KEYS[1], ARGV[1], 'PXAT', expiresAt)
 `
 
+// Sent by digest; a node that lost the script gets the text once.
+var clientScoreExportSetRedisScript = server.NewRedisScript("client_score_export_set", clientScoreExportSetScript)
+
 // Publishes each value and its deadline atomically, rejecting expired exports.
 func writeClientScoreRedisStream(ctx context.Context, r server.RedisClient, ttl time.Duration, produce clientScoreExportProduce) error {
 	settings := defaultClientScoreExportSettings()
@@ -694,21 +697,26 @@ func writeClientScoreRedisStream(ctx context.Context, r server.RedisClient, ttl 
 					}
 				}
 			}
-			pipe := r.Pipeline()
-			batchBytes := 0
+			// The scripts go by digest. A call that meets a node without its
+			// script is sent again as text after the rest of the batch; that
+			// reorders nothing that depends on it, because the dirty owners, the
+			// payloads and the commits are flushed as separate batches.
 			modernCommands := []*redis.Cmd{}
-			for _, set := range batch {
-				batchBytes += set.retainedBytes()
-				if set.modernPublication != nil {
-					modernCommands = append(modernCommands, set.modernPublication.queue(ctx, pipe, set, modernExpiresAt))
-				} else if expiresAt.IsZero() {
-					pipe.Set(ctx, set.key, set.value, ttl)
-				} else {
-					pipe.Eval(ctx, clientScoreExportSetScript, []string{set.key}, set.value, expiresAt.UnixMilli())
+			commands, err := server.RedisPipelinedWithScripts(ctx, r, func(pipe *server.RedisScriptPipeline) error {
+				batchBytes := 0
+				for _, set := range batch {
+					batchBytes += set.retainedBytes()
+					if set.modernPublication != nil {
+						modernCommands = append(modernCommands, set.modernPublication.queue(ctx, pipe, set, modernExpiresAt))
+					} else if expiresAt.IsZero() {
+						pipe.Set(ctx, set.key, set.value, ttl)
+					} else {
+						pipe.RunScript(ctx, clientScoreExportSetRedisScript, []string{set.key}, set.value, expiresAt.UnixMilli())
+					}
 				}
-			}
-			updateClientScoresPhaseMetrics.addWork(updateClientScoresPhaseCacheWrite, len(batch), batchBytes)
-			commands, err := pipe.Exec(ctx)
+				updateClientScoresPhaseMetrics.addWork(updateClientScoresPhaseCacheWrite, len(batch), batchBytes)
+				return nil
+			})
 			for _, command := range commands {
 				if command.Err() != nil {
 					return command.Err()

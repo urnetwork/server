@@ -51,7 +51,7 @@ func (self *RedisScript) Hash() string {
 // Runs the script once through c: EVALSHA, then EVAL after NOSCRIPT. In a
 // pipeline the reply comes only after the pipeline runs, too late to send the
 // call again, so a pipeline gets EVAL with the text, as before; see
-// RedisPipelinedScripts.
+// RedisPipelinedScripts and RedisPipelinedWithScripts.
 func (self *RedisScript) Run(ctx context.Context, c redis.Scripter, keys []string, args ...any) *redis.Cmd {
 	if _, ok := c.(redis.Pipeliner); ok {
 		return self.script.Eval(ctx, c, keys, args...)
@@ -101,6 +101,78 @@ func RedisPipelinedScripts(ctx context.Context, c RedisClient, calls []RedisScri
 		}
 		return nil
 	})
+	for _, cmd := range cmds {
+		if err := cmd.Err(); err != nil {
+			return cmds, err
+		}
+	}
+	if secondErr != nil {
+		return cmds, secondErr
+	}
+	if firstErr != nil && !redis.HasErrorPrefix(firstErr, "NOSCRIPT") {
+		return cmds, firstErr
+	}
+	return cmds, nil
+}
+
+// A pipeline whose script calls go by digest; RedisPipelinedWithScripts runs
+// it. Other commands queue on the embedded pipeline as usual. Not safe for
+// concurrent use.
+type RedisScriptPipeline struct {
+	redis.Pipeliner
+	calls []redisQueuedScriptCall
+}
+
+// A script call queued by digest, kept to send it again as text.
+type redisQueuedScriptCall struct {
+	script *RedisScript
+	keys   []string
+	args   []any
+	cmd    *redis.Cmd
+}
+
+// Queues one call as EVALSHA. Once RedisPipelinedWithScripts returns, the
+// command holds the call's reply, after a NOSCRIPT as without one.
+func (self *RedisScriptPipeline) RunScript(ctx context.Context, script *RedisScript, keys []string, args ...any) *redis.Cmd {
+	cmd := script.script.EvalSha(ctx, self.Pipeliner, keys, args...)
+	self.calls = append(self.calls, redisQueuedScriptCall{script: script, keys: keys, args: args, cmd: cmd})
+	return cmd
+}
+
+// Runs queue's commands in one pipeline, its script calls as EVALSHA, then the
+// calls that got NOSCRIPT in a second pipeline as EVAL. Each of those calls'
+// commands then holds its EVAL's reply, so the caller reads the commands it
+// queued, and the ones returned, as after Pipelined, and never sees NOSCRIPT.
+// A call sent again runs after the calls queued after it, so the calls of one
+// pipeline must not depend on each other's order. The error is as from
+// RedisPipelinedScripts; an error from queue is returned and nothing is sent.
+func RedisPipelinedWithScripts(ctx context.Context, c RedisClient, queue func(pipe *RedisScriptPipeline) error) ([]redis.Cmder, error) {
+	pipe := &RedisScriptPipeline{Pipeliner: c.Pipeline()}
+	if err := queue(pipe); err != nil {
+		return nil, err
+	}
+	cmds, firstErr := pipe.Exec(ctx)
+	textCalls := []redisQueuedScriptCall{}
+	for _, call := range pipe.calls {
+		if redis.HasErrorPrefix(call.cmd.Err(), "NOSCRIPT") {
+			textCalls = append(textCalls, call)
+		}
+	}
+	if len(textCalls) == 0 {
+		return cmds, firstErr
+	}
+	textCmds := make([]*redis.Cmd, len(textCalls))
+	_, secondErr := c.Pipelined(ctx, func(textPipe redis.Pipeliner) error {
+		for i, call := range textCalls {
+			call.script.fallbacks.Inc()
+			textCmds[i] = call.script.script.Eval(ctx, textPipe, call.keys, call.args...)
+		}
+		return nil
+	})
+	for i, call := range textCalls {
+		call.cmd.SetVal(textCmds[i].Val())
+		call.cmd.SetErr(textCmds[i].Err())
+	}
 	for _, cmd := range cmds {
 		if err := cmd.Err(); err != nil {
 			return cmds, err
