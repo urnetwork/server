@@ -67,6 +67,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urfoundation/sn/demand"
 
@@ -787,17 +788,7 @@ func (self *CoreStClient) makeupRun(state *StEpochState) (*stMakeupRun, error) {
 			endBlock := state.EpochStartBlock + (current-state.Epoch+1)*state.TEpochBlocks
 			return current, StEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, endBlock), nil
 		},
-		target: func(ctx context.Context) (uint64, bool, error) {
-			out, err := stViewAt(self, ctx, cfg.SettlementV2, stLedgerV2TopUpAbi.PackTopUpTarget(new(big.Int).SetUint64(cfg.NoId)), stLedgerV2TopUpAbi.UnpackTopUpTarget)
-			if err != nil {
-				// the phase C implementation has no topUpTarget: not live yet
-				return 0, false, nil
-			}
-			if out.Epoch == nil || !out.Epoch.IsUint64() || out.Hotkey != cfg.DepositHotkey || out.Signer != crypto.PubkeyToAddress(cfg.DepositKey.PublicKey) {
-				return 0, false, nil
-			}
-			return out.Epoch.Uint64(), true, nil
-		},
+		target: self.makeupTarget,
 		depositConcluded: func(ctx context.Context, epoch uint64) (concluded bool, err error) {
 			defer stMakeupRecover("deposit rows", &err)
 			for _, publish := range model.GetStPublishes(ctx, deploymentKey, epoch) {
@@ -849,6 +840,46 @@ func (self *CoreStClient) makeupRun(state *StEpochState) (*stMakeupRun, error) {
 			return stLedgerV2TopUpAbi.PackTopUp(new(big.Int).SetUint64(cfg.NoId), new(big.Int).SetUint64(epoch), minimum)
 		},
 	}, nil
+}
+
+// makeupTarget is the epoch a top-up funds now, from STSettlement2's
+// topUpTarget(noId); live false before the top-up upgrade (the phase C
+// implementation has no topUpTarget, so its read reverts), or for another
+// hotkey or signer than this deployment's. A read that fails otherwise (no
+// node answers, or the answer does not decode) is an error, which the run
+// counts, rather than a make-up that is silently never live.
+func (self *CoreStClient) makeupTarget(ctx context.Context) (uint64, bool, error) {
+	cfg := self.cfg
+	out, err := stViewAt(self, ctx, cfg.SettlementV2, stLedgerV2TopUpAbi.PackTopUpTarget(new(big.Int).SetUint64(cfg.NoId)), stLedgerV2TopUpAbi.UnpackTopUpTarget)
+	if err != nil {
+		if stMakeupReverted(err) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("STSettlement2 topUpTarget(%d): %w", cfg.NoId, err)
+	}
+	if out.Epoch == nil || !out.Epoch.IsUint64() || cfg.DepositKey == nil || out.Hotkey != cfg.DepositHotkey || out.Signer != crypto.PubkeyToAddress(cfg.DepositKey.PublicKey) {
+		return 0, false, nil
+	}
+	return out.Epoch.Uint64(), true, nil
+}
+
+// stMakeupReverted reports a call the node executed and that reverted: its
+// JSON-RPC error carries revert data, hex (Subtensor's nodes answer a revert
+// with code -32603 and data "0x"), or names a revert. A node's refusal of the
+// request, whatever data it carries, is no revert.
+func stMakeupReverted(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dataErr rpc.DataError
+	if errors.As(err, &dataErr) {
+		if data, ok := dataErr.ErrorData().(string); ok {
+			if _, decodeErr := hexutil.Decode(data); decodeErr == nil {
+				return true
+			}
+		}
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "revert")
 }
 
 // sendMakeup transfers exactly amount of the alpha wallet's stake to vault2's
