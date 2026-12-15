@@ -4,6 +4,7 @@
 package model
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -96,6 +97,77 @@ func TestProviderHardExclusionsUnpublishedShardReadsTheSingleKey(t *testing.T) {
 		}
 		if len(got) != len(excluded)+1 || !got[late] {
 			t.Fatalf("unpublished shards did not read the single key: excluded %d, want %d", len(got), len(excluded)+1)
+		}
+	})
+}
+
+// A publication that changes nothing keeps every shard's generation, so a
+// process's copy loads nothing; one that changes a provider replaces only its
+// shard, and the copy loads only that shard.
+func TestProviderHardExclusionsRepublishReplacesOnlyChangedShards(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clientIds := make([]server.Id, 200)
+		for i := range clientIds {
+			clientIds[i] = server.NewId()
+		}
+		generations := func() []string {
+			values := make([]string, len(providerHardExclusionsShardKeys))
+			server.Redis(ctx, func(r server.RedisClient) {
+				for i, key := range providerHardExclusionsShardKeys {
+					values[i] = r.Get(ctx, key.generationKey).Val()
+				}
+			})
+			return values
+		}
+		if err := publishProviderHardExclusions(ctx, clientIds, providerCountFilter{}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := getProviderHardExclusions(ctx, clientIds); err != nil {
+			t.Fatal(err)
+		}
+		first := generations()
+		recorder := newProviderSetCommandRecorder(ctx, "{provider_hard_exclusions:")
+		defer recorder.recording.Store(false)
+
+		recorder.recording.Store(true)
+		if err := publishProviderHardExclusions(ctx, clientIds, providerCountFilter{}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := getProviderHardExclusions(ctx, clientIds); err != nil {
+			t.Fatal(err)
+		}
+		recorder.recording.Store(false)
+		for _, command := range recorder.take() {
+			if command.name == "sadd" || command.name == "smembers" || command.name == "del" {
+				t.Fatalf("an unchanged publication sent %s to %s", command.name, command.key)
+			}
+		}
+		if second := generations(); !slices.Equal(first, second) {
+			t.Fatal("an unchanged publication changed a generation")
+		}
+
+		excluded := clientIds[7]
+		changedShard := providerSetShard(excluded, providerHardExclusionsShardCount)
+		recorder.recording.Store(true)
+		if err := publishProviderHardExclusions(ctx, clientIds, providerCountFilter{arinRisk: map[server.Id]bool{excluded: true}}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		got, err := getProviderHardExclusions(ctx, clientIds)
+		recorder.recording.Store(false)
+		if err != nil || len(got) != 1 || !got[excluded] {
+			t.Fatalf("changed publication read wrong: err=%v excluded=%d", err, len(got))
+		}
+		for _, command := range recorder.take() {
+			if (command.name == "sadd" || command.name == "smembers") && command.key != providerHardExclusionsShardKeys[changedShard].setKey {
+				t.Fatalf("a publication changing one shard sent %s to %s", command.name, command.key)
+			}
+		}
+		third := generations()
+		for i := range third {
+			if (third[i] != first[i]) != (i == changedShard) {
+				t.Fatalf("shard %d: generation changed=%t, want %t", i, third[i] != first[i], i == changedShard)
+			}
 		}
 	})
 }

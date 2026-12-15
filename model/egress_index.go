@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -1423,14 +1422,15 @@ func init() {
 }
 
 // Replace exclusions, checked identities and their expiry, in one
-// transaction for the single key and one for each shard (with its
-// generation). A shard that fails keeps its previous publication until its
-// ttl, and the error fails the export, which runs again.
+// transaction for the single key and, for each shard whose members changed,
+// one for the shard with its generation (publishProviderSetShards). A shard
+// that fails keeps its previous publication until its ttl, and the error
+// fails the export, which runs again.
 func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, filter providerCountFilter, ttl time.Duration) error {
 	members := []any{providerHardExclusionsCohortReadyMember}
-	shardMembers := make([][]any, providerHardExclusionsShardCount)
+	shardMembers := make([][]string, providerHardExclusionsShardCount)
 	for i := range shardMembers {
-		shardMembers[i] = []any{providerHardExclusionsCohortReadyMember}
+		shardMembers[i] = []string{providerHardExclusionsCohortReadyMember}
 	}
 	seen := map[server.Id]bool{}
 	for _, clientId := range clientIds {
@@ -1447,7 +1447,6 @@ func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, f
 			shardMembers[shard] = append(shardMembers[shard], member)
 		}
 	}
-	generation := server.NewId().String()
 	var returnErr error
 	server.Redis(ctx, func(r server.RedisClient) {
 		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
@@ -1460,18 +1459,7 @@ func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, f
 			returnErr = err
 			return
 		}
-		for i, key := range providerHardExclusionsShardKeys {
-			_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-				pipe.Del(ctx, key.setKey)
-				pipe.SAdd(ctx, key.setKey, shardMembers[i]...)
-				pipe.Expire(ctx, key.setKey, ttl)
-				pipe.Set(ctx, key.generationKey, generation, ttl)
-				return nil
-			})
-			if err != nil {
-				returnErr = errors.Join(returnErr, fmt.Errorf("publish hard-exclusion shard %d: %w", i, err))
-			}
-		}
+		_, returnErr = publishProviderSetShards(ctx, r, providerHardExclusionsShardKeys, shardMembers, ttl)
 	})
 	// this process's own readers see the publication at once
 	providerHardExclusionsSnapshot.invalidate()

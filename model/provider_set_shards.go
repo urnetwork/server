@@ -11,16 +11,26 @@
 // derive the same keys.
 //
 // Each shard is a set key and a generation key in the same slot. The
-// publisher replaces both in one transaction, so a reader that sees a
-// generation it already holds can keep its copy of the shard
-// (provider_set_snapshot.go).
+// generation is a digest of the shard's members, and the publisher replaces
+// both in one transaction only when it changed, else re-arms their ttl, so a
+// reader that sees a generation it already holds keeps its copy of the shard
+// (provider_set_snapshot.go), and a publication every few seconds that
+// changes a few providers reloads only their shards.
 package model
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/server"
 )
@@ -105,4 +115,92 @@ func providerSetShard(clientId server.Id, shardCount int) int {
 // one unit, whatever the bound.
 func providerSetChunkUnits(maxMembers int, leadCount int, unitSize int) int {
 	return max(1, (maxMembers-leadCount)/unitSize)
+}
+
+// The generation of a shard's members: a digest of them in sorted order, the
+// same for the same members whatever their order.
+func providerSetShardGeneration(members []string) string {
+	sorted := slices.Clone(members)
+	slices.Sort(sorted)
+	hash := sha256.New()
+	for _, member := range sorted {
+		hash.Write([]byte(member))
+		// members never hold a zero byte
+		hash.Write([]byte{0})
+	}
+	return hex.EncodeToString(hash.Sum(nil)[:16])
+}
+
+// Publishes shardMembers into the shards of keys. A shard whose generation
+// differs from the published one, or whose set is gone, is replaced with its
+// generation in one transaction; the others only have their ttl re-armed.
+// Returns how many shards were replaced. A shard that fails keeps its
+// previous publication until its ttl.
+func publishProviderSetShards(ctx context.Context, r server.RedisClient, keys []providerSetShardKey, shardMembers [][]string, ttl time.Duration) (replacedCount int, returnErr error) {
+	generations := make([]string, len(keys))
+	for i := range keys {
+		generations[i] = providerSetShardGeneration(shardMembers[i])
+	}
+	publishedCmds := make([]*redis.StringCmd, len(keys))
+	if _, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+		for i, key := range keys {
+			publishedCmds[i] = pipe.Get(ctx, key.generationKey)
+		}
+		return nil
+	}); err != nil && !errors.Is(err, redis.Nil) {
+		return 0, err
+	}
+	replace := make([]bool, len(keys))
+	unchangedIndexes := []int{}
+	for i, cmd := range publishedCmds {
+		published, err := cmd.Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return 0, err
+		}
+		if published == generations[i] {
+			unchangedIndexes = append(unchangedIndexes, i)
+		} else {
+			replace[i] = true
+		}
+	}
+	if 0 < len(unchangedIndexes) {
+		setExpireCmds := make([]*redis.BoolCmd, len(unchangedIndexes))
+		if _, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for j, i := range unchangedIndexes {
+				setExpireCmds[j] = pipe.Expire(ctx, keys[i].setKey, ttl)
+				pipe.Expire(ctx, keys[i].generationKey, ttl)
+			}
+			return nil
+		}); err != nil {
+			return 0, err
+		}
+		for j, i := range unchangedIndexes {
+			// the set expired before its generation
+			if !setExpireCmds[j].Val() {
+				replace[i] = true
+			}
+		}
+	}
+	for i, key := range keys {
+		if !replace[i] {
+			continue
+		}
+		members := make([]any, len(shardMembers[i]))
+		for j, member := range shardMembers[i] {
+			members[j] = member
+		}
+		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+			pipe.Del(ctx, key.setKey)
+			pipe.SAdd(ctx, key.setKey, members...)
+			pipe.Expire(ctx, key.setKey, ttl)
+			pipe.Set(ctx, key.generationKey, generations[i], ttl)
+			return nil
+		})
+		if err != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("publish %s: %w", key.setKey, err))
+			continue
+		}
+		replacedCount += 1
+	}
+	return
 }

@@ -204,3 +204,22 @@ func TestProviderSetChunkUnits(t *testing.T) {
 		}
 	}
 }
+
+// A shard's generation is a digest of its members: the same whatever their
+// order, different when one member changes.
+func TestProviderSetShardGenerationFollowsMembers(t *testing.T) {
+	a := providerSetShardGeneration([]string{"ready:v3:cohort", "checked:x", "x"})
+	b := providerSetShardGeneration([]string{"x", "ready:v3:cohort", "checked:x"})
+	c := providerSetShardGeneration([]string{"ready:v3:cohort", "checked:x"})
+	d := providerSetShardGeneration([]string{"ready:v3:cohort", "checked:x", "y"})
+	if a != b {
+		t.Error("the member order changed the generation")
+	}
+	if a == c || a == d || c == d {
+		t.Error("different members gave one generation")
+	}
+	// members are delimited, so a split member is a different set
+	if providerSetShardGeneration([]string{"ab", "c"}) == providerSetShardGeneration([]string{"a", "bc"}) {
+		t.Error("a split member gave the same generation")
+	}
+}

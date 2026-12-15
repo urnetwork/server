@@ -416,7 +416,7 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Each key's publication is one ordered transaction, the single key's
-		// and each shard's. Until the publication returns, this process's
+		// and each changed shard's. Until the publication returns, this process's
 		// copy answers the old generation for every candidate, read once and
 		// held by a clock that does not move; after it, the new one.
 		snapshotNow := providerHardExclusionsSnapshot.now
@@ -436,8 +436,14 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		if err := publishProviderHardExclusions(ctx, []server.Id{allowed}, providerCountFilter{arinRisk: map[server.Id]bool{allowed: true}}, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if hook.transactions != 1+providerHardExclusionsShardCount {
-			t.Fatal("publication did not cross the real transaction boundaries")
+		// the single key, and each shard whose members changed: those of
+		// known and allowed
+		changedShards := map[int]bool{
+			providerSetShard(known, providerHardExclusionsShardCount):   true,
+			providerSetShard(allowed, providerHardExclusionsShardCount): true,
+		}
+		if hook.transactions != 1+len(changedShards) {
+			t.Fatalf("publication crossed %d transaction boundaries, want %d", hook.transactions, 1+len(changedShards))
 		}
 		got, err = getProviderHardExclusions(ctx, []server.Id{known, allowed})
 		if err != nil || len(got) != 1 || !got[allowed] {
