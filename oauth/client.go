@@ -254,7 +254,8 @@ func getCimdClient(ctx context.Context, clientId string) (*Client, error) {
 	client, err := fetchCimdDocument(ctx, clientId)
 	if err != nil {
 		// fall back to a stale cached copy rather than failing an
-		// authorization because the client's document host is briefly down
+		// authorization because the client's document host is briefly down,
+		// or the caller is over its fetch limit
 		if cached := loadClient(ctx, clientId); cached != nil && cached.ClientType == ClientTypeCimd {
 			return cached, nil
 		}
@@ -288,6 +289,10 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 	}
 	if err := validateCimdUrl(documentUrl); err != nil {
 		return nil, err
+	}
+	// a fetch is metered against the caller that caused it (rate_limit.go)
+	if !allowCimdFetch(ctx) {
+		return nil, ErrCimdFetchLimited
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, cimdFetchTimeout)
