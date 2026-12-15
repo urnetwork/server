@@ -86,6 +86,9 @@ type PaymentIntentSearchResult struct {
 	ShowsRefundCode bool `json:"-"`
 }
 
+// SearchPaymentIntents is the open intent references name, when exactly one
+// does: nil when none does, and nil when more than one does, which no caller
+// may credit (SearchOpenPaymentIntentsInConn).
 func SearchPaymentIntents(
 	references []string,
 	session *session.ClientSession,
@@ -98,8 +101,35 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 	references []string,
 	session *session.ClientSession,
 ) (*PaymentIntentSearchResult, error) {
+	intents, err := SearchOpenPaymentIntentsInConn(connOwner, references, nil, session)
+	if err != nil || len(intents) != 1 {
+		return nil, err
+	}
+	return intents[0], nil
+}
 
-	var paymentIntent *PaymentIntentSearchResult
+// The most open intents SearchOpenPaymentIntentsInConn returns: two tell an
+// ambiguous payment from one that names a single intent.
+const SolanaReferenceSearchLimit = 2
+
+// SearchOpenPaymentIntentsInConn returns the open intents whose reference is
+// one of references, at most SolanaReferenceSearchLimit, in reference order.
+// More than one is an ambiguous payment: the caller credits none of them.
+//
+// createdBy, when set, leaves out an intent created after it: a payment's
+// reference comes from its intent, so an intent made after the payment was
+// sent did not give it (the caller passes the on-chain time plus the clock
+// skew). nil for no bound, when the payment's time is not known.
+func SearchOpenPaymentIntentsInConn(connOwner server.PgConn,
+	references []string,
+	createdBy *time.Time,
+	session *session.ClientSession,
+) ([]*PaymentIntentSearchResult, error) {
+
+	intents := []*PaymentIntentSearchResult{}
+	if len(references) == 0 {
+		return intents, nil
+	}
 
 	server.TxInConn(session.Ctx, connOwner, func(tx server.PgTx) {
 
@@ -110,13 +140,17 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 		    FROM solana_payment_intent
 		    WHERE tx_signature IS NULL
 		      AND payment_reference = ANY($1)
-		    LIMIT 1
+		      AND ($2::timestamp IS NULL OR created_at <= $2::timestamp)
+		    ORDER BY payment_reference
+		    LIMIT $3
 			`,
 			references,
+			createdBy,
+			SolanaReferenceSearchLimit,
 		)
 		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				paymentIntent = &PaymentIntentSearchResult{}
+			for result.Next() {
+				paymentIntent := &PaymentIntentSearchResult{}
 				server.Raise(result.Scan(
 					&paymentIntent.PaymentReference,
 					&paymentIntent.NetworkId,
@@ -124,11 +158,12 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 					&paymentIntent.SubscriptionPlan,
 					&paymentIntent.ShowsRefundCode,
 				))
+				intents = append(intents, paymentIntent)
 			}
 		})
 	})
 
-	return paymentIntent, nil
+	return intents, nil
 
 }
 
@@ -450,7 +485,7 @@ func ListUnfulfilledSolanaPaymentsNewestInConn(
 			`
 			SELECT tx_signature, token_amount_usd, expected_amount_usd,
 			       payment_reference, network_id, reference_candidates,
-			       transaction_time, match_note, record_time
+			       transaction_time, match_note, record_time, sender_account
 			FROM solana_unfulfilled_payment
 			WHERE reason = $1
 			  AND $2 <= token_amount_usd
@@ -480,6 +515,7 @@ func ListUnfulfilledSolanaPaymentsNewestInConn(
 					&payment.TransactionTime,
 					&payment.MatchNote,
 					&payment.RecordTime,
+					&payment.SenderAccount,
 				))
 				if referenceCandidates != nil {
 					json.Unmarshal([]byte(*referenceCandidates), &payment.ReferenceCandidates)
