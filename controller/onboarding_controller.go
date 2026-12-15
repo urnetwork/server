@@ -184,7 +184,8 @@ func onboardingOfferResult(offer *model.OnboardingOffer, tier *model.ProPriceTie
 }
 
 type OnboardingOfferIssueArgs struct {
-	// where the offer is being shown: intro_step | final_screen | account
+	// where the offer is being shown: intro_step | final_screen | account |
+	// out_of_data
 	Surface string `json:"surface"`
 	// the store's storefront country, when the app knows it
 	StorefrontCountry string `json:"storefront_country,omitempty"`
@@ -201,10 +202,31 @@ func onboardingOfferError(message string) *OnboardingOfferIssueResult {
 	return &OnboardingOfferIssueResult{Error: &OnboardingError{Message: message}}
 }
 
+// onboardingOfferIssueSurface is the surface an in-app issue is recorded
+// under: one the apps show the offer on (empty is the intro step), never
+// email_link, which only the campaign engine issues. ok is false for any
+// other value, which the call refuses as "Unknown surface.".
+func onboardingOfferIssueSurface(value string) (surface string, ok bool) {
+	surface = strings.TrimSpace(value)
+	switch surface {
+	case model.OnboardingOfferSurfaceIntroStep,
+		model.OnboardingOfferSurfaceFinalScreen,
+		model.OnboardingOfferSurfaceAccount,
+		model.OnboardingOfferSurfaceOutOfData:
+		return surface, true
+	case "":
+		return model.OnboardingOfferSurfaceIntroStep, true
+	default:
+		return "", false
+	}
+}
+
 // OnboardingOfferIssue issues the caller's welcome offer once. Idempotent: a
 // second call returns the existing offer in whatever state it is in, and an
 // expired offer is never re-issued. Refused for networks the in-app offer
-// experiment holds out.
+// experiment holds out. The apps also call it when a free account runs out of
+// today's free data (surface out_of_data): the same rules hold there, and an
+// app shows the regular trial whenever it gets no eligible offer back.
 func OnboardingOfferIssue(
 	args *OnboardingOfferIssueArgs,
 	clientSession *session.ClientSession,
@@ -216,12 +238,8 @@ func OnboardingOfferIssue(
 	if !cfg.OfferEnabled() {
 		return onboardingOfferError("The welcome offer is not available."), nil
 	}
-	surface := strings.TrimSpace(args.Surface)
-	switch surface {
-	case model.OnboardingOfferSurfaceIntroStep, model.OnboardingOfferSurfaceFinalScreen, model.OnboardingOfferSurfaceAccount:
-	case "":
-		surface = model.OnboardingOfferSurfaceIntroStep
-	default:
+	surface, ok := onboardingOfferIssueSurface(args.Surface)
+	if !ok {
 		return onboardingOfferError("Unknown surface."), nil
 	}
 	networkId := clientSession.ByJwt.NetworkId

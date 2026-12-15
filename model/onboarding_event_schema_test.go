@@ -93,8 +93,9 @@ func TestEventSchemaLists(t *testing.T) {
 	clientNames := ClientEventNames()
 	// 15 onboarding events, the apps' 10 in-app re-engagement events, the
 	// welcome offer decision (offer.screen.eligible), the paywall impression
-	// (paywall.shown) and the 3 product-updates prompt events
-	connect.AssertEqual(t, 30, len(clientNames))
+	// (paywall.shown), the 3 product-updates prompt events, and the 2 data
+	// and plan alerts and 2 out-of-data upsell events
+	connect.AssertEqual(t, 34, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)
@@ -242,4 +243,43 @@ func TestValidateReengageInAppEvents(t *testing.T) {
 	// the server's own record of an answer stays the server's to write
 	_, err = ValidateClientEvent(EventReengageReason, map[string]any{"reason": "slow", "flow_step": "r2"})
 	connect.AssertEqual(t, true, err != nil)
+}
+
+// The apps' out-of-data upsell and data and plan alerts (owner 2026-12-15):
+// the alerts carry nothing, the upsell names the plan and what it offers, and
+// a welcome offer shown on the out-of-data screen names that surface.
+func TestValidateOutOfDataUpsellEvents(t *testing.T) {
+	for _, name := range []string{EventAlertDataLowShown, EventAlertProEndingShown} {
+		_, err := ValidateClientEvent(name, map[string]any{})
+		connect.AssertEqual(t, nil, err)
+		_, err = ValidateClientEvent(name, map[string]any{"plan": "free"})
+		connect.AssertEqual(t, true, err != nil)
+	}
+	for _, name := range []string{EventUpsellOutOfDataShown, EventUpsellOutOfDataTapped} {
+		for _, plan := range EventUpsellPlans {
+			for _, offer := range EventUpsellOffers {
+				props, err := ValidateClientEvent(name, map[string]any{"plan": plan, "offer": offer})
+				connect.AssertEqual(t, nil, err)
+				connect.AssertEqual(t, plan, props["plan"])
+				connect.AssertEqual(t, offer, props["offer"])
+			}
+		}
+		for _, props := range []map[string]any{
+			{},
+			{"plan": "free"},
+			{"offer": "trial"},
+			{"plan": "basic", "offer": "trial"},
+			{"plan": "free", "offer": "coupon"},
+			{"plan": "pro", "offer": "data", "price": float64(5)},
+		} {
+			_, err := ValidateClientEvent(name, props)
+			connect.AssertEqual(t, true, err != nil)
+		}
+	}
+	_, err := ValidateClientEvent(EventOfferScreenShown, map[string]any{"surface": OnboardingOfferSurfaceOutOfData})
+	connect.AssertEqual(t, nil, err)
+	// the stored names fit network_onboarding_event.name varchar(64)
+	for _, name := range []string{EventAlertDataLowShown, EventAlertProEndingShown, EventUpsellOutOfDataShown, EventUpsellOutOfDataTapped} {
+		connect.AssertEqual(t, true, len(name) <= 64)
+	}
 }
