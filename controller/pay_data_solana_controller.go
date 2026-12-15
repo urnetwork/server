@@ -111,14 +111,17 @@ type PayDataSolanaStatusArgs struct {
 	Reference string `json:"reference"`
 }
 
+// The status of a data pack intent names no network: its reference is on the
+// chain for anyone to read, and anyone may ask for it, so an answer that named
+// the network would link the payer's wallet to it. The page that polls already
+// knows the network it named.
 type PayDataSolanaStatusResult struct {
 	// "pending", "paid", "expired" or "unknown"
 	Status string `json:"status"`
 	// the data item the intent is for, when known
-	ItemId      string     `json:"item_id,omitempty"`
-	NetworkName string     `json:"network_name,omitempty"`
-	AmountUsd   float64    `json:"amount_usd,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ItemId    string     `json:"item_id,omitempty"`
+	AmountUsd float64    `json:"amount_usd,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 // solanaIsDataPackPlan reports whether an intent's subscription_plan names a
@@ -270,16 +273,12 @@ func PayDataSolanaStatus(
 	// a payment its webhook has not delivered is found on the chain
 	intent = payDataSolanaStatusCheck(clientSession, intent)
 
-	result := &PayDataSolanaStatusResult{
+	return &PayDataSolanaStatusResult{
 		Status:    payDataSolanaStatusOf(intent, server.NowUtc()),
 		ItemId:    intent.SubscriptionPlan,
 		AmountUsd: intent.ExpectedAmountUsd,
 		ExpiresAt: intent.ExpiresAt,
-	}
-	if networkName, _, ok := model.GetNetworkAdminUserAuth(clientSession.Ctx, intent.NetworkId); ok {
-		result.NetworkName = networkName
-	}
-	return result, nil
+	}, nil
 }
 
 // payDataSolanaStatusOf maps an intent row to the status the page shows. A

@@ -282,7 +282,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 // /pay/data/solana-intent forgets the network once unlink_after has passed
 // since its quote (a data pack's clock): the intent loses it, and so does the
 // underpayment recorded against the quote. The data stays on the network, and
-// the public status no longer names it.
+// the public status, which never names it, still answers paid.
 func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -326,7 +326,7 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		connect.AssertEqual(t, result.SolanaUnlinked, 0)
 		status, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, status.NetworkName, "solanaunlinkdata")
+		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)
 
 		now := server.NowUtc()
 		cryptoDbExec(
@@ -357,15 +357,14 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		connect.AssertEqual(t, underpaid.TokenAmountUsd, quote.AmountUsd-1)
 		connect.AssertEqual(t, *underpaid.ExpectedAmountUsd, quote.AmountUsd)
 
-		// the data stays on the network; the reference, which is on the chain,
-		// no longer finds its name
+		// the data stays on the network, and the reference, which is on the
+		// chain, still answers paid
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
 		connect.AssertEqual(t, balances[0].NetRevenue, solanaRevenueNanoCents(quote.AmountUsd))
 		status, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)
-		connect.AssertEqual(t, status.NetworkName, "")
 
 		result, err = RunCryptoPaymentUnlink(pageSession)
 		connect.AssertEqual(t, err, nil)

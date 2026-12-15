@@ -120,7 +120,6 @@ func TestSolanaWebhookAppliesDataPackToNamedNetwork(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPending)
 		connect.AssertEqual(t, status.ItemId, StripeItemData1Tib)
-		connect.AssertEqual(t, status.NetworkName, "buydatasolana")
 		connect.AssertEqual(t, status.AmountUsd, intentResult.AmountUsd)
 
 		// underpaying buys nothing and keeps the intent open
