@@ -22,15 +22,18 @@ validator upgrade and the switch.
 - A Required session resolves only its destination, which is a provider
   (connect `ip_remote_multi_client.go:19411-19429`,
   `transfer_key_history_session.go:144-148`).
-- Validators observe provider bindings only, and use the authenticated
-  observation routes, which are unchanged.
+- Validators observe provider bindings only, and their own client, through
+  the authenticated observation routes (`POST /sn/client-key/observation`
+  and `/observations`). Those routes answer the same 404 for a child client
+  unless the caller is that child client itself, and a batch with one such
+  member is refused whole. Bound providers are top-level clients.
 - An old app that ever pinned a child treats the 404 as unavailable evidence.
   It keeps the contract key under its pin instead of refusing the peer
   (connect DESIGNNOTES3 §5.3).
 - Top-level devices, providing or not, are served as before.
 
 **Watch.** `urnetwork_client_key_history_child_refusals_total` counts the
-refusals. The expected rate is near zero. A steady rate means something reads
+refusals of both the GET route and the observation routes. The expected rate is near zero. A steady rate means something reads
 children's histories, so find the caller.
 
 **Check after deploy.**
