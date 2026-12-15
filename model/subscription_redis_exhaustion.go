@@ -74,6 +74,9 @@ const redisGrantWindowRows = proberGrantFirstCount + proberGrantExtendedCount
 type redisExhaustedPayers struct {
 	hold     time.Duration
 	capacity int
+	// counts each refusal noted by its payer; nil counts none
+	// (subscription_redis_exhausted_payer_attribution.go)
+	attribution *exhaustedPayerAttribution
 
 	stateLock    sync.Mutex
 	payerIdHolds map[server.Id]redisExhaustedPayerHoldState
@@ -89,7 +92,11 @@ type redisExhaustedPayerHoldState struct {
 	pageTime time.Time
 }
 
-var exhaustedRedisPayers = newRedisExhaustedPayers(redisExhaustedPayerHold, redisExhaustedPayerCapacity)
+var exhaustedRedisPayers = func() *redisExhaustedPayers {
+	payers := newRedisExhaustedPayers(redisExhaustedPayerHold, redisExhaustedPayerCapacity)
+	payers.attribution = processExhaustedPayerAttribution
+	return payers
+}()
 
 // A test environment reset starts the next environment with no payer listed.
 func init() {
@@ -118,8 +125,13 @@ func (self *redisExhaustedPayers) recent(payerNetworkId server.Id, now time.Time
 }
 
 // Lists the payer until a hold after now, unless its last proof within the
-// hold decided nothing. The time of its last page is kept.
+// hold decided nothing. The time of its last page is kept. Every refusal for
+// the payer's exhaustion, by a census or a proof, notes its payer here, so it
+// is counted by its payer here as well.
 func (self *redisExhaustedPayers) note(payerNetworkId server.Id, now time.Time) {
+	if self.attribution != nil {
+		self.attribution.refused(payerNetworkId, now)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	hold, ok := self.payerIdHolds[payerNetworkId]

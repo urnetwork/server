@@ -5470,6 +5470,172 @@
           "legendFormat": "all {{algorithm}}"
         }
       ]
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals by payer bucket / min (largest 5)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "topk(5, sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) * 60",
+          "refId": "A",
+          "legendFormat": "bucket {{payer_bucket}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+          "refId": "B",
+          "legendFormat": "all buckets"
+        }
+      ],
+      "description": "Escrow admission refusals for the payer's exhaustion (urnetwork_contract_exhausted_payer_refusals_total), by payer_bucket: a fixed hash of the payer network into 32 buckets, the same in every process. One payer's refusals fill one bucket; a fleet's spread over all 32. The five largest buckets and the total. The insufficient_balance cause of the contract failures panel counts the same refusals by cause, less the ones the degradation valve turned into zero-escrow contracts. A bucket holds one network or a few; the exhausted payers log line names the payer with the most refusals each minute as a log id."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals: largest payer bucket share %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "100 * max (sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) / (sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0)",
+          "refId": "A",
+          "legendFormat": "largest bucket %"
+        }
+      ],
+      "description": "The largest payer bucket's share of the exhaustion refusals. Out-of-data users spread over the 32 buckets, a few percent each; one payer out of balance takes most of its bucket, toward 100%. The ContractInsufficientBalanceSpike alert discounts this share: it fires on the refusals the other buckets make."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 distinct payers refused for exhaustion (last minute, largest process)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (job) (urnetwork_contract_exhausted_payers{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
     }
   ]
 }
