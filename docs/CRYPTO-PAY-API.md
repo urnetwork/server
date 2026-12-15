@@ -241,7 +241,10 @@ An open invoice of this network for the same asset, item and delivery (not credi
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays
 valid). Only this route, whose caller holds the network's credential, does so: `/pay/data/crypto-intent` naming a
 network takes no credential, and never returns an open invoice, the network's signed-in one or one an earlier caller
-started there.
+started there. A client token of an Embed network (one that hands its client tokens to the users of its operator's
+app) gets a new invoice on every call, and its invoice is never returned to anyone else, another user of the app or
+the network's own credential: the network's open invoice may be another user's. The network's root token, its API
+keys and an ordinary network's client tokens get the network's open invoice back as above.
 
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.

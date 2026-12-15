@@ -899,6 +899,8 @@ func writeX402PaymentResponse(w http.ResponseWriter, result *X402PurchaseResult)
 //     refused it at verify or settle; the answer quotes the terms again, with
 //     the reason as their error, and a failed settlement's response in the
 //     payment response header.
+//   - 409: the payment settled to a transaction another network was granted,
+//     or first recorded for: one payment buys once (x402SettleTransactionUseInTx).
 //   - 502: the facilitator could not be asked, or answered with an error, or
 //     the grant failed after the money moved (recorded for the reconciler).
 //     The cause stays in the log.
@@ -963,7 +965,7 @@ var x402PaymentsCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "x402",
 		Name:      "payments_total",
-		Help:      "x402 payments presented, by protocol version and outcome: granted, malformed, unmatched, invalid (verify refused), settle_refused, pending (settlement_pending), facilitator_error, grant_failed",
+		Help:      "x402 payments presented, by protocol version and outcome: granted, malformed, unmatched, invalid (verify refused), settle_refused, pending (settlement_pending), already_used (settled to a transaction another network has), facilitator_error, grant_failed",
 	},
 	[]string{"version", "result"},
 )
@@ -1247,6 +1249,17 @@ func X402Purchase(
 		}
 	}
 	if err := x402GrantSettled(ctx, networkId, sku, settleResponse, receipt); err != nil {
+		if errors.Is(err, errX402SettleTransactionUsed) {
+			// the payment bought what it bought for the network it was
+			// granted to, or first recorded for: presented again by another
+			// network it buys nothing (x402SettleTransactionUseInTx)
+			x402CountPayment(prepared.version, "already_used")
+			return nil, &X402PaymentError{
+				Status:  http.StatusConflict,
+				Message: x402SettleTransactionUsedMessage,
+				Reason:  x402SettleTransactionUsedReason,
+			}
+		}
 		// x402GrantSettled logged the cause and recorded it for the reconciler
 		x402CountPayment(prepared.version, "grant_failed")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 grant failed after settlement"}
@@ -1352,6 +1365,15 @@ func x402GrantSettled(
 	}, func(grantErr error) {
 		err = grantErr
 	})
+	if errors.Is(err, errX402SettleTransactionUsed) {
+		// not a failed grant: the settle transaction is another network's,
+		// so there is nothing for the reconciler to grant
+		glog.Warningf(
+			"[x402]settle transaction %s presented by network %s is another network's: not granted\n",
+			settleResponse.Transaction, networkId,
+		)
+		return err
+	}
 	if err != nil {
 		glog.Errorf(
 			"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
@@ -1410,7 +1432,8 @@ func x402SkuFromSettledNotGrantedDetails(details map[string]any) (*X402Sku, stri
 	}, network, nil
 }
 
-// x402TransactionGranted is x402AlreadyGrantedForTransaction in its own read.
+// x402TransactionGranted reports, in its own read, whether the settle
+// transaction was granted to networkId (x402SettleTransactionUseInTx).
 func x402TransactionGranted(ctx context.Context, networkId server.Id, transaction string) (granted bool) {
 	return x402TransactionGrantedInConn(nil, ctx, networkId, transaction)
 }
@@ -1418,7 +1441,7 @@ func x402TransactionGranted(ctx context.Context, networkId server.Id, transactio
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func x402TransactionGrantedInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, transaction string) (granted bool) {
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		granted = x402AlreadyGrantedForTransaction(ctx, tx, networkId, transaction)
+		granted = x402SettleTransactionUseInTx(ctx, tx, networkId, transaction) == x402SettleTransactionGrantedHere
 	}, server.TxReadCommitted)
 	return
 }
@@ -1572,38 +1595,121 @@ func x402RequirementsForNetwork(paymentRequired *X402PaymentRequired, network st
 // row and extended nothing.
 const x402ProMonthDuration = 30 * 24 * time.Hour
 
-// x402AlreadyGrantedForTransaction reports whether a settle transaction has already
-// been granted, in either grant shape (a renewal row for Pro, a purchase-token
-// balance for data). This is what makes settle->grant IDEMPOTENT on the settle tx:
-// an agent retrying a request whose settlement succeeded (the facilitator settles
-// the same signed payment to the same transaction) must not be granted twice.
-func x402AlreadyGrantedForTransaction(
+// Where a settle transaction stands for a network presenting it.
+type x402SettleTransactionUse int
+
+const (
+	// granted to no network, and first recorded for none but this one
+	x402SettleTransactionFree x402SettleTransactionUse = iota
+	// granted to this network: a retry of its purchase
+	x402SettleTransactionGrantedHere
+	// granted to another network, or first recorded for one
+	x402SettleTransactionUsedElsewhere
+)
+
+// An x402 payment is presented again by another network than the one its
+// settle transaction was granted to, or first recorded for.
+var errX402SettleTransactionUsed = errors.New("the x402 settle transaction belongs to another network")
+
+// What the agent is told when its payment belongs to another network, and
+// the reason code of the answer.
+const (
+	x402SettleTransactionUsedMessage = "x402 payment already used: its settlement was granted to another account. Write to support@ur.io with the transaction if it was yours"
+	x402SettleTransactionUsedReason  = "payment_already_used"
+)
+
+// The reconciliation events that record a settle transaction for the network
+// that presented it before any grant: the settlement the facilitator could
+// not confirm, and the settled payment whose grant failed. The reconciler
+// grants a transaction's first such event (one per evidence, oldest first),
+// so that event's network is the one the transaction is for.
+var x402SettleTransactionClaimActions = []string{
+	model.PaymentReconcileActionSettlementPending,
+	model.PaymentReconcileActionSettledNotGranted,
+}
+
+// x402SettleTransactionUseInTx is where a settle transaction stands for
+// networkId, keyed on the transaction alone: a payment buys once, whichever
+// networks present it. The facilitator answers the same signed payment with
+// the same transaction (x402Settle asks again with the same request, and an
+// agent retries the same payment), and nothing in the payment names the
+// network it was made for, so the transaction is the only key of the
+// purchase. Granted to this network (a renewal row for Pro, a purchase-token
+// balance for data) is a retry, which grants nothing new; granted to another
+// network, or first recorded for one (x402SettleTransactionClaimActions)
+// before any grant, it is that network's. A transaction is granted only under
+// its lock (x402LockSettleTransactionInTx), so two networks never pass this
+// check at once.
+func x402SettleTransactionUseInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
 	transaction string,
-) (granted bool) {
+) x402SettleTransactionUse {
 	if transaction == "" {
-		return false
+		return x402SettleTransactionFree
 	}
+	grantedHere := false
+	grantedElsewhere := false
 	result, err := tx.Query(
 		ctx,
 		`
-		SELECT 1 FROM subscription_renewal
-		WHERE network_id = $1 AND market = $2 AND transaction_id = $3
+		SELECT network_id FROM subscription_renewal
+		WHERE market = $1 AND transaction_id = $2
 		UNION ALL
-		SELECT 1 FROM transfer_balance
-		WHERE network_id = $1 AND purchase_token = $3
-		LIMIT 1
+		SELECT network_id FROM transfer_balance
+		WHERE purchase_token = $2
 		`,
-		networkId,
 		model.SubscriptionMarketX402,
 		transaction,
 	)
 	server.WithPgResult(result, err, func() {
-		granted = result.Next()
+		for result.Next() {
+			var grantee server.Id
+			server.Raise(result.Scan(&grantee))
+			if grantee == networkId {
+				grantedHere = true
+			} else {
+				grantedElsewhere = true
+			}
+		}
 	})
-	return
+	if grantedHere {
+		return x402SettleTransactionGrantedHere
+	}
+	if grantedElsewhere {
+		return x402SettleTransactionUsedElsewhere
+	}
+
+	// recorded first for another network: the reconciler grants it there
+	var claimant *server.Id
+	result, err = tx.Query(
+		ctx,
+		`
+		SELECT network_id FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = ANY($2::text[])
+		  AND evidence = $3
+		  AND NOT dry_run
+		  AND network_id IS NOT NULL
+		ORDER BY event_time ASC, event_id ASC
+		LIMIT 1
+		`,
+		model.SubscriptionMarketX402,
+		x402SettleTransactionClaimActions,
+		transaction,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var recorded server.Id
+			server.Raise(result.Scan(&recorded))
+			claimant = &recorded
+		}
+	})
+	if claimant != nil && *claimant != networkId {
+		return x402SettleTransactionUsedElsewhere
+	}
+	return x402SettleTransactionFree
 }
 
 // x402GrantProMonth grants Pro for one ROLLING month from the purchase: a
@@ -1677,13 +1783,8 @@ func x402GrantProMonthInTx(
 		return false, err
 	}
 	x402LockSettleTransactionInTx(ctx, tx, settleResponse.Transaction)
-	if x402AlreadyGrantedForTransaction(ctx, tx, networkId, settleResponse.Transaction) {
-		// this settle tx already granted -- an agent retry, not a new purchase
-		glog.Infof(
-			"[x402]tx %s already granted for network %s; ignoring retry\n",
-			settleResponse.Transaction, networkId,
-		)
-		return false, nil
+	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
+		return false, err
 	}
 
 	// the paid month, without the manual-payment grace the caller added to
@@ -1721,6 +1822,30 @@ func x402GrantProMonthInTx(
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
 		return x402SalesNotice(networkId, sku, settleResponse)
 	})
+	return true, nil
+}
+
+// x402SettleTransactionGrantableInTx is the gate of both grants, under the
+// transaction's lock: grant = true for a settle transaction no network has,
+// false with no error for this network's retry (granted already), and false
+// with errX402SettleTransactionUsed for another network's.
+func x402SettleTransactionGrantableInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transaction string,
+) (grant bool, returnErr error) {
+	switch x402SettleTransactionUseInTx(ctx, tx, networkId, transaction) {
+	case x402SettleTransactionGrantedHere:
+		// this settle tx already granted -- an agent retry, not a new purchase
+		glog.Infof(
+			"[x402]tx %s already granted for network %s; ignoring retry\n",
+			transaction, networkId,
+		)
+		return false, nil
+	case x402SettleTransactionUsedElsewhere:
+		return false, errX402SettleTransactionUsed
+	}
 	return true, nil
 }
 
@@ -1795,12 +1920,8 @@ func x402GrantDataInTx(
 		return false, err
 	}
 	x402LockSettleTransactionInTx(ctx, tx, settleResponse.Transaction)
-	if x402AlreadyGrantedForTransaction(ctx, tx, networkId, settleResponse.Transaction) {
-		glog.Infof(
-			"[x402]tx %s already granted for network %s; ignoring retry\n",
-			settleResponse.Transaction, networkId,
-		)
-		return false, nil
+	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
+		return false, err
 	}
 
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{

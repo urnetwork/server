@@ -12414,6 +12414,14 @@ var migrations = []any{
 	// writes the column, and its codes keep no address. Apply before deploying
 	// the api and taskworker that set and clear it; the nightly's migrate does.
 	newSqlMigration(userAuthResetAddressSchemaSql),
+
+	// An x402 settle transaction's renewal, once, whichever network it was
+	// granted to (x402_settle_transaction_schema.go): a unique partial index
+	// of the x402 renewals by their transaction, built online. The grant
+	// reads it under the transaction's lock. Main's x402 renewals are read
+	// for a transaction granted to two networks before it is applied: the
+	// build fails on one.
+	x402SettleTransactionIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

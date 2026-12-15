@@ -837,7 +837,7 @@ func CreateCryptoPaymentIntent(
 		asset:           asset,
 		delivery:        model.CryptoDeliveryAccount,
 		networkId:       &networkId,
-		reuse:           true,
+		reuse:           cryptoReusesNetworkInvoice(clientSession),
 		showsRefundCode: args.ShowsRefundCode,
 	}
 	// a plan and a data pack alike land on the caller's network
@@ -1121,6 +1121,21 @@ func cryptoNewRefundSecret(showsRefundCode bool) []byte {
 // one looked. Replaceable only by tests.
 var cryptoCreateIntentWithAddress = func(ctx context.Context, intent *model.CryptoPaymentIntent, reuse *model.CryptoPaymentIntentReuse) (*model.CryptoPaymentIntent, error) {
 	return model.CreateCryptoPaymentIntentWithAddressOrReuse(ctx, intent, true, reuse)
+}
+
+// cryptoReusesNetworkInvoice reports whether a signed-in caller is handed its
+// network's open invoice of the same purchase again rather than a new one: the
+// network's credential and an ordinary network's client token are. A client
+// token of a network that hands its client tokens to a third party's users
+// (the Embed plan, model.NetworkRefusesClientAdmin) gets an invoice of its
+// own each time, and its invoice never holds the purchase's reuse slot: the
+// network's open invoice may be another user's, and theirs is never handed to
+// anyone else.
+func cryptoReusesNetworkInvoice(clientSession *session.ClientSession) bool {
+	if clientSession.ByJwt.ClientId == nil {
+		return true
+	}
+	return !model.NetworkRefusesClientAdmin(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 }
 
 // The purchase whose open invoice is handed out again rather than a second

@@ -19,8 +19,9 @@ package model
 // once the account is; the user, device, client and session ids; the declared
 // device type, app version and origin; the user agent; and the bucket hash of
 // the client address (server.ClientIpHash). Never the address. A change whose
-// notice could not be prepared (its watch's first read failed) is recorded by
-// neither.
+// wallets could not be read, before it (its watch's first read failed) or after
+// it, owes no notice and is still recorded, its unread wallets marked
+// (SecurityWalletChange.PreviousUnread, NewUnread).
 
 import (
 	"context"
