@@ -206,7 +206,9 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 		}
 		connect.AssertEqual(t, claims.VisitorPays, sidecar.TlsChargeVisitorPaysRequired)
 
-		for _, other := range []*SignerKey{keys.mcp, keys.admin, keys.service, keys.id} {
+		// the pairs of the other sets, as a forger holding one would sign
+		others := []*SignerKey{keys.mcp, keys.admin, keys.service, keys.id}
+		for _, other := range others {
 			// under its own kid, which the chg- set does not hold, and signed by it under the chg- key's kid
 			for _, kid := range []string{other.Kid, keys.charge.Kid} {
 				forged := testSignChargeGrantUnchecked(t, claims, kid, other)
@@ -214,7 +216,7 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 					t.Fatalf("a grant signed by %s under %s: %v", other.Kid, kid, err)
 				}
 			}
-			document, err := json.Marshal(&PublicJwksDocument{Issuer: testIssuer, Keys: []*Jwk{NewSignerJwk(other.Kid, signerAlgEs256, &other.PrivateKey.PublicKey)}})
+			document, err := json.Marshal(&PublicJwksDocument{Issuer: testIssuer, Keys: []*Jwk{NewSignerPairJwk(other.PairPublicKey())}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -229,12 +231,12 @@ func TestChargeGrantAnotherSetsKeyVerifiesNothing(t *testing.T) {
 // The key signs under its own chg- styled kid, which sidecar's signer requires, and the header then names kid.
 func testSignChargeGrantUnchecked(t testing.TB, claims *sidecar.TlsChargeGrantClaims, kid string, key *SignerKey) string {
 	t.Helper()
-	thumbprint, err := SignerKid(&key.PrivateKey.PublicKey)
+	thumbprint, err := SignerPairKid(&key.RsaKey.PublicKey, key.MlDsaKey.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
 	ownKid := SignerKeySetCharge.KidPrefix() + thumbprint
-	signed, err := sidecar.SignTlsChargeGrant(claims, ownKid, key.PrivateKey, nil)
+	signed, err := sidecar.SignTlsChargeGrant(claims, ownKid, chargeGrantPair(key), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -812,6 +814,34 @@ func TestChargeGrantDroppedWhenTheSiteStopsAsking(t *testing.T) {
 		connect.AssertEqual(t, response.ChargeGrant, "")
 		connect.AssertEqual(t, model.GetTlsSignIn(ctx, site.visitor.UserId, site.origin).AcceptCharge, false)
 		connect.AssertEqual(t, len(model.ListTlsChargeGrants(ctx, site.visitor.UserId, site.visitor.NetworkId, server.NowUtc())), 0)
+	})
+}
+
+func TestChargeGrantDroppedWhenTheSiteChangesMode(t *testing.T) {
+	if !server.SidecarMg5Linked() {
+		t.Skip("charge-grant rows require sidecar_pending")
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		ask := protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK
+		required := protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED
+		accepted := true
+		for _, change := range []struct{ from, to protocol.AclVisitorPays }{{ask, required}, {required, ask}} {
+			site := newTestChargeSite(t, ctx, change.from)
+			code := site.consent(t, ctx, &accepted)
+			site.setVisitorPays(change.to)
+			response, err := testEdgeRedeem(ctx, site.origin, code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.ChargeGrant != "" || model.GetTlsSignIn(ctx, site.visitor.UserId, site.origin).AcceptCharge {
+				t.Errorf("the %v grant survived the change to %v", change.from, change.to)
+			}
+			if grants := model.ListTlsChargeGrants(ctx, site.visitor.UserId, site.visitor.NetworkId, server.NowUtc()); len(grants) != 0 {
+				t.Errorf("the %v grant was stored after the change to %v", change.from, change.to)
+			}
+		}
 	})
 }
 

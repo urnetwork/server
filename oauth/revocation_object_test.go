@@ -45,7 +45,7 @@ func TestRevocationObjectRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	header, _ := base64.RawURLEncoding.DecodeString(strings.Split(string(object), ".")[0])
-	if expected := `{"alg":"ES256","kid":"` + keys.service.Kid + `","typ":"ur-rev+jwt"}`; string(header) != expected {
+	if expected := `{"alg":"PS256+ML-DSA-65","kid":"` + keys.revocation.Kid + `","typ":"ur-rev+jwt"}`; string(header) != expected {
 		t.Fatalf("header %s", header)
 	}
 	verified, err := newTestServiceTokenVerifier(t).VerifyRevocation(object)
@@ -73,7 +73,9 @@ func TestRevocationObjectRefusals(t *testing.T) {
 	verifier := newTestServiceTokenVerifier(t)
 	payload := newTestRevocationPayload(t)
 
-	for _, otherKey := range []*SignerKey{keys.admin, keys.id, keys.mcp} {
+	// the pairs of the other sets
+	others := []*SignerKey{keys.admin, keys.id, keys.mcp, keys.charge}
+	for _, otherKey := range others {
 		object, err := signRevocationWith(otherKey, payload)
 		if err != nil {
 			t.Fatal(err)
@@ -92,9 +94,40 @@ func TestRevocationObjectRefusals(t *testing.T) {
 	if _, err := verifier.VerifyRevocation([]byte(tampered)); !errors.Is(err, ErrInvalidRevocationObject) {
 		t.Errorf("a tampered payload: %v", err)
 	}
-	jwtHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"` + keys.service.Kid + `","typ":"JWT"}`))
+	jwtHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"PS256+ML-DSA-65","kid":"` + keys.revocation.Kid + `","typ":"JWT"}`))
 	if _, err := verifier.VerifyRevocation([]byte(jwtHeader + "." + parts[1] + "." + parts[2])); !errors.Is(err, ErrInvalidRevocationObject) {
 		t.Errorf("a JWT's type: %v", err)
+	}
+	// the old alg is refused, whatever its signature
+	es256Header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"ES256","kid":"` + keys.revocation.Kid + `","typ":"ur-rev+jwt"}`))
+	if _, err := verifier.VerifyRevocation([]byte(es256Header + "." + parts[1] + "." + parts[2])); !errors.Is(err, ErrInvalidRevocationObject) {
+		t.Errorf("the old alg ES256: %v", err)
+	}
+	// one signature true and the other another pair's, either way, is refused
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := signRevocationWith(keys.admin, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignSignature, err := base64.RawURLEncoding.DecodeString(strings.Split(string(foreign), ".")[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, spliced := range map[string][]byte{
+		"the RSA half false":    append(append([]byte{}, foreignSignature[:SignerRsaSignatureByteCount]...), signature[SignerRsaSignatureByteCount:]...),
+		"the ML-DSA half false": append(append([]byte{}, signature[:SignerRsaSignatureByteCount]...), foreignSignature[SignerRsaSignatureByteCount:]...),
+		"the RSA half alone":    signature[:SignerRsaSignatureByteCount],
+	} {
+		object := parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(spliced)
+		if _, err := verifier.VerifyRevocation([]byte(object)); !errors.Is(err, ErrInvalidRevocationObject) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if len(object) > sidecar.RevocationObjectMaxByteCount {
+		t.Errorf("an object of %d bytes is past the reader's bound", len(object))
 	}
 
 	token, _, err := MintServiceToken(newTestServiceTokenArgs())
@@ -121,7 +154,7 @@ func TestRevocationObjectSurvivesRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newer := newTestSignerKey(t, SignerKeySetService)
+	newer := Testing_NewSignerKeyPair(SignerKeySetService)
 	t.Cleanup(Testing_SetSignerKeys(newer, keys.service, keys.mcp, keys.admin, keys.id))
 	if _, err := newTestServiceTokenVerifier(t).VerifyRevocation(object); err != nil {
 		t.Fatalf("an older svc- key's object after a rotation: %v", err)

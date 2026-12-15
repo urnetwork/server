@@ -1,0 +1,330 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The synthetic model mirror and app engine for MODEL-1. The API, chunk reader,
+// verifier, host adapter, Harness and Record remain the regular implementations.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/handler"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+const (
+	userLocalModel          = "local-gemma-4-e2b-off"
+	userLocalModelChunkSize = 16 * 1024 * 1024
+	userLocalModelFileSize  = 3*userLocalModelChunkSize + 4096
+	userLocalModelHubPath   = "/user-model-fixture-fallback"
+)
+
+// One pull's fixture link, cut after the app reports all available chunks.
+type userModelPullLink struct {
+	available int
+	cut       chan struct{}
+	cutOnce   sync.Once
+
+	stateLock  sync.Mutex
+	chunkCalls []int
+	cuts       int
+	badChunks  int
+}
+
+// Closes this attempt's link as the last available chunk is kept.
+func (self *userModelPullLink) cutAfterCheckpoint() {
+	self.cutOnce.Do(func() { close(self.cut) })
+}
+
+// The observed chunk requests and injected faults for this attempt.
+func (self *userModelPullLink) observed() ([]int, int, int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.chunkCalls), self.cuts, self.badChunks
+}
+
+// The fixture's real model-store objects and the gates at its ingress.
+type userModelMirror struct {
+	index                  *sidecar.InferModelIndex
+	path                   string
+	phoneApi               string
+	link                   atomic.Pointer[userModelPullLink]
+	offline                atomic.Bool
+	indexes                atomic.Int32
+	credentials            atomic.Int32
+	inferenceRequests      atomic.Int32
+	offlineStorageRequests atomic.Int32
+}
+
+// Uses the real public model routes and seeds only their isolated blob store.
+func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userModelMirror {
+	t.Helper()
+	pattern := []byte("Synthetic model bytes for checksum verification.\n")
+	data := bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)
+	data = data[:userLocalModelFileSize]
+	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.UseLocalBlobStoreForTest(t, t.TempDir(), "user-model-local", 2*userLocalModelFileSize)
+	store := server.NewComputeModelBlobStore(nil)
+	staging := t.TempDir()
+	for i := range index.ChunkCount() {
+		chunk, _ := index.Chunk(i)
+		chunkPath := filepath.Join(staging, fmt.Sprintf("chunk-%d", i))
+		if err := os.WriteFile(chunkPath, data[chunk.Offset:chunk.Offset+chunk.ByteCount], 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutChunk(ctx, index.FileSha256(), i, chunkPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	indexPath := filepath.Join(staging, "index")
+	if err := os.WriteFile(indexPath, index.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutIndex(ctx, index.FileSha256(), indexPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutFileRecord(ctx, index.FileSha256(), &handler.ComputeModelFileRecord{
+		State: handler.ComputeModelFileStateServed, IndexSha256: index.IndexSha256(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mirror := &userModelMirror{
+		index:    index,
+		path:     "/compute/models/" + index.FileSha256(),
+		phoneApi: world.T3().Api().Settings().ApiOrigin,
+	}
+	world.T3().Api().SetApiHook(mirror.observe)
+	t.Cleanup(func() { world.T3().Api().SetApiHook(nil) })
+	sidecar.UseInferReleaseManifestForTest(t, mirror.manifest())
+	return mirror
+}
+
+// A valid release entry for the phone's built-in host. Every URL stays on the
+// private API ingress, including the deliberately unavailable fallback.
+func (self *userModelMirror) manifest() *sidecar.InferManifest {
+	return &sidecar.InferManifest{
+		Version: 1,
+		Engines: []*sidecar.InferManifestEngine{{Platform: "ios/arm64", Version: "v0.19.1"}},
+		Models: []*sidecar.InferManifestModel{{
+			Model: "gemma-4-e2b", Efforts: []sidecar.InferEffort{sidecar.InferEffortOff}, DefaultEffort: sidecar.InferEffortOff,
+			ContextWindow: 8192, MaxOutput: 1024, Tools: true, License: "Apache-2.0",
+			Modalities:         []sidecar.InferModality{sidecar.InferModalityText},
+			MinMemoryByteCount: 6 * 1024 * 1024 * 1024,
+			Accelerators:       []sidecar.InferAccelerator{sidecar.InferAcceleratorCpu},
+			Files: []*sidecar.InferManifestModelFile{{
+				InferManifestFile: sidecar.InferManifestFile{
+					Name: "gemma-4-e2b.litertlm", Url: self.phoneApi + userLocalModelHubPath,
+					ByteCount: self.index.ByteCount(), Sha256: self.index.FileSha256(),
+				},
+				IndexSha256: self.index.IndexSha256(),
+			}},
+		}},
+	}
+}
+
+// Starts a fresh pull attempt, without clearing anything the app has kept.
+func (self *userModelMirror) attempt(available int) *userModelPullLink {
+	link := &userModelPullLink{available: available, cut: make(chan struct{}), chunkCalls: make([]int, self.index.ChunkCount())}
+	self.link.Store(link)
+	return link
+}
+
+// Delegates a response's close while replacing the bytes the app receives.
+type userModelReplyBody struct {
+	io.Reader
+	io.Closer
+}
+
+// The mirror's observed API traffic. A cut keeps Content-Length intact so the
+// real HTTP client observes an interrupted body.
+func (self *userModelMirror) observe(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+	path := request.URL.Path
+	if strings.HasPrefix(path, "/v1/infer") || strings.HasPrefix(path, "/compute/authorize") || strings.HasPrefix(path, "/compute/infer") ||
+		strings.HasPrefix(path, "/compute/tee") || strings.HasPrefix(path, "/compute/direct") {
+		self.inferenceRequests.Add(1)
+	}
+	if self.offline.Load() {
+		return nil, errors.New("the fixture phone is offline")
+	}
+	if path == userLocalModelHubPath {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
+	}
+	if path != self.path+"/index" && !strings.HasPrefix(path, self.path+"/chunks/") {
+		return serve()
+	}
+	if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
+		self.credentials.Add(1)
+	}
+	if path == self.path+"/index" {
+		self.indexes.Add(1)
+		return serve()
+	}
+	part, _ := strings.CutPrefix(path, self.path+"/chunks/")
+	n, err := strconv.Atoi(part)
+	link := self.link.Load()
+	if err != nil || link == nil || n < 0 || n >= self.index.ChunkCount() {
+		return serve()
+	}
+	corrupt := func() bool {
+		link.stateLock.Lock()
+		defer link.stateLock.Unlock()
+		link.chunkCalls[n] += 1
+		if link.available == self.index.ChunkCount() && n == 2 && link.badChunks == 0 {
+			link.badChunks += 1
+			return true
+		}
+		return false
+	}()
+	if n >= link.available {
+		select {
+		case <-link.cut:
+		case <-request.Context().Done():
+			return nil, request.Context().Err()
+		}
+		link.stateLock.Lock()
+		link.cuts += 1
+		link.stateLock.Unlock()
+		response, err := serve()
+		if err == nil && response.StatusCode == http.StatusOK {
+			response.Body = &userModelReplyBody{Reader: io.LimitReader(response.Body, 17), Closer: response.Body}
+		}
+		return response, err
+	}
+	response, err := serve()
+	if err != nil || !corrupt || response.StatusCode != http.StatusOK {
+		return response, err
+	}
+	data, readErr := io.ReadAll(response.Body)
+	response.Body.Close()
+	if readErr != nil || len(data) == 0 {
+		return nil, errors.New("the fixture has no mirror chunk to alter")
+	}
+	data[0] ^= 1
+	response.Body = io.NopCloser(bytes.NewReader(data))
+	return response, nil
+}
+
+// Shares the phone's offline switch with both real storage service origins.
+func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, privacy *sidecartest.PrivacyCapture) {
+	t.Helper()
+	api := world.T3().Api()
+	for _, name := range []string{WorldBlockEvs, WorldBlockGkm} {
+		block := world.Block(name)
+		if err := api.ServeService(block.service, nil); err != nil {
+			t.Fatal(err)
+		}
+		capture := privacy.WrapHandler(block.service, &worldLb{block: block})
+		gated := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			if mirror.offline.Load() {
+				mirror.offlineStorageRequests.Add(1)
+				http.Error(w, "the fixture phone is offline", http.StatusServiceUnavailable)
+				return
+			}
+			capture.ServeHTTP(w, request)
+		})
+		if err := api.ServeService(block.service, gated); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A bundled engine on a synthetic phone, accepting only the verified mirror file.
+type userLocalModelHost struct {
+	index  *sidecar.InferModelIndex
+	memory int64
+	prompt string
+	note   string
+	second string
+	loads  atomic.Int32
+	calls  atomic.Int32
+}
+
+// Reports the fake phone's memory through the app engine ABI.
+func (self *userLocalModelHost) Capabilities() string {
+	return fmt.Sprintf(`{"platform":"ios/arm64","class":"phone","memory_byte_count":%d,"unified_memory":true,"accelerators":["cpu"]}`, self.memory)
+}
+
+// Independently verifies the entire file the host was asked to open.
+func (self *userLocalModelHost) Load(path string, _ string) (int64, error) {
+	self.loads.Add(1)
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil || size != self.index.ByteCount() || hex.EncodeToString(hash.Sum(nil)) != self.index.FileSha256() {
+		return 0, errors.New("the app offered an incomplete or altered model to the engine")
+	}
+	return 1, nil
+}
+
+// Answers a real local workspace read, then a separate offline prompt.
+func (self *userLocalModelHost) Generate(handle int64, request string, listener sdk.SidecarLocalInferenceListener) error {
+	if handle != 1 {
+		return errors.New("the app gave the fake engine an unknown model handle")
+	}
+	events := []*sidecar.InferEvent{}
+	switch self.calls.Add(1) {
+	case 1:
+		if !strings.Contains(request, self.prompt) || !strings.Contains(request, `"name":"read"`) {
+			return errors.New("the initial local request did not carry the prompt and read tool")
+		}
+		call := &sidecar.InferToolCall{Id: "workspace-note", Name: "read", Arguments: `{"path":"note.txt"}`}
+		events = append(events,
+			&sidecar.InferEvent{Kind: sidecar.InferEventToolCallStart, ToolCall: call},
+			&sidecar.InferEvent{Kind: sidecar.InferEventToolCallArgs, ToolCall: call},
+			&sidecar.InferEvent{Kind: sidecar.InferEventToolCallEnd, ToolCall: call},
+		)
+	case 2:
+		if !strings.Contains(request, self.note) || !strings.Contains(request, self.prompt) {
+			return errors.New("the local follow-on request lost its tool result or original prompt")
+		}
+		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I read the workspace note."})
+	case 3:
+		if !strings.Contains(request, self.second) {
+			return errors.New("the second offline request lost the person's prompt")
+		}
+		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer offline."})
+	default:
+		return errors.New("the fake engine received an unscripted call")
+	}
+	events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 24, OutputTokens: 8}},
+		&sidecar.InferEvent{Kind: sidecar.InferEventEnd})
+	for _, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		listener.OnEvent(string(data))
+	}
+	return nil
+}
+
+// This synchronous fake has no pending engine work to cancel.
+func (self *userLocalModelHost) Cancel(int64) {}
+
+// The fake retains no native allocation across calls.
+func (self *userLocalModelHost) Unload(int64) {}

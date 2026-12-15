@@ -189,6 +189,8 @@ func redeemGiftCodeInTx(
 		endTime,
 		code.NetRevenue,
 	))
+	// a year that starts now: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 
 	// The data of the cycle the year starts, when it starts now. A queued year's
 	// first cycle, and every later one, is the hourly sweep's. A network create
@@ -780,6 +782,8 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 			))
 			startTime = endTime
 		}
+		// the first year starts now: a downgrade's grace ends in this transaction
+		endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 
 		// the data of the cycle the first year now starts
 		GrantProCycleInTx(tx, ctx, networkId)

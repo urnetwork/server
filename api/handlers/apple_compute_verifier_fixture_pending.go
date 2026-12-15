@@ -4,6 +4,7 @@ package handlers
 
 import (
 	"crypto/x509"
+	"testing"
 	"time"
 )
 
@@ -11,6 +12,9 @@ import (
 // with one synthetic App Store trust anchor. Both mounted handlers still run
 // the standard signature, certificate, identity and claim checks.
 func Testing_InstallAppleComputeVerifier(root *x509.Certificate, bundleId string, appAppleId int64, environment string, productId string) func() {
+	if !testing.Testing() {
+		panic("the synthetic App Store verifier requires a test binary")
+	}
 	verifier := newAppleNotificationVerifier(&appleNotificationConfig{
 		BundleId: bundleId, AppAppleId: appAppleId, Environments: []string{environment}, ProductIds: []string{productId},
 	}, []*x509.Certificate{root}, time.Now)

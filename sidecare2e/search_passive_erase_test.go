@@ -492,28 +492,6 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	t.Log("verified the passive signed ERASE on real services, cursor expiry, and the surviving signed note")
 }
 
-func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
-	defer cancel()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		ok, err := check(ctx)
-		if err != nil {
-			t.Fatalf("checking %s: %v", what, err)
-		}
-		if ok {
-			return
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			t.Fatalf("waiting for %s: %v", what, ctx.Err())
-		}
-	}
-}
-
 func dialPassiveVaultT3(t testing.TB, ctx context.Context, network sidecar.Id, reader *sidecar.Sidecar) (*sidecar.DaemonClient, func()) {
 	t.Helper()
 	directory, err := os.MkdirTemp("/tmp", "ur-passive-")

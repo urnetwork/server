@@ -21,7 +21,7 @@ var _ = sidecartest.RegisterLeak(&sidecartest.Leak{Class: sidecartest.PrivacyCla
 	server.Tx(context.Background(), func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
 			context.Background(),
-			`INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time) VALUES ($1, $2, $3, 'ed25519', 'active', now())`,
+			`INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time) VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', now())`,
 			server.NewId(), server.NewId(), value,
 		))
 	})

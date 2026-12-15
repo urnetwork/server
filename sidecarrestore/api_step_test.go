@@ -16,7 +16,6 @@ package sidecarrestore
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"strings"
@@ -103,17 +102,14 @@ func (self *testLogWorld) post(signed []byte) {
 // The owner admits a fresh device of its own, and answers its id.
 func (self *testLogWorld) admit() server.Id {
 	self.t.Helper()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 	sidecarId := server.NewId()
 	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		Header:            self.world.Header(),
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(sidecarId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 	}))
 	return sidecarId

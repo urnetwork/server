@@ -58,6 +58,11 @@ type AuthorizationRequest struct {
 	// an edge login's alone (edge_sign_in.go): an invited endpoint's invite
 	// hashes, which its front sends as ur_invite, repeated
 	UrInvites []string
+	// an edge login's alone (edge_login.go's community row): the visitors-pay
+	// mode its front states as ur_visitor_pays, ask or required, "" for off
+	// (QD-1712), which the issuer takes only for an endpoint no grant answers,
+	// a local network's, and never reads where a grant answers
+	UrVisitorPays string
 	// an edge login's alone: the visitor's answer to accept_charge on the
 	// consent page, true to accept and false to decline; nil where the page
 	// states none, which keeps what the visitor's remembered sign-in consented

@@ -619,10 +619,12 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs127OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs127Erase]}
     - row: FS-128
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs128]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs128OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs128LogParity]}
     - row: FS-131
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs131]}
@@ -635,6 +637,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs133]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs133OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs133ListenersMerge]}
     - row: FS-134
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs134]}
@@ -643,10 +646,12 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs135]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs135OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs135LogCut]}
     - row: FS-136
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs136]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs136OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs136EvsLapseMail, TestFs136LogCut]}
     - row: FS-138
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs138]}
@@ -664,7 +669,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150OnT3]}
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118, FS-133, FS-134, FS-136), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -1094,6 +1099,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129ForgedListingStoppedAtTheSafetyNumber, TestFs129HintsReachTheDevice, TestFs129LocalStoreMovedNamesTheNewHolder, TestFs129OfflineWithNoNetworkListener, TestFs129StoreDesignationReaders, TestFs129StoreDesignationsRefused]}
     - row: FS-129
       case: forged
       tests:
@@ -1141,6 +1147,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs148OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs148DerivedAddresses, TestFs148ListenersAnswer, TestFs148PairedAdmissionReaders]}
     - row: FS-148
       case: forged
       tests:
@@ -1190,6 +1197,14 @@ gates:
         - {repo: server, package: ./tlsedgehost, tags: sidecar_pending, stores: true, names: [TestT3TlsedgePassthroughEndsOnTheDeviceKey]}
         - {repo: server, package: ./socketshost, stores: true, names: [TestT3EdgeFindPassesUnderEachAudiencesPublish]}
       external: 'production: S5''s T6 cell in main, dark, on test roots and LE staging (§19.11)'
+    - item: §22.7's S14 on T2 (F14; EVS1-M5-01)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS14]}
+    - item: §22.7's S14 on T3 (F14; EVS1-M5-01)
+    - item: 'the write queue delivers once its holder returns (§11.11''s queue row; §23.4''s M5 exit; FS-130''s queue half, FI-32; owner decision 816; STORAGE-814 T46, EVS1-M5-01): a Community device''s push queued while its store''s holder is away commits once in the order made when the holder returns, with ApplyThenDrop on each delivery, the device killed between queuing and delivery and the holder killed after a commit before its answer, a conflict and a refusal kept against the queue_id with their codes, a revocation pending ahead of every change and signed again past its not_after while any other act away from the holder is refused, a week offline with 10,000 changes, and the queue''s working set under 4 MiB; FS-130''s queue schedules on T2 under FI-32, whose oracle fails a schedule that witnesses nothing'
+      tests:
+        - {repo: sidecar, package: ., names: [TestEvsQueueHoldsAWriteWhileTheHolderIsAway, TestEvsQueueWritesBehindAWaitingChange, TestEvsQueueBasesAWriteOnAQueuedChange, TestEvsQueueConflictIsKeptAgainstItsQueueId, TestEvsQueueQueuesNothingOnTheHostedStore, TestEvsQueueDropsAChangeAKillLeftFilling, TestEvsQueueContentStaysPastTheCacheCap, TestEvsQueueStatusText, TestEvsQueueWaitingChecksItsContent, TestEvsQueueDeliversOnceWithApplyThenDropOnEachDelivery, TestEvsQueueResolvesAnOnlineTrysAttempt, TestEvsQueueResolvesAKilledAttemptOnce, TestEvsQueueSealsToTheGenerationAtDelivery, TestEvsQueueRevocationsGoFirst, TestEvsQueueRevocationAwayIsSignedAgainPastItsNotAfter, TestEvsQueueOtherActAwayAnswersHolderOffline, TestEvsQueueRefusedChangeKeepsItsCode, TestEvsQueueWeekOffline, TestEvsQueueWeekOfflineTenThousandChanges, TestEvsQueueWorkingSetStaysUnder4MiB]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs130QueueRefused, TestFs130QueueDelivered, TestFi32FailsClosedWithNoWitness, TestFi32CatchesAnEndOtherThanOnline, TestFi32CatchesAChangeLeftWaiting]}
     - item: 'the kill switch within 5 s (§23.4''s M5 exit; §13.9; TLS-M5-25, TLS-M5-26): new and open connections of a killed host end within five seconds on the fake clock and Find refuses too, a kill read in the middle of a Find keeps the listener''s lease, and a publish ends its sweep before a kill can meet it, on T2; new and open connections on T3'
       tests:
         - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestTlsSuiteKillSwitchEndsNewAndOpenConnectionsWithinFiveSeconds, TestTlsSuiteKillWaitKeepsTheListenersLeaseThroughAKillReadMidFind, TestTlsSuitePublishEndsItsSweepBeforeAKillCanMeetIt]}
@@ -1497,6 +1512,9 @@ gates:
     - item: 'FS-51 as QUOTA-M6-05 and DNS-M6-07 wrote it, on Postgres: a Team and a Pro lapse, a renewal inside the grace, releases in order under a lower tier, a killed pass resumed, and custom hosts withheld and released with mail still arriving; the row above stays the catalog''s T2 run, which nothing has written'
       tests:
         - {repo: server, package: ./model, tags: sidecar_pending, stores: true, names: [TestApplyNetworkDowngradesTeamLapse, TestApplyNetworkDowngradesRenewalInsideTheGraceCancels, TestApplyNetworkDowngradesReleasesInOrderUnderALowerTier, TestApplyNetworkDowngradesProLapse, TestApplyNetworkDowngradesResumesAKilledPass, TestDnsWithholdCustomHostsAndReleaseThem, TestDnsWithholdCustomHostsKeepsMailArriving]}
+    - item: 'FS-51''s storage legs as storage-grace-team wrote them, on Postgres (owner decision 816''s answer 18; §20.7''s team, warn, mail and limit rows; §19.4''s grace pass): a lapsed Team falls to Community with a lapse''s 90 days from its last period''s end, warned at 30, 7 and 1 days to its Owners'' and then its Billing admins'' sign-in addresses in §7.8''s order and bound and to no other member, its mail taken up to its Team limit while the grace lasts, a payment inside the grace restoring it whole, and its hosted copies never deleted while a warning is unsent; the row above stays the catalog''s T2 run, which nothing has written'
+      tests:
+        - {repo: server, package: ./model, tags: sidecar_pending, stores: true, names: [TestDowngradeGraceTeamRecipients, TestDowngradeGraceTeamRecipientsKeepTheirBound, TestDowngradeGraceTeamWithNoAddressIsNeverDeleted, TestDowngradeGraceTeamMailRoom, TestDowngradeGraceTeamRenewalInsideTheGraceRestoresIt]}
     - item: 'what is written of the directory rows'' T3 runs beside their rows, which wait on the convention''s tests: FS-99''s evs scope''s mutant in server''s root package (RECORD-M6-25); FS-85''s ACL legs (ACL-M6-05) and FS-99''s evs scope itself run with their rows, registered clauses whose T3 tests are server''s api''s and root package''s (QD-1084)'
       tests:
         - {repo: server, package: ., tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs99EvsScopeMutantExchangeMintingXAdminFailsOnT3]}
@@ -1742,6 +1760,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129Wakes]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs129WakesOnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs129WakesSleepingPhone]}
     - row: FS-130
       case: app-host
       tests:
@@ -1759,6 +1778,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs142Cloud]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs142CloudOnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs142CloudPersistentDiskReaders]}
     - row: FS-142
       case: forged
       tests:

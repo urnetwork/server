@@ -41,7 +41,7 @@ func newForwardingHostTestClient(t testing.TB, ctx context.Context, networkId se
 	return session.Testing_CreateClientSession(ctx, byJwt)
 }
 
-// A fresh Ed25519 public key.
+// A fresh host client's ClientKey: an Ed25519 public key, which decision 821 leaves as it is.
 func newForwardingHostTestKey(t testing.TB) []byte {
 	t.Helper()
 	publicKey, _, err := ed25519.GenerateKey(rand.Reader)
@@ -65,7 +65,7 @@ func forwardingHostTestDelegation(t testing.TB, world *sidecartest.ConfigLogSuit
 	}
 	return world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 		Header:               world.Header(),
-		Pubkey:               newForwardingHostTestKey(t),
+		Pubkey:               sidecartest.TestForwardingKey(sidecar.NewId().String()).PublicKey(),
 		ReaderXwingPublicKey: readerKey,
 		Forward:              forward,
 	})
@@ -163,8 +163,12 @@ func TestTheHostClientCheckJudgesOnlyForwardingDelegations(t *testing.T) {
 		"a MemberAdmit":                                 world.MemberAdmit(),
 		"a forwarding Delegation naming no host client": forwardingHostTestDelegation(t, world, world.OwnerSidecarId(), nil, nil),
 		"an agent's Delegation": world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
-			Header: world.Header(), Pubkey: newForwardingHostTestKey(t), ReaderXwingPublicKey: bytes.Repeat([]byte{1}, 1216),
-			TagIds: [][]byte{sidecar.NewId().Bytes()}, MaxAdmits: 1, NotAfter: 1,
+			Header:               world.Header(),
+			Pubkey:               bridge.TestSigningKey(sidecar.NewId().String()).PublicKey(),
+			ReaderXwingPublicKey: bytes.Repeat([]byte{1}, 1216),
+			TagIds:               [][]byte{sidecar.NewId().Bytes()},
+			MaxAdmits:            1,
+			NotAfter:             1,
 		}),
 	} {
 		host, err := configDelegationForwardingHost(signed)
@@ -178,8 +182,10 @@ func TestTheHostClientCheckJudgesOnlyForwardingDelegations(t *testing.T) {
 	// a forward whose ids are malformed is refused before any lookup
 	hostClientId := server.NewId()
 	malformed := world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
-		Header: world.Header(), Pubkey: newForwardingHostTestKey(t), ReaderXwingPublicKey: bytes.Repeat([]byte{1}, 1216),
-		Forward: &bridge.ForwardScope{ForwardSidecarId: []byte{1, 2, 3}, HostClientId: sidecar.Id(hostClientId).Bytes(), HostClientPublicKey: newForwardingHostTestKey(t)},
+		Header:               world.Header(),
+		Pubkey:               sidecartest.TestForwardingKey("malformed forwarding host check").PublicKey(),
+		ReaderXwingPublicKey: bytes.Repeat([]byte{1}, 1216),
+		Forward:              &bridge.ForwardScope{ForwardSidecarId: []byte{1, 2, 3}, HostClientId: sidecar.Id(hostClientId).Bytes(), HostClientPublicKey: newForwardingHostTestKey(t)},
 	})
 	if status, code := configLogRefusal(configDelegationHostCheck(ctx, networkId, malformed)); status != http.StatusForbidden || code != "config_refused" {
 		t.Errorf("a malformed forward_sidecar_id: %d %s", status, code)

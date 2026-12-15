@@ -154,6 +154,9 @@ type ConfigReseedAdoption struct {
 	StoppedAt uint64
 	// the state at Tip, verified as one run
 	state *sidecar.ConfigState
+	// the config pushes CheckConfigReseedPushes walked, from C_0 to the newest
+	// base's head: the descent the core's write checks again (WriteRun)
+	configPushes [][]byte
 }
 
 func (self *ConfigReseedAdoption) belongsTo(networkId server.Id) bool {
@@ -505,87 +508,52 @@ func CheckConfigReseedPushes(adoption *ConfigReseedAdoption, configPushes [][]by
 	if err := sidecar.CheckConfigPushes(configRepoId, nil, header, configPushes); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfigReseedRunRefused, err)
 	}
+	adoption.configPushes = configPushes
 	return nil
 }
 
-// Writes an adopted run to the store at its own positions: the Signed Genesis
-// at 0, every base's rows, then each entry, all If-None-Match. A position that
-// holds the same bytes is a retry; one that holds other bytes refuses the run,
-// writing nothing past it. Each object is spent as the sequencer's appends
-// spend theirs (config_log_model.go's file header, api_write_spend.go): once
-// the store shows its create took effect, so a retry of the run spends nothing
-// for what stands. The network's verifier is then loaded again from the store.
+// Writes an adopted run to the store at its own positions through the core
+// (sidecar.ConfigSequencer.WriteRun): the run verified again under the core's
+// rules with the config pushes CheckConfigReseedPushes walked, then every
+// base's rows, each entry and the Signed Genesis at 0, all creates. A position
+// that holds the same bytes is a retry; one that holds other bytes refuses the
+// run, writing nothing. Each object is spent as the sequencer's appends spend
+// theirs (config_log_model.go's file header, api_write_spend.go): once the
+// store shows its create took effect, so a retry of the run spends nothing for
+// what stands. The core then loads the network's verifier again from the
+// store.
 func (self *ConfigLogSequencer) WriteAdoptedRun(ctx context.Context, networkId server.Id, adoption *ConfigReseedAdoption) error {
 	if !adoption.belongsTo(networkId) {
 		return fmt.Errorf("%w: no verified adoption for this network", ErrConfigReseedRunRefused)
 	}
-	putOnce := func(key string, value []byte) error {
-		_, err := self.cluster.PutIfNoneMatch(self.p0Context(ctx, len(value)), key, value, nil)
-		var unknown *sidecar.BlobUnknownError
-		if err == nil {
-			self.spend.spendWritten(ctx, key, configLogCreate(value))
-			return nil
-		}
-		if !errors.Is(err, sidecar.ErrBlobPrecondition) && !errors.As(err, &unknown) {
-			return err
-		}
-		held, found, getErr := configLogGet(ctx, self.cluster, key)
-		switch {
-		case getErr != nil:
-			if unknown != nil {
-				self.spend.spendUnsettled(ctx, key, configLogCreate(value))
-			}
-			return getErr
-		case found && bytes.Equal(held, value):
-			if unknown != nil {
-				// this PUT landed and its answer was lost
-				self.spend.spendWritten(ctx, key, configLogCreate(value))
-			} else {
-				// a retry of the run: the earlier write's spend stands
-				self.spend.forget(key)
-			}
-			return nil
-		case found:
-			self.spend.forget(key)
-			return fmt.Errorf("%w: %s holds another entry", ErrConfigReseedDisagrees, key)
-		}
-		_, err = self.cluster.PutIfNoneMatch(self.p0Context(ctx, len(value)), key, value, nil)
-		switch {
-		case err == nil:
-			self.spend.spendWritten(ctx, key, configLogCreate(value))
-		case errors.As(err, &unknown):
-			self.spend.spendUnsettled(ctx, key, configLogCreate(value))
-		}
-		return err
-	}
-	sidecarNetworkId := sidecar.Id(networkId)
-	if err := putOnce(sidecar.ConfigEntryKey(sidecarNetworkId, 0), adoption.SignedGenesis); err != nil {
-		return err
+	if adoption.configPushes == nil {
+		return fmt.Errorf("%w: the re-seeded config's walk is unchecked (CheckConfigReseedPushes)", ErrConfigReseedRunRefused)
 	}
 	rowsKeys := make([][sha256.Size]byte, 0, len(adoption.Rows))
 	for rowsSha256 := range adoption.Rows {
 		rowsKeys = append(rowsKeys, rowsSha256)
 	}
 	slices.SortFunc(rowsKeys, func(a [sha256.Size]byte, b [sha256.Size]byte) int { return bytes.Compare(a[:], b[:]) })
+	rows := make([][]byte, 0, len(rowsKeys))
 	for _, rowsSha256 := range rowsKeys {
-		if err := putOnce(sidecar.ConfigRowsKey(sidecarNetworkId, rowsSha256[:]), adoption.Rows[rowsSha256]); err != nil {
-			return err
-		}
+		rows = append(rows, adoption.Rows[rowsSha256])
 	}
-	for i, entryBytes := range adoption.Entries {
-		n := adoption.FirstPosition + uint64(i)
-		if err := putOnce(sidecar.ConfigEntryKey(sidecarNetworkId, n), entryBytes); err != nil {
-			return err
-		}
+	run, err := self.Core().VerifyConfigHandoff(adoption.SignedGenesis, adoption.Entries, rows, adoption.configPushes)
+	if err != nil {
+		// the adoption verified as one run, so its entries changed since
+		return fmt.Errorf("%w: %w", ErrConfigReseedDisagrees, err)
 	}
-	network := self.network(networkId)
-	func() {
-		network.stateLock.Lock()
-		defer network.stateLock.Unlock()
-		network.log, network.signedGenesis = nil, nil
-		clear(network.basePins)
-		network.bases = nil
-	}()
+	if !proto.Equal(run.Tip(), adoption.Tip) {
+		return fmt.Errorf("%w: the run ends at another pin than its adoption", ErrConfigReseedDisagrees)
+	}
+	err = self.Core().WriteRun(ctx, sidecar.Id(networkId), run)
+	self.forgetSide(networkId)
+	if errors.Is(err, sidecar.ErrConfigAdoptDisagrees) {
+		return fmt.Errorf("%w: %w", ErrConfigReseedDisagrees, err)
+	}
+	if err != nil {
+		return configLogCoreReadError(err)
+	}
 	return nil
 }
 

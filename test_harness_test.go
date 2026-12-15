@@ -30,6 +30,7 @@ var (
 		"helius.yml",
 		"jwt.yml",
 		"jwt-local-evaluator.pem",
+		"jwt-local-evaluator-pair.pem",
 		"password.yml",
 		"pg.yml",
 		"proxy.yml",

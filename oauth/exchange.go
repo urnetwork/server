@@ -19,6 +19,15 @@ package oauth
 // one is installed the source grants no scope at all, so none is ever granted
 // without a projection.
 //
+// On Community (§7.8's Community rows, D-TEAM-38; owner decision 816) api holds
+// no projection of a network whose log is in a local store
+// (model.NetworkLogLocal), so the exchange asks no source for it: it refuses
+// evs and gkm outside a downgrade's grace, and issues sockets, dns, certs, mail
+// and compute tokens to any active sidecar client of the network with proj_v 0
+// (exchange_scopes.go's exchangeCommunityGrant). In a grace evs and gkm come
+// from the source as before, over api's last state, the hosted copies' tip.
+// Pro and Team, and every network while the rule is off, take the source alone.
+//
 // Tokens are never stored. Each exchange is one line of api's 7-day service log
 // with §2.8 api-11's fields, and never a token or a proof.
 
@@ -155,6 +164,9 @@ var (
 	}
 	// the §8 subject the client acts as
 	exchangeClientSubject = model.GetNetworkClientAclSubject
+	// whether the network's log is in a local store, Community's, and whether
+	// api still serves its copy through a downgrade's grace
+	exchangeNetworkLogLocal = model.NetworkLogLocal
 	// api's service log
 	exchangeLogf = glog.Infof
 )
@@ -334,6 +346,20 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		Audience:        audience,
 		Scopes:          slices.Clone(scopes),
 	}
+	// §7.8's Community rows: a network whose log is in a local store has no
+	// projection at api. Its evs and gkm stores are local, so neither audience
+	// is issued outside a downgrade's grace, re-seed mode included; in a grace
+	// they take api's last state through the source below. A read that fails
+	// decides nothing
+	local, inGrace, err := exchangeNetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return nil, fmt.Errorf("%w: whether the network's log is local: %w", ErrExchangeUnavailable, err)
+	}
+	hostedAudience := exchangeHostedAudience(audience)
+	if local && hostedAudience && !inGrace {
+		return nil, fmt.Errorf("%w: a Community network's %s is its local store's, outside a downgrade's grace", ErrInvalidTarget, audience)
+	}
+	community := local && !hostedAudience
 	if reseed {
 		// re-seed mode ends for a network when its resume base lands (§7.9's
 		// site loss; QD-724), while reseed stays the switch that allows it at
@@ -345,15 +371,20 @@ func Exchange(ctx context.Context, args *ExchangeArgs) (*ExchangeResult, error) 
 		reseed = !resumed
 	}
 	var grant *ExchangeScopeGrant
-	if reseed {
+	switch {
+	case reseed:
 		// §7.8's re-seed mode (§19.10): only a source that mints its admin
-		// scopes answers, and every other request is restore_required
+		// scopes answers, and every other request is restore_required, a
+		// Community network's too
 		reseedSource, ok := currentExchangeScopeSource().(ExchangeReseedScopeSource)
 		if !ok {
 			return nil, fmt.Errorf("%w: a restore holds the exchange", ErrRestoreRequired)
 		}
 		grant, err = reseedSource.GrantReseed(ctx, scopeRequest)
-	} else {
+	case community:
+		// no admission, no projection: proj_v 0 (exchange_scopes.go)
+		grant, err = exchangeCommunityGrant(ctx, scopeRequest)
+	default:
 		grant, err = currentExchangeScopeSource().Grant(ctx, scopeRequest)
 	}
 	if err != nil {

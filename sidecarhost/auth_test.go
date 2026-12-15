@@ -2,9 +2,6 @@ package sidecarhost
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"slices"
 	"testing"
@@ -22,20 +19,7 @@ import (
 // non-issuer block's mounted jwks gives it.
 func installTestServiceTokenKeys(t *testing.T) *oauth.ServiceTokenVerifier {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := &oauth.SignerKey{
-		Kid:        oauth.SignerKeySetService.KidPrefix() + thumbprint,
-		Alg:        "ES256",
-		Set:        oauth.SignerKeySetService,
-		PrivateKey: privateKey,
-	}
+	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
 	t.Cleanup(oauth.Testing_SetIssuer("https://auth.example"))
 	t.Cleanup(oauth.Testing_SetSignerKeys(key))
 	verifier, err := oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{

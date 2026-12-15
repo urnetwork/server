@@ -1,0 +1,194 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && (linux || sidecar_testhooks)
+
+// The Linux Home and Net Exit tests share these helpers with the SDK and
+// passive search fixtures that run with test hooks.
+
+package sidecare2e
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+)
+
+// The private SDK fixture maps api, auth, evs, gkm, sockets and dns under s12.localhost
+// to loopback. Keep the namespace boundary for the SDK's background network activity.
+func requireUserSdkFixture(t *testing.T) {
+	t.Helper()
+	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
+		t.Skip("requires the private SDK loopback fixture")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatalf("enumerate the SDK fixture's network interfaces: %v", err)
+	}
+	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
+		t.Fatal("the SDK fixture requires a network namespace with only loopback")
+	}
+}
+
+// The SDK reaches the world's real API and service handlers through the fixture's TLS ingress.
+func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
+	t.Helper()
+	const host = "s12.localhost"
+	allowed := map[string]bool{
+		"api." + host: true, "auth." + host: true, "evs." + host: true,
+		"gkm." + host: true, "sockets." + host: true, "dns." + host: true,
+	}
+
+	var api http.RoundTripper
+	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, _, err := net.SplitHostPort(r.Host)
+		if err != nil || !allowed[name] {
+			http.NotFound(w, r)
+			return
+		}
+		request := r.Clone(r.Context())
+		request.RequestURI = ""
+		request.URL.Scheme, request.URL.Host = "https", r.Host
+		reply, err := api.RoundTrip(request)
+		if err != nil {
+			http.Error(w, "fixture request failed", http.StatusBadGateway)
+			return
+		}
+		defer reply.Body.Close()
+		for name, values := range reply.Header {
+			w.Header()[name] = values
+		}
+		w.WriteHeader(reply.StatusCode)
+		if _, err := io.Copy(w, reply.Body); err != nil {
+			t.Logf("fixture response write: %v", err)
+		}
+	}))
+	t.Cleanup(ingress.Close)
+	domain := fmt.Sprintf("%s:%d", host, ingress.Listener.Addr().(*net.TCPAddr).Port)
+	certificate, root := s12SdkCertificate(t, allowed)
+	t.Setenv(connect.ExtraRootCAFileEnv, root)
+
+	settings := DefaultWorldSettings()
+	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+	settings.T3 = sidecart3.DefaultT3WorldSettings()
+	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+	for _, adjust := range configure {
+		adjust(settings)
+	}
+	settings.T3.Domain = domain
+	settings.T3.Sidecar.ApiOrigin = "https://api." + domain
+	settings.T3.Sidecar.AuthOrigin = "https://auth." + domain
+	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + domain
+	world := NewWorld(t, settings)
+	api = world.T3().Api().Transport()
+	ingress.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+	ingress.StartTLS()
+
+	// URL-only spaces otherwise start extender discovery against external DNS.
+	previousExtenders := sdk.SetExtenderNetworkClientEnabled(false)
+	t.Cleanup(func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
+	dial := connect.DefaultClientStrategySettings()
+	dial.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(t.Context(), settings.T3.Sidecar.ApiOrigin, world.T3().Exchange().PlatformUrl(), dial)
+	t.Cleanup(space.Close)
+	return world, space
+}
+
+type s12SdkCallback func(*sdk.SidecarResult, error)
+
+func (self s12SdkCallback) Result(result *sdk.SidecarResult, err error) {
+	self(result, err)
+}
+
+func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk.SidecarResultCallback)) {
+	t.Helper()
+	answer := make(chan error, 1)
+	call(s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		if err == nil && (result == nil || !result.Ok) {
+			if result == nil {
+				err = fmt.Errorf("no terminal result")
+			} else {
+				err = fmt.Errorf("%s (%s)", result.Message, result.Code)
+			}
+		}
+		answer <- err
+	}))
+	select {
+	case err := <-answer:
+		if err != nil {
+			t.Fatalf("SDK %s: %v", phase, err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("SDK %s did not complete: %v", phase, ctx.Err())
+	}
+}
+
+func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter,
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	for host := range hosts {
+		leaf.DNSNames = append(leaf.DNSNames, host)
+	}
+	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDer}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{leafDer, rootDer}, PrivateKey: leafKey}, path
+}
+
+func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		ok, err := check(ctx)
+		if err != nil {
+			t.Fatalf("checking %s: %v", what, err)
+		}
+		if ok {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("waiting for %s: %v", what, ctx.Err())
+		}
+	}
+}

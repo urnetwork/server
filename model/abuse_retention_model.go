@@ -214,6 +214,26 @@ const HoldCopyPartKindDeletion = "deletion"
 // deletion's transaction (QD-008's silent deferral): one part per hold and table that has rows, each after the
 // hold's highest part. Nothing for a network no hold covers at now. Writes no hint, admin event or notice.
 func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userIds []server.Id, now time.Time) {
+	copyHeldRowsBeforeRemovalInTx(ctx, tx, networkId, userIds, now, holdDeletionTables())
+}
+
+// Copies the network's network_acl_head row, which a downgrade grace's deletion is about to remove while the network
+// stays (storage-grace-delete; §21.9, owner decision 526), into every live hold of the network, in the deletion's
+// transaction, as a network's own deletion copies it: one part per hold, of kind deletion. Nothing for a network no
+// hold covers at now, or with no head.
+func copyHeldAclHeadBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) {
+	tables := []*holdDeletionTable{}
+	for _, table := range holdDeletionTables() {
+		if table.table == "network_acl_head" {
+			tables = append(tables, table)
+		}
+	}
+	copyHeldRowsBeforeRemovalInTx(ctx, tx, networkId, nil, now, tables)
+}
+
+// Copies the rows of tables a removal is about to delete into every live hold of the network (see
+// copyHeldNetworkRowsBeforeRemovalInTx).
+func copyHeldRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userIds []server.Id, now time.Time, deletionTables []*holdDeletionTable) {
 	if !server.SidecarMg5Linked() {
 		return
 	}
@@ -247,7 +267,7 @@ func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, n
 		lines [][]byte
 	}
 	tablesRows := []*tableRows{}
-	for _, table := range holdDeletionTables() {
+	for _, table := range deletionTables {
 		if !table.linked() {
 			continue
 		}
@@ -314,6 +334,75 @@ func copyHeldNetworkRowsBeforeRemovalInTx(ctx context.Context, tx server.PgTx, n
 				maxPart,
 				body,
 			))
+		}
+		if server.SidecarMg1Linked() {
+			server.Raise(copyHeldIdentityBindingsInTx(ctx, tx, hold, &maxPart, settings))
+		}
+	}
+}
+
+// Preserves only binding generations that existed when this hold was placed.
+// A hold with no trustworthy placement time keeps the scoped history. Cursor
+// batches bound the memory and each written part uses the existing raw cap.
+func copyHeldIdentityBindingsInTx(ctx context.Context, tx server.PgTx, hold *LegalHold, part *int, settings *AbuseHoldCopySettings) error {
+	query := `DECLARE hold_deleted_bindings NO SCROLL CURSOR FOR
+		SELECT json_build_array(binding.sidecar_id::text, binding.generation::text, binding.client_id::text,
+			binding.client_public_key::text, binding.signatures::text, binding.create_time::text)::text
+		FROM public.sidecar_identity_binding binding
+		JOIN public.sidecar_identity identity USING (sidecar_id)
+		WHERE identity.network_id = $1`
+	args := []any{hold.NetworkId}
+	if !hold.PlaceTime.IsZero() {
+		query += " AND binding.create_time <= $2"
+		args = append(args, hold.PlaceTime)
+	}
+	query += " ORDER BY binding.sidecar_id, binding.generation"
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return err
+	}
+
+	header := HoldCopyPartHeader{
+		Kind: HoldCopyPartKindDeletion, Table: "sidecar_identity_binding",
+		Columns: []string{"sidecar_id", "generation", "client_id", "client_public_key", "signatures", "create_time"},
+	}
+	var lines [][]byte
+	rawSize := 0
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM hold_deleted_bindings", settings.ReadBatchRowCount))
+		if err != nil {
+			return err
+		}
+		var batch [][]byte
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				rows.Close()
+				return err
+			}
+			batch = append(batch, []byte(line))
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, line := range batch {
+			if len(lines) != 0 && rawSize+len(line)+1 > settings.PartRawMaxByteCount {
+				if err := writePlacementPart(ctx, tx, hold, part, header, lines, settings); err != nil {
+					return err
+				}
+				lines, rawSize = nil, 0
+			}
+			lines = append(lines, line)
+			rawSize += len(line) + 1
+		}
+		if len(batch) < settings.ReadBatchRowCount {
+			if len(lines) != 0 {
+				if err := writePlacementPart(ctx, tx, hold, part, header, lines, settings); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(ctx, "CLOSE hold_deleted_bindings")
+			return err
 		}
 	}
 }

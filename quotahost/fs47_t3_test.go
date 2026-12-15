@@ -213,6 +213,8 @@ func TestFs47T3QuotaClauses(t *testing.T) {
 		// the process's limit snapshot is dropped at the end, so the next test reads limits as a fresh process does
 		defer model.Testing_SetNetworkSidecarLimitSettings(model.DefaultNetworkSidecarLimitSettings())()
 		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"storage": fs47T3StorageLimit})()
+		// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
+		defer model.Testing_SetCommunityStorageLimited(true)()
 		ctx := t.Context()
 		target := newT3Target(ctx)(t)
 		oracle := newT3Oracle(ctx)
@@ -251,10 +253,11 @@ func TestFs47T3QuotaClauses(t *testing.T) {
 			if !gate.Over(networkId) {
 				t.Fatalf("the gate reads %s as under its limits", networkId)
 			}
-			if refusal := gate.CheckUpload(networkId, false); refusal == nil {
+			// into no mail repo: a downgrade's grace alone judges a mail repo's upload apart (storage-grace-evs)
+			if refusal := gate.CheckUpload(networkId, false, false); refusal == nil {
 				t.Fatal("an ordinary upload passed at the limit")
 			}
-			if refusal := gate.CheckUpload(networkId, true); refusal != nil {
+			if refusal := gate.CheckUpload(networkId, true, false); refusal != nil {
 				t.Fatalf("a re-seed upload refused at the limit: %+v", refusal)
 			}
 		}

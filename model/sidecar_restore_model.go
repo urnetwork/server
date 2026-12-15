@@ -27,16 +27,11 @@ import (
 // The network's verifier, loaded afresh from the store under its lock: nil with no log there. f runs under the
 // network's lock and must not block on anything but the state it is given.
 func (self *ConfigLogSequencer) withFreshLog(ctx context.Context, networkId server.Id, f func(log *sidecar.ConfigLog) error) error {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	network.log, network.signedGenesis = nil, nil
-	clear(network.basePins)
-	network.bases = nil
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
-		return err
+	if err := self.Core().Forget(ctx, sidecar.Id(networkId)); err != nil {
+		return configLogCoreReadError(err)
 	}
-	return f(network.log)
+	self.forgetSide(networkId)
+	return configLogCoreReadError(self.Core().WithNetwork(ctx, sidecar.Id(networkId), f))
 }
 
 // The heads step for one network (see the file header). The outcome says where the head stood and stands; its Err

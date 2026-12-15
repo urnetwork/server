@@ -64,6 +64,8 @@ type WorldTeamSettings struct {
 	Name string
 	// The first Owner's devices, the first bootstrapping the team: at least one.
 	OwnerDeviceCount int
+	// Optional device settings for the first Owner's devices.
+	OwnerDeviceSettings func(string, *sidecar.SidecarSettings)
 	// The tags the team's ACL document names, each owned by autogroup:admin, without their tag: prefix.
 	Tags []string
 	// An invite's expire_days (§7.5: 1 to 30).
@@ -324,7 +326,7 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err != nil {
 		return nil, err
 	}
-	clients, err := network.AddSidecars(ctx, settings.OwnerDeviceCount, nil)
+	clients, err := network.AddSidecars(ctx, settings.OwnerDeviceCount, settings.OwnerDeviceSettings)
 	if err != nil {
 		return nil, fmt.Errorf("%s's Owner's devices: %w", settings.Name, err)
 	}
@@ -671,6 +673,20 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	return nil
 }
 
+// A missing or incomplete admission key cannot identify the expected device, even if both values are empty.
+func worldAdmissionKeyEqual(resolved, expected []byte) bool {
+	return len(resolved) == bridge.SigningPublicKeyByteCount && slices.Equal(resolved, expected)
+}
+
+// An invite carries a digest. Require the issuer's full key from the verified state before comparing its digest.
+func worldAdmissionKeyMatchesHash(resolved, expectedHash []byte) bool {
+	if len(resolved) != bridge.SigningPublicKeyByteCount || len(expectedHash) != bridge.SigningKeyHashSize {
+		return false
+	}
+	hash := bridge.SigningKeyHash(resolved)
+	return slices.Equal(hash[:], expectedHash)
+}
+
 // admitter admits device under memberId with capabilities: a device of the same member as `ur approve` does on its
 // approval item (§5.6, §7.9's scoped row), any other, an Owner's or Admin's, by signing the SidecarAdmit and filing it
 // through api, as an admin device admits another member's device (§7.9's SidecarAdmit row).
@@ -681,7 +697,7 @@ func (self *WorldTeam) admitBy(ctx context.Context, admitter *sidecart3.T3Device
 			NetworkId:         sidecar.Id(self.NetworkId).Bytes(),
 			SidecarId:         identity.SidecarId.Bytes(),
 			IdentityPublicKey: identity.IdentityPublicKey,
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       "mldsa65-ed25519",
 			MemberId:          memberId.Bytes(),
 			Capabilities:      capabilities,
 		})
@@ -770,7 +786,7 @@ func WorldAdmitTagged(ctx context.Context, network *sidecart3.T3Network, admin *
 		NetworkId:         sidecar.Id(network.NetworkId).Bytes(),
 		SidecarId:         identity.SidecarId.Bytes(),
 		IdentityPublicKey: identity.IdentityPublicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		TagIds:            [][]byte{tagId.Bytes()},
 		NotAfter:          time.Now().Add(life).UnixMilli(),
 	})
