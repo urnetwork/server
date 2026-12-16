@@ -32,6 +32,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mr-tron/base58"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
@@ -639,7 +641,8 @@ func TestSolanaPaymentIntentResentWithKeyAnswersItsQuote(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		f := newMoneyRouteFixture(t, ctx)
-		reference := "idempotency-" + server.NewId().String()
+		// a Solana Pay reference: 32 random bytes, base58
+		reference := base58.Encode(append(server.NewId().Bytes(), server.NewId().Bytes()...))
 		// the reference is the intent's natural key: a second operation of the
 		// same reference is refused, and makes nothing
 		moneyTestResentOnce(t, ctx, f, "/solana/payment-intent", f.bearer(), map[string]any{
@@ -659,7 +662,8 @@ func TestPayDataSolanaIntentResentWithKeyAnswersItsQuote(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		f := newMoneyRouteFixture(t, ctx)
-		reference := "idempotency-" + server.NewId().String()
+		// a Solana Pay reference: 32 random bytes, base58
+		reference := base58.Encode(append(server.NewId().Bytes(), server.NewId().Bytes()...))
 		// as for /solana/payment-intent: one intent per reference
 		moneyTestResentOnce(t, ctx, f, "/pay/data/solana-intent", "", map[string]any{
 			"item_id":      controller.StripeItemData1Tib,

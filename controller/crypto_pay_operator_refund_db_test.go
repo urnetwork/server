@@ -219,7 +219,7 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 		day := 24 * time.Hour
 
 		// a yearly plan, credited by the webhook a day ago
-		planReference := "refund-plan-reference"
+		planReference := solanaSyntheticReference("refund-plan-reference")
 		planNetworkId, _, _ := solanaUnlinkTestPlan(t, ctx, "solanarefundplan", planReference, "sig-refund-plan", day, day)
 		paid := readReconcileTestEntitlement(t, ctx, planNetworkId)
 		target := CryptoRefundTarget{SolanaReference: planReference}
@@ -266,8 +266,8 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, webhook.Message, "Processed 1 matching payments")
 		}
-		refundedPackReference := "SyntheticRefundPackReferenceAAAAAAAAAAAAAA"
-		keptPackReference := "SyntheticRefundPackReferenceBBBBBBBBBBBBBB"
+		refundedPackReference := solanaSyntheticReference("SyntheticRefundPackReferenceAAAAAAAAAAAAAA")
+		keptPackReference := solanaSyntheticReference("SyntheticRefundPackReferenceBBBBBBBBBBBBBB")
 		buy(refundedPackReference, "sig-refund-pack-a")
 		buy(keptPackReference, "sig-refund-pack-b")
 		connect.AssertEqual(t, len(model.GetActiveTransferBalances(ctx, packNetworkId)), 2)
@@ -291,7 +291,7 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketSolana, model.PaymentReconcileActionRefundedBalance, packBalanceId.String()), 1)
 
 		// a plan past the old endpoints' unlink: credited 31 days ago
-		unlinkedReference := "refund-plan-unlinked-reference"
+		unlinkedReference := solanaSyntheticReference("refund-plan-unlinked-reference")
 		unlinkedNetworkId, unlinkedSession, _ := solanaUnlinkTestPlan(t, ctx, "solanarefundunlinked", unlinkedReference, "sig-refund-plan-unlinked", 31*day, 31*day)
 		result, err := RunCryptoPaymentUnlink(unlinkedSession)
 		connect.AssertEqual(t, err, nil)

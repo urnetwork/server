@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -94,7 +93,7 @@ func TestGuestNetworkRefusedForDataPurchases(t *testing.T) {
 		refused("card data by name", checkout.Error.Code, checkout.Error.Message, purchaseGuestNetworkMessage)
 
 		// USDC by Solana Pay, for the guest network by name
-		reference := "guestgaps" + strings.ReplaceAll(server.NewId().String(), "-", "")
+		reference := solanaSyntheticReference("guestgaps" + server.NewId().String())
 		solana, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: guest.networkName, Reference: reference}, anonymous)
 		connect.AssertEqual(t, err, nil)
 		if solana.Error == nil {

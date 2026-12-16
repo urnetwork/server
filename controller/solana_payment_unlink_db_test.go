@@ -148,20 +148,20 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		cryptoTestResetLimiters()
 		now := server.NowUtc()
 
-		oldReference := "unlink-plan-old-ref"
+		oldReference := solanaSyntheticReference("unlink-plan-old-ref")
 		oldSignature := "sig-unlink-plan-old"
 		oldNetworkId, clientSession, oldAmountUsd := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinkold", oldReference, oldSignature, 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
 		)
 		// quoted 31 days ago, but paid late: credited 29 days ago
-		newReference := "unlink-plan-new-ref"
+		newReference := solanaSyntheticReference("unlink-plan-new-ref")
 		newSignature := "sig-unlink-plan-new"
 		newNetworkId, _, _ := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinknew", newReference, newSignature, 31*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
 		)
 		// the first credits (2025-09-06 to 09-09) keyed the renewal by the
 		// signature, not the reference
-		legacyReference := "unlink-plan-legacy-ref"
+		legacyReference := solanaSyntheticReference("unlink-plan-legacy-ref")
 		legacySignature := "sig-unlink-plan-legacy"
 		legacyNetworkId, _, _ := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinklegacy", legacyReference, legacySignature, 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
@@ -516,10 +516,10 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 		cryptoTestResetLimiters()
 
 		oldNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindowold", "reconcile-window-old-ref", "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindowold", solanaSyntheticReference("reconcile-window-old-ref"), "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
 		)
 		newNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindownew", "reconcile-window-new-ref", "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindownew", solanaSyntheticReference("reconcile-window-new-ref"), "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
 		)
 
 		result, err := RunPaymentReconciliationWithOptions(
