@@ -997,7 +997,8 @@ func idempotencyAnswerFinal(status int) bool {
 }
 
 // Writes an answer the record gives itself, as RaiseHttpError's JSON
-// refusals are written, with a Retry-After of retryAfter when it is positive.
+// refusals are written, with its length (WriteResponse) and a Retry-After of
+// retryAfter when it is positive.
 func writeIdempotencyRefusal(w http.ResponseWriter, status int, code string, message string, retryAfter time.Duration) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1005,8 +1006,7 @@ func writeIdempotencyRefusal(w http.ResponseWriter, status int, code string, mes
 		seconds := (retryAfter + time.Second - 1) / time.Second
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(seconds), 10))
 	}
-	w.WriteHeader(status)
-	fmt.Fprintf(w, "{\"error\":%s,\"code\":%s}\n", strconv.Quote(message), strconv.Quote(code))
+	WriteResponse(w, status, fmt.Appendf(nil, "{\"error\":%s,\"code\":%s}\n", strconv.Quote(message), strconv.Quote(code)))
 }
 
 // Tees what the handler writes, up to the record's body bound.
@@ -1400,17 +1400,17 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 		var body []byte
 		if r.Body != nil {
 			if settings.MaxRequestBodyByteCount < r.ContentLength {
-				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				writeHttpError(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
 			body, err = io.ReadAll(io.LimitReader(r.Body, settings.MaxRequestBodyByteCount+1))
 			r.Body.Close()
 			if err != nil {
-				http.Error(w, UnreadableRequestBodyMessage, http.StatusBadRequest)
+				writeHttpError(w, UnreadableRequestBodyMessage, http.StatusBadRequest)
 				return
 			}
 			if settings.MaxRequestBodyByteCount < int64(len(body)) {
-				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				writeHttpError(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -1460,7 +1460,7 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 				// the answer goes only to a credential that is still valid
 				clientSession, err := session.NewClientSessionFromRequest(r)
 				if err != nil {
-					http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+					writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 					return
 				}
 				err = clientSession.Auth(r)
@@ -1474,12 +1474,14 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 				writeIdempotencyRefusal(w, http.StatusConflict, IdempotencyErrorCodeNotRetained, "The request with this idempotency key ran, and its answer was too large to keep.", 0)
 				return
 			}
+			// the record keeps no Content-Length (idempotencyAnswerHeader):
+			// the replay declares the length of the body it sends, which a
+			// RecordedBody may have changed from the first answer's
 			for name, values := range answer.header {
 				w.Header()[name] = values
 			}
 			w.Header().Set(IdempotentReplayedHeader, "true")
-			w.WriteHeader(answer.status)
-			w.Write(answer.body)
+			WriteResponse(w, answer.status, answer.body)
 			return
 		}
 

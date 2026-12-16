@@ -122,6 +122,9 @@ func (self *Router) SetStreamingBody(streaming StreamingBody) {
 // cookie headers are dropped here, before the match, and the response's by
 // the metrics writer every response goes through.
 //
+// The router's own answers declare their length (WriteResponse), as the
+// standard wrappers' do.
+//
 // `http.Handler`
 func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	session.DropCookies(r)
@@ -131,11 +134,12 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if 0 < len(allowedMethods) {
 			observation, writer := beginHttpRequest(self.metrics, "method_not_allowed", w, r)
 			writer.Header().Set("Allow", strings.Join(allowedMethods, ", "))
-			http.Error(writer, "Method not allowed.", http.StatusMethodNotAllowed)
+			writeHttpError(writer, "Method not allowed.", http.StatusMethodNotAllowed)
 			observation.finish("method_not_allowed")
 		} else {
 			observation, writer := beginHttpRequest(self.metrics, "not_found", w, r)
-			http.NotFound(writer, r)
+			// http.NotFound's answer
+			writeHttpError(writer, "404 page not found", http.StatusNotFound)
 			observation.finish("not_found")
 		}
 		return
@@ -166,7 +170,7 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						observation.finish("aborted")
 						panic(http.ErrAbortHandler)
 					}
-					http.Error(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
 				}
 				observation.finish("canceled")
 				return
@@ -186,7 +190,7 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					RaiseHttpError(lockTimeout, writer)
 					return
 				}
-				http.Error(writer, UnexpectedErrorMessage, http.StatusInternalServerError)
+				writeHttpError(writer, UnexpectedErrorMessage, http.StatusInternalServerError)
 			}()
 			if body != nil && !observation.writer.hijacked {
 				func() {
