@@ -276,6 +276,16 @@ func propText(maxLen int) *EventPropSpec {
 	return &EventPropSpec{Kind: EventPropText, MaxLen: maxLen}
 }
 
+// The feedback.submitted sources: ur.io's landing page feedback widget
+// (mmm ur.io/react src/components/FeedbackWidget.jsx), which sends the same
+// feedback as the app's Support screen through the sdk's
+// FeedbackViewController. An event without one came from an app's feedback
+// screen. The sdk does not list the prop yet, so the site sends such an event
+// to POST /client/events directly.
+const EventFeedbackSourceLandingWidget = "landing_widget"
+
+var EventFeedbackSources = []string{EventFeedbackSourceLandingWidget}
+
 // Shared prop vocabularies.
 var (
 	EventPlans          = []string{PlanYearly, PlanMonthly}
@@ -394,6 +404,9 @@ var eventSpecs = func() map[string]*EventSpec {
 			"has_text": propBool(false),
 			// the ONLY free text in the schema; redacted by the controller
 			"text": propText(eventTextMaxLen),
+			// where the feedback was written when not an app's feedback
+			// screen (EventFeedbackSources)
+			"source": propEnum(false, EventFeedbackSources...),
 		}},
 		{Name: EventSignupOptoutChanged, Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
 			"product_updates": propBool(true),
