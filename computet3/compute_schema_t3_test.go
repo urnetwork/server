@@ -22,15 +22,20 @@ var computeT3LedgerIndexes = []string{
 	"compute_auto_renew_retry", "compute_dispute_network", "compute_budget_raise_subject",
 	"compute_promo_redemption_network", "compute_lot_lapse", "compute_account_update", "compute_account_review",
 	"compute_op_search_start", "compute_direct_mismatch_network",
+	// one storage retention reserve a network (DESIGN-SECOND-PASS.md §48.17)
+	"compute_reserve_storage",
 }
 
 // The steps that add a column to a table an earlier step made, each with its table and column (BAL-M12-12's state_time,
-// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd).
+// BAL-M12-11's store_ref, BAL-M12-21's costliest_nano_usd, QD-1713's overrun_nano_usd, and entry 25's cache writes in
+// the rollups, DESIGN-SECOND-PASS.md §50.11).
 var computeT3LedgerColumns = map[string][2]string{
-	"compute_account_state_time":   {"compute_account", "state_time"},
-	"compute_auto_renew_store_ref": {"compute_auto_renew", "store_ref"},
-	"compute_op_costliest":         {"compute_op", "costliest_nano_usd"},
-	"compute_charge_overrun":       {"compute_charge", "overrun_nano_usd"},
+	"compute_account_state_time":       {"compute_account", "state_time"},
+	"compute_auto_renew_store_ref":     {"compute_auto_renew", "store_ref"},
+	"compute_op_costliest":             {"compute_op", "costliest_nano_usd"},
+	"compute_charge_overrun":           {"compute_charge", "overrun_nano_usd"},
+	"compute_charge_day_cache_write":   {"compute_charge_day", "cache_write_tokens"},
+	"compute_charge_total_cache_write": {"compute_charge_total", "cache_write_tokens"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total

@@ -47,7 +47,8 @@ const (
 	// the rows are financial records
 	deletedNetworkSidecarFinancial
 	// §2.8 deletes the rows with their network, and nothing deletes them yet: the closed compute account's, which the
-	// ledger reads after the deletion until compute_rollup_day deletes them (QD-1700, not built yet)
+	// ledger reads after the deletion until compute_rollup_day deletes them (QD-1700, not built yet), and a network's
+	// compute tier and pay as you go, which go once the closure cancels their subscriptions (not built yet)
 	deletedNetworkSidecarOwed
 )
 
@@ -151,6 +152,11 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
+	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
+	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
+	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
+	// (tier-storage-retention-reserve, tier-month-reserve-shapes)
+	{table: "compute_reserve", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 
 	// 13 months, and 7 years (api-13, compute-2)
 	{table: "stripe_meter_report", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarFinancial},
@@ -166,6 +172,12 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_account", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_total", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_charge_pruned", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	// "while set" (compute-6 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): a network's compute tier and its
+	// pay as you go go with it once the closure (§9.12) cancels the tier's Stripe or store subscription and pay as you
+	// go's metered one, which their tracks build (tier-plans-pro-grant, tier-paygo-team); until then a deleted
+	// network's rows stay, so a subscription still live keeps the reference that cancels it, and they are owed
+	{table: "compute_tier", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	{table: "compute_paygo", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 }
 
 // The sidecar's tables of the groups the binary links that end as end.
