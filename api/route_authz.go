@@ -236,7 +236,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/gift/checkout":                       routeAccessPublic,   // optional bearer: referral credit for the caller's network
 	"POST /pay/gift/crypto-intent":                  routeAccessPublic,   // optional bearer: referral credit for the caller's network
 	"POST /pay/gift/gamma-intent":                   routeAccessAppAdmin, // as POST /pay/gamma/intent: transferable codes paid from the network's deposit
-	"POST /pay/gift/gamma-cancel":                   routeAccessPublic,   // the order's token, in the body, is the credential
+	"POST /pay/gift/gamma-cancel":                   routeAccessPublic,   // the order's token, in the body; without one, the paying network's bearer, App admin as the gift Gamma intent (the controller refuses an Embed network's client token)
+	"GET /pay/gift/gamma-orders":                    routeAccessAppAdmin, // as POST /pay/gift/gamma-intent: the orders paid from the network's deposit
 	"POST /pay/gift/order":                          routeAccessPublic,   // the order's token, in the body, is the credential
 	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic,   // the order's token, in the body, is the credential
 	"POST /pay/gift/check-code":                     routeAccessPublic,

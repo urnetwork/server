@@ -9,5 +9,7 @@ import (
 // here): the result, or the error of a copy whose key another copy took over,
 // which these tests never meet (gamma_purchase_reuse_race_db_test.go).
 func gammaReuseTestIssue(clientSession *session.ClientSession, start *gammaPurchaseStart) (*GammaPaymentIntentResult, error) {
-	return start.issue(clientSession, nil, true)
+	return start.issue(clientSession, nil, func(result *GammaPaymentIntentResult) any {
+		return result
+	})
 }

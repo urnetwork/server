@@ -390,7 +390,9 @@ func TestGiftGammaIntentRefusals(t *testing.T) {
 		_, intentsBefore = counts()
 		failed, err := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
 			return nil, model.SetGiftOrderGammaIntentIdInTx(tx, ctx, server.NewId(), intent.IntentId)
-		}, false)
+		}, func(result *GammaPaymentIntentResult) any {
+			return result
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -834,6 +836,136 @@ func TestGiftGammaPurchaseExpiresInTwoHours(t *testing.T) {
 		packUnits, ok := gammaParseUnits(pack.AmountGamma)
 		connect.AssertEqual(t, ok, true)
 		connect.AssertEqual(t, f.sim.deposit(hotkey).balance, uint64(100_000_000_000)-uint64(packUnits))
+	})
+}
+
+// GET /pay/gift/gamma-orders lists the account's gift orders paid with Gamma
+// that an app must show before it gives again: an open purchase, with the
+// purchase as POST /pay/gift/gamma-intent answered it but no token; one being
+// charged, also past its expiry; and one paid, until PaidWindow after its
+// credit; newest first, at most MaxOrderCount. A purchase a newer gift voided,
+// one that expired unpaid, and another account's are never listed.
+func TestGiftGammaOrdersListWhatCanStillBeChargedOrWasPaid(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newGammaDbFixture(t)
+		ctx := f.ctx
+		giftPurchaseTestConfig(t)
+		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "giftgammaorders")
+		_, _, otherSession := cryptoDbTestNetwork(t, ctx, "giftgammaordersother")
+		f.run()
+		read := func(readSession *session.ClientSession, settings *GiftGammaOrdersSettings) []*GiftGammaOrder {
+			t.Helper()
+			giftPurchaseTestResetLimiters()
+			result, err := giftGammaOrders(readSession, settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result.Orders
+		}
+		readOrderIds := func(readSession *session.ClientSession, settings *GiftGammaOrdersSettings) []string {
+			t.Helper()
+			orderIds := []string{}
+			for _, order := range read(readSession, settings) {
+				orderIds = append(orderIds, order.OrderId)
+			}
+			return orderIds
+		}
+		defaults := DefaultGiftGammaOrdersSettings()
+		connect.AssertEqual(t, defaults.PaidWindow, 24*time.Hour)
+		connect.AssertEqual(t, readOrderIds(clientSession, defaults), []string{})
+
+		// an open order, and its purchase as the gift route answered it,
+		// without the status token and the order token
+		first := giftGammaTestIntent(t, clientSession, giftGammaTestArgs(2, model.GiftDeliveryThem))
+		connect.AssertEqual(t, first.Error == nil, true)
+		orders := read(clientSession, defaults)
+		connect.AssertEqual(t, len(orders), 1)
+		order := orders[0]
+		connect.AssertEqual(t, order.OrderId, first.OrderId)
+		connect.AssertEqual(t, order.Status, model.GiftOrderStatusPending)
+		connect.AssertEqual(t, order.Quantity, 2)
+		connect.AssertEqual(t, order.Delivery, model.GiftDeliveryThem)
+		connect.AssertEqual(t, order.EmailMasked, giftMaskEmail("buyer@synthetic.example"))
+		connect.AssertEqual(t, order.FriendsSendAt == nil, true)
+		connect.AssertEqual(t, order.BittensorFooter, true)
+		purchase := order.Purchase
+		connect.AssertEqual(t, purchase.StatusToken, "")
+		connect.AssertEqual(t, purchase.IntentId, first.IntentId)
+		connect.AssertEqual(t, purchase.ItemId, "gift_pro_year")
+		connect.AssertEqual(t, purchase.Delivery, model.CryptoDeliveryCode)
+		connect.AssertEqual(t, purchase.PriceUsd, first.PriceUsd)
+		connect.AssertEqual(t, purchase.AmountGamma, first.AmountGamma)
+		connect.AssertEqual(t, purchase.Reference, first.Reference)
+		connect.AssertEqual(t, purchase.DepositHotkey, first.DepositHotkey)
+		connect.AssertEqual(t, purchase.MinDailyCapGamma, first.MinDailyCapGamma)
+		connect.AssertEqual(t, purchase.AutoMinDailyCapGamma, first.AutoMinDailyCapGamma)
+		connect.AssertEqual(t, purchase.MintDailyCapGamma, first.MintDailyCapGamma)
+		connect.AssertEqual(t, purchase.MintCommand, first.MintCommand)
+		connect.AssertEqual(t, purchase.MintDryRunCommand, first.MintDryRunCommand)
+		connect.AssertEqual(t, purchase.AutomaticNotice, "")
+		connect.AssertEqual(t, purchase.Disclaimer, GammaDisclaimer)
+		connect.AssertEqual(t, purchase.ExpiresAt.Equal(*first.ExpiresAt), true)
+		connect.AssertEqual(t, purchase.Status.Status, gammaStatusPending)
+		// another account's read lists none of them
+		connect.AssertEqual(t, readOrderIds(otherSession, defaults), []string{})
+
+		// a newer gift voids the open one, which is never charged, and is no
+		// longer listed
+		second := giftGammaTestIntent(t, clientSession, giftGammaTestArgs(1, model.GiftDeliveryMe))
+		connect.AssertEqual(t, second.Error == nil, true)
+		connect.AssertEqual(t, readOrderIds(clientSession, defaults), []string{second.OrderId})
+
+		// being charged, then paid
+		hotkey := gammaTestAccount(t, second.DepositHotkey)
+		f.sim.setDeposit(hotkey, &gammaSimDeposit{coldkey: gammaTestAccount(t, gammaTestColdkey), balance: 100_000_000_000})
+		connect.AssertEqual(t, f.run().Charged, 1)
+		orders = read(clientSession, defaults)
+		connect.AssertEqual(t, len(orders), 1)
+		connect.AssertEqual(t, orders[0].OrderId, second.OrderId)
+		connect.AssertEqual(t, orders[0].Status, model.GiftOrderStatusPending)
+		connect.AssertEqual(t, orders[0].Purchase.Status.Status, gammaStatusConfirming)
+		f.now = f.now.Add(time.Minute)
+		f.sim.mine()
+		f.run()
+		orders = read(clientSession, defaults)
+		connect.AssertEqual(t, len(orders), 1)
+		connect.AssertEqual(t, orders[0].OrderId, second.OrderId)
+		connect.AssertEqual(t, orders[0].Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, orders[0].Purchase.Status.Status, gammaStatusPaid)
+		connect.AssertEqual(t, orders[0].Purchase.Status.CreditedAt != nil, true)
+		paidAt := *orders[0].Purchase.Status.CreditedAt
+
+		// a third gift, newest first, and charged from the same deposit; at
+		// most MaxOrderCount
+		third := giftGammaTestIntent(t, clientSession, giftGammaTestArgs(1, model.GiftDeliveryMe))
+		connect.AssertEqual(t, third.Error == nil, true)
+		connect.AssertEqual(t, readOrderIds(clientSession, defaults), []string{third.OrderId, second.OrderId})
+		connect.AssertEqual(t, readOrderIds(clientSession, &GiftGammaOrdersSettings{PaidWindow: defaults.PaidWindow, MaxOrderCount: 1}), []string{third.OrderId})
+		connect.AssertEqual(t, readOrderIds(clientSession, &GiftGammaOrdersSettings{PaidWindow: defaults.PaidWindow, MaxOrderCount: 0}), []string{})
+		f.now = f.now.Add(time.Minute)
+		connect.AssertEqual(t, f.run().Charged, 1)
+
+		// the other account's own open gift is its read's alone
+		other := giftGammaTestIntent(t, otherSession, giftGammaTestArgs(1, model.GiftDeliveryMe))
+		connect.AssertEqual(t, other.Error == nil, true)
+		connect.AssertEqual(t, readOrderIds(otherSession, defaults), []string{other.OrderId})
+		connect.AssertEqual(t, readOrderIds(clientSession, defaults), []string{third.OrderId, second.OrderId})
+
+		// past every purchase's two hours: the third's spend is still in
+		// flight, so it is listed; the other account's gift expired unpaid,
+		// and is not; the paid one stays for PaidWindow after its credit
+		f.now = f.now.Add(2*time.Hour + time.Minute)
+		orders = read(clientSession, defaults)
+		connect.AssertEqual(t, len(orders), 2)
+		connect.AssertEqual(t, orders[0].OrderId, third.OrderId)
+		connect.AssertEqual(t, orders[0].Purchase.Status.Status, gammaStatusConfirming)
+		connect.AssertEqual(t, orders[1].OrderId, second.OrderId)
+		connect.AssertEqual(t, readOrderIds(otherSession, defaults), []string{})
+		window := f.now.Sub(paidAt)
+		connect.AssertEqual(t, readOrderIds(clientSession, &GiftGammaOrdersSettings{PaidWindow: window - time.Second, MaxOrderCount: defaults.MaxOrderCount}), []string{third.OrderId})
+		connect.AssertEqual(t, readOrderIds(clientSession, &GiftGammaOrdersSettings{PaidWindow: window, MaxOrderCount: defaults.MaxOrderCount}), []string{third.OrderId, second.OrderId})
+		connect.AssertEqual(t, readOrderIds(clientSession, &GiftGammaOrdersSettings{PaidWindow: 0, MaxOrderCount: defaults.MaxOrderCount}), []string{third.OrderId})
 	})
 }
 

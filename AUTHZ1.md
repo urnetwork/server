@@ -1046,3 +1046,30 @@ passes after, as above, `stripe_customer` unchanged) and
 route tests cover all four routes too (`routeAccessAdminRequests`), and the
 spec documents their 403 (`EmbedClientJwtRefused`, connect
 `fix/spec-embed-pay-routes-1215`).
+
+### The gift Gamma orders' re-check and cancel (`fix/gift-gamma-recheck-1215`)
+
+The gift Gamma re-check added two ways to reach the orders that deposit pays,
+for an app that never got a gift order's answer, and they follow `POST
+/pay/gift/gamma-intent` (owner 2026-12-15):
+
+| Route | What it reaches | Class |
+|---|---|---|
+| `GET /pay/gift/gamma-orders` | the network's gift orders paid from the deposit that can still be charged, are being charged or were paid in the last day, with each open purchase's deposit hotkey and mint command | App admin: an Embed network's client token is refused with 403 before the handler |
+| `POST /pay/gift/gamma-cancel` with `order_id` and no token | voids the order's open Gamma purchase | Public, for the order's token; without a token the controller refuses an Embed network's client token with the gate's 403 before it reads an order (`controller/gift_gamma_controller.go`) |
+
+The cancel with the order's token is unchanged: the token is the credential,
+and no bearer is read.
+
+**Tests:** `TestGiftGammaOrdersAndCancelBySignInRefuseAnEmbedClientToken`
+(`controller/gift_gamma_recheck_db_test.go`, DB, through the routes the API
+serves, with a real order: a client token reads the order while its network
+is ordinary; once the network is Embed, both routes answer the same token 403
+and the order's purchase stays open, and the root token reads and cancels it.
+It fails without the change: the cancel voided the purchase, and with the
+re-check classed Client the re-check named the order),
+`TestGiftGammaOrdersRouteIsAuthenticatedAsTheGiftGammaIntent`, and the generic
+gated route tests (`routeAccessAdminRequests`). The spec documents both 403s
+(connect `feat/gift-gamma-open-order-api-1215`): the shared
+`EmbedClientJwtRefused` on the re-check, and the cancel's own, since its route
+is public.
