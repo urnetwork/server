@@ -90,8 +90,10 @@ const testSnEpoch = 7 * 24 * time.Hour
 
 // The floor stays a week before the window of the earliest epoch an epoch
 // read can still read: a v1 epoch not finalized; from the v2 first epoch on,
-// one whose pool has no finalized root with its amounts recorded, or a root
-// still pending, or a rebuild requested; every deployment's latest epoch. A
+// one whose pool's root that covers it is not finalized with its amounts
+// recorded, or with a root of its own still pending, or a rebuild requested
+// (a missed epoch's cases: TestProviderUsageArchiveSnFloorHoldsAMissedEpochUntilItsCoveringRootIsRecorded);
+// every deployment's latest epoch. A
 // window it cannot place (no chain sync anchor, or v2 records of an epoch
 // st_epoch lacks) holds the floor at -infinity. No epoch at all sets none.
 // Main on 2026-11-21: v1 epochs 0-3 finalized; v2 from epoch 4, epochs 4 and
