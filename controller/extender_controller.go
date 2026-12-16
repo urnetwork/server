@@ -1531,6 +1531,13 @@ func (self *extenderActivateService) activate(
 		dnsPorts = []int{dnsPort}
 	}
 	slices.Sort(dnsPorts)
+	// the tld the extender advertises, which its record hands to clients:
+	// connect.DefaultDnsTld (connect.WhodisDnsTld) from an extender since
+	// 2026-12-16, which decodes the legacy tld too, and the legacy tld from
+	// one before, which decodes nothing else. One that names none gets the legacy tld, the one every
+	// extender decodes (connect.DefaultExtenderDnsTld, and the column's
+	// default). A stored tld is never rewritten to another: the row follows
+	// what its extender advertises at its next activation.
 	dnsTld := strings.ToLower(strings.TrimSpace(args.DnsTld))
 	if dnsTld == "" {
 		dnsTld = connect.DefaultExtenderDnsTld
