@@ -19,6 +19,7 @@ import (
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 
@@ -437,7 +438,7 @@ func TestClosureRefundsWithinNinetyDaysAndForfeitsTheRest(t *testing.T) {
 		refunding.saveCard(0, 0, 0)
 		subscriptionId := "sub_t3_close_" + refunding.networkId.String()
 		if err := controller.ComputeMonthlySubscribed(refunding.env, t3.ctx, refunding.settings, &controller.ComputeMonthlySubscription{
-			NetworkId: refunding.networkId, PayerMemberId: refunding.payerId, Credits: 10,
+			NetworkId: refunding.networkId, PayerMemberId: refunding.payerId, Tier: sidecar.ComputeTierMini,
 			StripeCustomerId: "cus_t3_" + refunding.payerId.String(), StripeSubscriptionId: subscriptionId,
 		}); err != nil {
 			t.Fatal(err)

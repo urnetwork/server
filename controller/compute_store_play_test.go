@@ -2,24 +2,24 @@
 
 package controller
 
-// Google Play's compute products on the private stack's PostgreSQL and Redis against a fake Android Publisher API
-// (BAL-M12-10; DESIGN-COMPUTE §9.5, §9.11, §9.12, D-BAL-8), until CTEST's computetest.FakeStores lands: a consumable
-// credited once by its order id and consumed only after; a subscription's renewals credited once each under one
-// token; a replacement granting the difference; a voided purchase reversing the lot; a gone network's order refunded;
-// a purchase naming no account binding as Pro's do; compute's products never reaching Pro's paths; and a pending
-// purchase answering pending. Under -tags sidecar_pending, since the ledger's tables are MG-C1's.
+// Google Play's compute tiers on the private stack's PostgreSQL and Redis against a fake Android Publisher API
+// (BAL-M12-10; DESIGN-COMPUTE §9.5, §9.11, §9.12, §48.5, §48.6, D-BAL-8, D-TIER-2, D-TIER-12, D-TIER-18; TIER-2,
+// TIER-7, TIER-8 and TIER-11's grant part at the store): a tier's period credited its month's grant once by its order
+// id and acknowledged after, a one-time notice of the family crediting nothing; a subscription's renewals credited
+// once each under one token, through a billing retry; replacements granting the difference, one replacing Pro's own
+// subscription the whole; a voided purchase reversing the lot; a gone network's order refunded; a purchase naming no
+// account binding as Pro's do; a tier granting Pro through Pro's cycle chain and Pro's messages reaching no compute
+// path; and a pending purchase answering pending. Under -tags sidecar_pending, since the ledger's tables are MG-C1's.
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +27,7 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -178,106 +179,50 @@ func testPlayReport(ctx context.Context, play *ComputePlayStore, networkId serve
 	return result
 }
 
-// A consumable is credited once by its order id, by the app's report or the RTDN, and consumed only once the credit
-// committed.
-func TestPlayConsumableCreditedOnceThenConsumed(t *testing.T) {
+// The RTDN of a subscription of productId and token.
+func testPlaySubscriptionRtdn(productId string, token string, kind int) *PlayRtdnMessage {
+	return &PlayRtdnMessage{PackageName: testComputePlayPackage, SubscriptionNotification: &PlaySubscriptionNotification{
+		NotificationType: kind, PurchaseToken: token, SubscriptionId: productId,
+	}}
+}
+
+// A tier's first period is credited its month's grant once by its order id, by the app's report or the RTDN, and the
+// purchase acknowledged; a one-time notice of the family is acknowledged and credits nothing, since no compute product
+// is a one-time product (§48.7).
+func TestPlayTierCreditedOnceByReportOrRtdn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		fake := newTestComputePlayFake(tb)
 		play := newTestComputePlayStore(store, fake)
 		networkId := store.network()
-		fake.product("compute.credits_25", "token_synthetic_one", "GPA.0000-0000-0000-00001", 0, networkId.String())
-		creditedAtConsume := []bool{}
-		fake.onConsume = func(token string) {
-			creditedAtConsume = append(creditedAtConsume, store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.0000-0000-0000-00001") != nil)
-		}
-		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_25", "token_synthetic_one"); result.Status != VerifyPurchaseStatusCredited {
+		start := server.NowUtc()
+		fake.subscription("token_synthetic_one", testComputeMini, "GPA.0000-0000-0000-00001", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		if result := testPlayReport(store.ctx, play, networkId, testComputeMini, "token_synthetic_one"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the report: %s", result.Status)
 		}
-		if handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, OneTimeProductNotification: &PlayOneTimeProductNotification{
-			NotificationType: computePlayOneTimePurchased, PurchaseToken: "token_synthetic_one", Sku: "compute.credits_25",
-		}}); !handled || err != nil {
+		if handled, err := play.Rtdn(store.ctx, testPlaySubscriptionRtdn(testComputeMini, "token_synthetic_one", computePlaySubscriptionPurchased)); !handled || err != nil {
 			tb.Fatalf("the notification: %t %v", handled, err)
 		}
-		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_25", "token_synthetic_one"); result.Status != VerifyPurchaseStatusAlreadyCredited {
+		if result := testPlayReport(store.ctx, play, networkId, testComputeMini, "token_synthetic_one"); result.Status != VerifyPurchaseStatusAlreadyCredited {
 			tb.Fatalf("the report again: %s", result.Status)
 		}
-		if store.credited(networkId) != 25 || fake.consumeCount() != 1 || len(creditedAtConsume) != 1 || !creditedAtConsume[0] {
-			tb.Fatalf("credited %v, consumed %d times, credited at consume %v", store.credited(networkId), fake.consumeCount(), creditedAtConsume)
+		if handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, OneTimeProductNotification: &PlayOneTimeProductNotification{
+			NotificationType: 1, PurchaseToken: "token_synthetic_one_time", Sku: testComputeMini,
+		}}); !handled || err != nil {
+			tb.Fatalf("a one-time notice of a tier: %t %v", handled, err)
+		}
+		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_25", "token_synthetic_retired"); result.Status != VerifyPurchaseStatusInvalid {
+			tb.Fatalf("a retired consumable's report: %s", result.Status)
+		}
+		if !testComputeCreditedIs(store.credited(networkId), testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) || fake.consumeCount() != 0 {
+			tb.Fatalf("credited %v, consumed %d times", store.credited(networkId), fake.consumeCount())
 		}
 	})
 }
 
-func TestPlayConsumeRetryChecksCurrentPurchase(t *testing.T) {
-	const productId, token, orderId = "compute.credits_25", "synthetic-token", "GPA.0000-0000-0000-00001"
-	const purchasePath = "/androidpublisher/v3/applications/" + testComputePlayPackage + "/purchases/products/" + productId + "/tokens/" + token
-	const duplicate = `{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"The product purchase is already consumed."}}`
-	const legacy = `{"error":{"code":400,"errors":[{"reason":"invalidPurchaseState"}]}}`
-	const unrelated = `{"error":{"code":400,"status":"INVALID_ARGUMENT","errors":[{"reason":"purchaseTokenMismatch"}]}}`
-	const consumed = `{"orderId":"` + orderId + `","purchaseState":0,"consumptionState":1}`
-	const unconsumed = `{"orderId":"` + orderId + `","purchaseState":0,"consumptionState":0}`
-	const canceled = `{"orderId":"` + orderId + `","purchaseState":1,"consumptionState":1}`
-	const differentOrder = `{"orderId":"GPA.0000-0000-0000-00002","purchaseState":0,"consumptionState":1}`
-	for _, scenario := range []struct {
-		name                 string
-		postCode, lookupCode int
-		postBody, lookupBody string
-		wantSuccess          bool
-	}{
-		{"ordinary consume", http.StatusNoContent, 0, "", "", true},
-		{"gRPC precondition", http.StatusBadRequest, http.StatusOK, duplicate, consumed, true},
-		{"legacy purchase state", http.StatusBadRequest, http.StatusOK, legacy, consumed, true},
-		{"unrelated bad request", http.StatusBadRequest, 0, unrelated, "", false},
-		{"malformed error", http.StatusBadRequest, 0, "already consumed", "", false},
-		{"transient failure", http.StatusServiceUnavailable, 0, duplicate, "", false},
-		{"still unconsumed", http.StatusBadRequest, http.StatusOK, duplicate, unconsumed, false},
-		{"canceled purchase", http.StatusBadRequest, http.StatusOK, duplicate, canceled, false},
-		{"different order", http.StatusBadRequest, http.StatusOK, duplicate, differentOrder, false},
-		{"lookup failed", http.StatusBadRequest, http.StatusBadGateway, duplicate, "", false},
-	} {
-		var lookups atomic.Int64
-		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Authorization") != "Bearer synthetic" {
-				t.Errorf("%s: provider request omitted its credential", scenario.name)
-			}
-			switch {
-			case r.Method == http.MethodPost && r.URL.Path == purchasePath+":consume":
-				w.WriteHeader(scenario.postCode)
-				fmt.Fprint(w, scenario.postBody)
-			case r.Method == http.MethodGet && r.URL.Path == purchasePath && scenario.lookupCode != 0:
-				lookups.Add(1)
-				w.WriteHeader(scenario.lookupCode)
-				fmt.Fprint(w, scenario.lookupBody)
-			default:
-				t.Errorf("%s: unexpected provider call %s %s", scenario.name, r.Method, r.URL.Path)
-				w.WriteHeader(http.StatusNotFound)
-			}
-		}))
-		store := NewComputePlayStore(nil, nil, &ComputePlayApi{
-			BaseUrl:     func() string { return endpoint.URL },
-			PackageName: func() string { return testComputePlayPackage },
-			AuthHeader:  func(_ context.Context, h http.Header) { h.Set("Authorization", "Bearer synthetic") },
-		})
-		err := store.consumeCommittedProduct(t.Context(), productId, token, orderId)
-		endpoint.Close()
-		if scenario.wantSuccess {
-			if err != nil {
-				t.Errorf("%s: consume returned %v", scenario.name, err)
-			}
-		} else {
-			var status *server.HttpStatusError
-			if !errors.As(err, &status) || status.StatusCode != scenario.postCode || status.ResponseBody != scenario.postBody {
-				t.Errorf("%s: consume should preserve the original provider error, got %v", scenario.name, err)
-			}
-		}
-		if got := lookups.Load(); (scenario.lookupCode == 0 && got != 0) || (scenario.lookupCode != 0 && got != 1) {
-			t.Errorf("%s: unexpected confirmation count %d", scenario.name, got)
-		}
-	}
-}
-
 // A subscription's periods are credited once each by their own order ids under one purchase token, never by the
-// token, which renewals share, and the purchase is acknowledged.
+// token, which renewals share, and the purchase is acknowledged. Play's billing retry, the subscription in grace and
+// then on hold, credits nothing until SUBSCRIPTION_RECOVERED, whose period is credited once.
 func TestPlayRenewalsCreditedOnceEachUnderOneToken(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -287,29 +232,47 @@ func TestPlayRenewalsCreditedOnceEachUnderOneToken(t *testing.T) {
 		start := server.NowUtc()
 		rtdn := func(kind int) {
 			tb.Helper()
-			if handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, SubscriptionNotification: &PlaySubscriptionNotification{
-				NotificationType: kind, PurchaseToken: "token_synthetic_sub", SubscriptionId: "compute.monthly_50",
-			}}); !handled || err != nil {
+			if handled, err := play.Rtdn(store.ctx, testPlaySubscriptionRtdn(testComputePro, "token_synthetic_sub", kind)); !handled || err != nil {
 				tb.Fatalf("notification %d: %t %v", kind, handled, err)
 			}
 		}
-		fake.subscription("token_synthetic_sub", "compute.monthly_50", "GPA.1111-1111-1111-11111", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		fake.subscription("token_synthetic_sub", testComputePro, "GPA.1111-1111-1111-11111", start, start.AddDate(0, 1, 0), networkId.String(), "")
 		rtdn(computePlaySubscriptionPurchased)
-		fake.subscription("token_synthetic_sub", "compute.monthly_50", "GPA.1111-1111-1111-11111..0", start, start.AddDate(0, 2, 0), networkId.String(), "")
+		fake.subscription("token_synthetic_sub", testComputePro, "GPA.1111-1111-1111-11111..0", start, start.AddDate(0, 2, 0), networkId.String(), "")
 		rtdn(computePlaySubscriptionRenewed)
 		rtdn(computePlaySubscriptionRenewed)
-		if result := testPlayReport(store.ctx, play, networkId, "compute.monthly_50", "token_synthetic_sub"); result.Status != VerifyPurchaseStatusAlreadyCredited {
+		if result := testPlayReport(store.ctx, play, networkId, testComputePro, "token_synthetic_sub"); result.Status != VerifyPurchaseStatusAlreadyCredited {
 			tb.Fatalf("the report of a credited period: %s", result.Status)
 		}
-		if store.credited(networkId) != 100 || store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.1111-1111-1111-11111..0") == nil ||
+		month := testComputeTierGrantCredits(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)
+		if !testComputeCreditedIs(store.credited(networkId), 2*month) || store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.1111-1111-1111-11111..0") == nil ||
 			store.lot(sidecarmodel.ComputeMarketGooglePlay, "token_synthetic_sub") != nil {
 			tb.Fatalf("two periods credited %v", store.credited(networkId))
+		}
+		const (
+			// RTDN's SUBSCRIPTION_ON_HOLD and SUBSCRIPTION_IN_GRACE_PERIOD
+			onHold  = 5
+			inGrace = 6
+		)
+		fake.renewal("token_synthetic_sub", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", true)
+		rtdn(inGrace)
+		if result := testPlayReport(store.ctx, play, networkId, testComputePro, "token_synthetic_sub"); result.Status != VerifyPurchaseStatusPending {
+			tb.Fatalf("a period in grace reported: %s", result.Status)
+		}
+		fake.renewal("token_synthetic_sub", "SUBSCRIPTION_STATE_ON_HOLD", true)
+		rtdn(onHold)
+		fake.subscription("token_synthetic_sub", testComputePro, "GPA.1111-1111-1111-11111..1", start, start.AddDate(0, 3, 0), networkId.String(), "")
+		rtdn(computePlaySubscriptionRecovered)
+		rtdn(computePlaySubscriptionRecovered)
+		if !testComputeCreditedIs(store.credited(networkId), 3*month) {
+			tb.Fatalf("after the billing retry %v credited", store.credited(networkId))
 		}
 	})
 }
 
-// A replacement grants the new plan's credits less the old plan's for the part of its period Play gives back, so four
-// changes in a sitting grant about the largest plan.
+// Replacements, upgrades Play prorates, grant the new tier's grant less the old tier's for the part of its period
+// Play gives back, so two changes in a sitting grant about the largest tier's grant (TIER-2); a replacement of Pro's
+// own subscription, none of compute's, grants the whole.
 func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -318,17 +281,27 @@ func TestPlayReplacementGrantsTheDifference(t *testing.T) {
 		networkId := store.network()
 		start := server.NowUtc()
 		linked := ""
-		for i, credits := range []int64{10, 25, 50, 100} {
+		for i, productId := range []string{testComputeMini, testComputePro, testComputeUltra} {
 			token := fmt.Sprintf("token_synthetic_plan_%d", i)
 			changed := start.Add(time.Duration(i) * time.Minute)
-			fake.subscription(token, sidecar.ComputeStoreProductId(true, credits), fmt.Sprintf("GPA.2222-2222-2222-2222%d", i), changed, changed.AddDate(0, 1, 0), networkId.String(), linked)
-			if result := testPlayReport(store.ctx, play, networkId, sidecar.ComputeStoreProductId(true, credits), token); result.Status != VerifyPurchaseStatusCredited {
+			fake.subscription(token, productId, fmt.Sprintf("GPA.2222-2222-2222-2222%d", i), changed, changed.AddDate(0, 1, 0), networkId.String(), linked)
+			if result := testPlayReport(store.ctx, play, networkId, productId, token); result.Status != VerifyPurchaseStatusCredited {
 				tb.Fatalf("change %d: %s", i, result.Status)
 			}
 			linked = token
 		}
-		if credited := store.credited(networkId); credited < 99.9 || 100.1 < credited {
-			tb.Fatalf("four replacements in a sitting credited %v credits, not about the largest plan's 100", credited)
+		ultra := testComputeTierGrantCredits(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
+		if credited := store.credited(networkId); credited < ultra-0.1 || ultra+0.1 < credited {
+			tb.Fatalf("two replacements in a sitting credited %v credits, not about the largest tier's %v", credited, ultra)
+		}
+		fromPro := store.network()
+		fake.subscription("token_synthetic_pro_plan", "supporter_monthly_26", "GPA.2222-2222-2222-22229", start, start.AddDate(0, 1, 0), fromPro.String(), "")
+		fake.subscription("token_synthetic_from_pro", testComputeMini, "GPA.2222-2222-2222-22228", start.Add(time.Minute), start.Add(time.Minute).AddDate(0, 1, 0), fromPro.String(), "token_synthetic_pro_plan")
+		if result := testPlayReport(store.ctx, play, fromPro, testComputeMini, "token_synthetic_from_pro"); result.Status != VerifyPurchaseStatusCredited {
+			tb.Fatalf("the replacement of Pro: %s", result.Status)
+		}
+		if mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd); !testComputeCreditedIs(store.credited(fromPro), mini) {
+			tb.Fatalf("the replacement of Pro credited %v, not the whole grant %v", store.credited(fromPro), mini)
 		}
 	})
 }
@@ -340,12 +313,13 @@ func TestPlayVoidedPurchaseReversesTheLot(t *testing.T) {
 		fake := newTestComputePlayFake(tb)
 		play := newTestComputePlayStore(store, fake)
 		networkId := store.network()
-		fake.product("compute.credits_50", "token_synthetic_voided", "GPA.3333-3333-3333-33333", 0, networkId.String())
-		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_50", "token_synthetic_voided"); result.Status != VerifyPurchaseStatusCredited {
+		start := server.NowUtc()
+		fake.subscription("token_synthetic_voided", testComputeUltra, "GPA.3333-3333-3333-33333", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		if result := testPlayReport(store.ctx, play, networkId, testComputeUltra, "token_synthetic_voided"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the report: %s", result.Status)
 		}
 		handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, VoidedPurchaseNotification: &PlayVoidedPurchaseNotification{
-			PurchaseToken: "token_synthetic_voided", OrderId: "GPA.3333-3333-3333-33333", ProductType: 2, RefundType: 1,
+			PurchaseToken: "token_synthetic_voided", OrderId: "GPA.3333-3333-3333-33333", ProductType: 1, RefundType: 1,
 		}})
 		if !handled || err != nil {
 			tb.Fatalf("the voided purchase: %t %v", handled, err)
@@ -369,18 +343,17 @@ func TestPlayGoneNetworkRefunded(t *testing.T) {
 		fake := newTestComputePlayFake(tb)
 		play := newTestComputePlayStore(store, fake)
 		gone := server.NewId()
-		fake.product("compute.credits_10", "token_synthetic_gone", "GPA.4444-4444-4444-44444", 0, gone.String())
-		handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, OneTimeProductNotification: &PlayOneTimeProductNotification{
-			NotificationType: computePlayOneTimePurchased, PurchaseToken: "token_synthetic_gone", Sku: "compute.credits_10",
-		}})
+		start := server.NowUtc()
+		fake.subscription("token_synthetic_gone", testComputeMini, "GPA.4444-4444-4444-44444", start, start.AddDate(0, 1, 0), gone.String(), "")
+		handled, err := play.Rtdn(store.ctx, testPlaySubscriptionRtdn(testComputeMini, "token_synthetic_gone", computePlaySubscriptionPurchased))
 		if !handled || err != nil {
 			tb.Fatalf("a gone network: %t %v", handled, err)
 		}
 		if refunds := fake.refunded(); len(refunds) != 1 || refunds[0] != "GPA.4444-4444-4444-44444" {
 			tb.Fatalf("refunds %v", refunds)
 		}
-		if store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.4444-4444-4444-44444") != nil || fake.consumeCount() != 0 {
-			tb.Fatal("a gone network was credited, or its purchase consumed")
+		if store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.4444-4444-4444-44444") != nil {
+			tb.Fatal("a gone network was credited")
 		}
 	})
 }
@@ -394,34 +367,36 @@ func TestPlayNoAccountBindsAsPro(t *testing.T) {
 		play := newTestComputePlayStore(store, fake)
 		reporter := store.network()
 		other := store.network()
-		fake.product("compute.credits_10", "token_synthetic_unbound", "GPA.5555-5555-5555-55555", 0, "")
-		notification := &PlayRtdnMessage{PackageName: testComputePlayPackage, OneTimeProductNotification: &PlayOneTimeProductNotification{
-			NotificationType: computePlayOneTimePurchased, PurchaseToken: "token_synthetic_unbound", Sku: "compute.credits_10",
-		}}
+		start := server.NowUtc()
+		fake.subscription("token_synthetic_unbound", testComputeMini, "GPA.5555-5555-5555-55555", start, start.AddDate(0, 1, 0), "", "")
+		notification := testPlaySubscriptionRtdn(testComputeMini, "token_synthetic_unbound", computePlaySubscriptionPurchased)
 		if handled, err := play.Rtdn(store.ctx, notification); !handled || err == nil {
 			tb.Fatalf("an unbound notification: %t %v", handled, err)
 		}
-		if result := testPlayReport(store.ctx, play, reporter, "compute.credits_10", "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusCredited {
+		if result := testPlayReport(store.ctx, play, reporter, testComputeMini, "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the reporter: %s", result.Status)
 		}
 		if store.count(`SELECT count(*) FROM play_purchase_binding WHERE purchase_token = $1 AND network_id = $2`, "token_synthetic_unbound", reporter) != 1 {
 			tb.Fatal("the report bound nothing")
 		}
-		if result := testPlayReport(store.ctx, play, other, "compute.credits_10", "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusWrongNetwork {
+		if result := testPlayReport(store.ctx, play, other, testComputeMini, "token_synthetic_unbound"); result.Status != VerifyPurchaseStatusWrongNetwork {
 			tb.Fatalf("another network's report: %s", result.Status)
 		}
 		if handled, err := play.Rtdn(store.ctx, notification); !handled || err != nil {
 			tb.Fatalf("the bound notification: %t %v", handled, err)
 		}
-		if store.credited(reporter) != 10 || store.credited(other) != 0 {
+		mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		if !testComputeCreditedIs(store.credited(reporter), mini) || store.credited(other) != 0 {
 			tb.Fatalf("credited %v and %v", store.credited(reporter), store.credited(other))
 		}
 	})
 }
 
-// Compute's products, through the routes Pro's purchases take, reach no Pro path: no renewal or Pro balance; and a
-// Pro subscription's message is none of compute's.
-func TestPlayComputeNeverGrantsPro(t *testing.T) {
+// A tier includes Pro (D-TIER-2; TIER-8): through the routes Pro's purchases take, a tier's period is credited its
+// grant and grants Pro through Pro's cycle chain, a supporter renewal of market compute_tier, once by its order id;
+// its revocation ends that Pro with its lot; and a Pro subscription's message is none of compute's, so Pro grants no
+// credits.
+func TestPlayTierGrantsProAndProGrantsNoCompute(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		fake := newTestComputePlayFake(tb)
@@ -433,53 +408,70 @@ func TestPlayComputeNeverGrantsPro(t *testing.T) {
 		defer func() {
 			computePlayStoreProcess, playPackageNameFunc, playVerifyRateLimitFunc = previousProcess, previousPackage, previousRate
 		}()
+		setProCycleTestData(tb, 10*model.Tib)
 		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "compute-play-tier-pro", server.NewId())
 		clientSession := session.Testing_CreateClientSession(store.ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId()})
-		fake.product("compute.credits_25", "token_synthetic_routed", "GPA.6666-6666-6666-66666", 0, networkId.String())
-		result, err := VerifyPlayPurchase(&VerifyPlayPurchaseArgs{ProductId: "compute.credits_25", PurchaseToken: "token_synthetic_routed"}, clientSession)
+		start := server.NowUtc().Add(-time.Hour)
+		fake.subscription("token_synthetic_routed", testComputePro, "GPA.6666-6666-6666-66666", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		result, err := VerifyPlayPurchase(&VerifyPlayPurchaseArgs{ProductId: testComputePro, PurchaseToken: "token_synthetic_routed"}, clientSession)
 		if err != nil || result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the routed report: %+v %v", result, err)
 		}
-		start := server.NowUtc()
-		fake.subscription("token_synthetic_routed_sub", "compute.monthly_10", "GPA.7777-7777-7777-77777", start, start.AddDate(0, 1, 0), networkId.String(), "")
-		message, _ := json.Marshal(&PlayRtdnMessage{PackageName: testComputePlayPackage, SubscriptionNotification: &PlaySubscriptionNotification{
-			NotificationType: computePlaySubscriptionPurchased, PurchaseToken: "token_synthetic_routed_sub", SubscriptionId: "compute.monthly_10",
-		}})
+		message, _ := json.Marshal(testPlaySubscriptionRtdn(testComputePro, "token_synthetic_routed", computePlaySubscriptionPurchased))
 		if _, err := PlayWebhook(&PlayWebhookArgs{Message: &PlayWebhookMessage{Data: base64.StdEncoding.EncodeToString(message)}}, clientSession); err != nil {
 			tb.Fatalf("the routed RTDN: %v", err)
 		}
-		if store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1`, networkId) != 0 ||
-			store.count(`SELECT count(*) FROM transfer_balance WHERE network_id = $1`, networkId) != 0 {
-			tb.Fatal("a compute product reached Pro's path")
+		renewals := computeTierProTestRenewals(tb, store.ctx, networkId, model.SubscriptionMarketComputeTier)
+		if len(renewals) != 1 || renewals[0].transactionId != "GPA.6666-6666-6666-66666" || renewals[0].purchaseToken != "token_synthetic_routed" {
+			tb.Fatalf("the tier's Pro periods %+v", renewals)
 		}
-		if store.credited(networkId) != 35 {
+		if store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1 AND market <> $2`, networkId, model.SubscriptionMarketComputeTier) != 0 {
+			tb.Fatal("a compute product reached Pro's own Play path")
+		}
+		if !model.IsProNetworkFresh(store.ctx, networkId) {
+			tb.Fatal("the tier did not grant Pro")
+		}
+		if !testComputeCreditedIs(store.credited(networkId), testComputeTierGrantCredits(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)) {
 			tb.Fatalf("compute credited %v", store.credited(networkId))
 		}
-		handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, SubscriptionNotification: &PlaySubscriptionNotification{
-			NotificationType: computePlaySubscriptionPurchased, PurchaseToken: "token_synthetic_pro", SubscriptionId: "supporter_monthly_26",
-		}})
+		handled, err := play.Rtdn(store.ctx, testPlaySubscriptionRtdn("supporter_monthly_26", "token_synthetic_pro", computePlaySubscriptionPurchased))
 		if handled || err != nil {
 			tb.Fatalf("a Pro subscription's message: %t %v", handled, err)
+		}
+		// SUBSCRIPTION_REVOKED: the period's lot reversed and its Pro ended
+		const revoked = 12
+		fake.renewal("token_synthetic_routed", "SUBSCRIPTION_STATE_EXPIRED", false)
+		if handled, err := play.Rtdn(store.ctx, testPlaySubscriptionRtdn(testComputePro, "token_synthetic_routed", revoked)); !handled || err != nil {
+			tb.Fatalf("the revocation: %t %v", handled, err)
+		}
+		if lot := store.lot(sidecarmodel.ComputeMarketGooglePlay, "GPA.6666-6666-6666-66666"); lot == nil || lot.ReversedTime == nil {
+			tb.Fatalf("the revoked period's lot stands: %+v", lot)
+		}
+		if model.IsProNetworkFresh(store.ctx, networkId) {
+			tb.Fatal("the revoked tier left Pro on")
 		}
 	})
 }
 
-// A pending purchase answers pending, credits nothing and is not consumed; once purchased, the report credits it.
+// A pending purchase answers pending and credits nothing; once active, the report credits it.
 func TestPlayPendingAnswersPending(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		fake := newTestComputePlayFake(tb)
 		play := newTestComputePlayStore(store, fake)
 		networkId := store.network()
-		fake.product("compute.credits_100", "token_synthetic_pending", "GPA.8888-8888-8888-88888", computePlayPending, networkId.String())
-		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_100", "token_synthetic_pending"); result.Status != VerifyPurchaseStatusPending {
+		start := server.NowUtc()
+		fake.subscription("token_synthetic_pending", testComputeUltra, "GPA.8888-8888-8888-88888", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		fake.renewal("token_synthetic_pending", "SUBSCRIPTION_STATE_PENDING", true)
+		if result := testPlayReport(store.ctx, play, networkId, testComputeUltra, "token_synthetic_pending"); result.Status != VerifyPurchaseStatusPending {
 			tb.Fatalf("a pending purchase: %s", result.Status)
 		}
-		if store.credited(networkId) != 0 || fake.consumeCount() != 0 {
-			tb.Fatal("a pending purchase was credited or consumed")
+		if store.credited(networkId) != 0 {
+			tb.Fatal("a pending purchase was credited")
 		}
-		fake.product("compute.credits_100", "token_synthetic_pending", "GPA.8888-8888-8888-88888", computePlayPurchased, networkId.String())
-		if result := testPlayReport(store.ctx, play, networkId, "compute.credits_100", "token_synthetic_pending"); result.Status != VerifyPurchaseStatusCredited {
+		fake.renewal("token_synthetic_pending", "SUBSCRIPTION_STATE_ACTIVE", true)
+		if result := testPlayReport(store.ctx, play, networkId, testComputeUltra, "token_synthetic_pending"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("once purchased: %s", result.Status)
 		}
 	})
@@ -494,9 +486,9 @@ func (self *testComputePlayFake) renewal(token string, state string, autoRenew b
 	sub["lineItems"].([]any)[0].(map[string]any)["autoRenewingPlan"] = map[string]any{"autoRenewEnabled": autoRenew}
 }
 
-// A subscription is the network's monthly plan as Play answers it (BAL-M12-11): a period's credit records it by its
-// purchase token, SUBSCRIPTION_CANCELED and SUBSCRIPTION_EXPIRED turn it off, SUBSCRIPTION_RESTARTED on again, and a
-// replacement, its linked token naming the plan's, moves the plan to the new token with its credits.
+// A tier's subscription is the network's monthly plan as Play answers it (BAL-M12-11, §48.5): a period's credit
+// records it by its purchase token, SUBSCRIPTION_CANCELED and SUBSCRIPTION_EXPIRED turn it off, SUBSCRIPTION_RESTARTED
+// on again, and a replacement, its linked token naming the plan's, moves the plan to the new token with its tier.
 func TestPlayPlanReportedToAutoRenew(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -504,7 +496,7 @@ func TestPlayPlanReportedToAutoRenew(t *testing.T) {
 		play := newTestComputePlayStore(store, fake)
 		networkId := store.network()
 		start := server.NowUtc()
-		monthly25, monthly50 := sidecar.ComputeStoreProductId(true, 25), sidecar.ComputeStoreProductId(true, 50)
+		miniTier, proTier := testComputeMini, testComputePro
 		rtdn := func(token string, productId string, kind int) {
 			tb.Helper()
 			if handled, err := play.Rtdn(store.ctx, &PlayRtdnMessage{PackageName: testComputePlayPackage, SubscriptionNotification: &PlaySubscriptionNotification{
@@ -518,33 +510,33 @@ func TestPlayPlanReportedToAutoRenew(t *testing.T) {
 			canceled = 3
 			expired  = 13
 		)
-		fake.subscription("token_synthetic_plan_a", monthly25, "GPA.4444-4444-4444-44441", start, start.AddDate(0, 1, 0), networkId.String(), "")
+		fake.subscription("token_synthetic_plan_a", miniTier, "GPA.4444-4444-4444-44441", start, start.AddDate(0, 1, 0), networkId.String(), "")
 		fake.renewal("token_synthetic_plan_a", "SUBSCRIPTION_STATE_ACTIVE", true)
-		rtdn("token_synthetic_plan_a", monthly25, computePlaySubscriptionPurchased)
-		if plan := store.plan(networkId); !plan.On || plan.Market != sidecarmodel.ComputeMarketGooglePlay || plan.Credits != 25 {
+		rtdn("token_synthetic_plan_a", miniTier, computePlaySubscriptionPurchased)
+		if plan := store.plan(networkId); !plan.On || plan.Market != sidecarmodel.ComputeMarketGooglePlay || plan.Credits != 5 || plan.Tier != sidecar.ComputeTierMini {
 			tb.Fatalf("purchased: %+v", plan)
 		}
 		fake.renewal("token_synthetic_plan_a", "SUBSCRIPTION_STATE_CANCELED", false)
-		rtdn("token_synthetic_plan_a", monthly25, canceled)
+		rtdn("token_synthetic_plan_a", miniTier, canceled)
 		if plan := store.plan(networkId); plan.On {
 			tb.Fatalf("cancelled: %+v", plan)
 		}
 		fake.renewal("token_synthetic_plan_a", "SUBSCRIPTION_STATE_ACTIVE", true)
-		rtdn("token_synthetic_plan_a", monthly25, computePlaySubscriptionRestarted)
-		if plan := store.plan(networkId); !plan.On || store.credited(networkId) != 25 {
+		rtdn("token_synthetic_plan_a", miniTier, computePlaySubscriptionRestarted)
+		if plan := store.plan(networkId); !plan.On || !testComputeCreditedIs(store.credited(networkId), testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) {
 			tb.Fatalf("restarted: %+v, %v credited", plan, store.credited(networkId))
 		}
-		fake.subscription("token_synthetic_plan_b", monthly50, "GPA.4444-4444-4444-44442", start.Add(time.Minute), start.Add(time.Minute).AddDate(0, 1, 0), networkId.String(), "token_synthetic_plan_a")
+		fake.subscription("token_synthetic_plan_b", proTier, "GPA.4444-4444-4444-44442", start.Add(time.Minute), start.Add(time.Minute).AddDate(0, 1, 0), networkId.String(), "token_synthetic_plan_a")
 		fake.renewal("token_synthetic_plan_b", "SUBSCRIPTION_STATE_ACTIVE", true)
-		if result := testPlayReport(store.ctx, play, networkId, monthly50, "token_synthetic_plan_b"); result.Status != VerifyPurchaseStatusCredited {
+		if result := testPlayReport(store.ctx, play, networkId, proTier, "token_synthetic_plan_b"); result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the replacement's report: %s", result.Status)
 		}
-		if plan := store.plan(networkId); !plan.On || plan.Credits != 50 ||
+		if plan := store.plan(networkId); !plan.On || plan.Credits != 15 || plan.Tier != sidecar.ComputeTierPro ||
 			store.count(`SELECT count(*) FROM compute_auto_renew WHERE network_id = $1 AND store_ref = $2`, networkId, "token_synthetic_plan_b") != 1 {
 			tb.Fatalf("the replacement: %+v", plan)
 		}
 		fake.renewal("token_synthetic_plan_b", "SUBSCRIPTION_STATE_EXPIRED", false)
-		rtdn("token_synthetic_plan_b", monthly50, expired)
+		rtdn("token_synthetic_plan_b", proTier, expired)
 		if plan := store.plan(networkId); plan.On {
 			tb.Fatalf("expired: %+v", plan)
 		}
