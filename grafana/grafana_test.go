@@ -1486,8 +1486,11 @@ func TestWebAnalyticsDashboardPrivacyContract(t *testing.T) {
 			t.Fatalf("web analytics page-view panel %d is missing", panelID)
 		}
 		expression := panel.Targets[0].Expr
+		// ur.io's views are the mmm service's lines and ur.xyz's the web
+		// service's (mmm/mmm/nginx and web/web/nginx map one site each), so
+		// a panel that reads one service misses the other site
 		for _, required := range []string{
-			`service="web"`,
+			`service=~"web|mmm"`,
 			`event="web_page_view"`,
 			`privacy_safe="true"`,
 			"count_over_time",
