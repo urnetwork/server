@@ -148,7 +148,10 @@ func solanaValidIntentReference(reference string) bool {
 // The program ids a payment's transaction can name: the system program (also
 // the all-zero key), the token programs, the associated token account program,
 // both memo programs, the compute budget program, the address lookup table
-// program and the sysvars. A reference is never one of them.
+// program, the other native programs and loaders, the signature verify
+// precompiles, the sysvars (and their owner), the guard program a wallet adds
+// to a transfer and the swap aggregator a wallet pays through. A reference is
+// never one of them.
 var solanaWellKnownProgramIds = []string{
 	"11111111111111111111111111111111",
 	"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
@@ -170,13 +173,31 @@ var solanaWellKnownProgramIds = []string{
 	"BPFLoaderUpgradeab1e11111111111111111111111",
 	"Stake11111111111111111111111111111111111111",
 	"Vote111111111111111111111111111111111111111",
+	"SysvarLastRestartS1ot1111111111111111111111",
+	"SysvarEpochRewards1111111111111111111111111",
+	"Sysvar1111111111111111111111111111111111111",
+	"Config1111111111111111111111111111111111111",
+	"Feature111111111111111111111111111111111111",
+	"NativeLoader1111111111111111111111111111111",
+	"BPFLoader1111111111111111111111111111111111",
+	"BPFLoader2111111111111111111111111111111111",
+	"LoaderV411111111111111111111111111111111111",
+	"Ed25519SigVerify111111111111111111111111111",
+	"KeccakSecp256k11111111111111111111111111111",
+	"Secp256r1SigVerify1111111111111111111111111",
+	"ZkE1Gama1Proof11111111111111111111111111111",
+	// the guard program wallets add to a transfer (Lighthouse)
+	"L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+	// the swap aggregator a wallet pays through (Jupiter v6)
+	"JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
 }
 
 // solanaWellKnownAccount reports whether account is one every USDC payment to
 // us names in a role other than the reference: the USDC mint, one of our
 // receiving addresses (solanaReceiverAddresses) or its USDC token account
-// under either token program, or a well-known program id
-// (solanaWellKnownProgramIds).
+// under either token program, a well-known program id
+// (solanaWellKnownProgramIds) or the Shopify Solana Pay app's payment program
+// (solanaShopifyPayProgramIds).
 func solanaWellKnownAccount(account string) bool {
 	return solanaWellKnownAccounts()[account]
 }
@@ -185,6 +206,9 @@ func solanaWellKnownAccount(account string) bool {
 func solanaWellKnownAccounts() map[string]bool {
 	accounts := map[string]bool{solanaUsdcMint: true}
 	for _, programId := range solanaWellKnownProgramIds {
+		accounts[programId] = true
+	}
+	for _, programId := range solanaShopifyPayProgramIds {
 		accounts[programId] = true
 	}
 	for _, receiver := range solanaReceiverAddresses {

@@ -179,3 +179,51 @@ func TestSolanaStoredReferenceCandidatesLeaveOutWellKnownAccounts(t *testing.T) 
 	}
 	connect.AssertEqual(t, solanaStoredReferenceCandidates(payment), []string{reference})
 }
+
+// The programs a USDC payment's transaction can carry besides the token, memo,
+// system and compute budget programs: the guard program a wallet adds to a
+// transfer, a swap aggregator a wallet pays through, the Shopify Solana Pay
+// app's payment program (solanaShopifyPayProgramIds) and the native programs
+// and sysvars the set left out. Each is a fact of the chain that any number of
+// payments name, never a reference a buyer generated.
+var solanaTestPaymentProgramReferences = []string{
+	// the wallet guard program (Lighthouse)
+	"L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
+	// the swap aggregator (Jupiter v6)
+	"JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
+	solanaShopifyPayProgramIds[0],
+	"Config1111111111111111111111111111111111111",
+	"Ed25519SigVerify111111111111111111111111111",
+	"KeccakSecp256k11111111111111111111111111111",
+	"Sysvar1111111111111111111111111111111111111",
+	"SysvarEpochRewards1111111111111111111111111",
+}
+
+// No intent is opened under a program a payment's transaction names in
+// another role. The refusal comes before any lookup: the network name is left
+// empty, which the route refused next, before this fix, for every one of
+// these.
+func TestPayDataSolanaIntentRefusesPaymentProgramReferences(t *testing.T) {
+	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
+	for _, reference := range solanaTestPaymentProgramReferences {
+		result, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{
+			ItemId:      StripeItemData1Tib,
+			NetworkName: " ",
+			Reference:   reference,
+		}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		if result.Error == nil || result.Error.Message != "Invalid payment reference." {
+			t.Errorf("reference %q: got %+v, want the invalid reference refusal", reference, result.Error)
+		}
+	}
+}
+
+// A record made before the candidates left out role accounts kept every
+// account key, the programs a wallet added included: the reconcile's
+// reference leg drops them with the other well-known accounts.
+func TestSolanaStoredReferenceCandidatesLeaveOutPaymentPrograms(t *testing.T) {
+	reference := solanaSyntheticReference("stored-program-buyer")
+	candidates := append(slices.Clone(solanaTestPaymentProgramReferences), reference)
+	payment := &model.UnfulfilledSolanaPayment{ReferenceCandidates: candidates}
+	connect.AssertEqual(t, solanaStoredReferenceCandidates(payment), []string{reference})
+}
