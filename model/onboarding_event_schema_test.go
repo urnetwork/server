@@ -44,6 +44,16 @@ func TestValidateClientEvent(t *testing.T) {
 	})
 	connect.AssertEqual(t, nil, err)
 	connect.AssertEqual(t, "works   well", props["text"])
+	// the landing page's feedback widget names itself; nothing else does
+	props, err = ValidateClientEvent(EventFeedbackSubmitted, map[string]any{
+		"rating": float64(5), "has_text": true, "text": "more exits", "source": EventFeedbackSourceLandingWidget,
+	})
+	connect.AssertEqual(t, nil, err)
+	connect.AssertEqual(t, "landing_widget", props["source"])
+	_, err = ValidateClientEvent(EventFeedbackSubmitted, map[string]any{"rating": float64(5), "source": "popup"})
+	connect.AssertEqual(t, true, err != nil)
+	_, err = ValidateClientEvent(EventFeedbackSubmitted, map[string]any{"rating": float64(5), "source": float64(1)})
+	connect.AssertEqual(t, true, err != nil)
 	_, err = ValidateClientEvent(EventSignupOptoutChanged, map[string]any{"product_updates": false})
 	connect.AssertEqual(t, nil, err)
 
