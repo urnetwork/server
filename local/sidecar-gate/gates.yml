@@ -1285,7 +1285,7 @@ gates:
       external: 'production and people: the measurements on M4''s dark build at twice the Y1 rates, compared against main''s through server/cli/escrowbench on a host whose database is the benchmark''s own'
     - item: 'directory.proto''s specification freezes (§22.10''s M6 row; §23.8''s Gn-in): §16.11''s announcement, request, decision, notice and erasure request messages reviewed and specified'
       external: 'people: the owner''s review of §16.11''s messages at M6''s entry'
-    - item: the design-partner pilot's measures (D-PHASE-6; sidecar/design/pitch5.html:913-920), on which M6's entry review may re-plan the recURd track
+    - item: the design-partner pilot's measures (D-PHASE-6; sidecar/design/pitch5.html:913-920), on which M6's entry review may re-plan the sidecar product's track
       external: 'people and production: the pilot running since M3''s exit, its measures read at the entry review'
   M6:
     - row: FS-19
