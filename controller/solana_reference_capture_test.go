@@ -184,8 +184,9 @@ func TestSolanaStoredReferenceCandidatesLeaveOutWellKnownAccounts(t *testing.T) 
 // system and compute budget programs: the guard program a wallet adds to a
 // transfer, a swap aggregator a wallet pays through, the Shopify Solana Pay
 // app's payment program (solanaShopifyPayProgramIds) and the native programs
-// and sysvars the set left out. Each is a fact of the chain that any number of
-// payments name, never a reference a buyer generated.
+// and sysvars the set left out; and the wrapped SOL mint a swapped payment
+// names. Each is a fact of the chain that any number of payments name, never a
+// reference a buyer generated.
 var solanaTestPaymentProgramReferences = []string{
 	// the wallet guard program (Lighthouse)
 	"L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
@@ -197,6 +198,9 @@ var solanaTestPaymentProgramReferences = []string{
 	"KeccakSecp256k11111111111111111111111111111",
 	"Sysvar1111111111111111111111111111111111111",
 	"SysvarEpochRewards1111111111111111111111111",
+	"SysvarS1otHistory11111111111111111111111111",
+	// the wrapped SOL mint
+	"So11111111111111111111111111111111111111112",
 }
 
 // No intent is opened under a program a payment's transaction names in

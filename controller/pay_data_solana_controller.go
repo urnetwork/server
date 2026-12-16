@@ -174,6 +174,7 @@ var solanaWellKnownProgramIds = []string{
 	"Stake11111111111111111111111111111111111111",
 	"Vote111111111111111111111111111111111111111",
 	"SysvarLastRestartS1ot1111111111111111111111",
+	"SysvarS1otHistory11111111111111111111111111",
 	"SysvarEpochRewards1111111111111111111111111",
 	"Sysvar1111111111111111111111111111111111111",
 	"Config1111111111111111111111111111111111111",
@@ -192,9 +193,13 @@ var solanaWellKnownProgramIds = []string{
 	"JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",
 }
 
+// The wrapped SOL mint: a payment a wallet swaps from SOL into USDC on its way
+// to us names it as a mint.
+const solanaWrappedSolMint = "So11111111111111111111111111111111111111112"
+
 // solanaWellKnownAccount reports whether account is one every USDC payment to
-// us names in a role other than the reference: the USDC mint, one of our
-// receiving addresses (solanaReceiverAddresses) or its USDC token account
+// us names in a role other than the reference: the USDC mint or the wrapped
+// SOL mint (solanaWrappedSolMint), one of our receiving addresses (solanaReceiverAddresses) or its USDC token account
 // under either token program, a well-known program id
 // (solanaWellKnownProgramIds) or the Shopify Solana Pay app's payment program
 // (solanaShopifyPayProgramIds).
@@ -204,7 +209,7 @@ func solanaWellKnownAccount(account string) bool {
 
 // The set of solanaWellKnownAccount, for a caller that checks many accounts.
 func solanaWellKnownAccounts() map[string]bool {
-	accounts := map[string]bool{solanaUsdcMint: true}
+	accounts := map[string]bool{solanaUsdcMint: true, solanaWrappedSolMint: true}
 	for _, programId := range solanaWellKnownProgramIds {
 		accounts[programId] = true
 	}
