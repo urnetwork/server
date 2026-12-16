@@ -514,11 +514,10 @@ var parityAcceptances = []*parityAcceptance{
 		},
 	},
 	// proposed by lbalt-parity-image-run, from the first run on the lb image
-	// built from the received warp, and followed under the owner's standing
-	// acceptance (question lbalt-parity-image-run-tls12-parity)
+	// built from the received warp, and accepted into LBALT-IMPL §4 (QD-1875)
 	{
 		id:     "tls12-group-choice",
-		source: "LBALT-IMPL §4 (lbalt-parity-image-run-tls12-parity): on TLS 1.2 Go's server takes the first of the client's groups it offers, where OpenSSL under ssl_prefer_server_ciphers takes nginx's first, X25519; a Go client lists P-384 first since Go 1.27 (tlsdemote256ecc); each side's Sidecar-Tls-Group names its own group",
+		source: "LBALT-IMPL §4 (QD-1875): on TLS 1.2 Go's server takes the first of the client's groups it offers, where OpenSSL under ssl_prefer_server_ciphers takes nginx's first, X25519; a Go client lists P-384 first since Go 1.27 (tlsdemote256ecc); each side's Sidecar-Tls-Group names its own group",
 		match: func(check *parityCheck, difference *parityDifference) bool {
 			if !check.hasTag("tls12-group") || parityValue(check.nginx, "conn[0].tls.version") != "TLS 1.2" || parityValue(check.front, "conn[0].tls.version") != "TLS 1.2" {
 				return false
@@ -534,7 +533,7 @@ var parityAcceptances = []*parityAcceptance{
 	},
 	{
 		id:     "tls12-certificate-curve",
-		source: "LBALT-IMPL §4 (lbalt-parity-image-run-tls12-parity): a TLS 1.2 client whose groups leave out the ECDSA certificate's curve completes the handshake with a group it offered and is routed as sent, where OpenSSL refuses it with handshake_failure (RFC 8422 §5.3); crypto/tls checks the curve only when it picks among certificates",
+		source: "LBALT-IMPL §4 (QD-1875): a TLS 1.2 client whose groups leave out the ECDSA certificate's curve completes the handshake with a group it offered and is routed as sent, where OpenSSL refuses it with handshake_failure (RFC 8422 §5.3); crypto/tls checks the curve only when it picks among certificates",
 		match: func(check *parityCheck, difference *parityDifference) bool {
 			request := check.sequenceRequest("0")
 			if !check.hasTag("tls12-certificate-curve") || request == nil || request.maxTlsVersion != tls.VersionTLS12 || slices.Contains(request.curvePreferences, tls.CurveP256) ||
