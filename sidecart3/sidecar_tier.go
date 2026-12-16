@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,12 +58,42 @@ type SidecarTierSettings struct {
 	World *T3WorldSettings
 	// How long an auth key lives when a schedule names no lifetime: an hour, as sidecartest's FakeApi.
 	DefaultAuthKeyLifetime time.Duration
+	// The address each tier's requests come from, T3SidecarSettings.RemoteAddr of its world, with the process's count
+	// of tiers in place of %x: one IPv6 documentation /48 (RFC 3849) a Net, so each Net's devices are callers of their
+	// own to server's per-address limits, which bucket a /56, as each run of a row is a world of its own. A fault rule
+	// runs a row on a fresh Net per seed, and the 100 nightly seeds of a row with two sidecars would otherwise pass
+	// enrollment's 120 a caller address in 10 minutes. Empty keeps the world's own address.
+	CallerAddressFormat string
 }
 
 func DefaultSidecarTierSettings() *SidecarTierSettings {
 	return &SidecarTierSettings{
 		DefaultAuthKeyLifetime: time.Hour,
+		CallerAddressFormat:    "[2001:db8:%x::1]:4000",
 	}
+}
+
+// How many tiers this process made, each taking the next caller address (SidecarTierSettings.CallerAddressFormat).
+var sidecarTierCallers atomic.Uint64
+
+// The world settings of one tier: settings.World's, or the defaults, with the tier's own caller address.
+func (self *SidecarTierSettings) worldSettings() *T3WorldSettings {
+	worldSettings := DefaultT3WorldSettings()
+	if self.World != nil {
+		copied := *self.World
+		worldSettings = &copied
+	}
+	sidecarSettings := DefaultT3SidecarSettings()
+	if worldSettings.Sidecar != nil {
+		copied := *worldSettings.Sidecar
+		sidecarSettings = &copied
+	}
+	if self.CallerAddressFormat != "" {
+		// a /48 of 2001:db8::/32 for each of the first 65536 tiers
+		sidecarSettings.RemoteAddr = fmt.Sprintf(self.CallerAddressFormat, sidecarTierCallers.Add(1)%0x10000)
+	}
+	worldSettings.Sidecar = sidecarSettings
+	return worldSettings
 }
 
 // What a sidecar tier puts in api's place for a routed network: server's sequencer (config_log.go's configLogApi).
@@ -96,7 +127,7 @@ func newSidecarTier(t testing.TB, net *sidecartest.Net, settings *SidecarTierSet
 	if settings == nil {
 		settings = DefaultSidecarTierSettings()
 	}
-	world, err := NewT3WorldOn(t, net, settings.World)
+	world, err := NewT3WorldOn(t, net, settings.worldSettings())
 	if err != nil {
 		return nil, fmt.Errorf("the sidecar tier's world: %w", err)
 	}

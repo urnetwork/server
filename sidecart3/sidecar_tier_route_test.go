@@ -6,11 +6,13 @@ package sidecart3
 // not server's sequencer, is refused with api's sequencer unchanged; and the tier's close puts the world's back.
 
 import (
+	"net/netip"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -89,5 +91,38 @@ func TestSidecarTierRoutesOneLogInApisPlace(t *testing.T) {
 	}
 	if err := tier.RouteConfigLog(first, nil); err != nil {
 		t.Errorf("ending a route on a closed tier: %v", err)
+	}
+}
+
+// Each tier's world comes from a caller address of its own, in a /56 of its own, the bucket server's per-address limits
+// count an IPv6 caller in (ClientIpHashForAddr), so a rule's Nets never share an address's budget; the settings a tier
+// copies are left as they were, and an empty format keeps the world's own address.
+func TestSidecarTierWorldsTakeCallerAddressesOfTheirOwn(t *testing.T) {
+	settings := DefaultSidecarTierSettings()
+	settings.World = DefaultT3WorldSettings()
+	kept := settings.World.Sidecar.RemoteAddr
+	buckets := map[netip.Prefix]string{}
+	for range 3 {
+		address := settings.worldSettings().Sidecar.RemoteAddr
+		host, _, err := server.SplitClientAddress(address)
+		if err != nil {
+			t.Fatalf("%q: %v", address, err)
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() || !netip.MustParsePrefix("2001:db8::/32").Contains(addr) {
+			t.Fatalf("%q is no IPv6 documentation address: %v", address, err)
+		}
+		bucket := netip.PrefixFrom(addr, 56).Masked()
+		if other, ok := buckets[bucket]; ok {
+			t.Fatalf("%q shares a limit bucket with %q", address, other)
+		}
+		buckets[bucket] = address
+	}
+	if settings.World.Sidecar.RemoteAddr != kept {
+		t.Errorf("a tier changed the settings it copied: %q", settings.World.Sidecar.RemoteAddr)
+	}
+	settings.CallerAddressFormat = ""
+	if address := settings.worldSettings().Sidecar.RemoteAddr; address != kept {
+		t.Errorf("an empty format took %q, not the world's own %q", address, kept)
 	}
 }
