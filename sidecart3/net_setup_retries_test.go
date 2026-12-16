@@ -362,7 +362,8 @@ func TestRetrySetupSendsAResetMakeBucketAgainAndARefusedOneOnce(t *testing.T) {
 }
 
 // T2's fake blobs behind faultBlobs, which rereads admin info through a check counting its reads once the Net's clock
-// has moved past rereadAfter since the last reread.
+// has moved past rereadAfter since the last reread. A test opens one: with the hooks linked a Net installs the process's
+// test hooks until it closes, so a second Net open beside it panics (sidecartest.ErrHooksInstalled).
 type rereadFixture struct {
 	net        *sidecartest.Net
 	admin      *fakeAdminInfo
@@ -407,8 +408,7 @@ func (self *rereadFixture) expectReads(t *testing.T, readCount int, after string
 // Small steps of the Net's clock, as a clock following real time takes (evshost's TestFs5OnT3 steps it every 10 ms),
 // reread admin info about once each AdminInfoRereadAfter, 30 s by default, and no longer before every request after a
 // step, as before QD-1395: the first request reads it whatever the clock says, steps summing to the threshold read
-// nothing, and the first request past it reads it once. Steps of 100 ms with a write after each, for 95 s, read it
-// four times: at the start and 30.1, 60.2 and 90.3 s in.
+// nothing, and the first request past it reads it once.
 func TestSmallStepsOfTheClockRereadAdminInfoOncePerThreshold(t *testing.T) {
 	threshold := DefaultSettings().AdminInfoRereadAfter
 	fixture := newRereadFixture(t, threshold)
@@ -426,8 +426,12 @@ func TestSmallStepsOfTheClockRereadAdminInfoOncePerThreshold(t *testing.T) {
 	fixture.expectReads(t, 2, "steps summing to the threshold again")
 	fixture.stepAndWrite(t, time.Millisecond)
 	fixture.expectReads(t, 3, "a step past it again")
+}
 
-	follower := newRereadFixture(t, threshold)
+// Steps of 100 ms of the Net's clock with a write after each, for 95 s, read admin info four times at the default
+// AdminInfoRereadAfter of 30 s: at the start and 30.1, 60.2 and 90.3 s in.
+func TestStepsOf100MsFor95SecondsRereadAdminInfoFourTimes(t *testing.T) {
+	follower := newRereadFixture(t, DefaultSettings().AdminInfoRereadAfter)
 	follower.stepAndWrite(t, 0)
 	for range 950 {
 		follower.stepAndWrite(t, 100*time.Millisecond)
@@ -436,8 +440,7 @@ func TestSmallStepsOfTheClockRereadAdminInfoOncePerThreshold(t *testing.T) {
 }
 
 // A schedule's jump of the Net's clock past AdminInfoRereadAfter rereads admin info before its next request, a read
-// as well as a write, as every move did before QD-1395, and a step within the threshold after it reads nothing. A
-// threshold of zero rereads after every move, and after no request without one.
+// as well as a write, as every move did before QD-1395, and a step within the threshold after it reads nothing.
 func TestAJumpOfTheClockRereadsAdminInfoBeforeItsNextRequest(t *testing.T) {
 	settings := DefaultSettings()
 	fixture := newRereadFixture(t, settings.AdminInfoRereadAfter)
@@ -451,7 +454,10 @@ func TestAJumpOfTheClockRereadsAdminInfoBeforeItsNextRequest(t *testing.T) {
 	fixture.expectReads(t, 2, "a step of a second after it")
 	fixture.stepAndWrite(t, settings.FileClusters.CheckStaleAfter+time.Second)
 	fixture.expectReads(t, 3, "a jump past CheckStaleAfter")
+}
 
+// A threshold of zero rereads admin info after every move of the Net's clock, and after no request without one.
+func TestAZeroThresholdRereadsAdminInfoAfterEveryMoveOnly(t *testing.T) {
 	everyMove := newRereadFixture(t, 0)
 	everyMove.stepAndWrite(t, 0)
 	everyMove.stepAndWrite(t, time.Millisecond)
