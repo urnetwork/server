@@ -54,8 +54,24 @@ func RemoveNetwork(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(controller.NetworkRemove, w, r)
 }
 
+// A request with `client_id` reads that device alone, and one with `limit` or
+// `cursor` a page of the devices; one with none of them reads the whole list in
+// its legacy shape, for the app versions that page nothing. An empty value is
+// absent.
 func NetworkClients(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(model.GetNetworkClients, w, r)
+	query := r.URL.Query()
+	args := &model.ListNetworkClientsArgs{
+		ClientId: query.Get("client_id"),
+		Cursor:   query.Get("cursor"),
+		Limit:    query.Get("limit"),
+	}
+	if args.ClientId == "" && args.Cursor == "" && args.Limit == "" {
+		router.WrapRequireAuth(model.GetNetworkClients, w, r)
+		return
+	}
+	router.WrapRequireAuth(func(clientSession *session.ClientSession) (*model.NetworkClientsResult, error) {
+		return model.ListNetworkClients(args, clientSession)
+	}, w, r)
 }
 
 // NetworkProxies lists the network's hosted proxy devices with their credentials;

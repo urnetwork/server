@@ -6,6 +6,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 func FeedbackSend(w http.ResponseWriter, r *http.Request) {
@@ -25,8 +26,22 @@ func ValidateReferralCode(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputNoAuth(controller.ValidateReferralCode, w, r)
 }
 
+// A request with `limit` or `cursor` reads a page of the points, in the
+// paged shape; one with neither reads the whole list in its legacy shape, for
+// the app versions that page nothing. An empty value is absent.
 func GetAccountPoints(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(controller.GetAccountPoints, w, r)
+	query := r.URL.Query()
+	args := &controller.GetAccountPointsPageArgs{
+		Cursor: query.Get("cursor"),
+		Limit:  query.Get("limit"),
+	}
+	if args.Cursor == "" && args.Limit == "" {
+		router.WrapRequireAuth(controller.GetAccountPoints, w, r)
+		return
+	}
+	router.WrapRequireAuth(func(clientSession *session.ClientSession) (*controller.AccountPointsResult, error) {
+		return controller.GetAccountPointsPage(args, clientSession)
+	}, w, r)
 }
 
 func SetNetworkReferral(w http.ResponseWriter, r *http.Request) {

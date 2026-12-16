@@ -8,6 +8,7 @@ import (
 	"errors"
 	mathrand "math/rand/v2"
 	// "net"
+	"net/http"
 	"net/netip"
 	// "regexp"
 	"runtime"
@@ -2699,6 +2700,11 @@ func RemoveNetworkClientsTaskPost(
 type NetworkClientsResult struct {
 	Clients []*NetworkClientInfo `json:"clients"`
 
+	// in a page of the devices list (ListNetworkClients): the cursor of the
+	// next page, absent on the last page, in a one-device answer and in the
+	// whole list
+	NextCursor *string `json:"next_cursor,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
@@ -2750,13 +2756,12 @@ type NetworkClientConnection struct {
 	ConnectionBlock   string     `json:"connection_block"`
 }
 
-// Builds the wire result with an allocated empty slice. JSON null is not the
-// collection contract and older SDK views dereferenced the generated list.
-func newNetworkClientsResult(clientInfos map[server.Id]*NetworkClientInfo) *NetworkClientsResult {
+// Builds the wire result, in the order given, with an allocated empty slice.
+// JSON null is not the collection contract and older SDK views dereferenced
+// the generated list.
+func newNetworkClientsResult(clientInfos []*NetworkClientInfo) *NetworkClientsResult {
 	clients := make([]*NetworkClientInfo, 0, len(clientInfos))
-	for _, clientInfo := range clientInfos {
-		clients = append(clients, clientInfo)
-	}
+	clients = append(clients, clientInfos...)
 	return &NetworkClientsResult{Clients: clients}
 }
 
@@ -2779,7 +2784,60 @@ const (
 // proxy" devices the proxy host runs for the network's proxies; those are
 // listed by GetNetworkProxies. This is what the apps' device lists show.
 func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
-	return getNetworkClientList(clientSession, networkClientListDevices)
+	return getNetworkClientList(clientSession, networkClientListDevices, nil)
+}
+
+// A devices list request's query (GET /network/clients with `client_id`,
+// `limit` or `cursor`). Empty is absent.
+type ListNetworkClientsArgs struct {
+	// one device of the network: the answer lists it alone, or none when the
+	// network has no such device. Not with `Cursor` or `Limit`.
+	ClientId string
+	// the `next_cursor` of the previous page; empty for the first page
+	Cursor string
+	// the page size; empty for the default
+	Limit string
+}
+
+// The rows a list reads: one client, or a page in client id order, the order
+// of the indexes network_client_network_id_client_id (network_id, client_id)
+// and network_client_network_id_active_client_id (network_id, active,
+// client_id). Nil reads the whole list.
+type networkClientListFilter struct {
+	clientId *server.Id
+
+	afterClientId *server.Id
+	limit         int
+}
+
+// The devices list of GetNetworkClients one device or a page at a time, so an
+// answer is bounded however many devices the network has. A page's
+// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
+// `cursor`, or a `client_id` with either of the others, is a 400.
+func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
+	filter := &networkClientListFilter{}
+	if listNetworkClients.ClientId != "" {
+		if listNetworkClients.Cursor != "" || listNetworkClients.Limit != "" {
+			return nil, fmt.Errorf("%d client_id can't be combined with limit or cursor.", http.StatusBadRequest)
+		}
+		clientId, err := server.ParseId(listNetworkClients.ClientId)
+		if err != nil {
+			return nil, fmt.Errorf("%d Invalid client_id.", http.StatusBadRequest)
+		}
+		filter.clientId = &clientId
+	} else {
+		limit, err := ParseListPageLimit(listNetworkClients.Limit, MaxNetworkClientsPageLimit)
+		if err != nil {
+			return nil, err
+		}
+		afterClientId, err := decodeIdListPageCursor(listNetworkClients.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		filter.afterClientId = afterClientId
+		filter.limit = limit
+	}
+	return getNetworkClientList(clientSession, networkClientListDevices, filter)
 }
 
 // GetNetworkProxies lists the network's hosted proxy devices (clients with a
@@ -2789,7 +2847,7 @@ func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsRes
 // recently, and the list carries the network's plan
 // (addProxyProFeaturesToClientList).
 func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
-	result, err := getNetworkClientList(clientSession, networkClientListProxies)
+	result, err := getNetworkClientList(clientSession, networkClientListProxies, nil)
 	if err != nil || result == nil {
 		return result, err
 	}
@@ -2907,7 +2965,8 @@ var Testing_NetworkClientListSession func(ctx context.Context, query server.PgCa
 // Test only, and never set in production.
 var Testing_NetworkClientListRowRead func(read string, clientId server.Id)
 
-func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind) (*NetworkClientsResult, error) {
+// A nil filter reads the whole list (networkClientListFilter).
+func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind, filter *networkClientListFilter) (*NetworkClientsResult, error) {
 	var clientsResult *NetworkClientsResult
 	var clientsErr error
 
@@ -2925,6 +2984,27 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 						SELECT 1 FROM proxy_device_config
 						WHERE proxy_device_config.client_id = network_client.client_id
 					)`
+	}
+
+	listArgs := []any{clientSession.ByJwt.NetworkId, ProvideModePublic}
+	listFilter := ""
+	if filter != nil {
+		if filter.clientId != nil {
+			listFilter = ` AND
+					network_client.client_id = $3`
+			listArgs = append(listArgs, *filter.clientId)
+		} else {
+			// one row past the page says there is a next page
+			listFilter = `
+				ORDER BY network_client.client_id
+				LIMIT $3`
+			listArgs = append(listArgs, filter.limit+1)
+			if filter.afterClientId != nil {
+				listFilter = ` AND
+					$4 < network_client.client_id` + listFilter
+				listArgs = append(listArgs, *filter.afterClientId)
+			}
+		}
 	}
 
 	// One read-only transaction, so the reads share a snapshot and the
@@ -2961,12 +3041,12 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					proxy_client.client_id = network_client.client_id
 				WHERE
 					network_client.network_id = $1 AND
-					network_client.active = true AND`+kindFilter+`
+					network_client.active = true AND`+kindFilter+listFilter+`
 			`,
-			clientSession.ByJwt.NetworkId,
-			ProvideModePublic,
+			listArgs...,
 		)
-		clientInfos := map[server.Id]*NetworkClientInfo{}
+		// in the order read: a page's is client id order
+		listedClientInfos := []*NetworkClientInfo{}
 		server.WithPgResult(result, err, func() {
 
 			for result.Next() {
@@ -3001,9 +3081,20 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 						clientInfo.ProxyClient = &proxyClient
 					}
 				}
-				clientInfos[clientInfo.ClientId] = clientInfo
+				listedClientInfos = append(listedClientInfos, clientInfo)
 			}
 		})
+
+		var nextCursor *string
+		if filter != nil && filter.clientId == nil && filter.limit < len(listedClientInfos) {
+			listedClientInfos = listedClientInfos[:filter.limit]
+			encodedCursor := encodeIdListPageCursor(listedClientInfos[filter.limit-1].ClientId)
+			nextCursor = &encodedCursor
+		}
+		clientInfos := map[server.Id]*NetworkClientInfo{}
+		for _, clientInfo := range listedClientInfos {
+			clientInfos[clientInfo.ClientId] = clientInfo
+		}
 
 		// The roles and live connections of the listed clients alone, read by
 		// their ids. A network's active clients include every window its
@@ -3012,12 +3103,12 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 		// hosted proxy network's proxies list, Main 2026-12-13). A client the
 		// first read listed keeps its rows even if it was deactivated since,
 		// as the list already shows it. A list with no client reads neither.
-		listedClientIds := make([]server.Id, 0, len(clientInfos))
-		for clientId := range clientInfos {
-			listedClientIds = append(listedClientIds, clientId)
+		listedClientIds := make([]server.Id, 0, len(listedClientInfos))
+		for _, clientInfo := range listedClientInfos {
+			listedClientIds = append(listedClientIds, clientInfo.ClientId)
 		}
 		if len(listedClientIds) == 0 {
-			clientsResult = newNetworkClientsResult(clientInfos)
+			clientsResult = newNetworkClientsResult(listedClientInfos)
 			return
 		}
 
@@ -3088,7 +3179,8 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			}
 		})
 
-		clientsResult = newNetworkClientsResult(clientInfos)
+		clientsResult = newNetworkClientsResult(listedClientInfos)
+		clientsResult.NextCursor = nextCursor
 	}, pgx.ReadOnly)
 
 	if clientsResult != nil && 0 < len(clientsResult.Clients) {
