@@ -20,6 +20,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // How long the lapsing key lives, which the schedule's clock passes: 10 minutes, inside §7.8's bounds on server.
@@ -169,6 +170,41 @@ func TestT3SidecarTierEnrollsThroughServersApi(t *testing.T) {
 		net.Close()
 		if SidecarTierWorld(net) != nil {
 			t.Error("the Net's close left its tier's world open")
+		}
+	})
+}
+
+// Whether err is api's refusal of a DPoP proof: the exchange's invalid_dpop_proof, or the strict_exp proof gate's
+// plain 403 (the sidecar's own reading, api_client.go).
+func tierDpopRefusal(err error) bool {
+	apiErr := &sidecar.SidecarApiError{}
+	return errors.As(err, &apiErr) && (apiErr.Code == "invalid_dpop_proof" || apiErr.Status == 403 && apiErr.Code == "")
+}
+
+// A tier sidecar dates its DPoP proofs on the Net's clock, and server judges them there while the tier is open: its
+// service token's exchange at api's oauth route is not refused for its proof, and with server's own time put back
+// for one exchange, a year and more from the Net's clock, the same exchange is refused for its proof.
+func TestT3SidecarTierJudgesProofsOnTheNetsClock(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		net := NewNet(t, nil)
+		defer net.Close()
+		ctx := t.Context()
+		a, err := net.AddSidecar("a", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resource := SidecarTierWorld(net).Api().ServiceOrigin("evs")
+		_, err = a.Sidecar().ServiceToken(ctx, resource, nil)
+		if tierDpopRefusal(err) {
+			t.Fatalf("the exchange refused a proof dated on the Net's clock: %v", err)
+		}
+		t.Logf("the exchange on the Net's clock answered %v", err)
+		restore := session.Testing_SetDpopClock(nil)
+		a.Sidecar().ForgetServiceToken(resource, nil)
+		_, err = a.Sidecar().ServiceToken(ctx, resource, nil)
+		restore()
+		if !tierDpopRefusal(err) {
+			t.Fatalf("on server's own time a proof dated on the Net's clock was not refused: %v", err)
 		}
 	})
 }

@@ -15,7 +15,9 @@ package sidecart3
 //     funded, in each gated service's gate), and mints the owner's key through POST /network/auth-keys with the asked
 //     lifetime and uses, as `ur network auth-key` does. While the tier is open server judges every auth key's lifetime
 //     on the Net's clock (model.Testing_SetAuthKeyClock), so a schedule that moves its clock past a key's lifetime sees
-//     server refuse it, as T2's FakeApi does (FS-143's lapse clause).
+//     server refuse it, as T2's FakeApi does (FS-143's lapse clause), and every DPoP proof's iat there too
+//     (session.Testing_SetDpopClock), since the tier's sidecars date their proofs on the Net's clock, so a refresh, a
+//     service token's exchange or an auth-client mint is held to §7.4's window on the schedule's time, as on T2.
 //   - RouteConfigLog puts the routed network's AdmissionApi, server's sequencer on T3 (config_log.go's
 //     ModelSequencer), in api's place (model.SetConfigLogSequencer), so what a sidecar posts to POST
 //     /network/config/delta goes through api's route and its checks to the sequencer the network's readers read. api's
@@ -23,10 +25,11 @@ package sidecart3
 //     refused. Ending the last route puts the world's own sequencer back.
 //
 // What it does not carry, each refused rather than faked: a tagged or ephemeral key (FakeApiAuthKeyArgs.Tagged,
-// Ephemeral), which needs a tag the network's log owns, and an AdmissionApi that is not server's sequencer. A sidecar's
-// DPoP proofs (GET /auth/refresh, POST /oauth/token's exchange, POST /network/auth-client) are dated on the Net's clock
-// and judged by server on real time, so a row whose sidecar needs a service token or a refresh on T3 diverges until the
-// Net's clock and server's agree (the tier's notes in .stack/questions/t3-sidecars-seam-dpop-clock.md).
+// Ephemeral), which needs a tag the network's log owns, and an AdmissionApi that is not server's sequencer. What stays
+// on real time: the tokens server mints (their iat and exp), and the stores' ttls, so a sidecar's refresh schedule,
+// read against a token's exp on the Net's clock, does not follow a schedule's moves as T2's FakeApi's tokens do; and a
+// T3Sidecar of the bound world, on real time, dates its proofs where the installed clock refuses them, so a test that
+// needs one adds it to a world of its own (NewT3World).
 //
 // The tier is safe for concurrent use.
 
@@ -44,6 +47,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // What a Net's sidecar tier runs with.
@@ -74,6 +78,8 @@ type sidecarTier struct {
 	world    *T3World
 	// puts server's own auth key clock back
 	popAuthKeyClock func()
+	// puts server's own DPoP clock back
+	popDpopClock func()
 
 	stateLock sync.Mutex
 	networks  map[sidecar.Id]*T3Network
@@ -101,6 +107,7 @@ func newSidecarTier(t testing.TB, net *sidecartest.Net, settings *SidecarTierSet
 		settings:        settings,
 		world:           world,
 		popAuthKeyClock: model.Testing_SetAuthKeyClock(clock.Now),
+		popDpopClock:    session.Testing_SetDpopClock(clock.Now),
 		networks:        map[sidecar.Id]*T3Network{},
 		routes:          map[sidecar.Id]bool{},
 	}
@@ -226,14 +233,15 @@ func (self *sidecarTier) isClosed() bool {
 	return self.closed
 }
 
-// sidecartest.NetSidecarTier.Close: ends every route, the world and its installs, and puts server's auth key clock
-// back. The Net has closed every sidecar it started first.
+// sidecartest.NetSidecarTier.Close: ends every route, the world and its installs, and puts server's auth key and DPoP
+// clocks back. The Net has closed every sidecar it started first.
 func (self *sidecarTier) Close() {
 	if !self.closeRoutes() {
 		return
 	}
 	sidecarTiers.Delete(self.net)
 	self.world.Close()
+	self.popDpopClock()
 	self.popAuthKeyClock()
 }
 
