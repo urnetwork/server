@@ -2,8 +2,10 @@ package sidecarhost
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -173,4 +175,170 @@ func TestRouteMetricsThroughRun(t *testing.T) {
 	}
 	cancel()
 	awaitRunEnd(t, done)
+}
+
+// A synthetic transport distinguishes its plain flush from its error-reporting flush.
+type routeTestResponse struct {
+	*httptest.ResponseRecorder
+	deadline   time.Time
+	flushCount int
+	flushErr   error
+}
+
+func (self *routeTestResponse) SetWriteDeadline(at time.Time) error {
+	self.deadline = at
+	return nil
+}
+
+func (self *routeTestResponse) FlushError() error {
+	self.flushCount++
+	return self.flushErr
+}
+
+// Exercise Run's mounted router and route recorder together. The fake dependencies retain the handler
+// in memory, with no listener, service or registered compute route.
+func TestRouteMetricsForwardFlushErrorsThroughRun(t *testing.T) {
+	fixture := newRunFixture(t)
+	fixture.engine.ready.Store(true)
+	mux := http.NewServeMux()
+	deadline := fixture.clock.Now().Add(time.Second)
+	var flushErr error
+	mux.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(interface{ FlushError() error }); !ok {
+			t.Fatal("mounted handler lost FlushError")
+		}
+		w.Header().Set("Set-Cookie", "discard=1")
+		controller := http.NewResponseController(w)
+		if err := controller.SetWriteDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		flushErr = controller.Flush()
+		if flushErr != nil {
+			panic(http.ErrAbortHandler)
+		}
+	})
+	mux.HandleFunc("GET /plain", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.(http.Flusher).Flush()
+	})
+	mux.HandleFunc("GET /unsupported", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := w.(interface{ FlushError() error }); ok {
+			t.Fatal("mounted handler advertised a fabricated FlushError")
+		}
+		flushErr = http.NewResponseController(w).Flush()
+	})
+	fixture.engine.handler = mux
+	ctx, cancel := context.WithCancel(t.Context())
+	options := fixture.httpOptions()
+	done := fixture.start(ctx, options)
+	defer func() {
+		cancel()
+		if err := awaitRunEnd(t, done); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := fixture.awaitLatch(); err != nil {
+		t.Fatal(err)
+	}
+	handler := *fixture.handler.Load()
+	for _, want := range []error{nil, os.ErrDeadlineExceeded, http.ErrNotSupported} {
+		response := &routeTestResponse{ResponseRecorder: httptest.NewRecorder(), flushErr: want}
+		var aborted any
+		func() {
+			defer func() { aborted = recover() }()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/report", nil))
+		}()
+		if flushErr != want || response.flushCount != 1 || response.Flushed || !response.deadline.Equal(deadline) {
+			t.Fatalf("flush returned %v, want %v, calls %d, void flush %t, deadline %v", flushErr, want, response.flushCount, response.Flushed, response.deadline)
+		}
+		if want == nil && aborted != nil || want != nil && aborted != http.ErrAbortHandler {
+			t.Fatalf("flush error %v led to panic %v", want, aborted)
+		}
+		if response.Header().Get("Set-Cookie") != "" {
+			t.Fatal("flush missed the router's cookie removal")
+		}
+	}
+	dual := &routeTestResponse{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(dual, httptest.NewRequest(http.MethodGet, "/plain", nil))
+	if !dual.Flushed || dual.flushCount != 0 || dual.Code != http.StatusCreated {
+		t.Fatal("plain Flush lost the original status or used the reporting path")
+	}
+	if response := fixture.request(http.MethodGet, "/unsupported"); !response.Flushed || flushErr != nil {
+		t.Fatalf("void-only Flush did not reach the recorder, error %v", flushErr)
+	}
+	plain := struct{ http.ResponseWriter }{httptest.NewRecorder()}
+	handler.ServeHTTP(plain, httptest.NewRequest(http.MethodGet, "/unsupported", nil))
+	if !errors.Is(flushErr, http.ErrNotSupported) {
+		t.Fatalf("writer without flush returned %v", flushErr)
+	}
+	metrics := options.Metrics.(*Metrics)
+	if routeRequests(metrics, "GET /report", "200") != 3 || routeRequests(metrics, "GET /plain", "201") != 1 ||
+		routeRequests(metrics, "GET /unsupported", "200") != 2 {
+		t.Fatal("mounted recorder lost an implicit or explicit status")
+	}
+}
+
+// A transparent writer delegates optional operations to its wrapped writer.
+type routeTestTransparentWriter struct {
+	http.ResponseWriter
+}
+
+func (self routeTestTransparentWriter) Unwrap() http.ResponseWriter {
+	return self.ResponseWriter
+}
+
+// A flush behind transparent writers still commits the implicit status. A later header or transport
+// abort must not replace that status in metrics.
+func TestRouteMetricsObserveFlushThroughUnwrap(t *testing.T) {
+	plain := httptest.NewRecorder()
+	reporter := &routeTestResponse{ResponseRecorder: httptest.NewRecorder(), flushErr: os.ErrDeadlineExceeded}
+	intercept := httptest.NewRecorder()
+	// The nearer plain Flush owns the operation even though Unwrap reaches a reporting writer.
+	interposed := struct {
+		routeTestTransparentWriter
+		http.Flusher
+	}{routeTestTransparentWriter{reporter}, intercept}
+	unsupported := struct{ http.ResponseWriter }{httptest.NewRecorder()}
+	for _, test := range []struct {
+		name      string
+		writer    http.ResponseWriter
+		canFlush  bool
+		reporting bool
+		wantErr   error
+		wantCode  string
+	}{
+		{"plain", plain, true, false, nil, "200"},
+		{"reporting", reporter, true, true, os.ErrDeadlineExceeded, "200"},
+		{"interposed", interposed, true, false, nil, "200"},
+		{"unsupported", unsupported, false, false, http.ErrNotSupported, "201"},
+	} {
+		metrics, _, clock := newRouteTestMetrics(t)
+		handler := newRouteMetrics(metrics, "test", clock).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := w.(http.Flusher); ok != test.canFlush {
+				t.Errorf("%s reported Flush capability %t", test.name, ok)
+			}
+			if _, ok := w.(interface{ FlushError() error }); ok != test.reporting {
+				t.Errorf("%s reported FlushError capability %t", test.name, ok)
+			}
+			if err := http.NewResponseController(w).Flush(); !errors.Is(err, test.wantErr) {
+				t.Errorf("%s flush returned %v, want %v", test.name, err, test.wantErr)
+			}
+			if !test.reporting {
+				w.WriteHeader(http.StatusCreated)
+			}
+			panic(http.ErrAbortHandler)
+		}))
+		wrapped := routeTestTransparentWriter{routeTestTransparentWriter{test.writer}}
+		var aborted any
+		func() {
+			defer func() { aborted = recover() }()
+			handler.ServeHTTP(wrapped, httptest.NewRequest(http.MethodGet, "/synthetic", nil))
+		}()
+		if aborted != http.ErrAbortHandler || routeRequests(metrics, unmatchedRoute, test.wantCode) != 1 {
+			t.Errorf("%s lost abort or implicit status, panic %v, want status %s", test.name, aborted, test.wantCode)
+		}
+	}
+	if !plain.Flushed || !intercept.Flushed || reporter.Flushed || reporter.flushCount != 1 {
+		t.Fatal("flush escaped its first capable writer")
+	}
 }

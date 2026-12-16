@@ -13,15 +13,20 @@ package model
 // Records, all strings a script splits by hand, so that no number passes through cjson:
 //
 //	m:<L>  listen_id;protocol;version;weight;max_streams;flags;alpns;app_mode;name;token;sealed;claim;
-//	       certified;acme;sidecar;pv;sv
+//	       certified;acme;store_genesis;stated;sidecar;pv;sv
 //	       ids, protocol, ALPN ids (comma separated), app mode, name and token in hex, sealed and claim
 //	       in base64; flags 1 exclusive, 2 affinity, 4 serving, 8 draining; certified the custom hosts and
 //	       aliases ValidateListen kept certified for a tls/ listener and acme the names it holds a
 //	       TLS-ALPN-01 claim for, each in hex, acme's as name:claim_seq, comma separated (DESIGN-DETAILS
 //	       17.2.10); sidecar the listener's sidecar_id in hex, empty for ur/; pv the highest authorization
 //	       log position the lease was admitted at and sv the set_version of the page that last wrote it
-//	       (DESIGN-DETAILS 13.2.3). An m written before 17.2.10 has no certified or acme field, and one
-//	       of the first twelve fields alone, written before positions were kept, reads as "", 0 and 0.
+//	       (DESIGN-DETAILS 13.2.3); store_genesis evs/store's SHA-256 of its store's Signed Genesis in
+//	       hex, empty for every other name (§9.8, D-SOCK-17); stated the expiry a tls/ registration
+//	       states, Unix milliseconds in decimal, empty for none and for every other name, which a
+//	       Community ticket's grant end reads (D-TLS-16; QD-1576). An m written before stated has
+//	       eighteen fields, one written before store_genesis seventeen, one written before 17.2.10 has no
+//	       certified or acme field (fifteen), and one of the first twelve fields alone, written before
+//	       positions were kept, reads as "", 0 and 0.
 //	r:<L>  inflight;report_ms
 //	i:<L>  dialer;exclusion_count;exclusion_start_ms;issue_ms,issue_ms,... per dialer, joined by |
 //	e:<L>  ejection_count;ejection_start_ms;network:report_ms,network:report_ms,...
@@ -81,11 +86,14 @@ local function parse_m(s)
     alpns = split(f[7], ",")
   end
   local flags = tonumber(f[6])
-  -- 14 or 17 fields carry 17.2.10's two lists, 12 or 15 do not
+  -- 14, 17, 18 or 19 fields carry 17.2.10's two lists, 12 or 15 do not; 18 carries store_genesis too, 19
+  -- store_genesis and the stated expiry, and 15 always means 12 and the lease's three
   local certified = {}
   local acme = {}
+  local genesis = ""
+  local stated = ""
   local lease_field = 13
-  if #f == 14 or #f == 17 then
+  if #f == 14 or #f == 17 or #f == 18 or #f == 19 then
     if f[13] ~= "" then
       certified = split(f[13], ",")
     end
@@ -96,6 +104,14 @@ local function parse_m(s)
       end
     end
     lease_field = 15
+    if #f == 18 then
+      genesis = f[15]
+      lease_field = 16
+    elseif #f == 19 then
+      genesis = f[15]
+      stated = f[16]
+      lease_field = 17
+    end
   end
   return {
     listen = f[1],
@@ -110,6 +126,8 @@ local function parse_m(s)
     alpns = alpns,
     certified = certified,
     acme = acme,
+    genesis = genesis,
+    stated = stated,
     sidecar = f[lease_field] or "",
     pv = f[lease_field + 1] or "0",
     sv = f[lease_field + 2] or "0"
@@ -224,8 +242,9 @@ end
 // One group's put or del, a page's step or a removal (§9.5; DESIGN-DETAILS 13.2.3).
 //
 // KEYS: group, ix. put's ARGV: "put", now_ms, listener, lease_ms, m's fields up to acme, inflight,
-// protocol, exclusive ("1" or "0"), sidecar, sv, pv. del's ARGV: "del", now_ms, listener, cause, sv (""
-// for the lease's own, as a removal no page carries passes), pv, the tombstone's ttl_ms.
+// protocol, exclusive ("1" or "0"), sidecar, sv, pv, store_genesis (hex, "" for none), stated (decimal, "" for none).
+// del's ARGV: "del", now_ms, listener, cause, sv ("" for the lease's own, as a removal no page carries passes), pv, the
+// tombstone's ttl_ms.
 //
 // put returns {status, first_listener, remaining, max_lease_ms, position, cause}: "fenced" with the
 // tombstone's position and cause when one stands at a newer position or set; "stale" with the lease's
@@ -297,6 +316,8 @@ local exclusive = ARGV[8] == "1"
 local sidecar = ARGV[9]
 local sv = ARGV[10]
 local pv = ARGV[11]
+local genesis = ARGV[12] or ""
+local stated = ARGV[13] or ""
 
 local tombstone = live_tombstone(group, listener, now)
 if tombstone and (version_less(pv, tombstone.pv) or version_less(sv, tombstone.sv)) then
@@ -346,7 +367,7 @@ local first = 0
 if redis.call("ZCARD", ix) == 0 then
   first = 1
 end
-redis.call("HSET", group, "m:" .. listener, record .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
+redis.call("HSET", group, "m:" .. listener, record .. ";" .. genesis .. ";" .. stated .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
 redis.call("HPEXPIRE", group, lease, "FIELDS", 2, "m:" .. listener, "r:" .. listener)
 redis.call("HDEL", group, "x:" .. listener)
 redis.call("ZADD", ix, now + lease, listener)
@@ -415,6 +436,9 @@ end
 local affinity_key = ARGV[20]
 local affinity_percent = tonumber(ARGV[21])
 local server_name = ARGV[22] or ""
+-- evs/store's holder the Find named, "" for none (D-SOCK-17): only its sidecar's lease matches, the whole
+-- group is read, never a sample, and the pick has no backup
+local holder = ARGV[23] or ""
 -- acme-tls/1 in hex, as m and ARGV write ALPN ids
 local acme_alpn = "61636d652d746c732f31"
 local acme = false
@@ -549,7 +573,7 @@ for _, report in ipairs(reports) do
 end
 
 local members
-if sample_count < group_count and affinity_key == "" and server_name == "" then
+if sample_count < group_count and affinity_key == "" and server_name == "" and holder == "" then
   members = redis.call("ZRANDMEMBER", ix, sample_count, "WITHSCORES")
 else
   members = redis.call("ZRANGE", ix, 0, -1, "WITHSCORES")
@@ -602,6 +626,9 @@ local function matches(candidate)
     return false
   end
   if candidate.version < min_version then
+    return false
+  end
+  if holder ~= "" and candidate.sidecar ~= holder then
     return false
   end
   -- a listener only for TLS-ALPN-01 serves no visitor
@@ -766,6 +793,10 @@ if not primary then
   end
 end
 
+if holder ~= "" then
+  backup = nil
+end
+
 local reply = {1, exclusions, ejections}
 for _, value in ipairs(primary.raw) do
   reply[#reply + 1] = value
@@ -813,6 +844,47 @@ for index = 1, #members, 2 do
     reply[#reply + 1] = fields[3] or ""
     reply[#reply + 1] = fields[4] or ""
   end
+end
+return reply
+`
+
+// One page of a group's live leases, for ListListenerPage (§9.6's listeners list, D-SOCK-22). KEYS: group,
+// ix. ARGV: now_ms, scan cursor, after (the last listener an earlier page of this batch gave, "" for none),
+// count. One HSCAN of the group's m: fields, count at most a call, keeps each listener whose lease in ix is
+// live, sorts them by id bytewise and takes up to count past after. Writes nothing. Returns the scan's next
+// cursor ("0" once done), the last listener taken when the batch has more past it ("" when not), and then
+// listener, lease_ms, m, r, i and e for each taken.
+const socketStoreListenersLua = socketStoreLuaPrelude + `
+local group = KEYS[1]
+local ix = KEYS[2]
+local now = tonumber(ARGV[1])
+local after = ARGV[3]
+local count = tonumber(ARGV[4])
+local scan = redis.call("HSCAN", group, ARGV[2], "MATCH", "m:*", "COUNT", count)
+local live = {}
+local fields = scan[2]
+for index = 1, #fields, 2 do
+  local listener = string.sub(fields[index], 3)
+  local score = redis.call("ZSCORE", ix, listener)
+  if score and now < tonumber(score) and (after == "" or less(after, listener)) then
+    live[#live + 1] = {listener = listener, lease = score, m = fields[index + 1]}
+  end
+end
+table.sort(live, function(a, b) return less(a.listener, b.listener) end)
+local more = ""
+if count < #live then
+  more = live[count].listener
+end
+local reply = {scan[1], more}
+for index = 1, math.min(count, #live) do
+  local entry = live[index]
+  local rest = redis.call("HMGET", group, "r:" .. entry.listener, "i:" .. entry.listener, "e:" .. entry.listener)
+  reply[#reply + 1] = entry.listener
+  reply[#reply + 1] = entry.lease
+  reply[#reply + 1] = entry.m
+  reply[#reply + 1] = rest[1] or ""
+  reply[#reply + 1] = rest[2] or ""
+  reply[#reply + 1] = rest[3] or ""
 end
 return reply
 `
@@ -1028,6 +1100,7 @@ var socketStoreScriptSources = map[string]string{
 	"group":       socketStoreGroupLua,
 	"pick":        socketStorePickLua,
 	"read":        socketStoreReadLua,
+	"listeners":   socketStoreListenersLua,
 	"set_begin":   socketStoreSetBeginLua,
 	"set_commit":  socketStoreSetCommitLua,
 	"set_forget":  socketStoreSetForgetLua,

@@ -5,20 +5,13 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,68 +190,6 @@ func (self *s12SdkKeyStore) DeleteSecret(name string) int32 {
 	defer self.mu.Unlock()
 	delete(self.values, name)
 	return sdk.SidecarKeyStoreOk
-}
-
-type s12SdkCallback func(*sdk.SidecarResult, error)
-
-func (self s12SdkCallback) Result(result *sdk.SidecarResult, err error) {
-	self(result, err)
-}
-
-func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk.SidecarResultCallback)) {
-	t.Helper()
-	answer := make(chan error, 1)
-	call(s12SdkCallback(func(result *sdk.SidecarResult, err error) {
-		if err == nil && (result == nil || !result.Ok) {
-			if result == nil {
-				err = fmt.Errorf("no terminal result")
-			} else {
-				err = fmt.Errorf("%s (%s)", result.Message, result.Code)
-			}
-		}
-		answer <- err
-	}))
-	select {
-	case err := <-answer:
-		if err != nil {
-			t.Fatalf("SDK %s: %v", phase, err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("SDK %s did not complete: %v", phase, ctx.Err())
-	}
-}
-
-func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
-	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter,
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
-	for host := range hosts {
-		leaf.DNSNames = append(leaf.DNSNames, host)
-	}
-	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, rootKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDer}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{leafDer, rootDer}, PrivateKey: leafKey}, path
 }
 
 // The designated indexer's dispatcher returns the index row for this fixture's real file.

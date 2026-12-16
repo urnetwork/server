@@ -808,31 +808,32 @@ func applyGiftYearRestoreInTx(tx server.PgTx, ctx context.Context, year *giftYea
 		year.markerId,
 		year.cutTime,
 	))
-	if len(year.cycleBalanceIds) == 0 {
-		return
-	}
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			WITH restored AS (
-				UPDATE pro_grant_cycle AS cycle SET ended_time = NULL
+	if 0 < len(year.cycleBalanceIds) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				WITH restored AS (
+					UPDATE pro_grant_cycle AS cycle SET ended_time = NULL
+					WHERE
+						cycle.network_id = $1 AND
+						cycle.balance_id = ANY($2::uuid[]) AND
+						cycle.ended_time IS NOT NULL
+					RETURNING cycle.balance_id, cycle.cycle_end_time
+				)
+				UPDATE transfer_balance AS balance SET end_time = restored.cycle_end_time + $4::interval
+				FROM restored
 				WHERE
-					cycle.network_id = $1 AND
-					cycle.balance_id = ANY($2::uuid[]) AND
-					cycle.ended_time IS NOT NULL
-				RETURNING cycle.balance_id, cycle.cycle_end_time
-			)
-			UPDATE transfer_balance AS balance SET end_time = restored.cycle_end_time + $4::interval
-			FROM restored
-			WHERE
-				balance.balance_id = restored.balance_id AND
-				balance.end_time = $3
-		`,
-		year.networkId,
-		year.cycleBalanceIds,
-		year.cutTime,
-		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
-	))
+					balance.balance_id = restored.balance_id AND
+					balance.end_time = $3
+			`,
+			year.networkId,
+			year.cycleBalanceIds,
+			year.cutTime,
+			fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
+		))
+	}
+	// the year restored: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, year.networkId)
 }
 
 // Reads into the restoration what owing a friend's email again needs of the

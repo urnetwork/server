@@ -102,7 +102,7 @@ func testStartPebble(t *testing.T, settings *PebbleSettings, logWriter io.Writer
 func testPebbleChallenge(t *testing.T, ctx context.Context, pebble *testPebble, name string) (*acme.Client, acme.Account, acme.Order, acme.Authorization, acme.Challenge) {
 	t.Helper()
 	client := &acme.Client{Directory: pebble.directoryUrl, HTTPClient: pebble.httpClient}
-	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	accountKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +420,7 @@ func TestPebbleHoldsAPollUntilItsDns01ChallengeIsValidated(t *testing.T) {
 		t.Fatal("Pebble validated the challenge without asking the resolver")
 	}
 
-	certificateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certificateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

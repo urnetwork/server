@@ -23,6 +23,8 @@ func TestSidecarMg2QuotaPartIsAdditive(t *testing.T) {
 	ownTables := `(network_quota_state|network_service_usage|service_debit_journal|service_usage_batch)`
 	statement := regexp.MustCompile(`(?is)^\s*(CREATE TABLE ` + ownTables + `\b|CREATE INDEX ` + ownTables + `_\w+ ON ` + ownTables + `\b|SET LOCAL lock_timeout = '2s';\s*CREATE FUNCTION protect_pending_service_debit\(\))`)
 	refused := regexp.MustCompile(`(?i)\b(DROP|ALTER|RENAME|NOT VALID|TRUNCATE|UPDATE|REFERENCES|transaction_timeout)\b`)
+	// §20.7's grace columns (storage-tiers-server): nullable, added to the part's own table with the lock wait bounded
+	graceColumn := regexp.MustCompile(`(?is)^\s*SET LOCAL lock_timeout = '2s';\s*ALTER TABLE network_quota_state ADD COLUMN grace_(kind varchar\(8\)|end_time timestamp) NULL\s*$`)
 	migrations := sidecarMg2QuotaMigrations()
 	if len(migrations) == 0 {
 		t.Fatal("MG2's §20 part is empty")
@@ -30,6 +32,9 @@ func TestSidecarMg2QuotaPartIsAdditive(t *testing.T) {
 	for index, migration := range migrations {
 		switch value := migration.(type) {
 		case *SqlMigration:
+			if graceColumn.MatchString(value.sql) {
+				continue
+			}
 			if !statement.MatchString(value.sql) {
 				t.Errorf("entry %d is not an addition: %s", index, value.sql)
 			}
@@ -68,24 +73,28 @@ func TestSidecarMg2QuotaColumns(t *testing.T) {
 			})
 		})
 		want := map[string]string{
-			"network_quota_state.network_id":         "uuid:NO",
-			"network_quota_state.stored_byte_count":  "bigint:NO",
-			"network_quota_state.storage_over":       "boolean:NO",
-			"network_quota_state.spent_time":         "timestamp without time zone:YES",
-			"network_service_usage.network_id":       "uuid:NO",
-			"network_service_usage.usage_day":        "date:NO",
-			"network_service_usage.meter":            "character varying:NO",
-			"network_service_usage.quantity":         "bigint:NO",
-			"service_debit_journal.usage_id":         "uuid:NO",
-			"service_debit_journal.balance_id":       "uuid:NO",
-			"service_debit_journal.meter":            "character varying:NO",
-			"service_debit_journal.debit_byte_count": "bigint:NO",
-			"service_debit_journal.batch_id":         "uuid:YES",
-			"service_debit_journal.applied":          "boolean:NO",
-			"service_usage_batch.batch_id":           "uuid:NO",
-			"service_usage_batch.producer":           "character varying:NO",
-			"service_usage_batch.window_start":       "timestamp without time zone:NO",
-			"service_usage_batch.applied_time":       "timestamp without time zone:NO",
+			"network_quota_state.network_id":             "uuid:NO",
+			"network_quota_state.stored_byte_count":      "bigint:NO",
+			"network_quota_state.storage_over":           "boolean:NO",
+			"network_quota_state.spent_time":             "timestamp without time zone:YES",
+			"network_quota_state.grace_kind":             "character varying:YES",
+			"network_quota_state.grace_end_time":         "timestamp without time zone:YES",
+			"network_quota_state.grace_warned_lead_days": "integer:YES",
+			"network_quota_state.grace_warned_time":      "timestamp without time zone:YES",
+			"network_service_usage.network_id":           "uuid:NO",
+			"network_service_usage.usage_day":            "date:NO",
+			"network_service_usage.meter":                "character varying:NO",
+			"network_service_usage.quantity":             "bigint:NO",
+			"service_debit_journal.usage_id":             "uuid:NO",
+			"service_debit_journal.balance_id":           "uuid:NO",
+			"service_debit_journal.meter":                "character varying:NO",
+			"service_debit_journal.debit_byte_count":     "bigint:NO",
+			"service_debit_journal.batch_id":             "uuid:YES",
+			"service_debit_journal.applied":              "boolean:NO",
+			"service_usage_batch.batch_id":               "uuid:NO",
+			"service_usage_batch.producer":               "character varying:NO",
+			"service_usage_batch.window_start":           "timestamp without time zone:NO",
+			"service_usage_batch.applied_time":           "timestamp without time zone:NO",
 		}
 		if len(columns) != len(want) {
 			t.Errorf("%d columns, want %d: %v", len(columns), len(want), columns)

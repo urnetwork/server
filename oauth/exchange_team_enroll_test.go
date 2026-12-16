@@ -182,7 +182,7 @@ func TestExchangeTakesATeamsTaggedDevicePastItsSponsor(t *testing.T) {
 			NetworkId:         sidecar.Id(networkId).Bytes(),
 			SidecarId:         sidecar.Id(taggedSidecarId).Bytes(),
 			IdentityPublicKey: exchangeScopesIdentityKey(t),
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       "mldsa65-ed25519",
 			TagIds:            [][]byte{tagId.Bytes()},
 			NotAfter:          self.world.Clock().Now().Add(24 * time.Hour).UnixMilli(),
 		}))

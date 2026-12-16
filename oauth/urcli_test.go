@@ -445,10 +445,10 @@ func TestAdminTokenAuthenticatesOnlyItsCommand(t *testing.T) {
 					IssuedAt: gojwt.NewNumericDate(past), ExpiresAt: gojwt.NewNumericDate(past.Add(time.Hour)),
 				},
 			}
-			unsigned := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+			unsigned := gojwt.NewWithClaims(SigningMethodPair, claims)
 			unsigned.Header["kid"] = signingKey.Kid
 			unsigned.Header["typ"] = adminTokenType
-			return unsigned.SignedString(signingKey.PrivateKey)
+			return unsigned.SignedString(signingKey)
 		}()
 		if err != nil {
 			t.Fatal(err)

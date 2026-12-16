@@ -16,6 +16,14 @@ package taskworker
 // Each pass that reaches a quiet network cold-loads it, so an hourly pass loads every network that has a log, one at a
 // time, within the cache's ByteBudget and LoadConcurrency (§8.18's fan-out risk); the networks it loads are then
 // gkm's reconciler's too.
+//
+// A Community network has no log and no state in the cache: no server holds its publish grants (owner decision 816),
+// so the list takes its hosts from its live tls/ registrations (D-TLS-16, D-ABUSE-9; model's TlsLiveNamesSource). The
+// same install puts in that source beside the grants one, for as long: the sockets store's listing (sock-4) on this
+// process's Redis, the cluster that holds the sockets service's state (§9.8), read through
+// model.SocketStore.LiveTlsNames on real time, one HSCAN walk a network, a listing past the store's LiveNamesMaxCount
+// failing the page rather than answering part of it. Whether a network is Community, and the join to its names, are
+// the model's.
 
 import (
 	"context"
@@ -23,6 +31,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
 
@@ -58,9 +68,22 @@ func defaultTlsPublishedNamesSourceSettings() *tlsPublishedNamesSourceSettings {
 	}
 }
 
-// The source over one runtime's gate cache. Safe for concurrent use.
+// What the source reads a Community network's live tls/ names from (the file header): model.SocketStore's method.
+type tlsPublishedLiveNames interface {
+	// The network's live tls/<port>/<host> names in its listing, sorted, or an error for a listing not read whole.
+	LiveTlsNames(ctx context.Context, networkId connect.Id) ([]string, error)
+}
+
+// The sockets store each new source reads Community's live names from: this process's Redis on real time. A test
+// replaces it.
+var tlsPublishedLiveNamesStore = func() tlsPublishedLiveNames {
+	return model.NewSocketStore(nil, nil)
+}
+
+// The source over one runtime's gate cache, and the sockets store's listing for Community. Safe for concurrent use.
 type tlsPublishedNamesSource struct {
 	states   tlsPublishedNamesStates
+	live     tlsPublishedLiveNames
 	settings *tlsPublishedNamesSourceSettings
 }
 
@@ -68,7 +91,12 @@ func newTlsPublishedNamesSource(states tlsPublishedNamesStates, settings *tlsPub
 	if settings == nil {
 		settings = defaultTlsPublishedNamesSourceSettings()
 	}
-	return &tlsPublishedNamesSource{states: states, settings: settings}
+	return &tlsPublishedNamesSource{states: states, live: tlsPublishedLiveNamesStore(), settings: settings}
+}
+
+// See model.TlsLiveNamesSource: the Community network's live tls/ names, as the sockets store's listing holds them.
+func (self *tlsPublishedNamesSource) liveNames(ctx context.Context, networkId server.Id) ([]string, error) {
+	return self.live.LiveTlsNames(ctx, connect.Id(networkId))
 }
 
 // See model.TlsPublishedNamesSource: the network's state's published names at now, under each name it serves them.
@@ -129,8 +157,8 @@ var tlsPublishedNamesInstall = struct {
 	current   *tlsPublishedNamesSource
 }{}
 
-// Installs a source over states as the process's (model.SetTlsPublishedNamesSource), and answers what removes it
-// unless a newer runtime's has replaced it.
+// Installs a source over states as the process's (model.SetTlsPublishedNamesSource), with its Community live names
+// (model.SetTlsLiveNamesSource), and answers what removes both unless a newer runtime's has replaced them.
 func installTlsPublishedNamesSource(states tlsPublishedNamesStates) (remove func()) {
 	return installTlsPublishedNamesSourceWithSettings(states, nil)
 }
@@ -142,12 +170,14 @@ func installTlsPublishedNamesSourceWithSettings(states tlsPublishedNamesStates, 
 	defer tlsPublishedNamesInstall.stateLock.Unlock()
 	tlsPublishedNamesInstall.current = source
 	model.SetTlsPublishedNamesSource(source.names)
+	model.SetTlsLiveNamesSource(source.liveNames)
 	return func() {
 		tlsPublishedNamesInstall.stateLock.Lock()
 		defer tlsPublishedNamesInstall.stateLock.Unlock()
 		if tlsPublishedNamesInstall.current == source {
 			tlsPublishedNamesInstall.current = nil
 			model.SetTlsPublishedNamesSource(nil)
+			model.SetTlsLiveNamesSource(nil)
 		}
 	}
 }

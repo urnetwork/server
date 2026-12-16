@@ -543,7 +543,7 @@ func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id)
 		return nil
 	}
 	if admission := view.Sidecar(sidecarId); admission != nil && admission.Row != nil {
-		if identityPublicKey := admission.Row.GetIdentityPublicKey(); len(identityPublicKey) != 0 {
+		if identityPublicKey := admission.IdentityKey; len(identityPublicKey) != 0 {
 			return bytes.Clone(identityPublicKey)
 		}
 	}

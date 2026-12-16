@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // A DNS block with its ordinary read-only credential, over an owner-signed synthetic projection.
@@ -153,4 +155,85 @@ func TestHostedDnsGatesUseTheVerifiedProjection(t *testing.T) {
 	if deps.RecordGate.MayView(network, owner, "view", now) != dnsservice.DnsGateDenied || deps.KeyRecordGate.MayReceive(network, owner, "", now) != dnsservice.DnsGateDenied {
 		t.Error("suspension did not close both gates")
 	}
+}
+
+// The tier fact beside api's local_store marker (owner decision of 2026-12-08; storage-community-gates, D-ACL-26):
+// the block's own source reads the network's tier from Postgres (model.AclGateCommunityTier), so api's marker for a
+// Community network loads it as a local store, where the marker failed every load before. The marker for a Pro
+// network, a misanswer, still fails the load; a network whose log api holds loads as before
+// (TestHostedDnsGatesUseTheVerifiedProjection).
+func TestHostedDnsReadsACommunityNetworkAsALocalStore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		communityId := sidecar.Id(server.NewId())
+		proId := sidecar.Id(server.NewId())
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             server.Id(proId),
+			StartTime:             now.Add(-time.Hour),
+			EndTime:               now.Add(30 * 24 * time.Hour),
+			StartBalanceByteCount: model.Gib,
+			BalanceByteCount:      model.Gib,
+			NetRevenue:            model.UsdToNanoCents(5),
+			Paid:                  true,
+			Pro:                   true,
+		})
+		bearer := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x29}, 32))
+		// api's marker for every network, as it answers a Community network's
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+bearer {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			w.Write([]byte(`{"code":"` + model.ConfigLogCodeLocalStore + `","error":"The network's log is held by its local store."}`))
+		}))
+		defer origin.Close()
+		type gateLoad struct {
+			networkId sidecar.Id
+			err       error
+		}
+		loads := make(chan gateLoad, 16)
+		gateSettings := sidecar.DefaultAclGateSettings()
+		gateSettings.PollInterval = 0
+		gateSettings.FailureBackoff = 0
+		gateSettings.Log = sidecar.NewNoopLogger()
+		gateSettings.OnLoad = func(networkId sidecar.Id, _ *bridge.AuthPin, err error) {
+			select {
+			case loads <- gateLoad{networkId: networkId, err: err}:
+			default:
+			}
+		}
+		settings := &HostSettings{ApiUrl: origin.URL, SecretDirectory: hostTestSecrets(t, map[string]string{server.InternalGateCredentialFileName(server.InternalGateCallerDns): "current: " + bearer + "\n"})}
+		deps := &dnsservice.DnsApiDeps{}
+		host := sidecartest.NewFakeHost(ctx, nil, nil, nil, nil).ServiceHost()
+		stop, err := installDnsProjection(ctx, host, settings, nil, gateSettings, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+		// a request for a cold network queues its load
+		load := func(networkId sidecar.Id) error {
+			t.Helper()
+			deps.RecordGate.MayView(networkId, sidecar.NewId(), "view", now)
+			deadline := time.After(time.Minute)
+			for {
+				select {
+				case load := <-loads:
+					if load.networkId == networkId {
+						return load.err
+					}
+				case <-deadline:
+					t.Fatalf("DNS never loaded %s", networkId)
+				}
+			}
+		}
+		if err := load(communityId); err != nil {
+			t.Fatalf("the Community network: %v", err)
+		}
+		if err := load(proId); !errors.Is(err, sidecar.ErrAclGateApiReply) || errors.Is(err, sidecar.ErrAclGateLocalStore) {
+			t.Fatalf("the Pro network: %v", err)
+		}
+	})
 }

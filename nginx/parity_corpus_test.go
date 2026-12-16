@@ -522,10 +522,11 @@ func parityCorpus() []*parityCase {
 	// the lines an h1 GET carries besides its own: Host, the case's two,
 	// User-Agent and Connection
 	const parityGetOwnHeaderLines = 5
+	// count filler lines of HeadFillLineBytes each
 	headLines := func(count int) [][2]string {
 		lines := [][2]string{}
 		for i := range count {
-			lines = append(lines, parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), 6600))
+			lines = append(lines, parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), settings.HeadFillLineBytes))
 		}
 		return lines
 	}
@@ -868,18 +869,21 @@ func parityCorpus() []*parityCase {
 			},
 		},
 
-		// header limits, methods, header names and bodies
-		{name: "limits/request-line-at-8k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 8*1024-len("GET / HTTP/1.1\r\n")))},
-		{name: "limits/request-line-past-8k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 8*1024))},
-		{name: "limits/header-at-8k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 8*1024))},
-		{name: "limits/header-past-8k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 8*1024+100))},
-		{name: "limits/head-of-60k", request: parityWith(api, "", headLines(9)...), tags: []string{"header-packing"}},
-		{name: "limits/head-of-66k", request: parityWith(api, "", headLines(10)...)},
-		// inside LBALT-IMPL §7's band, twice the 64 KiB, where the front
+		// header limits, methods, header names and bodies; the head limits
+		// are nginx's `large_client_header_buffers 8 16k` (owner decision
+		// 821), and TestParityHeaderLimitCasesStraddleTheBuffers holds these
+		// cases to them
+		{name: "limits/request-line-at-16k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 16*1024-len("GET / HTTP/1.1\r\n")))},
+		{name: "limits/request-line-past-16k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 16*1024))},
+		{name: "limits/header-at-16k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 16*1024))},
+		{name: "limits/header-past-16k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 16*1024+100))},
+		{name: "limits/head-of-119k", request: parityWith(api, "", headLines(9)...), tags: []string{"header-packing"}},
+		{name: "limits/head-of-132k", request: parityWith(api, "", headLines(10)...)},
+		// inside LBALT-IMPL §7's band, twice the 128 KiB, where the front
 		// answers nginx's 400 itself; past it, Go's 431 is accepted
-		{name: "limits/head-of-73k", request: parityWith(api, "", headLines(11)...)},
-		{name: "limits/head-of-139k", request: parityWith(api, "", headLines(21)...), tags: []string{"past-max-header-bytes"}},
-		{name: "limits/head-of-60k-over-h2", request: parityOverH2(parityWith(api, "", headLines(9)...))},
+		{name: "limits/head-of-145k", request: parityWith(api, "", headLines(11)...)},
+		{name: "limits/head-of-277k", request: parityWith(api, "", headLines(21)...), tags: []string{"past-max-header-bytes"}},
+		{name: "limits/head-of-119k-over-h2", request: parityOverH2(parityWith(api, "", headLines(9)...))},
 		// nginx's max_headers: 1000 header lines, Host included, and one more
 		// is a 400
 		{name: "limits/header-lines-at-1000", request: parityWith(api, "", shortHeaderLines(1000-parityGetOwnHeaderLines)...)},

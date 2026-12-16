@@ -67,6 +67,8 @@ type Settings struct {
 	MinioRegion    string
 	// The file clusters' tunables. Their clock is the Net's.
 	FileClusters *server.FileClusterSettings
+	// The new local test buckets, available for a stock child using this same fixture. Nil uses no observer.
+	ObserveFileClusters func(configs []*server.FileClusterConfig)
 	// The Redis adapter's tunables.
 	Redis *sidecarhost.RedisSettings
 	// Where each Net's engines record their scripts and multi-key calls, for RunCrossslot.
@@ -285,6 +287,9 @@ func newHost(ctx context.Context, t testing.TB, net *sidecartest.Net, settings *
 		netFaultRedis.Delete(net)
 		clusters.Close()
 		buckets.remove()
+	}
+	if settings.ObserveFileClusters != nil {
+		settings.ObserveFileClusters(buckets.configs())
 	}
 	return host, closeHost, nil
 }

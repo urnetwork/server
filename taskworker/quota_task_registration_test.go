@@ -22,6 +22,7 @@ func TestQuotaTasksAreProductionOnly(t *testing.T) {
 		task.NewTaskTarget(work.ReportStripeMeters).TargetFunctionName(),
 		task.NewTaskTarget(work.AuditStripeMeters).TargetFunctionName(),
 		task.NewTaskTarget(work.ApplyNetworkDowngrades).TargetFunctionName(),
+		task.NewTaskTarget(work.DowngradeGracePass).TargetFunctionName(),
 	}
 	for _, profile := range []WorkloadProfile{WorkloadProfileProduction, WorkloadProfileSubnetOperator} {
 		worker, err := InitTaskWorkerForProfile(t.Context(), nil, profile)

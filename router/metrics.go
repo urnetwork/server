@@ -509,10 +509,117 @@ func (self *requestMetricsWriterFlusherHijackerPusherReaderFrom) ReadFrom(reader
 	return count, err
 }
 
-// wrapRequestMetricsWriter preserves precisely the native optional interface
-// set. It never advertises Hijacker, Flusher, Pusher, or ReaderFrom when the
-// underlying writer lacks that capability.
+// A reporting flush sends the same implicit status and drops the same cookie headers as a plain flush.
+type requestMetricsFlushError struct {
+	base    *requestMetricsWriter
+	flusher interface{ FlushError() error }
+}
+
+// Pass the native error back to the response controller, including http.ErrNotSupported.
+func (self requestMetricsFlushError) FlushError() error {
+	self.base.beginBody()
+	return self.flusher.FlushError()
+}
+
+// Preserve the native writer's exact optional interfaces. In particular a plain Flusher cannot report
+// errors. Advertising FlushError on that path would hide the distinction from streaming handlers.
 func wrapRequestMetricsWriter(base *requestMetricsWriter) http.ResponseWriter {
+	wrapped := wrapRequestMetricsCapabilities(base)
+	flusher, ok := base.ResponseWriter.(interface{ FlushError() error })
+	if !ok {
+		return wrapped
+	}
+	reporter := requestMetricsFlushError{base: base, flusher: flusher}
+	// Embed each concrete writer so the error-reporting path retains Unwrap, discard accounting and
+	// exactly the same Flush, Hijack, Push and ReadFrom methods as the original path.
+	switch writer := wrapped.(type) {
+	case *requestMetricsWriter:
+		return struct {
+			*requestMetricsWriter
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusher:
+		return struct {
+			*requestMetricsWriterFlusher
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterHijacker:
+		return struct {
+			*requestMetricsWriterHijacker
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherHijacker:
+		return struct {
+			*requestMetricsWriterFlusherHijacker
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterPusher:
+		return struct {
+			*requestMetricsWriterPusher
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherPusher:
+		return struct {
+			*requestMetricsWriterFlusherPusher
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterHijackerPusher:
+		return struct {
+			*requestMetricsWriterHijackerPusher
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherHijackerPusher:
+		return struct {
+			*requestMetricsWriterFlusherHijackerPusher
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterReaderFrom:
+		return struct {
+			*requestMetricsWriterReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherReaderFrom:
+		return struct {
+			*requestMetricsWriterFlusherReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterHijackerReaderFrom:
+		return struct {
+			*requestMetricsWriterHijackerReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherHijackerReaderFrom:
+		return struct {
+			*requestMetricsWriterFlusherHijackerReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterPusherReaderFrom:
+		return struct {
+			*requestMetricsWriterPusherReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherPusherReaderFrom:
+		return struct {
+			*requestMetricsWriterFlusherPusherReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterHijackerPusherReaderFrom:
+		return struct {
+			*requestMetricsWriterHijackerPusherReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	case *requestMetricsWriterFlusherHijackerPusherReaderFrom:
+		return struct {
+			*requestMetricsWriterFlusherHijackerPusherReaderFrom
+			requestMetricsFlushError
+		}{writer, reporter}
+	default:
+		return wrapped
+	}
+}
+
+// Retain each combination of the four standard optional writer interfaces.
+func wrapRequestMetricsCapabilities(base *requestMetricsWriter) http.ResponseWriter {
 	mask := 0
 	if _, ok := base.ResponseWriter.(http.Flusher); ok {
 		mask |= 1

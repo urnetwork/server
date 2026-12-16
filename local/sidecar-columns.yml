@@ -118,6 +118,10 @@ tables:
   network_quota_state:
     group: MG2
     columns:
+      grace_end_time: api-13
+      grace_kind: api-13
+      grace_warned_lead_days: api-13
+      grace_warned_time: api-13
       network_id: api-13
       spent_time: api-13
       storage_over: api-13
@@ -152,6 +156,17 @@ tables:
       has_document: api-7
       network_id: api-7
       version: api-7
+  network_config_handback:
+    group: MG2
+    columns:
+      adopted_chain: api-7
+      adopted_version: api-7
+      base_chain: api-7
+      base_version: api-7
+      config_version: api-7
+      handback_id: api-7
+      network_id: api-7
+      request_sha256: api-7
   network_acl_ack:
     group: MG2
     columns:
@@ -872,6 +887,33 @@ tables:
       record_time: compute-7
       recorded_by: compute-7
       reference: compute-7
+  # the prepaid USDC account's newest balance and exposure under compute-7, and each call's reservation against it
+  # under compute-1, as the owner's answer QD-1793 (teep-m12b-chutes-usdc-durable-store) widens those rows
+  compute_usdc_account:
+    group: MG-C2
+    columns:
+      account_id: compute-7
+      balance_read_time: compute-7
+      balance_units: compute-7
+      held_units: compute-7
+      provider: compute-7
+      unit_id: compute-7
+      unreflected_units: compute-7
+  compute_usdc_request:
+    group: MG-C2
+    columns:
+      account_id: compute-1
+      billing_scope: compute-1
+      held_units: compute-1
+      provider: compute-1
+      provider_request_id: compute-1
+      reflected_time: compute-1
+      request_id: compute-1
+      reserve_time: compute-1
+      served_units: compute-1
+      settle_time: compute-1
+      state: compute-1
+      unit_id: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11

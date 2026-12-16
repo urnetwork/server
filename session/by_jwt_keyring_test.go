@@ -46,9 +46,9 @@ func newByJwtTestVault(t *testing.T) *byJwtTestVault {
 
 func newByJwtTestKeyring(vault *byJwtTestVault, clock *byJwtTestClock) *byJwtKeyring {
 	return newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
+		keyPaths: func() ([]byJwtKeyPath, error) {
 			vault.readCount += 1
-			return []string{byJwtRotationKeyPath}, nil
+			return []byJwtKeyPath{{name: byJwtRotationKeyPath}}, nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			if vault.failResolve {

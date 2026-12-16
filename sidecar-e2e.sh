@@ -2,16 +2,21 @@
 # Run the Sidecar integration leg against the worker's private test stack.
 set -u
 
-if (( $# != 3 )); then
-    printf 'usage: %s nightly|full private-environment.sh log-directory\n' "$0" >&2
+usage() {
+    printf 'usage: %s smoke|nightly|full private-environment.sh log-directory [--leg stack|live] [--shard i/n] [--test CASE] [--variant VARIANT] [--seed SEED]\n' "$0" >&2
+}
+
+if (( $# < 3 )); then
+    usage
     exit 64
 fi
 mode=$1
 case "$mode" in
+    smoke) deadline=1h ;;
     nightly) deadline=90m ;;
     full) deadline=4h ;;
     *)
-        printf 'usage: %s nightly|full private-environment.sh log-directory\n' "$0" >&2
+        usage
         exit 64
         ;;
 esac
@@ -57,7 +62,7 @@ trap 'stop_runner 143' TERM
         exit 64
     fi
 
-    # Nightly and full runs share one lock whenever they use the same stack.
+    # Every run on the same private stack takes the same lock.
     exec {stack_lock}<"$root" || exit $?
     lock_status=0
     flock --exclusive --nonblock --conflict-exit-code 75 "$stack_lock" || lock_status=$?
@@ -73,7 +78,7 @@ trap 'stop_runner 143' TERM
     exec timeout --kill-after=15s "$deadline" bash -c '
         source ./test-env.sh || exit $?
         exec python3 sidecare2e/run.py "$@"
-    ' sidecar-e2e "$mode" "$run_dir"
+    ' sidecar-e2e "$mode" "$run_dir" "${@:4}"
 ) >"$run_dir/runner.log" 2>&1 &
 runner_pid=$!
 if (( signal_status != 0 )); then

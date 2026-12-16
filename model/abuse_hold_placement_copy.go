@@ -381,7 +381,7 @@ func readPlacementSoftState(ctx context.Context, tx server.PgTx, hold *LegalHold
 	if source == nil {
 		return nil, ErrHoldPlacementSnapshotUnavailable
 	}
-	repos, err := source.NetworkRepoIds(ctx, tx, hold.NetworkId)
+	repos, err := source.NetworkRepoIds(ctx, tx, hold.NetworkId, hold.PlaceTime)
 	if err != nil {
 		return nil, err
 	}

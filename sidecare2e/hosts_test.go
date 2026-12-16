@@ -189,7 +189,7 @@ func e2eSidecarYaml(urnetworkEdge connect.Id) string {
 // The throwaway credentials every block's deps take in place of its vault's, made fresh for each test.
 type e2eCredentials struct {
 	// The svc- key set: its signing key, and the verifier each block authenticates callers and reads rev/ under.
-	serviceKey    *ecdsa.PrivateKey
+	serviceKey    *oauth.SignerKey
 	serviceKid    string
 	serviceTokens *oauth.ServiceTokenVerifier
 	// evs's upload receipt keys (evs-receipt-keys.json).
@@ -224,19 +224,13 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 	}
 	self := &e2eCredentials{}
 
-	serviceKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&serviceKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	serviceKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
 	self.serviceKey = serviceKey
-	self.serviceKid = oauth.SignerKeySetService.KidPrefix() + thumbprint
+	self.serviceKid = serviceKey.Kid
+	var err error
 	self.serviceTokens, err = oauth.NewServiceTokenVerifier(&oauth.PublicJwksDocument{
 		Issuer: settings.ServiceTokenIssuer,
-		Keys:   []*oauth.Jwk{oauth.NewSignerJwk(self.serviceKid, "ES256", &serviceKey.PublicKey)},
+		Keys:   []*oauth.Jwk{oauth.NewSignerPairJwk(serviceKey.PairPublicKey())},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -265,9 +259,9 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 			Hdr:       dns.RR_Header{Name: settings.DnsRoot, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: settings.DnsRecordTtl},
 			Flags:     flags,
 			Protocol:  3,
-			Algorithm: dns.ECDSAP256SHA256,
+			Algorithm: dns.ECDSAP384SHA384,
 		}
-		private, err := record.Generate(256)
+		private, err := record.Generate(384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +273,7 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 	notAfter := now.Add(settings.DnsWindowAfter)
 	rrsig := &dns.RRSIG{
 		Hdr:        dns.RR_Header{Name: settings.DnsRoot, Rrtype: dns.TypeRRSIG, Class: dns.ClassINET, Ttl: settings.DnsRecordTtl},
-		Algorithm:  dns.ECDSAP256SHA256,
+		Algorithm:  dns.ECDSAP384SHA384,
 		KeyTag:     kskRecord.KeyTag(),
 		SignerName: settings.DnsRoot,
 		Inception:  uint32(notBefore.Unix()),
@@ -471,9 +465,12 @@ func e2eStatusReady(status string) bool {
 // A service token for audience signed by key under kid, as api's issuer mints one (oauth.MintServiceToken): the
 // harness's svc- key, which the blocks were given, or another a test makes to be refused. The signer keys are the
 // process's for the mint alone.
-func (self *e2eProcess) serviceToken(t testing.TB, key *ecdsa.PrivateKey, kid string, audience string) string {
+func (self *e2eProcess) serviceToken(t testing.TB, key *oauth.SignerKey, kid string, audience string) string {
 	t.Helper()
-	pop := oauth.Testing_SetSignerKeys(&oauth.SignerKey{Kid: kid, Alg: "ES256", Set: oauth.SignerKeySetService, PrivateKey: key})
+	if key.Kid != kid {
+		t.Fatalf("the key's kid is %s, not %s", key.Kid, kid)
+	}
+	pop := oauth.Testing_SetSignerKeys(key)
 	defer pop()
 	sidecarId := server.NewId()
 	token, _, err := oauth.MintServiceToken(&oauth.MintServiceTokenArgs{
@@ -489,17 +486,10 @@ func (self *e2eProcess) serviceToken(t testing.TB, key *ecdsa.PrivateKey, kid st
 }
 
 // A svc- key the blocks were not given, with its kid.
-func (self *e2eProcess) foreignServiceKey(t testing.TB) (*ecdsa.PrivateKey, string) {
+func (self *e2eProcess) foreignServiceKey(t testing.TB) (*oauth.SignerKey, string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key, oauth.SignerKeySetService.KidPrefix() + thumbprint
+	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
+	return key, key.Kid
 }
 
 // The status code a block's route answers a request with token as its bearer.

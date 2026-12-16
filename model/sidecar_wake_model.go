@@ -76,17 +76,14 @@ func GetSidecarCurrentClientId(ctx context.Context, networkId server.Id, sidecar
 // The verified state's rows of sidecarIds in networkId, as this instance's verifier holds them, each a copy: a
 // sidecar the state holds no row of is absent. A network whose log has no base yet holds none.
 func (self *ConfigLogSequencer) SidecarRows(ctx context.Context, networkId server.Id, sidecarIds []sidecar.Id) (map[sidecar.Id]*bridge.SidecarRow, error) {
-	network := self.network(networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(ctx, self, nil); err != nil {
+	state, err := self.CaughtUpState(ctx, networkId)
+	if err != nil {
 		return nil, err
 	}
 	rows := map[sidecar.Id]*bridge.SidecarRow{}
-	if network.log == nil {
+	if state == nil {
 		return rows, nil
 	}
-	state := network.log.State()
 	for _, sidecarId := range sidecarIds {
 		if row := state.SidecarRow(sidecarId); row != nil {
 			rows[sidecarId] = proto.Clone(row).(*bridge.SidecarRow)

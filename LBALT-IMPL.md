@@ -338,8 +338,8 @@ TLS:
 - `findLatestTls` breaks a version tie by the greatest directory name, ignores symlinked version directories, has no flat-file fallback, and searches the host's flat `<vault>/tls` after `<vault>/<env>/tls` and `<vault>/all/tls`.
 
 Request parsing and limits:
-- Header limits match nginx's totals (414 for a request line over 8 KiB; 400 for a header line over 8 KiB or a head over 64 KiB) but not its packing. nginx fills whole 8 KiB buffers and refuses some heads from about 33 KiB, when lines are just over 4 KiB each [header-buffer-packing].
-- Past `MaxHeaderBytes` (twice `MaxRequestHeadersTotalBytes`, §7) plus Go's 4 KiB of read slack, about 132 KiB, Go's server answers 431 where nginx answers 400, or 414 for a long request line [max-header-bytes-431].
+- Header limits match nginx's totals, `large_client_header_buffers 8 16k` since owner decision 821 (414 for a request line over 16 KiB; 400 for a header line over 16 KiB or a head over 128 KiB) but not its packing. nginx fills whole 16 KiB buffers and refuses some heads from about 66 KiB, when lines are just over 8 KiB each [header-buffer-packing].
+- Past `MaxHeaderBytes` (twice `MaxRequestHeadersTotalBytes`, §7) plus Go's 4 KiB of read slack, about 260 KiB, Go's server answers 431 where nginx answers 400, or 414 for a long request line [max-header-bytes-431].
 - max_headers (1000) is counted as nginx counts it, except that on h1 the count also takes in two lines Go's server may make up, which the handler can't tell from the client's own: the `Cache-Control: no-cache` that net/http's fixPragmaCacheControl adds beside a `Pragma: no-cache` sent without one, and the Host of an HTTP/1.0 request in absolute form sent without a Host line. A head of exactly 1000 lines with either is a 400 that nginx serves (`TestFrontE2eCountsTheHeaderLinesGoAdds`). Discounting the Cache-Control line would let the common browser-reload head of 1001 lines, with both lines sent, through where nginx answers 400. Past `MaxHeaderValueCount` (2000, §7), Go's server answers 431 where nginx answers 400.
 - A request with Content-Length beside `Transfer-Encoding: chunked` is read as chunked (RFC 9112 §6.3) and forwarded re-framed, where nginx answers 400. Each request reaches the upstream once, as its own request [content-length-beside-chunked].
 - Go's h1 and h2 servers and the quic-go fork's http3 merge repeated identical Content-Length values into one before the handler (net/http's fixLength, the h2 server's newWriterAndRequest, http3's parseHeaders). The front then forwards the request framed by that one length, where nginx answers a second Content-Length 400 on h1 and h2 alike (ngx_http_process_unique_header_line). Nothing is smuggled. Different values are refused before the handler: 400 on h1, as nginx answers, and a stream reset on h2 (PROTOCOL_ERROR) and h3 (H3_MESSAGE_ERROR), where nginx's h2 answers 400 [repeated-identical-content-length].
@@ -413,7 +413,7 @@ h2 and h3:
   - an authority other than an api name gets 421;
   - `/status` gets alt's 404, after the limits, and so does a path with no location, whatever the method;
   - nginx's method rule applies, where alt took any token;
-  - the idle timeout is `keepalive_timeout` and the header limit 64 KiB, where alt used http3's defaults;
+  - the idle timeout is `keepalive_timeout` and the header limit 128 KiB, where alt used http3's defaults;
   - each api connection is charged to the per-address QUIC connection cap, and a request stream's HEADERS must arrive within client_header_timeout (§2.8; LBALT.md §11.3 (b));
   - keepalive_requests and keepalive_time don't apply;
   - early data is refused, and a resumed session reports `Used0RTT == false`.
@@ -434,7 +434,7 @@ Ports and packet paths:
 
 The front reproduces these:
 - `Host` normalization (lowercase, no port, one trailing dot removed), with nginx's host validation, else 400;
-- header limits (414 and 400 at 8 KiB);
+- header limits (414 and 400 at 16 KiB);
 - nginx's max_headers, 1000 header lines: on h1 every kept line, Host and Transfer-Encoding included; on h2 and h3 every field but the pseudo-headers and Cookie. The 1001st line is a 400, but for the off by one above;
 - a second line of Authorization, Proxy-Authorization, Content-Range, Expect, If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since or If-Range answered 400, and so a second Host field on h2 and h3, even one equal to `:authority`;
 - on h2, a Content-Length that isn't a decimal length answered 400, as nginx's ngx_http_v2_run_request does; Go's h1 server and the quic-go fork's http3 refuse one before the handler;
