@@ -115,6 +115,9 @@ func TestSidecarHintTakesItsOneFormAlone(t *testing.T) {
 		"version 2^64":   edited(func(item *SidecarHintItem) { item.Version = "18446744073709551616" }),
 		"no kind":        edited(func(item *SidecarHintItem) { item.Kind = "" }),
 		"another kind":   edited(func(item *SidecarHintItem) { item.Kind = "MAIL_NEW" }),
+		// the kind T83 named for the paired mail wake, which the owner dropped on 2026-12-08: that wake is
+		// EVS_HEAD_CHANGED on the mailbox's evs topic, the form every valid item here has
+		"MAIL_RECEIVED":  edited(func(item *SidecarHintItem) { item.Kind = "MAIL_RECEIVED" }),
 		"kind as number": edited(func(item *SidecarHintItem) { item.Kind = "1" }),
 		"kind lowercase": edited(func(item *SidecarHintItem) { item.Kind = "evs_head_changed" }),
 	}
