@@ -419,7 +419,7 @@ var parityAcceptances = []*parityAcceptance{
 	},
 	{
 		id:     "header-buffer-packing",
-		source: "s-http parity decision: header limits are approximated; nginx packs whole lines into its eight 8 KiB buffers and refuses some heads under the 64 KiB the front allows",
+		source: "s-http parity decision: header limits are approximated; nginx packs whole lines into its eight 16 KiB buffers and refuses some heads under the 128 KiB the front allows",
 		match: func(check *parityCheck, difference *parityDifference) bool {
 			if !check.hasTag("header-packing") || parityValue(check.nginx, "response[0].status") != "400" || parityValue(check.front, "response[0].status") != "200" {
 				return false

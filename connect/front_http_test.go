@@ -543,7 +543,7 @@ func TestFrontHttpsRefusesHeadersOverTheTotalLimit(t *testing.T) {
 		tlsConn.SetDeadline(time.Now().Add(testFrontProgressTimeout))
 		var text strings.Builder
 		fmt.Fprintf(&text, "GET %s HTTP/1.1\r\nHost: %s\r\n", path, testFrontApiName)
-		// each header well under nginx's 8 KiB line
+		// each header well under nginx's 16 KiB line
 		for i := range fillCount {
 			fmt.Fprintf(&text, "X-Fill-%d: %s\r\n", i, strings.Repeat("a", 1024))
 		}
