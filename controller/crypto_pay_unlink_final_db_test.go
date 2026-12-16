@@ -250,7 +250,7 @@ func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
 		wholeCents := func(nanoCents model.NanoCents) bool { return nanoCents%10_000_000 == 0 }
 
 		planNetworkId, _, planSession := cryptoDbTestNetwork(t, ctx, "solanarevenueplan")
-		planReference := "SolanaRevenuePlanRef1111111111111111111111"
+		planReference := solanaSyntheticReference("SolanaRevenuePlanRef")
 		plan, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: planReference, Plan: model.SolanaPlanYearly, ShowsRefundCode: true}, planSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, plan.Error, (*SolanaPaymentIntentError)(nil))
@@ -263,7 +263,7 @@ func TestSolanaPayRevenueIsWholeCents(t *testing.T) {
 		connect.AssertEqual(t, model.UsdToNanoCents(plan.AmountUsd)-renewal.netRevenue < 10_000_000, true)
 
 		packNetworkId, _, _ := cryptoDbTestNetwork(t, ctx, "solanarevenuepack")
-		packReference := "SolanaRevenuePackRef1111111111111111111111"
+		packReference := solanaSyntheticReference("SolanaRevenuePackRef")
 		pack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{ItemId: StripeItemData1Tib, NetworkName: "solanarevenuepack", Reference: packReference, ShowsRefundCode: true}, session.Testing_CreateClientSession(ctx, nil))
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, pack.Error, (*PayDataCheckoutError)(nil))
