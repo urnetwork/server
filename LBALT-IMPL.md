@@ -327,7 +327,8 @@ Consolidated on 2026-11-19 from the units', round 2's and the final review's par
 The front accepts these differences.
 
 TLS:
-- Groups: `X25519MLKEM768`, then nginx's `X25519:prime256v1:secp384r1`. Go's other default groups are left out, and Go ignores the configured order, which equals its own.
+- Groups: nginx's `X25519MLKEM768:X25519:prime256v1:secp384r1` since the received warp (owner decision 821's answer 4; its lb image needs OpenSSL 3.5). Go's other default groups are left out, and Go ignores the configured order. On TLS 1.3 both sides choose the same group, a key share the client already sent included (Go 1.27.5, OpenSSL 3.5). On TLS 1.2 Go's server takes the first of the client's groups it offers, where OpenSSL under `ssl_prefer_server_ciphers` takes nginx's first, X25519; a Go client lists P-384 first since Go 1.27 (`tlsdemote256ecc`) [tls12-group-choice; QD-1875].
+- A TLS 1.2 client whose groups leave out the ECDSA certificate's curve completes the handshake with a group it offered, where OpenSSL refuses it with handshake_failure (RFC 8422 §5.3); crypto/tls checks the curve only when it picks among several certificates [tls12-certificate-curve; QD-1875].
 - TLS 1.2 suites are ECDHE with AES-GCM. nginx's `EECDH+AESGCM:EDH+AESGCM` also allows finite-field DHE, which Go lacks; with ECDSA certificates, DHE-RSA can't be chosen on nginx either.
 - Within those suites Go picks AES-128-GCM, where OpenSSL under `ssl_prefer_server_ciphers` picks AES-256-GCM. crypto/tls ignores a server's order and has no TLS 1.3 suite setting [tls-suite-choice].
 - Session tickets follow D6c: Go's per-process keys, for TLS and QUIC. nginx has `ssl_session_tickets off` and a per-interface session cache.
@@ -361,7 +362,7 @@ Responses and errors:
 - No duplicate `Content-Type` on status routes. On the port-80 per-block status, the front replaces the upstream's only on 2xx and 3xx [status-content-type].
 - The lb status JSON adds `"front":"lbalt"` (§2.6) [lb-status-json, lb-status-head-length]. It has no Last-Modified, ETag or Accept-Ranges [lb-status-static-file], so a Range or conditional request gets 200 [lb-status-range].
 - A preflight's 204 has no `Content-Length: 0` [preflight-content-length].
-- A 101 connect writes in-process carries none of nginx's `always` headers [in-process-switch-headers].
+- A 101 connect writes in-process carries none of nginx's `always` headers, `Sidecar-Tls-Group` included [in-process-switch-headers].
 - `Connection: keep-alive` is left implicit on a persistent HTTP/1.1 response [keepalive-connection-header].
 - An HTTP/1.0 request gets an HTTP/1.0 status line [http10-status-line].
 - gzip's compressed bytes differ from zlib's; the decoded body and the headers match [gzip-bytes].
@@ -455,7 +456,7 @@ The front reproduces these:
 - on a streamed route, the request head sent upstream at once, and client_body_timeout bounding only the wait for the client's next bytes;
 - a streamed body that fails on the client's side while its response is relayed ends that response short: a timed-out body terminates it, and a broken or oversized body ends it without its last bytes. The block's side is cut, and the refusal counted by its reason;
 - a forwarded request whose client goes away, mid-body or while its block holds the answer, gets no response: h1 aborts and closes, h2 and h3 reset the stream. It is recorded with status class none, as nginx terminates it (c->error; 499);
-- CORS, `Vary: Origin` and the preflight, the security headers with nginx's `always` rules, and frame options from the upstream's CSP;
+- CORS, `Vary: Origin` and the preflight, the security headers with nginx's `always` rules, and frame options from the upstream's CSP; the CORS lists of the received warp (PUT and DELETE; DPoP, If-Match and If-None-Match; ETag, Retry-After, Date and Sidecar-Tls-Group exposed); `Sidecar-Tls-Group`, always beside the security headers, the group of the connection the front ended as nginx's `$ssl_curve` names it (X25519MLKEM768, X25519, prime256v1, secp384r1), none over plain http (sidecar DESIGN §19, owner decision 821's answer 4; checked against the lb image's nginx in the parity run of 2026-12-16);
 - `/status` denied on service names, on the normalized URI; port 80; redirect aliases; the default server; the hidden lb routes; the lb status exemptions, in any case;
 - `Connection: close` on the front's own h1 400, 413, 414, 500 and 501;
 - a PROXY header on TCP 80 answered 400, and on TCP 443 failing TLS;

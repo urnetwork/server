@@ -71,13 +71,17 @@ func newTestT3SidecarPair(t testing.TB, ctx context.Context, env *peerDiscoveryE
 			adjust(protocolSettings)
 		}
 		subprotocol, err := sidecar.NewSubprotocol(ctx, &sidecar.SubprotocolEnv{
-			Client:     client,
-			Store:      sidecartest.NewFakeStore().Root(),
-			Settings:   protocolSettings,
-			Budget:     sidecar.NewSubprotocolBudget(protocolSettings, 64*1024*1024),
-			Inbound:    sidecar.SubprotocolInboundWithoutPolicy,
-			NetworkId:  networkId,
-			Binding:    binding,
+			Client:    client,
+			Store:     sidecartest.NewFakeStore().Root(),
+			Settings:  protocolSettings,
+			Budget:    sidecar.NewSubprotocolBudget(protocolSettings, 64*1024*1024),
+			Inbound:   sidecar.SubprotocolInboundWithoutPolicy,
+			NetworkId: networkId,
+			Binding:   binding,
+			// the identity key's proof of each session its Hellos ride (§6.4, D-PROTO-28)
+			SignSessionProof: func(body []byte) ([]byte, error) {
+				return identityKey.Sign(sidecar.SessionProofPurpose, bridge.SignedType_SIGNED_SESSION_PROOF, body), nil
+			},
 			Admissions: &testT3Admissions{authority: authority, sidecarId: sidecarId},
 		})
 		if err != nil {

@@ -22,14 +22,15 @@ const testLbStatusBody = `{"version":"1.2.3","status":"ok","front":"lbalt"}` + "
 // locations add.
 func checkNoAddedHeaders(t *testing.T, name string, header http.Header) {
 	t.Helper()
-	for _, addedHeader := range []string{"Strict-Transport-Security", "X-Frame-Options", "X-Content-Type-Options", "X-XSS-Protection", "Access-Control-Allow-Methods", "Vary"} {
+	for _, addedHeader := range []string{"Strict-Transport-Security", "X-Frame-Options", "X-Content-Type-Options", "X-XSS-Protection", "Sidecar-Tls-Group", "Access-Control-Allow-Methods", "Vary"} {
 		if values := header.Values(addedHeader); len(values) != 0 {
 			t.Errorf("%s: %s %q, want none", name, addedHeader, values)
 		}
 	}
 }
 
-// Fails unless the response has the security headers.
+// Fails unless the response has the security headers, and the group of a
+// connection over X25519MLKEM768 (newTestRequest, and a Go client's default).
 func checkSecurityHeaders(t *testing.T, name string, header http.Header) {
 	t.Helper()
 	for addedHeader, want := range map[string]string{
@@ -37,6 +38,7 @@ func checkSecurityHeaders(t *testing.T, name string, header http.Header) {
 		"X-Frame-Options":           "SAMEORIGIN",
 		"X-Content-Type-Options":    "nosniff",
 		"X-XSS-Protection":          "1; mode=block",
+		"Sidecar-Tls-Group":         "X25519MLKEM768",
 	} {
 		if values := header.Values(addedHeader); !slices.Equal(values, []string{want}) {
 			t.Errorf("%s: %s %q, want %q", name, addedHeader, values, want)
