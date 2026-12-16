@@ -1237,6 +1237,29 @@ func dbReindexIndex(opts docopt.Opts) {
 	}
 }
 
+// The drop's settings and dry run from the command line, over
+// server.DefaultContractParentIndexDropSettings.
+func dropEscrowBalanceIndexOptions(opts docopt.Opts) (settings *server.ContractParentIndexDropSettings, dryRun bool, err error) {
+	settings = server.DefaultContractParentIndexDropSettings()
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
 // dbDropEscrowBalanceIndex drops transfer_escrow_balance_contract, the full
 // (balance_id, contract_id) index of transfer_escrow that no reader uses
 // (server.DropTransferEscrowBalanceContractIndex). A partitioned index drops
@@ -1247,29 +1270,10 @@ func dbReindexIndex(opts docopt.Opts) {
 // an epoch close and the nightly, with the owner's go. --dry-run prints the
 // leaves, their bytes and whether a try would be admitted now.
 func dbDropEscrowBalanceIndex(opts docopt.Opts) {
-	settings := server.DefaultContractParentIndexDropSettings()
-	if value, err := opts.String("--lock-wait"); err == nil && value != "" {
-		lockWait, err := time.ParseDuration(value)
-		if err != nil {
-			panic(err)
-		}
-		settings.LockWait = lockWait
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
 	}
-	if value, err := opts.String("--attempts"); err == nil && value != "" {
-		attempts, err := strconv.Atoi(value)
-		if err != nil {
-			panic(err)
-		}
-		settings.Attempts = attempts
-	}
-	if value, err := opts.String("--retry-interval"); err == nil && value != "" {
-		interval, err := time.ParseDuration(value)
-		if err != nil {
-			panic(err)
-		}
-		settings.RetryInterval = interval
-	}
-	dryRun, _ := opts.Bool("--dry-run")
 	report, err := server.DropTransferEscrowBalanceContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
 		fmt.Printf(format+"\n", args...)
 	})
