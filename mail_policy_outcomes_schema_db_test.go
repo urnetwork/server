@@ -83,6 +83,7 @@ func (self mailOutcomesTestRow) String() string {
 
 func TestMailPolicyOutcomesMigrationReplacesKeptCountries(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer testingSetMailPriceTiersOfTheConfig()()
 		ctx := context.Background()
 		if MailPolicyOutcomesSchemaVersion() == 0 {
 			t.Fatal("the migration is not in the list")
@@ -208,8 +209,8 @@ func TestMailPolicyOutcomesMigrationReplacesKeptCountries(t *testing.T) {
 			name := mailCountryPriceTier(country)
 			return &name
 		}
-		// the tiers of pro.yml: Canada and Germany are standard, India,
-		// Iran and China every other country's
+		// the tiers of config/all/pro.yml: Canada and Germany are standard,
+		// India, Iran and China every other country's
 		if *tier("CA") != "standard" || *tier("DE") != "standard" || *tier("IN") != "regional" || *tier("IR") != "regional" || *tier("CN") != "regional" {
 			t.Fatalf("pro.yml's tiers: CA %s, DE %s, IN %s, IR %s, CN %s", *tier("CA"), *tier("DE"), *tier("IN"), *tier("IR"), *tier("CN"))
 		}
@@ -352,6 +353,22 @@ func TestMailPolicyOutcomesMigrationReplacesKeptCountries(t *testing.T) {
 	})
 }
 
+// Reads the price tiers in the shape of config/all/pro.yml, until the returned
+// func restores them: Canada and Germany in the standard tier, and a regional
+// catch-all that names no country, so India, Iran and China resolve to it.
+// The tests set these instead of reading the environment's pro.yml, which may
+// name no tier: the qualification's server fixture writes an inert one
+func testingSetMailPriceTiersOfTheConfig() func() {
+	return testingSetMailPriceTiers(
+		[]mailPriceTier{
+			{name: "standard", countries: map[string]bool{"CA": true, "DE": true}},
+			{name: "regional", countries: map[string]bool{}},
+		},
+		nil,
+		false,
+	)
+}
+
 // Reads the price tiers as given, with the soft default of a test binary on
 // or off, until the returned func restores them.
 func testingSetMailPriceTiers(tiers []mailPriceTier, err error, soft bool) func() {
@@ -372,6 +389,7 @@ func testingSetMailPriceTiers(tiers []mailPriceTier, err error, soft bool) func(
 // tier is read as the one standard tier.
 func TestReplaceKeptMailCountriesFailsWhenProYmlCannotBeRead(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer testingSetMailPriceTiersOfTheConfig()()
 		ctx := context.Background()
 		networkId := NewId()
 		Tx(ctx, func(tx PgTx) {
@@ -415,7 +433,7 @@ func TestReplaceKeptMailCountriesFailsWhenProYmlCannotBeRead(t *testing.T) {
 			}
 		}()
 
-		// pro.yml read: India's tier
+		// pro.yml read again: India's tier
 		if replaced := ReplaceKeptMailCountries(ctx, false); replaced != 1 {
 			t.Fatalf("with pro.yml the replacement changed %d rows, want 1", replaced)
 		}
