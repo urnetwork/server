@@ -672,7 +672,12 @@ func splitBackupArchiveReadError(target string, err error) (error, string) {
 func (backupArchivesProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	backupHosts := env.cfg.hostsWithRole("backup")
 	if len(backupHosts) == 0 {
-		return nil, fmt.Errorf("backup archives: no backup host in monitor inventory")
+		// No host in the inventory carries the backup role: the archive host
+		// accepts no ssh from the monitor, so its archives are watched only
+		// through the metrics it pushes and the provisioned Grafana
+		// backup-archives rules. This probe needs ssh for the writer read, so it
+		// stands down instead of failing every pass.
+		return nil, nil
 	}
 	metricHosts := env.cfg.hostsWithRole("services")
 	if len(metricHosts) == 0 {

@@ -89,6 +89,34 @@ type backupArchiveStorageEventFixture struct {
 	device string
 }
 
+// An inventory with no backup host is the intended state when the archive
+// host accepts no ssh from the monitor: Grafana's backup-archives rules own
+// archive freshness. The signal contacts no host and reports nothing, instead
+// of failing every pass.
+func TestBackupArchivesSignalStandsDownWithoutABackupHost(t *testing.T) {
+	contacted := []string{}
+	source := &syntheticSource{hostFn: func(host HostSettings, command string) (string, error) {
+		contacted = append(contacted, host.Name)
+		return "", fmt.Errorf("unexpected command on %s", host.Name)
+	}}
+	settings := syntheticSettings(source)
+	settings.Now = func() time.Time { return time.Date(2026, 9, 1, 18, 0, 0, 0, time.UTC) }
+	settings.Hosts = append(settings.Hosts,
+		HostSettings{Name: "metrics-1", Roles: []string{"services"}},
+		HostSettings{Name: "stationary-1", Roles: []string{"stationary"}},
+	)
+	alerts, err := NewBackupArchivesSignal().Run(context.Background(), settings)
+	if err != nil {
+		t.Fatalf("backup archives without a backup host failed: %v", err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("backup archives without a backup host alerted: %+v", alerts)
+	}
+	if len(contacted) != 0 {
+		t.Fatalf("backup archives without a backup host contacted %v", contacted)
+	}
+}
+
 func TestBackupArchivesSignalSyntheticHealthy(t *testing.T) {
 	now := time.Date(2026, 9, 1, 18, 0, 0, 0, time.UTC)
 	fixtures := make([]backupArchiveFixture, 0, len(backupArchiveNames))
