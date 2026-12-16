@@ -8,14 +8,18 @@ package nginx
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"testing"
 )
 
 // Fails the test unless header has the security headers a service name's
-// locations add, always.
+// locations add, always, with the group a Go client of the defaults
+// negotiates.
 func checkE2eSecurityHeaders(t *testing.T, what string, header http.Header) {
 	t.Helper()
 	expectedValues := map[string]string{
@@ -23,6 +27,7 @@ func checkE2eSecurityHeaders(t *testing.T, what string, header http.Header) {
 		"X-Frame-Options":           responseFrameOptionsSameOrigin,
 		"X-Content-Type-Options":    responseContentTypeOptions,
 		"X-Xss-Protection":          responseXssProtection,
+		"Sidecar-Tls-Group":         "X25519MLKEM768",
 	}
 	for name, value := range expectedValues {
 		if values := header.Values(name); len(values) != 1 || values[0] != value {
@@ -99,6 +104,106 @@ func TestFrontE2eAnswersCorsPreflightsAndErrorHeaders(t *testing.T) {
 			t.Errorf("%s: Access-Control-Allow-Methods %q", what, methods)
 		}
 		checkE2eSecurityHeaders(t, what, response.Header)
+	}
+}
+
+// Each answer of a service name carries Sidecar-Tls-Group, the group of the
+// connection the front ended, as nginx's $ssl_curve names it (sidecar DESIGN
+// §19, owner decision 821's answer 4): X25519MLKEM768 for a client of Go's
+// defaults over h1, h2 and h3, and each classical group the front offers to
+// a client that offers only that group, on TLS 1.3 and 1.2. A block's own
+// Sidecar-Tls-Group stays ahead of the front's, as nginx's add_header
+// appends. The answers of an lb name, and TCP 80's, carry none.
+func TestFrontE2eNamesTheNegotiatedTlsGroup(t *testing.T) {
+	e2e := newE2eFront(t, nil, nil)
+	eth1 := e2e.iface(t, "eth1")
+	// an h1 client of api.service.example whose TLS offers only the given
+	// groups, up to maxVersion; nil and zero offer Go's defaults
+	newGroupClient := func(curvePreferences []tls.CurveID, maxVersion uint16) *http.Client {
+		transport := &http.Transport{
+			DialTLSContext: func(ctx context.Context, network string, address string) (net.Conn, error) {
+				dialer := &net.Dialer{}
+				conn, err := dialer.DialContext(ctx, "tcp", eth1.httpsAddr)
+				if err != nil {
+					return nil, err
+				}
+				tlsConfig := e2e.clientTlsConfig("api.service.example", []string{"http/1.1"})
+				tlsConfig.CurvePreferences = curvePreferences
+				tlsConfig.MaxVersion = maxVersion
+				tlsConn := tls.Client(conn, tlsConfig)
+				if err := tlsConn.HandshakeContext(ctx); err != nil {
+					conn.Close()
+					return nil, err
+				}
+				return tlsConn, nil
+			},
+			DisableCompression: true,
+		}
+		t.Cleanup(transport.CloseIdleConnections)
+		return &http.Client{
+			Transport: transport,
+		}
+	}
+	checkGroup := func(what string, response *http.Response, wantGroups ...string) {
+		t.Helper()
+		if response.StatusCode != http.StatusOK {
+			t.Errorf("%s = %d, want the block's 200", what, response.StatusCode)
+		}
+		if groups := response.Header.Values("Sidecar-Tls-Group"); !slices.Equal(groups, wantGroups) {
+			t.Errorf("%s: Sidecar-Tls-Group %q, want %q", what, groups, wantGroups)
+		}
+	}
+
+	cases := []struct {
+		name             string
+		curvePreferences []tls.CurveID
+		maxVersion       uint16
+		curveId          tls.CurveID
+		group            string
+	}{
+		{name: "Go's defaults", curveId: tls.X25519MLKEM768, group: "X25519MLKEM768"},
+		{name: "X25519 alone", curvePreferences: []tls.CurveID{tls.X25519}, curveId: tls.X25519, group: "X25519"},
+		{name: "P-256 alone", curvePreferences: []tls.CurveID{tls.CurveP256}, curveId: tls.CurveP256, group: "prime256v1"},
+		{name: "P-384 alone", curvePreferences: []tls.CurveID{tls.CurveP384}, curveId: tls.CurveP384, group: "secp384r1"},
+		{name: "X25519 alone on TLS 1.2", curvePreferences: []tls.CurveID{tls.X25519}, maxVersion: tls.VersionTLS12, curveId: tls.X25519, group: "X25519"},
+		{name: "P-256 alone on TLS 1.2", curvePreferences: []tls.CurveID{tls.CurveP256}, maxVersion: tls.VersionTLS12, curveId: tls.CurveP256, group: "prime256v1"},
+	}
+	for _, c := range cases {
+		response, _ := e2eDo(t, newGroupClient(c.curvePreferences, c.maxVersion), newE2eRequest(t, "GET", "https://api.service.example/v1/group", nil))
+		if response.TLS == nil || response.TLS.CurveID != c.curveId {
+			t.Errorf("%s: the connection used %v, want %v", c.name, response.TLS, c.curveId)
+		}
+		checkGroup(c.name, response, c.group)
+	}
+
+	clientConn, _ := e2e.newH2ClientConn(t, eth1.httpsAddr, "api.service.example")
+	response, _ := e2eRoundTripH2(t, clientConn, newE2eRequest(t, "GET", "https://api.service.example/v1/group", nil))
+	checkGroup("over h2", response, "X25519MLKEM768")
+	response, _ = e2eDo(t, newE2eH3ApiClient(t, e2e), newE2eRequest(t, "GET", "https://api.service.example/v1/group", nil))
+	if response.ProtoMajor != 3 {
+		t.Errorf("the h3 client used %s", response.Proto)
+	}
+	checkGroup("over h3", response, "X25519MLKEM768")
+
+	e2e.setServiceHandler(t, "api", func(w http.ResponseWriter, r *http.Request, request *e2eUpstreamRequest) {
+		w.Header().Set("Sidecar-Tls-Group", "block")
+		io.WriteString(w, "answered")
+	})
+	response, _ = e2eDo(t, newGroupClient(nil, 0), newE2eRequest(t, "GET", "https://api.service.example/v1/group", nil))
+	checkGroup("a block's own group header", response, "block", "X25519MLKEM768")
+
+	for _, c := range []struct {
+		client *http.Client
+		url    string
+	}{
+		{client: e2e.newH1Client(t, eth1.httpsAddr, "test-lb.service.example"), url: "https://test-lb.service.example/hidden-example/status"},
+		{client: e2e.newHttpClient(t, eth1.httpAddr), url: "http://test-lb.service.example/hidden-example/status"},
+		{client: e2e.newHttpClient(t, eth1.httpAddr), url: "http://api.service.example/v1/group"},
+	} {
+		response, _ := e2eDo(t, c.client, newE2eRequest(t, "GET", c.url, nil))
+		if groups := response.Header.Values("Sidecar-Tls-Group"); len(groups) != 0 {
+			t.Errorf("%s: Sidecar-Tls-Group %q, want none", c.url, groups)
+		}
 	}
 }
 
