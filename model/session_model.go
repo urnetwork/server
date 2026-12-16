@@ -29,6 +29,9 @@ func CleanupSessionOperation(ctx context.Context, operation session.SessionClean
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if err, ok := recovered.(error); ok {
+				// the transaction rolled back: its completion check read true
+				// only inside it
+				complete = false
 				returnErr = err
 			} else {
 				panic(recovered)
