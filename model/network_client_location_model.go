@@ -6939,6 +6939,7 @@ func FindProviders2(
 	findProviders2 *FindProviders2Args,
 	session *session.ClientSession,
 ) (*FindProviders2Result, error) {
+	findProviders2 = findProviders2ExcludingCaller(findProviders2, session)
 	result, err := findProviders2Answer(findProviders2, session)
 	if err != nil {
 		return result, err
@@ -6954,6 +6955,27 @@ func FindProviders2(
 		},
 		ReadClientPostQuantumKeyListed,
 	)
+}
+
+// The request with the caller's own client excluded, as if it had named it in
+// ExcludeClientIds. A client is never its own exit: a window to itself would
+// carry the device's traffic back to the device, and the contract it asks for
+// names one client as both parties, which the platform refuses
+// (controller errContractSelfPair). The apps exclude themselves already; this
+// holds for every caller, by name, in discovery and in selector mode. A caller
+// without a client in its jwt is answered as before, and the request is
+// never changed in place.
+func findProviders2ExcludingCaller(findProviders2 *FindProviders2Args, clientSession *session.ClientSession) *FindProviders2Args {
+	if findProviders2 == nil || clientSession == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId == nil {
+		return findProviders2
+	}
+	callerClientId := *clientSession.ByJwt.ClientId
+	if slices.Contains(findProviders2.ExcludeClientIds, callerClientId) {
+		return findProviders2
+	}
+	excludingCaller := *findProviders2
+	excludingCaller.ExcludeClientIds = append(slices.Clone(findProviders2.ExcludeClientIds), callerClientId)
+	return &excludingCaller
 }
 
 // The network whose exits the payout diversity rule exempts as the caller's
