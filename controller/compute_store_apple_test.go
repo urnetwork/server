@@ -315,7 +315,10 @@ func TestAppleRenewalGrantsItsMonthOnce(t *testing.T) {
 			tb.Fatalf("the billing retry: %t %v", processed, err)
 		}
 		raised := testComputeCpu1HourNanoUsd + 1_000_000
+		// the catalog's cpu-1 raised: the test's price source is fixed when made, where the catalog's reads its newest
+		// price at each call, so a source at the raised price, and the store paths over it, stand in for the next day
 		store.deps.TierEnclavePrice = testComputeTierEnclavePrice{hourNanoUsd: raised}
+		apple, _ = newTestComputeAppleStore(store)
 		recovered := (&testAppleTransaction{transactionId: "3000000000000003", originalId: "3000000000000001", productId: testComputeMini, networkId: &networkId, purchase: start.AddDate(0, 2, 0), reason: computeAppleReasonRenewal}).claims()
 		for i := 0; i < 2; i += 1 {
 			processed, err := apple.Notification(store.ctx, testAppleNotification("DID_RENEW", "BILLING_RECOVERY", recovered))
