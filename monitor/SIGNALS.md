@@ -52186,7 +52186,10 @@ The metrics:
   `urnetwork_compute_auto_renew_total{result}`;
   `urnetwork_compute_promo_redemptions_total{result,code}`, by refusal code,
   never the promotion code itself.
-- `urnetwork_compute_provider_balance_days{provider}`;
+- `urnetwork_compute_provider_balance_days{provider}`, the days a provider's
+  newest balance read lasts at its forecast, and
+  `urnetwork_compute_provider_balance_page{provider}`, 1 where the hourly
+  `compute_provider_balance` pages for it and 0 where it does not (GAMMA-M12-10);
   `urnetwork_compute_gamma_ops_total{kind}` (deposit, mint, spend).
 - `urnetwork_compute_enclaves{state}`.
 - `urnetwork_compute_disputes_total{provider}` and
@@ -52254,7 +52257,12 @@ Classes:
   minutes.
 - `compute-attestation-failures` **PAGE**: attestation failures above 5% of a
   provider's attestations for 10 minutes.
-- `compute-provider-balance-low` **PAGE**: a provider balance under a day.
+- `compute-provider-balance-low` **PAGE**: `compute_provider_balance` pages
+  for a provider: its balance is under its method's page line of its forecast
+  (gamma 3 days, a prepaid account 5; QD-1776), or it could not be read after
+  the check's tries. The page names the top-up target (gamma 7 days, prepaid
+  14): gamma's top-up, or a card, TAO or USDC payment recorded with `sidecarctl
+  compute payout record`.
 - `compute-gamma-unknown-spend` **PAGE**: `compute_gamma_watch`'s alarm.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
