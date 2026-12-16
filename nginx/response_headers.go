@@ -5,9 +5,10 @@ package nginx
 // addFrameOptions) and nginx's headers filter applies them
 // (ngx_http_headers_filter_module):
 //
-//   - a service name's locations add the security headers and, for a
-//     service with cors_origins, the CORS headers, all `always`, so on every
-//     status, upstream errors and the front's own 413, 429 and 502 included;
+//   - a service name's locations add the security headers, Sidecar-Tls-Group
+//     and, for a service with cors_origins, the CORS headers, all `always`,
+//     so on every status, upstream errors and the front's own 413, 429 and
+//     502 included;
 //   - the /status deny, the lb names, port 80 and the redirects add none;
 //   - the lb status routes add Content-Type: application/json, not `always`.
 //
@@ -17,6 +18,8 @@ package nginx
 // replaces instead of being sent twice (LBALT-IMPL.md §4).
 
 import (
+	"crypto/tls"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -30,9 +33,13 @@ const (
 	responseContentTypeOptions      = "nosniff"
 	responseXssProtection           = "1; mode=block"
 
-	responseCorsAllowMethods   = "GET, POST, OPTIONS"
-	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT"
-	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE"
+	// the page Worker at the key origin (sidecar DESIGN §18.8) writes evs
+	// objects with PUT and DELETE under If-Match and If-None-Match, proves
+	// its token with DPoP, and reads ETag, Retry-After, Date and
+	// Sidecar-Tls-Group from the answers, all cross-origin
+	responseCorsAllowMethods   = "GET, POST, PUT, DELETE, OPTIONS"
+	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,DPoP,If-Match,If-None-Match,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT"
+	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,ETag,Retry-After,Date,Sidecar-Tls-Group,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE"
 	responseCorsVary           = "Origin"
 	responseCorsWildcardOrigin = "*"
 	// a preflight's cache lifetime, in seconds, as the generator writes it
@@ -50,6 +57,37 @@ var (
 	responseFrameAncestorsKeywordsRegexp = regexp.MustCompile(`(?i)(?:^|[;,])\s*frame-ancestors(?:\s+'[^'\s;,]*')*\s*(?:[;,]|$)`)
 	responseFrameAncestorsSourceRegexp   = regexp.MustCompile(`(?i)(?:^|[;,])\s*frame-ancestors(?:\s+[^\s;,]+)*?\s+[^'\s;,]`)
 )
+
+// The names nginx's $ssl_curve gives the key exchange groups, which the lb
+// sends as Sidecar-Tls-Group (ngx_ssl_get_curve at the pinned nginx): OpenSSL's
+// short name of a group with a NID, the classical ones, and otherwise
+// SSL_group_to_name's, the ML-KEM groups of OpenSSL 3.5.
+var responseTlsGroupNames = map[tls.CurveID]string{
+	tls.X25519MLKEM768:     "X25519MLKEM768",
+	tls.X25519:             "X25519",
+	tls.CurveP256:          "prime256v1",
+	tls.CurveP384:          "secp384r1",
+	tls.CurveP521:          "secp521r1",
+	tls.SecP256r1MLKEM768:  "SecP256r1MLKEM768",
+	tls.SecP384r1MLKEM1024: "SecP384r1MLKEM1024",
+	tls.MLKEM1024:          "MLKEM1024",
+}
+
+// The Sidecar-Tls-Group of a request's connection, as nginx's $ssl_curve
+// names the group the lb's own TLS negotiated (sidecar DESIGN §19, owner
+// decision 821's answer 4): "" over plain http or with no group, which sends
+// no header, as an add_header with an empty value adds none, and nginx's
+// 0x<id> for a group it has no name for. h3 carries the QUIC handshake's
+// state the same way.
+func responseTlsGroup(connectionState *tls.ConnectionState) string {
+	if connectionState == nil || connectionState.CurveID == 0 {
+		return ""
+	}
+	if name, ok := responseTlsGroupNames[connectionState.CurveID]; ok {
+		return name
+	}
+	return fmt.Sprintf("0x%04x", uint16(connectionState.CurveID))
+}
 
 // The X-Frame-Options a response gets from its own Content-Security-Policy
 // headers, which nginx joins with ", ": SAMEORIGIN, or "" for none. A
@@ -114,6 +152,9 @@ func (self *responseCors) allowOrigin(r *http.Request) string {
 type responseHeaders struct {
 	// the security headers, always: a service name's locations
 	security bool
+	// Sidecar-Tls-Group's value, always, with the security headers: the
+	// connection's group (responseTlsGroup). Empty sends none
+	tlsGroup string
 	// the CORS headers, always; nil for none
 	cors *responseCors
 	// Access-Control-Allow-Origin's value, set once the rewrite phase has
@@ -153,6 +194,9 @@ func (self *responseHeaders) apply(header http.Header, statusCode int) {
 		}
 		header.Add("X-Content-Type-Options", responseContentTypeOptions)
 		header.Add("X-XSS-Protection", responseXssProtection)
+		if self.tlsGroup != "" {
+			header.Add("Sidecar-Tls-Group", self.tlsGroup)
+		}
 	}
 	if self.cors != nil {
 		if self.corsAllowOrigin != "" {
