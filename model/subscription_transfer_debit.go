@@ -55,6 +55,18 @@ type transferDebitFlushSettings struct {
 	StaleAge     time.Duration
 	StaleBatches int
 	StaleReserve time.Duration
+	// An owner turn of deadline closes, once its closes commit, flushes the
+	// grants it journaled debits on, still as their owner
+	// (flushTransferDebitsInOwnerTurn): at most TurnBatches batches, and
+	// another one only while less than TurnBudget has passed since its first.
+	// A turn holds its grants' owner for its whole transaction, and a paid
+	// grant's turns can each outlast the flush's OwnerWait and follow each
+	// other with no gap: the flush then never got the owner, its pending rows
+	// slowed each turn's journal reads, and the turns grew longer still
+	// (2026-11-25, 2026-11-28, 2026-12-16). The turns now drain the journal
+	// they and the grant's settlements fill.
+	TurnBatches int
+	TurnBudget  time.Duration
 }
 
 func defaultTransferDebitFlushSettings() *transferDebitFlushSettings {
@@ -69,6 +81,10 @@ func defaultTransferDebitFlushSettings() *transferDebitFlushSettings {
 		StaleAge:     60 * time.Second,
 		StaleBatches: 8,
 		StaleReserve: 10 * time.Second,
+		// up to 2,048 debits a turn, many times what one grant journals while
+		// a turn holds it (about 100 a second at most on Main, 2026-11-29)
+		TurnBatches: 4,
+		TurnBudget:  time.Second,
 	}
 }
 
@@ -470,6 +486,46 @@ func flushTransferDebitBalance(ctx context.Context, balanceId server.Id) (applie
 	}
 	if !admitted {
 		return 0, 0, true, nil
+	}
+	return
+}
+
+// The batches an owner turn of deadline closes runs on its admitted run once
+// its closes commit (reconcileContractOwnerBatchAtDeadline): each is one batch
+// of the flush, its apply, Redis release and cleanup, on the turn's run, which
+// owns every grant of balanceIds as a flush visit owns its one grant. A grant
+// goes on to another batch only after a full, uncontended one, as in a visit.
+// The turn runs at most TurnBatches batches, another only while less than
+// TurnBudget has passed since its first, and none after a failed one. The
+// owner turn and the flush exclude each other through the grant's owner, the
+// applied flag keeps a retried or interrupted batch from debiting twice, and
+// a row this leaves applied is released and deleted by the next batch of
+// either.
+func flushTransferDebitsInOwnerTurn(ctx context.Context, run *server.PgOwnedRun, balanceIds []server.Id) (appliedCount, releasedCount int, returnErr error) {
+	settings := transferDebitFlushSettingsOf(ctx)
+	var started time.Time
+	batches := 0
+	for _, balanceId := range balanceIds {
+		for {
+			if settings.TurnBatches <= batches || 0 < batches && settings.TurnBudget <= time.Since(started) {
+				return
+			}
+			if batches == 0 {
+				started = time.Now()
+			}
+			batches++
+			applied, released, busy, err := flushTransferDebitBatch(ctx, run, balanceId)
+			appliedCount += applied
+			releasedCount += released
+			if err != nil {
+				transferDebitResults.WithLabelValues("error").Inc()
+				returnErr = err
+				return
+			}
+			if busy || released < settings.BatchSize {
+				break
+			}
+		}
 	}
 	return
 }
