@@ -1187,3 +1187,43 @@ tables:
       resume_staff_id: compute-3
       resume_time: compute-3
       version: compute-3
+  # DESIGN-COMPUTE §14.4's MG-C3, ENC's part (ENC-M14-04), registered from sidecar/model's
+  # compute_enclave_migrations.go: each incarnation's lifecycle row and its transition events, under compute-4
+  compute_enclave:
+    group: MG-C3
+    columns:
+      approval_id: compute-4
+      approval_use: compute-4
+      bootstrap_sha256: compute-4
+      catalog_out: compute-4
+      create_time: compute-4
+      effect_key: compute-4
+      egress_mode: compute-4
+      enclave_id: compute-4
+      incarnation: compute-4
+      label: compute-4
+      last_seen_time: compute-4
+      lease_fence: compute-4
+      network_id: compute-4
+      price_per_hour_nano_usd: compute-4
+      provider: compute-4
+      provider_vm_id: compute-4
+      removed_time: compute-4
+      role: compute-4
+      shape: compute-4
+      sponsor_sidecar_id: compute-4
+      state: compute-4
+      state_cause: compute-4
+      state_sequence: compute-4
+      state_time: compute-4
+      try_count: compute-4
+      vm_gone: compute-4
+  compute_enclave_event:
+    group: MG-C3
+    columns:
+      cause: compute-4
+      enclave_id: compute-4
+      incarnation: compute-4
+      state: compute-4
+      state_sequence: compute-4
+      state_time: compute-4
