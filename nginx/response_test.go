@@ -6,7 +6,10 @@ package nginx
 // to end.
 
 import (
+	"crypto/tls"
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -125,6 +128,7 @@ func TestResponseAcceptsGzipAsNginx(t *testing.T) {
 func TestResponseHeadersFollowAddHeaderStatusRules(t *testing.T) {
 	headers := responseHeaders{
 		security:        true,
+		tlsGroup:        "X25519MLKEM768",
 		cors:            newResponseCors([]string{"https://app.service.example"}),
 		corsAllowOrigin: "https://app.service.example",
 		jsonContentType: true,
@@ -140,8 +144,9 @@ func TestResponseHeadersFollowAddHeaderStatusRules(t *testing.T) {
 			"Strict-Transport-Security":     "max-age=63072000; includeSubDomains; preload",
 			"X-Content-Type-Options":        "nosniff",
 			"X-XSS-Protection":              "1; mode=block",
+			"Sidecar-Tls-Group":             "X25519MLKEM768",
 			"Access-Control-Allow-Origin":   "https://app.service.example",
-			"Access-Control-Allow-Methods":  "GET, POST, OPTIONS",
+			"Access-Control-Allow-Methods":  "GET, POST, PUT, DELETE, OPTIONS",
 			"Access-Control-Allow-Headers":  responseCorsAllowHeaders,
 			"Access-Control-Expose-Headers": responseCorsExposeHeaders,
 		} {
@@ -185,5 +190,118 @@ func TestResponseHeadersFollowAddHeaderStatusRules(t *testing.T) {
 	}
 	if noOriginHeader.Get("Access-Control-Allow-Methods") == "" || noOriginHeader.Get("Vary") != "Origin" {
 		t.Errorf("without an allowed origin the other CORS headers must stay: %v", noOriginHeader)
+	}
+
+	// over plain http $ssl_curve is empty, and nginx adds no header
+	plainHeader := http.Header{}
+	(&responseHeaders{
+		security: true,
+	}).apply(plainHeader, http.StatusOK)
+	if _, ok := plainHeader["Sidecar-Tls-Group"]; ok {
+		t.Errorf("an empty group added Sidecar-Tls-Group %q", plainHeader.Values("Sidecar-Tls-Group"))
+	}
+	if plainHeader.Get("Strict-Transport-Security") == "" {
+		t.Errorf("without a group the security headers must stay: %v", plainHeader)
+	}
+	// the group goes only with the security headers
+	noSecurityHeader := http.Header{}
+	(&responseHeaders{
+		tlsGroup: "X25519MLKEM768",
+	}).apply(noSecurityHeader, http.StatusOK)
+	if _, ok := noSecurityHeader["Sidecar-Tls-Group"]; ok {
+		t.Errorf("a location without the security headers added Sidecar-Tls-Group %q", noSecurityHeader.Values("Sidecar-Tls-Group"))
+	}
+}
+
+// Sidecar-Tls-Group names a group as nginx's $ssl_curve does with OpenSSL
+// 3.5 (ngx_ssl_get_curve): OpenSSL's short names for the classical groups,
+// SSL_group_to_name's for the ML-KEM ones, 0x<id> for a group OpenSSL can't
+// name, and nothing without TLS or a group.
+func TestResponseTlsGroupNamesGroupsAsNginxSslCurve(t *testing.T) {
+	cases := []struct {
+		connectionState *tls.ConnectionState
+		group           string
+	}{
+		{connectionState: nil, group: ""},
+		{connectionState: &tls.ConnectionState{}, group: ""},
+		{connectionState: &tls.ConnectionState{CurveID: tls.X25519MLKEM768}, group: "X25519MLKEM768"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.X25519}, group: "X25519"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.CurveP256}, group: "prime256v1"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.CurveP384}, group: "secp384r1"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.CurveP521}, group: "secp521r1"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.SecP256r1MLKEM768}, group: "SecP256r1MLKEM768"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.SecP384r1MLKEM1024}, group: "SecP384r1MLKEM1024"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.MLKEM1024}, group: "MLKEM1024"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.CurveID(0x1a2b)}, group: "0x1a2b"},
+		{connectionState: &tls.ConnectionState{CurveID: tls.CurveID(0x0001)}, group: "0x0001"},
+	}
+	for _, c := range cases {
+		if group := responseTlsGroup(c.connectionState); group != c.group {
+			t.Errorf("responseTlsGroup(%v) = %q, want %q", c.connectionState, group, c.group)
+		}
+	}
+	// every group the front offers by default has nginx's name
+	for _, curveId := range DefaultTlsSettings().CurvePreferences {
+		if _, ok := responseTlsGroupNames[curveId]; !ok {
+			t.Errorf("the default group %v has no nginx name", curveId)
+		}
+	}
+}
+
+// The parity fixture is the lb config the received warp writes
+// (testdata/parity/nginx.conf, regenerated with warpctl's
+// TestLbAltParityFixture), so the front's response headers and groups are
+// held to it on every run, not only in the parity harness: each CORS list
+// add_header writes is the front's, every location that adds the security
+// headers adds Sidecar-Tls-Group from $ssl_curve beside them, and
+// ssl_ecdh_curve offers the groups the front offers, by nginx's names.
+func TestResponseHeadersMatchTheParityFixture(t *testing.T) {
+	nginxConfig, err := os.ReadFile("testdata/parity/nginx.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	corsValues := map[string]string{
+		"Access-Control-Allow-Methods":  responseCorsAllowMethods,
+		"Access-Control-Allow-Headers":  responseCorsAllowHeaders,
+		"Access-Control-Expose-Headers": responseCorsExposeHeaders,
+	}
+	corsRegexp := regexp.MustCompile(`(?m)^\s*add_header '(Access-Control-(?:Allow-Methods|Allow-Headers|Expose-Headers))' '([^']*)' always;`)
+	corsCounts := map[string]int{}
+	for _, match := range corsRegexp.FindAllStringSubmatch(string(nginxConfig), -1) {
+		corsCounts[match[1]] += 1
+		if want := corsValues[match[1]]; match[2] != want {
+			t.Errorf("the fixture's %s is %q, the front's %q", match[1], match[2], want)
+		}
+	}
+	for name := range corsValues {
+		if corsCounts[name] == 0 {
+			t.Errorf("the fixture adds no %s", name)
+		}
+	}
+
+	// each add_header set is a block's; the security headers and the group
+	// come in the same sets
+	securityCount := strings.Count(string(nginxConfig), "add_header Strict-Transport-Security ")
+	groupCount := strings.Count(string(nginxConfig), "add_header Sidecar-Tls-Group $ssl_curve always;")
+	if securityCount == 0 || groupCount != securityCount {
+		t.Errorf("the fixture adds the security headers in %d places and Sidecar-Tls-Group from $ssl_curve in %d", securityCount, groupCount)
+	}
+	if otherGroupCount := strings.Count(string(nginxConfig), "Sidecar-Tls-Group ") - groupCount; otherGroupCount != 0 {
+		t.Errorf("the fixture adds Sidecar-Tls-Group another way in %d places", otherGroupCount)
+	}
+
+	curveRegexp := regexp.MustCompile(`(?m)^\s*ssl_ecdh_curve\s+([^;\s]+);`)
+	curveMatches := curveRegexp.FindAllStringSubmatch(string(nginxConfig), -1)
+	if len(curveMatches) == 0 {
+		t.Fatal("the fixture has no ssl_ecdh_curve")
+	}
+	frontGroups := []string{}
+	for _, curveId := range DefaultTlsSettings().CurvePreferences {
+		frontGroups = append(frontGroups, responseTlsGroupNames[curveId])
+	}
+	for _, match := range curveMatches {
+		if groups := strings.Split(match[1], ":"); !slices.Equal(groups, frontGroups) {
+			t.Errorf("the fixture's ssl_ecdh_curve offers %q, the front %q", groups, frontGroups)
+		}
 	}
 }

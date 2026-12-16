@@ -35,7 +35,7 @@ func checkCorsHeaders(t *testing.T, name string, header http.Header, allowOrigin
 		t.Errorf("%s: Access-Control-Allow-Origin %q, want %q", name, values, allowOrigin)
 	}
 	for addedHeader, want := range map[string]string{
-		"Access-Control-Allow-Methods":  "GET, POST, OPTIONS",
+		"Access-Control-Allow-Methods":  "GET, POST, PUT, DELETE, OPTIONS",
 		"Access-Control-Allow-Headers":  responseCorsAllowHeaders,
 		"Access-Control-Expose-Headers": responseCorsExposeHeaders,
 	} {

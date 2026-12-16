@@ -413,7 +413,8 @@ func testFrontSettings() *FrontSettings {
 }
 
 // A request for a handler: origin form, from a documentation address, over
-// TLS when tls is set, as HTTP/1.1.
+// TLS when tls is set, as HTTP/1.1. Its TLS used X25519MLKEM768, which a Go
+// client of the front's defaults negotiates.
 func newTestRequest(method string, host string, target string, overTls bool) *http.Request {
 	r := httptest.NewRequest(method, target, nil)
 	r.Host = host
@@ -421,6 +422,7 @@ func newTestRequest(method string, host string, target string, overTls bool) *ht
 	if overTls {
 		r.TLS = &tls.ConnectionState{
 			ServerName: host,
+			CurveID:    tls.X25519MLKEM768,
 		}
 	} else {
 		r.TLS = nil
