@@ -1,13 +1,14 @@
 package model
 
-// §21.9's productions (ABUSE-M5-17; D-ABUSE-6, D-ABUSE-7, R-ABUSE-5, Q-ABUSE-5, I-1, I-13, I-18; owner decision 93):
-// what a signed-off legal request exports for counsel, as one file.
+// §21.9's productions (ABUSE-M5-17; D-ABUSE-6, D-ABUSE-7, D-ABUSE-9, R-ABUSE-5, Q-ABUSE-5, I-1, I-13, I-18; owner
+// decisions 93, 816): what a signed-off legal request exports for counsel, as one file.
 //
 // AbuseProductionRows is the allowlist, by §2.8 row, and exactly §21.9's list: accounts and identities (api-1,
 // api-5), the projection's reach graph (api-7), abuse cases (api-14), connect-1's contract pairs while retained,
 // evs's push history (evs-4, evs-12, evs-14), its drops' state (evs-28) and request log (evs-7), gkm's membership as
-// sidecar ids (gkm-4, gkm-5, gkm-7, gkm-10, the rows §2.8 says it shows in), edge records (tls-3, mx-2) and send
-// records (smtp-3). TestProductionAllowlistMatchesDesign holds the list to §21.9's text. Each entry's exporter takes
+// sidecar ids (gkm-4, gkm-5, gkm-7, gkm-10, the rows §2.8 says it shows in), edge records (tls-3, mx-2), send
+// records (smtp-3) and, for a Community network, sockets' live registrations (sock-1).
+// TestProductionAllowlistMatchesDesign holds the list to §21.9's text. Each entry's exporter takes
 // named columns, never a whole row, so a column added to a table reaches no production until an exporter names it:
 //
 //   - never content, keys, internal names or paths (§2.5, I-1): no password hash or salt, SSO token, identity or
@@ -21,6 +22,28 @@ package model
 // and gkm's objects; evs's push history while no process has installed its source (SetAbuseProductionPushHistorySource,
 // which calls evsservice.ExportPushHistory per repo). A section past its row bound says truncated.
 //
+// On Community a production reaches only what URnetwork holds (D-ABUSE-9; storage-community-abuse). Each entry names
+// the networks it reaches (AbuseProductionRow.Networks), and one reading per network at production time decides them,
+// a network being Community, as NetworkLogLocal reads it, while Community's rules hold at api
+// (NetworkLogLocalSettings.CommunityLocal) and its tier, read at the source of truth, is free. Pro and Team read as
+// before:
+//
+//   - the server rows, accounts to sends, on every network;
+//   - the store's rows, the reach graph, evs's and gkm's, only where URnetwork holds the network's store: on Pro and
+//     Team, and on Community while a downgrade's or a lapse's grace keeps hosted copies, its network_acl_head row
+//     standing, or a hold placed during one keeps them past its end, the grace's deletion having copied the head row
+//     into that hold (copyHeldAclHeadBeforeRemovalInTx) while the repos it covers stay at the shred's step 4. A
+//     Community network with neither hosted copy keeps its store on its own devices, so these sections say no store
+//     held, whole and empty;
+//   - sock-1 on Community alone: the network's live leases at production time through the sockets store
+//     (socketsservice.SocketStore's ListNames, then ListListeners for each name), each lease's name, in plaintext for
+//     tls/, smtp/, ur/ and evs/store and else its token path, its listener's client and sidecar, its listen, protocol,
+//     version, ALPN ids, application mode (evs/store's network or island mark), store Genesis hash, serving and
+//     draining flags, certified hosts and lease end; never a sealed name or a signed claim. On another network the
+//     section says not reached.
+//
+// A failed custody read makes the store's sections unavailable. A failed sockets read makes sock-1 unavailable.
+//
 // AbuseReader.ProduceLegalRequest is the one way to a production: it refuses a closed request and one lacking either
 // sign-off or signed twice by one person, writes the read's abuse_access_log row first (lookup kind production, the
 // request's case), and marks the request produced. A sealed request stays sealed: a production writes no hint, notice,
@@ -33,10 +56,20 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/socketsservice"
 
 	"github.com/urnetwork/server"
 )
@@ -53,6 +86,23 @@ const (
 	AbuseProductionStateTruncated = "truncated"
 	// this build has no reader for the row, or the process no source: the reason says which
 	AbuseProductionStateUnavailable = "unavailable"
+	// URnetwork holds no store of the network, a Community network's outside a grace (D-ABUSE-9): whole and empty,
+	// the reason saying why
+	AbuseProductionStateNoStoreHeld = "no_store_held"
+	// §21.9 does not reach the row on this network: sock-1 is a Community network's alone
+	AbuseProductionStateNotReached = "not_reached"
+)
+
+// Which networks an allowlist entry reaches (§21.9's Community bullet, D-ABUSE-9; see the file header).
+type AbuseProductionNetworks string
+
+const (
+	// every network: server rows URnetwork keeps for each
+	AbuseProductionEveryNetwork AbuseProductionNetworks = "every"
+	// a network whose store URnetwork holds: its projection, evs's repos and gkm's groups
+	AbuseProductionStoreNetwork AbuseProductionNetworks = "store"
+	// a Community network alone
+	AbuseProductionCommunityNetwork AbuseProductionNetworks = "community"
 )
 
 // The request lacks a sign-off, or one person signed both.
@@ -66,23 +116,26 @@ type AbuseProductionRow struct {
 	Rows []string
 	// §21.9's words for what it takes
 	Reach string
+	// the networks it reaches
+	Networks AbuseProductionNetworks
 }
 
 // The allowlist, in §21.9's order. See the file header.
 func AbuseProductionRows() []*AbuseProductionRow {
 	return []*AbuseProductionRow{
-		{Name: "accounts", Rows: []string{"api-1"}, Reach: "accounts: the network, its users and members, their sign-in methods, tier and verification"},
-		{Name: "identities", Rows: []string{"api-5"}, Reach: "identities: sidecar ids, status and times, and each binding's generation, client id and time"},
-		{Name: "reach_graph", Rows: []string{"api-7"}, Reach: "the projection's reach graph"},
-		{Name: "abuse_cases", Rows: []string{"api-14"}, Reach: "abuse cases, their actions and appeals, with no reviewer or reason"},
-		{Name: "contracts", Rows: []string{"connect-1"}, Reach: "contract pairs (client ids, bytes, times), for the horizon connect-1 states"},
-		{Name: "push_history", Rows: []string{"evs-4", "evs-12", "evs-14"}, Reach: "push history: sidecar ids, times, path tokens, padded sizes, DROP statements included"},
-		{Name: "drops", Rows: []string{"evs-28"}, Reach: "drops', drop jobs' and dry runs' state for 30 days after each ends"},
-		{Name: "request_log", Rows: []string{"evs-7"}, Reach: "evs's 7-day request log"},
-		{Name: "group_membership", Rows: []string{"gkm-4", "gkm-5", "gkm-7", "gkm-10"}, Reach: "gkm's membership as sidecar ids"},
-		{Name: "edge_connections", Rows: []string{"tls-3"}, Reach: "edge records for 24 h, with keyed visitor-address hashes"},
-		{Name: "mail_connections", Rows: []string{"mx-2"}, Reach: "edge records for 24 h, with no sender address"},
-		{Name: "sends", Rows: []string{"smtp-3"}, Reach: "send records for 30 days, from M9"},
+		{Name: "accounts", Rows: []string{"api-1"}, Networks: AbuseProductionEveryNetwork, Reach: "accounts: the network, its users and members, their sign-in methods, tier and verification"},
+		{Name: "identities", Rows: []string{"api-5"}, Networks: AbuseProductionEveryNetwork, Reach: "identities: sidecar ids, status and times, and each binding's generation, client id and time"},
+		{Name: "reach_graph", Rows: []string{"api-7"}, Networks: AbuseProductionStoreNetwork, Reach: "the projection's reach graph"},
+		{Name: "abuse_cases", Rows: []string{"api-14"}, Networks: AbuseProductionEveryNetwork, Reach: "abuse cases, their actions and appeals, with no reviewer or reason"},
+		{Name: "contracts", Rows: []string{"connect-1"}, Networks: AbuseProductionEveryNetwork, Reach: "contract pairs (client ids, bytes, times), for the horizon connect-1 states"},
+		{Name: "push_history", Rows: []string{"evs-4", "evs-12", "evs-14"}, Networks: AbuseProductionStoreNetwork, Reach: "push history: sidecar ids, times, path tokens, padded sizes, DROP statements included"},
+		{Name: "drops", Rows: []string{"evs-28"}, Networks: AbuseProductionStoreNetwork, Reach: "drops', drop jobs' and dry runs' state for 30 days after each ends"},
+		{Name: "request_log", Rows: []string{"evs-7"}, Networks: AbuseProductionStoreNetwork, Reach: "evs's 7-day request log"},
+		{Name: "group_membership", Rows: []string{"gkm-4", "gkm-5", "gkm-7", "gkm-10"}, Networks: AbuseProductionStoreNetwork, Reach: "gkm's membership as sidecar ids"},
+		{Name: "edge_connections", Rows: []string{"tls-3"}, Networks: AbuseProductionEveryNetwork, Reach: "edge records for 24 h, with keyed visitor-address hashes"},
+		{Name: "mail_connections", Rows: []string{"mx-2"}, Networks: AbuseProductionEveryNetwork, Reach: "edge records for 24 h, with no sender address"},
+		{Name: "sends", Rows: []string{"smtp-3"}, Networks: AbuseProductionEveryNetwork, Reach: "send records for 30 days, from M9"},
+		{Name: "socket_registrations", Rows: []string{"sock-1"}, Networks: AbuseProductionCommunityNetwork, Reach: "sockets' live registrations, whose evs/store and smtp/25/mx listeners name the devices holding the network's store and its mail while they listen"},
 	}
 }
 
@@ -93,6 +146,14 @@ type AbuseProductionSettings struct {
 	SectionRecordMaxCount int
 	// The most client ids of one network a contract export reads by. 10,000.
 	ClientMaxCount int
+	// The names one call to a network's sockets listing examines (sock-4, SocketStore.ListNames) while sock-1's
+	// section is read: 256, a page well inside one Redis call's bound. Non-positive refuses the read, and the section
+	// says unavailable.
+	SocketNamePageCount int
+	// The most names of the listing sock-1's section reads, each one group read, whether or not a live lease remains in
+	// the group when it is read: 100,000, a section's record bound. Past it the section says truncated; non-positive
+	// reads none.
+	SocketNameMaxCount int
 }
 
 // The defaults, each with its field's reason.
@@ -100,6 +161,8 @@ func DefaultAbuseProductionSettings() *AbuseProductionSettings {
 	return &AbuseProductionSettings{
 		SectionRecordMaxCount: 100000,
 		ClientMaxCount:        10000,
+		SocketNamePageCount:   256,
+		SocketNameMaxCount:    100000,
 	}
 }
 
@@ -190,6 +253,73 @@ func (self *evsAbuseProductionPushHistorySource) PushHistory(ctx context.Context
 	return total, nil
 }
 
+// The sockets store a test reads sock-1 from in place of this process's own.
+var abuseProductionSocketStore atomic.Pointer[socketsservice.SocketStore]
+
+// Replaces the sockets store productions read sock-1 from, nil restoring the process's own, and returns a restore
+// function. For tests.
+func Testing_SetAbuseProductionSocketStore(store socketsservice.SocketStore) func() {
+	previous := abuseProductionSocketStore.Load()
+	if store == nil {
+		abuseProductionSocketStore.Store(nil)
+	} else {
+		abuseProductionSocketStore.Store(&store)
+	}
+	return func() {
+		abuseProductionSocketStore.Store(previous)
+	}
+}
+
+// The sockets store on this process's Redis, the cluster that holds the sockets service's state (§9.8), on real time.
+func currentAbuseProductionSocketStore() socketsservice.SocketStore {
+	if store := abuseProductionSocketStore.Load(); store != nil {
+		return *store
+	}
+	return NewSocketStore(nil, nil)
+}
+
+// What a production finds URnetwork holding of one network, read once at production time (see the file header).
+type abuseProductionReach struct {
+	// Community's rules hold for the network: at api, and on its tier
+	community bool
+	tierKnown bool
+	// URnetwork holds the network's store: its projection, evs's repos or gkm's groups
+	storeHeld bool
+	// The hosted head or a hold's retained copy could not be read.
+	storeErr error
+}
+
+// Read the tier and hosted custody in one snapshot. The read refreshes no cache and does not reconcile the zone's
+// mail policy. A paid network keeps Pro or Team's reading while its upgrade's migration adopts the local log.
+func readAbuseProductionReach(ctx context.Context, networkId server.Id, now time.Time) *abuseProductionReach {
+	if !GetNetworkLogLocalSettings().CommunityLocal {
+		return &abuseProductionReach{tierKnown: true, storeHeld: true}
+	}
+	reach := &abuseProductionReach{}
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			*reach = abuseProductionReach{}
+			_, entitlement := loadNetworkTierWithConn(ctx, tx, networkId)
+			reach.community = entitlement.tier == NetworkTierFree
+			reach.tierKnown = true
+			if !reach.community {
+				reach.storeHeld = true
+				return
+			}
+			if server.SidecarMg2Linked() {
+				head, err := getNetworkAclHeadIn(ctx, tx, networkId)
+				if err != nil || head != nil {
+					reach.storeHeld = head != nil
+					reach.storeErr = err
+					return
+				}
+			}
+			reach.storeHeld, reach.storeErr = readHeldHostedCopiesIn(ctx, tx, networkId, now)
+		}, pgx.ReadOnly)
+	}, func(err error) { reach.storeErr = err })
+	return reach
+}
+
 // Exports the request for counsel at now, the path in the file header.
 func (self *AbuseReader) ProduceLegalRequest(ctx context.Context, requestId server.Id, now time.Time, settings *AbuseProductionSettings) (*AbuseProduction, error) {
 	if !server.SidecarMg5Linked() {
@@ -222,8 +352,9 @@ func (self *AbuseReader) ProduceLegalRequest(ctx context.Context, requestId serv
 		Sections:             []*AbuseProductionSection{},
 	}
 	for _, networkId := range request.NetworkIds {
+		reach := readAbuseProductionReach(ctx, networkId, now)
 		for _, row := range AbuseProductionRows() {
-			production.Sections = append(production.Sections, exportAbuseProductionSection(ctx, row, networkId, settings))
+			production.Sections = append(production.Sections, exportAbuseProductionSection(ctx, row, networkId, reach, settings))
 		}
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -232,8 +363,8 @@ func (self *AbuseReader) ProduceLegalRequest(ctx context.Context, requestId serv
 	return production, nil
 }
 
-// One section, its exporter's records, or unavailable with its reason.
-func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, networkId server.Id, settings *AbuseProductionSettings) *AbuseProductionSection {
+// One section, its exporter's records; or unavailable, no store held or not reached, with its reason.
+func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, networkId server.Id, reach *abuseProductionReach, settings *AbuseProductionSettings) *AbuseProductionSection {
 	section := &AbuseProductionSection{
 		Name:      row.Name,
 		Rows:      slices.Clone(row.Rows),
@@ -241,10 +372,29 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 		State:     AbuseProductionStateExported,
 		Records:   []any{},
 	}
-	unavailable := func(reason string) *AbuseProductionSection {
-		section.State = AbuseProductionStateUnavailable
+	withState := func(state string, reason string) *AbuseProductionSection {
+		section.State = state
 		section.Reason = reason
 		return section
+	}
+	unavailable := func(reason string) *AbuseProductionSection {
+		return withState(AbuseProductionStateUnavailable, reason)
+	}
+	switch row.Networks {
+	case AbuseProductionStoreNetwork:
+		if reach.storeErr != nil {
+			return unavailable("the network's hosted storage custody could not be verified")
+		}
+		if !reach.storeHeld {
+			return withState(AbuseProductionStateNoStoreHeld, "a Community network outside a downgrade's or a lapse's grace keeps its store on its own devices, so URnetwork holds none of its projection, evs or gkm objects (owner decision 816, D-ABUSE-9)")
+		}
+	case AbuseProductionCommunityNetwork:
+		if !reach.tierKnown {
+			return unavailable("the network's tier could not be verified")
+		}
+		if !reach.community {
+			return withState(AbuseProductionStateNotReached, "§21.9 reaches this row for a Community network alone")
+		}
 	}
 	var records []any
 	switch row.Name {
@@ -299,6 +449,16 @@ func exportAbuseProductionSection(ctx context.Context, row *AbuseProductionRow, 
 		return unavailable("evs's request log is its service log, which no production reader reads yet")
 	case "group_membership":
 		return unavailable("gkm's objects sit on the metadata clusters, which no production reader opens yet")
+	case "socket_registrations":
+		var truncated bool
+		var err error
+		records, truncated, err = exportAbuseProductionSocketRegistrations(ctx, networkId, settings)
+		if err != nil {
+			return unavailable("the sockets store could not be read")
+		}
+		if truncated {
+			section.State = AbuseProductionStateTruncated
+		}
 	default:
 		return unavailable("no exporter")
 	}
@@ -843,4 +1003,144 @@ func exportAbuseProductionSends(ctx context.Context, networkId server.Id, settin
 		})
 	})
 	return records
+}
+
+// sock-1's records: one live lease of the network's, as the sockets store holds it at production time.
+type AbuseProductionSocketRecord struct {
+	Kind string `json:"kind"`
+	// tls/, smtp/, ur/ and evs/store names, in plaintext
+	Name string `json:"name,omitempty"`
+	// any other name: its token path, hex, 16 B a segment, never the name its seal holds
+	NameToken        string    `json:"name_token,omitempty"`
+	ListenerClientId server.Id `json:"listener_client_id"`
+	// nil for ur/, and for a lease written before the store kept it
+	SidecarId *server.Id `json:"sidecar_id,omitempty"`
+	ListenId  server.Id  `json:"listen_id"`
+	Protocol  string     `json:"protocol"`
+	Version   int        `json:"version"`
+	Alpn      []string   `json:"alpn"`
+	// tls/: http or raw; evs/store: its mark, network or island
+	AppMode string `json:"app_mode"`
+	// evs/store: the SHA-256 of its store's Signed Genesis, hex
+	StoreGenesis string `json:"store_genesis,omitempty"`
+	Serving      bool   `json:"serving"`
+	Draining     bool   `json:"draining"`
+	// tls/: the custom hosts and aliases it is certified for, names the edge routes in public
+	CertifiedNames    []string `json:"certified_names,omitempty"`
+	LeaseExpireTimeMs int64    `json:"lease_expire_time_ms"`
+}
+
+// The network's live leases at the store's now, by its listing a page at a time (sock-4 as sock-1's index) and each
+// name's group once, a name two pages both give read the first time; in name order, then by listener. Truncated past
+// SectionRecordMaxCount records or SocketNameMaxCount names read.
+func exportAbuseProductionSocketRegistrations(ctx context.Context, networkId server.Id, settings *AbuseProductionSettings) (records []any, truncated bool, returnErr error) {
+	store := currentAbuseProductionSocketStore()
+	socketRecords := []*AbuseProductionSocketRecord{}
+	readNameKeys := map[string]bool{}
+	cursor := ""
+	for !truncated {
+		names, nextCursor, err := store.ListNames(ctx, connect.Id(networkId), cursor, settings.SocketNamePageCount)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, name := range names {
+			nameKey := []byte(name.Name)
+			if name.Name == "" {
+				nameKey = name.NameToken
+			}
+			if len(nameKey) == 0 || readNameKeys[string(nameKey)] {
+				continue
+			}
+			if settings.SocketNameMaxCount <= len(readNameKeys) {
+				truncated = true
+				break
+			}
+			readNameKeys[string(nameKey)] = true
+			listeners, err := store.ListListeners(ctx, connect.Id(networkId), nameKey)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, listener := range listeners {
+				if listener == nil || listener.Registration == nil || listener.Candidate == nil {
+					return nil, false, errors.New("the sockets store gave a listener with no registration")
+				}
+				if settings.SectionRecordMaxCount <= len(socketRecords) {
+					truncated = true
+					break
+				}
+				socketRecords = append(socketRecords, newAbuseProductionSocketRecord(listener))
+			}
+			if truncated {
+				break
+			}
+		}
+		if nextCursor == "" {
+			break
+		}
+		cursor = nextCursor
+	}
+	slices.SortFunc(socketRecords, func(a *AbuseProductionSocketRecord, b *AbuseProductionSocketRecord) int {
+		if order := strings.Compare(a.Name, b.Name); order != 0 {
+			return order
+		}
+		if order := strings.Compare(a.NameToken, b.NameToken); order != 0 {
+			return order
+		}
+		return a.ListenerClientId.Cmp(b.ListenerClientId)
+	})
+	records = make([]any, 0, len(socketRecords))
+	for _, record := range socketRecords {
+		records = append(records, record)
+	}
+	return records, truncated, nil
+}
+
+// One lease's record, its named fields alone: no sealed name, claim, key or signature, and none of the scheduler's
+// state (weight, streams, reports, ejections, shares).
+func newAbuseProductionSocketRecord(listener *socketsservice.SocketStoreListener) *AbuseProductionSocketRecord {
+	registration := listener.Registration
+	candidate := listener.Candidate
+	record := &AbuseProductionSocketRecord{
+		Kind:              "socket_registration",
+		Name:              registration.Name,
+		ListenerClientId:  server.Id(candidate.ListenerClientId),
+		ListenId:          server.Id(candidate.ListenId),
+		Protocol:          registration.Protocol,
+		Version:           registration.Version,
+		Alpn:              append([]string{}, registration.Alpn...),
+		AppMode:           registration.AppMode,
+		Serving:           registration.Serving,
+		Draining:          registration.Draining,
+		CertifiedNames:    slices.Clone(registration.CertifiedNames),
+		LeaseExpireTimeMs: candidate.LeaseExpireMillis,
+	}
+	if registration.Name == "" {
+		record.NameToken = hex.EncodeToString(registration.NameToken)
+	}
+	if listener.SidecarId != nil {
+		sidecarId := server.Id(*listener.SidecarId)
+		record.SidecarId = &sidecarId
+	}
+	if registration.Name == sidecar.SocketStoreName {
+		record.StoreGenesis = hex.EncodeToString(abuseProductionStoreGenesis(registration))
+	}
+	return record
+}
+
+// An evs/store lease's store Genesis hash as sock-1 holds it: the registration's own field, or else the store_genesis
+// its signed claim carries (protocol.SocketRegistrationClaim, §9.5), read from the claim's body alone, as the listener
+// filed it, so the claim's key and signature reach no production. Empty where neither holds one.
+func abuseProductionStoreGenesis(registration *sidecar.SocketRegistration) []byte {
+	if len(registration.StoreGenesis) != 0 {
+		return registration.StoreGenesis
+	}
+	signed := &bridge.Signed{}
+	if err := proto.Unmarshal(registration.Claim, signed); err != nil {
+		return nil
+	}
+	claim := &protocol.SocketRegistrationClaim{}
+	if err := proto.Unmarshal(signed.GetBody(), claim); err != nil {
+		return nil
+	}
+	return claim.GetStoreGenesis()
 }

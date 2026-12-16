@@ -1,0 +1,51 @@
+go 1.27.4
+
+use (
+	./sidecar
+	./sidecar/cli
+	./sidecar/mlsinterop
+	./sidecar/smtpproof
+	./server
+)
+
+replace github.com/urnetwork/connect => ./connect
+
+replace github.com/urnetwork/operator-core => ./operator-core
+
+replace github.com/urnetwork/operator-core/coretest => ./operator-core/coretest
+
+replace github.com/pion/sctp => ./connect/sctp
+
+replace github.com/urnetwork/proxy => ./proxy
+
+replace github.com/urnetwork/sdk => ./sdk
+
+replace github.com/emersion/go-smtp => ./sidecar/third_party/go-smtp
+
+replace github.com/mjl-/mox => ./sidecar/third_party/mox
+
+replace github.com/google/go-tdx-guest => ./sidecar/third_party/go-tdx-guest
+
+replace github.com/google/go-sev-guest => ./sidecar/third_party/go-sev-guest
+
+replace github.com/teambition/rrule-go => ./sidecar/third_party/rrule-go
+
+replace github.com/urnetwork/glog => ./glog
+
+replace github.com/urnetwork/quic-go => ./quic-go
+
+replace github.com/urnetwork/goidenticons => ./goidenticons
+
+replace github.com/urnetwork/userwireguard => ./userwireguard
+
+replace github.com/urnetwork/warp => ./warp
+
+replace github.com/urfoundation/sn => ./sn
+
+replace github.com/centrifuge/go-substrate-rpc-client/v4 => ./sn/third_party/go-substrate-rpc-client
+
+replace gvisor.dev/gvisor => ./gvisor
+
+replace github.com/urnetwork/sidecar v0.0.0 => ./sidecar
+
+replace github.com/urnetwork/sidecar/smtpproof v0.0.0 => ./sidecar/smtpproof

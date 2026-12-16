@@ -16,6 +16,18 @@ package oauth
 //	           Each port's endpoint is an origin and a client of its own
 //	           (D-TEAM-15), so a grant, a code and a token of one port count for
 //	           nothing on another
+//	community  a network whose log is in a local store, Community's
+//	           (model.NetworkLogLocal, a downgrade's grace included), has no
+//	           projection or grant at api, so its origin is accepted while
+//	           <host> is one of the network's names, here and at the
+//	           redemption, whatever any projection holds (CommunityEdgeEndpoint;
+//	           D-TLS-16, D-TEAM-38, owner decision 816). The front holds the
+//	           grant's terms itself: the endpoint's visitor_pays is what its
+//	           request states as ur_visitor_pays, ask or required and off where
+//	           it states none (§13.7's visitors-pay row; QD-1712), which the
+//	           code carries to redemption alongside its local authority. Its
+//	           audience is members. Its ID token carries the membership, with
+//	           no network_name claim for the accounts or invited audiences.
 //	redirect   exactly that origin's /.well-known/ur/callback, so no open
 //	           redirect: no other uri, port, path or query
 //	visitor    signed in on ur.io (a team IdP where a team requires one, with
@@ -48,9 +60,10 @@ package oauth
 //	           nonce, never an email, a hash or a name
 //
 // The issuer reads no projection itself: EdgeLoginSource answers which network
-// an origin's host names and the endpoint its port's grant publishes. The API
-// installs that source with its verified §8.9 gate cache. With none installed
-// every edge origin is refused, never fetched as a client metadata document.
+// an origin's host names and the endpoint its port's grant publishes, or, for a
+// local network, its names alone. The API installs that source with its
+// verified §8.9 gate cache. With none installed every edge origin is refused,
+// never fetched as a client metadata document.
 
 import (
 	"bytes"
@@ -92,6 +105,9 @@ const (
 	// token, and oauth_authorization_code needs no column for them.
 	edgeAudienceScopePrefix = "edge_audience:"
 	edgeAcceptChargeScope   = "edge_accept_charge"
+	// Only a local endpoint's code carries this scope. Its value is the
+	// front's visitor_pays, empty for off.
+	edgeVisitorPaysScopePrefix = "edge_visitor_pays:"
 )
 
 // Tunables of edge login.
@@ -158,13 +174,17 @@ type EdgeLoginSource interface {
 	// at host on port, tls/<port>/<host>, where its grant's audience signs
 	// visitors in: AclEdgeEndpointGrant over the network's AclState. nil for
 	// none, a grant of the host's other ports answering nothing for this one.
-	// A system publish's built-in audience, which no grant names (§13.9), is
-	// a source's to answer too (TLS-SIGNIN.md section 8's seam).
+	// For a network whose log is in a local store, Community's, of which api
+	// holds no projection, the endpoint its names alone give, whatever a
+	// projection holds: CommunityEdgeEndpoint, marked Local (D-TLS-16). A
+	// read that cannot tell whether the network is local is an error, never
+	// a reading. A system publish's built-in audience, which no grant names
+	// (§13.9), is a source's to answer too (TLS-SIGNIN.md section 8's seam).
 	EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error)
 }
 
 // An endpoint that signs visitors in, as its publish grant reads (§13.7; owner
-// decisions 811 to 813).
+// decisions 811 to 813), or as a local network's names alone give it.
 type EdgeEndpoint struct {
 	// members, members-device, accounts or invited
 	Audience protocol.AclAudience
@@ -172,6 +192,12 @@ type EdgeEndpoint struct {
 	VisitorPays protocol.AclVisitorPays
 	// whether some route of the endpoint's table is optional or public
 	OpenRoutes bool
+	// The network's names alone answered the endpoint, no grant: its log is
+	// in a local store, Community's (CommunityEdgeEndpoint; D-TLS-16), and
+	// the front holds its terms. Its visitor_pays is then the one the front's
+	// request states (withStatement), which an endpoint a grant answers never
+	// takes.
+	Local bool
 }
 
 // The sign-in classes the consent page names (ConsentResult.EdgeAudience).
@@ -232,6 +258,43 @@ func (self *EdgeEndpoint) visitorPaysText() string {
 	default:
 		return ""
 	}
+}
+
+// The visitors-pay mode a front's request states as ur_visitor_pays
+// (QD-1712): ask or required, the words the front writes
+// (sidecar.TlsChargeVisitorPaysAsk, TlsChargeVisitorPaysRequired), and off
+// where it states none; false for any other word, off spelled out among
+// them, which the front's grammar leaves out.
+func edgeStatedVisitorPays(stated string) (protocol.AclVisitorPays, bool) {
+	switch stated {
+	case "":
+		return protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, true
+	case sidecar.TlsChargeVisitorPaysAsk:
+		return protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK, true
+	case sidecar.TlsChargeVisitorPaysRequired:
+		return protocol.AclVisitorPays_ACL_VISITOR_PAYS_REQUIRED, true
+	default:
+		return protocol.AclVisitorPays_ACL_VISITOR_PAYS_UNSPECIFIED, false
+	}
+}
+
+// The endpoint as a sign-in reads it, given the visitor_pays the front's
+// request states (ur_visitor_pays) or its code carried: a Local endpoint,
+// which no grant answered, takes it on the front's word (§13.7's visitors-pay
+// row; D-TLS-16), and a word outside the front's grammar is a malformed
+// request; an endpoint a grant answered keeps the grant's and reads nothing of
+// the statement, so a Pro or Team front's statement loosens nothing.
+func (self *EdgeEndpoint) withStatement(stated string) (*EdgeEndpoint, error) {
+	if !self.Local {
+		return self, nil
+	}
+	visitorPays, ok := edgeStatedVisitorPays(stated)
+	if !ok {
+		return nil, fmt.Errorf("%w: ur_visitor_pays is ask or required", ErrInvalidRequest)
+	}
+	endpoint := *self
+	endpoint.VisitorPays = visitorPays
+	return &endpoint, nil
 }
 
 var edgeLoginSource atomic.Pointer[EdgeLoginSource]
@@ -472,7 +535,9 @@ func edgeMemberSignIn(ctx context.Context, networkId server.Id, user *Authorizin
 }
 
 // The visitor the endpoint's audience admits, with the endpoint: the origin's
-// grant live, its callback exact, PKCE S256, a nonce and scope openid.
+// grant live, or a local network's names alone with the visitor_pays its
+// front's request states, its callback exact, PKCE S256, a nonce and scope
+// openid.
 func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *AuthorizationRequest, user *AuthorizingUser) (*EdgeEndpoint, *edgeVisitor, error) {
 	if request.RedirectUri != origin.RedirectUri() {
 		return nil, nil, ErrInvalidRedirect
@@ -481,6 +546,10 @@ func validateEdgeSignIn(ctx context.Context, origin *EdgeOrigin, request *Author
 		return nil, nil, fmt.Errorf("%w: an edge login asks openid with PKCE S256 and a nonce", ErrInvalidRequest)
 	}
 	endpoint, err := edgeOriginEndpoint(ctx, origin, server.NowUtc())
+	if err != nil {
+		return nil, nil, err
+	}
+	endpoint, err = endpoint.withStatement(request.UrVisitorPays)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -566,6 +635,9 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 		if visitor.audience != EdgeAudienceMembers {
 			scopes = append(scopes, edgeAudienceScopePrefix+visitor.audience)
 		}
+		if endpoint.Local {
+			scopes = append(scopes, edgeVisitorPaysScopePrefix+endpoint.visitorPaysText())
+		}
 		if acceptCharge {
 			scopes = append(scopes, edgeAcceptChargeScope)
 		}
@@ -592,14 +664,17 @@ func authorizeEdgeVisitor(ctx context.Context, origin *EdgeOrigin, request *Auth
 	return
 }
 
-// The audience an edge code was minted under, members where it names none,
-// and whether its visitor accepted the charge.
-func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool) {
+// The code's audience and charge consent. The local scope records which
+// authority supplied visitor_pays, including when its value is off.
+func edgeCodeConsent(scopes []string) (audience string, acceptCharge bool, statedVisitorPays string, local bool) {
 	audience = EdgeAudienceMembers
 	for _, scope := range scopes {
 		switch {
 		case strings.HasPrefix(scope, edgeAudienceScopePrefix):
 			audience = strings.TrimPrefix(scope, edgeAudienceScopePrefix)
+		case strings.HasPrefix(scope, edgeVisitorPaysScopePrefix):
+			statedVisitorPays = strings.TrimPrefix(scope, edgeVisitorPaysScopePrefix)
+			local = true
 		case scope == edgeAcceptChargeScope:
 			acceptCharge = true
 		}
@@ -634,10 +709,12 @@ type EdgeIdTokenClaims struct {
 	gojwt.RegisteredClaims
 }
 
-// Redeems an edge login's code: the origin's grant still live and of the
-// audience the code was minted under, the code its own, its callback and PKCE
-// verifier exact, once. Logs the login to api's service log alone, and
-// remembers the sign-in where its consent applied.
+// Redeems an edge login's code: the origin's grant still live, or a local
+// network's host still one of its names, and of the audience the code was
+// minted under, the code its own, its callback and PKCE verifier exact, once.
+// A local network's endpoint takes the visitor_pays its front stated. A
+// change in policy source requires a fresh code. Logs the login to api's service log alone, and remembers
+// the sign-in where its consent applied.
 func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenResponse, error) {
 	origin, isOrigin, err := resolveEdgeOrigin(ctx, args.ClientId)
 	if err != nil {
@@ -673,11 +750,18 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	if err != nil {
 		return nil, err
 	}
-	audience, acceptCharge := edgeCodeConsent(code.Scopes)
+	audience, acceptCharge, statedVisitorPays, local := edgeCodeConsent(code.Scopes)
 	// an audience changed since the code: the visitor signs in again under the
 	// endpoint's audience now, never under the one it was admitted by
 	if audience != endpoint.audienceClass() {
 		return nil, fmt.Errorf("%w: the origin's audience changed after the authorization", ErrInvalidCode)
+	}
+	if local != endpoint.Local {
+		return nil, fmt.Errorf("%w: the origin's policy source changed after the authorization", ErrInvalidCode)
+	}
+	endpoint, err = endpoint.withStatement(statedVisitorPays)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the code's visitor_pays", ErrInvalidCode)
 	}
 	now := server.NowUtc()
 	visitor := &edgeVisitor{
@@ -703,7 +787,13 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	}
 	visitor.networkName = networkNameForNetwork(ctx, visitor.networkId)
 	settings := currentEdgeLoginSettings()
-	idToken, err := mintEdgeIdToken(edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce), now, settings)
+	tokenArgs := edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce)
+	if local {
+		// Accounts and invited fronts require this signed claim. The local
+		// authority verifies only membership, so the token carries no such claim.
+		tokenArgs.NetworkName = ""
+	}
+	idToken, err := mintEdgeIdToken(tokenArgs, now, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -901,9 +991,9 @@ func mintEdgeIdToken(args *EdgeIdTokenArgs, now time.Time, settings *EdgeLoginSe
 	} else {
 		claims.UrClientId = args.ClientId
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
-	return token.SignedString(signingKey.PrivateKey)
+	return token.SignedString(signingKey)
 }
 
 var ErrEdgeIdTokenInvalid = errors.New("edge id token invalid")
@@ -926,9 +1016,9 @@ func VerifyEdgeIdToken(tokenStr string, origin string, nonce string, now time.Ti
 			if key == nil {
 				return nil, fmt.Errorf("no id- key %s", kid)
 			}
-			return &key.PrivateKey.PublicKey, nil
+			return key.PairPublicKey(), nil
 		},
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(Issuer()),
 		gojwt.WithAudience(origin),
 		gojwt.WithExpirationRequired(),
@@ -1022,4 +1112,43 @@ func AclEdgeEndpointGrant(acl *sidecar.AclState, host string, port int, now time
 		}
 	}
 	return endpoint
+}
+
+// §12.7's system hosts, which every network, alias and scope zone keeps for the
+// platform: the bounce zone b and the mx, mail and mta-sts hosts. ScreenHost
+// denies each to a network's own registrations, so no front of the network's
+// serves one, mta-sts registering only as the system publish (§13.9), public,
+// which signs no one in. sidecar's screenZoneSystemHosts and dnsservice's
+// dnsUserRefusedHostLabels name the same four. Labels of the zone's layout,
+// not tunables.
+var edgeCommunityPlatformHosts = []string{"b", "mx", "mail", "mta-sts"}
+
+// The endpoint a network whose log is in a local store, Community's, publishes
+// at host on port (D-TLS-16; §7.8's issuer and accounts rows; owner decision
+// 816): api holds no projection and no grant of it, so the network's names
+// alone answer, the gates checking only that both ends are its clients. The
+// network is the one the origin's label or alias names (ResolveOrigin), and
+// host one of its names: a host of its zone that a tls/ registration on port
+// takes as written, the apex @ included, on one of the four tlsedge ports. A
+// scope host, <label>.<scope> with its dot (§13.5; Q-TLS-3), is a Team's, which
+// a Community network holds none of, and gives none, as do the platform's
+// hosts and any name ParseSocketName does not take as written. The front holds
+// the grant's terms (§13.7): the endpoint is Local, its visitor_pays the
+// front's statement (EdgeEndpoint.withStatement), off until one is read; its
+// audience members, the network's own and the narrowest sign-in, since the
+// front's request states none (the closed reading AclEdgeEndpointGrant takes
+// for grants that disagree); and open_routes false. nil answers none.
+func CommunityEdgeEndpoint(host string, port int) *EdgeEndpoint {
+	if host == "" || port <= 0 || strings.Contains(host, ".") || slices.Contains(edgeCommunityPlatformHosts, host) {
+		return nil
+	}
+	socketName := "tls/" + strconv.Itoa(port) + "/" + host
+	if name, namespace, err := sidecar.ParseSocketName(socketName); err != nil || namespace != sidecar.SocketNamespaceTls || name != socketName {
+		return nil
+	}
+	return &EdgeEndpoint{
+		Audience:    protocol.AclAudience_ACL_AUDIENCE_MEMBERS,
+		VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF,
+		Local:       true,
+	}
 }

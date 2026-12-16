@@ -9,7 +9,6 @@ package model
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"testing"
@@ -98,16 +97,13 @@ func (self *reseedWorld) post(signed []byte) {
 
 func (self *reseedWorld) admit(sidecarId server.Id, memberId server.Id) {
 	self.t.Helper()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		Header:            self.world.Header(),
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(sidecarId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 	}))
 }
@@ -429,16 +425,13 @@ func TestAdoptConfigRunCountsOnlyMembersThatMayUpload(t *testing.T) {
 		Header: self.world.Header(), MemberId: sidecar.Id(memberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
 	}))
 	workerId := server.NewId()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	publicKey := bridge.TestSigningKey(server.NewId().String()).PublicKey()
 	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		Header:            self.world.Header(),
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecar.Id(workerId).Bytes(),
 		IdentityPublicKey: publicKey,
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(memberId).Bytes(),
 		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY),
 	}))

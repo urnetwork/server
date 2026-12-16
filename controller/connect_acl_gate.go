@@ -201,6 +201,13 @@ func activeAclContractGate() (*sidecar.AclContractGate, *server.SidecarConfig) {
 
 // sidecar.AclContractHeadSource over network_acl_head (ACL-M2-12): every network with a config repo and its newest
 // verified position.
+//
+// A network whose log is in a local store, Community's (owner decision 816, D-ACL-26), is absent: outside a
+// downgrade's grace it has no head row, and while Community's rules hold at api (model.NetworkLogLocalSettings) one in a
+// grace is left out of the read too (model.GetNetworkAclHeads; question storage-plan-gates-in-grace, QD-1546), its
+// frozen log being for evs's and gkm's gates alone. Either way the gate skips the network as it skips any network the
+// map lacks, one with no config repo (R-ACL-8): today's path, its policy its sidecars' own to enforce. One that enters
+// a grace keeps its head here, and the gate its frozen policy, until the grace pass marks it, the closed direction.
 type aclContractModelHeads struct{}
 
 func (aclContractModelHeads) Heads(ctx context.Context) (heads map[sidecar.Id]uint64, returnErr error) {

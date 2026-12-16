@@ -4,7 +4,9 @@ package work
 // every SpentPassInterval, a run clears each spent network that again holds an in-window balance with
 // room (model.ClearSpentNetworks), so a new grant reopens a network within about a minute. A run that
 // stops short of the end hands its cursor to the next, which runs at once. A binary that does not link
-// MG2 neither schedules the chain nor, should an older row run, touches anything.
+// MG2 neither schedules the chain nor, should an older row run, touches anything. The first page of
+// each run also runs QD-1549's downgrade grace detector (DetectDowngradeGraces), which starts a
+// fallen network's grace within about a minute (storage-grace-pass).
 
 import (
 	"time"
@@ -73,6 +75,10 @@ func QuotaSpentPass(
 	}
 	if 0 < result.ClearedCount && glog.V(1) {
 		glog.Infof("[quota]spent pass cleared %d of %d spent networks\n", result.ClearedCount, result.LookedCount)
+	}
+	if quotaSpentPass.AfterNetworkId == nil {
+		// QD-1549's downgrade grace detector, once each run of the chain (downgrade_grace_work.go)
+		DetectDowngradeGraces(clientSession.Ctx, server.NowUtc())
 	}
 	return &QuotaSpentPassResult{ClearSpentNetworksResult: result}, nil
 }

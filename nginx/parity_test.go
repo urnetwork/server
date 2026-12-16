@@ -108,6 +108,11 @@ type parityHarnessSettings struct {
 	// client_header_timeout of 15 s: the head stall bounds that timeout from
 	// above, and this from below
 	HeaderPause time.Duration
+	// each filler header line of the head-size cases, name, value and CRLF:
+	// over half of one of nginx's `large_client_header_buffers 8 16k`, so
+	// nginx holds one line per buffer and refuses a ninth, and short enough
+	// that nine fit in the 8 x 16 KiB head the front allows
+	HeadFillLineBytes int
 	// the most body bytes a recording upstream keeps of one attempt
 	UpstreamMaxBodyBytes int64
 	// how long before the run a generated certificate becomes valid, so a
@@ -140,6 +145,7 @@ func defaultParityHarnessSettings() *parityHarnessSettings {
 		StallPastOverride:       25 * time.Second,
 		HeaderStall:             20 * time.Second,
 		HeaderPause:             10 * time.Second,
+		HeadFillLineBytes:       13200,
 
 		UpstreamMaxBodyBytes: 32 * 1024 * 1024,
 		CertificateBackdate:  1 * time.Hour,

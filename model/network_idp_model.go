@@ -64,7 +64,7 @@ type NetworkIdpSettings struct {
 	// How long one sign-in flow lives between its start and its callback:
 	// 10 min, a sign-in at the IdP with a second factor (QD-720).
 	FlowTtl time.Duration
-	// The random bytes in each of a flow's state, nonce and PKCE verifier: 16,
+	// The random bytes in each of a flow's state and nonce: 16,
 	// which is 128 bits and 22 characters of base64url.
 	FlowSecretByteCount int
 	// The longest state the flow store looks up, in characters: 64. A

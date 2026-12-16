@@ -41,8 +41,10 @@ const (
 	SidecarIdentityStatusRevoked = "revoked"
 )
 
-// The identity key's algorithm in v0 (owner decision 44).
-const SidecarIdentityAlgEd25519 = "ed25519"
+// The identity key's algorithm: the double key's, Ed25519 and ML-DSA-65 of one
+// seed (§6.9, §7.9; owner decision 821), the one value. Nothing migrates: a
+// network made before the switch is made again.
+const SidecarIdentityAlgDouble = "mldsa65-ed25519"
 
 // The most bindings one page of GET /sidecar/identity/<sidecar_id> lists
 // (plan-CORE-client-to-sidecar-lookup): a format value of the route.
@@ -90,20 +92,20 @@ var sidecarReregistrationAdmits = sidecarProjectionAdmitsIdentity
 
 // Whether the network's verified log, as this process's sequencer holds it,
 // admits sidecarId under exactly identityPublicKey: a live, unparked row of
-// that key. No sequencer, a log that does not load, no such row and another
-// key all answer false, so a restored binding waits, refused as
-// generation_conflict, and the sidecar posts it again at its next refresh.
+// that key's hash (D-TEAM-44). No sequencer, a log that does not load, no such
+// row and another key all answer false, so a restored binding waits, refused
+// as generation_conflict, and the sidecar posts it again at its next refresh.
 func sidecarProjectionAdmitsIdentity(ctx context.Context, networkId server.Id, sidecarId server.Id, identityPublicKey []byte) bool {
 	sequencer, err := CurrentConfigLogSequencer()
 	if err != nil {
 		return false
 	}
-	admitted, err := sequencer.AdmittedIdentityKey(ctx, networkId, sidecar.Id(sidecarId))
+	admits, err := sequencer.AdmitsIdentityKey(ctx, networkId, sidecar.Id(sidecarId), identityPublicKey)
 	if err != nil {
 		glog.Warningf("[sidecar][%s]the projection did not load for a re-registration: %s\n", networkId, err)
 		return false
 	}
-	return admitted != nil && bytes.Equal(admitted, identityPublicKey)
+	return admits
 }
 
 // Replaces the re-registration seam for a test, returning the restore.
@@ -213,7 +215,7 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 			record.SidecarId,
 			record.NetworkId,
 			record.IdentityPublicKey,
-			SidecarIdentityAlgEd25519,
+			SidecarIdentityAlgDouble,
 			SidecarIdentityStatusActive,
 			now,
 		))
@@ -288,6 +290,8 @@ type SidecarIdentityView struct {
 	IdentityPublicKey []byte
 	IdentityAlg       string
 	Status            string
+	// The queried client's tag mark in a same-network lookup, when its owner row is present.
+	Tagged *bool
 	// The current binding's bytes: the newest generation's, or, from a client
 	// lookup, that client's.
 	Binding []byte
@@ -402,12 +406,17 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 	return view
 }
 
-// The identity a client of any generation is bound to, with that client's
-// binding, or nil when it has none callerNetworkId may read, under the same
-// rule as GetSidecarIdentity (plan-CORE-client-to-sidecar-lookup).
+// The identity a client of any generation is bound to, with that client's binding. The client's own network can
+// also read its tag mark for Community pairing (QD-1560). Identity reads are authorized as in GetSidecarIdentity.
 func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, clientId server.Id) *SidecarIdentityView {
 	var view *SidecarIdentityView
 	server.Db(ctx, func(conn server.PgConn) {
+		tagged := "NULL::boolean"
+		ownerJoin := ""
+		if server.SidecarMg0Linked() {
+			tagged = "network_client_owner.tagged"
+			ownerJoin = "LEFT JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id"
+		}
 		result, err := conn.Query(
 			ctx,
 			`
@@ -417,12 +426,15 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 					sidecar_identity.identity_public_key,
 					sidecar_identity.identity_alg,
 					sidecar_identity.status,
-					sidecar_identity_binding.signatures
+					sidecar_identity_binding.signatures,
+					CASE WHEN sidecar_identity.network_id = $2 THEN `+tagged+` END
 				FROM sidecar_identity_binding
 				INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id
+				`+ownerJoin+`
 				WHERE sidecar_identity_binding.client_id = $1
 			`,
 			clientId,
+			callerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -434,6 +446,7 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 					&view.IdentityAlg,
 					&view.Status,
 					&view.Binding,
+					&view.Tagged,
 				))
 			}
 		})

@@ -224,7 +224,7 @@ type testHoldSoftStateSource struct {
 	read     func(server.Id) []*AbuseHoldSoftStateKey
 }
 
-func (self *testHoldSoftStateSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id) ([]server.Id, error) {
+func (self *testHoldSoftStateSource) NetworkRepoIds(ctx context.Context, tx server.PgTx, networkId server.Id, at time.Time) ([]server.Id, error) {
 	return self.repoIds, nil
 }
 
@@ -615,7 +615,9 @@ func TestEndedHoldCopiesMoveToALaterHoldOrGo(t *testing.T) {
 
 		var ended bool
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, ended = EndLegalHoldInTx(ctx, tx, networkId, firstCase, firstPlace.AddDate(0, 0, LegalHoldPreserveDays))
+			var err error
+			_, ended, err = EndLegalHoldInTx(ctx, tx, networkId, firstCase, firstPlace.AddDate(0, 0, LegalHoldPreserveDays))
+			server.Raise(err)
 		})
 		if !ended {
 			t.Fatal("the first hold did not end")
@@ -629,7 +631,7 @@ func TestEndedHoldCopiesMoveToALaterHoldOrGo(t *testing.T) {
 		}
 		settings := DefaultAbuseHoldCopySettings()
 		server.Db(ctx, func(conn server.PgConn) {
-			parts, _ := readHoldCopyParts(ctx, conn, networkId, laterCase, settings)
+			parts, _, _ := readHoldCopyParts(ctx, conn, networkId, laterCase, settings)
 			for _, part := range parts {
 				if part.header.CaseId != firstCase && part.header.CaseId != laterCase {
 					t.Errorf("a moved part says it came from %s", part.header.CaseId)
@@ -639,7 +641,9 @@ func TestEndedHoldCopiesMoveToALaterHoldOrGo(t *testing.T) {
 
 		// the later hold ends with no hold after it: its parts go with it
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, ended = EndLegalHoldInTx(ctx, tx, networkId, laterCase, reportTime.AddDate(LegalHoldReportYears, 0, 0))
+			var err error
+			_, ended, err = EndLegalHoldInTx(ctx, tx, networkId, laterCase, reportTime.AddDate(LegalHoldReportYears, 0, 0))
+			server.Raise(err)
 		})
 		var parts int
 		server.Db(ctx, func(conn server.PgConn) {
@@ -648,6 +652,106 @@ func TestEndedHoldCopiesMoveToALaterHoldOrGo(t *testing.T) {
 		if !ended || parts != 0 {
 			t.Fatalf("ended %t, %d parts stayed", ended, parts)
 		}
+	})
+}
+
+func TestEndedHoldCopiesFollowContinuousRepoScopes(t *testing.T) {
+	requireLegalHoldTables(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		settings := DefaultAbuseHoldCopySettings()
+		repo1, repo2, repo3 := server.NewId(), server.NewId(), server.NewId()
+		putHold := func(networkId server.Id, placed time.Time, expires time.Time, scope string) server.Id {
+			t.Helper()
+			caseId := testRetentionHold(t, ctx, networkId, placed, expires)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_legal_hold SET scope = $3::jsonb WHERE network_id = $1 AND case_id = $2 AND part = 0`, networkId, caseId, scope))
+			})
+			return caseId
+		}
+		putRepoCopies := func(networkId server.Id, caseId server.Id, repos ...server.Id) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				for index, repoId := range repos {
+					line, err := json.Marshal(&AbuseHoldSoftStateKey{Key: repoId.String()})
+					server.Raise(err)
+					body, err := encodeHoldCopyPart(&HoldCopyPartHeader{
+						Version: holdCopyPartVersion, CaseId: caseId, Kind: HoldCopyPartKindSoftState,
+						RepoId: &repoId, Complete: true, RowCount: 1,
+					}, [][]byte{line}, settings)
+					server.Raise(err)
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO abuse_legal_hold (network_id, case_id, part, copied_rows)
+						VALUES ($1, $2, $3, $4)`, networkId, caseId, index+1, body))
+				}
+			})
+		}
+		end := func(networkId server.Id, caseId server.Id, at time.Time, wantErr error) {
+			t.Helper()
+			var ended bool
+			var err error
+			server.Tx(ctx, func(tx server.PgTx) {
+				_, ended, err = EndLegalHoldInTx(ctx, tx, networkId, caseId, at)
+			})
+			if !errors.Is(err, wantErr) || ended != (wantErr == nil) {
+				t.Fatalf("ended %t, err %v, want %v", ended, err, wantErr)
+			}
+		}
+		checkRepoCopy := func(networkId server.Id, caseId server.Id, want server.Id) {
+			t.Helper()
+			headers, keys := testHoldSoftStateParts(t, ctx, networkId, caseId)
+			if len(headers) != 1 || headers[0].RepoId == nil || *headers[0].RepoId != want || len(keys) != 1 || keys[0].Key != want.String() {
+				t.Errorf("expected one copy for repo %s, got %d parts and %d keys", want, len(headers), len(keys))
+			}
+		}
+
+		networkId := server.NewId()
+		first := testRetentionHold(t, ctx, networkId, now.Add(-10*time.Hour), now.Add(-4*time.Hour))
+		putRepoCopies(networkId, first, repo1, repo2, repo3)
+		putHold(networkId, now.Add(-5*time.Hour), now.Add(-2*time.Hour), legalHoldScopeJson(sidecar.HoldScopeRepos(sidecar.Id(repo1))))
+		last := putHold(networkId, now.Add(-3*time.Hour), now.Add(2*time.Hour), legalHoldScopeJson(sidecar.HoldScopeRepos(sidecar.Id(repo1), sidecar.Id(repo3))))
+		direct := putHold(networkId, now.Add(-5*time.Hour), now.Add(time.Hour), legalHoldScopeJson(sidecar.HoldScopeRepos(sidecar.Id(repo2))))
+		end(networkId, first, now, nil)
+		// The transitive path covers repo1, the shorter direct path covers repo2, and the bridge excludes repo3.
+		checkRepoCopy(networkId, last, repo1)
+		checkRepoCopy(networkId, direct, repo2)
+
+		uncertainNetwork := server.NewId()
+		first = testRetentionHold(t, ctx, uncertainNetwork, now.Add(-2*time.Hour), now)
+		putRepoCopies(uncertainNetwork, first, repo1)
+		uncertain := putHold(uncertainNetwork, now.Add(-time.Hour), now.Add(time.Hour), `"unknown"`)
+		end(uncertainNetwork, first, now, ErrLegalHoldCopyPending)
+		checkRepoCopy(uncertainNetwork, first, repo1)
+		if headers, _ := testHoldSoftStateParts(t, ctx, uncertainNetwork, uncertain); len(headers) != 0 {
+			t.Fatal("the unverified scope received a repo copy")
+		}
+		end(uncertainNetwork, first, now.Add(time.Hour), nil)
+		if headers, _ := testHoldSoftStateParts(t, ctx, uncertainNetwork, first); len(headers) != 0 {
+			t.Fatal("the pending copy survived its last possible covering hold")
+		}
+
+		timingNetwork := server.NewId()
+		placed := now.Add(-2 * time.Hour)
+		first = testRetentionHold(t, ctx, timingNetwork, placed, now)
+		putRepoCopies(timingNetwork, first, repo1)
+		peer := testRetentionHold(t, ctx, timingNetwork, placed, now.Add(time.Hour))
+		end(timingNetwork, first, now, ErrLegalHoldCopyPending)
+		checkRepoCopy(timingNetwork, first, repo1)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_legal_hold SET place_time = $3, expire_time = NULL
+				WHERE network_id = $1 AND case_id = $2 AND part = 0`, timingNetwork, peer, now.Add(-time.Hour)))
+		})
+		end(timingNetwork, first, now, ErrLegalHoldCopyPending)
+		checkRepoCopy(timingNetwork, first, repo1)
+		if headers, _ := testHoldSoftStateParts(t, ctx, timingNetwork, peer); len(headers) != 0 {
+			t.Fatal("the peer received a copy without verified times")
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE abuse_legal_hold SET expire_time = $3
+				WHERE network_id = $1 AND case_id = $2 AND part = 0`, timingNetwork, peer, now.Add(time.Hour)))
+		})
+		end(timingNetwork, first, now, nil)
+		checkRepoCopy(timingNetwork, peer, repo1)
 	})
 }
 

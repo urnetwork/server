@@ -155,12 +155,17 @@ func AcceptAbuseReport(ctx context.Context, report *model.AbuseReport) (result *
 	}
 
 	for _, kind := range abuseIntakeActionKinds(ctx, report, join, reportCase.CaseId, signal, now, settings) {
+		flaggerId := ""
+		if signal == model.AbuseSignalTrustedFlaggerUrl && kind == model.AbuseActionKindHostKill {
+			flaggerId = report.FlaggerId
+		}
 		actionResult, err := ApplyAbuseAction(ctx, &model.AbuseActionArgs{
 			ActionId:      server.NewId(),
 			CaseId:        reportCase.CaseId,
 			Kind:          kind,
 			Target:        abuseIntakeActionTarget(kind, join),
 			ReviewDueTime: reportCase.ReviewDueTime,
+			FlaggerId:     flaggerId,
 		})
 		if err != nil {
 			// the case stands on its clock, and the listing's next hit takes

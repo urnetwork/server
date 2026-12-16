@@ -1,0 +1,127 @@
+# Planned user cases from Sidecar INTEGRATION.md, sections 10.4, 10.7 and 10.10.
+# Case ID, exact Go test, priority, smoke variant, stack variants, live leg description (tab-separated).
+# A dash means no smoke or live leg. The scheduled inventory holds qualified stack variants.
+START-1	TestE2eUserStart1	P0	-	hosted,island	-
+START-2	TestE2eUserStart2	P0	hosted	hosted,store	-
+START-3	TestE2eUserStart3	P1	-	hosted,store	a CI provider
+START-4	TestE2eUserStart4	P0	-	hosted,store	-
+START-5	TestE2eUserStart5	P0	-	hosted,island	-
+START-6	TestE2eUserStart6	P1	-	hosted,store	-
+START-7	TestE2eUserStart7	P1	-	hosted	-
+STORE-1	TestE2eUserStore1	P0	hosted	hosted,store,island	-
+STORE-2	TestE2eUserStore2	P1	-	hosted,store	-
+STORE-3	TestE2eUserStore3	P2	-	hosted	-
+STORE-4	TestE2eUserStore4	P1	-	hosted,store	-
+STORE-5	TestE2eUserStore5	P1	-	hosted,store	-
+HOME-1	TestE2eUserHome1	P0	-	island	-
+HOME-2	TestE2eUserHome2	P1	-	island	-
+HOME-3	TestE2eUserHome3	P0	store	store	-
+HOME-4	TestE2eUserHome4	P0	-	store,hosted	-
+HOME-5	TestE2eUserHome5	P1	-	store,island	-
+HOME-6	TestE2eUserHome6	P1	-	store,island	-
+HOME-7	TestE2eUserHome7	P1	-	store-to-hosted	-
+HOME-8	TestE2eUserHome8	P1	-	hosted-to-store	-
+HOME-9	TestE2eUserHome9	P1	-	island,store	-
+HOME-10	TestE2eUserHome10	P1	-	store,island	-
+HOME-11	TestE2eUserHome11	P2	-	island	-
+TEAM-1	TestE2eUserTeam1	P0	-	hosted	-
+TEAM-2	TestE2eUserTeam2	P1	-	hosted	Okta or Entra test tenants
+TEAM-3	TestE2eUserTeam3	P1	-	hosted	-
+TEAM-4	TestE2eUserTeam4	P0	hosted	hosted	-
+TEAM-5	TestE2eUserTeam5	P0	-	hosted	-
+TEAM-6	TestE2eUserTeam6	P1	-	hosted	-
+TEAM-7	TestE2eUserTeam7	P1	-	hosted	a test domain
+TEAM-8	TestE2eUserTeam8	P1	-	hosted	a SIEM sink
+TEAM-9	TestE2eUserTeam9	P2	-	hosted	-
+WEB-1	TestE2eUserWeb1	P0	hosted	hosted,store	a real ACME issuer
+WEB-2	TestE2eUserWeb2	P0	-	hosted,store	-
+WEB-3	TestE2eUserWeb3	P0	-	hosted	-
+WEB-4	TestE2eUserWeb4	P1	-	hosted,store	-
+WEB-5	TestE2eUserWeb5	P1	-	hosted,store,island	-
+WEB-6	TestE2eUserWeb6	P1	-	hosted	a test domain
+MAIL-1	TestE2eUserMail1	P0	hosted	hosted,store	internet senders
+MAIL-2	TestE2eUserMail2	P0	-	hosted,store	-
+MAIL-3	TestE2eUserMail3	P1	-	hosted,store	-
+MAIL-4	TestE2eUserMail4	P0	hosted	hosted	Gmail, Outlook, Yahoo test accounts
+MAIL-5	TestE2eUserMail5	P1	-	hosted,store	-
+MAIL-6	TestE2eUserMail6	P1	-	hosted,store	-
+MAIL-7	TestE2eUserMail7	P1	-	hosted,store	-
+MAIL-8	TestE2eUserMail8	P2	-	hosted	a test domain
+NET-1	TestE2eUserNet1	P0	hosted	hosted,store,island	-
+NET-2	TestE2eUserNet2	P0	-	hosted	-
+NET-3	TestE2eUserNet3	P1	-	hosted,store	-
+NET-4	TestE2eUserNet4	P1	-	hosted	-
+NET-5	TestE2eUserNet5	P1	-	fixture	-
+NET-6	TestE2eUserNet6	P0	-	hosted,island	-
+NET-7	TestE2eUserNet7	P1	-	hosted	-
+REC-1	TestE2eUserRec1	P0	-	hosted,store,island	Claude Code, Codex
+REC-2	TestE2eUserRec2	P0	hosted	hosted,store,island	Claude Code, Codex
+REC-3	TestE2eUserRec3	P1	-	hosted	Claude Code, Codex
+REC-4	TestE2eUserRec4	P1	-	hosted,store	each harness
+REC-5	TestE2eUserRec5	P1	-	hosted	-
+REC-6	TestE2eUserRec6	P1	-	recorded	each vendor's release
+REC-7	TestE2eUserRec7	P1	-	hosted	Claude Code on the web, Codex cloud
+FIND-1	TestE2eUserFind1	P0	hosted	hosted,store	-
+FIND-2	TestE2eUserFind2	P1	-	hosted,store	-
+MODEL-1	TestE2eUserModel1	P0	-	fake-engine	-
+MODEL-2	TestE2eUserModel2	P2	-	fake-engine	a Linux machine with a GPU
+MODEL-3	TestE2eUserModel3	P0	-	default	engy, SayGM
+MODEL-4	TestE2eUserModel4	P1	-	default	Chutes, after its gate
+MODEL-5	TestE2eUserModel5	P1	-	default	-
+MODEL-6	TestE2eUserModel6	P1	-	default	-
+MODEL-7	TestE2eUserModel7	P0	-	default	OpenAI, a test account
+MODEL-8	TestE2eUserModel8	P1	-	default	xAI, a test account
+MODEL-9	TestE2eUserModel9	P0	-	hosted,store	-
+GATE-1	TestE2eUserGate1	P0	recorded	recorded	current and previous Codex
+GATE-2	TestE2eUserGate2	P1	-	recorded	Claude Code
+GATE-3	TestE2eUserGate3	P1	-	default	-
+GATE-4	TestE2eUserGate4	P1	-	default	-
+PAY-1	TestE2eUserPay1	P0	-	default	Stripe test mode, the App Store sandbox's test notice
+PAY-2	TestE2eUserPay2	P1	-	default	Stripe test mode
+PAY-3	TestE2eUserPay3	P1	-	default	-
+PAY-4	TestE2eUserPay4	P0	-	default	-
+PAY-5	TestE2eUserPay5	P1	-	default	testnet
+PAY-6	TestE2eUserPay6	P1	-	default	Stripe test mode
+PAY-7	TestE2eUserPay7	P1	-	default	-
+BOT-1	TestE2eUserBot1	P0	hosted	hosted,store,island	-
+BOT-2	TestE2eUserBot2	P1	-	default	-
+BOT-3	TestE2eUserBot3	P0	-	hosted,store	-
+BOT-4	TestE2eUserBot4	P0	-	hosted,store,island	-
+BOT-5	TestE2eUserBot5	P1	-	node	-
+BOT-6	TestE2eUserBot6	P0	-	recorded-harnesses	each vendor's release
+BOT-7	TestE2eUserBot7	P1	-	scripted-model,lean-test-policy	one model the harness bench measured lean
+BOT-8	TestE2eUserBot8	P1	-	fake-engine,scripted-model	one model's harness bench result
+ENC-1	TestE2eUserEnc1	P0	-	fake-provider	reference provider, Hippius, Cathedral, Lium, each after its gate
+ENC-2	TestE2eUserEnc2	P1	-	default	-
+ENC-3	TestE2eUserEnc3	P1	-	default	-
+ENC-4	TestE2eUserEnc4	P1	-	default	an enclave provider
+ENC-5	TestE2eUserEnc5	P0	-	fake-clouds	GCP and AWS test accounts
+ENC-6	TestE2eUserEnc6	P1	-	fake-clouds	GCP TDX and SEV-SNP, AWS SEV-SNP
+TOOL-1	TestE2eUserTool1	P0	-	default	Parallel's keyless gateway
+TOOL-2	TestE2eUserTool2	P1	-	default	public web pages
+TOOL-3	TestE2eUserTool3	P0	-	default	Fastmail, iCloud, Google
+TOOL-4	TestE2eUserTool4	P1	-	default	Google, Microsoft, Keycloak
+SAFE-1	TestE2eUserSafe1	P0	-	default	-
+SAFE-2	TestE2eUserSafe2	P1	-	default	-
+SAFE-3	TestE2eUserSafe3	P0	-	hosted,store,island	-
+PROG-1	TestE2eUserProg1	P1	-	default	-
+PROG-2	TestE2eUserProg2	P1	-	default	-
+PROG-3	TestE2eUserProg3	P1	-	hosted,store	-
+HELP-1	TestE2eUserHelp1	P1	-	default	URnetwork's support workspace
+SITE-1	TestE2eUserSite1	P0	-	node	-
+SITE-2	TestE2eUserSite2	P1	-	node,headless	-
+SITE-3	TestE2eUserSite3	P1	-	node	-
+SITE-4	TestE2eUserSite4	P1	-	fixture	-
+SITE-5	TestE2eUserSite5	P1	-	node	-
+SITE-6	TestE2eUserSite6	P2	-	node	-
+LIFE-1	TestE2eUserLife1	P1	-	hosted	-
+LIFE-2	TestE2eUserLife2	P2	-	hosted	-
+LIFE-3	TestE2eUserLife3	P1	-	hosted,store	-
+LIFE-4	TestE2eUserLife4	P1	-	hosted,store	-
+LIFE-5	TestE2eUserLife5	P1	-	hosted	-
+LIFE-6	TestE2eUserLife6	P0	-	two-versions	-
+LIFE-7	TestE2eUserLife7	P1	-	default	-
+DAY-1	TestE2eUserDay1	P1	-	default	-
+DAY-2	TestE2eUserDay2	P2	-	default	-
+DAY-3	TestE2eUserDay3	P2	-	default	-
+DAY-4	TestE2eUserDay4	P1	-	default	-

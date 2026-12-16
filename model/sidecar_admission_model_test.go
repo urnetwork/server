@@ -8,7 +8,6 @@ package model
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"net/http"
@@ -67,14 +66,10 @@ func newTestAdmissionLog(t testing.TB) *testAdmissionLog {
 	return &testAdmissionLog{ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, cluster: cluster, world: world, sequencer: sequencer}
 }
 
-// A new Ed25519 identity key.
-func testAdmissionIdentityKey(t testing.TB) ed25519.PublicKey {
+// A new identity key, through bridge's signing seam.
+func testAdmissionIdentityKey(t testing.TB) []byte {
 	t.Helper()
-	publicKey, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return publicKey
+	return bridge.TestSigningKey(server.NewId().String()).PublicKey()
 }
 
 // The owner's admission of another device of its own member, as the owner's
@@ -86,7 +81,7 @@ func (self *testAdmissionLog) ownerDeviceAdmit(t testing.TB, sidecarId sidecar.I
 		NetworkId:         sidecar.Id(self.networkId).Bytes(),
 		SidecarId:         sidecarId.Bytes(),
 		IdentityPublicKey: testAdmissionIdentityKey(t),
-		IdentityAlg:       "ed25519",
+		IdentityAlg:       "mldsa65-ed25519",
 		MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 	})
 }
@@ -163,13 +158,11 @@ func TestConfigAdmissionsCapAtTheTiersLimit(t *testing.T) {
 // The verifier's state at the tip.
 func (self *testAdmissionLog) sequencerState(t testing.TB) *sidecar.ConfigState {
 	t.Helper()
-	network := self.sequencer.network(self.networkId)
-	network.stateLock.Lock()
-	defer network.stateLock.Unlock()
-	if err := network.loadWithLock(self.ctx, self.sequencer, nil); err != nil {
+	state, err := self.sequencer.Core().State(self.ctx, sidecar.Id(self.networkId))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return network.log.State()
+	return state
 }
 
 // A row past its not_after and a revoked tombstone count for nothing; a parked
@@ -184,7 +177,7 @@ func TestConfigAdmissionCountSkipsTombstonesAndLapsedRows(t *testing.T) {
 			NetworkId:         sidecar.Id(self.networkId).Bytes(),
 			SidecarId:         ephemeral.Bytes(),
 			IdentityPublicKey: testAdmissionIdentityKey(t),
-			IdentityAlg:       "ed25519",
+			IdentityAlg:       "mldsa65-ed25519",
 			MemberId:          sidecar.Id(self.ownerUserId).Bytes(),
 			Ephemeral:         true,
 			NotAfter:          notAfter,

@@ -3,7 +3,7 @@ package nginx
 // Client-facing HTTP behavior of the front's handlers (owner: s-http):
 // nginx's client timeouts, header limits and keepalive, the drain (D12), and
 // gzip of text/html. The defaults are the lb image's nginx values
-// (warp/warpctl/config.go:1338-1363) and the nginx defaults its config leaves
+// (warp/warpctl/config.go:990-1018) and the nginx defaults its config leaves
 // in effect (ngx_http_core_module.c, ngx_http_v2_module.c,
 // ngx_http_gzip_filter_module.c at the pinned commit).
 
@@ -67,14 +67,15 @@ type HttpSettings struct {
 	// no bound.
 	SendTimeout time.Duration
 	// the longest request line in bytes, one of nginx's
-	// `large_client_header_buffers 8 8k`. A longer one is a 414. Non-positive
-	// means no limit.
+	// `large_client_header_buffers 8 16k`, 16 KiB since owner decision 821
+	// (sidecar DESIGN §19): a token's RSA-3072 and ML-DSA-65 signatures take
+	// about 6 KB. A longer one is a 414. Non-positive means no limit.
 	MaxRequestLineBytes int
 	// the longest single request header, name and value, in bytes, from the
 	// same buffers. A longer one is a 400. Non-positive means no limit.
 	MaxRequestHeaderBytes int
 	// the request line and all headers together, in bytes: nginx's eight
-	// 8 KiB buffers. More is a 400. nginx fills whole buffers, so it can
+	// 16 KiB buffers. More is a 400. nginx fills whole buffers, so it can
 	// refuse a header set a little under this. Non-positive means no limit.
 	MaxRequestHeadersTotalBytes int
 	// what a public server reads of a request line and headers before its
@@ -140,9 +141,9 @@ func DefaultHttpSettings() *HttpSettings {
 		KeepaliveRequests:           1000,
 		KeepaliveTime:               1 * time.Hour,
 		SendTimeout:                 30 * time.Second,
-		MaxRequestLineBytes:         8 * 1024,
-		MaxRequestHeaderBytes:       8 * 1024,
-		MaxRequestHeadersTotalBytes: 8 * 8 * 1024,
+		MaxRequestLineBytes:         16 * 1024,
+		MaxRequestHeaderBytes:       16 * 1024,
+		MaxRequestHeadersTotalBytes: 8 * 16 * 1024,
 		ServerHeaderBytesMultiple:   2,
 		MaxRequestHeaderLines:       1000,
 		ServerHeaderLinesMultiple:   2,

@@ -1,0 +1,854 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The FIND cases drive the phone's bound search views against data written by
+// another enrolled device through the real EVS and GKM services.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// FIND-1's hosted leg searches code, files and signed vault notes from an enrolled app.
+func TestE2eUserFind1(t *testing.T) {
+	requireUserFindHosted(t)
+	stock := readUserFind1StockRun(t)
+	if stock != nil {
+		t.Cleanup(func() { stock.report(t) })
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+		defer cancel()
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		if stock != nil {
+			world.T3().Net().Faults().SetOnFire(func(*sidecartest.FaultPlan) {
+				stock.storeFaults.Add(1)
+			})
+		}
+		privacy := sidecartest.NewPrivacyCapture()
+		userFindCaptureEvs(t, world, privacy)
+		queryCanary := privacy.CanaryText("file query")
+		noteCanary := privacy.CanaryText("vault note")
+		network, err := world.AddNetwork(ctx, "dana", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		owner := network.Owner()
+		device := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer device.close(t)
+		phone := device.app
+		search, evs := phone.GetSearch(), phone.GetEvs()
+		if search == nil || evs == nil {
+			t.Fatal("the phone did not expose search and EVS")
+		}
+		pendingPages, pending := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{
+			Text: queryCanary, Remote: sdk.SidecarSearchRemoteOff,
+		})
+		defer pending.Cancel()
+		page := awaitUserFindPage(ctx, t, pendingPages, 1)
+		if !page.done || page.hits.Len() != 0 || page.progress.Code != sdk.SidecarSearchCodeUnavailable {
+			t.Fatalf("the phone's search before admission returned %+v with %d hits", page.progress, page.hits.Len())
+		}
+		pending.Cancel()
+		userFindAdmitPhone(ctx, t, owner, phone)
+		search.SetConditions(true, true, false)
+		search.SetForeground(true)
+		s12SdkResult(ctx, t, "keep search on the phone", func(callback sdk.SidecarResultCallback) {
+			search.SetRemote(sidecar.SearchRemoteOff, callback)
+		})
+		writer, err := owner.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+			return writer.Format2Admitted(), nil
+		})
+		if err := owner.Sidecar().BindSearchWrites(writer); err != nil {
+			t.Fatal(err)
+		}
+		exerciseUserFindFiles(ctx, t, world, network, phone, writer, privacy, queryCanary, stock)
+		t.Log("the phone checked its hosted file results against the corpus oracle")
+		exerciseUserFindVault(ctx, t, world, network, phone, writer, noteCanary, true)
+		for _, finding := range privacy.Scan() {
+			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+		}
+		if stock != nil {
+			stock.completed = true
+		}
+	})
+}
+
+type userFind1StockRun struct {
+	seed        uint64
+	chaos       bool
+	cuts        int
+	storeFaults atomic.Int64
+	completed   bool
+}
+
+func readUserFind1StockRun(t testing.TB) *userFind1StockRun {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "hosted" ||
+		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatal("the FIND-1 schedule requires the hosted stack variant, a canonical decimal seed and an explicit chaos mode")
+	}
+	return &userFind1StockRun{seed: seed, chaos: chaos == "1"}
+}
+
+// Report after the ordinary search and erasure journey and its fixture cleanups.
+func (self *userFind1StockRun) report(t testing.TB) {
+	t.Helper()
+	if t.Failed() || t.Skipped() {
+		return
+	}
+	wantCuts := 0
+	if self.chaos {
+		wantCuts = 1
+	}
+	storeFaults := self.storeFaults.Load()
+	if !self.completed || self.cuts != wantCuts || storeFaults != 0 {
+		t.Fatalf("FIND-1 completed=%t, verified %d EVS cuts (want %d), and observed %d store fault plans",
+			self.completed, self.cuts, wantCuts, storeFaults)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"FIND-1","leg":"stack","variant":"hosted","seed":%q,"chaos":%t,"faults":%d}`,
+		strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+}
+
+// Exercises the vault without opening a view or asking the reader to sync.
+// The app's running Record component must hear the signed changes on its own.
+func TestE2eUserFind1PassiveVault(t *testing.T) {
+	requireUserFindHosted(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		privacy := sidecartest.NewPrivacyCapture()
+		userFindCaptureEvs(t, world, privacy)
+		network, err := world.AddNetwork(ctx, "dana-passive-vault", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		owner := network.Owner()
+		device := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer device.close(t)
+		phone := device.app
+		userFindAdmitPhone(ctx, t, owner, phone)
+		search := phone.GetSearch()
+		if search == nil {
+			t.Fatal("the phone did not expose search")
+		}
+		search.SetConditions(true, true, false)
+		search.SetForeground(true)
+		writer, err := owner.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+			return writer.Format2Admitted(), nil
+		})
+		exerciseUserFindVault(ctx, t, world, network, phone, writer, privacy.CanaryText("passive vault note"), false)
+		for _, finding := range privacy.Scan() {
+			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+		}
+	})
+}
+
+// The hosted fixture has no Community store indexer.
+func requireUserFindHosted(t *testing.T) {
+	t.Helper()
+	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
+		t.Skipf("the FIND %s fixture is pending", variant)
+	}
+	requireUserSdkFixture(t)
+}
+
+// The signed admission and the reader key must both be visible before the laptop
+// forms a new group for content read by the phone.
+func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sdk.Sidecar) {
+	t.Helper()
+	identity := phone.Core().Identity()
+	if identity == nil || identity.SidecarId == owner.Sidecar().Identity().SidecarId ||
+		identity.ClientId == owner.Sidecar().Identity().ClientId {
+		t.Fatal("the phone has no independent identity")
+	}
+	approval, err := owner.Sidecar().OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		SidecarId: identity.SidecarId, MemberId: owner.MemberId, IdentityPublicKey: identity.IdentityPublicKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("approve the phone on the laptop: %v", err)
+	}
+	if _, err := phone.Core().ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the phone's verified configuration did not stand: %v", err)
+	}
+	config := owner.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state := config.State()
+	configRepo, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkmArgs, err := owner.Sidecar().GkmApiArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkm, err := sidecar.NewGkmApi(gkmArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gkm.SetRepoScopes([]sidecar.GkmRepoScope{{RepoId: configRepo, Role: sidecar.GkmScopeRoleRead}})
+	awaitPassiveVaultT3(t, ctx, "the phone's signed reader key", func(ctx context.Context) (bool, error) {
+		signed, err := gkm.ReaderKey(ctx, identity.SidecarId)
+		if err != nil || signed == nil {
+			return false, err
+		}
+		_, err = sidecar.GkmAdmittedReaderKey(state, signed, identity.SidecarId, time.Now().UnixMilli())
+		return err == nil, err
+	})
+}
+
+// The same EVS origin answers every request. The recorder sees encrypted traffic
+// as the service receives and returns it.
+func userFindCaptureEvs(t testing.TB, world *World, privacy *sidecartest.PrivacyCapture) {
+	t.Helper()
+	block := world.Block(WorldBlockEvs)
+	api := world.T3().Api()
+	if err := api.ServeService(block.service, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.ServeService(block.service, privacy.WrapHandler("evs", &worldLb{block: block})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The laptop writes a small corpus into an indexed repo. The phone warms its
+// cache as an app does, then checks local result pages against the corpus oracle.
+func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, phone *sdk.Sidecar,
+	writer *sidecar.EvsClient, privacy *sidecartest.PrivacyCapture, queryCanary string, stock *userFind1StockRun) {
+	t.Helper()
+	owner := network.Owner()
+	ownerId, phoneId := owner.Sidecar().Identity().SidecarId, phone.Core().Identity().SidecarId
+	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := writer.Repo(repoId)
+	ref, err := repo.RefIdOf(ctx, sidecar.EvsMainRefName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := owner.Gkm.CurrentRepoKey(ctx, repoId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := sidecartest.NewSearchLedger()
+	if err := ledger.AddRepo(&sidecartest.SearchLedgerRepo{
+		RepoId: repoId, NetworkId: sidecar.Id(network.NetworkId), Kind: protocol.RepoKind_REPO_KIND_GENERAL,
+		DefaultRefId: ref, Key: key, ReaderIds: []sidecar.Id{phoneId},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const warmPath = "notes/terns.md"
+	documents := []struct{ path, content string }{
+		{path: "notes/kingfishers.md", content: "Kingfishers on the river " + queryCanary + "\nThe first survey."},
+		{path: "src/kingfishers.go", content: "// Kingfishers counted per site\npackage survey\nconst counts = 3\n"},
+		{path: warmPath, content: "Terns at the inlet\nA control outside the search results."},
+	}
+	contents := map[string]string{}
+	witnessIndex := -1
+	if stock != nil {
+		witnessIndex = int(stock.seed % uint64(len(documents)))
+	}
+	var witness *sidecar.EvsFileInfo
+	for index, doc := range documents {
+		wrote, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: doc.path, Content: strings.NewReader(doc.content), Size: int64(len(doc.content))})
+		if err != nil {
+			t.Fatalf("save %s on the laptop: %v", doc.path, err)
+		}
+		var read bytes.Buffer
+		info, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: doc.path, Version: wrote.PathVersion}, &read)
+		if err != nil || info == nil || info.CommitVersion != wrote.Version || info.RefId != ref ||
+			info.SignerSidecarId != ownerId || read.String() != doc.content {
+			t.Fatalf("verify the laptop's committed version of %s: %v", doc.path, err)
+		}
+		if err := ledger.Commit(&sidecartest.SearchCommit{
+			RepoId: repoId, RefId: ref, RefVersion: wrote.Version, Time: info.Time, WriterId: ownerId, Indexed: true,
+			Changes: []*sidecartest.SearchChange{{Path: doc.path, Version: wrote.PathVersion, Content: []byte(doc.content)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		contents[doc.path] = doc.content
+		if index == witnessIndex {
+			witness = info
+		}
+	}
+	oracle := sidecartest.NewSearchOracle(ledger)
+	scope := &sidecartest.SearchScope{
+		Partitions: sidecartest.SearchScopeLatest, ReaderId: phoneId,
+		NetworkIds: []sidecar.Id{sidecar.Id(network.NetworkId)},
+	}
+	sdkRepoId, err := sdk.IdFromBytes(repoId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := phone.Core().ConfigFollower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	search := phone.GetSearch()
+	evs := phone.GetEvs()
+	open := func(path string, version int64) *sdk.SidecarBytes {
+		t.Helper()
+		file := userFindRead(ctx, t, evs, sdkRepoId, path, version)
+		if string(file.Data) != contents[path] || file.SignerSidecarId == nil ||
+			file.SignerSidecarId.String() != ownerId.String() || (version > 0 && file.Version != version) {
+			t.Fatalf("open %s from the phone: wrong content, version or signer", path)
+		}
+		return file
+	}
+	readStart := len(privacy.RequestLog(""))
+	open(warmPath, 0)
+	if !slices.ContainsFunc(privacy.RequestLog("")[readStart:], func(request string) bool {
+		return strings.Contains(request, sidecar.EvsKeyId(repoId))
+	}) {
+		t.Fatal("the EVS observer saw no request for the corpus during the phone's first read")
+	}
+	s12SdkResult(ctx, t, "set the corpus search policy", func(callback sdk.SidecarResultCallback) {
+		search.SetPolicy(sdkRepoId, sidecar.SearchPolicyOnDemand, callback)
+	})
+	sync := func() {
+		t.Helper()
+		s12SdkResult(ctx, t, "sync the phone's encrypted index", func(callback sdk.SidecarResultCallback) {
+			search.RunBackgroundSync(5_000, callback)
+		})
+	}
+	ready := func() {
+		t.Helper()
+		sync()
+		awaitPassiveVaultT3(t, ctx, "the phone's current indexed repo", func(context.Context) (bool, error) {
+			status := search.GetStatus(sdkRepoId)
+			return status != nil && status.IndexOn && status.FormatSupported && status.LatestFromMillis > 0 &&
+				status.Policy == sidecar.SearchPolicyOnDemand && status.Remote == sidecar.SearchRemoteOff, nil
+		})
+	}
+	ready()
+	check := func(query, oracleQuery, correction string, repoIds *sdk.IdList) []*sdk.SidecarSearchHit {
+		t.Helper()
+		wantedScope := *scope
+		if repoIds != nil {
+			wantedScope.Breadth = sidecartest.SearchBreadthRepo
+			wantedScope.Repos = []*sidecartest.SearchScopeRepo{{RepoId: repoId}}
+		}
+		want := map[string]uint64{}
+		for _, match := range oracle.Matches(oracleQuery, &wantedScope) {
+			want[match.Name] = match.Version
+		}
+		hits := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{
+			Text: query, Scope: sdk.SidecarSearchScopeLatest, PageSize: 1, RepoIds: repoIds, Remote: sdk.SidecarSearchRemoteOff,
+		})
+		if len(hits) != len(want) {
+			t.Fatalf("search gave %d hits, corpus oracle wants %d", len(hits), len(want))
+		}
+		for _, hit := range hits {
+			if hit.RepoId == nil || hit.RepoId.String() != sdkRepoId.String() || want[hit.Path] != uint64(hit.Version) ||
+				hit.Version <= 0 || hit.By != "" || hit.Correction != correction ||
+				(correction != "" && hit.State != sdk.SidecarSearchHitNear) {
+				t.Fatalf("search returned a duplicate or unexpected corpus version for %q", hit.Path)
+			}
+			delete(want, hit.Path)
+		}
+		return hits
+	}
+	start := len(privacy.RequestLog(""))
+	hits := check("kingfish", "kingfish", "", nil)
+	first := privacy.RequestLog("")[start:]
+	start += len(first)
+	check(queryCanary, queryCanary, "", nil)
+	second := privacy.RequestLog("")[start:]
+	if !slices.Equal(first, second) {
+		t.Fatalf("two cached searches caused different EVS request traces (%d and %d requests)", len(first), len(second))
+	}
+	check("kingfishers", "kingfishers", "", nil)
+	check("kingfihsers", "kingfishers", "kingfishers", nil)
+	for _, hit := range hits {
+		open(hit.Path, hit.Version)
+	}
+	s12SdkResult(ctx, t, "drop the phone's corpus cache", func(callback sdk.SidecarResultCallback) {
+		search.DropCache(sdkRepoId, callback)
+	})
+	ready()
+	check("kingfishers", "kingfishers", "", nil)
+	if stock != nil {
+		if witness == nil {
+			t.Fatal("the laptop did not retain the signed corpus witness")
+		}
+		stock.checkCorpus(ctx, t, world, phone, repoId, witness, contents[witness.Path], func() {
+			check("kingfishers", "kingfishers", "", nil)
+		})
+	}
+
+	// The laptop disables its index. After both paths are observed at the new
+	// head, explicitly naming the repo still matches their local filenames.
+	disabled, err := repo.IndexSettings(ctx, &sidecar.EvsIndexSettingsArgs{Action: sidecar.EvsIndexOff})
+	if err != nil || disabled == nil || len(disabled.Roots) != 1 || !disabled.Roots[0].Off || disabled.Roots[0].Version == 0 {
+		t.Fatalf("turn off the laptop's index: %v", err)
+	}
+	if err := ledger.SetIndexSettings(repoId, ref, &sidecartest.SearchIndexSettings{Off: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	for _, hit := range hits {
+		open(hit.Path, 0)
+	}
+	status := search.GetStatus(sdkRepoId)
+	if status == nil || status.IndexOn || status.Policy != sidecar.SearchPolicyOnDemand {
+		t.Fatalf("the phone did not observe the signed index setting: %+v", status)
+	}
+	check("kingfishers", "kingfishers", "", nil)
+	repoIds := sdk.NewIdList()
+	repoIds.Add(sdkRepoId)
+	check("kingfishers", "kingfishers", "", repoIds)
+}
+
+// A fresh read through the enrolled phone's EVS client witnesses the outage
+// while the SDK can still page the corpus already held in its search cache.
+func (self *userFind1StockRun) checkCorpus(ctx context.Context, t testing.TB, world *World, phone *sdk.Sidecar,
+	repoId sidecar.Id, signed *sidecar.EvsFileInfo, content string, checkCached func()) {
+	t.Helper()
+	client := phone.Core().EvsClient()
+	if client == nil {
+		t.Fatal("the phone has no enrolled EVS client for the corpus probe")
+	}
+	repo := client.Repo(repoId)
+	read := func() (*sidecar.EvsFileInfo, string, error) {
+		window, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		var body bytes.Buffer
+		info, err := repo.ReadVersion(window, &sidecar.EvsReadArgs{Path: signed.Path, Version: signed.Version, Fresh: true}, &body)
+		return info, body.String(), err
+	}
+	checkSigned := func() {
+		t.Helper()
+		info, body, err := read()
+		if err != nil || info == nil || info.Path != signed.Path || info.RefId != signed.RefId ||
+			info.Version != signed.Version || info.CommitVersion != signed.CommitVersion ||
+			info.PushId != signed.PushId || info.SignerSidecarId != signed.SignerSidecarId || body != content {
+			t.Fatalf("the phone did not verify the original signed corpus file %s: %v", signed.Path, err)
+		}
+	}
+	checkSigned()
+	if !self.chaos {
+		return
+	}
+	block := world.Block(WorldBlockEvs)
+	run := block.RunCount()
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop the corpus's hosted EVS block: %v", err)
+	}
+	info, body, err := read()
+	refusal, ok := sidecar.EvsErrorOf(err)
+	if info != nil || body != "" || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
+		t.Fatalf("the phone did not see a retryable EVS 503 with zero bytes: %v", err)
+	}
+	checkCached()
+	if _, available := block.Status(); available || block.RunCount() != run {
+		t.Fatal("EVS did not stay stopped through the read and cached search")
+	}
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the corpus's hosted EVS block: %v", err)
+	}
+	if block.RunCount() != run+1 {
+		t.Fatal("the hosted EVS block did not start exactly once")
+	}
+	checkSigned()
+	self.cuts++
+	t.Logf("FIND-1 paged the cached corpus during an EVS 503 and recovered the original signed file %s", signed.Path)
+}
+
+// Holds a page across a signed vault erasure, then opens a fresh search after
+// the phone's record reader observes the erased copy.
+func exerciseUserFindVault(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, phone *sdk.Sidecar,
+	writer *sidecar.EvsClient, noteCanary string, watch bool) {
+	t.Helper()
+	owner, member := network.Owner(), network.MemberId()
+	vault, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &member, Confirmed: true,
+	})
+	if err != nil {
+		t.Fatalf("create the member's encrypted vault: %v", err)
+	}
+	vaultId := vault.RepoId()
+	// The laptop created the vault after the phone's initial admission.
+	// Verify that configuration before checking its effect on the phone.
+	config := phone.Core().ConfigFollower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatalf("the phone did not learn the new vault's configuration: %v", err)
+	}
+	if config.State().Repo(vaultId) == nil {
+		t.Fatal("the phone did not verify the vault's creation")
+	}
+	if !watch {
+		awaitUserFindVaultLease(ctx, t, world, phone, vaultId)
+		t.Log("the phone's Record component leased the new vault before any view opened")
+	}
+	record, err := owner.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.BindMemberReplica(owner.Follower().Client(), writer); err != nil {
+		t.Fatal(err)
+	}
+	if err := record.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+	note := func(text string) *sidecar.RecordEntryRef {
+		t.Helper()
+		refs, err := record.Writer().Append(&sidecar.RecordDraft{
+			Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true,
+			Body: &protocol.CoordinationBody{Text: text},
+		})
+		if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
+			t.Fatalf("file the signed vault note: %v", err)
+		}
+		if err := record.Land(ctx, refs); err != nil {
+			t.Fatal(err)
+		}
+		return refs[0]
+	}
+	const query = "marshland"
+	targetText := "Marshland survey " + noteCanary
+	survivorText := "Marshland at the inlet"
+	target, survivor := note(targetText), note(survivorText)
+	replica, err := phone.Core().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := replica.Reader()
+	if watch {
+		// The SDK has no bound record view for these notes.
+		if err := reader.Sync(ctx, vaultId); err != nil {
+			t.Fatalf("open the vault on the phone: %v", err)
+		}
+	}
+	awaitPassiveVaultT3(t, ctx, "both vault notes in the phone's sealed replica", func(context.Context) (bool, error) {
+		_, complete := reader.Streams(vaultId)
+		entry, found := reader.Entry(vaultId, target.EntryId)
+		control, controlFound := reader.Entry(vaultId, survivor.EntryId)
+		return complete && found && controlFound && entry != nil && control != nil && entry.State == sidecar.RecordEntryLive &&
+			control.State == sidecar.RecordEntryLive && entry.Leaf == target.Leaf && control.Leaf == survivor.Leaf, nil
+	})
+	repoId, err := sdk.IdFromBytes(vaultId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := sdk.NewIdList()
+	repos.Add(repoId)
+	var awaitViewChange func(*sidecar.EvsErasure)
+	if watch {
+		await, closeView := watchUserFindVault(ctx, t, phone, repoId, vaultId)
+		defer closeView()
+		awaitViewChange = await
+		awaitUserFindVaultLease(ctx, t, world, phone, vaultId)
+	}
+	search := phone.GetSearch()
+	request := &sdk.SidecarSearchQuery{Text: query, RepoIds: repos, PageSize: 1, Remote: sdk.SidecarSearchRemoteOff}
+	whole := *request
+	whole.PageSize = 50
+	original, _, originalHandle := awaitUserFindVaultPage(ctx, t, search, &whole)
+	originalHandle.Cancel()
+	if !original.done || original.hits.Len() != 2 {
+		t.Fatalf("search found %d hits instead of the two signed notes", original.hits.Len())
+	}
+	titles := []string{original.hits.Get(0).Title, original.hits.Get(1).Title}
+	if !slices.Contains(titles, targetText) || !slices.Contains(titles, survivorText) {
+		t.Fatal("search returned different notes from those signed by the laptop")
+	}
+	first, pages, handle := awaitUserFindVaultPage(ctx, t, search, request)
+	defer handle.Cancel()
+	if first.done || first.hits.Len() != 1 {
+		t.Fatalf("the phone did not hold open the first vault page: %+v", first.progress)
+	}
+	erased, err := record.Eraser().Erase(ctx, &sidecar.RecordEraseArgs{
+		LogId: vaultId, EntryIds: []sidecar.Id{target.EntryId}, Reason: sidecar.RecordErasureReasonPerson, Confirmed: true,
+	})
+	if err != nil || erased == nil || erased.ErasureId == (sidecar.Id{}) || !slices.Equal(erased.Erased, []sidecar.Id{target.EntryId}) {
+		t.Fatalf("erase the target note from the laptop: %v", err)
+	}
+	marks, err := vault.ReadErasures(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := slices.IndexFunc(marks, func(mark *sidecar.EvsErasure) bool {
+		return mark != nil && mark.ErasureId == erased.ErasureId && !mark.Completion
+	})
+	if position < 0 {
+		t.Fatal("the completed action has no signed erasure in EVS")
+	}
+	if awaitViewChange != nil {
+		awaitViewChange(marks[position])
+		if err := reader.Sync(ctx, vaultId); err != nil {
+			t.Fatalf("refresh the open vault after its change: %v", err)
+		}
+	}
+	awaitPassiveVaultT3(t, ctx, "the signed erasure at the phone", func(context.Context) (bool, error) {
+		entry, found := reader.Entry(vaultId, target.EntryId)
+		_, complete := reader.Streams(vaultId)
+		if !complete || !found || entry == nil || entry.State != sidecar.RecordEntryErased {
+			return false, nil
+		}
+		if len(entry.Body) != 0 || len(entry.Salt) != 0 || len(entry.Sealed) != 0 || entry.Leaf != target.Leaf {
+			return false, errors.New("the erased note did not become a signed stub")
+		}
+		return true, nil
+	})
+	handle.More(1)
+	stale := awaitUserFindPage(ctx, t, pages, 1)
+	if !stale.done || stale.hits.Len() != 0 || stale.progress.Code != sdk.SidecarSearchCodeExpired {
+		t.Fatalf("paging after erasure returned %+v with %d hits", stale.progress, stale.hits.Len())
+	}
+	fresh, _, freshHandle := awaitUserFindVaultPage(ctx, t, search, &whole)
+	freshHandle.Cancel()
+	if !fresh.done || fresh.hits.Len() != 1 {
+		t.Fatalf("the reopened search did not retain only the other note (%d hits)", fresh.hits.Len())
+	}
+	survivingHit := fresh.hits.Get(0)
+	if survivingHit.Title != survivorText || survivingHit.RepoId == nil || survivingHit.RepoId.String() != repoId.String() {
+		t.Fatal("the reopened search returned a different note")
+	}
+}
+
+// A new search may race an in-flight passive refresh. Reopen only the starting
+// page in that case, leaving an acquired cursor for the erasure assertion.
+func awaitUserFindVaultPage(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, request *sdk.SidecarSearchQuery) (
+	userFindPage, <-chan userFindPage, *sdk.SidecarSearchHandle,
+) {
+	t.Helper()
+	var result userFindPage
+	var pages <-chan userFindPage
+	var handle *sdk.SidecarSearchHandle
+	awaitPassiveVaultT3(t, ctx, "a search page at the vault's current replica", func(waitCtx context.Context) (bool, error) {
+		pages, handle = startUserFindSearch(ctx, search, request)
+		result = awaitUserFindPage(waitCtx, t, pages, int(request.PageSize))
+		switch result.progress.Code {
+		case "":
+			return true, nil
+		case sdk.SidecarSearchCodeExpired:
+			handle.Cancel()
+			return false, nil
+		default:
+			handle.Cancel()
+			return false, fmt.Errorf("vault search returned %+v", result.progress)
+		}
+	})
+	return result, pages, handle
+}
+
+// Counts only a current whole-repo lease for the enrolled phone.
+func awaitUserFindVaultLease(ctx context.Context, t testing.TB, world *World, phone *sdk.Sidecar, vaultId sidecar.Id) {
+	t.Helper()
+	identity := phone.Core().Identity()
+	awaitPassiveVaultT3(t, ctx, "the phone's whole-vault lease", func(ctx context.Context) (bool, error) {
+		leases, err := evsservice.ReadLeases(ctx, world.T3().Host().Redis, vaultId)
+		return slices.ContainsFunc(leases, func(lease *evsservice.EvsLease) bool {
+			return lease.SidecarId == identity.SidecarId && lease.ClientId == identity.ClientId &&
+				lease.EveryRef && time.Now().Before(lease.ExpiresAt)
+		}), err
+	})
+}
+
+// Holds the SDK view open and waits for the committed erasure's signed change.
+func watchUserFindVault(ctx context.Context, t testing.TB, phone *sdk.Sidecar, repoId *sdk.Id, vaultId sidecar.Id) (func(*sidecar.EvsErasure), func()) {
+	t.Helper()
+	eraseRef := sidecar.EvsErasureRefId(vaultId)
+	changes := make(chan *sdk.SidecarRepoChange, 8)
+	// Keep the vault view open while searching. Its SDK listener leases the
+	// newly created vault and receives verified changes through the exchange.
+	lease := phone.GetEvs().AddRepoChangeListener(repoId, userFindVaultChangeListener(func(change *sdk.SidecarRepoChange) {
+		if change.RefId != nil && change.RefId.String() == eraseRef.String() {
+			select {
+			case changes <- change:
+			case <-ctx.Done():
+			}
+		}
+	}))
+	await := func(mark *sidecar.EvsErasure) {
+		t.Helper()
+		notified, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		for {
+			select {
+			case change := <-changes:
+				if change.Version != int64(mark.Version) {
+					continue
+				}
+				if change.Gap || change.PushId == nil || change.PushId.String() != mark.PushId.String() ||
+					change.SignerSidecarId == nil || change.SignerSidecarId.String() != mark.EraserSidecarId.String() {
+					t.Fatal("the SDK did not observe the laptop's signed erasure")
+				}
+				return
+			case <-notified.Done():
+				t.Fatalf("the phone did not hear the signed erasure: %v", notified.Err())
+			}
+		}
+	}
+	return await, lease.Close
+}
+
+// Observes changes to the vault while its view is open.
+type userFindVaultChangeListener func(*sdk.SidecarRepoChange)
+
+// Forwards the SDK's verified repo change to the open view.
+func (self userFindVaultChangeListener) RepoChanged(change *sdk.SidecarRepoChange) {
+	self(change)
+}
+
+// An SDK EVS read returns the exact path version the person opened.
+func userFindRead(ctx context.Context, t testing.TB, evs *sdk.SidecarEvs, repo *sdk.Id, path string, version int64) *sdk.SidecarBytes {
+	t.Helper()
+	type result struct {
+		file *sdk.SidecarBytes
+		err  error
+	}
+	answer := make(chan result, 1)
+	callback := userFindBytesCallback(func(file *sdk.SidecarBytes, err error) {
+		answer <- result{file: file, err: err}
+	})
+	if version > 0 {
+		evs.ReadVersion(repo, path, version, callback)
+	} else {
+		evs.ReadHead(repo, path, callback)
+	}
+	select {
+	case reply := <-answer:
+		if reply.err != nil || reply.file == nil {
+			t.Fatalf("read %s on the phone: %v", path, reply.err)
+		}
+		if !reply.file.Ok {
+			t.Fatalf("read %s on the phone: %s (%s)", path, reply.file.Message, reply.file.Code)
+		}
+		return reply.file
+	case <-ctx.Done():
+		t.Fatalf("read %s on the phone: %v", path, ctx.Err())
+		return nil
+	}
+}
+
+// Carries the app's one terminal EVS reply to the test.
+type userFindBytesCallback func(*sdk.SidecarBytes, error)
+
+// Forwards a terminal EVS callback to the awaiting read.
+func (self userFindBytesCallback) Result(file *sdk.SidecarBytes, err error) {
+	self(file, err)
+}
+
+// One presentation update: hits replace the previous update for this page.
+type userFindPage struct {
+	hits     *sdk.SidecarSearchHitList
+	progress *sdk.SidecarSearchProgress
+	done     bool
+}
+
+// Receives SDK search callbacks without keeping its delivery goroutine blocked at teardown.
+type userFindListener func(*sdk.SidecarSearchHitList, *sdk.SidecarSearchProgress, bool)
+
+// Forwards a presentation update to the reader's page stream.
+func (self userFindListener) SearchPage(hits *sdk.SidecarSearchHitList, progress *sdk.SidecarSearchProgress, done bool) {
+	self(hits, progress, done)
+}
+
+// Starts a phone search without requesting another page.
+func startUserFindSearch(ctx context.Context, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) (<-chan userFindPage, *sdk.SidecarSearchHandle) {
+	pages := make(chan userFindPage, 32)
+	handle := search.Search(query, userFindListener(func(hits *sdk.SidecarSearchHitList, progress *sdk.SidecarSearchProgress, done bool) {
+		select {
+		case pages <- userFindPage{hits: hits, progress: progress, done: done}:
+		case <-ctx.Done():
+		}
+	}))
+	return pages, handle
+}
+
+// A page is ready when it fills, waits for a user decision or reaches the end.
+func awaitUserFindPage(ctx context.Context, t testing.TB, pages <-chan userFindPage, pageSize int) userFindPage {
+	t.Helper()
+	for {
+		select {
+		case page := <-pages:
+			if page.progress == nil || page.hits == nil {
+				t.Fatal("the phone omitted the current search state")
+			}
+			if page.done || page.hits.Len() >= pageSize || page.progress.Waiting != "" {
+				return page
+			}
+		case <-ctx.Done():
+			t.Fatalf("wait for a search page: %v", ctx.Err())
+		}
+	}
+}
+
+// Reads each full page and checks that the app can reach its terminal state.
+func readUserFindResults(ctx context.Context, t testing.TB, search *sdk.SidecarSearch, query *sdk.SidecarSearchQuery) []*sdk.SidecarSearchHit {
+	t.Helper()
+	pageSize := int(query.PageSize)
+	if pageSize == 0 {
+		pageSize = 50
+	}
+	pages, handle := startUserFindSearch(ctx, search, query)
+	defer handle.Cancel()
+	var hits []*sdk.SidecarSearchHit
+	for {
+		page := awaitUserFindPage(ctx, t, pages, pageSize)
+		if page.progress.Code != "" || page.progress.Waiting != "" {
+			t.Fatalf("search did not complete: %+v", page.progress)
+		}
+		for index := 0; index < page.hits.Len(); index++ {
+			hit := page.hits.Get(index)
+			if hit == nil {
+				t.Fatal("the phone returned an empty hit")
+			}
+			hits = append(hits, hit)
+		}
+		if page.done {
+			return hits
+		}
+		handle.More(query.PageSize)
+	}
+}

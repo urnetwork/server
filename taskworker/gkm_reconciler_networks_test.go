@@ -23,7 +23,6 @@ package taskworker
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -571,10 +570,9 @@ func TestGkmReconcilerAfterARestartReadsAQuietNetwork(t *testing.T) {
 
 		// a forwarding Delegation of a member device, ended by its revocation
 		_, phone := admission.ConsentedMember("restart phone")
-		forwardingSeed := sha256.Sum256([]byte("restart forwarding key"))
 		forwarding := admission.Sign(phone, bridge.SignedType_SIGNED_DELEGATION, &protocol.Delegation{
 			Header:               admission.Header(),
-			Pubkey:               ed25519.NewKeyFromSeed(forwardingSeed[:]).Public().(ed25519.PublicKey),
+			Pubkey:               sidecartest.TestForwardingKey("restart forwarding key").PublicKey(),
 			ReaderXwingPublicKey: bytes.Repeat([]byte{0x5a}, 1216),
 			Forward:              &bridge.ForwardScope{ForwardSidecarId: phone.SidecarId.Bytes()},
 		})
@@ -624,7 +622,7 @@ func TestGkmReconcilerAfterARestartReadsAQuietNetwork(t *testing.T) {
 				t.Fatal(err)
 			}
 			signedBytes, err := proto.Marshal(&bridge.Signed{
-				Body: bodyBytes, SignerId: owner.SidecarId.Bytes(), Signature: make([]byte, ed25519.SignatureSize), Type: uint32(signedType),
+				Body: bodyBytes, SignerId: owner.SidecarId.Bytes(), Signature: make([]byte, bridge.SigningSignatureByteCount), Type: uint32(signedType),
 			})
 			if err != nil {
 				t.Fatal(err)

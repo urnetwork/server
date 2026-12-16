@@ -129,8 +129,8 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 		}
 		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
 	})
-	setComputeApiRead(t, &computeApiNetworkIsTeam, func(ctx context.Context, teamNetworkId server.Id) bool {
-		return team
+	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
+		return model.ComputeNetworkBilling{Team: team}
 	})
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	callerOf := func(byJwt *session.ByJwt, edit func(clientSession *session.ClientSession)) (*handler.ComputeApiCaller, *computeApiMountRefusal) {
@@ -294,17 +294,20 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			self.router.ServeHTTP(w, r)
 			return w
 		}
-		for _, authorization := range []string{self.root(), "Bearer " + self.apiKey} {
-			// routes no task has built yet: auto-renew's and the refund's are built (BAL-M12-11, BAL-M12-14)
-			for _, key := range []string{"GET /compute/balance", "GET /compute/charges", "GET /compute/statement", "POST /compute/terms"} {
-				method, path, _ := strings.Cut(key, " ")
-				body := ""
-				if method == http.MethodPost {
-					body = "{}"
-				}
-				w := serve(method, path, authorization, body)
-				if code, _, _ := testComputeApiRefusalOf(t, w); w.Code != http.StatusNotImplemented || code != handler.ComputeApiRefusalNotBuilt {
-					t.Errorf("%s with %.12s: %d %s", key, authorization, w.Code, w.Body.String())
+		for _, credential := range []struct{ name, authorization string }{
+			{name: "network sign-in", authorization: self.root()},
+			{name: "network API key", authorization: "Bearer " + self.apiKey},
+		} {
+			// Invalid input reaches validation only after the caller passes authorization.
+			for _, request := range []struct{ method, path, body string }{
+				{method: http.MethodGet, path: "/compute/balance?unexpected=1"},
+				{method: http.MethodGet, path: "/compute/charges?limit=0"},
+				{method: http.MethodGet, path: "/compute/statement"},
+				{method: http.MethodPost, path: "/compute/terms", body: "{}"},
+			} {
+				w := serve(request.method, request.path, credential.authorization, request.body)
+				if code, _, _ := testComputeApiRefusalOf(t, w); w.Code != http.StatusBadRequest || code != handler.ComputeApiRefusalBadRequest {
+					t.Errorf("%s %s with %s: %d %s", request.method, request.path, credential.name, w.Code, w.Body.String())
 				}
 			}
 		}

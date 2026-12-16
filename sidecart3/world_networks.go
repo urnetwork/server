@@ -64,8 +64,6 @@ package sidecart3
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -180,6 +178,8 @@ type T3WorldSettings struct {
 	// install none, so each refuses every GrantActivate as unbuilt while api, whose sequencer installs the check,
 	// takes it. Unread on real keys.
 	FollowerSpendCheck bool
+	// Whether each device's fixture follower verifies sealed bridge exposures with its own config repo keys.
+	FollowerBridgeBodyJudge bool
 }
 
 func DefaultT3WorldSettings() *T3WorldSettings {
@@ -571,25 +571,9 @@ func newT3WorldReportKeySource(cache *sidecar.AclGateCache, api *T3Api, clock si
 // a resource's tokens with (mcp's among them); and the verifier holding the svc- key, as a block's mounted jwks gives
 // one, which the world hands each host it builds (HostDeps.ServiceTokens' way), so no host reads the process's.
 func installT3WorldOauth(origin string) (*oauth.ServiceTokenVerifier, func(), error) {
-	signerKey := func(set oauth.SignerKeySet) (*oauth.SignerKey, error) {
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		return &oauth.SignerKey{Kid: set.KidPrefix() + thumbprint, Alg: "ES256", Set: set, PrivateKey: privateKey}, nil
-	}
-	key, err := signerKey(oauth.SignerKeySetService)
-	if err != nil {
-		return nil, nil, err
-	}
-	accessKey, err := signerKey(oauth.SignerKeySetMcp)
-	if err != nil {
-		return nil, nil, err
-	}
+	// the svc- set's pair signs service tokens and rev/ objects
+	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
+	accessKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)
 	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, accessKey)}
 	popAll := func() {
 		for index := len(pops) - 1; 0 <= index; index -= 1 {
@@ -1535,6 +1519,25 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 		followerSettings = t3WorldKeysFollowerSettings()
 	case self.Network.world.settings.FollowerSpendCheck:
 		followerSettings = t3WorldSpendFollowerSettings()
+	}
+	if self.Network.world.settings.FollowerBridgeBodyJudge {
+		if followerSettings == nil {
+			followerSettings = t3WorldSpendFollowerSettings()
+		}
+		gkm := self.Gkm
+		configRepoId := self.Network.configRepoId
+		keyTimeout := followerSettings.RepoKeyTimeout
+		followerSettings.ConfigClient.LogSettings.BridgeBodyJudge = &sidecar.BridgeBodyJudge{
+			RepoKeyAt: func(generation uint64) *sidecar.EvsRepoKey {
+				ctx, cancel := context.WithTimeout(self.Network.world.Context(), keyTimeout)
+				defer cancel()
+				key, err := gkm.RepoKey(ctx, configRepoId, generation)
+				if err != nil {
+					return nil
+				}
+				return key
+			},
+		}
 	}
 	follower, err := running.FollowConfig(&sidecar.SidecarConfigFollowerArgs{Heads: heads, Gkm: self.Gkm, Settings: followerSettings})
 	if err != nil {

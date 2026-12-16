@@ -148,6 +148,8 @@ func AddTeamGrantInTx(
 		GrantKindTeam,
 		string(NetworkTierTeam),
 	))
+	// paid again in its window: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 
 	lineRevenue, withheld := teamCreditLineRevenue(config)
 	if withheld == "" && !EscrowDrawOrderOpenForCredit() {

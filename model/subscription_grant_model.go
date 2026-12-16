@@ -160,6 +160,10 @@ func AddGrantTransferBalanceInTx(
 	// a failed insert aborts the caller's transaction, so it raises rather
 	// than leave the caller to commit a rollback
 	server.Raise(err)
+	if grantKind == GrantKindPro {
+		// paid again in its window: a downgrade's grace ends in this transaction
+		endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+	}
 	return
 }
 

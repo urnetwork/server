@@ -123,6 +123,26 @@ func DefaultHostSettings() *HostSettings {
 	}
 }
 
+// Apply the host's defaults to a copy of the projection settings. An explicit config log keeps its own policy.
+func socketHostGateSettings(settings *socketsservice.SocketGateSettings, log sidecar.Logger) *socketsservice.SocketGateSettings {
+	gateSettings := *settings
+	if gateSettings.Cache == nil {
+		return &gateSettings
+	}
+	cacheSettings := *gateSettings.Cache
+	if cacheSettings.Log == nil {
+		cacheSettings.Log = log
+	}
+	if cacheSettings.ConfigLog == nil {
+		// Verify GrantActivate's approval spend when replaying the authorization log.
+		cacheSettings.ConfigLog = sidecar.DefaultConfigLogSettings()
+		cacheSettings.ConfigLog.Log = cacheSettings.Log
+		cacheSettings.ConfigLog.AclSpendCheck = sidecar.NewSpendCheck(nil)
+	}
+	gateSettings.Cache = &cacheSettings
+	return &gateSettings
+}
+
 // The seams a test, or the change that lands a missing one, fills, and the credentials a block's main reads from
 // vault, which a test fills with its own. Each nil takes the block's own.
 type HostDeps struct {
@@ -277,13 +297,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	if store == nil {
 		store = model.NewSocketStore(host.ClockOrReal(), nil)
 	}
-	gateSettings := *settings.Sockets.Gate
-	if gateSettings.Cache != nil && gateSettings.Cache.Log == nil {
-		cacheSettings := *gateSettings.Cache
-		cacheSettings.Log = log
-		gateSettings.Cache = &cacheSettings
-	}
-	gate, err := socketsservice.NewSocketProjectionGate(hostCtx, host, deps.Source, &gateSettings)
+	gateSettings := socketHostGateSettings(settings.Sockets.Gate, log)
+	gate, err := socketsservice.NewSocketProjectionGate(hostCtx, host, deps.Source, gateSettings)
 	if err != nil {
 		return fail(err)
 	}
@@ -306,6 +321,8 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		if err == nil {
 			// a scope host's scope and consent are the projection's, read through the gate (TLS-M6-03)
 			tlsHooks.SetScopeConsent(gate)
+			// Community's tls_endpoints counts the live tls/ names of the engine's own store (D-TLS-16)
+			tlsHooks.SetLiveNames(store)
 			err = engine.RegisterNamespace(sidecar.SocketNamespaceTls, tlsHooks)
 		}
 		if err == nil {

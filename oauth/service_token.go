@@ -5,7 +5,7 @@ package oauth
 // offline. sockets is one of them since QD-1029, in place of QD-040's
 // Client-class tokens: it reads the caller's sidecar from ur_sidecar_id.
 //
-// A service token is an ES256 JWT under the svc- key set, never the mcp set, the
+// A service token is a PS256+ML-DSA-65 JWT (keys.go) under the svc- key set, never the mcp set, the
 // admin set or the ByJwt keys, so it is no credential anywhere else. It lives 15
 // minutes (owner decision 2), names one service audience and never the api's,
 // and carries §7.8's claims: scope (at most 64 repo: scopes), proj_v (the log
@@ -18,7 +18,6 @@ package oauth
 // oauth-jwks-svc.json (§19.4), and loads nothing of auth.yml.
 
 import (
-	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,9 +189,9 @@ func MintServiceToken(args *MintServiceTokenArgs) (string, time.Time, error) {
 	if err := validateServiceTokenClaims(claims); err != nil {
 		return "", time.Time{}, fmt.Errorf("service token: %w", err)
 	}
-	token := gojwt.NewWithClaims(gojwt.SigningMethodES256, claims)
+	token := gojwt.NewWithClaims(SigningMethodPair, claims)
 	token.Header["kid"] = signingKey.Kid
-	signed, err := token.SignedString(signingKey.PrivateKey)
+	signed, err := token.SignedString(signingKey)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -210,37 +209,39 @@ type PublicJwksDocument struct {
 // signs with them. Safe for concurrent use.
 type ServiceTokenVerifier struct {
 	issuer string
-	keys   map[string]*ecdsa.PublicKey
-	now    func() time.Time
+	// the pairs, which service tokens and rev/ objects are signed by
+	keys map[string]*SignerPublicKey
+	now  func() time.Time
 }
 
 // A verifier of document's keys. Each must be an svc- key whose kid is its
-// prefix and thumbprint; any other refuses the whole document, so a mistaken
-// mount verifies nothing rather than another set's tokens.
+// prefix and thumbprint, and a PS256+ML-DSA-65 pair; any other, an ES256 key
+// among them, refuses the whole document, so a mistaken mount verifies nothing
+// rather than another set's tokens.
 func NewServiceTokenVerifier(document *PublicJwksDocument) (*ServiceTokenVerifier, error) {
 	if document == nil || document.Issuer == "" || strings.HasSuffix(document.Issuer, "/") {
 		return nil, errors.New("the jwks names no issuer")
 	}
-	keys := map[string]*ecdsa.PublicKey{}
+	keys := map[string]*SignerPublicKey{}
 	for _, jwk := range document.Keys {
 		if SignerKeySetOfKid(jwk.Kid) != SignerKeySetService {
 			return nil, fmt.Errorf("jwk %s is not an svc- key", jwk.Kid)
 		}
-		if jwk.Alg != signerAlgEs256 {
-			return nil, fmt.Errorf("jwk %s is not ES256", jwk.Kid)
+		if jwk.Alg != SignerAlgPair {
+			return nil, fmt.Errorf("jwk %s is no %s pair", jwk.Kid, SignerAlgPair)
 		}
-		publicKey, err := jwk.PublicKey()
+		publicKey, err := jwk.PairPublicKey()
 		if err != nil {
 			return nil, err
 		}
-		thumbprint, err := SignerKid(publicKey)
+		thumbprint, err := SignerPairKid(publicKey.Rsa, publicKey.MlDsa)
 		if err != nil {
 			return nil, err
 		}
+		keys[jwk.Kid] = publicKey
 		if jwk.Kid != SignerKeySetService.KidPrefix()+thumbprint {
 			return nil, fmt.Errorf("jwk %s is not its key's thumbprint", jwk.Kid)
 		}
-		keys[jwk.Kid] = publicKey
 	}
 	if len(keys) == 0 {
 		return nil, errors.New("the jwks holds no key")
@@ -253,7 +254,7 @@ func NewServiceTokenVerifier(document *PublicJwksDocument) (*ServiceTokenVerifie
 }
 
 // The claims of token, a service token of this verifier's issuer for audience,
-// one of IsServiceTokenAudience's. Every registered claim is checked: alg ES256,
+// one of IsServiceTokenAudience's. Every registered claim is checked: alg PS256+ML-DSA-65,
 // an svc- kid this verifier holds, iss, exactly the one audience, exp and iat
 // present and the exp not passed. A failure wraps ErrInvalidServiceToken.
 func (self *ServiceTokenVerifier) Verify(token string, audience string) (*ServiceTokenClaims, error) {
@@ -276,7 +277,7 @@ func (self *ServiceTokenVerifier) Verify(token string, audience string) (*Servic
 		token,
 		claims,
 		keyFunc,
-		gojwt.WithValidMethods([]string{signerAlgEs256}),
+		gojwt.WithValidMethods([]string{SignerAlgPair}),
 		gojwt.WithIssuer(self.issuer),
 		gojwt.WithAudience(audience),
 		gojwt.WithExpirationRequired(),

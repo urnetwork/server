@@ -72,7 +72,7 @@ func newAgentsHarness(ctx context.Context, device *sidecart3.T3Device, workspace
 		return nil, err
 	}
 	skill := sidecar.NewAgentsHarnessSkill(&sidecar.AgentsHarnessSkillArgs{
-		Client: running.AgentsClient, Tools: tools, Harness: "ur-harness test",
+		Client: running.AgentsClient, Tools: tools, Harness: "ur test",
 	})
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Runs: runs, Version: sidecar.Version})
 	events := make(chan *sidecar.HarnessEvent, 1)

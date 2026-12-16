@@ -15,7 +15,6 @@ package model
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -72,7 +71,7 @@ func newTestTlsCustomWorld(t testing.TB, ctx context.Context) *testTlsCustomWorl
 		t.Fatal(err)
 	}
 	world.store = store
-	world.caKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	world.caKey, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,17 +99,14 @@ func newTestTlsCustomWorld(t testing.TB, ctx context.Context) *testTlsCustomWorl
 type testTlsCustomDevice struct {
 	sidecarId   server.Id
 	clientId    server.Id
-	identityKey ed25519.PrivateKey
+	identityKey *bridge.SigningSeamKey
 	tlsKey      *ecdsa.PrivateKey
 }
 
 func newTestTlsCustomDevice(t testing.TB) *testTlsCustomDevice {
 	t.Helper()
-	_, identityKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	identityKey := bridge.TestSigningKey(server.NewId().String())
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +121,7 @@ func (self *testTlsCustomWorld) caller(device *testTlsCustomDevice, admin bool) 
 		SidecarId:         device.sidecarId,
 		PublishGranted:    func(ownerLabel string) bool { return ownerLabel == "shop" },
 		Admin:             admin,
-		IdentityPublicKey: device.identityKey.Public().(ed25519.PublicKey),
+		IdentityPublicKey: device.identityKey.PublicKey(),
 	}
 }
 
@@ -149,7 +145,7 @@ func (self *testTlsCustomWorld) orderArgs(t testing.TB, device *testTlsCustomDev
 		return &bridge.Signed{
 			Body:      body,
 			SignerId:  device.sidecarId.Bytes(),
-			Signature: ed25519.Sign(device.identityKey, bridge.SignedBytes(purpose, signedType, body)),
+			Signature: device.identityKey.Sign(purpose, signedType, body),
 			Type:      uint32(signedType),
 		}, nil
 	}
@@ -303,7 +299,7 @@ func TestTlsCustomQueueOrderRefusesAndSupersedes(t *testing.T) {
 			t.Fatalf("the same CSR again: %+v, %v", again, err)
 		}
 		rotated := &testTlsCustomDevice{sidecarId: device.sidecarId, clientId: device.clientId, identityKey: device.identityKey}
-		rotated.tlsKey, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		rotated.tlsKey, _ = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		second, err := world.store.QueueOrder(ctx, world.caller(rotated, false), world.orderArgs(t, rotated, world.host), server.NewId(), time.Second)
 		if err != nil || second.CertId == first.CertId {
 			t.Fatalf("a new key: %+v, %v", second, err)

@@ -47,13 +47,10 @@
 // (checkHostAddress) and every device's compile to holding it (checkCompiledBlock). A share's aliases are host bits in
 // the accepting network's block, which is that network's own draw.
 //
-// The case keeps its World on FakeGkm (WorldSettings.FakeGkm), where a World runs real keys by default since
-// keys-late-delivery and gkm-repo-create-race landed: a filing seals its body under the config repo's key, which each
-// Sidecar holds through the follower's keys the case installs (itBridgeConfigKeys), since a follower installs them
-// itself only over a key client of forwarding setup's, which neither the World's FakeGkm client nor a real-keys
-// device's key client (sidecart3's t3WorldKeysGkm) is; and the config repo's group, which a real-keys bootstrap forms
-// at gkm, is formed at FakeGkm by the owner's key client (formConfigGroup). On real keys only the second would go, so
-// the case stays on FakeGkm, as it was built.
+// The case defaults to its original FakeGkm World, with configuration heads in memory. HostedConfig uses the World's
+// real GKM and EVS bootstrap, which forms the config group and pushes its first signed head. Only FakeGkm needs the
+// fixture to form that group. In either mode the bridge filing adapter exposes the follower's keys to each Sidecar
+// (itBridgeConfigKeys), since neither fixture key client exposes forwarding setup's key parts.
 //
 // Each filing's timeline records when it was begun, when it returned, the log position it landed at, and when every
 // device's bridge had adopted it (followed, compiled, published, serving). Safe for concurrent use once made.
@@ -88,6 +85,8 @@ import (
 type ItBridgeSettings struct {
 	// The World the network runs in; nil takes DefaultWorldSettings with no networks of its own.
 	World *WorldSettings
+	// The first network opts the shared World into its real GKM and hosted EVS configuration bootstrap.
+	HostedConfig bool
 	// Whether the network subscribes to Pro before its bridges start (World.VerifyNetwork), so it runs under §20.4's Pro
 	// column rather than the World's own tier, the Community column: a share's two networks need Pro's
 	// acl_network_shares, which Community leaves off (the sharing network's invite and network:* selector, the accepting
@@ -547,10 +546,8 @@ func NewItBridgeWorld(t testing.TB, settings *ItBridgeSettings) (result *ItBridg
 	if worldSettings == nil {
 		worldSettings = DefaultWorldSettings()
 	}
-	// the case forms its config repo's group at the World's FakeGkm and installs each follower's config keys in its
-	// Sidecar over that client (formConfigGroup, itBridgeConfigKeys), so its World runs FakeGkm, not the real keys a
-	// World runs by default
-	worldSettings.FakeGkm = true
+	// Only an explicit hosted case changes the existing bridge fixtures' FakeGkm default.
+	worldSettings.FakeGkm = !settings.HostedConfig
 	if worldSettings.T3 == nil {
 		worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	}
@@ -723,16 +720,15 @@ func (self *ItBridgeWorld) build(ctx context.Context) error {
 		}
 	}
 
-	if err := self.formConfigGroup(ctx); err != nil {
+	if err := self.awaitConfigKeys(ctx); err != nil {
 		return err
 	}
 	// the block the bootstrap drew into the first head (the file's header), which no admin sets here
 	if self.block, err = self.readBlock(ctx); err != nil {
 		return fmt.Errorf("%s's block: %w", settings.NetworkName, err)
 	}
-	// the config repo's keys in each Sidecar, which a filing seals its body under: a follower installs its own only
-	// over a key client with forwarding setup's key parts (bridge_setup_sources.go), which the World's FakeGkm client
-	// has none of, so the case installs the follower's as that would
+	// A filing seals its body under the follower's actual config key. Both fixture key clients need this adapter
+	// because neither exposes forwarding setup's key parts (bridge_setup_sources.go).
 	for _, device := range slices.Concat([]*itBridgeDevice{self.owner}, self.devices) {
 		remove := device.t3.Sidecar().InstallConfigKeys(&itBridgeConfigKeys{follower: device.t3.Follower()})
 		self.world.T3().OnClose(remove)
@@ -887,24 +883,24 @@ func (self *itBridgeConfigKeys) ConfigKeyAt(generation uint64) *sidecar.EvsRepoK
 	return self.follower.RepoKeyAt(generation)
 }
 
-// Forms the config repo's group at the World's FakeGkm through the owner's key client, as a real-keys bootstrap's KF1
-// forms it at gkm after base 1 (§7.9, QD-824), and waits until every device holds generation 1: the World's FakeGkm
-// bootstrap keeps the config heads in memory and forms no group, so no device holds the key a bridge body seals under
-// (§17.8's placement) until one does.
-func (self *ItBridgeWorld) formConfigGroup(ctx context.Context) error {
-	owner := self.owner.t3
-	state := owner.Follower().VerifiedState()
-	if state == nil {
-		return errors.New("the owner's follower holds no state")
-	}
-	configRepoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
-	if err != nil {
-		return fmt.Errorf("the genesis names no config repo: %w", err)
-	}
-	if _, err := owner.Gkm.CreateGroup(ctx, &sidecar.GkmCreateGroupArgs{
-		NetworkId: sidecar.Id(self.network.NetworkId), RepoId: configRepoId, Kind: protocol.RepoKind_REPO_KIND_CONFIG,
-	}); err != nil {
-		return fmt.Errorf("the config repo's group: %w", err)
+// Waits for generation 1 on every admitted device before filings. With real keys KF1 already formed the config group
+// during bootstrap. The memory-backed bootstrap leaves that step to the fixture.
+func (self *ItBridgeWorld) awaitConfigKeys(ctx context.Context) error {
+	if self.world.Settings().FakeGkm {
+		owner := self.owner.t3
+		state := owner.Follower().VerifiedState()
+		if state == nil {
+			return errors.New("the owner's follower holds no state")
+		}
+		configRepoId, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
+		if err != nil {
+			return fmt.Errorf("the genesis names no config repo: %w", err)
+		}
+		if _, err := owner.Gkm.CreateGroup(ctx, &sidecar.GkmCreateGroupArgs{
+			NetworkId: sidecar.Id(self.network.NetworkId), RepoId: configRepoId, Kind: protocol.RepoKind_REPO_KIND_CONFIG,
+		}); err != nil {
+			return fmt.Errorf("the config repo's group: %w", err)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, self.settings.AdoptTimeout)
 	defer cancel()
