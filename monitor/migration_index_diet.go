@@ -21,5 +21,9 @@ var indexDietMigrationContracts = migrationCatalogValue(func() []snMainnetMigrat
 			migrationIndexRemoved("transfer_contract", "transfer_contract_create_time")),
 		migrationCurrentSuffix(server.IndexDietMigrationVersion(server.IndexDietOpenPayerIndexDrop), "open payer contract index removed for the unresolved and dispute partial indexes",
 			migrationIndexRemoved("transfer_contract", "transfer_contract_open_payer_network_id_transfer_byte_count")),
+		// retires the v594 index artifact; Main's partitioned transfer_escrow
+		// lost it to the operator's drop (bringyourctl db drop-escrow-balance-index)
+		migrationCurrentSuffix(server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), "unread full escrow balance index removed for the unsettled partial index",
+			migrationIndexRemoved("transfer_escrow", "transfer_escrow_balance_contract")),
 	}
 })

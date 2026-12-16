@@ -277,7 +277,7 @@ var migrationArtifacts = migrationCatalogValue(func() []migrationArtifact {
 		{name: "competition_round.epoch_number", requiredVersion: 591, rowColumn: 4},
 		{name: "competition_job.api_image_digest", requiredVersion: 592, rowColumn: 5},
 		{name: "competition_candidate_review", requiredVersion: 593, rowColumn: 6},
-		{name: "transfer_escrow_balance_contract", requiredVersion: 594, rowColumn: 7},
+		{name: "transfer_escrow_balance_contract", requiredVersion: 594, removedVersion: server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), rowColumn: 7},
 		{name: "account_payment.contract_retention_cursor+pending", requiredVersion: 595, rowColumn: 8},
 		{name: "account_payment_contract_retention_pending", requiredVersion: 596, rowColumn: 9},
 		{name: "transfer_escrow_sweep_payment_contract", requiredVersion: 597, rowColumn: 10},
