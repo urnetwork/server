@@ -22,6 +22,7 @@ const (
 	IndexDietSweepPaymentIndexDrop
 	IndexDietCreateTimeIndexDrop
 	IndexDietOpenPayerIndexDrop
+	IndexDietEscrowBalanceIndexDrop
 )
 
 // The drop of transfer_contract_reap_pending_create_time.
@@ -54,21 +55,35 @@ var openPayerIndexDropMigration = newOnlineSqlMigration(
 	`DROP INDEX IF EXISTS transfer_contract_open_payer_network_id_transfer_byte_count`,
 )
 
+// The drop of transfer_escrow_balance_contract. On Main transfer_escrow is
+// partitioned, and PostgreSQL refuses DROP INDEX CONCURRENTLY on a partitioned
+// index, so the operator drops it with bringyourctl db
+// drop-escrow-balance-index (db_contract_parent_index_drop.go) before this
+// migration merges; here IF EXISTS finds nothing and the migration is a no-op.
+// A database whose transfer_escrow is still a plain table drops it
+// concurrently.
+var escrowBalanceIndexDropMigration = newOnlineSqlMigration(
+	`DROP INDEX CONCURRENTLY IF EXISTS transfer_escrow_balance_contract`,
+	`DROP INDEX IF EXISTS transfer_escrow_balance_contract`,
+)
+
 var indexDietMigrations = map[IndexDietMigration]*OnlineSqlMigration{
-	IndexDietReapPendingIndexDrop:  reapPendingIndexDropMigration,
-	IndexDietStreamIndexDrop:       streamIndexDropMigration,
-	IndexDietSweepPaymentIndexDrop: sweepPaymentIndexDropMigration,
-	IndexDietCreateTimeIndexDrop:   createTimeIndexDropMigration,
-	IndexDietOpenPayerIndexDrop:    openPayerIndexDropMigration,
+	IndexDietReapPendingIndexDrop:   reapPendingIndexDropMigration,
+	IndexDietStreamIndexDrop:        streamIndexDropMigration,
+	IndexDietSweepPaymentIndexDrop:  sweepPaymentIndexDropMigration,
+	IndexDietCreateTimeIndexDrop:    createTimeIndexDropMigration,
+	IndexDietOpenPayerIndexDrop:     openPayerIndexDropMigration,
+	IndexDietEscrowBalanceIndexDrop: escrowBalanceIndexDropMigration,
 }
 
 // The index each index diet migration drops.
 var indexDietDroppedIndexes = map[IndexDietMigration]string{
-	IndexDietReapPendingIndexDrop:  "transfer_contract_reap_pending_create_time",
-	IndexDietStreamIndexDrop:       "transfer_contract_stream_id",
-	IndexDietSweepPaymentIndexDrop: "transfer_escrow_sweep_payment_id",
-	IndexDietCreateTimeIndexDrop:   "transfer_contract_create_time",
-	IndexDietOpenPayerIndexDrop:    "transfer_contract_open_payer_network_id_transfer_byte_count",
+	IndexDietReapPendingIndexDrop:   "transfer_contract_reap_pending_create_time",
+	IndexDietStreamIndexDrop:        "transfer_contract_stream_id",
+	IndexDietSweepPaymentIndexDrop:  "transfer_escrow_sweep_payment_id",
+	IndexDietCreateTimeIndexDrop:    "transfer_contract_create_time",
+	IndexDietOpenPayerIndexDrop:     "transfer_contract_open_payer_network_id_transfer_byte_count",
+	IndexDietEscrowBalanceIndexDrop: TransferEscrowBalanceContractIndex,
 }
 
 // The version a database reaches once the migration has applied: its position

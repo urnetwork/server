@@ -936,12 +936,16 @@ func TestAccountPaymentContractRetentionMigration(t *testing.T) {
 	})
 }
 
-// Net-escrow reconciliation now reads fresh bounded balance pages instead of
-// one fleet-wide snapshot. This index is what keeps each page from rescanning
-// the complete transfer_escrow history.
+// Net-escrow reconciliation reads fresh bounded balance pages instead of one
+// fleet-wide snapshot. This index (v594) kept each page from rescanning the
+// complete transfer_escrow history until the partial unsettled covering index
+// (v601) took the pages over; the index diet then drops it
+// (IndexDietEscrowBalanceIndexDrop). Up to that drop the published history
+// keeps its shape.
 func TestNetEscrowReconcileBalanceIndex(t *testing.T) {
-	DefaultTestEnv().Run(t, func(t testing.TB) {
+	(&TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		ApplyDbMigrationsUpTo(ctx, IndexDietMigrationVersion(IndexDietEscrowBalanceIndexDrop)-1)
 		var indexDefinition string
 		MaintenanceDb(ctx, func(conn PgConn) {
 			result, err := conn.Query(ctx, `
