@@ -223,6 +223,10 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	if args.ExpireDays < 1 || maxExpireDays < args.ExpireDays {
 		return refuse(fmt.Sprintf("An invite lives 1 to %d days.", maxExpireDays))
 	}
+	memberId := byJwt.MemberId
+	if memberId == nil {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkInviteRefusedMessage)
+	}
 
 	secret := make([]byte, networkInviteSecretByteCount)
 	if _, err := rand.Read(secret); err != nil {
@@ -243,9 +247,25 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	var refusedErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
-		// the caller first, so a refused caller spends no admin token use
-		caller := GetNetworkMemberOfUserInTx(ctx, tx, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(RolePermissionMembers) {
+		// Hold the authenticated membership through the write so removal and
+		// role changes serialize with it.
+		result, err := tx.Query(ctx, `
+			SELECT role, reauth_deadline
+			FROM network_member
+			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
+			FOR SHARE
+		`, byJwt.NetworkId, byJwt.UserId, *memberId)
+		permitted := false
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				var role string
+				var reauthDeadline *time.Time
+				server.Raise(result.Scan(&role, &reauthDeadline))
+				permitted = NetworkMemberRole(role).Permits(RolePermissionMembers) &&
+					(reauthDeadline == nil || self.now().Before(*reauthDeadline))
+			}
+		})
+		if !permitted {
 			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkInviteRefusedMessage)
 			return
 		}

@@ -12,7 +12,11 @@ package taskworker
 //     at that cadence would write Postgres tens of thousands of times a day a shard for nothing; two workers' loops on
 //     one shard split its rows, which the booking claims FOR UPDATE SKIP LOCKED and books under each network's fence
 //     (BAL-M12-04), so no row is booked twice and no loop holds a transaction across another's;
-//   - compute_gamma_watch is one loop polling the chain's finalized head at its settings' interval;
+//   - compute_provider_balance (GAMMA-M12-10) is an hourly chain only where the process installed its run
+//     (work.ComputeJobDeps.ProviderBalanceRun) before registering; this process installs none yet, since taskworker
+//     holds no provider registry or adapters' credentials, so its name is bound and its chain does not start, and the
+//     retired compute_canary, compute_gamma_mint and compute_gamma_spend (CA-152) only acknowledge a run queued
+//     before they were retired;
 //   - compute_model_mirror is queued, once a file, by `sidecarctl compute models mirror`, and starts nothing here.
 //
 // A job no area has registered fails each run with errComputeJobNotBuilt, which waits on server/task's backoff (a
