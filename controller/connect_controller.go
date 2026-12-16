@@ -31,6 +31,12 @@ var errContractDestinationInactive = model.ErrContractDestinationInactive
 // inactive. One value, so the route rejection cache can match it exactly.
 var errContractDestinationInactiveAtWrite = fmt.Errorf("%w: %v", errContractDestinationInactive, model.ErrActiveClientNotFound)
 
+// A request that names its own client as the destination. A client never
+// contracts with itself: its sends to itself stay inside it (connect's
+// loopback), so a self-pair carries nothing, and one client cannot report as
+// both parties of a contract.
+var errContractSelfPair = errors.New("contract destination is the requesting client")
+
 type contractOriginFenceKey struct{}
 
 // Carries the update channel that the companion origin wait armed immediately
@@ -110,7 +116,7 @@ var contractRejectionCauses = []string{
 	"inactive_destination", "provide_mode_unavailable", "provide_secret_unavailable",
 	"insufficient_balance", "missing_companion_origin", "client_not_found",
 	"source_inactive", "canceled", "deadline", "reservation_window_expired",
-	"reservation_released", "other",
+	"reservation_released", "self_pair", "other",
 }
 
 var contractRejectionCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -260,6 +266,9 @@ func contractFailureClass(err error) string {
 	if errors.Is(err, errContractDestinationInactive) {
 		return "inactive_destination"
 	}
+	if errors.Is(err, errContractSelfPair) {
+		return "self_pair"
+	}
 	// A pending Redis reservation the creation transaction refused to
 	// publish (model.redisPendingReservation): its window closed before the
 	// request fence, or its own request released it first.
@@ -317,7 +326,13 @@ func contractRejectionFailureClass(err error) string {
 // reach here: the model raises them as panics, which fail the whole control
 // request, and a failed control request is what trips the client's
 // backend-degraded backoff.
+//
+// A self-pair is Invalid: the request itself is malformed, whatever the
+// route's or the account's state.
 func contractResultError(err error) protocol.ContractError {
+	if errors.Is(err, errContractSelfPair) {
+		return protocol.ContractError_Invalid
+	}
 	if errors.Is(err, model.ErrMissingCompanionOrigin) ||
 		errors.Is(err, errContractDestinationInactive) {
 		return protocol.ContractError_Reliability
@@ -951,6 +966,31 @@ func CreateContract(
 		)
 		contractRouteRejectionCounter.WithLabelValues(rejectionCause, "hit").Inc()
 		contractError := contractRequestResultError(err, createContract.Companion, rejection.Relationship.SourceLifecycle)
+		frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		timingResult = server.ContractCreationRejected
+		return []*protocol.Frame{frame}, nil
+	}
+
+	// A client never contracts with itself (errContractSelfPair). Without
+	// this refusal such a request created a contract whose source,
+	// destination and payer were one client and network, and which no close
+	// of that client could settle. It is refused as Invalid before its
+	// request id is claimed and before any read, so nothing is created,
+	// escrowed or recorded.
+	if destinationId == clientId {
+		rejectionCause = contractFailureClass(errContractSelfPair)
+		recordContractFailure(
+			clientId,
+			destinationId,
+			createContract.Companion,
+			model.ByteCount(createContract.TransferByteCount),
+			errContractSelfPair,
+		)
+		glog.V(2).Infof("[contract][reject]%s->%s self-pair (companion=%t)\n", clientId, destinationId, createContract.Companion)
+		contractError := contractResultError(errContractSelfPair)
 		frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
 		if err != nil {
 			return nil, err
