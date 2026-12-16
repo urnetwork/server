@@ -12,6 +12,7 @@ package nginx_test
 // can't hide a difference it wasn't written for.
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -196,13 +197,23 @@ var parityStaticFileFields = []string{
 	"header.Accept-Ranges",
 }
 
-// The always headers nginx adds to a service name's responses.
+// The always headers nginx adds to a service name's responses, with them the
+// group its TLS chose.
 var paritySecurityHeaderFields = []string{
 	"header.Strict-Transport-Security",
 	"header.X-Frame-Options",
 	"header.X-Content-Type-Options",
 	"header.X-Xss-Protection",
+	"header.Sidecar-Tls-Group",
 }
+
+// The classical groups nginx offers (ssl_ecdh_curve), as the harness records
+// a connection's group (tls.CurveID's names) and as Sidecar-Tls-Group names
+// it (nginx's $ssl_curve).
+var (
+	parityClassicalGroups     = []string{tls.X25519.String(), tls.CurveP256.String(), tls.CurveP384.String()}
+	parityClassicalGroupNames = []string{"X25519", "prime256v1", "secp384r1"}
+)
 
 // The accepted differences.
 var parityAcceptances = []*parityAcceptance{
@@ -498,6 +509,54 @@ var parityAcceptances = []*parityAcceptance{
 			// routed by Host: the one request reached an upstream as sent
 			request := check.sequenceRequest("0")
 			return request != nil && parityValue(check.front, "upstream.count") == "1" &&
+				parityValue(check.front, "upstream[0].host") == request.host &&
+				parityValue(check.front, "upstream[0].uri") == request.target
+		},
+	},
+	// proposed by lbalt-parity-image-run, from the first run on the lb image
+	// built from the received warp, and followed under the owner's standing
+	// acceptance (question lbalt-parity-image-run-tls12-parity)
+	{
+		id:     "tls12-group-choice",
+		source: "LBALT-IMPL §4 (lbalt-parity-image-run-tls12-parity): on TLS 1.2 Go's server takes the first of the client's groups it offers, where OpenSSL under ssl_prefer_server_ciphers takes nginx's first, X25519; a Go client lists P-384 first since Go 1.27 (tlsdemote256ecc); each side's Sidecar-Tls-Group names its own group",
+		match: func(check *parityCheck, difference *parityDifference) bool {
+			if !check.hasTag("tls12-group") || parityValue(check.nginx, "conn[0].tls.version") != "TLS 1.2" || parityValue(check.front, "conn[0].tls.version") != "TLS 1.2" {
+				return false
+			}
+			if _, field, ok := parityConnKey(difference.key); ok && field == "tls.group" {
+				return slices.Contains(parityClassicalGroups, difference.nginx) && slices.Contains(parityClassicalGroups, difference.front)
+			}
+			if _, field, ok := parityResponseKey(difference.key); ok && field == "header.Sidecar-Tls-Group" {
+				return slices.Contains(parityClassicalGroupNames, difference.nginx) && slices.Contains(parityClassicalGroupNames, difference.front)
+			}
+			return false
+		},
+	},
+	{
+		id:     "tls12-certificate-curve",
+		source: "LBALT-IMPL §4 (lbalt-parity-image-run-tls12-parity): a TLS 1.2 client whose groups leave out the ECDSA certificate's curve completes the handshake with a group it offered and is routed as sent, where OpenSSL refuses it with handshake_failure (RFC 8422 §5.3); crypto/tls checks the curve only when it picks among certificates",
+		match: func(check *parityCheck, difference *parityDifference) bool {
+			request := check.sequenceRequest("0")
+			if !check.hasTag("tls12-certificate-curve") || request == nil || request.maxTlsVersion != tls.VersionTLS12 || slices.Contains(request.curvePreferences, tls.CurveP256) ||
+				parityValue(check.nginx, "conn[0].tls.error") != "tls: handshake failure" || parityValue(check.front, "conn[0].tls.version") != "TLS 1.2" {
+				return false
+			}
+			offered := slices.ContainsFunc(request.curvePreferences, func(curveId tls.CurveID) bool {
+				return curveId.String() == parityValue(check.front, "conn[0].tls.group")
+			})
+			if !offered {
+				return false
+			}
+			_, _, isConn := parityConnKey(difference.key)
+			_, _, isResponse := parityResponseKey(difference.key)
+			if isConn || isResponse {
+				return true
+			}
+			if _, _, isUpstream := parityUpstreamKey(difference.key); !isUpstream && difference.key != "upstream.count" {
+				return false
+			}
+			// routed as sent: the one request reached an upstream
+			return parityValue(check.front, "upstream.count") == "1" &&
 				parityValue(check.front, "upstream[0].host") == request.host &&
 				parityValue(check.front, "upstream[0].uri") == request.target
 		},
