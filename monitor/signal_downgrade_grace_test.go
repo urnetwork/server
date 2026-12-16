@@ -566,7 +566,8 @@ func TestDowngradeGraceSignalStatementOnFakeClock(t *testing.T) {
 // then writes, for a lapse whose market never says why and for a chosen downgrade, each a network that keeps a hosted
 // log, a network_acl_head row, since the pass takes no other (§19.4). The pass reads the tier and the fall at the real
 // clock, so each fall is an hour before real now and both fake clocks move ahead of it. The deletion is refused, as
-// taskworker's deps refuse it until storage-grace-delete's job exists, so a grace stands past its end.
+// taskworker's deps refuse it until storage-grace-delete's job exists, so a grace stands past its end. A payment ends
+// the grace in its own transaction, so the watcher clears at once and the pass after it has nothing to clear.
 func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 	if !server.SidecarMg2Linked() {
 		t.Skip("network_quota_state is MG2's, which this binary does not link: run with -tags sidecar_pending")
@@ -673,10 +674,17 @@ func TestDowngradeGraceSignalFollowsThePass(t *testing.T) {
 		pass(end.Add(time.Hour), [6]int{0, 0, 0, 0, 0, 0})
 		check(end.Add(day - time.Second))
 		check(end.Add(day), downgradeGraceClassDeletionLate)
-		// the network pays: out of every row at once, and the pass then clears its grace
+		// the network pays: the payment's own transaction ends the grace (every writer of a Pro balance clears it at its
+		// commit, owner decision of 2026-12-08), so the network is out of every row at once and the pass then finds no
+		// grace to look at or clear
 		addProBalance(lapseId, server.NowUtc().Add(-time.Minute), end.Add(400*day))
+		if grace, err := model.GetNetworkDowngradeGrace(ctx, lapseId); err != nil || grace != nil {
+			t.Fatalf("the grace after the payment: %+v, %v", grace, err)
+		}
 		check(end.Add(day))
-		pass(end.Add(day), [6]int{0, 0, 0, 0, 0, 1})
+		if result, err := model.RunDowngradeGracePass(ctx, end.Add(day), nil, passSettings, deps); err != nil || result.LookedCount != 0 || result.ClearedCount != 0 {
+			t.Fatalf("the pass after the payment: %+v, %v, want no grace looked at or cleared", result, err)
+		}
 		check(end.Add(day))
 
 		// a chosen downgrade: the market's reason within the day sets the kind and the fall plus 30 days at the start,
