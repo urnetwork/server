@@ -67,8 +67,6 @@ type ComputeMonitorSettings struct {
 	AttestationFailureWindow time.Duration
 	// Settlement lag over 60 s.
 	SettlementLagMax time.Duration
-	// A provider balance under a day of its forecast.
-	ProviderBalanceMinDays float64
 	// The compute policy within 14 days of its not_after (§5.4).
 	PolicyExpiryWithin time.Duration
 	// The newest signed ticket within 7 days of its horizon (§5.4).
@@ -121,7 +119,6 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		AttestationFailureShare:      0.05,
 		AttestationFailureWindow:     10 * time.Minute,
 		SettlementLagMax:             60 * time.Second,
-		ProviderBalanceMinDays:       1,
 		PolicyExpiryWithin:           14 * 24 * time.Hour,
 		TicketHorizonWithin:          7 * 24 * time.Hour,
 		ReconcileGapShare:            0.01,
@@ -497,8 +494,10 @@ const (
 	computeMetricAutoRenew = "urnetwork_compute_auto_renew_total"
 	// promotion code redemptions by result and refusal code
 	computeMetricPromoRedemptions = "urnetwork_compute_promo_redemptions_total"
-	// a provider's balance in days of its forecast
+	// a provider's newest balance read in days of its forecast, and whether compute_provider_balance pages for it (1
+	// or 0), by provider (GAMMA-M12-10): the page is the check's decision, under its method's page line or unreadable
 	computeMetricProviderBalanceDays = "urnetwork_compute_provider_balance_days"
+	computeMetricProviderBalancePage = "urnetwork_compute_provider_balance_page"
 	// deposits, mints and spends, by kind
 	computeMetricGammaOps = "urnetwork_compute_gamma_ops_total"
 	// enclaves by state
@@ -543,7 +542,8 @@ const (
 var computeMetricNames = []string{
 	computeMetricAlarms, computeMetricProviderCalls, computeMetricCallSeconds, computeMetricAttestations,
 	computeMetricAttestationFailures, computeMetricHolds, computeMetricSettlementLag, computeMetricAccounts,
-	computeMetricAutoRenew, computeMetricPromoRedemptions, computeMetricProviderBalanceDays, computeMetricGammaOps,
+	computeMetricAutoRenew, computeMetricPromoRedemptions, computeMetricProviderBalanceDays, computeMetricProviderBalancePage,
+	computeMetricGammaOps,
 	computeMetricEnclaves, computeMetricDisputes, computeMetricDisputeNetworks, computeMetricSearchAuthorizations,
 	computeMetricSearchOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
 	computeMetricProjectionRebuildSeconds, computeMetricDirectAbsorbed, computeMetricSearchUnattributed,

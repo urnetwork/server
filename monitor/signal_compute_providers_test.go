@@ -50,8 +50,11 @@ func TestComputeProviderSharesPageAtTheirLines(t *testing.T) {
 		computeTestSample("compute-dispute-rate", "calls", 1000, map[string]string{"provider": "provider-b"}),
 		computeTestSample("compute-dispute-rate", "disputes", 6, map[string]string{"provider": "provider-b"}),
 		computeTestSample("compute-dispute-rate", "networks", 2, map[string]string{"provider": "provider-b"}),
-		computeTestSample("compute-provider-balance-low", "value", 0.9, map[string]string{"provider": "provider-a"}),
-		computeTestSample("compute-provider-balance-low", "value", 1.1, map[string]string{"provider": "provider-b"}),
+		computeTestSample("compute-provider-balance-low", "page", 1, map[string]string{"provider": "provider-a"}),
+		computeTestSample("compute-provider-balance-low", "days", 4.5, map[string]string{"provider": "provider-a"}),
+		computeTestSample("compute-provider-balance-low", "page", 0, map[string]string{"provider": "provider-b"}),
+		computeTestSample("compute-provider-balance-low", "days", 6, map[string]string{"provider": "provider-b"}),
+		computeTestSample("compute-provider-balance-low", "page", 1, map[string]string{"provider": "provider-c"}),
 	})
 	attestation := computeTestFindings(findings, "compute-attestation-failures")
 	disputes := computeTestFindings(findings, "compute-dispute-rate")
@@ -62,7 +65,9 @@ func TestComputeProviderSharesPageAtTheirLines(t *testing.T) {
 	if disputes["provider-a"].healthy || !disputes["provider-b"].healthy {
 		t.Errorf("disputes: %+v", disputes)
 	}
-	if balance["provider-a"].healthy || !balance["provider-b"].healthy {
+	// the check's decision pages: provider-a at 4.5 days, under a prepaid account's 5, and provider-c, which could not
+	// be read and so has no days; provider-b at 6 days does not
+	if balance["provider-a"].healthy || !balance["provider-b"].healthy || balance["provider-c"].healthy {
 		t.Errorf("balance: %+v", balance)
 	}
 }

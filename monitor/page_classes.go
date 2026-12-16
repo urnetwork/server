@@ -210,9 +210,9 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-provider-balance-low",
-		row:            "a compute provider balance under a day",
+		row:            "a compute provider balance under its page line, or unreadable",
 		firstMilestone: "M12",
-		action:         "the treasury's status and compute_gamma_mint's and compute_gamma_spend's last runs; the week's transfer early if the float is short",
+		action:         "sidecarctl compute payout status; gamma's top-up, or a prepaid account paid and recorded with sidecarctl compute payout record",
 	},
 	{
 		class:          "compute-gamma-unknown-spend",

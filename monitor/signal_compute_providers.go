@@ -6,7 +6,8 @@ package monitor
 //
 //   - compute-provider-failing: a provider failing every call for 5 minutes;
 //   - compute-attestation-failures: attestation failures above 5% of a provider's attestations for 10 minutes;
-//   - compute-provider-balance-low: a provider balance under a day of its forecast;
+//   - compute-provider-balance-low: compute_provider_balance's page (GAMMA-M12-10), a provider's balance under its
+//     method's page line of its forecast (gamma 3 days, a prepaid account 5, QD-1776) or unreadable after its tries;
 //   - compute-gamma-unknown-spend: compute_gamma_watch's alarm, a GammaSpent from our hotkeys no spend explains;
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
@@ -89,11 +90,28 @@ func computeProvidersFamily() *computeFamily {
 				symptom: "attestation failures pass 5% of a provider's attestations for 10 minutes",
 				action:  "find the failing check in the metric's reason; a provider's new image not yet in the policy is a sitting the same day; never widen a profile to pass it",
 			},
-			computeProviderGaugeRule("compute-provider-balance-low", computeMetricProviderBalanceDays,
-				func(settings *ComputeMonitorSettings) float64 { return settings.ProviderBalanceMinDays }, true,
-				"a provider's balance is under a day of its forecast",
-				"sidecarctl compute treasury status; compute_gamma_mint's and compute_gamma_spend's last runs; the week's transfer early if the float is short",
-			),
+			{
+				// the check's decision as it made it, its days beside it where a read gave them: the page line
+				// depends on the provider's method, which the check knows and the monitor does not
+				class:   "compute-provider-balance-low",
+				groupBy: "provider",
+				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
+					return map[string]string{
+						"page": computeGauge(environment, settings, computeMetricProviderBalancePage, "provider"),
+						"days": computeGaugeMin(environment, settings, computeMetricProviderBalanceDays, "provider"),
+					}
+				},
+				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
+					page, ok := values["page"]
+					observed := "page=" + strconv.FormatFloat(page, 'g', 6, 64) + " days=unknown"
+					if days, read := values["days"]; read {
+						observed = "page=" + strconv.FormatFloat(page, 'g', 6, 64) + " days=" + strconv.FormatFloat(days, 'f', 2, 64)
+					}
+					return ok && 1 <= page, observed, ok
+				},
+				symptom: "compute_provider_balance pages for a provider: its balance is under its method's page line of its forecast (gamma 3 days, a prepaid account 5), or it could not be read",
+				action:  "sidecarctl compute payout status for its days left; top a gamma provider up to 7 days with sidecarctl compute treasury topup, or pay a prepaid account up to 14 days by card, TAO or USDC and record it with sidecarctl compute payout record",
+			},
 			computeAlarmRule(
 				"compute-gamma-unknown-spend",
 				[]string{"gamma_unknown_spend"},
