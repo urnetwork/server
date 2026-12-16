@@ -70,6 +70,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the payout holds' extender ids", sql: stPayoutHoldExtenderSchemaSql, version: StPayoutHoldExtenderSchemaMigrationVersion},
 		{name: "an authorization code's refresh family", sql: oauthCodeRefreshFamilySchemaSql, version: OauthCodeRefreshFamilySchemaMigrationVersion},
 		{name: "the address a password reset code was sent to", sql: userAuthResetAddressSchemaSql, version: UserAuthResetAddressSchemaMigrationVersion},
+		{name: "the OpenVPN profiles a proxy's revoke revoked", sql: proxyClientOpenVpnProfileRevokeSchemaSql, version: ProxyClientOpenVpnProfileRevokeMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

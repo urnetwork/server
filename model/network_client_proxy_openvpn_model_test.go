@@ -511,9 +511,10 @@ func TestRevokeProxyOpenVpnProfiles(t *testing.T) {
 		if err != nil || revoked.Error != nil || len(revoked.RevokedProfileIds) != 1 || revoked.RevokedProfileIds[0] != second {
 			t.Fatalf("revoke all: %v %+v", err, revoked)
 		}
-		// idempotent
+		// idempotent, and a repeat answers as the revoke did
+		// (network_client_proxy_openvpn_revoke_repeat_test.go)
 		revoked, err = RevokeProxyOpenVpnProfiles(&ProxyOpenVpnRevokeArgs{ClientId: *created.ClientId}, userSession)
-		if err != nil || revoked.Error != nil || len(revoked.RevokedProfileIds) != 0 {
+		if err != nil || revoked.Error != nil || len(revoked.RevokedProfileIds) != 1 || revoked.RevokedProfileIds[0] != second {
 			t.Fatalf("revoke again: %v %+v", err, revoked)
 		}
 		proxyClients, _, err := GetProxyClientsSince(ctx, created.ProxyConfigResult.ProxyHost, created.ProxyConfigResult.Block, 0)

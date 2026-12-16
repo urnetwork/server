@@ -145,7 +145,8 @@ client (UDP or TCP, one external port per proxy block)
   `revoke_previous`, revoke the profile the first answer handed out. A repeat of the key
   gets the first answer, and while the record cannot be reached the call is refused with
   503 rather than run. A request without a key runs as before. Revoke takes no key: it is
-  idempotent by itself.
+  idempotent by itself, and a repeat answers as the revoke did, from the revoke's record
+  (section 6).
 - **The spec of record** is connect `api/bringyour.yml`:
   - the profile route, with its key parameters and the 400, 409, 422 and 503 answers
     (`connect/api/bringyour.yml:3741`);
@@ -323,6 +324,13 @@ and the issuer clears its copy of the key (`proxy/openvpn_profile.go:164`).
   revocation at their next delivery. A live session on the profile is told
   `AUTH_FAILED,this profile was revoked` and closed within seconds
   (`proxy/openvpn.go:488`). New connections get no answer.
+- **A repeated revoke** answers as the revoke did (owner, 2026-12-15). The revoke records
+  each profile it deletes in `proxy_client_openvpn_profile_revoke`, in its transaction,
+  with its change row. A revoke sent again after its answer was lost finds nothing left to
+  delete, names the same profiles from the record and writes nothing: with `profile_id`,
+  that profile if the proxy's revoke revoked it; without, the profiles of the proxy's last
+  revoke. An id that was never the proxy's is refused, as is a profile ended another way
+  (replaced, `revoke_previous`, expired), which is not recorded.
 - **A new profile** (`server/model/network_client_proxy_openvpn_model.go:535`) ends any
   profile replaced before it (`server/model/network_client_proxy_openvpn_model.go:637`).
   The profile used until now keeps working for 30 days
@@ -444,6 +452,14 @@ expires:
   - a revoked profile's row at once (`server/model/network_client_proxy_openvpn_model.go:742`);
   - every row with its proxy, through the cascade; the account deletion's table list names
     it (`server/model/network_deletion_cleanup.go:402`).
+
+**`proxy_client_openvpn_profile_revoke`** (`server/proxy_client_openvpn_profile_revoke_schema.go`,
+migration 1068) has one row per profile a revoke revoked: `profile_id`, `proxy_id`, the
+`change_id` of the revoke's change row, which orders the proxy's revokes and groups the
+profiles of one, and `revoke_time`. A repeated revoke reads it (section 4). The rows go with
+their proxy, through the cascade, and the account deletion's table list names it; a proxy
+gets at most 20 profiles a day, so it gains at most as many rows a day.
+
 - **Not kept:** no client address, no location, no traffic and no connection times. The
   client's private key and tls-crypt-v2 key are kept nowhere. A keyed new-profile request's
   answer, which holds them, is kept sealed for 5 minutes and then discarded (section 2).
@@ -574,6 +590,7 @@ goes at the sweep's next hourly run (section 6).
 | Issued transport, expiry of live sessions, and device attachment during handoff | `proxy/openvpn_lifecycle_test.go` |
 | The removal notice ends sessions, also after a resubscription | `server/proxy/openvpn_server_removed_test.go:52` |
 | Create, new, revoke, refusals, the plan default, the vault files | `server/model/network_client_proxy_openvpn_model_test.go:160`, `:269`, `:342`, `:408`, `:470`, `:652`, `:673` |
+| A revoke sent again answers as the revoke did, one profile or all, and writes nothing; another proxy's profile, live or revoked, and an id that never existed are refused | `server/model/network_client_proxy_openvpn_revoke_repeat_test.go` |
 | The sweep: a replaced profile goes at its `expire_time` and not before, its hosts read a change and no longer get it, a batch takes at most its limit, a current profile never goes, the deletes are counted; the task through the queue, rearming once; both workload profiles | `server/model/network_client_proxy_openvpn_model_test.go:539`, `server/taskworker/work/async_maintenance_correctness_test.go:147`, `server/taskworker/proxy_credential_sweep_registration_test.go:16` |
 | The routes: the network credential only, `no-store`, refusals, the spec and the idempotency entry | `server/api/openvpn_profile_route_db_test.go:20`, `server/api/route_authz_db_test.go`, `server/api/spec_conformance_test.go`, `server/api/route_idempotency_test.go:17` |
 | A profile rotation commits with its replayable download and survives an idempotency claim takeover | `server/api/openvpn_profile_route_db_test.go` |
