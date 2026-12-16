@@ -231,9 +231,10 @@ func contractLegacyExportUnusualSql(leaf string, parent string, more string) str
 }
 
 // The SN epochs, as the archive's floor counts them: recorded by the same rule
-// (providerUsageArchiveSnFloorSql; TestContractLegacyExportEpochsMatchTheArchiveFloor
-// holds the two together), each with its window's placed start. A deployment is
-// numbered, not named.
+// (providerUsageArchiveSnEpochRecordedSql, as providerUsageArchiveSnFloorSql
+// reads it; TestContractLegacyExportEpochsMatchTheArchiveFloor holds the two
+// together), each with its window's placed start. A deployment is numbered,
+// not named.
 var contractLegacyExportEpochsSql = fmt.Sprintf(`
 	SELECT
 		dense_rank() OVER (ORDER BY epoch.deployment_key) AS deployment,
@@ -241,31 +242,14 @@ var contractLegacyExportEpochsSql = fmt.Sprintf(`
 		epoch.start_block,
 		CASE
 			WHEN anchor.high_water_block IS NULL THEN ''
-			ELSE to_char(anchor.update_time - (anchor.high_water_block - epoch.start_block) * interval '%d seconds', 'YYYY-MM-DD"T"HH24:MI:SS.US')
+			ELSE to_char(anchor.update_time - (anchor.high_water_block - epoch.start_block) * interval '%[1]d seconds', 'YYYY-MM-DD"T"HH24:MI:SS.US')
 		END AS window_start,
 		epoch.epoch = (SELECT max(latest.epoch) FROM st_epoch AS latest WHERE latest.deployment_key = epoch.deployment_key) AS latest,
-		CASE
-			WHEN activation.first_epoch IS NULL OR epoch.epoch < activation.first_epoch THEN epoch.status = 'finalized'
-			ELSE EXISTS (
-					SELECT 1 FROM st_ledger_v2_root AS root
-					WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
-						AND root.status = 'finalized' AND root.recorded_time IS NOT NULL
-				)
-				AND NOT EXISTS (
-					SELECT 1 FROM st_ledger_v2_root AS root
-					WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
-						AND root.status = 'pending'
-				)
-				AND NOT EXISTS (
-					SELECT 1 FROM st_ledger_v2_epoch_rows AS epoch_rows
-					WHERE epoch_rows.deployment_key = epoch.deployment_key AND epoch_rows.no_id = activation.no_id AND epoch_rows.epoch = epoch.epoch
-						AND epoch_rows.rebuild_requested_by IS NOT NULL
-				)
-		END AS recorded
+		%[2]s AS recorded
 	FROM st_epoch AS epoch
 	LEFT JOIN st_chain_sync AS anchor ON anchor.deployment_key = epoch.deployment_key AND anchor.singleton_id = 1
 	LEFT JOIN st_ledger_v2_activation AS activation ON activation.deployment_key = epoch.deployment_key
-`, providerUsageArchiveSnBlockSeconds)
+`, providerUsageArchiveSnBlockSeconds, providerUsageArchiveSnEpochRecordedSql)
 
 // Epochs a v2 root or rows name that st_epoch does not hold: their windows
 // cannot be placed.
