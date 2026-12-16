@@ -8,7 +8,7 @@ package grafana
 // Writes send X-Disable-Provenance so the routing stays editable in the UI,
 // which is also the rollback path.
 //
-// Four pieces are managed:
+// Six pieces are managed:
 //   - the canonical child route for service=sim-latency warn and page alerts,
 //     through the existing native main receiver, never an unconfigured email
 //     transport; the support address identifies incident ownership;
@@ -37,6 +37,16 @@ package grafana
 //     window closed with no root. Warnings of those services stay on the
 //     default receiver. Without the url, the route and contact point are left
 //     as they are;
+//   - the validator page route (owner, 2026-12-16: "Validator pages @channel +
+//     email"), written with the settlement page route: a second child route,
+//     right after it, that sends every page of the SN25 validator services
+//     (sn-validator, sn-validator-api) to the same settlement page receiver,
+//     so they get the same channel mention, the same email and the same
+//     hourly repeat. One receiver keeps the page contacts in one place. On
+//     2026-12-15 SnRuntimeUpgradePending fired 95 minutes before runtime 506
+//     was enacted, and again before 507, into the root receiver beside every
+//     other alert, unmentioned; it reached no one who acts before either
+//     enactment. Warnings of those services stay on the default receiver;
 //   - the settlement page email (owner, 2026-12-14: "Slack @channel + email
 //     me"), when vault monitor.yml also carries alerts.settlement_page_email:
 //     an email integration beside the Slack one in the settlement page
@@ -115,8 +125,14 @@ const (
 	// (warp grafana/alerting/sn-epoch-steps.yml), the v2 commit window
 	// (st-ledger-v2.yml) and the v2 watcher (settlement-v2-watcher.yml).
 	SettlementPageAlertServices = "sn-settlement|sn-settlement-v2|sn-settlement-v2-watcher"
+	// The services whose pages the validator page route sends to the
+	// settlement page receiver: the SN25 validator and its api upload lane
+	// (warp grafana/alerting/sn-validator.yml, sn-validator-api.yml,
+	// sn-validator-authority.yml and sn-runtime-upgrade.yml).
+	ValidatorPageAlertServices = "sn-validator|sn-validator-api"
 	// A page is sent 30 seconds after it fires, each epoch's step on its own,
-	// and again every hour while it fires.
+	// and again every hour while it fires. Validator pages use the same
+	// timing, one group per alert name.
 	settlementPageGroupWait      = "30s"
 	settlementPageGroupInterval  = "5m"
 	settlementPageRepeatInterval = "1h"
@@ -164,9 +180,9 @@ type grafanaContactPoint struct {
 type AlertRoutingSettings struct {
 	SlackWebhookUrl      string
 	WatchdogHeartbeatUrl string
-	// One or more addresses, separated by ";", that settlement pages also
-	// email. Private: only vault monitor.yml alerts.settlement_page_email sets
-	// it, and the package has no default.
+	// One or more addresses, separated by ";", that settlement and validator
+	// pages also email. Private: only vault monitor.yml
+	// alerts.settlement_page_email sets it, and the package has no default.
 	SettlementPageEmail string
 }
 
@@ -181,7 +197,8 @@ type AlertRoutingResult struct {
 	SlackConfigured                bool
 	// the Watchdog route and its heartbeat contact point were written
 	WatchdogConfigured bool
-	// the settlement page route and its contact point were written
+	// the settlement and validator page routes and their contact point were
+	// written
 	SettlementPageConfigured bool
 	// the settlement page email integration was written beside the Slack one,
 	// and to how many addresses
@@ -204,9 +221,9 @@ type AlertTestResult struct {
 // vault monitor.yml document: alerts.slack_webhook_url, the key the monitor's
 // Slack notifier also reads (monitor/config.go), the Watchdog's
 // alerts.watchdog_heartbeat_url, the external check's ping url, and
-// alerts.settlement_page_email, the addresses settlement pages also email. A
-// decode failure names only line numbers, because YAML errors can quote
-// document values.
+// alerts.settlement_page_email, the addresses settlement and validator pages
+// also email. A decode failure names only line numbers, because YAML errors
+// can quote document values.
 func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, error) {
 	var document struct {
 		Alerts struct {
@@ -243,12 +260,13 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 // With a heartbeat url, its webhook contact point is written (always, like
 // Slack's) and the Watchdog route goes first in the tree, replacing any
 // top-level route to the heartbeat's receiver. With a Slack webhook, the
-// settlement page contact point is written the same way, and its route goes
-// first, or second after the Watchdog's, replacing any top-level route to its
-// receiver. With the settlement page email as well, its email integration is
-// written beside the Slack one in that contact point, and Grafana's email
-// transport is read and reported; without it, settlement pages reach Slack
-// only, and an email integration written earlier is left as it is.
+// settlement page contact point is written the same way, and its two routes,
+// the settlement pages' and the validator pages', go first, or second and
+// third after the Watchdog's, replacing any top-level route to its receiver.
+// With the settlement page email as well, its email integration is written
+// beside the Slack one in that contact point, and Grafana's email transport
+// is read and reported; without it, settlement and validator pages reach
+// Slack only, and an email integration written earlier is left as it is.
 func ReconcileAlertRouting(
 	ctx context.Context,
 	grafanaUrl string,
@@ -340,7 +358,7 @@ func ReconcileAlertRouting(
 	if slackWebhookUrl != "" {
 		// competitionPolicy always leaves a routes list
 		routes, _ := policy["routes"].([]any)
-		policy["routes"] = withSettlementPageRoute(routes)
+		policy["routes"] = withPageRoutes(routes)
 	}
 	if watchdogHeartbeatUrl != "" {
 		// competitionPolicy always leaves a routes list
@@ -796,22 +814,37 @@ func (self *grafanaProvisioningClient) emailTransport(ctx context.Context) strin
 	}
 }
 
-// The routes with the settlement page route first, in place of every
-// top-level route to its receiver. First, so no manual route takes a
-// settlement page; withWatchdogRoute then puts the Watchdog's before it. Its
-// matchers exclude sim-latency, so it never shadows the competition route.
-func withSettlementPageRoute(routes []any) []any {
-	planned := []any{map[string]any{
-		"receiver": SettlementPageAlertContactName,
-		"object_matchers": [][]string{
-			{"service", "=~", SettlementPageAlertServices},
-			{"severity", "=", "page"},
+// The routes with the page routes first, the settlement page route and then
+// the validator page route, in place of every top-level route to their
+// receiver. First, so no manual route takes a settlement or validator page;
+// withWatchdogRoute then puts the Watchdog's before them. Their matchers
+// exclude sim-latency, so they never shadow the competition route, and their
+// services are disjoint, so their order between them does not matter.
+func withPageRoutes(routes []any) []any {
+	planned := []any{
+		map[string]any{
+			"receiver": SettlementPageAlertContactName,
+			"object_matchers": [][]string{
+				{"service", "=~", SettlementPageAlertServices},
+				{"severity", "=", "page"},
+			},
+			"group_by":        []string{"alertname", "epoch", "step"},
+			"group_wait":      settlementPageGroupWait,
+			"group_interval":  settlementPageGroupInterval,
+			"repeat_interval": settlementPageRepeatInterval,
 		},
-		"group_by":        []string{"alertname", "epoch", "step"},
-		"group_wait":      settlementPageGroupWait,
-		"group_interval":  settlementPageGroupInterval,
-		"repeat_interval": settlementPageRepeatInterval,
-	}}
+		map[string]any{
+			"receiver": SettlementPageAlertContactName,
+			"object_matchers": [][]string{
+				{"service", "=~", ValidatorPageAlertServices},
+				{"severity", "=", "page"},
+			},
+			"group_by":        []string{"alertname"},
+			"group_wait":      settlementPageGroupWait,
+			"group_interval":  settlementPageGroupInterval,
+			"repeat_interval": settlementPageRepeatInterval,
+		},
+	}
 	for _, value := range routes {
 		if route, ok := value.(map[string]any); ok && route["receiver"] == SettlementPageAlertContactName {
 			continue

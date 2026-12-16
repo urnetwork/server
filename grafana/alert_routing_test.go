@@ -465,7 +465,7 @@ func TestAlertRoutingRoutesUnmatchedAlertsToSlack(t *testing.T) {
 	group, _ := json.Marshal(storedPolicy["group_by"])
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(group) != `["grafana_folder","alertname"]` ||
-		string(routes) != `[`+settlementPageRouteJson+`,{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		string(routes) != `[`+settlementPageRouteJson+`,`+validatorPageRouteJson+`,{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
 		t.Fatalf("policy = %#v", storedPolicy)
 	}
 
@@ -982,7 +982,7 @@ func TestAlertRoutingPagesSettlementWithAChannelMention(t *testing.T) {
 	_, storedPolicy, _ := fake.snapshot()
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(routes) != `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},`+
-		settlementPageRouteJson+`,`+
+		settlementPageRouteJson+`,`+validatorPageRouteJson+`,`+
 		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},`+
 		`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
 		t.Fatalf("routes = %s", routes)
