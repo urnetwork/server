@@ -4,9 +4,10 @@
 // T3's Nets, so every statement a host's Sidecar signs goes through server's real sequencer over the local stack's
 // MinIO (config_log.go). The registered cases run under every rule their rows take; the named clauses run fixed.
 //
-// Each schedule adds real Sidecars, which enroll through sidecartest's fake api until sidecart3 hosts server's
-// enrollment (TEST-M1-08), so on T3's Nets each fails on the platform fakes until then, as every row with sidecars
-// does (Q-TEST-1). The log's half runs today without the stack in server/api/fs98_db_test.go.
+// Each schedule adds real Sidecars, which on T3's Nets enroll through server's api and run on server's exchange by the
+// Net's sidecar tier (sidecar_tier.go), and post what they sign through api's route to the network's log, server's
+// sequencer (config_log.go). The log's half runs without the stack in server/api/fs98_db_test.go too. These need the
+// log's tables, as the tier's world does: -tags 'sidecar_testhooks sidecar_pending sidecar_localstack'.
 
 package sidecart3
 
