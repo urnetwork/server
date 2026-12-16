@@ -67,7 +67,7 @@ func newTestComputeStoreEnv(t testing.TB) *testComputeStoreEnv {
 
 // The test catalog's cheapest verified cpu-1, an hour: $0.006, Cathedral's sealed-1x2 at $0.005 with the 1.20 markup,
 // so the mail enclave's 730-hour month is $4.38 (§48.5).
-const testComputeCpu1HourNanoUsd = 6_000_000
+const testComputeCpu1HourNanoUsd int64 = 6_000_000
 
 // The test catalog's price of an enclave shape, standing in for the catalog's read until tier-month-reserve-shapes
 // prices cpu-1: the hour's price for cpu-1, no verified seller for any other shape.
