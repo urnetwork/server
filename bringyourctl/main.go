@@ -53,6 +53,7 @@ Usage:
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
+    bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
@@ -568,6 +569,8 @@ func main() {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
 			dbReindexIndex(opts)
+		} else if dropEscrowBalanceIndex, _ := opts.Bool("drop-escrow-balance-index"); dropEscrowBalanceIndex {
+			dbDropEscrowBalanceIndex(opts)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
 		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
@@ -1228,6 +1231,58 @@ func dbReindexIndex(opts docopt.Opts) {
 	if result != nil {
 		fmt.Printf("index %s table %s bytes_before %d bytes_after %d compact_estimate %d heap %d rebuilt %t elapsed %s\n",
 			result.IndexName, result.TableName, result.BytesBefore, result.BytesAfter, result.CompactBytes, result.HeapBytes, result.Rebuilt, result.Elapsed.Round(time.Second))
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// The drop's settings and dry run from the command line, over
+// server.DefaultContractParentIndexDropSettings.
+func dropEscrowBalanceIndexOptions(opts docopt.Opts) (settings *server.ContractParentIndexDropSettings, dryRun bool, err error) {
+	settings = server.DefaultContractParentIndexDropSettings()
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
+// dbDropEscrowBalanceIndex drops transfer_escrow_balance_contract, the full
+// (balance_id, contract_id) index of transfer_escrow that no reader uses
+// (server.DropTransferEscrowBalanceContractIndex). A partitioned index drops
+// only as a whole, under ACCESS EXCLUSIVE on transfer_escrow and every
+// partition: each try is admitted first (no autovacuum or long transaction
+// holds the table), waits at most --lock-wait for the locks, and prints the
+// time the table's traffic queued behind it. Run it in a quiet minute, outside
+// an epoch close and the nightly, with the owner's go. --dry-run prints the
+// leaves, their bytes and whether a try would be admitted now.
+func dbDropEscrowBalanceIndex(opts docopt.Opts) {
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	report, err := server.DropTransferEscrowBalanceContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, leaf := range report.Leaves {
+			fmt.Printf("leaf %s of %s bytes %d\n", leaf.Index, leaf.Partition, leaf.Bytes)
+		}
+		fmt.Printf("index %s existed %t partitioned %t leaves %d bytes %d dropped %t attempts %d hold %s\n",
+			report.Index, report.Existed, report.Partitioned, len(report.Leaves), report.Bytes, report.Dropped, report.Attempts, report.Hold)
 	}
 	if err != nil {
 		panic(err)

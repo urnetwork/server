@@ -451,6 +451,37 @@ rows would be a fraction of that size.
 Do this per query with plans, either before partitioning or after. It
 reduces write amplification right away.
 
+### Dropping an index after the cutover (2026-12-16)
+
+A partitioned index lives on every partition. PostgreSQL drops none of its
+leaves alone, detaches none, builds it on every partition created or
+attached later, and refuses DROP INDEX CONCURRENTLY on it. So no partition
+template leaves an index off the new days while the parent keeps it, and
+the old days cannot shed it one by one: the only drop is a plain DROP INDEX
+of the parent index, under ACCESS EXCLUSIVE on the parent and every
+partition, in one transaction.
+
+That drop is an operator step, never a migration the nightly runs
+(`db_contract_parent_index_drop.go`). Each try is admitted the way the
+cutover's swap is (no autovacuum, prepared or long transaction on the table
+or a leaf), waits at most its lock bound for every lock, and logs the time
+the table's traffic queued behind it. The commit removes every leaf's files
+and scans shared buffers once for their pages; on Main that hold is the part
+no timeout bounds. The migration that records a drop merges only after the
+physical drop, so the nightly's migrate finds nothing left to drop.
+
+First case: `transfer_escrow_balance_contract`, the full
+`(balance_id, contract_id)` index of `transfer_escrow` (11 to 16 GB a day,
+written by every escrow insert and every settle, since a settle is never a
+HOT update). Every reader by balance reads unsettled escrows through
+`transfer_escrow_unsettled_balance_contract`, and readers by contract use the
+primary key; the last reader of every escrow of a balance (the balance move's
+use count) now counts unsettled ones. `bringyourctl db
+drop-escrow-balance-index [--dry-run]` drops it;
+`TestTransferEscrowIndexesAllUsed` pins that every remaining index is read by
+an insert, settle or reconcile plan and that no reader by balance reads a
+day's leaf in full.
+
 ## Order of work
 
 1. **Decide** the retention horizon R and the granularity (weekly
