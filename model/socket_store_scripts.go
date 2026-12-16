@@ -13,7 +13,7 @@ package model
 // Records, all strings a script splits by hand, so that no number passes through cjson:
 //
 //	m:<L>  listen_id;protocol;version;weight;max_streams;flags;alpns;app_mode;name;token;sealed;claim;
-//	       certified;acme;store_genesis;stated;sidecar;pv;sv
+//	       certified;acme;store_genesis;stated;ticket_key;sidecar;pv;sv
 //	       ids, protocol, ALPN ids (comma separated), app mode, name and token in hex, sealed and claim
 //	       in base64; flags 1 exclusive, 2 affinity, 4 serving, 8 draining; certified the custom hosts and
 //	       aliases ValidateListen kept certified for a tls/ listener and acme the names it holds a
@@ -23,7 +23,10 @@ package model
 //	       (DESIGN-DETAILS 13.2.3); store_genesis evs/store's SHA-256 of its store's Signed Genesis in
 //	       hex, empty for every other name (§9.8, D-SOCK-17); stated the expiry a tls/ registration
 //	       states, Unix milliseconds in decimal, empty for none and for every other name, which a
-//	       Community ticket's grant end reads (D-TLS-16; QD-1576). An m written before stated has
+//	       Community ticket's grant end reads (D-TLS-16; QD-1576); ticket_key the lease's MAC key in hex,
+//	       32 random bytes the engine drew, kept by every put of the same listen_id while the lease lives,
+//	       which a Find MACs the listener's tickets under (§9.6; owner decision 821, D-SOCK-23). An m
+//	       written before ticket_key has nineteen fields and holds no key, one written before stated has
 //	       eighteen fields, one written before store_genesis seventeen, one written before 17.2.10 has no
 //	       certified or acme field (fifteen), and one of the first twelve fields alone, written before
 //	       positions were kept, reads as "", 0 and 0.
@@ -92,8 +95,9 @@ local function parse_m(s)
   local acme = {}
   local genesis = ""
   local stated = ""
+  local key = ""
   local lease_field = 13
-  if #f == 14 or #f == 17 or #f == 18 or #f == 19 then
+  if #f == 14 or #f == 17 or #f == 18 or #f == 19 or #f == 20 then
     if f[13] ~= "" then
       certified = split(f[13], ",")
     end
@@ -111,6 +115,11 @@ local function parse_m(s)
       genesis = f[15]
       stated = f[16]
       lease_field = 17
+    elseif #f == 20 then
+      genesis = f[15]
+      stated = f[16]
+      key = f[17]
+      lease_field = 18
     end
   end
   return {
@@ -128,6 +137,7 @@ local function parse_m(s)
     acme = acme,
     genesis = genesis,
     stated = stated,
+    key = key,
     sidecar = f[lease_field] or "",
     pv = f[lease_field + 1] or "0",
     sv = f[lease_field + 2] or "0"
@@ -242,19 +252,20 @@ end
 // One group's put or del, a page's step or a removal (§9.5; DESIGN-DETAILS 13.2.3).
 //
 // KEYS: group, ix. put's ARGV: "put", now_ms, listener, lease_ms, m's fields up to acme, inflight,
-// protocol, exclusive ("1" or "0"), sidecar, sv, pv, store_genesis (hex, "" for none), stated (decimal, "" for none).
-// del's ARGV: "del", now_ms, listener, cause, sv ("" for the lease's own, as a removal no page carries passes), pv, the
-// tombstone's ttl_ms.
+// protocol, exclusive ("1" or "0"), sidecar, sv, pv, store_genesis (hex, "" for none), stated (decimal, "" for none),
+// ticket_key (hex, the engine's fresh draw, "" for none). del's ARGV: "del", now_ms, listener, cause, sv ("" for the
+// lease's own, as a removal no page carries passes), pv, the tombstone's ttl_ms.
 //
 // put returns {status, first_listener, remaining, max_lease_ms, position, cause}: "fenced" with the
 // tombstone's position and cause when one stands at a newer position or set; "stale" with the lease's
 // position when a newer page of the client wrote it; "taken"; or "ok" with the lease's position before
-// the write, "0" for none. A put that writes keeps the higher position and clears the tombstone. del
-// returns {status, last_listener, remaining, max_lease_ms, position}: "absent", "kept" with the lease's
-// position when a newer page or position wrote it, or "removed", leaving a tombstone merged with any
-// there by the higher of each number and the longer life. A heartbeat of a live listener whose protocol
-// and exclusive flag stand skips the taken check, since each later joiner was checked against it, so a
-// heartbeat costs no scan.
+// the write, "0" for none, and then the ticket_key the lease holds: the live lease's own when it is of the
+// same listen_id and holds one, else the page's fresh one (D-SOCK-23). A put that writes keeps the higher
+// position and clears the tombstone. del returns {status, last_listener, remaining, max_lease_ms, position}:
+// "absent", "kept" with the lease's position when a newer page or position wrote it, or "removed", leaving a
+// tombstone merged with any there by the higher of each number and the longer life. A heartbeat of a live
+// listener whose protocol and exclusive flag stand skips the taken check, since each later joiner was checked
+// against it, so a heartbeat costs no scan.
 const socketStoreGroupLua = socketStoreLuaPrelude + `
 local group = KEYS[1]
 local ix = KEYS[2]
@@ -318,6 +329,7 @@ local sv = ARGV[10]
 local pv = ARGV[11]
 local genesis = ARGV[12] or ""
 local stated = ARGV[13] or ""
+local fresh_key = ARGV[14] or ""
 
 local tombstone = live_tombstone(group, listener, now)
 if tombstone and (version_less(pv, tombstone.pv) or version_less(sv, tombstone.sv)) then
@@ -363,11 +375,16 @@ local written_pv = pv
 if m then
   written_pv = version_max(pv, m.pv)
 end
+-- the live lease of the same listen keeps its ticket_key; a new listen, or a lease not live, takes the fresh one
+local key = fresh_key
+if m and m.key ~= "" and m.listen == split(record, ";")[1] then
+  key = m.key
+end
 local first = 0
 if redis.call("ZCARD", ix) == 0 then
   first = 1
 end
-redis.call("HSET", group, "m:" .. listener, record .. ";" .. genesis .. ";" .. stated .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
+redis.call("HSET", group, "m:" .. listener, record .. ";" .. genesis .. ";" .. stated .. ";" .. key .. ";" .. sidecar .. ";" .. written_pv .. ";" .. sv, "r:" .. listener, inflight .. ";" .. int(now))
 redis.call("HPEXPIRE", group, lease, "FIELDS", 2, "m:" .. listener, "r:" .. listener)
 redis.call("HDEL", group, "x:" .. listener)
 redis.call("ZADD", ix, now + lease, listener)
@@ -376,7 +393,7 @@ if not self_score then
   redis.call("HINCRBY", group, "v", 1)
 end
 redis.call("HPEXPIRE", group, lease, "FIELDS", 1, "v")
-return {"ok", int(first), int(redis.call("ZCARD", ix)), int(now + lease), prior, "0"}
+return {"ok", int(first), int(redis.call("ZCARD", ix)), int(now + lease), prior, "0", key}
 `
 
 // One Find (§9.6's step 4, §9.8): trim, apply the failed-ticket reports, filter or sample, pick, and add
@@ -848,6 +865,26 @@ end
 return reply
 `
 
+// The named listeners' live leases, for LeaseTicketKeys (§9.6, D-SOCK-23). KEYS: group, ix. ARGV: now_ms, then
+// listeners. Returns each listener's m while its lease in ix is live, "" where it is not or there is no m, one
+// per listener in order. Writes nothing.
+const socketStoreLeaseKeysLua = socketStoreLuaPrelude + `
+local group = KEYS[1]
+local ix = KEYS[2]
+local now = tonumber(ARGV[1])
+local reply = {}
+for index = 2, #ARGV do
+  local listener = ARGV[index]
+  local score = redis.call("ZSCORE", ix, listener)
+  local m = false
+  if score and now < tonumber(score) then
+    m = redis.call("HGET", group, "m:" .. listener)
+  end
+  reply[#reply + 1] = m or ""
+end
+return reply
+`
+
 // One page of a group's live leases, for ListListenerPage (§9.6's listeners list, D-SOCK-22). KEYS: group,
 // ix. ARGV: now_ms, scan cursor, after (the last listener an earlier page of this batch gave, "" for none),
 // count. One HSCAN of the group's m: fields, count at most a call, keeps each listener whose lease in ix is
@@ -1100,6 +1137,7 @@ var socketStoreScriptSources = map[string]string{
 	"group":       socketStoreGroupLua,
 	"pick":        socketStorePickLua,
 	"read":        socketStoreReadLua,
+	"lease_keys":  socketStoreLeaseKeysLua,
 	"listeners":   socketStoreListenersLua,
 	"set_begin":   socketStoreSetBeginLua,
 	"set_commit":  socketStoreSetCommitLua,

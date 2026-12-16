@@ -17,6 +17,7 @@ package tlsedgehost
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -299,6 +300,9 @@ type t3ChargeSockets struct {
 	registration     atomic.Pointer[sidecar.SocketRegistration]
 }
 
+// The ticket_key every lease of the fixture's service holds, which its tickets are MACed under (D-SOCK-23).
+var t3ChargeLeaseKey = bytes.Repeat([]byte{0x4c}, sidecar.SocketTicketKeyByteCount)
+
 func (self *t3ChargeSockets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	const keyId = "fixture"
 	w.Header().Set("Content-Type", "application/json")
@@ -310,9 +314,11 @@ func (self *t3ChargeSockets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		statuses := make([]sidecar.SocketRegistrationStatus, len(page.Registrations))
+		leaseTicketKeys := make([][]byte, len(page.Registrations))
 		for index, registration := range page.Registrations {
 			self.registration.Store(registration)
 			statuses[index] = sidecar.SocketRegistrationStatusOk
+			leaseTicketKeys[index] = t3ChargeLeaseKey
 		}
 		json.NewEncoder(w).Encode(&sidecar.SocketRegistrationsResult{
 			Statuses: statuses, SetVersion: page.SetVersion, ServerTimeMillis: uint64(self.now.UnixMilli()),
@@ -320,6 +326,7 @@ func (self *t3ChargeSockets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			TicketKeys: []*sidecar.SocketTicketKey{{
 				KeyId: keyId, PublicKey: self.ticketKey.Public().(ed25519.PublicKey), ExpireTimeMillis: uint64(self.now.Add(time.Hour).UnixMilli()),
 			}},
+			LeaseTicketKeys: leaseTicketKeys,
 		})
 	case "/socket/find":
 		var find sidecar.SocketFindArgs
@@ -329,7 +336,7 @@ func (self *t3ChargeSockets) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		signed, err := sidecar.SignSocketTicket(keyId, self.ticketKey, &protocol.SocketTicket{
+		signed, err := sidecar.IssueSocketTicket(keyId, self.ticketKey, t3ChargeLeaseKey, &protocol.SocketTicket{
 			TicketId: sidecar.NewId().Bytes(), NetworkId: self.networkId.Bytes(), Name: registration.Name,
 			ListenerClientId: self.listenerClientId.Bytes(), ListenId: registration.ListenId.Bytes(),
 			DialerClientId: find.ClientIds[len(find.ClientIds)-1].Bytes(), DialerNetworkId: self.edgeNetworkId.Bytes(),
