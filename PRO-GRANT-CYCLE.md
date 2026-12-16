@@ -34,6 +34,7 @@ A network's cycles form one chain, whichever markets pay for them.
   | Gamma | the monthly or yearly term start/end |
   | Solana, Monero, Zcash, TAO, Bitcoin, ETH | the paid term |
   | manual (bringyourctl) | the year |
+  | compute tier (`compute_tier`) | the tier's billing or renewal period, from whichever store or Stripe sold it |
 
   x402 writes the column too, but an x402 month is not a cycle's period. Each
   x402 purchase's own Pro balance carries the full amount for its month, as
@@ -66,6 +67,32 @@ A network's cycles form one chain, whichever markets pay for them.
   is already on keeps the chain, so a second market never splits a cycle.
   Cycles that ended without a grant (the sweep was down) are stepped over,
   never granted late: the cycle granted always contains now.
+- **Compute tiers.** Every compute tier, Compute Mini, Compute Pro and
+  Compute Ultra, includes Pro (DESIGN-COMPUTE §48.6, D-TIER-2, D-TIER-18;
+  entry 23 of sidecar's DESIGN-SECOND-PASS.md until its fold). Each paid
+  period of a tier, whether the App Store, Google Play or Stripe sold it,
+  writes a supporter `subscription_renewal` row of market `compute_tier`
+  (`model.SubscriptionMarketComputeTier`): its `transaction_id` the
+  period's own id (the App Store's transaction id, Play's order id,
+  Stripe's invoice id), its `purchase_token` the subscription's (the
+  original transaction id, the purchase token, the Stripe subscription),
+  its `paid_end_time` the period's end and its `end_time` that plus a day
+  of grace; a zero-byte Pro marker with the same window; and the cycle
+  grant in the same transaction (`controller/compute_tier_pro.go`). The
+  row is written once by its transaction id, so a store's report and its
+  notification of one period, or a replayed webhook, grant Pro once. So the
+  chain reads a tier as one more market: a Pro subscription in another
+  store renews there beside it, a gamma or crypto Pro term runs to its end,
+  and neither splits a cycle. In the stores the tiers sit in Pro's own
+  subscription group above Pro, so taking one is an upgrade the store
+  prorates; on Stripe the tier's checkout cancels the network's Pro
+  subscriptions with Stripe's proration once it completes. A refund,
+  revocation or voided order of a tier's period ends that period's Pro
+  through `EndReconciledEntitlementForTransactions`, as Pro's own do. The
+  period records Pro's monthly price, $5, as its revenue for the subsidy
+  pool (a reading; the rest of the tier's price is the compute ledger's).
+  Pro grants no compute credits: none of Pro's products is of compute's
+  `compute.*` family.
 - **Trials.** The monthly task granted every network with an active
   supporter renewal, trials included (a trial on the 1st got the full
   10 TiB). So a trial is a paid period like any other (owner 2026-11-08:

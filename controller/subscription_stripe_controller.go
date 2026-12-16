@@ -345,9 +345,11 @@ func StripeWebhook(
 	glog.Infof("Stripe webhook hit: %s", stripeWebhook.Id)
 
 	// compute's own purchases, told apart by the metadata compute's checkout
-	// writes, go to compute's branch and never to a Pro handler, so a compute
-	// event grants no Pro and Pro's events credit no compute
-	// (compute_stripe_webhook.go)
+	// writes, go to compute's branch and never to a Pro handler, so Pro's
+	// events credit no compute. A compute tier's paid invoice grants its
+	// period's Pro there, through Pro's cycle chain with market compute_tier
+	// (compute_stripe_renew.go, compute_tier_pro.go; DESIGN-COMPUTE §48.6),
+	// never through Pro's own handlers (compute_stripe_webhook.go)
 	if handled, result, err := ComputeStripeWebhook(stripeWebhook, clientSession); handled {
 		return result, err
 	}
