@@ -278,7 +278,8 @@ func TestComputePartitionsMadeAheadInUtc(t *testing.T) {
 
 // A charge partition whose day ended 90 days ago drops, with its charges' lot draws and the kept operation rows that
 // name its charges: an adjustment's and a search's by their own charges, a refund's by the charge it returns. A
-// partition inside the 90 days, its draws and its kept rows stay.
+// partition inside the 90 days, its draws and its kept rows stay. While a kept row naming its charges still waits for
+// its projection drop, the partition waits too.
 func TestComputeChargesDroppedAtNinetyDaysWithTheirRefundRows(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -299,12 +300,13 @@ func TestComputeChargesDroppedAtNinetyDaysWithTheirRefundRows(t *testing.T) {
 			t3.mustExec(`INSERT INTO compute_charge_lot (charge_id, draw_index, lot_id, amount_nano_usd) VALUES ($1, 0, $2, 1000)`, chargeId, server.NewId())
 			return chargeId
 		}
+		// a booked row kept once its projection drop is acknowledged, as the booking's drop leaves it
 		keptRow := func(opKey server.Id, kind model.ComputeChargeKind, subjectRef server.Id, amount int64, start time.Time) {
 			outcome := `{"units":{},"amount_nano_usd":` + strconv.FormatInt(amount, 10) +
 				`,"cost_nano_usd":0,"absorbed_nano_usd":0,"end_time":"2026-01-02T00:00:00Z","settle_time":"2026-01-02T00:00:00Z"}`
 			t3.mustExec(`INSERT INTO compute_op (op_key, network_id, shard, state, kind, subject_ref, sidecar_id, provider,
-					hold_nano_usd, reserve_nano_usd, start_time, outcome)
-				VALUES ($1, $2, 0, $3, $4, $5, $6, 1, 0, 0, $7, $8::jsonb)`,
+					hold_nano_usd, reserve_nano_usd, start_time, outcome, projection_dropped)
+				VALUES ($1, $2, 0, $3, $4, $5, $6, 1, 0, 0, $7, $8::jsonb, true)`,
 				opKey, networkId, int16(model.ComputeOpStateApplied), int16(kind), subjectRef, server.NewId(), start, outcome)
 		}
 		oldCall := charge(model.ComputeChargeKindInference, old.Add(time.Hour))
@@ -317,6 +319,19 @@ func TestComputeChargesDroppedAtNinetyDaysWithTheirRefundRows(t *testing.T) {
 		keptRow(oldAdjustment, model.ComputeChargeKindAdjustment, server.NewId(), 1000, old.Add(2*time.Hour))
 		keptRow(oldSearch, model.ComputeChargeKindWebSearch, server.NewId(), 1000, old.Add(3*time.Hour))
 		keptRow(recentAdjustment, model.ComputeChargeKindAdjustment, server.NewId(), 1000, recent.Add(time.Hour))
+
+		// the refund's projection drop not yet acknowledged: the old partition waits with everything in it
+		t3.mustExec(`UPDATE compute_op SET projection_dropped = NULL WHERE op_key = $1`, refundKey)
+		if waiting := rollup.pass(nil); len(waiting.Dropped) != 0 {
+			t.Fatalf("dropped before the refund's projection drop: %+v", waiting.Dropped)
+		}
+		if t3.queryInt(`SELECT count(*) FROM pg_class WHERE relname = $1`, model.ComputeChargePartitionName(old)) != 1 ||
+			t3.queryInt(`SELECT count(*) FROM compute_op WHERE op_key = ANY($1::uuid[])`,
+				[]string{refundKey.String(), oldAdjustment.String(), oldSearch.String()}) != 3 ||
+			t3.queryInt(`SELECT count(*) FROM compute_charge_lot WHERE charge_id = $1`, oldCall) != 1 {
+			t.Fatal("a waiting partition lost its charges, kept rows or draws")
+		}
+		t3.mustExec(`UPDATE compute_op SET projection_dropped = true WHERE op_key = $1`, refundKey)
 
 		result := rollup.pass(nil)
 		if len(result.Dropped) != 1 || !result.Dropped[0].Day.Equal(old) || result.Dropped[0].OpRowCount != 3 || result.Dropped[0].DrawCount != 3 {
