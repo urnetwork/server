@@ -68,13 +68,13 @@
       "id": 2,
       "type": "stat",
       "title": "views",
-      "description": "Requests for rendered pages only. Paths are normalized and query strings are discarded before export.",
+      "description": "Requests for rendered pages only. Paths are normalized and query strings are discarded before export. The mmm service logs ur.io's views and the web service ur.xyz's, so every view panel reads both.",
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 1},
       "datasource": {"type": "loki", "uid": "warp-loki"},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -87,7 +87,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"search\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"search\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -100,7 +100,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"ai\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"ai\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -126,7 +126,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "custom": {"drawStyle": "line", "lineInterpolation": "linear", "lineWidth": 1, "fillOpacity": 12, "showPoints": "never", "stacking": {"mode": "none", "group": "A"}}}, "overrides": []},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "max"]}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"refId": "A", "expr": "topk(30, sum by (path, region) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [1h])))", "legendFormat": "{{path}} · {{region}}", "range": true, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(30, sum by (path, region) (count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [1h])))", "legendFormat": "{{path}} · {{region}}", "range": true, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -138,7 +138,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (path) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{path}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (path) (count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{path}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -150,7 +150,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (region) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{region}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (region) (count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{region}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -163,7 +163,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (source, engine) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{source}} · {{engine}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (source, engine) (count_over_time({env=\"$env\",service=~\"web|mmm\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{source}} · {{engine}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
