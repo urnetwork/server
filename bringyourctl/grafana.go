@@ -5,8 +5,8 @@ package main
 // Slack webhook from vault monitor.yml alerts.slack_webhook_url, the webhook
 // the monitor's notifier posts to, and the optional Watchdog heartbeat,
 // alerts.watchdog_heartbeat_url. Both are credentials: no command prints them.
-// The optional alerts.settlement_page_email, the addresses settlement pages
-// also email, is private: no command prints it either.
+// The optional alerts.settlement_page_email, the addresses settlement and
+// validator pages also email, is private: no command prints it either.
 
 import (
 	"context"
@@ -150,7 +150,7 @@ func grafanaReconcileAlerting(ctx context.Context, out io.Writer, grafanaUrl str
 		fmt.Fprintf(out, "Watchdog heartbeat left as it is: vault monitor.yml alerts.watchdog_heartbeat_url is empty.\n")
 	}
 	if result.SettlementPageConfigured {
-		fmt.Fprintf(out, "Pages of %s go to %s, Slack with a channel mention, repeated every hour while they fire.\n", grafana.SettlementPageAlertServices, grafana.SettlementPageAlertContactName)
+		fmt.Fprintf(out, "Pages of %s and of %s go to %s, Slack with a channel mention, repeated every hour while they fire.\n", grafana.SettlementPageAlertServices, grafana.ValidatorPageAlertServices, grafana.SettlementPageAlertContactName)
 		if result.SettlementPageEmailConfigured {
 			fmt.Fprintf(out, "They also email the %d address(es) of vault monitor.yml alerts.settlement_page_email, through the same contact point and hourly repeat.\n", result.SettlementPageEmailAddresses)
 			switch result.EmailTransport {

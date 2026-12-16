@@ -51,10 +51,11 @@ func notSettlementPageLabels() []map[string]string {
 	}
 }
 
-// The routes the reconcile leaves on slackRootPolicy with the heartbeat: one
-// settlement page route for both integrations, with its hourly repeat.
+// The routes the reconcile leaves on slackRootPolicy with the heartbeat: the
+// settlement and validator page routes to both integrations, with their
+// hourly repeat.
 const settlementPageRoutesJson = `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},` +
-	settlementPageRouteJson + `,` +
+	settlementPageRouteJson + `,` + validatorPageRouteJson + `,` +
 	`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},` +
 	`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]`
 
