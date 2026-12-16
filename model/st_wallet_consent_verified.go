@@ -222,10 +222,10 @@ func addStVerifiedWalletConsents(ctx context.Context, scopeHash [32]byte, kind s
 			rows = append(rows, row{owner: head.ownerBytes(kind), consent: consent})
 		}
 	}
-	// a read-only process, such as a settlement v2 shadow close, stores no
-	// verified head: the next epoch selection that is not read only verifies
-	// and stores it
-	if len(rows) == 0 || server.PgReadOnly() {
+	// a read-only process or context, such as a settlement v2 shadow close,
+	// stores no verified head: the next epoch selection that is not read only
+	// verifies and stores it
+	if len(rows) == 0 || server.PgReadOnlyIntent(ctx) {
 		return
 	}
 	server.Tx(ctx, func(tx server.PgTx) {

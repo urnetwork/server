@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -193,7 +194,16 @@ func stLedgerV2Alert(cfg *StConfig, name string, subject string, format string, 
 // once per process (stLedgerV2MissedCommitWindows): from the epoch step's
 // conclusion, or from a sync turn when no step concluded the epoch.
 func stLedgerV2AlertMissedCommit(cfg *StConfig, epoch uint64, deadline uint64) {
-	if stLedgerV2Alert(cfg, StLedgerV2AlertMissedCommitWindow, fmt.Sprintf("epoch %d", epoch), "no root committed by block %d", deadline) {
+	stLedgerV2AlertMissedCommitAs(cfg, epoch, deadline, "")
+}
+
+// As stLedgerV2AlertMissedCommit, with why the epoch has no root, when known.
+func stLedgerV2AlertMissedCommitAs(cfg *StConfig, epoch uint64, deadline uint64, why string) {
+	message := fmt.Sprintf("no root committed by block %d", deadline)
+	if why != "" {
+		message += ": " + why
+	}
+	if stLedgerV2Alert(cfg, StLedgerV2AlertMissedCommitWindow, fmt.Sprintf("epoch %d", epoch), "%s", message) {
 		stLedgerV2MissedCommitWindows.Inc()
 	}
 }
@@ -367,13 +377,40 @@ func stV1EpochAdmission(ctx context.Context, cfg *StConfig, epoch uint64) error 
 
 // The latest terminal status of a v2 step's publish rows for an epoch, or "".
 func stLedgerV2Outcome(ctx context.Context, deploymentKey model.StDeploymentKey, epoch uint64, kind string) string {
-	status := ""
+	if concluded := stLedgerV2Concluded(ctx, deploymentKey, epoch, kind); concluded != nil {
+		return concluded.Status
+	}
+	return ""
+}
+
+// The latest publish row of a v2 step for an epoch that concludes it
+// (confirmed, skipped or missed), or nil.
+func stLedgerV2Concluded(ctx context.Context, deploymentKey model.StDeploymentKey, epoch uint64, kind string) *model.StPublish {
+	var concluded *model.StPublish
 	for _, publish := range model.GetStPublishes(ctx, deploymentKey, epoch) {
 		if publish.Kind == kind && (publish.Status == model.StPublishStatusConfirmed || publish.Status == model.StPublishStatusSkipped || publish.Status == model.StPublishStatusMissed) {
-			status = publish.Status
+			concluded = publish
 		}
 	}
-	return status
+	return concluded
+}
+
+// The commit skips that leave the epoch covered: a root for it was already
+// committed when the step ran (stLedgerV2RunEpoch), or the epoch is not one of
+// the pool's v2 epochs. Every other skip leaves the epoch with no root.
+var stLedgerV2CoveredSkips = []*regexp.Regexp{
+	regexp.MustCompile(`^a root for epoch \d+ is already committed$`),
+	regexp.MustCompile(`^epoch \d+ is not a v2 epoch of pool \d+$`),
+}
+
+// Reports whether a skipped commit row leaves its epoch covered by a root.
+func stLedgerV2SkipCovered(publish *model.StPublish) bool {
+	if publish == nil || publish.Error == nil {
+		return false
+	}
+	return slices.ContainsFunc(stLedgerV2CoveredSkips, func(covered *regexp.Regexp) bool {
+		return covered.MatchString(*publish.Error)
+	})
 }
 
 // StLedgerV2Sync plans one sync turn's steps from the epoch clock and the
@@ -427,16 +464,36 @@ func StLedgerV2Sync(ctx context.Context, state *StEpochState) ([]*StLedgerV2Step
 			if funding := model.GetStLedgerV2Funding(ctx, deploymentKey, noId, epoch); funding == nil || funding.Deferred {
 				stLedgerV2Alert(cfg, StLedgerV2AlertMissedClose, fmt.Sprintf("epoch %d", epoch), "no close by block %d; the next close defers the epoch", end+window)
 			}
-			outcome := stLedgerV2Outcome(ctx, deploymentKey, epoch, model.StPublishKindV2Commit)
-			committed := outcome == model.StPublishStatusSkipped
+			concluded := stLedgerV2Concluded(ctx, deploymentKey, epoch, model.StPublishKindV2Commit)
+			outcome := ""
+			if concluded != nil {
+				outcome = concluded.Status
+			}
+			committed := false
 			for _, root := range model.GetStLedgerV2RootsFromEpoch(ctx, deploymentKey, noId, epoch) {
 				committed = committed || root.Epoch == epoch
 			}
 			switch {
-			case committed:
+			case committed, outcome == model.StPublishStatusConfirmed:
+				// a root committed for the epoch in its window: mirrored, or its
+				// commit's own row confirmed while the mirror has not applied it
+			case outcome == model.StPublishStatusSkipped && stLedgerV2SkipCovered(concluded):
+				// a root committed for the epoch before the step, or not a v2 epoch
 			case outcome == "":
 				// no step concluded the epoch: this turn is the first to see the miss
 				stLedgerV2AlertMissedCommit(cfg, epoch, end+window)
+			case outcome == model.StPublishStatusSkipped:
+				// The step concluded the commit skipped with no root: the funded
+				// total did not exceed the finalized one (no epoch since the last
+				// finalized root was funded) or the epoch does not allocate. The
+				// epoch has no root and no usage statement, as after a miss, so
+				// the window is counted missed once per process (sn
+				// EPOCH-CLOSE-AUTONOMY.md A3).
+				reason := ""
+				if concluded.Error != nil {
+					reason = *concluded.Error
+				}
+				stLedgerV2AlertMissedCommitAs(cfg, epoch, end+window, fmt.Sprintf("the commit concluded skipped (%s), so the epoch has no root and no usage statement, and the next priced deposit is sized under the cap safe harbor or blocked", reason))
 			default:
 				// the epoch step concluded the miss and counted it; a restart
 				// logs it again, and counts nothing
@@ -681,6 +738,19 @@ func stLedgerV2CommitEpoch(ctx context.Context, cfg *StConfig, client StLedgerV2
 		return stLedgerV2Retry(errors.New("st ledger v2: no ledger builder is installed")), nil
 	}
 	build, err := builder.Build(ctx, input)
+	// Past the window's midpoint, a build that fails on a row-level invariant
+	// is built again with the failing rows quarantined (st_ledger_v2_quarantine.go).
+	var quarantined []*StLedgerV2QuarantinedRow
+	if err != nil && stLedgerV2Quarantinable(err) {
+		end, window, windowErr := stLedgerV2Window(ctx, cfg, client, epoch)
+		if windowErr == nil && stLedgerV2QuarantineDue(state.HeadBlock, end, window) {
+			glog.Errorf("[st]v2 epoch %d build failed on a row-level invariant past its window's midpoint (block %d of %d to %d); building again with the failing rows quarantined: %s\n", epoch, state.HeadBlock, end, end+window, err)
+			quarantine := &stLedgerV2Quarantine{}
+			if build, err = builder.Build(withStLedgerV2Quarantine(ctx, quarantine), input); err == nil {
+				quarantined = quarantine.list()
+			}
+		}
+	}
 	if errors.Is(err, ErrStLedgerV2NoRoot) {
 		return stLedgerV2Conclude(ctx, cfg, epoch, model.StPublishKindV2Commit, model.StPublishStatusSkipped, "%s", err), nil
 	}
@@ -692,7 +762,14 @@ func stLedgerV2CommitEpoch(ctx context.Context, cfg *StConfig, client StLedgerV2
 		return stLedgerV2Retry(err), nil
 	}
 
-	// 5. Publish the chunks, then the header.
+	// 5. Publish the chunks, then the header. The record of any quarantined
+	// row is written first: the publish records the epoch's rows, which a
+	// retry reuses with no binding read, so no quarantine would be seen again.
+	if 0 < len(quarantined) {
+		if err := stLedgerV2RecordQuarantine(ctx, cfg, epoch, quarantined); err != nil {
+			return stLedgerV2Retry(err), nil
+		}
+	}
 	if err := stLedgerV2Publish(ctx, cfg, input, build); err != nil {
 		return stLedgerV2Retry(err), nil
 	}
