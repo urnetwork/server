@@ -289,7 +289,7 @@ func (self *ComputeServerStripe) proToMove(ctx context.Context, client *stripe.C
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, request.NetworkId)
 	id := ""
-	for sub, err := range client.V1Subscriptions.Search(ctx, params) {
+	for sub, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
 			return nil, fmt.Errorf("compute stripe: find Pro: %w", err)
 		}
@@ -713,7 +713,7 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 	}
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, networkId)
-	for subscription, err := range client.V1Subscriptions.Search(ctx, params) {
+	for subscription, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
 			return fmt.Errorf("compute stripe: the Pro subscriptions of %s: %w", networkId, err)
 		}
