@@ -16,6 +16,8 @@ package controller
 //     the renewal and the welcome offer's redemption -- inside the
 //     transaction, on every path (the Solana reconciler used to skip both)
 //  4. a data pack to a network: a pro = false balance and the applied note
+//  4b. compute credits (crypto_pay_compute.go): the compute ledger's lot,
+//     market crypto, credited once by the invoice's id before the one-shot
 //  5. a data pack as a code: the balance code, emailed through the account
 //     message outbox when the invoice has an email; a gift order's invoice
 //     (item gift_pro_year): the order's codes and its delivery
@@ -102,6 +104,11 @@ func cryptoCreditIntentInConn(
 	// pack (gift_crypto_controller.go)
 	if cryptoGiftInvoice(intent) {
 		return cryptoCreditGiftIntentInConn(connOwner, clientSession, intent, credit)
+	}
+	// an invoice for compute credits buys a lot on the compute ledger
+	// (crypto_pay_compute.go)
+	if intent.Item == CryptoItemComputeCredits {
+		return cryptoCreditComputeIntentInConn(connOwner, clientSession, intent, credit)
 	}
 	ctx := clientSession.Ctx
 	plan := slices.Contains(cryptoPayKnownPlans, intent.Item)

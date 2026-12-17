@@ -22,3 +22,8 @@ func X402Skus(w http.ResponseWriter, r *http.Request) {
 func X402Purchase(w http.ResponseWriter, r *http.Request) {
 	controller.X402PurchaseHandler(w, r)
 }
+
+// The device's x402 purchase, compute credits for its own network only.
+func X402ComputeCredits(w http.ResponseWriter, r *http.Request) {
+	controller.X402ComputeCreditsHandler(w, r)
+}

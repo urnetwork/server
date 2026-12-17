@@ -313,6 +313,15 @@ func CryptoOperatorRefund(clientSession *session.ClientSession, intentId server.
 	}
 	result.Received = cryptoFormatAtomic(result.ReceivedAtomic, cryptoAssetDecimals(intent.Asset))
 
+	// compute credits are refunded as credits; where the law requires coins
+	// (Terms §16) the credits go with them: the invoice's lot is reversed
+	// first, what it paid for staying charged (crypto_pay_compute.go)
+	if intent.Item == CryptoItemComputeCredits {
+		if _, err := cryptoReverseComputeLot(ctx, intent.IntentId); err != nil {
+			return nil, fmt.Errorf("the invoice's compute lot could not be reversed, so nothing was refunded: %w", err)
+		}
+	}
+
 	market, transactionId := model.CryptoPaymentRenewalHandle(intent)
 	plan := slices.Contains(cryptoPayKnownPlans, intent.Item)
 	// a gift order's invoice refunds only its unredeemed codes

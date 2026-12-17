@@ -262,7 +262,7 @@ func (self *ComputeServerStripe) priceMatches(ctx context.Context, client *strip
 		}
 		line := lines[0]
 		return line.Quantity == 1 && line.Price != nil && line.Price.Product != nil &&
-			line.Price.Product.ID == config.ProductId && line.Price.UnitAmount == purchase.packCredits*computeStripeCentsPerCredit, nil
+			line.Price.Product.ID == config.ProductId && line.Price.UnitAmount == purchase.credits*computeStripeCentsPerCredit, nil
 	}
 	return false, nil
 }
@@ -298,7 +298,7 @@ func (self *ComputeServerStripe) authorized(ctx context.Context, intentId string
 		// no ledger to check or credit against: the card is never charged
 		return refuse(ComputeAlarmPurchaseRefused)
 	}
-	if intent.Currency != stripe.Currency(computeStripeCurrency) || intent.AmountCapturable < purchase.packCredits*computeStripeCentsPerCredit {
+	if intent.Currency != stripe.Currency(computeStripeCurrency) || intent.AmountCapturable < purchase.credits*computeStripeCentsPerCredit {
 		return refuse(ComputeAlarmPurchaseMismatch)
 	}
 	priced, err := self.priceMatches(ctx, client, intentId, purchase)

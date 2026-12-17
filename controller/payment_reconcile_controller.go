@@ -1087,6 +1087,12 @@ func RunPaymentReconciliationWithOptions(
 	if !locked {
 		return nil, ErrPaymentReconcileRunInProgress
 	}
+	// the run's lock and session are released: compute credits invoices the
+	// run credited or took back get their lots now (crypto_pay_compute.go),
+	// and so do x402 compute credits payments settled but not credited
+	// (x402_compute.go)
+	CryptoComputeLotSweep(clientSession.Ctx)
+	X402ComputeLotSweep(clientSession.Ctx)
 	return result, nil
 }
 
@@ -2780,6 +2786,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 
 	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, paymentReconcileRenewalLimit)
 	for _, event := range events {
+		if x402ComputeEvent(event) {
+			// the compute ledger takes connections of its own, which the
+			// run's pinned session may not: X402ComputeLotSweep credits it
+			// after the run releases its lock (x402_compute.go)
+			continue
+		}
 		if !run.spend(store) {
 			return false, nil
 		}
@@ -3119,8 +3131,16 @@ func cryptoReconcileVerify(
 	if keeper, ok := wallet.(cryptoWalletKeepsCredits); ok && keeper.KeepsCredits() {
 		// the coin's credits stand over a reorg (Bitcoin, mmm/BTCPAY.md
 		// §16.7): each one the chain no longer shows is for an operator, who
-		// checks the Coinbase account; nothing is ended
+		// checks the Coinbase account; nothing is ended. A compute credits
+		// invoice's lot is reversed whatever the coin, as entry 23's §48.8 and
+		// TIER-6 have it (crypto_pay_compute.go)
 		for _, candidate := range gone {
+			if candidate.receipt.IntentId != nil {
+				if intent := model.GetCryptoPaymentIntentInConn(run.connOwner, ctx, *candidate.receipt.IntentId); intent != nil && intent.Item == CryptoItemComputeCredits {
+					cryptoReconcileOrphan(run, asset, store, candidate.receipt, policy, candidate.reason)
+					continue
+				}
+			}
 			details := map[string]any{
 				"error":  "a credited payment is no longer on the chain; its credit stands (credits are never taken back for this coin): check the Coinbase account",
 				"leg":    "verify",
@@ -3209,6 +3229,11 @@ func cryptoReconcileOrphan(
 		run.record(store, model.PaymentReconcileActionWouldEnd, intent.NetworkId, evidence, details)
 		return
 	}
+
+	// a compute credits invoice's lot is reversed by the sweep after the run
+	// (CryptoComputeLotSweep), which reads the credit taken back below: the
+	// ledger takes connections of its own, which the run's pinned session
+	// may not (crypto_pay_compute.go)
 
 	market, transactionId := model.CryptoPaymentRenewalHandle(intent)
 	plan := slices.Contains(cryptoPayKnownPlans, intent.Item)
