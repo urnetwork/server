@@ -56,7 +56,7 @@ func emailUnsubscribeDbTestToken(t testing.TB, stream EmailUnsubscribeStream, ne
 func emailUnsubscribeDbTestSender(t testing.TB) (*AWSMessageSender, *awsEndpointFixture) {
 	t.Helper()
 	endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendRawEmailResponse)
-	return endpoint.sender(5 * time.Second), endpoint
+	return endpoint.accountEmailSender(), endpoint
 }
 
 func emailUnsubscribeDbTestEarnings() *EpochEarningsTemplate {
