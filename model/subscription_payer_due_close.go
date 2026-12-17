@@ -129,8 +129,11 @@ func ReadPayerDueContracts(ctx context.Context, payerNetworkId server.Id, dueBef
 		return nil, errors.New("invalid payer due contract page")
 	}
 	server.HandleError(func() {
+		// the open set or the previous payer partial, decided before the
+		// read acquires its connection
+		statement := payerDueContractsStatement(ctx)
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, payerDueContractsSql,
+			rows, err := conn.Query(ctx, statement,
 				payerNetworkId, dueBefore.UTC(), dueBefore.UTC().Add(-DefaultContractExpiration), limit)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {

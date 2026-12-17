@@ -365,12 +365,15 @@ func statsProviders(
 	// the providers' contracts closed in the window, which for the largest
 	// networks took 66 to 118 s at the 2026-12-11 peak.
 	transferBytes := map[server.Id]int64{}
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(ctx, windowStart)
 	server.Db(ctx, func(conn server.PgConn) {
 		if rolledBytes, ok := readProviderTransferRollup(ctx, conn, ids, now.Sub(windowStart), now, rollupSettings); ok {
 			transferBytes = rolledBytes
 			return
 		}
-		result, err := conn.Query(ctx, providerStatsTransferBytesSQL, ids, windowStart)
+		result, err := conn.Query(ctx, closeStatements.transferBytes, ids, windowStart)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var clientId server.Id
@@ -589,6 +592,9 @@ func StatsProvider(
 
 	found := false
 	var returnErr error
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(clientSession.Ctx, windowStart)
 	// Keep payout-boundary authority on the same primary owner as its metrics.
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		// ownership: the client must belong to the caller's network
@@ -615,7 +621,7 @@ func StatsProvider(
 		// transfer data (settled) per day
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsClientTransferBytesSql,
+			closeStatements.clientTransferBytes,
 			clientId,
 			windowStart,
 		)
@@ -688,7 +694,7 @@ func StatsProvider(
 		detailOrder := []server.Id{}
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsClientDetailsSql,
+			closeStatements.clientDetails,
 			clientId,
 			windowStart,
 		)
@@ -791,6 +797,9 @@ func StatsProvidersOverview(
 	clients := gapFilledIntDays(days)
 	var returnErr error
 
+	// the close set or the previous destination close-time index, decided
+	// before the read acquires its connection
+	closeStatements := providerStatsCloseStatementsFor(clientSession.Ctx, windowStart)
 	// Keep payout-boundary authority on the same primary owner as its metrics.
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		// enumerate the network's active top-level provider clients
@@ -815,7 +824,7 @@ func StatsProvidersOverview(
 		// transfer bytes per day (summed across providers)
 		result, err = conn.Query(
 			clientSession.Ctx,
-			providerStatsOverviewTransferBytesSQL,
+			closeStatements.overviewTransferBytes,
 			ids,
 			windowStart,
 		)
