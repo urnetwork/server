@@ -103,3 +103,17 @@ func TestCryptoComputeIntentRefusals(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Error != nil && result.Error.Code == PurchaseErrorCodeItemUnavailable, true)
 }
+
+// One slot may never hand out an invoice of another quantity, even if it
+// was inserted between the quote and the create.
+func TestCryptoComputeInvoiceReuseNeedsTheSameQuantity(t *testing.T) {
+	request := &cryptoIntentRequest{item: CryptoItemComputeCredits, priceUsd: 25}
+	open := &model.CryptoPaymentIntent{PriceUsdNanoCents: model.UsdToNanoCents(25)}
+	if !cryptoSamePurchase(open, request) {
+		t.Fatal("same quantity was refused")
+	}
+	request.priceUsd = 20
+	if cryptoSamePurchase(open, request) {
+		t.Fatal("handed out an invoice with a different quantity")
+	}
+}

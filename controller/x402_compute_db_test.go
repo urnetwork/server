@@ -85,6 +85,16 @@ func TestX402ComputeCreditsCreditOnceOnTheLedger(t *testing.T) {
 		connect.AssertEqual(t, store.credited(networkId), float64(5))
 		connect.AssertEqual(t, store.count(`SELECT count(*) FROM compute_lot WHERE network_id = $1`, networkId), int64(1))
 
+		// No other network can claim the same settlement, even when
+		// another device repeats the exact signed payment.
+		other, _, _ := cryptoDbTestNetwork(t, ctx, "x402computeother")
+		settle := &X402SettleResponse{Success: true, Transaction: result.Transaction}
+		err = x402GrantComputeCredits(ctx, other, &X402Sku{SkuId: X402SkuComputeCredits, Quantity: 1}, settle)
+		connect.AssertEqual(t, errors.Is(err, errX402SettleTransactionUsed), true)
+		err = x402GrantComputeCredits(ctx, networkId, &X402Sku{SkuId: X402SkuComputeCredits, Quantity: 2}, settle)
+		connect.AssertEqual(t, errors.Is(err, errX402SettleTransactionUsed), true)
+		connect.AssertEqual(t, store.count(`SELECT count(*) FROM compute_lot WHERE network_id = $1`, other), int64(0))
+
 		// no new-account limit binds x402: a new network's $100 more today, past a card's $100, is quoted
 		ledger := sidecarmodel.DefaultComputeLedgerSettings()
 		_, err = sidecarcontroller.ComputeCreditLot(store.env, ctx, ledger, &sidecarcontroller.ComputeCreditRequest{

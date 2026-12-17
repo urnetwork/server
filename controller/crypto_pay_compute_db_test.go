@@ -214,6 +214,10 @@ func TestCryptoComputeVoidReversesTheLot(t *testing.T) {
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "cryptocomputevoid")
 		intent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, CryptoItemComputeCredits, 10, 603)
 		receipt := cryptoDbReceipt(t, ctx, intent, "tx-compute-void", intent.AmountAtomic, 1)
+		// The first credit reached the ledger, but only the database portion
+		// completed before the operator won the invoice one-shot.
+		_, err := cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), intent, 10*sidecarmodel.ComputeCreditNanoUsd)
+		connect.AssertEqual(t, err, nil)
 		// the operator's void lands while a scanner holds the invoice as it read it
 		connect.AssertEqual(t, model.VoidCryptoPaymentIntent(ctx, intent.IntentId, server.NowUtc()), true)
 		credited, err := cryptoCreditIntent(clientSession, intent, testCryptoComputeCredit(intent, receipt))
@@ -279,5 +283,68 @@ func TestCryptoComputeOrphanReversesTheLot(t *testing.T) {
 		_, err = CryptoOperatorCredit(clientSession, intent.IntentId, false)
 		connect.AssertEqual(t, errors.Is(err, errCryptoComputeLotReversed), true)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).CreditedAt, (*time.Time)(nil))
+	})
+}
+
+// QD-1967. An existing id-based lot, a concurrent delivery and an
+// operator's refund survive the unlink. No second lot can be created,
+// including by an old scanner still holding the pre-unlink invoice.
+func TestCryptoComputeUnlinkAndOperatorReversal(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		store := testCryptoComputeLedger(t)
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
+		cryptoTestSanctions(t, map[string]bool{}, nil)
+		networkId, _, client := cryptoDbTestNetwork(t, ctx, "cryptocomputeunlink")
+		before := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, CryptoItemComputeCredits, 10, 607)
+		cryptoRefundTestCredit(t, ctx, client, before, "tx-compute-linked")
+		after := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, CryptoItemComputeCredits, 25, 608)
+		cryptoRefundTestCredit(t, ctx, client, after, "tx-compute-unlink")
+		first := store.lot(sidecarmodel.ComputeMarketCrypto, before.IntentId.String())
+		second := store.lot(sidecarmodel.ComputeMarketCrypto, after.IntentId.String())
+		if first == nil || second == nil {
+			t.Fatal("missing original compute lots")
+		}
+		_, err := CryptoOperatorRefund(client, before.IntentId, cryptoRefundTestPayout)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, before.IntentId.String()).ReversedTime != nil, true)
+
+		// Both orderings must leave exactly the same post-unlink references.
+		start := make(chan struct{})
+		credit := make(chan error, 1)
+		go func() {
+			<-start
+			_, err := cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), after, 25*sidecarmodel.ComputeCreditNanoUsd)
+			credit <- err
+		}()
+		now := server.NowUtc()
+		close(start)
+		model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
+		if err := <-credit; err != nil && !errors.Is(err, errCryptoComputeInvoiceClosed) {
+			t.Fatal(err)
+		}
+		_, err = cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), after, 25*sidecarmodel.ComputeCreditNanoUsd)
+		connect.AssertEqual(t, errors.Is(err, errCryptoComputeInvoiceClosed), true)
+		for _, intent := range []*model.CryptoPaymentIntent{before, after} {
+			if store.lot(sidecarmodel.ComputeMarketCrypto, intent.IntentId.String()) != nil {
+				t.Fatal("unlink retained a database link to the invoice")
+			}
+			reference := model.CryptoInvoiceUnlinkKeys(intent.IntentId, nil).ComputeLotReference()
+			lot := store.lot(sidecarmodel.ComputeMarketCrypto, reference)
+			if lot == nil || (intent == before && (lot.LotId != first.LotId || lot.ReversedTime == nil)) ||
+				(intent == after && (lot.LotId != second.LotId || lot.ReversedTime != nil)) {
+				t.Fatalf("unlink changed the lot or its reversal for %s", intent.IntentId)
+			}
+		}
+		target := CryptoRefundTarget{IntentId: &after.IntentId}
+		_, err = CryptoOperatorCommitRefund(client, target, cryptoRefundTestPayout, "", "stale")
+		connect.AssertEqual(t, errors.Is(err, ErrCryptoRefundDigestMismatch), true)
+		_, err = CryptoOperatorRefund(client, after.IntentId, cryptoRefundTestPayout)
+		connect.AssertEqual(t, err, nil)
+		_, err = CryptoOperatorRefund(client, after.IntentId, cryptoRefundTestPayout)
+		connect.AssertEqual(t, errors.Is(err, errCryptoRefundRefused), true)
+		reference := model.CryptoInvoiceUnlinkKeys(after.IntentId, nil).ComputeLotReference()
+		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, reference).ReversedTime != nil, true)
+		connect.AssertEqual(t, store.count(`SELECT count(*) FROM compute_lot WHERE network_id = $1`, networkId), int64(2))
 	})
 }
