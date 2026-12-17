@@ -1430,7 +1430,7 @@ func MigrateNetworkUserChildAuthsOriginal(
 					if err != nil {
 						glog.Errorf("Error adding user auth for user %s: %v", networkUser.UserId, err)
 					} else {
-						glog.Infof("Added user auth for user %s: %s", networkUser.UserId, *networkUser.UserAuth)
+						glog.Infof("Added user auth for user %s", networkUser.UserId)
 					}
 				}
 
@@ -1593,7 +1593,7 @@ func MigrateNetworkUserChildAuths(
 				if err != nil {
 					glog.Errorf("Error adding user auth for user %s: %v", networkUser.UserId, err)
 				} else {
-					glog.Infof("Added user auth for user %s: %s", networkUser.UserId, *networkUser.UserAuth)
+					glog.Infof("Added user auth for user %s", networkUser.UserId)
 				}
 			}
 

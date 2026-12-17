@@ -22,6 +22,9 @@ func main() {
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
+	// no verbose level outside local development: a debug raise would log
+	// destinations and session pairs (server.RefuseTrafficVerbosity)
+	logs.RefuseTrafficVerbosity()
 
 	usage := `BringYour connect server.
 

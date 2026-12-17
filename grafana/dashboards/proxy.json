@@ -3255,7 +3255,7 @@
       "id": 66,
       "type": "timeseries",
       "title": "WireGuard device-lifetime eviction and miss gauges",
-      "description": "The producer exports device-lifetime eviction and bounded peer-miss outcome counts as gauges. Plot their observed values without rate(); they may reset when the device is recreated and are not instantaneous failure rates. Missing outcomes remain no-data.",
+      "description": "The producer exports device-lifetime eviction and bounded peer-miss outcome counts as gauges. Plot their observed values without rate(); they may reset when the device is recreated and are not instantaneous failure rates. Missing outcomes remain no-data. Evictions are drawn per process; misses are summed over the selected processes by outcome, since a line per process and outcome was 560 lines (70 processes, 8 outcomes); pick a host or block to see one process's misses.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -3292,8 +3292,8 @@
         },
         {
           "refId": "B",
-          "expr": "max by (block, host, instance, outcome) (urnetwork_proxy_wg_peer_misses{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
-          "legendFormat": "miss {{outcome}} {{host}} {{block}} {{instance}}"
+          "expr": "sum by (outcome) (urnetwork_proxy_wg_peer_misses{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"})",
+          "legendFormat": "miss {{outcome}}, selected processes"
         }
       ]
     },

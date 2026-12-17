@@ -504,6 +504,14 @@ var providerUsageArchiveSnFloorSql = fmt.Sprintf(`
 	) AS unrecorded
 `, int64(providerUsageArchiveSnFloorMargin/time.Second), providerUsageArchiveSnBlockSeconds, providerUsageArchiveSnEpochRecordedSql)
 
+// The SN epochs' floor as one statement (providerUsageArchiveSnFloorSql): no
+// epoch read can still read a contract that closed before it. The contract
+// origin unlink (model/contract_origin_unlink.go) keeps a contract's origin
+// until its close passes this floor, as the archive keeps its weeks.
+func SnEpochCloseFloorSql() string {
+	return providerUsageArchiveSnFloorSql
+}
+
 // The week's figures that read no more of the leaf than its close-time index,
 // in one snapshot: the retention, the floor in force, whether a row has no
 // close time and the latest close time, and whether the ledger holds an export

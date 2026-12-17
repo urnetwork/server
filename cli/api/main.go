@@ -43,6 +43,9 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under a 10 GiB soft memory limit, before the process builds
+	// its working set (server CPUOPT20.md api 1, api/runtime_settings.go)
+	api.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("api")

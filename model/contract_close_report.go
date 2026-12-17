@@ -377,6 +377,15 @@ func admitContractCloseReportInTx(ctx context.Context, tx server.PgTx, report Co
 	} else if report.ClientId == destinationId {
 		party = ContractPartyDestination
 	}
+	// The contract origin unlink (contract_origin_unlink.go) gave a resolved
+	// contract's origin the zero id, so a late report from that party matches
+	// neither side. Its contract is final: answer as for any resolved one.
+	if party == "" && outcome != nil && (sourceId == (server.Id{}) || destinationId == (server.Id{})) {
+		if *outcome == ContractOutcomeSettled {
+			return contractCloseReportAdmission{}, fmt.Errorf("%w: %s", errContractAlreadySettled, report.ContractId)
+		}
+		return contractCloseReportAdmission{}, fmt.Errorf("Contract already closed with outcome %s: %s", *outcome, report.ContractId)
+	}
 	if party == "" {
 		return contractCloseReportAdmission{}, fmt.Errorf("Client is not a party to the contract: %s", report.ContractId)
 	}

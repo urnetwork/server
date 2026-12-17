@@ -676,7 +676,7 @@
       "id": 22,
       "type": "stat",
       "title": "one-tap relay balance",
-      "description": "The TAO each relay key of the Top 200 claim held when last read (urnetwork_sn_fleet_auto_relay_balance_tao), by key: binding and top_up. Under about 0.016 a key counts as not funded, and nothing is sent from it: the transactions wait.",
+      "description": "The TAO each relay key of the Top 200 claim held when last read (urnetwork_sn_fleet_auto_relay_balance_tao), by key: binding and top_up. Under about 0.016 a key counts as not funded, and nothing is sent from it: the transactions wait. A key's balance is read only when a relayed transaction is waiting for it, so No data means no taskworker has had one to send since it started (one-tap relay waiting at 0), not an empty key.",
       "gridPos": {
         "h": 6,
         "w": 8,

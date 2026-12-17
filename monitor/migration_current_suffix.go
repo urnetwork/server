@@ -1263,6 +1263,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the OpenVPN profiles a proxy's revoke revoked, versioned by its
 		// position
 		[]snMainnetMigrationContract{proxyClientOpenVpnProfileRevokeMigrationContract()},
+		// the Embed terms acceptance without an address, versioned by its
+		// position
+		[]snMainnetMigrationContract{embedTermsAcceptanceAddressMigrationContract()},
 	))
 })
 

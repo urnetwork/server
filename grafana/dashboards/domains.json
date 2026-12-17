@@ -217,7 +217,8 @@
               "mode": "none",
               "group": "A"
             }
-          }
+          },
+          "noValue": "no changed checks"
         },
         "overrides": []
       },
@@ -273,7 +274,8 @@
               "mode": "none",
               "group": "A"
             }
-          }
+          },
+          "noValue": "no unobserved checks"
         },
         "overrides": []
       },
@@ -530,6 +532,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1044,6 +1047,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -1606,6 +1610,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "gridPos": {
         "h": 8,
         "w": 12,

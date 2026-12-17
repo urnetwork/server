@@ -189,6 +189,9 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveCompletedContracts(clientSession, tx)
 		// idle until the runtime control `{contract_horizon}control` sets a mode
 		work.ScheduleRemoveContractsPastHorizon(clientSession, tx)
+		// idle until the runtime control `{contract_origin_unlink}control`
+		// sets a mode
+		work.ScheduleUnlinkContractOrigins(clientSession, tx)
 		// the prober shard generations past their retention; idle until the
 		// runtime control `{prober_retention}control` sets a mode
 		work.ScheduleRemoveProberShardGenerations(clientSession, tx)
@@ -656,6 +659,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveContractsPastHorizon,
 			work.RemoveContractsPastHorizonPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.UnlinkContractOrigins,
+			work.UnlinkContractOriginsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveProberShardGenerations,

@@ -61,8 +61,13 @@ const clientDataUsageShardCount = 32
 // memory backstop; the rollup deletes a drained hash
 const clientDataUsageRedisTtl = 15 * time.Minute
 
-// monthly usage is kept for billing for a little over a year
-const ClientDataUsageRetention = 400 * 24 * time.Hour
+// Monthly usage keeps the current and the previous UTC month (owner,
+// 2026-12-16). Every reader reads the current month: the Embed per-client
+// caps (Get/Set/List and the cap markers). The previous month is written only
+// in a month's first minutes, while its last blocks drain, and kept so a
+// question about last month can be answered during this one. Nothing bills
+// from it: allowances and data packs are transfer balances.
+const ClientDataUsageRetainedMonths = 2
 
 // a drained (block, shard) cannot reappear after its hash ttl
 const clientDataUsageDrainRetention = 24 * time.Hour
@@ -1153,8 +1158,16 @@ func applyClientDataUsageShard(ctx context.Context, blockNumber int64, shard int
 	return
 }
 
+// The first month a usage row is kept for at now: the previous UTC month's
+// start. Rows of earlier months are deleted. Pure.
+func clientDataUsageRetentionStart(now time.Time) time.Time {
+	return clientDataCapMonthStart(now).AddDate(0, 1-ClientDataUsageRetainedMonths, 0)
+}
+
 // reapClientDataUsage bounds the drain bookkeeping and the monthly usage
-// history. Each run deletes at most `clientDataUsageReapLimit` rows of each.
+// history (ClientDataUsageRetainedMonths). Each run deletes at most
+// `clientDataUsageReapLimit` rows of each, through the period_start index: at
+// one run every 30 s, about 2.9M usage rows a day.
 func reapClientDataUsage(ctx context.Context, now time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -1182,7 +1195,7 @@ func reapClientDataUsage(ctx context.Context, now time.Time) {
 					LIMIT $2
 				)
 			`,
-			clientDataCapMonthStart(now.Add(-ClientDataUsageRetention)),
+			clientDataUsageRetentionStart(now),
 			clientDataUsageReapLimit,
 		))
 	})

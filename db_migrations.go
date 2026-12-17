@@ -12432,6 +12432,15 @@ var migrations = []any{
 	// writes it; the nightly's migrate does.
 	newSqlMigration(proxyClientOpenVpnProfileRevokeSchemaSql),
 
+	// The Embed terms acceptance keeps no address
+	// (embed_terms_acceptance_address_schema.go; owner 2026-10-13 and
+	// 2026-12-16): clears every stored client_ip and installs a trigger that
+	// blanks it on every insert and update, so the running release, which
+	// still sends the address, stores none either. A table of one row per
+	// acceptance, under a five-second lock bound. Apply before, or with, the
+	// api that stops sending it; the nightly's migrate does.
+	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
+
 	// The index diet (db_index_diet_migrations.go): transfer_escrow_balance_contract
 	// (v594), the full (balance_id, contract_id) index of transfer_escrow, 11
 	// to 16 GB a day on Main and read by no insert, settle or reconcile plan:

@@ -9,10 +9,15 @@ import (
 
 // Each window is open at the first step and closed at its end: an event at the
 // step itself is not "after" it, one exactly at the end counts, and a window
-// that has not closed at rollup time counts nothing.
+// that has not closed at rollup time counts nothing. A connection day (the
+// day's start, as connect.day keeps it) counts when any of the day falls in a
+// window: the step's own day counts, and so does the day a window ends on.
 func TestComputeEpisodeOutcomesWindows(t *testing.T) {
 	step := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
 	d := func(days float64) time.Time { return step.Add(time.Duration(days * 24 * float64(time.Hour))) }
+	day := func(days int) time.Time {
+		return step.Truncate(24 * time.Hour).Add(time.Duration(days) * 24 * time.Hour)
+	}
 	matured := d(91)
 
 	for _, c := range []struct {
@@ -22,20 +27,20 @@ func TestComputeEpisodeOutcomesWindows(t *testing.T) {
 		want    EpisodeOutcomes
 	}{
 		{"nothing after the step", nil, nil, EpisodeOutcomes{}},
-		{"a connection at the step itself", []time.Time{step}, nil, EpisodeOutcomes{}},
-		{"a connection a second after the step", []time.Time{step.Add(time.Second)}, nil,
+		{"a connection the day before the step", []time.Time{day(-1)}, nil, EpisodeOutcomes{}},
+		{"a connection on the step's day", []time.Time{day(0)}, nil,
 			EpisodeOutcomes{Reactivation7d: true, Reactivation14d: true, Reactivation30d: true}},
-		{"a connection exactly 7 days after", []time.Time{d(7)}, nil,
+		{"a connection on the day 7 days after", []time.Time{day(7)}, nil,
 			EpisodeOutcomes{Reactivation7d: true, Reactivation14d: true, Reactivation30d: true}},
-		{"a connection just past 7 days", []time.Time{d(7).Add(time.Second)}, nil,
+		{"a connection on the day 8 days after", []time.Time{day(8)}, nil,
 			EpisodeOutcomes{Reactivation14d: true, Reactivation30d: true}},
-		{"a connection exactly 30 days after", []time.Time{d(30)}, nil,
+		{"a connection on the day 30 days after", []time.Time{day(30)}, nil,
 			EpisodeOutcomes{Reactivation30d: true}},
-		{"a connection on day 31", []time.Time{d(30).Add(time.Second)}, nil, EpisodeOutcomes{}},
-		{"a connection exactly 60 days after is day 60", []time.Time{d(60)}, nil, EpisodeOutcomes{}},
-		{"a connection on day 61", []time.Time{d(60).Add(time.Second)}, nil, EpisodeOutcomes{Retention90d: true}},
-		{"a connection exactly 90 days after", []time.Time{d(90)}, nil, EpisodeOutcomes{Retention90d: true}},
-		{"a connection past 90 days", []time.Time{d(90).Add(time.Second)}, nil, EpisodeOutcomes{}},
+		{"a connection on day 31", []time.Time{day(31)}, nil, EpisodeOutcomes{}},
+		{"a connection on day 59", []time.Time{day(59)}, nil, EpisodeOutcomes{}},
+		{"a connection on day 60, whose end is past 60 days", []time.Time{day(60)}, nil, EpisodeOutcomes{Retention90d: true}},
+		{"a connection on the day 90 days after", []time.Time{day(90)}, nil, EpisodeOutcomes{Retention90d: true}},
+		{"a connection on day 91", []time.Time{day(91)}, nil, EpisodeOutcomes{}},
 		{"a paid window at the step itself", nil, []time.Time{step}, EpisodeOutcomes{}},
 		{"a paid window 30 days after", nil, []time.Time{d(30)}, EpisodeOutcomes{ProRestart30d: true}},
 		{"a paid window past 30 days", nil, []time.Time{d(30).Add(time.Second)}, EpisodeOutcomes{}},

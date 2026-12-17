@@ -5606,6 +5606,16 @@ func removeReapedNetworkClientDependents(ctx context.Context, reapedClientIds []
 				`,
 				idStrings(chunk),
 			))
+			// (cascade) and their monthly usage, which is kept only while a
+			// client can still read it (ClientDataUsageRetainedMonths)
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				DELETE FROM network_client_data_usage
+				WHERE client_id = ANY($1::uuid[])
+				`,
+				idStrings(chunk),
+			))
 			// (cascade) and their roles, which a reaped client's identity
 			// lookup would otherwise still return
 			server.RaisePgResult(tx.Exec(
