@@ -26,8 +26,10 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 
 // The real list: its last migrations are an authorization code's refresh
 // family, 1065, the address a password reset code was sent to, 1066, the
-// x402 renewals' unique settle transaction index, 1067, and the OpenVPN
-// profiles a proxy's revoke revoked, 1068 (below). Before them is network_client's pages kept a tenth free and its
+// x402 renewals' unique settle transaction index, 1067, the OpenVPN
+// profiles a proxy's revoke revoked, 1068, the Embed terms acceptance without
+// an address, 1069, and the index diet's record of the
+// transfer_escrow_balance_contract drop, 1070 (below). Before them is network_client's pages kept a tenth free and its
 // vacuum at a pace of its own, 1064 (network_client_storage_schema.go), table
 // settings no binary reads; it takes no allowance, as a catalog change the
 // migrate applies within 35 s (a routine autovacuum of the table yields to it
@@ -129,12 +131,19 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
 // a new empty table every revoke of the api that ships with it writes and a
 // repeated revoke reads; the running release never names it, so it takes no
-// allowance. Binaries require the full head 1068. Pinned to this list:
-// whoever appends migration 1069 updates this test, and decides there whether
-// binaries with it run against a head without it.
+// allowance. Then the Embed terms acceptance without an address, 1069
+// (embed_terms_acceptance_address_schema.go), which clears the stored
+// addresses and installs the trigger that blanks every new one; the running
+// release still sends an address and the trigger drops it, so it takes no
+// allowance. Then the index diet's record of the operator's drop of
+// transfer_escrow_balance_contract, 1070 (db_index_diet_migrations.go), a
+// DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Binaries require the full head 1070.
+// Pinned to this list: whoever appends migration 1071 updates this test, and
+// decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1068 || required != 1068 {
-		t.Fatalf("%d migrations require head %d, want 1068 requiring 1068", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1070 || required != 1070 {
+		t.Fatalf("%d migrations require head %d, want 1070 requiring 1070", count, required)
 	}
 }
 
