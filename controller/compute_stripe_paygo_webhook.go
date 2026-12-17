@@ -28,7 +28,7 @@ func computePaygoInvoiceLine(invoice *stripe.Invoice, row *sidecarmodel.ComputeP
 			continue
 		}
 		if result != nil || details.Subscription != "" && details.Subscription != row.StripeSub || line.Period == nil || line.Period.Start >= line.Period.End ||
-			line.Quantity < 0 || line.Pricing == nil || line.Pricing.PriceDetails == nil || line.Pricing.PriceDetails.Price != priceId {
+			line.Quantity < 0 || line.Pricing == nil || line.Pricing.PriceDetails == nil || line.Pricing.PriceDetails.Price == nil || line.Pricing.PriceDetails.Price.ID != priceId {
 			return nil, sidecarmodel.ErrComputePaygoInvoice
 		}
 		result = &sidecarmodel.ComputePaygoInvoice{NetworkId: row.NetworkId, InvoiceId: invoice.ID, StripeSub: row.StripeSub, ItemId: row.ItemId,
