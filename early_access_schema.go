@@ -61,12 +61,14 @@ const earlyAccessSchemaSql = `
 					) OR (
 						state = 'admitted' AND
 						admit_time IS NOT NULL AND
+						admit_path IS NOT NULL AND
 						admit_path IN ('daily_fifo', 'daily_random') AND
 						request_time IS NOT NULL AND
 						admit_run_date IS NOT NULL
 					) OR (
 						state = 'admitted' AND
 						admit_time IS NOT NULL AND
+						admit_path IS NOT NULL AND
 						admit_path = 'manual' AND
 						admit_run_date IS NULL
 					)
@@ -98,7 +100,7 @@ const earlyAccessSchemaSql = `
 				update_time timestamp NOT NULL,
 				PRIMARY KEY (program),
 				CONSTRAINT early_access_state_reason_check CHECK (
-					(paused AND pause_reason IN ('capacity', 'fixing', 'review')) OR
+					(paused AND pause_reason IS NOT NULL AND pause_reason IN ('capacity', 'fixing', 'review')) OR
 					(NOT paused AND pause_reason IS NULL)
 				)
 			);
