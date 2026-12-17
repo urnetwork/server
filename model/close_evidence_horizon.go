@@ -16,13 +16,17 @@ import (
 // contract days' retirement and the provider work session journal follow: the
 // horizon reaper's, as its runtime control sets it now
 // (GetContractHorizonControl with the reaper task's settings), while the
-// reaper's mode is on. One bounded Redis read. With the mode off or in a dry
-// run, or when the control cannot be read, ctx is returned as is, so they keep
+// reaper's mode is on, held to the SN epochs' floor as the reaper holds it
+// (contractHorizonHeldForSnEpochs), so a day waits for the reaper rather than
+// for its own statistics gate. One bounded Redis read and one bounded read of
+// the floor. With the mode off or in a dry run, or when the control or the
+// floor cannot be read, ctx is returned as is, so they keep
 // server.ContractRetention. Close evidence does not read it
 // (server.WithCloseEvidenceRetentionControl). Call it once per task run,
 // before any transaction.
 func WithContractHorizonControl(ctx context.Context) context.Context {
-	control, err := GetContractHorizonControl(ctx, DefaultContractHorizonSettings())
+	settings := DefaultContractHorizonSettings()
+	control, err := GetContractHorizonControl(ctx, settings)
 	if err != nil {
 		glog.V(1).Infof("[cp]contract horizon control unread, the contract days keep %s: %s\n", server.ContractRetention, err)
 		return ctx
@@ -30,5 +34,10 @@ func WithContractHorizonControl(ctx context.Context) context.Context {
 	if control.Mode != ContractHorizonModeOn {
 		return ctx
 	}
-	return server.WithContractHorizon(ctx, control.Horizon)
+	snFloor, err := readContractHorizonSnFloor(ctx, settings.ControlTimeout)
+	if err != nil {
+		glog.V(1).Infof("[cp]SN epochs' floor unread, the contract days keep %s: %s\n", server.ContractRetention, err)
+		return ctx
+	}
+	return server.WithContractHorizon(ctx, contractHorizonHeldForSnEpochs(server.NowUtc(), control.Horizon, snFloor))
 }

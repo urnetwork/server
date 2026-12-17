@@ -164,3 +164,50 @@ func TestContractDayRetentionFloorIsTheReaperFloor(t *testing.T) {
 		}
 	}
 }
+
+// Pure: the SN epochs' floor lengthens the reaper's horizon to itself, up to
+// 18 days, and never shortens it. With no epoch the control's horizon stands.
+// The 16-day horizon (owner, 2026-12-17: "16 days, after epoch 10") waits
+// while an epoch not yet recorded has a floor more than 16 days back: at 18
+// days for a floor past 18, the floor's own age between 16 and 18, and at 16
+// once the epochs are recorded and the floor is 9 to 16 days back. A window
+// that cannot be placed (-infinity, the zero time) holds the whole 18 days. A
+// horizon of 18 days or more never waits.
+func TestContractHorizonHeldForSnEpochs(t *testing.T) {
+	const day = 24 * time.Hour
+	if ContractHorizonSnHold != 18*day {
+		t.Fatal("the SN hold is not 18 days", ContractHorizonSnHold)
+	}
+	now := time.Date(2026, time.December, 17, 7, 0, 0, 0, time.UTC)
+	ago := func(age time.Duration) *time.Time {
+		at := now.Add(-age)
+		return &at
+	}
+	for _, sample := range []struct {
+		horizon time.Duration
+		snFloor *time.Time
+		held    time.Duration
+	}{
+		{16 * day, nil, 16 * day},
+		{16 * day, ago(25 * day), 18 * day},
+		{16 * day, ago(19*day + 12*time.Hour), 18 * day},
+		{16 * day, ago(18 * day), 18 * day},
+		{16 * day, ago(17*day + time.Hour), 17*day + time.Hour},
+		{16 * day, ago(16 * day), 16 * day},
+		{16 * day, ago(13 * day), 16 * day},
+		{16 * day, ago(9 * day), 16 * day},
+		{16 * day, ago(-2 * day), 16 * day},
+		{16 * day, &time.Time{}, 18 * day},
+		{14 * day, ago(15 * day), 15 * day},
+		{14 * day, ago(30 * day), 18 * day},
+		{14 * day, &time.Time{}, 18 * day},
+		{18 * day, ago(30 * day), 18 * day},
+		{18 * day, &time.Time{}, 18 * day},
+		{25 * day, ago(30 * day), 25 * day},
+		{91 * day, ago(10 * day), 91 * day},
+	} {
+		if held := contractHorizonHeldForSnEpochs(now, sample.horizon, sample.snFloor); held != sample.held {
+			t.Errorf("horizon %s, floor %s: held %s, want %s", sample.horizon, formatContractHorizonSnFloor(sample.snFloor), held, sample.held)
+		}
+	}
+}

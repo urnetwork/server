@@ -466,8 +466,9 @@ func (self *contractOriginUnlinker) setAge(age time.Duration) {
 }
 
 // Reads the SN epochs' floor: nil when the database holds no epoch, the zero
-// time when an epoch's window cannot be placed (-infinity).
-func readContractOriginUnlinkSnFloor(ctx context.Context) (snFloor *time.Time, returnErr error) {
+// time when an epoch's window cannot be placed (-infinity). The contract
+// horizon reaper reads it too (readContractHorizonSnFloor).
+func readSnEpochCloseFloor(ctx context.Context) (snFloor *time.Time, returnErr error) {
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		var infinite bool
 		var floor *time.Time
@@ -530,7 +531,7 @@ func UnlinkContractOrigins(
 		now:                  now.UTC(),
 		paymentDischargeTime: now.UTC().Add(-CompletedContractExpiration),
 	}
-	unlinker.snFloor, err = readContractOriginUnlinkSnFloor(ctx)
+	unlinker.snFloor, err = readSnEpochCloseFloor(ctx)
 	if err != nil {
 		report.Stop = contractOriginUnlinkStopError
 		returnErr = err
