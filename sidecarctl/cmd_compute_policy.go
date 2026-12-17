@@ -2,9 +2,9 @@
 // D-ATTEST-2, D-ATTEST-8, D-ATTEST-9): the compute policy's pipeline, which the compute rota's sittings run
 // (xops' COMPUTE-OPERATIONS.md), on the builder sidecar's root gives (sidecar/attest_policy_build.go):
 //
-//   - build <out.json> [--previous=<version.json>] [--changes=<changes.json>] [--version=<n>] [--not-after=<rfc3339>]
+//   - build <out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>]
 //     writes a policy's canonical bytes into a new file from the policy before it, verified under the .sig beside it
-//     as a device verifies it, and the sitting's change set, refusing what the builder refuses (a version not above
+//     as a device verifies it, and the sitting's change set and optional cumulative picker measurements, refusing what the builder refuses (a version not above
 //     the last, a not_after past 90 days, a profile with no review record, a disclosure whose fact changed without
 //     its version raised), and prints each change and the bytes' SHA-256 for the holders' review;
 //   - sign <version.json> --key=<name-cert.pub> signs it under ur-compute-policy by the compute-policy key on its
@@ -71,7 +71,7 @@ import (
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute policy build",
-		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--version=<n>] [--not-after=<rfc3339>]",
+		usage:   "<out.json> [--previous=<version.json>] [--changes=<changes.json>] [--tags=<results.json>] [--version=<n>] [--not-after=<rfc3339>]",
 		summary: "Write a compute policy's canonical bytes from the verified policy before it and a sitting's change set, and print each change for the holders' review (§5.4).",
 		run:     runComputePolicyBuild,
 	})
@@ -537,6 +537,7 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 	flags := flag.NewFlagSet("compute policy build", flag.ContinueOnError)
 	previousPath := flags.String("previous", "", "the policy before it, <version>.json with its .sig beside it")
 	changesPath := flags.String("changes", "", "the sitting's change set")
+	tagsPath := flags.String("tags", "", "cumulative picker measurements from the held-out benchmark")
 	version := flags.Uint64("version", 0, "the new version; the one after the previous by default")
 	notAfterText := flags.String("not-after", "", "the new not_after, RFC 3339; 90 days after now by default")
 	positionals, err := parseSidecarctlArgs(flags, args)
@@ -562,6 +563,22 @@ func runComputePolicyBuildWithSettings(args []string, settings *computePolicyCom
 	changes, err := readComputePolicyChanges(*changesPath, settings)
 	if err != nil {
 		return err
+	}
+	if *tagsPath != "" {
+		if changes == nil {
+			changes = &sidecar.ComputePolicyChangeSet{}
+		}
+		if changes.Tags != nil {
+			return errors.New("choose either --tags or the tags in --changes")
+		}
+		document, err := readComputePolicyFile(*tagsPath, "picker measurements", settings.build.Attest.PolicyMaxByteCount)
+		if err != nil {
+			return err
+		}
+		changes.Tags, err = sidecar.ParseTagResults(document, settings.build.Attest)
+		if err != nil {
+			return fmt.Errorf("invalid --tags: %w", err)
+		}
 	}
 	build, err := builder.Build(&sidecar.ComputePolicyBuildArgs{Previous: previous, Version: *version, NotAfter: notAfter, Changes: changes})
 	if err != nil {
