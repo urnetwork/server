@@ -129,6 +129,10 @@ func RunCryptoPaymentScan(clientSession *session.ClientSession, asset string) (*
 		err = cryptoScan(clientSession, config, cryptoPaymentScanSettingsFunc(), asset, wallet, result)
 	}
 	ctx := clientSession.Ctx
+	// compute credits invoices' lots, whatever this scan found: a credit made
+	// on a reconciliation run's session owes its lot until a sweep
+	// (crypto_pay_compute.go)
+	CryptoComputeLotSweep(ctx)
 	if err != nil {
 		result.Error = err.Error()
 		cryptoPayScans.WithLabelValues(asset, "error").Inc()

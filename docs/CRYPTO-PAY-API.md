@@ -208,16 +208,18 @@ Bearer auth (any client token of the network). Request `CreateCryptoPaymentInten
 |---|---|---|
 | `asset` | string | `usdc_solana`, `zec`, `xmr`, `tao`, `btc`, `eth` or `sol` |
 | `plan` | string, optional | `yearly` or `yearly_onboarding` |
-| `item_id` | string, optional | `data_1tib` or `data_10tib` |
+| `item_id` | string, optional | `data_1tib`, `data_10tib` or `compute_credits` |
+| `quantity` | integer, optional | with `compute_credits` alone: the number of $5 steps, 1 to 20 |
 | `storefront_country` | string, optional | the store's storefront country (price tier) |
 
-Exactly one of `plan` and `item_id`. Delivery is `account`: the plan or the data lands on the caller's network.
-Refusals, in the order they are checked:
+Exactly one of `plan` and `item_id`. Delivery is `account`: the plan, the data or the compute credits land on the
+caller's network. Refusals, in the order they are checked:
 
 | `error.code` | When |
 |---|---|
-| `invalid_request` | unknown `asset`; neither or both of `plan` and `item_id` |
+| `invalid_request` | unknown `asset`; neither or both of `plan` and `item_id`; a `quantity` beside any item but `compute_credits` |
 | `asset_unavailable` | the coin is off, or not configured |
+| `plan_unavailable` | a `plan` or `item_id` naming a compute tier (`compute…` but `compute_credits`): crypto buys compute credits only |
 | `plan_unavailable` | the coin does not sell the plan (`monthly` included), or no price is configured |
 | `item_unavailable` | the coin does not sell the item; no price is configured; the price is over the per-invoice cap |
 | `guest_sign_in_required` | plans only: the network has no sign-in method |
@@ -226,9 +228,47 @@ Refusals, in the order they are checked:
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
 | `start_failed` | a database failure; a retry may work |
 
+### Compute credits (`compute_credits`)
+
+DESIGN-SECOND-PASS.md entry 23 §48.8 (D-TIER-14, Q-TIER-4): crypto buys compute credits, one credit one dollar of
+compute, never a compute tier, which renews by itself as an invoice can't. Every coin the rail takes pays; the asset
+needs no item listed in `crypto_pay.yml`. `price_usd` is `quantity` × $5, $5 to $100, and the invoice answers
+`item_id` `compute_credits` with its `quantity`. After the asset, the checks are, in order:
+
+| `error.code` | When |
+|---|---|
+| `invalid_request` | `quantity` outside 1 to 20, naming the steps and the $100 an invoice |
+| `guest_sign_in_required` | the network has no sign-in method |
+| `rate_limited` | as above |
+| `item_unavailable` | this binary links no compute ledger (MG-C1) |
+| `sales_closed` | nothing the network may use can spend credits yet (DESIGN-COMPUTE Q-BAL-13) |
+| `balance_cap` | the invoice would take the network's compute balance past $10,000 (§9.11) |
+| `daily_limit` | the invoice would pass the network's $1,500 of compute purchases this UTC day (§9.11) |
+| `start_failed` | the ledger's limits could not be read |
+
+A crypto purchase has no chargeback, so §9.11's new-account limits, which bound stolen cards, don't bind it; it names
+no payer and counts to its network alone, as a Play purchase does, the daily load and the cap kept (entry 23 item
+24). The limits are read when the invoice starts; one credited past them (several invoices paid at once) is credited
+and flagged for review. Once the rail credits the payment, the compute ledger writes one purchase lot, market `crypto`
+(6), its `market_ref` the invoice's `intent_id`, before the invoice's one-shot, so a payment is never marked credited
+without its lot and a second credit of the invoice (the scanner, the reconciler, an operator) credits nothing more.
+The value credited is the invoice's: its price on time, what arrived capped at the price when late. A void that wins
+the one-shot reverses the lot. A payment the reconciler finds gone at its coin's final depth reverses the lot as a
+store's refund does, what it paid for staying charged, for every coin, Bitcoin included (its Pro credits stand over a
+reorg; a compute lot does not, TIER-6); the invoice reads `review`/`orphaned`, and an operator who finds the payment on
+the chain after all credits it with a manual lot, since the invoice's own reference stays reversed.
+
+The payment reconciliation run keeps one PostgreSQL session, and its run lock, for its whole run, and the compute
+ledger takes connections of its own, so the run never writes a lot: a credit it makes marks the invoice credited, and
+its orphan leg takes the credit back. `CryptoComputeLotSweep` then derives the lots from the invoices' state, after the
+run releases its lock and after every scan: each credited invoice with no lot is credited one at the value credited, and
+the lot of a voided invoice, or of one whose receipt is held as `review`/`orphaned` and whose credit was taken back, is
+reversed. Each step is idempotent, so a crash between them leaves only what the next sweep finishes. A refund is
+compute credit, never coins, but where the law requires one (Terms §16), paid as below.
+
 An open invoice of this network for the same asset, item and delivery (not credited, not expired, nothing in
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays
-valid). The delivery is part of the key: `/pay/data/crypto-intent` naming a network never returns the network's
+valid); for `compute_credits`, only an invoice of the same `quantity`. The delivery is part of the key: `/pay/data/crypto-intent` naming a network never returns the network's
 signed-in invoice, and the reverse.
 
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
@@ -259,7 +299,8 @@ Response `CryptoPaymentIntentResult`:
 |---|---|---|
 | `intent_id` | string (uuid) | for TAO, Bitcoin, ETH and SOL also the name of the invoice's Coinbase deposit address |
 | `status_token` | string | 32 random bytes, base64url without padding (43 characters) |
-| `asset`, `plan`, `item_id` | string | `plan` is `""` for a data pack, `item_id` is `""` for a plan |
+| `asset`, `plan`, `item_id` | string | `plan` is `""` for a data pack or compute credits, `item_id` is `""` for a plan |
+| `quantity` | integer | `compute_credits`: the invoice's $5 steps; left out for anything else |
 | `delivery` | string | `account`, `network` or `code` |
 | `network_name` | string | the named network (delivery `network`), else `""` |
 | `tier` | string | the price tier of a plan; `""` for a data pack |
@@ -294,7 +335,7 @@ is byte for byte `address`):
 - TAO: no URI
 
 `description` is one of `URnetwork Pro yearly`, `URnetwork Pro yearly (welcome offer)`, `URnetwork 1 TiB data`,
-`URnetwork 10 TiB data`, percent-encoded with spaces as `%20`.
+`URnetwork 10 TiB data`, `URnetwork compute credits`, percent-encoded with spaces as `%20`.
 
 ## POST /pay/data/crypto-intent
 
@@ -356,6 +397,7 @@ Response `CryptoPaymentStatusResult`:
 
 | Field | Type | |
 |---|---|---|
+| `quantity` | integer | `compute_credits`: the invoice's $5 steps; left out for anything else |
 | `status` | string | below |
 | `review_reason` | string | with `review`: `underpaid`, `late_underpaid`, `extra`, `orphaned`, `voided`, `credit_failed`, `screening`, `transfer_shape`, `amount_unmatched` or `unlinked`; else `""`. Show the review copy for any value |
 | `amount(_atomic)`, `received(_atomic)`, `remaining(_atomic)` | string | `received` counts mempool and mined receipts (a top-up to the same address included), but not a mempool payment the wallet flags as a double spend (it counts once mined) |
