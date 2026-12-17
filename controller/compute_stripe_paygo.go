@@ -20,6 +20,8 @@ import (
 
 // Both monthly prices bill exactly one $5 unit of the same sum meter.
 type ComputeStripePaygoConfig struct {
+	SuccessUrl  string `yaml:"success_url"`
+	CancelUrl   string `yaml:"cancel_url"`
 	PriceId     string `yaml:"price_id"`
 	TeamPriceId string `yaml:"team_price_id"`
 	MeterId     string `yaml:"meter_id"`
@@ -70,7 +72,7 @@ func (self *ComputeServerStripe) paygoConfig() (*ComputeStripeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	if config == nil || config.Paygo.PriceId == "" || config.Paygo.TeamPriceId == "" || config.Paygo.MeterId == "" || config.Paygo.EventName == "" {
+	if config == nil || config.Paygo.SuccessUrl == "" || config.Paygo.CancelUrl == "" || config.Paygo.PriceId == "" || config.Paygo.TeamPriceId == "" || config.Paygo.MeterId == "" || config.Paygo.EventName == "" {
 		return nil, ErrComputeStripeConfig
 	}
 	if config.Paygo.TestOnly {
@@ -127,7 +129,7 @@ func (self *ComputeServerStripe) PaygoCheckout(ctx context.Context, change *side
 		Mode: stripe.String(string(stripe.CheckoutSessionModeSetup)), Customer: stripe.String(customerId),
 		PaymentMethodTypes: []*string{stripe.String(computeStripePaymentCard)},
 		Currency:           stripe.String(computeStripeCurrency), Metadata: metadata,
-		SuccessURL: stripe.String(config.SuccessUrl), CancelURL: stripe.String(config.CancelUrl),
+		SuccessURL: stripe.String(config.Paygo.SuccessUrl), CancelURL: stripe.String(config.Paygo.CancelUrl),
 	})
 	if err != nil {
 		return "", err

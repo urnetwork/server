@@ -35,7 +35,7 @@ func testComputePaygoSubscription(t *testing.T, team bool) {
 		instance.deps.ApiKey = func() (string, error) { return rail.ApiKey(), nil }
 		instance.deps.Config = func() (*ComputeStripeConfig, error) {
 			return &ComputeStripeConfig{ProductId: "prod_test_compute", SuccessUrl: "https://ur.example/success", CancelUrl: "https://ur.example/cancel",
-				Paygo: ComputeStripePaygoConfig{TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
+				Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel", TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
 		}
 		networkId, payer := server.NewId(), server.NewId()
 		testComputeSpendableOnce.Do(func() {
