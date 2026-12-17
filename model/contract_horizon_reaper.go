@@ -824,7 +824,7 @@ var (
 	}, []string{"table"})
 	contractHorizonArchivedCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "urnetwork_contract_horizon_archived_contracts_total",
-		Help: "Credit-bearing contracts the contract horizon reaper deleted, each archived to st_provider_usage_archive",
+		Help: "Contracts the contract horizon reaper deleted whose usage the capture trigger archived to st_provider_usage_archive: credit-bearing ones, except an exactly zero-byte snapshot (owner 2026-12-17)",
 	})
 	contractHorizonScannedCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_contract_horizon_scanned_contracts_total",
@@ -1439,13 +1439,14 @@ const contractHorizonDeleteDependentsSql = `
 		(SELECT count(*) FROM deleted_extender)
 `
 
-// Deletes the eligible contracts. The capture trigger archives each
-// credit-bearing one (the outcomes of ProviderUsageArchiveCaptureFunctionBodySql).
-const contractHorizonDeleteContractsSql = `
+// Deletes the eligible contracts, and counts those the capture trigger
+// archives: a credit-bearing one, unless its snapshot is exactly zero-byte
+// (the capture's own condition, server.ProviderUsageArchiveKeepsSql).
+var contractHorizonDeleteContractsSql = `
 	WITH deleted AS (
 		DELETE FROM transfer_contract
 		WHERE contract_id = ANY($1::uuid[])
-		RETURNING outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination') AS archived
+		RETURNING ` + server.ProviderUsageArchiveKeepsSql("transfer_contract") + ` AS archived
 	)
 	SELECT count(*), count(*) FILTER (WHERE archived) FROM deleted
 `

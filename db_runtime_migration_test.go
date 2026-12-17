@@ -142,12 +142,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // contract close, 1071 (contract_hot_close_schema.go): new tables and a
 // function, no trigger; the release that ships with them reads the state table
 // only after a catalog check, and nothing writes them until the operator's
-// triggers. Binaries require the full head 1071. Pinned to this list: whoever
-// appends migration 1072 updates this test, and decides there whether binaries
-// with it run against a head without it.
+// triggers. Then the usage archive's capture that leaves no copy of a
+// zero-byte snapshot, 1072 (db_provider_usage_archive.go), a function body
+// only; the release that ships with it deletes zero-usage contracts at close,
+// which a head without it would archive, so it takes no allowance. Binaries
+// require the full head 1072. Pinned to this list: whoever appends migration
+// 1073 updates this test, and decides there whether binaries with it run
+// against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1071 || required != 1071 {
-		t.Fatalf("%d migrations require head %d, want 1071 requiring 1071", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1072 || required != 1072 {
+		t.Fatalf("%d migrations require head %d, want 1072 requiring 1072", count, required)
 	}
 }
 

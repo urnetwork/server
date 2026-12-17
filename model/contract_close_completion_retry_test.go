@@ -27,14 +27,28 @@ func interruptContractCompletionTestReport(t testing.TB, ctx context.Context, re
 	}
 }
 
-// Reads durable outcome and debit custody independently of the API result.
+// Reads durable outcome and debit custody independently of the API result. A
+// zero-usage contract is deleted with its closes and escrows in the
+// transaction that settles it (contract_zero_usage_close.go), and its debit
+// journal row stays: it reads as settled.
 func readContractCompletionTestState(t testing.TB, ctx context.Context, contractId server.Id) (outcome *ContractOutcome, journals int) {
 	t.Helper()
+	var exists, rowsLeft bool
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT outcome,
-			(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1)
-			FROM transfer_contract WHERE contract_id=$1`, contractId).Scan(&outcome, &journals))
+		server.Raise(conn.QueryRow(ctx, `SELECT
+			(SELECT outcome FROM transfer_contract WHERE contract_id=$1),
+			(SELECT count(*) FROM transfer_debit_journal WHERE contract_id=$1),
+			EXISTS (SELECT 1 FROM transfer_contract WHERE contract_id=$1),
+			EXISTS (SELECT 1 FROM contract_close WHERE contract_id=$1) OR EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id=$1)`,
+			contractId).Scan(&outcome, &journals, &exists, &rowsLeft))
 	})
+	if !exists {
+		if rowsLeft {
+			t.Fatalf("contract %s is gone but its closes or escrows remain", contractId)
+		}
+		settled := ContractOutcomeSettled
+		outcome = &settled
+	}
 	return
 }
 

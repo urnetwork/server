@@ -3334,8 +3334,8 @@
         {
             "id": 84,
             "type": "timeseries",
-            "title": "unused contracts settled at the sender's zero final / s",
-            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Every service that settles reports counts here.",
+            "title": "unused contracts settled at the sender's zero final, and zero-usage contracts deleted at close / s",
+            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Deleted at close: zero-usage contracts (both closes zero, the sender's own final reports nothing sent, acknowledged or not) deleted with their closes, close reports and escrows in the transaction that settled them (owner 2026-12-17, model/contract_zero_usage_close.go). Every service that settles reports counts here.",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3369,6 +3369,11 @@
                     "refId": "A",
                     "expr": "sum by (service) (rate(urnetwork_contract_zero_final_settled_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "zero final {{service}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (service) (rate(urnetwork_contract_zero_usage_deleted_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "deleted at close {{service}}"
                 }
             ]
         },

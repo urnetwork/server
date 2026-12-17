@@ -211,6 +211,9 @@ type nativeSettlementOutcome struct {
 // With a provider work source the claim's work after its write reads and
 // signs the outcome's evidence, so the claim keeps its own statements and only
 // the journal and payouts share a round trip.
+//
+// A zero-usage contract is then deleted with its rows, last
+// (deleteZeroUsageContractInTx).
 func claimNativeSettlementOutcomeInTx(ctx context.Context, tx server.PgTx, settlement nativeSettlementOutcome) (posts []func() any, closed bool, returnErr error) {
 	contractId := settlement.contractId
 	// claimContractOutcomeWithUsageValueInTx pins the source the same way
@@ -271,6 +274,12 @@ func claimNativeSettlementOutcomeInTx(ctx context.Context, tx server.PgTx, settl
 		contractHoleEventInTx(claimCtx, tx, contractId, sourceId, destinationId, "remove")
 	}
 	closed = true
+	if settlement.usage != nil && settlement.usage.ByteCount == 0 && settlement.usedTransferByteCount == 0 {
+		// A zero-usage contract goes with its rows in this transaction, after
+		// every write of its close (contract_zero_usage_close.go). Its debit
+		// journal rows, all zero, release its reservations.
+		deleteZeroUsageContractInTx(ctx, tx, contractId)
+	}
 
 	// The outcome claim runs once per contract, so the paying client's billable
 	// bytes are metered once (network_client_data_cap_model.go): a redis
