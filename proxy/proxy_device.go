@@ -278,6 +278,10 @@ type ProxyDeviceManager struct {
 	// manager context because its result is shared by independent callers.
 	proxyDeviceConfigReader func(context.Context, server.Id) *model.ProxyDeviceConfig
 	proxyFeatureReader      func(context.Context, server.Id, string) bool
+	// Whether the provider liveness lease knows a pinned proxy's provider
+	// offline (proxy_device_pinned_exit.go): model.ProviderLivenessOffline in
+	// production.
+	pinnedExitOfflineReader func(context.Context, server.Id) (bool, error)
 	// Notes a Pro feature use, in process only: settings.FeatureUses, or nil
 	// for a manager without an owner.
 	featureUseNoter func(proxyId server.Id, feature string, useTime time.Time)
@@ -363,7 +367,10 @@ type proxyLockEntry struct {
 	// hit the db on every attempt.
 	found       bool
 	lockSubnets []netip.Prefix
-	expiry      time.Time
+	// the one provider the proxy is pinned to, or nil
+	// (proxy_device_pinned_exit.go)
+	pinnedExitClientId *server.Id
+	expiry             time.Time
 }
 
 func NewProxyDeviceManagerWithDefaults(ctx context.Context) *ProxyDeviceManager {
@@ -407,6 +414,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 	manager.buildLogf = glog.Infof
 	manager.proxyDeviceConfigReader = model.GetProxyDeviceConfigForAdmission
 	manager.proxyFeatureReader = model.ProxyFeatureAllowedForAdmission
+	manager.pinnedExitOfflineReader = model.ProviderLivenessOffline
 	if settings.FeatureUses != nil {
 		manager.featureUseNoter = settings.FeatureUses.Note
 	}
@@ -556,6 +564,13 @@ func (self *ProxyDeviceManager) proxyDeviceOpenOrOpening(proxyId server.Id) bool
 func (self *ProxyDeviceManager) openProxyDevice(ctx context.Context, proxyId server.Id, cancellableCreator bool) (*ProxyDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// a client's open of a proxy pinned to one provider that is offline is
+	// refused before any device or lock (proxy_device_pinned_exit.go)
+	if unusedReopenHeldPath(proxyDeviceCallerFromContext(ctx).path) {
+		if err := self.checkPinnedExit(ctx, proxyId); err != nil {
+			return nil, err
+		}
 	}
 	self.lifecycleLock.Lock()
 	if self.closed {
@@ -1047,6 +1062,7 @@ func (self *ProxyDeviceManager) proxyLock(ctx context.Context, proxyId server.Id
 	}
 	if proxyDeviceConfig != nil {
 		entry.lockSubnets = proxyDeviceConfig.LockSubnets
+		entry.pinnedExitClientId = pinnedExitClientId(proxyDeviceConfig)
 	}
 	if self.settings.ProxyLockCacheTtl <= 0 || self.settings.ProxyLockCacheMaxEntries <= 0 {
 		return entry
