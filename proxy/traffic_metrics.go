@@ -48,6 +48,7 @@ type proxyTrafficMetrics struct {
 	bytes          *prometheus.CounterVec
 	wgPackets      *prometheus.CounterVec
 	wgBytes        *prometheus.CounterVec
+	wgDropPackets  *prometheus.CounterVec
 
 	ingressEventsDesc      *prometheus.Desc
 	ingressActiveDesc      *prometheus.Desc
@@ -92,6 +93,10 @@ func newProxyTrafficMetrics(registerer prometheus.Registerer) *proxyTrafficMetri
 			Namespace: "urnetwork", Subsystem: "proxy", Name: "wireguard_bytes_total",
 			Help: "Inner WireGuard packet bytes offered at the provider-device boundary by direction and bounded outcome.",
 		}, []string{"direction", "outcome"}),
+		wgDropPackets: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork", Subsystem: "proxy", Name: "wireguard_dropped_packets_total",
+			Help: "Inner WireGuard packets dropped at the provider-device boundary by direction and bounded reason; the reasons sum to wireguard_packets_total's dropped outcome.",
+		}, []string{"direction", "reason"}),
 		ingressEventsDesc: prometheus.NewDesc(
 			"urnetwork_proxy_ingress_events_total",
 			"Cumulative process-generation events from bounded HTTP/SOCKS library snapshots.",
@@ -123,6 +128,7 @@ func newProxyTrafficMetrics(registerer prometheus.Registerer) *proxyTrafficMetri
 		metrics.bytes,
 		metrics.wgPackets,
 		metrics.wgBytes,
+		metrics.wgDropPackets,
 		metrics,
 	)
 	return metrics
@@ -140,6 +146,59 @@ var proxyWireGuardDestinationDeliveredPackets = defaultProxyTrafficMetrics.wgPac
 var proxyWireGuardDestinationDeliveredBytes = defaultProxyTrafficMetrics.wgBytes.WithLabelValues("destination_to_client", "delivered")
 var proxyWireGuardDestinationDroppedPackets = defaultProxyTrafficMetrics.wgPackets.WithLabelValues("destination_to_client", "dropped")
 var proxyWireGuardDestinationDroppedBytes = defaultProxyTrafficMetrics.wgBytes.WithLabelValues("destination_to_client", "dropped")
+
+// Why the device dropped a WireGuard packet, a bounded set
+// (urnetwork_proxy_wireguard_dropped_packets_total). Without it the dropped
+// outcome is one number: on 2026-12-17 the client-to-destination drops rose
+// from 6% to 12% in a few processes, and nothing told the device's own refusal
+// from a unique-exit proxy's share or its strict gate.
+type wireGuardDropReason int
+
+const (
+	// the device ended before the packet
+	wireGuardDropDeviceDone wireGuardDropReason = iota
+	// a strict unique-exit device's gate is closed: its exit is not confirmed
+	// (HOSTED-PROXY-RESIDENTIAL-LOCK.md)
+	wireGuardDropStrictGate
+	// over a unique-exit proxy's throughput share
+	wireGuardDropShare
+	// the device did not take it: no exit to send it to, its egress policy, or
+	// a full send queue
+	wireGuardDropNotSent
+	// the peer's return attachment changed or ended before the packet reached
+	// it
+	wireGuardDropReturnClosed
+	wireGuardDropReasonCount
+)
+
+var wireGuardDropReasonNames = [wireGuardDropReasonCount]string{
+	wireGuardDropDeviceDone:   "device_done",
+	wireGuardDropStrictGate:   "strict_gate",
+	wireGuardDropShare:        "share",
+	wireGuardDropNotSent:      "not_sent",
+	wireGuardDropReturnClosed: "return_closed",
+}
+
+// The drop reasons' counters, bound once per direction so a drop performs no
+// label lookup.
+var proxyWireGuardClientDropReasons = bindWireGuardDropReasons(defaultProxyTrafficMetrics, "client_to_destination")
+var proxyWireGuardDestinationDropReasons = bindWireGuardDropReasons(defaultProxyTrafficMetrics, "destination_to_client")
+
+func bindWireGuardDropReasons(metrics *proxyTrafficMetrics, direction string) (counters [wireGuardDropReasonCount]prometheus.Counter) {
+	for reason, name := range wireGuardDropReasonNames {
+		counters[reason] = metrics.wgDropPackets.WithLabelValues(direction, name)
+	}
+	return
+}
+
+// proxyWireGuardDropReasonCounter returns the bound counter of a direction's
+// reason.
+func proxyWireGuardDropReasonCounter(direction string, reason wireGuardDropReason) prometheus.Counter {
+	if direction == "client_to_destination" {
+		return proxyWireGuardClientDropReasons[reason]
+	}
+	return proxyWireGuardDestinationDropReasons[reason]
+}
 
 // StartIngressMetrics attaches the two already-constructed ingress snapshots.
 // Before this call their series are absent rather than false zeroes.
@@ -386,6 +445,23 @@ func observeWireGuardPackets(direction string, outcome string, packets [][]byte,
 	packetCounter, byteCounter := proxyWireGuardCounters(direction, outcome)
 	packetCounter.Add(float64(len(packets)))
 	byteCounter.Add(float64(bytes))
+}
+
+// observeWireGuardDrops records a dropped batch under its outcome and its
+// reason.
+func observeWireGuardDrops(direction string, reason wireGuardDropReason, packets [][]byte, offset int) {
+	if len(packets) == 0 {
+		return
+	}
+	observeWireGuardPackets(direction, "dropped", packets, offset)
+	proxyWireGuardDropReasonCounter(direction, reason).Add(float64(len(packets)))
+}
+
+// observeWireGuardDrop records one dropped packet under its outcome and its
+// reason.
+func observeWireGuardDrop(direction string, reason wireGuardDropReason, packetBytes int) {
+	observeWireGuardPacket(direction, "dropped", packetBytes)
+	proxyWireGuardDropReasonCounter(direction, reason).Inc()
 }
 
 // observeWireGuardPacket avoids constructing a one-element slice on the hot

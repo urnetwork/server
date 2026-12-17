@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -374,16 +375,21 @@ func TestUniqueExitDeviceAsksForAParkedProxysNewExit(t *testing.T) {
 // other packets are untouched; a device without unique exit polices nothing.
 func TestUniqueExitDevicePolicesWireGuardPackets(t *testing.T) {
 	plain := &ProxyDevice{}
-	connect.AssertEqual(t, plain.policeUniqueExitPacket("client_to_destination", 1<<30), true)
+	allowed, _ := plain.policeUniqueExitPacket("client_to_destination", 1<<30)
+	connect.AssertEqual(t, allowed, true)
 
 	clock := &testUniqueExitClock{now: time.Unix(1_762_380_000, 0)}
 	share := newUniqueExitShare(clock.Now)
 	share.setRate(1_000_000)
 	pinned := &ProxyDevice{uniqueExitShare: share}
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("client_to_destination", 200_000), true)
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("destination_to_client", 200_000), false)
+	allowed, _ = pinned.policeUniqueExitPacket("client_to_destination", 200_000)
+	connect.AssertEqual(t, allowed, true)
+	allowed, reason := pinned.policeUniqueExitPacket("destination_to_client", 200_000)
+	connect.AssertEqual(t, allowed, false)
+	connect.AssertEqual(t, reason, wireGuardDropShare)
 	clock.Advance(200 * time.Millisecond)
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("destination_to_client", 200_000), true)
+	allowed, _ = pinned.policeUniqueExitPacket("destination_to_client", 200_000)
+	connect.AssertEqual(t, allowed, true)
 }
 
 // A unique-exit proxy's pinned location reaches the data plane as one
@@ -443,4 +449,33 @@ func TestUniqueExitPinnedLocationIsAFixedWindowOfOne(t *testing.T) {
 	size, fixed = fixedSize(&connect.ProviderSpec{BestAvailable: true})
 	connect.AssertEqual(t, size, 0)
 	connect.AssertEqual(t, fixed, false)
+}
+
+// A WireGuard burst over a unique-exit proxy's share is dropped whole, and the
+// share's policed counter counts every packet of it, as the WireGuard dropped
+// counter does. Before 2026-12-17 a dropped burst counted once, so the policed
+// rate read a fraction of the packets the share dropped, and the share could
+// not be told apart from the device's other drops.
+func TestUniqueExitShareCountsEveryPacketOfAPolicedBurst(t *testing.T) {
+	clock := &testUniqueExitClock{now: time.Unix(1_762_380_000, 0)}
+	share := newUniqueExitShare(clock.Now)
+	share.setRate(1_000_000)
+	// spend the whole burst; the clock does not move, so nothing refills
+	connect.AssertEqual(t, share.allow(250_000), true)
+	device := &ProxyDevice{
+		ctx:             context.Background(),
+		uniqueExitShare: share,
+		sendOwnedPacketsForTest: func(packets [][]byte) int {
+			t.Errorf("a burst over the share reached the device")
+			return len(packets)
+		},
+	}
+	policed := proxyUniqueExitSharePoliced.WithLabelValues("client_to_destination")
+	policedBefore := testutil.ToFloat64(policed)
+	droppedBefore := testutil.ToFloat64(proxyWireGuardClientDroppedPackets)
+	packets := [][]byte{make([]byte, 100), make([]byte, 100), make([]byte, 100), make([]byte, 100)}
+	// the burst is reported consumed, so the caller does not offer it again
+	connect.AssertEqual(t, device.SendBorrowedBatch(packets, 0), len(packets))
+	connect.AssertEqual(t, testutil.ToFloat64(proxyWireGuardClientDroppedPackets)-droppedBefore, float64(len(packets)))
+	connect.AssertEqual(t, testutil.ToFloat64(policed)-policedBefore, float64(len(packets)))
 }
