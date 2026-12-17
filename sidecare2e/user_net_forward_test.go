@@ -226,7 +226,7 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := bridge.VerifySigned(decision, sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION,
-			bridge.SignedKeyAlgEd25519, benCore.Identity().IdentityPublicKey); err != nil {
+			bridge.SignedKeyAlgDouble, benCore.Identity().IdentityPublicKey); err != nil {
 			t.Fatalf("verify Ben's approval signature: %v", err)
 		}
 		origin.Decision = decision
