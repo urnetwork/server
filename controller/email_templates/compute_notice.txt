@@ -50,6 +50,13 @@ added. Local inference keeps working.
 {{.Network}} was deleted, so its compute balance is closed.
 {{.RefundedText}} of unspent purchased credit goes back to the card it was
 bought with; {{.ForfeitedText}} that could not be refunded is forfeited.
+{{- else if .IsCreditExpiring}}
+{{.BalanceText}} of compute credit on {{.Network}} expires on {{.ExpireText}},
+a year after credit was last added to it.
+
+Credits last a year from the last time you add any, so adding credit before
+then keeps all of it for another year. Credit reserved for an enclave's month
+or for storage retention is kept.
 {{- end}}
 {{- if .StateNotice}}
 {{- if .AtRiskEnclaveCount}}
