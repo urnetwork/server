@@ -68,6 +68,11 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// its charge grants, which its own account consented to (§7.8)
 	"GET /oauth/charge-grants":        model.RolePermissionAccount,
 	"POST /oauth/charge-grant-revoke": model.RolePermissionAccount,
+	// a BR5 visitors-pay Off cutover's last step, after the publishing device's
+	// approved re-file is current: every role that may enroll its own devices
+	// may end the charges at an endpoint one of them published, which only
+	// moves the endpoint's bytes back to the network's own lease (QD-1868)
+	"POST /oauth/endpoint-charges-end": model.RolePermissionOwnDevices,
 	// a test environment's drain of the network's balance, the Owner's
 	"POST /test/balance-drain":   model.RolePermissionOwner,
 	"POST /test/balance-restore": model.RolePermissionOwner,

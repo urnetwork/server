@@ -58,6 +58,12 @@ type SidecarTierSettings struct {
 	World *T3WorldSettings
 	// How long an auth key lives when a schedule names no lifetime: an hour, as sidecartest's FakeApi.
 	DefaultAuthKeyLifetime time.Duration
+	// How long each admin token the tier's admin command runner mints lives (cloud.go), on real time: a minute, since
+	// the runner sends its one command at once, well inside §7.8's hour.
+	AdminTokenDuration time.Duration
+	// How many times the tier's admin command runner sends a command again, with the same token and a fresh proof,
+	// after a 5xx answer or none (cloud.go): once, which §7.8's replay answers with the first use's stored result.
+	AdminCommandRetryCount int
 	// The address each tier's requests come from, T3SidecarSettings.RemoteAddr of its world, with the process's count
 	// of tiers in place of %x: one IPv6 documentation /48 (RFC 3849) a Net, so each Net's devices are callers of their
 	// own to server's per-address limits, which bucket a /56, as each run of a row is a world of its own. A fault rule
@@ -69,6 +75,8 @@ type SidecarTierSettings struct {
 func DefaultSidecarTierSettings() *SidecarTierSettings {
 	return &SidecarTierSettings{
 		DefaultAuthKeyLifetime: time.Hour,
+		AdminTokenDuration:     time.Minute,
+		AdminCommandRetryCount: 1,
 		CallerAddressFormat:    "[2001:db8:%x::1]:4000",
 	}
 }

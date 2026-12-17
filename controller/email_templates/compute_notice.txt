@@ -59,6 +59,13 @@ Add credit to keep it and make it writable again, or move it to your
 devices' local islands with the migration wizard in the URnetwork app.
 Nothing is deleted before that day, and adding credit at any point keeps
 everything.
+{{- else if .IsCreditExpiring}}
+{{.BalanceText}} of compute credit on {{.Network}} expires on {{.ExpireText}},
+a year after credit was last added to it.
+
+Credits last a year from the last time you add any, so adding credit before
+then keeps all of it for another year. Credit reserved for an enclave's month
+or for storage retention is kept.
 {{- end}}
 {{- if .StateNotice}}
 {{- if .AtRiskEnclaveCount}}

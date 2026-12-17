@@ -26,6 +26,7 @@ import (
 func TestComputeNoticeRendersEachKind(t *testing.T) {
 	retry := time.Date(2026, 11, 26, 15, 4, 0, 0, time.UTC)
 	deleteTime := time.Date(2027, 1, 14, 9, 0, 0, 0, time.UTC)
+	expire := time.Date(2027, time.December, 16, 13, 30, 0, 0, time.UTC)
 	days := int64(3)
 	linkHref := regexp.MustCompile(`href="([^"]+)"`)
 	for _, kind := range sidecarcontroller.ComputeNoticeKinds() {
@@ -33,7 +34,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 			template := computeNoticeTemplateOf(&sidecarcontroller.ComputeNotice{
 				NetworkId: server.NewId(), Kind: kind, Key: "k", AmountNanoUsd: 20_000_000_000, FailureCount: 1, RetryTime: &retry,
 				BalanceNanoUsd: 4_120_000_000, AtRiskEnclaveIds: []operator.Id{server.NewId(), server.NewId()}, IndexerDaysLeft: &days,
-				RefundedNanoUsd: 37_500_000_000, ForfeitedNanoUsd: 2_010_000_000,
+				RefundedNanoUsd: 37_500_000_000, ForfeitedNanoUsd: 2_010_000_000, ExpireTime: &expire,
 				LeadDays: 7, DeleteTime: &deleteTime, StoredByteCount: 120_000_000_000,
 			}, renewUrl)
 			template.nameNetwork("Synthetic & <compute>")
@@ -81,7 +82,11 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				sidecarcontroller.ComputeNoticeSuspended:              {"$4.12", "Local inference keeps working"},
 				sidecarcontroller.ComputeNoticeClosed:                 {"$37.50", "$2.01"},
 				sidecarcontroller.ComputeNoticeStorageDelete:          {"read-only", "deleted in 7 days, on January 14, 2027", "migration wizard"},
+				sidecarcontroller.ComputeNoticeCreditExpiring:         {"$4.12", "December 16, 2027", "Credits last a year from the last time you add any", "storage retention is kept"},
 			}[kind]
+			if len(want) == 0 {
+				t.Errorf("%s: no words this test checks", name)
+			}
 			normalText := strings.Join(strings.Fields(bodyText), " ")
 			for _, words := range want {
 				if !strings.Contains(normalText, words) || !strings.Contains(bodyHtml, words) {

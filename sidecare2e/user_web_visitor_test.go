@@ -403,7 +403,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			revoked := &bridge.MemberRevoke{}
 			if !known || !applied.Applied || !proto.Equal(applied.Pin, pinAfterRemoval) ||
 				!bytes.Equal(applied.Signed.GetSignerId(), ownerIdentity.SidecarId.Bytes()) ||
-				bridge.VerifySigned(applied.Signed, purpose, kind, bridge.SignedKeyAlgEd25519, ownerIdentity.IdentityPublicKey) != nil ||
+				bridge.VerifySigned(applied.Signed, purpose, kind, bridge.SignedKeyAlgDouble, ownerIdentity.IdentityPublicKey) != nil ||
 				proto.Unmarshal(applied.Signed.GetBody(), revoked) != nil || !bytes.Equal(revoked.GetMemberId(), vic.MemberId.Bytes()) ||
 				!bytes.Equal(revoked.GetHeader().GetNetworkId(), sidecar.Id(network.NetworkId).Bytes()) {
 				t.Fatal("the verified removal entry did not carry Dana's signed removal of Vic at the returned log position")

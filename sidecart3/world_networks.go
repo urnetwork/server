@@ -604,15 +604,17 @@ func newT3WorldReportKeySource(cache *sidecar.AclGateCache, api *T3Api, clock si
 	return controller.NewSmtpReportKeySource(controller.SmtpReportKeyStatesOf(cache), gkm, clock, nil)
 }
 
-// The world's issuer at origin and its two signer keys, throwaways made here, until the returned pop: the svc- key,
-// which api's process signs service tokens and rev/ objects with, and the access tokens' key, which the issuer signs
-// a resource's tokens with (mcp's among them); and the verifier holding the svc- key, as a block's mounted jwks gives
+// The world's issuer at origin and its three signer keys, throwaways made here, until the returned pop: the svc- key,
+// which api's process signs service tokens and rev/ objects with; the access tokens' key, which the issuer signs a
+// resource's tokens with (mcp's among them); and the adm- key, which signs the one-command admin tokens the sidecar
+// tier's admin command runner sends (cloud.go); and the verifier holding the svc- key, as a block's mounted jwks gives
 // one, which the world hands each host it builds (HostDeps.ServiceTokens' way), so no host reads the process's.
 func installT3WorldOauth(origin string) (*oauth.ServiceTokenVerifier, func(), error) {
 	// the svc- set's pair signs service tokens and rev/ objects
 	key := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetService)
 	accessKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetMcp)
-	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, accessKey)}
+	adminKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin)
+	pops := []func(){oauth.Testing_SetIssuer(origin), oauth.Testing_SetSignerKeys(key, accessKey, adminKey)}
 	popAll := func() {
 		for index := len(pops) - 1; 0 <= index; index -= 1 {
 			pops[index]()
