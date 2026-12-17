@@ -59,10 +59,19 @@ func pushAccountEmailSenderTestVault(t *testing.T, yaml string) func() {
 	return pop
 }
 
+// Use the email configuration installed by withAccountEmailSenderTestConfig.
+// The general AWS endpoint fixture supplies its own fixed sender for tests
+// that exercise timeouts without configuring email.
+func (self *awsEndpointFixture) accountEmailSender() *AWSMessageSender {
+	sender := self.sender(5 * time.Second)
+	sender.emailConfig = EnvEmailConfig()
+	return sender
+}
+
 // Sends the verify code email and returns the SES call's form.
 func accountEmailSenderTestSend(t *testing.T, endpoint *awsEndpointFixture, sendOpts ...any) url.Values {
 	t.Helper()
-	sender := endpoint.sender(5 * time.Second)
+	sender := endpoint.accountEmailSender()
 	err := sendWithGuard(t, func() error {
 		return sender.SendAccountMessageTemplate("recipient@synthetic.example", &AuthVerifyTemplate{VerifyCode: "SYNTHETIC1"}, sendOpts...)
 	})
@@ -126,7 +135,7 @@ func TestAccountEmailSenderAppliesToRawEmail(t *testing.T) {
 	withAccountEmailSenderTestConfig(t, &EmailConfig{CompanySenderEmail: accountEmailSenderTestConfigSender})
 	pushAccountEmailSenderTestVault(t, "company_sender_email: \""+accountEmailSenderTestVaultSender+"\"\nreply_to_email: replies@synthetic.example\n")
 	endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendRawEmailResponse)
-	sender := endpoint.sender(5 * time.Second)
+	sender := endpoint.accountEmailSender()
 
 	order, codes := giftEmailTestOrder("en", model.GiftDeliveryThem, 1, "Sam", true)
 	err := sendWithGuard(t, func() error {
