@@ -109,6 +109,28 @@ func TestOnlyMarketingAndSubscribedEmailsCanBeUnsubscribed(t *testing.T) {
 	}
 }
 
+// Access changes, spending and retention warnings, and abuse actions are
+// transactional. Their feedback tags keep the three kinds of notices apart.
+func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
+	want := map[string]accountEmailClass{
+		"security_auth_key_changed":          accountEmailClassSecurity,
+		"security_network_authority_changed": accountEmailClassSecurity,
+		"compute_notice":                     accountEmailClassBilling,
+		"storage_grace_warning":              accountEmailClassBilling,
+		"abuse_action_notice":                accountEmailClassNotice,
+	}
+	for name, class := range want {
+		stream, err := accountEmailStreamOf(name)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if stream.class != class || stream.unsubscribe != "" {
+			t.Errorf("%s: class %q, unsubscribe %q, want transactional %q", name, stream.class, stream.unsubscribe, class)
+		}
+	}
+}
+
 // The parts of one raw SES message.
 type accountEmailTestRawMessage struct {
 	header   mail.Header
