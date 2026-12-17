@@ -46,6 +46,7 @@ func TestEarlyAccessMigrationCreatesOnlyItsTablesAndIsBounded(t *testing.T) {
 		`config_digest varchar(64) NOT NULL,`,
 		`admitted_fifo_count integer NOT NULL DEFAULT 0,`,
 		`admitted_random_count integer NOT NULL DEFAULT 0,`,
+		`admitted_manual_count integer NOT NULL DEFAULT 0,`,
 		`start_time timestamp NOT NULL,`,
 		`finish_time timestamp NULL,`,
 		`PRIMARY KEY (program, run_date),`,

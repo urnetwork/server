@@ -29,8 +29,7 @@ package model
 // pause reaches every process within a minute without a config publish. The
 // daily job reads it in its own transaction (GetEarlyAccessPauseInTx).
 //
-// Guests are the caller's to refuse: whether a network has a sign-in is read
-// from its session (the routes' work, Q18). Nothing here stores or reads an
+// The routes refuse guests using bound sign-in methods. Nothing here stores or reads an
 // address, an email, a device or a platform (§6). The caches are safe for
 // concurrent use and hold no state lock across a database read.
 
@@ -158,6 +157,7 @@ type EarlyAccessPlace struct {
 	Waiting int64 `json:"waiting"`
 }
 
+// Reject keys outside the schema before accessing any shared state.
 func checkEarlyAccessProgramKey(program string, settings *EarlyAccessSettings) error {
 	if !earlyAccessProgramPattern.MatchString(program) || settings.ProgramMaxLength < len(program) {
 		return ErrEarlyAccessProgramKey
@@ -165,6 +165,7 @@ func checkEarlyAccessProgramKey(program string, settings *EarlyAccessSettings) e
 	return nil
 }
 
+// Decode the nullable admission fields without inventing a request time.
 func scanNetworkEarlyAccess(row pgx.Row, networkId server.Id, program string) (*NetworkEarlyAccess, error) {
 	access := &NetworkEarlyAccess{
 		NetworkId: networkId,
@@ -234,11 +235,8 @@ func RequestNetworkEarlyAccess(
 	server.Tx(ctx, func(tx server.PgTx) {
 		// one request of the program at a time, until commit: the newest time
 		// read below stays the newest while this row joins
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`SELECT pg_advisory_xact_lock(hashtextextended('early_access_request:' || $1, 0))`,
-			program,
-		))
+		lockEarlyAccessProgramInTx(ctx, tx, program)
+		joined = false
 		access = GetNetworkEarlyAccessInTx(ctx, tx, networkId, program)
 		if access != nil {
 			return
@@ -284,6 +282,7 @@ func RequestNetworkEarlyAccess(
 // network can always leave.
 func LeaveNetworkEarlyAccess(ctx context.Context, networkId server.Id, program string) (left *NetworkEarlyAccess) {
 	server.Tx(ctx, func(tx server.PgTx) {
+		left = nil
 		access, err := scanNetworkEarlyAccess(tx.QueryRow(
 			ctx,
 			`
@@ -478,7 +477,7 @@ func GetEarlyAccessPlace(ctx context.Context, networkId server.Id, program strin
 			return nil
 		}
 		position = getEarlyAccessPosition(ctx, networkId, program)
-		if position == 0 {
+		if position == 0 || waiting < position {
 			return nil
 		}
 	}
@@ -514,9 +513,27 @@ func GetEarlyAccessPauseInTx(ctx context.Context, tx server.PgTx, program string
 	return pause
 }
 
+// Serialize changes to the program's queue and operational switches.
+func lockEarlyAccessProgramInTx(ctx context.Context, tx server.PgTx, program string) {
+	server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('early_access_request:' || $1, 0))`, program))
+}
+
+// Both automatic and manual admissions consume capacity.
+func earlyAccessMembersInTx(ctx context.Context, tx server.PgTx, program string) (members int) {
+	server.Raise(tx.QueryRow(ctx, `SELECT count(*) FROM network_early_access WHERE program=$1 AND state='admitted'`, program).Scan(&members))
+	return
+}
+
+// A full program shows capacity until a place opens. It never overwrites a
+// deliberate pause or requires an operator to resume after someone leaves.
 func readEarlyAccessPause(ctx context.Context, program string) (pause *EarlyAccessPause) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		pause = GetEarlyAccessPauseInTx(ctx, tx, program)
+		config := EarlyAccess().Program(program)
+		if !pause.Paused && config != nil && config.Open() && config.MaxMembers <= earlyAccessMembersInTx(ctx, tx, program) {
+			pause.Paused = true
+			pause.Reason = EarlyAccessPauseReasonCapacity
+		}
 	}, server.OptReadOnly())
 	return
 }
@@ -557,21 +574,27 @@ func ResumeEarlyAccess(ctx context.Context, program string, now time.Time) error
 // Sets the switch: paused for a reason, or not paused for nil.
 func setEarlyAccessPause(ctx context.Context, program string, reason *string, now time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
+		lockEarlyAccessProgramInTx(ctx, tx, program)
+		setEarlyAccessPauseInTx(ctx, tx, program, reason, now)
+	})
+	earlyAccessPauseCache.invalidate(program)
+}
+
+// The operator confirms the digest while holding the same program lock.
+func setEarlyAccessPauseInTx(ctx context.Context, tx server.PgTx, program string, reason *string, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
 				INSERT INTO early_access_state (program, paused, pause_reason, update_time)
 				VALUES ($1, $2, $3, $4)
 				ON CONFLICT (program) DO UPDATE
 				SET paused = $2, pause_reason = $3, update_time = $4
 			`,
-			program,
-			reason != nil,
-			reason,
-			now.UTC().Truncate(time.Microsecond),
-		))
-	})
-	earlyAccessPauseCache.invalidate(program)
+		program,
+		reason != nil,
+		reason,
+		now.UTC().Truncate(time.Microsecond),
+	))
 }
 
 // A value per key read from the database and kept for a time to live. A read
@@ -592,6 +615,7 @@ type earlyAccessCache[V any] struct {
 	entries   map[string]*earlyAccessCacheEntry[V]
 }
 
+// Cache state for one program, guarded by its owning cache.
 type earlyAccessCacheEntry[V any] struct {
 	value V
 	kept  bool
@@ -620,33 +644,27 @@ func newEarlyAccessCache[V any](
 
 // The key's value as of now, and whether there is one.
 func (self *earlyAccessCache[V]) get(ctx context.Context, key string, now time.Time) (V, bool) {
+	return self.load(ctx, key, now, false)
+}
+
+// Force a fresh count if another request joined after the cached count.
+func (self *earlyAccessCache[V]) read(ctx context.Context, key string, now time.Time) (V, bool) {
+	return self.load(ctx, key, now, true)
+}
+
+// Claim a refresh in the same critical section as the expiry decision.
+func (self *earlyAccessCache[V]) load(ctx context.Context, key string, now time.Time, force bool) (V, bool) {
 	self.stateLock.Lock()
 	entry := self.entryWithLock(key)
-	if entry.kept && !entry.readTime.IsZero() && now.Sub(entry.readTime) < self.ttl {
-		value := entry.value
-		self.stateLock.Unlock()
-		return value, true
+	ttl := self.ttl
+	if !entry.kept {
+		ttl = self.retryInterval
 	}
-	if entry.reading {
-		// one read at a time; the rest keep what is kept
+	if entry.reading || (!force && !entry.readTime.IsZero() && now.Sub(entry.readTime) < ttl) {
 		value, kept := entry.value, entry.kept
 		self.stateLock.Unlock()
 		return value, kept
 	}
-	if !entry.kept && !entry.readTime.IsZero() && now.Sub(entry.readTime) < self.retryInterval {
-		self.stateLock.Unlock()
-		var zero V
-		return zero, false
-	}
-	self.stateLock.Unlock()
-	return self.read(ctx, key, now)
-}
-
-// Reads the key's value now, keeps it, and answers it, or what is kept when
-// the read fails.
-func (self *earlyAccessCache[V]) read(ctx context.Context, key string, now time.Time) (V, bool) {
-	self.stateLock.Lock()
-	entry := self.entryWithLock(key)
 	entry.reading = true
 	generation := entry.generation
 	self.stateLock.Unlock()
@@ -698,6 +716,7 @@ func (self *earlyAccessCache[V]) invalidate(key string) {
 	entry.reading = false
 }
 
+// Find or initialize a program under the cache lock.
 func (self *earlyAccessCache[V]) entryWithLock(key string) *earlyAccessCacheEntry[V] {
 	entry, ok := self.entries[key]
 	if !ok {

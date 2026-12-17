@@ -33,8 +33,9 @@ package server
 //
 // early_access_run: the day's mode, the digest of the program's config it ran
 // with, and how many it admitted (or, in a dry run, would have admitted) by
-// each daily path. A run without a finish time is a day still in progress or
-// interrupted.
+// each daily path. Manual admissions are counted separately regardless of
+// when the daily draw runs or whether the admitted account later leaves.
+// A missing finish time means the daily draw is pending or interrupted.
 //
 // early_access_state: whether admission is paused per program, and why.
 const earlyAccessSchemaSql = `
@@ -61,12 +62,14 @@ const earlyAccessSchemaSql = `
 					) OR (
 						state = 'admitted' AND
 						admit_time IS NOT NULL AND
+						admit_path IS NOT NULL AND
 						admit_path IN ('daily_fifo', 'daily_random') AND
 						request_time IS NOT NULL AND
 						admit_run_date IS NOT NULL
 					) OR (
 						state = 'admitted' AND
 						admit_time IS NOT NULL AND
+						admit_path IS NOT NULL AND
 						admit_path = 'manual' AND
 						admit_run_date IS NULL
 					)
@@ -83,11 +86,12 @@ const earlyAccessSchemaSql = `
 				config_digest varchar(64) NOT NULL,
 				admitted_fifo_count integer NOT NULL DEFAULT 0,
 				admitted_random_count integer NOT NULL DEFAULT 0,
+				admitted_manual_count integer NOT NULL DEFAULT 0,
 				start_time timestamp NOT NULL,
 				finish_time timestamp NULL,
 				PRIMARY KEY (program, run_date),
 				CONSTRAINT early_access_run_mode_check CHECK (mode IN ('off', 'dry_run', 'on')),
-				CONSTRAINT early_access_run_count_check CHECK (0 <= admitted_fifo_count AND 0 <= admitted_random_count)
+				CONSTRAINT early_access_run_count_check CHECK (0 <= admitted_fifo_count AND 0 <= admitted_random_count AND 0 <= admitted_manual_count)
 			);
 		END IF;
 		IF to_regclass('public.early_access_state') IS NULL THEN
@@ -98,7 +102,7 @@ const earlyAccessSchemaSql = `
 				update_time timestamp NOT NULL,
 				PRIMARY KEY (program),
 				CONSTRAINT early_access_state_reason_check CHECK (
-					(paused AND pause_reason IN ('capacity', 'fixing', 'review')) OR
+					(paused AND pause_reason IS NOT NULL AND pause_reason IN ('capacity', 'fixing', 'review')) OR
 					(NOT paused AND pause_reason IS NULL)
 				)
 			);
