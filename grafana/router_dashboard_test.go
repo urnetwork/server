@@ -1,6 +1,7 @@
 package grafana
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -51,6 +52,21 @@ func TestRoutersDashboardReadsEveryPushedFamilyScopedByEnvAndRouter(t *testing.T
 			if match[1] != "5m" && match[1] != "30m" {
 				t.Errorf("range [%s] in %s: a one-minute push needs 5 minutes or more", match[1], expression)
 			}
+		}
+	}
+	// a core's busy and softirq are shares of every mode's time, not rates of
+	// one mode: a rate divides by the whole window, so a window the push covers
+	// in part (a new series, lost pushes) read 0.6-0.75 busy on 15%-busy cores
+	allModes := `sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env="$env",job="router",router=~"$router"}[5m]))`
+	for _, mode := range []string{"idle", "softirq"} {
+		share := fmt.Sprintf(`sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env="$env",job="router",router=~"$router",mode="%s"}[5m])) / %s`, mode, allModes)
+		if !strings.Contains(queries, share) {
+			t.Errorf("no panel reads a core's %s as a share of every mode's time", mode)
+		}
+	}
+	for _, expression := range expressions {
+		if strings.Contains(expression, "urnetwork_router_cpu_seconds_total") && !strings.Contains(expression, allModes) {
+			t.Errorf("a core's time read as a rate of one mode, not a share of every mode's: %s", expression)
 		}
 	}
 	body, err := dashboardsFs.ReadFile("dashboards/routers.json")

@@ -206,7 +206,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "busiest core per router",
-      "description": "Per router, its busiest core (everything but idle). A port's receive work runs on the one core its interrupt lands on, so a hot core is the port that drops next; RouterCoreHot warns over 85% for 10 minutes.",
+      "description": "Per router, its busiest core: the share of the core's time not idle. A port's receive work runs on the one core its interrupt lands on, so a hot core is the port that drops next; RouterCoreHot warns over 85% for 10 minutes. A share of every mode's time, not 1 - idle's rate, so a window the push covers in part (a new series, lost pushes) reads true.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -269,7 +269,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (router) (1 - rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\",mode=\"idle\"}[5m]))",
+          "expr": "max by (router) (1 - sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\",mode=\"idle\"}[5m])) / sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\"}[5m])))",
           "legendFormat": "{{router}}",
           "datasource": {
             "type": "prometheus",
@@ -282,7 +282,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "softirq per core",
-      "description": "Each core's softirq time: the receive and transmit work of the ports whose interrupts or steering land on it (xops router/rps).",
+      "description": "Each core's softirq share of its time: the receive and transmit work of the ports whose interrupts or steering land on it (xops router/rps).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -325,7 +325,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\",mode=\"softirq\"}[5m]))",
+          "expr": "sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\",mode=\"softirq\"}[5m])) / sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env=\"$env\",job=\"router\",router=~\"$router\"}[5m]))",
           "legendFormat": "{{router}} cpu{{cpu}}",
           "datasource": {
             "type": "prometheus",
