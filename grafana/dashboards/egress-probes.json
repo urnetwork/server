@@ -16,7 +16,7 @@
   },
   "graphTooltip": 1,
   "editable": true,
-  "description": "Continuous provider quality probes (qualityprobe fleetprobe, run by the taskworker): fleet state, probe outcomes, breakdowns by provider country and by probe target, failure classes, latency, exit placement, blackhole, bandwidth, and pass health. Fleet snapshot panels select one most-recent Taskworker refresh and go no-data after 15 minutes; monitor signal §2.23 is the authoritative direct-database alert. No taskworker has refreshed that snapshot since the 2026-09-27 URL probe rebuild, so the legacy fleet snapshot row reads no data; the URL quota row is the live fleet census.",
+  "description": "Continuous provider quality probes (qualityprobe fleetprobe, run by the taskworker): URL quota fleet census, probe outcomes, breakdowns by provider country and by probe target, failure classes, latency, exit placement, blackhole, bandwidth, and pass health. The URL quota row is the live fleet census; monitor signal §2.23 is the authoritative direct-database alert. The fleet snapshot gauges (urnetwork_egress_probe_fleet_*), which no taskworker refreshed after the 2026-09-27 URL probe rebuild, were retired with their row on 2026-12-17.",
   "templating": {
     "list": [
       {
@@ -145,7 +145,7 @@
       "title": "read me first",
       "options": {
         "mode": "markdown",
-        "content": "\n**What the probes are.** The taskworker runs the provider egress probes (qualityprobe `fleetprobe`) as recurring `pending_task` shards. Each **full probe** opens a tunnel pinned to one provider, warms it up on the operator's own `/my-ip-info` echo, which answers with the exit address the platform saw (the server places it with GeoLite2: the city only within the confident radius, else the region or country; no vendor is asked, so there are no hosting, proxy or mobile verdicts), loads a sample of real sites through the same tunnel (per class: `dns`, `connectivity`, `cdn`, `site`, only sites compatible with the provider's place; each load gets up to three browser-shaped tries spaced minutes apart, and a load a lost tunnel never reached is *not measured*, not failed), optionally samples **active bandwidth**, and reports the attempt outcome. A separate **blackhole** schedule checks whether a provider carries anything at all; a failed check is not a verdict, and a provider is dark only after three failed checks in a row. Findings are written to Postgres through the operator ingest API; the metrics on this board are recorded by the taskworker at the moment each finding is submitted (`urnetwork_egress_probe_*`), and the URL quota row reads the live fleet census, which the shard-0 taskworker re-reads at most once a minute. The fleet snapshot gauges (the legacy row) and the blackhole schedule have not run since the 2026-09-27 URL probe rebuild; their panels say so instead of showing a fleet of zero.\n\n**Reading systematic issues.** A prober fault looks the same for every provider: one failure class dominates the attempts (the *failed attempts / min by class* panel and the *dominant failure class* stat), every country's fail rate jumps at once, and the pass rows show due queues pinned at the batch limit or batch errors. The prober also judges itself: the *fleet dark share* or *fleet failure share by class* over its 20 % line, *batch guard trips*, and the prober-side attempt classes (`health_not_run`, `run_not_measured`, `no_exit_ip`, `run_batch_guard`) are its own misses, never verdicts on providers. A bad **target** looks like one destination failing for every country (row *by target*) while its class siblings stay green. A bad **region** looks like every class failing for one country (row *by country*) while the same targets stay green elsewhere. A **fleet** problem (providers really degrading) shows as rising `dead`/`degraded` health results with the pass rows healthy.\n\n**Data not collected today.** Per-check latency is recorded only for successful checks (a failed check's elapsed time is not exported). The provider's app version, transport and IP family are not part of the probe record, so there is no breakdown by those. Bandwidth samples carry the sample source only, not the country.\n"
+        "content": "\n**What the probes are.** The taskworker runs the provider egress probes (qualityprobe `fleetprobe`) as recurring `pending_task` shards. Each **full probe** opens a tunnel pinned to one provider, warms it up on the operator's own `/my-ip-info` echo, which answers with the exit address the platform saw (the server places it with GeoLite2: the city only within the confident radius, else the region or country; no vendor is asked, so there are no hosting, proxy or mobile verdicts), loads a sample of real sites through the same tunnel (per class: `dns`, `connectivity`, `cdn`, `site`, only sites compatible with the provider's place; each load gets up to three browser-shaped tries spaced minutes apart, and a load a lost tunnel never reached is *not measured*, not failed), optionally samples **active bandwidth**, and reports the attempt outcome. A separate **blackhole** schedule checks whether a provider carries anything at all; a failed check is not a verdict, and a provider is dark only after three failed checks in a row. Findings are written to Postgres through the operator ingest API; the metrics on this board are recorded by the taskworker at the moment each finding is submitted (`urnetwork_egress_probe_*`), and the URL quota row reads the live fleet census, which the shard-0 taskworker re-reads at most once a minute. The blackhole schedule has not run since the 2026-09-27 URL probe rebuild; its panels say so instead of showing a fleet of zero. The fleet snapshot gauges, not refreshed since then either, were retired on 2026-12-17.\n\n**Reading systematic issues.** A prober fault looks the same for every provider: one failure class dominates the attempts (the *failed attempts / min by class* panel), every country's fail rate jumps at once, and the pass rows show due queues pinned at the batch limit or batch errors. The prober also judges itself: *batch guard trips* and the prober-side attempt classes (`health_not_run`, `run_not_measured`, `no_exit_ip`, `run_batch_guard`) are its own misses, never verdicts on providers. A bad **target** looks like one destination failing for every country (row *by target*) while its class siblings stay green. A bad **region** looks like every class failing for one country (row *by country*) while the same targets stay green elsewhere. A **fleet** problem (providers really degrading) shows as rising `dead`/`degraded` health results with the pass rows healthy.\n\n**Data not collected today.** Per-check latency is recorded only for successful checks (a failed check's elapsed time is not exported). The provider's app version, transport and IP family are not part of the probe record, so there is no breakdown by those. Bandwidth samples carry the sample source only, not the country.\n"
       },
       "gridPos": {
         "h": 9,
@@ -548,793 +548,13 @@
     },
     {
       "type": "row",
-      "title": "legacy fleet snapshot (not refreshed since the 2026-09-27 URL probe rebuild; the URL quota row above is the live census)",
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 24
-      },
-      "id": 4
-    },
-    {
-      "type": "stat",
-      "title": "healthy providers",
-      "description": "Providers whose last egress health result passed every scored check. Systematic: this number collapsing within one pass while the pass rows show no errors means the prober's tunnels broke, not the fleet. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_health_providers{env=\"$env\",state=\"healthy\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 0,
-        "y": 25
-      },
-      "id": 5
-    },
-    {
-      "type": "stat",
-      "title": "degraded providers",
-      "description": "Providers whose last health result passed some but not all scored checks. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "yellow",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_health_providers{env=\"$env\",state=\"degraded\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 4,
-        "y": 25
-      },
-      "id": 6
-    },
-    {
-      "type": "stat",
-      "title": "dead providers",
-      "description": "Providers whose last health result passed no scored check. Systematic: a jump here paired with a jump in one failure class is the prober, not the providers. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_health_providers{env=\"$env\",state=\"dead\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 25
-      },
-      "id": 7
-    },
-    {
-      "type": "stat",
-      "title": "current proved failures",
-      "description": "Currently eligible providers with a proved current failure in the bounded failure vocabulary, the failure count of monitor signal §2.23: tunnel_failed, contract_failed, submit_failed, health_not_run, run_not_measured, no_exit_ip, run_batch_guard and unknown_failure, plus the consensus classes no_consensus, locate_failed and not_confident, which the prober no longer reports and which read zero once their attempts age out of the six-hour retry window. health_not_run, run_not_measured, no_exit_ip and run_batch_guard are the probe's own misses (a run that never started, measured nothing, got no answer from the operator's /ip echo, or was held back by the run batch guard), not verdicts on the provider's traffic; they count because a fleet failing that way is the prober. Unobserved and inconsistent states stay in the population but are not mislabeled as provider failures; *eligible fleet by probe outcome* splits the count by class. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "orange",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_attempt_providers{env=\"$env\",result=~\"tunnel_failed|contract_failed|health_not_run|run_not_measured|no_exit_ip|submit_failed|run_batch_guard|no_consensus|locate_failed|not_confident|unknown_failure\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 12,
-        "y": 25
-      },
-      "id": 8
-    },
-    {
-      "type": "stat",
-      "title": "current success",
-      "description": "Currently eligible providers with a trusted submitted location and no retained nonempty failure that makes the state failed or ambiguous. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_attempt_providers{env=\"$env\",result=\"ok\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 16,
-        "y": 25
-      },
-      "id": 9
-    },
-    {
-      "type": "stat",
-      "title": "dominant failure class",
-      "description": "The population-aware fleet diagnosis: set when one known current failure class covers at least 90% of the complete eligible population, with at least 20 observed outcomes. Unknown, inconsistent, and unobserved states cannot manufacture dominance. Empty is good. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "background",
-        "graphMode": "none",
-        "textMode": "name",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max by (class) ((urnetwork_egress_probe_fleet_dominant_failure{env=\"$env\"} == 1) and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "{{class}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 20,
-        "y": 25
-      },
-      "id": 10
-    },
-    {
-      "type": "stat",
-      "title": "dominant class share",
-      "description": "Share of the complete current eligible population covered by the dominant known failure class; 0 when nothing dominates. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.5
-              },
-              {
-                "color": "red",
-                "value": 0.8
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_egress_probe_fleet_dominant_share{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 0,
-        "y": 29
-      },
-      "id": 11
-    },
-    {
-      "type": "stat",
-      "title": "blackholed providers",
-      "description": "Providers currently dark: three failed blackhole checks in a row spanning at least 30 minutes by default, or a tls authentication failure, within the three-hour check max age (geomap §11.3). A single failed check is not dark. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_flagged_providers{env=\"$env\",flag=\"blackholed\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 4,
-        "y": 29
-      },
-      "id": 12
-    },
-    {
-      "type": "stat",
-      "title": "tls authentication failed",
-      "description": "Providers hard-excluded by TLS: an exact-URL finding the TLS judge found specific to the provider (the URL verified directly from the server, and no site, prober or country fault explains it), or a retained legacy flag. A finding still pending, or judged a site, prober, country or retired-URL fault, excludes nobody; see the TLS findings panels below. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(urnetwork_egress_probe_fleet_flagged_providers{env=\"$env\",flag=\"tls_authentication_failed\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 8,
-        "y": 29
-      },
-      "id": 13
-    },
-    {
-      "type": "bargauge",
-      "title": "eligible fleet by probe outcome",
-      "description": "Every currently eligible provider by reconstructed state: ok, a bounded current failure class, inconsistent, or unobserved. A known failure class covering at least 90% of the complete population is the common-prober signature; unknown values cannot establish it. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "blue",
-                "value": null
-              }
-            ]
-          },
-          "min": 0,
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "horizontal",
-        "displayMode": "basic",
-        "showUnfilled": true,
-        "valueMode": "color",
-        "namePlacement": "auto",
-        "sizing": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum by (result) (urnetwork_egress_probe_fleet_attempt_providers{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "{{result}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 29
-      },
-      "id": 14
-    },
-    {
-      "type": "stat",
-      "title": "fleet dark share",
-      "description": "The share of the providers with a current measured blackhole check that are dark by the consecutive-failure rule (geomap §11.3). A fleet over the dark batch guard's 20 % line is the prober until proven otherwise -- a request-shape, route or capacity fault, not a fifth of the providers going dark at once. The same gauge as the providers dashboard's, read from the one fresh taskworker snapshot like the rest of this row. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "min": 0,
-          "max": 1,
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.2
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_egress_probe_fleet_dark_share{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 4,
-        "x": 0,
-        "y": 33
-      },
-      "id": 71
-    },
-    {
-      "type": "stat",
-      "title": "fleet failure share by class",
-      "description": "The failed share of the scored loads, after retries, of the health runs measured within the prober-fault window (an hour by default), per class and over all of them (all). Over the 20 % prober-fault line in every class is a fault on the prober -- its request shape or its capacity -- not on the sites (monitor signal §2.19b), and the site pool refresh skips its run while the share of the loads that reached their provider is over the line, or while fewer than a fifth of the recent loads reached their provider at all (this panel counts every failure, a provider that was never reached included). Read from the one fresh taskworker snapshot like the rest of this row. Not refreshed since the 2026-09-27 URL probe rebuild: the URL heartbeat replaced the taskworker refresh that re-counted these gauges, so this reads no data. The URL quota row holds the live fleet census; monitor §2.23 reads the outcome tally from the database.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "min": 0,
-          "max": 1,
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.2
-              }
-            ]
-          },
-          "noValue": "not refreshed since 2026-09-27"
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value_and_name",
-        "orientation": "auto",
-        "justifyMode": "auto"
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max by (class) (urnetwork_egress_probe_fleet_failure_share{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "{{class}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "gridPos": {
-        "h": 4,
-        "w": 8,
-        "x": 4,
-        "y": 33
-      },
-      "id": 72
-    },
-    {
-      "type": "row",
       "title": "probe outcomes over time",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 37
+        "y": 24
       },
       "id": 15
     },
@@ -1395,7 +615,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 38
+        "y": 25
       },
       "id": 16
     },
@@ -1456,7 +676,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 38
+        "y": 25
       },
       "id": 17
     },
@@ -1525,7 +745,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 38
+        "y": 25
       },
       "id": 18
     },
@@ -1586,7 +806,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 38
+        "y": 25
       },
       "id": 19
     },
@@ -1647,7 +867,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 38
+        "y": 25
       },
       "id": 20
     },
@@ -1709,7 +929,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 38
+        "y": 25
       },
       "id": 21
     },
@@ -1763,7 +983,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 42
+        "y": 29
       },
       "id": 22
     },
@@ -1818,7 +1038,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 42
+        "y": 29
       },
       "id": 23
     },
@@ -1872,7 +1092,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 50
+        "y": 37
       },
       "id": 24
     },
@@ -1926,7 +1146,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 50
+        "y": 37
       },
       "id": 25
     },
@@ -1938,7 +1158,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 58
+        "y": 45
       },
       "id": 26
     },
@@ -2151,7 +1371,7 @@
         "h": 10,
         "w": 12,
         "x": 0,
-        "y": 59
+        "y": 46
       },
       "id": 27
     },
@@ -2364,7 +1584,7 @@
         "h": 10,
         "w": 12,
         "x": 12,
-        "y": 59
+        "y": 46
       },
       "id": 28
     },
@@ -2419,7 +1639,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 69
+        "y": 56
       },
       "id": 29
     },
@@ -2474,7 +1694,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 69
+        "y": 56
       },
       "id": 30,
       "interval": "1m"
@@ -2529,7 +1749,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 77
+        "y": 64
       },
       "id": 31
     },
@@ -2601,7 +1821,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 77
+        "y": 64
       },
       "id": 32
     },
@@ -2613,7 +1833,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 72
       },
       "id": 33
     },
@@ -2826,7 +2046,7 @@
         "h": 12,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 73
       },
       "id": 34
     },
@@ -2881,7 +2101,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 98
+        "y": 85
       },
       "id": 35,
       "interval": "1m"
@@ -2937,7 +2157,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 98
+        "y": 85
       },
       "id": 36
     },
@@ -2991,7 +2211,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 106
+        "y": 93
       },
       "id": 37
     },
@@ -3045,7 +2265,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 106
+        "y": 93
       },
       "id": 38
     },
@@ -3108,7 +2328,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 114
+        "y": 101
       },
       "id": 39
     },
@@ -3162,7 +2382,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 114
+        "y": 101
       },
       "id": 40
     },
@@ -3174,7 +2394,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 122
+        "y": 109
       },
       "id": 41
     },
@@ -3228,7 +2448,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 123
+        "y": 110
       },
       "id": 42
     },
@@ -3291,7 +2511,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 123
+        "y": 110
       },
       "id": 43
     },
@@ -3362,7 +2582,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 132
+        "y": 119
       },
       "id": 44
     },
@@ -3374,7 +2594,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 142
+        "y": 129
       },
       "id": 45
     },
@@ -3437,7 +2657,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 143
+        "y": 130
       },
       "id": 46
     },
@@ -3511,7 +2731,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 143
+        "y": 130
       },
       "id": 47
     },
@@ -3566,7 +2786,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 151
+        "y": 138
       },
       "id": 48
     },
@@ -3655,7 +2875,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 151
+        "y": 138
       },
       "id": 49
     },
@@ -3667,7 +2887,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 159
+        "y": 146
       },
       "id": 50
     },
@@ -3722,7 +2942,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 160
+        "y": 147
       },
       "id": 51
     },
@@ -3776,7 +2996,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 160
+        "y": 147
       },
       "id": 52
     },
@@ -3830,7 +3050,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 160
+        "y": 147
       },
       "id": 53
     },
@@ -3884,7 +3104,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 168
+        "y": 155
       },
       "id": 54
     },
@@ -3939,7 +3159,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 168
+        "y": 155
       },
       "id": 55
     },
@@ -3993,7 +3213,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 168
+        "y": 155
       },
       "id": 56
     },
@@ -4005,7 +3225,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 176
+        "y": 163
       },
       "id": 57
     },
@@ -4021,7 +3241,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 177
+        "y": 164
       },
       "id": 58,
       "options": {
@@ -4069,7 +3289,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 177
+        "y": 164
       },
       "id": 59,
       "fieldConfig": {
@@ -4130,7 +3350,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 186
+        "y": 173
       }
     },
     {
@@ -4142,7 +3362,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 187
+        "y": 174
       },
       "datasource": {
         "type": "prometheus",
@@ -4199,7 +3419,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 195
+        "y": 182
       },
       "datasource": {
         "type": "prometheus",
@@ -4245,7 +3465,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 195
+        "y": 182
       },
       "datasource": {
         "type": "prometheus",
@@ -4286,12 +3506,12 @@
       "id": 64,
       "type": "timeseries",
       "title": "probe reporter completion outcomes / s",
-      "description": "Counts completed reporter calls for health and attempt submissions: acknowledged, unsupported, canceled, or error_or_unknown. An acknowledged call is not durable history and these are not probe success/failure measurements. Rate each process counter before summing; missing telemetry remains no-data. Durable provider state remains the fleet snapshot/direct-database boundary.",
+      "description": "Counts completed reporter calls for health and attempt submissions: acknowledged, unsupported, canceled, or error_or_unknown. An acknowledged call is not durable history and these are not probe success/failure measurements. Rate each process counter before summing; missing telemetry remains no-data. Durable provider state remains the direct-database boundary (monitor signal §2.23).",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 195
+        "y": 182
       },
       "datasource": {
         "type": "prometheus",
@@ -4337,7 +3557,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 203
+        "y": 190
       }
     },
     {
@@ -4349,7 +3569,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 204
+        "y": 191
       },
       "datasource": {
         "type": "prometheus",
@@ -4403,7 +3623,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 204
+        "y": 191
       },
       "datasource": {
         "type": "prometheus",
@@ -4457,7 +3677,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 204
+        "y": 191
       },
       "datasource": {
         "type": "prometheus",
@@ -4511,7 +3731,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 212
+        "y": 199
       },
       "datasource": {
         "type": "prometheus",
@@ -4565,7 +3785,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 212
+        "y": 199
       },
       "datasource": {
         "type": "prometheus",
@@ -4619,7 +3839,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 212
+        "y": 199
       },
       "datasource": {
         "type": "prometheus",
@@ -4672,7 +3892,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 220
+        "y": 207
       },
       "id": 80
     },
@@ -4685,7 +3905,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 221
+        "y": 208
       },
       "datasource": {
         "type": "prometheus",
@@ -4736,7 +3956,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 221
+        "y": 208
       },
       "datasource": {
         "type": "prometheus",
@@ -4782,7 +4002,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 229
+        "y": 216
       },
       "datasource": {
         "type": "prometheus",
@@ -4823,7 +4043,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 229
+        "y": 216
       },
       "datasource": {
         "type": "prometheus",
@@ -4869,7 +4089,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 237
+        "y": 224
       },
       "datasource": {
         "type": "prometheus",
@@ -4915,7 +4135,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 237
+        "y": 224
       },
       "datasource": {
         "type": "prometheus",
@@ -4961,7 +4181,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 245
+        "y": 232
       },
       "datasource": {
         "type": "prometheus",
@@ -5002,7 +4222,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 245
+        "y": 232
       },
       "datasource": {
         "type": "prometheus",
@@ -5043,7 +4263,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 253
+        "y": 240
       },
       "datasource": {
         "type": "prometheus",
@@ -5089,7 +4309,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 253
+        "y": 240
       },
       "datasource": {
         "type": "prometheus",
@@ -5135,7 +4355,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 261
+        "y": 248
       },
       "datasource": {
         "type": "prometheus",
@@ -5176,7 +4396,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 261
+        "y": 248
       },
       "datasource": {
         "type": "prometheus",
@@ -5217,7 +4437,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 269
+        "y": 256
       },
       "datasource": {
         "type": "prometheus",
@@ -5297,7 +4517,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 277
+        "y": 264
       },
       "id": 94
     },
@@ -5310,7 +4530,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 278
+        "y": 265
       },
       "datasource": {
         "type": "prometheus",
@@ -5351,7 +4571,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 278
+        "y": 265
       },
       "datasource": {
         "type": "prometheus",
@@ -5407,7 +4627,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 286
+        "y": 273
       },
       "datasource": {
         "type": "prometheus",
@@ -5458,7 +4678,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 286
+        "y": 273
       },
       "datasource": {
         "type": "prometheus",
@@ -5504,7 +4724,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 294
+        "y": 281
       },
       "datasource": {
         "type": "prometheus",
@@ -5544,7 +4764,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 302
+        "y": 289
       },
       "id": 100
     },
@@ -5557,7 +4777,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 303
+        "y": 290
       },
       "datasource": {
         "type": "prometheus",
@@ -5603,7 +4823,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 303
+        "y": 290
       },
       "datasource": {
         "type": "prometheus",
@@ -5649,7 +4869,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 311
+        "y": 298
       },
       "datasource": {
         "type": "prometheus",
@@ -5690,7 +4910,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 311
+        "y": 298
       },
       "datasource": {
         "type": "prometheus",
@@ -5741,7 +4961,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 319
+        "y": 306
       },
       "datasource": {
         "type": "prometheus",
@@ -5787,7 +5007,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 319
+        "y": 306
       },
       "datasource": {
         "type": "prometheus",
@@ -5837,7 +5057,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 327
+        "y": 314
       },
       "id": 107
     },
@@ -5850,7 +5070,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 328
+        "y": 315
       },
       "datasource": {
         "type": "prometheus",
@@ -5896,7 +5116,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 328
+        "y": 315
       },
       "datasource": {
         "type": "prometheus",
@@ -5942,7 +5162,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 336
+        "y": 323
       },
       "datasource": {
         "type": "prometheus",
@@ -5988,7 +5208,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 336
+        "y": 323
       },
       "datasource": {
         "type": "prometheus",
@@ -6039,7 +5259,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 344
+        "y": 331
       },
       "datasource": {
         "type": "prometheus",
@@ -6085,7 +5305,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 344
+        "y": 331
       },
       "datasource": {
         "type": "prometheus",
@@ -6136,7 +5356,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 352
+        "y": 339
       },
       "datasource": {
         "type": "prometheus",
@@ -6177,7 +5397,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 352
+        "y": 339
       },
       "datasource": {
         "type": "prometheus",
@@ -6233,7 +5453,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 360
+        "y": 347
       },
       "datasource": {
         "type": "prometheus",
@@ -6274,7 +5494,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 360
+        "y": 347
       },
       "datasource": {
         "type": "prometheus",
@@ -6315,7 +5535,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 368
+        "y": 355
       },
       "datasource": {
         "type": "prometheus",
@@ -6378,7 +5598,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 368
+        "y": 355
       },
       "datasource": {
         "type": "prometheus",
@@ -6441,7 +5661,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 376
+        "y": 363
       },
       "datasource": {
         "type": "prometheus",
@@ -6486,7 +5706,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 384
+        "y": 371
       },
       "id": 121
     },
@@ -6499,7 +5719,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 385
+        "y": 372
       },
       "datasource": {
         "type": "prometheus",
@@ -6541,7 +5761,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 385
+        "y": 372
       },
       "datasource": {
         "type": "prometheus",
@@ -6583,7 +5803,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 393
+        "y": 380
       },
       "datasource": {
         "type": "prometheus",
@@ -6630,7 +5850,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 393
+        "y": 380
       },
       "datasource": {
         "type": "prometheus",
@@ -6672,7 +5892,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 401
+        "y": 388
       },
       "datasource": {
         "type": "prometheus",
@@ -6713,7 +5933,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 409
+        "y": 396
       },
       "id": 138
     },
@@ -6726,7 +5946,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 410
+        "y": 397
       },
       "datasource": {
         "type": "prometheus",
@@ -6767,7 +5987,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 410
+        "y": 397
       },
       "datasource": {
         "type": "prometheus",
@@ -6813,7 +6033,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 418
+        "y": 405
       },
       "datasource": {
         "type": "prometheus",
@@ -6864,7 +6084,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 426
+        "y": 413
       }
     },
     {
@@ -6876,7 +6096,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 427
+        "y": 414
       },
       "datasource": {
         "type": "prometheus",
@@ -6922,7 +6142,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 427
+        "y": 414
       },
       "datasource": {
         "type": "prometheus",
@@ -6968,7 +6188,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 435
+        "y": 422
       },
       "datasource": {
         "type": "prometheus",
@@ -7010,7 +6230,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 435
+        "y": 422
       },
       "datasource": {
         "type": "prometheus",
@@ -7052,7 +6272,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 443
+        "y": 430
       },
       "datasource": {
         "type": "prometheus",
@@ -7094,7 +6314,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 443
+        "y": 430
       },
       "datasource": {
         "type": "prometheus",
@@ -7145,7 +6365,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 451
+        "y": 438
       }
     },
     {
@@ -7157,7 +6377,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 452
+        "y": 439
       },
       "datasource": {
         "type": "prometheus",
@@ -7208,7 +6428,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 452
+        "y": 439
       },
       "datasource": {
         "type": "prometheus",
@@ -7259,7 +6479,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 460
+        "y": 447
       }
     },
     {
@@ -7271,7 +6491,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 461
+        "y": 448
       },
       "datasource": {
         "type": "prometheus",
@@ -7312,7 +6532,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 461
+        "y": 448
       },
       "datasource": {
         "type": "prometheus",
@@ -7355,7 +6575,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 469
+        "y": 456
       },
       "datasource": {
         "type": "prometheus",
@@ -7396,7 +6616,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 469
+        "y": 456
       },
       "datasource": {
         "type": "prometheus",
@@ -7438,7 +6658,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 477
+        "y": 464
       },
       "panels": []
     },
@@ -7454,7 +6674,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 478
+        "y": 465
       },
       "fieldConfig": {
         "defaults": {
@@ -7516,7 +6736,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 478
+        "y": 465
       },
       "fieldConfig": {
         "defaults": {
@@ -7596,7 +6816,7 @@
         "h": 6,
         "w": 24,
         "x": 0,
-        "y": 486
+        "y": 473
       },
       "fieldConfig": {
         "defaults": {
@@ -7655,7 +6875,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 492
+        "y": 479
       },
       "panels": []
     },
@@ -7668,7 +6888,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 493
+        "y": 480
       },
       "datasource": {
         "type": "prometheus",
@@ -7724,7 +6944,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 493
+        "y": 480
       },
       "datasource": {
         "type": "prometheus",
@@ -7767,7 +6987,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 501
+        "y": 488
       },
       "panels": []
     },
@@ -7780,7 +7000,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 502
+        "y": 489
       },
       "datasource": {
         "type": "prometheus",
@@ -7831,7 +7051,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 502
+        "y": 489
       },
       "datasource": {
         "type": "prometheus",
@@ -7879,7 +7099,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 510
+        "y": 497
       },
       "datasource": {
         "type": "prometheus",
@@ -7925,7 +7145,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 510
+        "y": 497
       },
       "datasource": {
         "type": "prometheus",
@@ -7966,7 +7186,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 518
+        "y": 505
       },
       "panels": []
     },
@@ -7979,7 +7199,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 519
+        "y": 506
       },
       "datasource": {
         "type": "prometheus",
@@ -8020,7 +7240,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 519
+        "y": 506
       },
       "datasource": {
         "type": "prometheus",
@@ -8066,7 +7286,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 527
+        "y": 514
       },
       "panels": []
     },
@@ -8079,7 +7299,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 528
+        "y": 515
       },
       "datasource": {
         "type": "prometheus",
@@ -8120,7 +7340,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 528
+        "y": 515
       },
       "datasource": {
         "type": "prometheus",
@@ -8161,7 +7381,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 536
+        "y": 523
       },
       "panels": []
     },
@@ -8174,7 +7394,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 537
+        "y": 524
       },
       "datasource": {
         "type": "prometheus",
@@ -8216,7 +7436,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 537
+        "y": 524
       },
       "datasource": {
         "type": "prometheus",
@@ -8258,7 +7478,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 545
+        "y": 532
       },
       "panels": []
     },
@@ -8271,7 +7491,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 546
+        "y": 533
       },
       "datasource": {
         "type": "prometheus",
@@ -8317,7 +7537,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 546
+        "y": 533
       },
       "datasource": {
         "type": "prometheus",
