@@ -418,3 +418,32 @@ func TestRedisLateReadTakesBytesAlreadyReceived(t *testing.T) {
 func redisLateRepliesTakenCount() float64 {
 	return testutil.ToFloat64(redisLateRepliesTaken)
 }
+
+// Every pool's production socket takes late replies: open() dials through
+// redisSocketDialer, so each pooled socket is the late-read wrapper under the
+// timer census. The tests above build their pools on redisSocketDialer
+// directly; this one reads the socket the production options dial, so an
+// open() that dials through the census alone (as before 2026-12-17), where a
+// reply read after its deadline closes its connection, fails here.
+func TestRedisPoolSocketsTakeLateReplies(t *testing.T) {
+	(&TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		production := redisConnCheckProductionOptions(t)
+		if production.Dialer == nil {
+			t.Fatal("the production options have no dialer")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := production.Dialer(ctx, "tcp", production.Addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		census, ok := conn.(*redisTimerCensusSyscallConn)
+		if !ok {
+			t.Fatalf("the pool's socket is %T, not the census's", conn)
+		}
+		if _, ok := census.Conn.(*redisLateReadSyscallConn); !ok {
+			t.Fatalf("under the census the pool's socket is %T, not one that takes late replies", census.Conn)
+		}
+	})
+}
