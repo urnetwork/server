@@ -220,7 +220,7 @@ func readUserDayTeamApproval(ctx context.Context, t testing.TB, reader *sidecar.
 	if err != nil {
 		t.Fatalf("follow the decision's signed configuration on Cleo's device: %v", err)
 	}
-	if err := readDecision.Verify(bridge.SignedKeyAlgEd25519, atDecision.IdentityKey(signerId)); err != nil {
+	if err := readDecision.Verify(bridge.SignedKeyAlgDouble, atDecision.IdentityKey(signerId)); err != nil {
 		t.Fatalf("verify Ana's second-device decision with its historical identity key: %v", err)
 	}
 

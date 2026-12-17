@@ -942,6 +942,8 @@ tables:
   compute_account:
     group: MG-C1
     columns:
+      # a year after the last credit added (DESIGN-SECOND-PASS.md §48.7, D-TIER-39), a later step of BAL's part
+      credit_expire_time: compute-3
       first_charge_day: compute-3
       negative_floor_nano_usd: compute-3
       network_id: compute-3
