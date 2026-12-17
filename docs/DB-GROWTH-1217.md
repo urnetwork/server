@@ -497,8 +497,15 @@ the day (§8).
 
 - Branch `feat/zero-usage-delete-at-close-1217`. Migration: CREATE OR REPLACE of the capture function,
   with no lock on any table; its monitor contract is versioned.
-- It touches what the epoch close reads, so it merges after epoch 10's close (12-18 23:00Z) and ships
-  with the next nightly.
+- It touches what the epoch close reads, so it is merged after the 12-17 18:00Z nightly cut and ships
+  with the 12-18 nightly, which deploys after epoch 10's close (freeze 12-18 14:00–23:00Z). It then
+  applies to contracts that settle, and to reaps that run, after that deploy: epoch 11 on.
+- SN25 (the owner's L4 condition, "check SN25 impact first"): settlement and the epoch close read no
+  zero-usage contract for anything but zero rows. The epoch usage reader (live contracts and the
+  archive) gets only zero-byte provider rows from them, which the v2 rows leave out, and nothing for the
+  extender pool; payouts, plans and block points read sweeps, which they never have; the epoch's user
+  count reads `network_client.contract_time`, not the contract tables; the close originals start from
+  the usage rows; the whole-work inventory keeps its reserved contracts (kept and archived).
 - L5 (zero-byte snapshots without the provider list) is not built: the owner asked for nothing more
   than delete on close.
 - No setting. Rollback: revert the merge; a later migration can restore the original capture body.
