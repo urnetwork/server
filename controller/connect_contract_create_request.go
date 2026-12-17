@@ -233,7 +233,7 @@ const (
 	contractCreateRepeat
 	// another request still holds the id: answer to ask again
 	contractCreateInProgress
-	// the id named other request content: refuse
+	// Refuse an id with different request content or an unreadable record.
 	contractCreateConflict
 )
 

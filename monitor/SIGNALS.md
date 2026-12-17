@@ -20290,12 +20290,16 @@ initialized cells are:
   result that has neither contract nor error, which asks again with the same
   id, and created nothing. A claim that failed during the wait may still have
   landed, so it is given back first.
-- `conflict`: the id named other request content and was refused `Invalid`.
-- `unrecorded`: the record was off, unreadable or unavailable at the claim,
-  so the request created without holding the id, as before the id. A claim
-  that failed may still have landed: the request's contract is then recorded
-  under it, or where nothing holds the id (`recorded`, `record_failed`), and a
-  request that created nothing gives it back (`released`, `release_failed`).
+- `conflict` counts a retry refused as `Invalid` because the id named
+  different request content or its record was unreadable. An unknown
+  version or a truncated record still holds the id. The signer refuses
+  the retry to preserve the original contract and its seals (QD-1965).
+- `unrecorded` counts requests created without holding the id because
+  recording was off or Redis was unavailable at the claim. A failed
+  claim may still have landed. The request then records the contract
+  under its claim or where nothing holds the id (`recorded`,
+  `record_failed`). A request that created nothing gives the claim
+  back (`released`, `release_failed`).
 - `malformed`: an id that is not 16 bytes; created without a record.
 - `recorded` and `record_failed`: the write of a created contract's record.
 - `released` and `release_failed`: a claim given back without a contract.
