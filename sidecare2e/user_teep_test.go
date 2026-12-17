@@ -4,23 +4,18 @@
 // inference at launch, which gates version 0. Each entry point reports its case not run against what it waits on,
 // never a weaker run.
 //
-// What the cases share and what stands of it. The device's client of the broker's TEE routes is registered
-// (sidecar infer_tee_broker_client.go), so every Sidecar's router constructs the TEE path; Chutes' provider adapter
-// and its broker half are registered (computeservice provider_chutes.go, broker_chutes.go). What no case can drive
-// yet: the broker's TEE install, since no deployment has the durable grants and operations store, the billing
-// authority (computeTeeAuthority) or Chutes' account store the broker's prepare and invoke need, and this module's
-// compute host passes the engine no verified policy or provider client; FakeInferenceProvider's TEE half
-// (sidecartest/computetest has none); and the stand-in second TEE provider (slug ptest), Partner P's adapter being
-// deferred (QD-1836). The broker's half of the path is held today by computeservice's
-// TestComputeChutesProviderCarriesTheDevicesCall and the device's by the root's
-// TestTeePathServesAChutesModelThroughTheBrokerClient.
+// The guarded Chutes route and the router's synthetic TDX evidence run together in
+// sidecar's TestTeeRouterThroughGuardedBrokerToChutes. TestComputeTeeInstalledHost
+// in server/computet3 exercises the shared stores, including lost billing replies.
+// These narrower fixtures do not exercise the local stack's second-provider and
+// release-policy cases. Keep each missing stack leg explicit.
 package sidecare2e
 
 import "testing"
 
-// What every case waits on before the stack can carry a TEE call end to end.
-const userTeepBrokerWait = "the broker's TEE install (a durable grants and operations store, the billing authority " +
-	"and Chutes' account store; the compute host's verified policy and provider client)"
+// The compute host accepts explicit TEE authorities. The stack must supply its
+// own test policy, billing lookup and provider transport before exercising it.
+const userTeepBrokerWait = "the sidecare2e deployment's test policy, TEE billing authority and fake transport"
 
 // FakeInferenceProvider's TEE half, which every stack leg names.
 const userTeepFakeWait = "FakeInferenceProvider's TEE half with FakeTeeEvidence"
