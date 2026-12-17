@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -384,44 +385,22 @@ func TestEgressProbePassMetricDomainsArePreseeded(t *testing.T) {
 	}
 }
 
-func TestSetEgressProbeFleetGaugesClearsStaleDominantClass(t *testing.T) {
-	firstRefresh := time.Unix(1_700_000_000, 0)
-	setEgressProbeFleetGauges(egressProbeFleetSnapshot{
-		outcomeTally:  map[string]int{"": 30, "tunnel_failed": 70},
-		healthStates:  map[string]int{"healthy": 20, "dead": 5},
-		blackholed:    2,
-		tlsAuthFailed: 1,
-		dominantClass: "tunnel_failed",
-		dominantShare: 0.7,
-		refreshedAt:   firstRefresh,
-	})
-	if got := testutil.ToFloat64(egressProbeFleetAttemptProviders.WithLabelValues("ok")); got != 30 {
-		t.Fatalf("fleet ok providers = %v, want 30", got)
+// The fleet snapshot gauges were retired on 2026-12-17: nothing had refreshed
+// them since the URL probe rebuild of 2026-09-27, so every taskworker exported
+// a snapshot time of 0 and zeros that read as an empty fleet. The URL probes'
+// census covers the same ground. No urnetwork_egress_probe_fleet_* family may
+// come back without a producer.
+func TestEgressProbeFleetSnapshotGaugesAreRetired(t *testing.T) {
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := testutil.ToFloat64(egressProbeFleetDominantFailure.WithLabelValues("tunnel_failed")); got != 1 {
-		t.Fatalf("dominant tunnel_failed = %v, want 1", got)
+	if len(families) == 0 {
+		t.Fatal("the taskworker registers no metrics")
 	}
-	if got := testutil.ToFloat64(egressProbeFleetHealthProviders.WithLabelValues("degraded")); got != 0 {
-		t.Fatalf("degraded = %v, want 0", got)
-	}
-	setEgressProbeFleetGauges(egressProbeFleetSnapshot{
-		outcomeTally: map[string]int{"": 100},
-		healthStates: map[string]int{},
-		refreshedAt:  firstRefresh.Add(time.Minute),
-	})
-	if got, want := testutil.CollectAndCount(
-		egressProbeFleetAttemptProviders,
-		"urnetwork_egress_probe_fleet_attempt_providers",
-	), len(egressProbeFleetOutcomeClasses); got != want {
-		t.Fatalf("fleet outcome series = %d, want fixed live set %d", got, want)
-	}
-	if got := testutil.ToFloat64(egressProbeFleetDominantFailure.WithLabelValues("tunnel_failed")); got != 0 {
-		t.Fatalf("dominant tunnel_failed after clear = %v, want 0", got)
-	}
-	if got := testutil.ToFloat64(egressProbeFleetAttemptProviders.WithLabelValues("ok")); got != 100 {
-		t.Fatalf("fleet ok providers after reset = %v, want 100", got)
-	}
-	if got := testutil.ToFloat64(egressProbeFleetSnapshotTimestamp); got != float64(firstRefresh.Add(time.Minute).Unix()) {
-		t.Fatalf("fleet snapshot timestamp = %v, want %d", got, firstRefresh.Add(time.Minute).Unix())
+	for _, family := range families {
+		if strings.HasPrefix(family.GetName(), "urnetwork_egress_probe_fleet_") {
+			t.Errorf("%s is registered again", family.GetName())
+		}
 	}
 }
