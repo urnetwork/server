@@ -33,9 +33,10 @@ var revokingStatementOwners = map[string]struct {
 	hooks  []string
 	reason string
 }{
-	// the write of deactivateLockedNetworkClientsInTx, which only calls it
-	// since da2872676
-	"model/network_client_model.go:deactivateLockedNetworkClientsCountedInTx": {hooks: []string{"RevokeClientRecordsInTx"}},
+	// the write of deactivateLockedNetworkClientsInTx and
+	// deactivateLockedNetworkClientsCountedInTx, which only call it since
+	// 832b313f5
+	"model/network_client_model.go:deactivatePrewalkedNetworkClientsCountedInTx": {hooks: []string{"RevokeClientRecordsInTx"}},
 	// the abandoned top-level mark and the stale child reap end active
 	// clients; its inactive reap deletes only rows already ended. It is
 	// RemoveDisconnectedNetworkClients's body since the batch bounds moved

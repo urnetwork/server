@@ -24,6 +24,8 @@ import (
 // JSON body with `upgrade_required` to prompt on instead
 // (controller.X402QuotesClient).
 func AuthNetworkClient(w http.ResponseWriter, r *http.Request) {
+	// the answer holds a credential and may hold a WireGuard config
+	w.Header().Set("Cache-Control", "no-store")
 	if !controller.X402SettleInlineUpgrade(w, r) {
 		// settlement failed and the response is already written
 		return
@@ -52,20 +54,79 @@ func RemoveNetwork(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(controller.NetworkRemove, w, r)
 }
 
+// A request with `client_id` reads that device alone, and one with `limit` or
+// `cursor` a page of the devices; one with none of them reads the whole list in
+// its legacy shape, for the app versions that page nothing. An empty value is
+// absent.
 func NetworkClients(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(model.GetNetworkClients, w, r)
+	query := r.URL.Query()
+	args := &model.ListNetworkClientsArgs{
+		ClientId: query.Get("client_id"),
+		Cursor:   query.Get("cursor"),
+		Limit:    query.Get("limit"),
+	}
+	if args.ClientId == "" && args.Cursor == "" && args.Limit == "" {
+		router.WrapRequireAuth(model.GetNetworkClients, w, r)
+		return
+	}
+	router.WrapRequireAuth(func(clientSession *session.ClientSession) (*model.NetworkClientsResult, error) {
+		return model.ListNetworkClients(args, clientSession)
+	}, w, r)
 }
 
 // NetworkProxies lists the network's hosted proxy devices with their credentials;
 // NetworkClients lists only the network's devices.
 func NetworkProxies(w http.ResponseWriter, r *http.Request) {
+	// a config without a shared secret is listed with its private key
+	w.Header().Set("Cache-Control", "no-store")
 	router.WrapRequireAuth(model.GetNetworkProxies, w, r)
+}
+
+// NetworkProxyWgConfig makes a hosted proxy a new WireGuard config with a shared
+// secret and answers with it, the only time it is shown
+// (model/network_client_proxy_wg_peer_model.go).
+func NetworkProxyWgConfig(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(controller.CreateProxyWgConfig, w, r)
+}
+
+// NetworkProxyOpenVpnProfile makes a hosted proxy a new OpenVPN profile and
+// answers with it, the only time it is shown
+// (model/network_client_proxy_openvpn_model.go).
+func NetworkProxyOpenVpnProfile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(controller.CreateProxyOpenVpnProfile, w, r)
+}
+
+// NetworkProxyOpenVpnProfileRevoke revokes one or every OpenVPN profile of a
+// hosted proxy.
+func NetworkProxyOpenVpnProfileRevoke(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	router.WrapWithInputRequireAuth(model.RevokeProxyOpenVpnProfiles, w, r)
 }
 
 // NetworkProxyRotateExit moves a unique-exit proxy to a new unique exit
 // (model/proxy_unique_exit_model.go).
 func NetworkProxyRotateExit(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RotateProxyExit, w, r)
+}
+
+// A device's own unique exit, with its client token
+// (model/client_unique_exit_model.go).
+func NetworkGetClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapRequireAuth(model.GetClientExit, w, r)
+}
+
+func NetworkSetClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.SetClientExit, w, r)
+}
+
+func NetworkRotateClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.RotateClientExit, w, r)
+}
+
+func NetworkReleaseClientExit(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.ReleaseClientExit, w, r)
 }
 
 func NetworkPeers(w http.ResponseWriter, r *http.Request) {

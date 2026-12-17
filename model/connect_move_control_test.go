@@ -138,6 +138,42 @@ func TestConnectMoveControlNarrowsPlacement(t *testing.T) {
 	}
 }
 
+// The control's local placement switch (MOVE.md §13.1): absent keeps the
+// placing process's switch, the operator can turn the preference for a
+// process's own host off, never on past that switch, a value that does not
+// parse is off, and neither the mover's switches nor the placement's touch it.
+func TestConnectMoveControlNarrowsLocalPlacement(t *testing.T) {
+	placing := connectMoveTestCeiling()
+	placing.EnablePlacement = true
+	placing.EnableLocalPlacement = true
+	placingWithoutMoves := placing
+	placingWithoutMoves.EnableMove = false
+	notLocal := placing
+	notLocal.EnableLocalPlacement = false
+	cases := []struct {
+		name           string
+		fields         map[string]string
+		ceiling        ConnectMoveControlCeiling
+		localPlacement bool
+	}{
+		{name: "absent: the placing switch", fields: nil, ceiling: placing, localPlacement: true},
+		{name: "absent for the mover's ceiling", fields: nil, ceiling: connectMoveTestCeiling(), localPlacement: false},
+		{name: "other fields keep it", fields: map[string]string{"mode": "on", "placement": "on"}, ceiling: placing, localPlacement: true},
+		{name: "the operator turns it off", fields: map[string]string{"localPlacement": "off"}, ceiling: placing, localPlacement: false},
+		{name: "false", fields: map[string]string{"localPlacement": "false"}, ceiling: placing, localPlacement: false},
+		{name: "on keeps it on", fields: map[string]string{"localPlacement": "on"}, ceiling: placing, localPlacement: true},
+		{name: "on cannot widen past the placing switch", fields: map[string]string{"localPlacement": "on"}, ceiling: notLocal, localPlacement: false},
+		{name: "a value that does not parse is off", fields: map[string]string{"localPlacement": "here"}, ceiling: placing, localPlacement: false},
+		{name: "placement off is another switch", fields: map[string]string{"placement": "off"}, ceiling: placing, localPlacement: true},
+		{name: "moves off leave it on", fields: map[string]string{"mode": "on"}, ceiling: placingWithoutMoves, localPlacement: true},
+	}
+	for _, c := range cases {
+		if control := NarrowConnectMoveControl(c.fields, c.ceiling); control.LocalPlacement != c.localPlacement {
+			t.Errorf("%s: local placement = %t, want %t", c.name, control.LocalPlacement, c.localPlacement)
+		}
+	}
+}
+
 // The control's transport delay switch (connect DELAY.md §11): absent keeps
 // the connect handler's switch, the operator can turn the delay header off,
 // never on past that switch, a value that does not parse is off, and neither
@@ -537,5 +573,38 @@ func TestConnectMoveControlWindowStrictHandover(t *testing.T) {
 	moves := NarrowConnectMoveControl(map[string]string{"mode": "on", "windowStrictHandover": "off"}, connectMoveTestCeiling())
 	if moves.Mode != ConnectMoveModeOn || moves.MaxPerMinute != 120 || moves.Tolerance != 0.10 || !moves.DrainMoves {
 		t.Errorf("the handover override changed the mover's control: %+v", moves)
+	}
+}
+
+// The first app release refused without a post-quantum key exchange. Absent, or
+// no release, refuses nothing, whatever the code settings; it leaves the mover
+// alone.
+func TestConnectMoveControlKeyExchangeMinVersion(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		fields map[string]string
+		want   string
+	}{
+		{name: "absent", fields: nil},
+		{name: "other fields set none", fields: map[string]string{"mode": "on", "transportDelay": "on"}},
+		{name: "a release", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15"}, want: "2026.12.15"},
+		{name: "a release, padded", fields: map[string]string{"keyExchangeMinVersion": " 2026.12.15\n"}, want: "2026.12.15"},
+		{name: "a release with its build", fields: map[string]string{"keyExchangeMinVersion": "2026.12.15-1075"}, want: "2026.12.15-1075"},
+		{name: "empty", fields: map[string]string{"keyExchangeMinVersion": ""}},
+		{name: "on", fields: map[string]string{"keyExchangeMinVersion": "on"}},
+		{name: "a month", fields: map[string]string{"keyExchangeMinVersion": "2026.12"}},
+		{name: "a day that is none", fields: map[string]string{"keyExchangeMinVersion": "2026.2.30"}},
+		{name: "zero, which would refuse every release", fields: map[string]string{"keyExchangeMinVersion": "0.0.0"}},
+		{name: "a field name is exact", fields: map[string]string{"keyexchangeminversion": "2026.12.15"}},
+	} {
+		for _, ceiling := range []ConnectMoveControlCeiling{{}, connectMoveTestCeiling()} {
+			if got := NarrowConnectMoveControl(c.fields, ceiling).KeyExchangeMinVersion; got != c.want {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+	}
+	moves := NarrowConnectMoveControl(map[string]string{"mode": "on", "keyExchangeMinVersion": "2026.12.15"}, connectMoveTestCeiling())
+	if moves.Mode != ConnectMoveModeOn || moves.MaxPerMinute != 120 || moves.Tolerance != 0.10 || !moves.DrainMoves {
+		t.Errorf("the key exchange minimum changed the mover's control: %+v", moves)
 	}
 }

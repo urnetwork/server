@@ -2,8 +2,10 @@
 // complete operative body remains pinned independently of the reported head.
 package monitor
 
-var competitionMigration851ArtifactQuery = "(" +
-	snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration851CompetitionV2RoundInsertGuardBody) + ")"
+var competitionMigration851ArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		snMainnetMigrationFunction("competition_v2_round_insert_guard()", "trigger", "plpgsql", "v", false, competitionMigration851CompetitionV2RoundInsertGuardBody) + ")"
+})
 
 // Exact published body; historical source, mode, fee and cadence fences are
 // retained alongside the two explicitly supported runtime capabilities.

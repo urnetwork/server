@@ -16,13 +16,13 @@
 // (TestExchangeHeaderCodec*): the client ip goes through its MarshalBinary
 // and UnmarshalBinary, as gob's does.
 //
-// Connect writes typed headers only while its settings say so
-// (`typed_exchange_headers` in connect.yml, exchange_record_format.go). Only
-// connect reads exchange headers, but a connect from before this file fails a
-// typed header, and with it the connection, so the flag waits until every
-// connect process runs this code, and goes off before any connect rolls back
-// below it (CPUOPT7.md §12, "Rollback floor"). An acceptor echoes the header
-// in its own format, which the dialer reads whatever its own.
+// Connect writes typed headers by default; `typed_exchange_headers: false` in
+// connect.yml writes gob (exchange_record_format.go). Only connect reads
+// exchange headers, but a connect from before this file fails a typed header,
+// and with it the connection, so typed headers go off before any connect
+// rolls back below this file (CPUOPT7.md §12, "Rollback floor"). An acceptor
+// echoes the header in its own format, which the dialer reads whatever its
+// own.
 //
 // The format:
 //

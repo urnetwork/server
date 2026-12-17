@@ -271,6 +271,16 @@ func readContractDeadlineOwnerSiblingsInTx(ctx context.Context, tx server.PgTx, 
 // The members share one read of each grant's pending journal sum
 // (deadlineTurnPending); a check before commit fails the turn when a
 // settlement outside the owner changed that sum enough to matter.
+//
+// Once the transaction commits, the turn, still the owner of its grants and
+// holding no row, flushes a bounded part of the debit journal of each grant
+// it journaled on (flushTransferDebitsInOwnerTurn), its own debits and the
+// grant's older pending ones, before it releases the owner. The flush's own
+// visit of a grant waits for its owner for at most OwnerWait; behind a paid
+// grant's turns, each longer than that and back to back, it got the owner
+// twice in seven minutes (2026-12-16), and the pending debits it could not
+// apply slowed the turns' journal reads further. The flush's batches after
+// commit cannot fail the turn: its members are closed and their posts run.
 func reconcileContractOwnerBatchAtDeadline(ctx context.Context, postCtx context.Context, balanceIds []server.Id, members []ContractDeadline, discover func(server.PgTx) []ContractDeadline) (results map[server.Id]*ContractDeadlineReconciliation, discovered []ContractDeadline, busy bool, entered bool, returnErr error) {
 	// The owner's grants are the whole key set: a member close publishes no
 	// provider totals (BILLING-SPLIT.md).
@@ -279,42 +289,52 @@ func reconcileContractOwnerBatchAtDeadline(ctx context.Context, postCtx context.
 	for _, member := range members {
 		contractIds = append(contractIds, member.ContractId)
 	}
+	options := contractDeadlineOwnerTurnTxOptions(ctx, contractIds)
 	var posts []server.PostFunction
 	server.HandleError(func() {
-		admitted := server.TryOwnedTx(ctx, keys, func(tx server.PgTx) {
-			entered = true
-			results, discovered, posts = map[server.Id]*ContractDeadlineReconciliation{}, nil, nil
-			pending := newDeadlineTurnPending()
-			if discover != nil {
-				discovered = discover(tx)
-			}
-			found := map[server.Id]bool{}
-			outcomes := map[server.Id]*ContractOutcome{}
-			// Committed terminal state is final, so these members need no lock.
-			rows, err := tx.Query(ctx, `SELECT contract_id,outcome FROM transfer_contract WHERE contract_id=ANY($1)`, contractIds)
-			server.WithPgResult(rows, err, func() {
-				for rows.Next() {
-					var contractId server.Id
-					var outcome *ContractOutcome
-					server.Raise(rows.Scan(&contractId, &outcome))
-					found[contractId], outcomes[contractId] = true, outcome
+		admitted := server.TryOwnedRun(ctx, keys, func(run *server.PgOwnedRun) {
+			var journaledBalanceIds []server.Id
+			run.Tx(ctx, func(tx server.PgTx) {
+				entered = true
+				results, discovered, posts = map[server.Id]*ContractDeadlineReconciliation{}, nil, nil
+				pending := newDeadlineTurnPending()
+				if discover != nil {
+					discovered = discover(tx)
 				}
+				found := map[server.Id]bool{}
+				outcomes := map[server.Id]*ContractOutcome{}
+				// Committed terminal state is final, so these members need no lock.
+				rows, err := tx.Query(ctx, `SELECT contract_id,outcome FROM transfer_contract WHERE contract_id=ANY($1)`, contractIds)
+				server.WithPgResult(rows, err, func() {
+					for rows.Next() {
+						var contractId server.Id
+						var outcome *ContractOutcome
+						server.Raise(rows.Scan(&contractId, &outcome))
+						found[contractId], outcomes[contractId] = true, outcome
+					}
+				})
+				for _, member := range members {
+					contractId := member.ContractId
+					switch {
+					case !found[contractId]:
+						results[contractId] = &ContractDeadlineReconciliation{ContractId: contractId, Missing: true}
+					case outcomes[contractId] != nil:
+						results[contractId] = &ContractDeadlineReconciliation{ContractId: contractId, Outcome: *outcomes[contractId], AlreadyClosed: true}
+					default:
+						result, memberPosts := reconcileContractAtDeadlineWithOwnershipInTx(postCtx, tx, contractId, member.Deadline, true, pending)
+						results[contractId] = result
+						posts = append(posts, memberPosts...)
+					}
+				}
+				pending.check(ctx, tx)
+				journaledBalanceIds = pending.journaledBalanceIds()
+			}, options...)
+			// The members committed: a failed batch of the flush leaves its
+			// journal rows to the next batch, and does not fail the turn.
+			server.HandleError(func() {
+				_, _, _ = flushTransferDebitsInOwnerTurn(ctx, run, journaledBalanceIds)
 			})
-			for _, member := range members {
-				contractId := member.ContractId
-				switch {
-				case !found[contractId]:
-					results[contractId] = &ContractDeadlineReconciliation{ContractId: contractId, Missing: true}
-				case outcomes[contractId] != nil:
-					results[contractId] = &ContractDeadlineReconciliation{ContractId: contractId, Outcome: *outcomes[contractId], AlreadyClosed: true}
-				default:
-					result, memberPosts := reconcileContractAtDeadlineWithOwnershipInTx(postCtx, tx, contractId, member.Deadline, true, pending)
-					results[contractId] = result
-					posts = append(posts, memberPosts...)
-				}
-			}
-			pending.check(ctx, tx)
-		}, contractDeadlineOwnerTurnTxOptions(ctx, contractIds)...)
+		}, options...)
 		if !admitted {
 			results, busy = nil, true
 			return

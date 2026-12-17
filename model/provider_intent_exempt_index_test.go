@@ -262,7 +262,7 @@ func (self *testingExemptHistory) applyIntent() {
 		presenceExpireTime = now.Add(self.randomTtl())
 	}
 	record, _ := getProviderIntentRecord(self.ctx, self.networkId, clientId, now)
-	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, self.randomIntentState(now), false, 0, presenceExpireTime, now)
+	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, self.randomIntentState(now), false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		self.t.Fatalf("intent state not applied")
 	}
@@ -288,7 +288,7 @@ func (self *testingExemptHistory) decideSlot() {
 		applyProviderIntentState(self.ctx, self.networkId, pruneId, pruneRecord, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-		}, false, 0, time.Time{}, now)
+		}, false, 0, time.Time{}, now, DefaultProviderIntentSettings())
 	}
 
 	liveMin := strconv.FormatInt(now.UnixMilli()+1, 10)
@@ -299,14 +299,14 @@ func (self *testingExemptHistory) decideSlot() {
 	normal := &ProviderIntentState{
 		Status:      ProviderIntentStatusNormal,
 		AttemptTime: now,
-		CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+		CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 	}
 	presenceExpireTime := time.Time{}
 	if self.random.IntN(2) == 0 {
 		presenceExpireTime = now.Add(self.randomTtl())
 	}
 	record, _ := getProviderIntentRecord(self.ctx, self.networkId, clientId, now)
-	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, normal, true, limit, presenceExpireTime, now)
+	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, normal, true, limit, presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		self.t.Fatalf("slot decision not applied")
 	}
@@ -939,7 +939,7 @@ func TestProviderIntentExemptIndexFollowsEachWriter(t *testing.T) {
 		// writes a state at `now`, pruning expired records and presences first
 		apply := func(history *testingExemptHistory, clientId server.Id, state *ProviderIntentState, presenceExpireTime time.Time, now time.Time) {
 			record, _ := getProviderIntentRecord(ctx, history.networkId, clientId, now)
-			result := applyProviderIntentState(ctx, history.networkId, clientId, record, state, false, 0, presenceExpireTime, now)
+			result := applyProviderIntentState(ctx, history.networkId, clientId, record, state, false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
 			if !result.applied {
 				t.Fatalf("intent state not applied")
 			}
@@ -988,7 +988,7 @@ func TestProviderIntentExemptIndexFollowsEachWriter(t *testing.T) {
 				apply(history, clientId, &ProviderIntentState{
 					Status:      ProviderIntentStatusNormal,
 					AttemptTime: now,
-					CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+					CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 				}, time.Time{}, now)
 			}},
 			{"presence by apply", 30 * time.Second, 40 * time.Second, 20 * time.Second, func(history *testingExemptHistory, clientId server.Id, residentId server.Id, otherId server.Id) {
@@ -1174,7 +1174,7 @@ func TestProviderIntentExemptIndexRebuiltPastItsAge(t *testing.T) {
 				err := r.HSet(ctx, providerIntentKey(networkId), string(failedId.Bytes()), (&ProviderIntentState{
 					Status:      ProviderIntentStatusNormal,
 					AttemptTime: now,
-					CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+					CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 				}).record()).Err()
 				server.Raise(err)
 			})
@@ -1292,7 +1292,7 @@ func TestProviderIntentExemptIndexTtlRearmedByCounts(t *testing.T) {
 			testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{
 				Status:      ProviderIntentStatusNormal,
 				AttemptTime: now,
-				CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+				CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 			}, 10*time.Minute, now)
 		}
 		normalCount, exemptCount := getNetworkConnectedClientCountsAt(ctx, networkId, now)
@@ -1457,7 +1457,7 @@ func TestProviderIntentExemptScriptsRunBySha(t *testing.T) {
 		normal := &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}
 		calls := []struct {
 			name string
@@ -1465,7 +1465,7 @@ func TestProviderIntentExemptScriptsRunBySha(t *testing.T) {
 		}{
 			{"slot decision", func() {
 				record, _ := getProviderIntentRecord(ctx, networkId, connectedIds[0], now)
-				applyProviderIntentState(ctx, networkId, connectedIds[0], record, normal, true, 1<<20, now.Add(time.Minute), now)
+				applyProviderIntentState(ctx, networkId, connectedIds[0], record, normal, true, 1<<20, now.Add(time.Minute), now, DefaultProviderIntentSettings())
 			}},
 			{"count", func() {
 				getNetworkConnectedClientCountsAt(ctx, networkId, now)
@@ -1540,7 +1540,7 @@ func TestProviderIntentExemptIndexDroppedWhenTheSkipLeavesStaleEntries(t *testin
 		normal := &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}
 		testingSetProviderIntentState(t, ctx, networkId, failedId, normal, 10*time.Minute, now)
 		server.Redis(ctx, func(r server.RedisClient) {
@@ -1571,7 +1571,7 @@ func TestProviderIntentExemptIndexDroppedWhenTheSkipLeavesStaleEntries(t *testin
 		})
 		lostBefore := testutil.ToFloat64(lostCounter)
 		record, _ := getProviderIntentRecord(ctx, networkId, failedId, now)
-		result := applyProviderIntentState(ctx, networkId, failedId, record, normal, true, 1, now.Add(10*time.Minute), now)
+		result := applyProviderIntentState(ctx, networkId, failedId, record, normal, true, 1, now.Add(10*time.Minute), now, DefaultProviderIntentSettings())
 		connect.AssertEqual(t, result.applied, true)
 		connect.AssertEqual(t, result.overLimit, false)
 		connect.AssertEqual(t, testutil.ToFloat64(lostCounter)-lostBefore, float64(1))

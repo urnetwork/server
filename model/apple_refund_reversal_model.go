@@ -26,9 +26,10 @@ const appleStoreStatusRevoked = 5
 // Whether a refund of the App Store transaction ended its paid window here:
 // the REFUND notification's revoked event says it ended something, or the
 // reconcile ended the transaction's window when the store reported it revoked
-// (status 5), before the notification came. A window that ended for another
-// reason (a family-sharing REVOKE, an expiry, a move) is not the refund's to
-// give back. Dry runs ended nothing.
+// (status 5, or a revoked transaction the notification history's REFUND led
+// it to), before or instead of the notification. A window that ended for
+// another reason (a family-sharing REVOKE, an expiry, a move) is not the
+// refund's to give back. Dry runs ended nothing.
 func AppleRefundEndedEntitlementInTx(tx server.PgTx, ctx context.Context, transactionId string) (ended bool) {
 	result, err := tx.Query(
 		ctx,
@@ -63,6 +64,9 @@ func appleRefundEndedEvent(action string, details string) bool {
 		NotificationType string `json:"notification_type"`
 		Ended            bool   `json:"ended"`
 		Status           *int   `json:"status"`
+		// the reconcile ended a transaction the store reports revoked
+		// (controller payment_reconcile_apple_history.go)
+		Revoked bool `json:"revoked"`
 	}
 	if json.Unmarshal([]byte(details), &parsed) != nil {
 		return false
@@ -71,7 +75,7 @@ func appleRefundEndedEvent(action string, details string) bool {
 	case PaymentReconcileActionRevoked:
 		return parsed.NotificationType == "REFUND" && parsed.Ended
 	case PaymentReconcileActionEnded:
-		return parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked
+		return (parsed.Status != nil && *parsed.Status == appleStoreStatusRevoked) || parsed.Revoked
 	default:
 		return false
 	}
@@ -90,7 +94,10 @@ func appleRefundEndedEvent(action string, details string) bool {
 // subscription started a cycle after the refund, the network has a running
 // grant, and a second one would grant the same month twice. A balance that
 // retention already removed is not recreated here; the caller's
-// RepairReconciledProEntitlement adds its marker.
+// RepairReconciledProEntitlement adds its marker. A make-good the refund slid
+// up to the cut overlaps the restored window, and moves back after it
+// (restackMakeGoodsAfterRestoreInTx): the network gets exactly the paid time
+// and the make-good.
 //
 // It returns the restored renewal, or nil when there is no such window (the
 // refund ended nothing here, or a redelivery found it restored). The caller has
@@ -193,12 +200,7 @@ func RestoreRefundedAppleEntitlementInTx(
 		WHERE cycle.network_id = $1
 		  AND cycle.ended_time IS NOT NULL
 		  AND balance.end_time = $2
-		  AND NOT EXISTS (
-			SELECT 1 FROM pro_grant_cycle AS later
-			WHERE later.network_id = cycle.network_id
-			  AND later.cycle_start_time > cycle.cycle_start_time
-			  AND later.cycle_start_time >= cycle.ended_time
-		  )
+		  AND `+proCycleNotMovedOnSql+`
 		`,
 		networkId,
 		cutTime,
@@ -266,6 +268,8 @@ func RestoreRefundedAppleEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
+	// a make-good the refund slid up to the cut overlaps the window again
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	// the window restored: a downgrade's grace ends in this transaction
 	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 	return &ReconcileSubscriptionRenewal{

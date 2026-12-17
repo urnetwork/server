@@ -104,9 +104,9 @@ func ServerMetadata() *AuthorizationServerMetadata {
 		CodeChallengeMethodsSupported: []string{PkceMethodS256},
 		// public clients authenticate with none: a native or browser client
 		// cannot keep a secret, and cimd clients have none by construction; a
-		// team's network OAuth clients, its CI, send their secret
-		// (client_credentials.go)
-		TokenEndpointAuthMethodsSupported: []string{"none", "client_secret_post", "client_secret_basic"},
+		// confidential client (client_auth.go) and a team's network OAuth
+		// clients, its CI (client_credentials.go), send their secret
+		TokenEndpointAuthMethodsSupported: TokenEndpointAuthMethodsSupported(),
 		SubjectTypesSupported:             []string{"public"},
 		IdTokenSigningAlgValuesSupported:  []string{signerAlgRs256},
 		ClaimsSupported: []string{

@@ -93,8 +93,9 @@ func TestAsyncOnboardingAndSubscriptionSnapshots(t *testing.T) {
 		day := now.Truncate(24 * time.Hour).Add(-24 * time.Hour)
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "synthetic-snapshot", server.NewId())
+		outcomes, tier := model.MailOutcomesForCountry("US")
 		if !model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: day,
-			Email: true, TimeZone: "UTC", Platform: "ios", Locale: "en", Country: "US"}) {
+			Email: true, Platform: "ios", Locale: "en", Outcomes: outcomes, PriceTier: tier}) {
 			t.Fatal("synthetic cohort rejected")
 		}
 		server.Tx(ctx, func(tx server.PgTx) {

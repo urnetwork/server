@@ -56,9 +56,9 @@ func DefaultClientCredentialsSettings() *ClientCredentialsSettings {
 	}
 }
 
+// The client's id and secret authenticate no client (client_auth.go's ErrInvalidClient): unknown, revoked or
+// another secret, told apart by nothing.
 var (
-	// The client's id and secret authenticate no client: unknown, revoked or another secret, told apart by nothing.
-	ErrInvalidClient = errors.New("invalid_client")
 	// A token that is no network OAuth client's, or whose client or creator no longer stands.
 	ErrInvalidOauthClientToken = errors.New("invalid OAuth client token")
 )

@@ -506,6 +506,14 @@ var giftCardStrings = map[string]map[string]string{
 		"ru": "Если вы предпочитаете вернуться на бесплатный тариф, ничего делать не нужно. Есть вопросы? Напишите на support@ur.io.",
 		"ar": "إذا كنت تفضل العودة إلى الخطة المجانية، فلا داعي لفعل أي شيء. لديك أسئلة؟ راسلنا على support@ur.io.",
 	},
+	"ending.unsubscribe": {
+		"en": "Unsubscribe",
+		"es": "Cancelar suscripción",
+		"de": "Abmelden",
+		"zh": "退订",
+		"ru": "Отписаться",
+		"ar": "إلغاء الاشتراك",
+	},
 	"ending.why": {
 		"en": "Sent once to the address on your URnetwork account, 14 days before a year of URnetwork Pro from a gift code ends, because product updates are on. To stop emails like this, turn product updates off at ur.io/app/account/settings.",
 		"es": "Se envía una sola vez a la dirección de tu cuenta de URnetwork, 14 días antes de que termine un año de URnetwork Pro de un código de regalo, porque tienes activadas las novedades del producto. Para dejar de recibir correos como este, desactívalas en ur.io/app/account/settings.",

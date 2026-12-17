@@ -401,18 +401,25 @@ func TestVerifyCodeWrongTriesOfOneSourceAreBounded(t *testing.T) {
 		code := emailClaimProvenCode(t, own, userAuth, &userId)
 		const refusedText = "from your network address"
 
+		// The client network is the source's /56. Its tries come from
+		// different /64s of it, so the caller ip's lookup budget, which counts
+		// different addresses per /64 (auth_model_attempt.go), refuses none of
+		// them: the limit under test is the one across the /56.
 		address := sources.address()
+		subnet := 0
 		at := func() *session.ClientSession {
 			clientSession := session.Testing_CreateClientSession(ctx, nil)
-			clientSession.ClientAddress = address
+			clientSession.ClientAddress = strings.Replace(address, "00::1]", fmt.Sprintf("%02x::1]", subnet%256), 1)
 			return clientSession
 		}
 		for i := 0; i < VerifyCodeSourceWrongTryLimit; i++ {
+			subnet = i % 2
 			// an address of no account: one wrong try of each
 			if result := emailClaimVerify(t, at(), emailClaimTestAddress("nobody"), "000000"); result.Network != nil {
 				t.Fatalf("wrong try %d signed in", i+1)
 			}
 		}
+		subnet = 2
 		_, err := verifyCodeTestTry(at(), userAuth, code)
 		verifyCodeTestRequireRefusal(t, err, VerifyCodeSourceWrongTryWindow, refusedText)
 

@@ -57,6 +57,10 @@ type cryptoCoinFlow struct {
 	// called before the scan that credits: a block scanner's chain moves on
 	// to the block that holds the payment, mined after the invoice was made
 	beforeCredit func(t testing.TB)
+	// a reader of an address's whole history (ETH, SOL) answers the recorded
+	// payment at its recorded time, before the invoice was made: the scan
+	// reads the payment and credits nothing
+	invoiceAfterPayment bool
 }
 
 // cryptoCoinFlowConfig is the coin alone, on, with the contract's numbers and
@@ -191,6 +195,27 @@ func runCryptoCoinFlow(t *testing.T, flow *cryptoCoinFlow) {
 		}
 		connect.AssertEqual(t, result.Status.Status, CryptoPaymentStatusPending)
 
+		if flow.invoiceAfterPayment {
+			// no buyer pays an address before it is handed out: the recorded
+			// payment, from before the invoice was made, is not the invoice's
+			scan, err = RunCryptoPaymentScan(taskSession, flow.asset)
+			connect.AssertEqual(t, err, nil)
+			if scan.Error != "" {
+				t.Fatalf("%s scan: %s", flow.asset, scan.Error)
+			}
+			connect.AssertEqual(t, scan.Watched, 1)
+			if scan.Credited != 0 || scan.NewReceipts != 0 {
+				t.Fatalf("a %s payment from before its invoice was made was recorded (%d) and credited (%d) to the invoice", flow.asset, scan.NewReceipts, scan.Credited)
+			}
+			status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, status.Status, CryptoPaymentStatusPending)
+			connect.AssertEqual(t, status.ReceivedAtomic, "0")
+			connect.AssertEqual(t, len(model.GetCryptoPaymentReceiptsForIntent(ctx, server.RequireParseId(result.IntentId))), 0)
+			connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, flow.market).count, 0)
+			connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), false)
+			return
+		}
 		// the scan reads the invoice's address on the chain (a block scanner:
 		// the next block, which holds the payment): the recorded payment is
 		// screened clean and credited
@@ -274,44 +299,64 @@ func TestCryptoCoinFlowBitcoin(t *testing.T) {
 
 // ETH: the two recorded transfers to 0xd8dA…6045 (an external send and a
 // contract's internal one, 13,808,775,157,042,675 wei together), both below
-// the finalized block, read with alchemy_getAssetTransfers.
-func TestCryptoCoinFlowEthereum(t *testing.T) {
+// the finalized block, read with alchemy_getAssetTransfers. Paid after the
+// invoice, they read as mined when they are read; else at their recorded
+// times, in November 2026, before the invoice.
+func cryptoCoinFlowEthereum(paidAfterInvoice bool) *cryptoCoinFlow {
 	var endpoint string
-	runCryptoCoinFlow(t, &cryptoCoinFlow{
-		asset:      model.CryptoAssetEth,
-		code:       "ETH",
-		network:    "ethereum",
-		address:    "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
-		rate:       10000,
-		paidAtomic: 0x01884008f415fc + 0x2f86c1f910b7f7,
-		market:     model.SubscriptionMarketEthereum,
+	return &cryptoCoinFlow{
+		asset:               model.CryptoAssetEth,
+		code:                "ETH",
+		network:             "ethereum",
+		address:             "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+		rate:                10000,
+		paidAtomic:          0x01884008f415fc + 0x2f86c1f910b7f7,
+		market:              model.SubscriptionMarketEthereum,
+		invoiceAfterPayment: !paidAfterInvoice,
 		settings: func() *cryptoWalletSettings {
 			return &cryptoWalletSettings{Asset: model.CryptoAssetEth, ChainRpcUrl: endpoint}
 		},
 		start: func(t testing.TB) {
 			fake, _ := cryptoTestEthereum(t)
+			if paidAfterInvoice {
+				fake.transferTime = time.Now
+			}
 			testServer := httptest.NewServer(fake)
 			t.Cleanup(testServer.Close)
 			endpoint = testServer.URL + "/v2/synthetic-key"
 			// the recorded latest block's time
 			cryptoTestChainClock(t, time.Unix(0x6a5f5d73, 0).Add(time.Minute))
 		},
-	})
+	}
+}
+
+func TestCryptoCoinFlowEthereum(t *testing.T) {
+	runCryptoCoinFlow(t, cryptoCoinFlowEthereum(true))
+}
+
+// An ETH invoice address's history is read from its start: the recorded
+// transfers, mined before the invoice was made, are not the invoice's. Before,
+// they were credited to it.
+func TestCryptoEthereumPaymentFromBeforeTheInvoiceIsNotItsPayment(t *testing.T) {
+	runCryptoCoinFlow(t, cryptoCoinFlowEthereum(false))
 }
 
 // SOL: the recorded native transfer of 108,600 lamports to the exchange
 // wallet 5tzFki…uAi9 (slot 467670518), read with getSignaturesForAddress at
-// the finalized commitment.
-func TestCryptoCoinFlowSolana(t *testing.T) {
+// the finalized commitment. Paid after the invoice, it reads as made when it
+// is read; else at its recorded block time, in November 2026, before the
+// invoice.
+func cryptoCoinFlowSolana(paidAfterInvoice bool) *cryptoCoinFlow {
 	var rpc *fakeSolanaRpc
-	runCryptoCoinFlow(t, &cryptoCoinFlow{
-		asset:      model.CryptoAssetSol,
-		code:       "SOL",
-		network:    "solana",
-		address:    solanaFixtureWallet,
-		rate:       1_000_000,
-		paidAtomic: 108_600,
-		market:     model.SubscriptionMarketSolana,
+	return &cryptoCoinFlow{
+		asset:               model.CryptoAssetSol,
+		code:                "SOL",
+		network:             "solana",
+		address:             solanaFixtureWallet,
+		rate:                1_000_000,
+		paidAtomic:          108_600,
+		market:              model.SubscriptionMarketSolana,
+		invoiceAfterPayment: !paidAfterInvoice,
 		settings: func() *cryptoWalletSettings {
 			return &cryptoWalletSettings{Asset: model.CryptoAssetSol, ChainRpcUrl: "https://helius.invalid/?api-key=synthetic"}
 		},
@@ -330,10 +375,24 @@ func TestCryptoCoinFlowSolana(t *testing.T) {
 			rpc.finalized = 467670518 + 10
 			rpc.confirmed = 467670518 + 42
 			rpc.blockTime = time.Now().Add(-10 * time.Second).Unix()
+			if paidAfterInvoice {
+				rpc.transactionTime = time.Now
+			}
 			solanaParsedTransactions.reset()
 			t.Cleanup(solanaParsedTransactions.reset)
 		},
-	})
+	}
+}
+
+func TestCryptoCoinFlowSolana(t *testing.T) {
+	runCryptoCoinFlow(t, cryptoCoinFlowSolana(true))
+}
+
+// A SOL invoice address's history is read from its start: the recorded
+// transfer, made before the invoice was, is not the invoice's. Before, it was
+// credited to it.
+func TestCryptoSolanaPaymentFromBeforeTheInvoiceIsNotItsPayment(t *testing.T) {
+	runCryptoCoinFlow(t, cryptoCoinFlowSolana(false))
 }
 
 // TAO: the recorded Finney Balances.transfer_keep_alive, signed by its

@@ -438,6 +438,67 @@ func TestGammaSignedSpendVerifies(t *testing.T) {
 	connect.AssertEqual(t, ok, false)
 }
 
+// Runtime 500 (subtensor v500, proposed on Finney at block 9,687,346; the
+// metadata of its release Wasm) keeps every Gamma call, event and storage item
+// as reviewed for 493. It adds the CheckPqBinding signed extension, zero-size
+// both ways, and raises the transaction version to 3. The runtime is supported,
+// a spend signed under it verifies over the payload Substrate defines at
+// transaction version 3 and not at 2, and it has the length of the same spend
+// signed under 493: CheckPqBinding adds no byte.
+func TestGammaRuntime500IsSupported(t *testing.T) {
+	runtime, err := newGammaRuntime(500, 3, gammaTestMetadataHex(t, 500))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, runtime.Supported(), nil)
+	connect.AssertEqual(t, runtime.Retired(), false)
+	connect.AssertEqual(t, runtime.shape.subtensorPallet, uint8(7))
+	pqBinding := false
+	for _, signedExtension := range runtime.Meta.AsMetadataV14.Extrinsic.SignedExtensions {
+		pqBinding = pqBinding || string(signedExtension.Identifier) == "CheckPqBinding"
+	}
+	connect.AssertEqual(t, pqBinding, true)
+
+	settings, err := parseGammaSettings(gammaTestYaml(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hotkey, address, err := gammaDepositHotkeyAt(settings.DepositHotkeyMaster, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := gammaDepositSigner(settings, 3, hotkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := gammaTestAccount(t, "5CyQFykVpfa9xgZVGgBsiNUpjbo1EihBTSkPvDC1FZbL1wxG")
+	genesis := types.NewHash(gammaTestHex(t, "0x2f0555cc76fc2840a25a6ea3b9637146806f1f44b090c175ffde2a7e5ab36c03"))
+	birth := types.NewHash(blake2bSum256([]byte("birth")))
+	sign := func(runtime *gammaRuntime) []byte {
+		call, err := gammaSpendCall(runtime, service, 25, 5_000_000_000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := gammaSignSpend(runtime, genesis, 9_690_000, birth, 64, 0, call, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signed.Encoded
+	}
+	encoded := sign(runtime)
+	connect.AssertEqual(t, len(encoded), len(sign(gammaTestRuntime(t, 493))))
+	publicKey, sig, payload := gammaTestSignedPayload(t, encoded, 500, 3, genesis, birth)
+	connect.AssertEqual(t, publicKey, hotkey)
+	ok, err := model.VerifyBittensorSignature(address, string(payload), hex.EncodeToString(sig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect.AssertEqual(t, ok, true)
+	_, _, stalePayload := gammaTestSignedPayload(t, encoded, 500, 2, genesis, birth)
+	ok, _ = model.VerifyBittensorSignature(address, string(stalePayload), hex.EncodeToString(sig))
+	connect.AssertEqual(t, ok, false)
+}
+
 type gammaLiveRecorded struct {
 	Block       uint64 `json:"block"`
 	SpecVersion uint32 `json:"spec_version"`

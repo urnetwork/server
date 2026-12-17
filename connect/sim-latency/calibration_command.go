@@ -84,7 +84,7 @@ func runCalibrationAnalysis(opts docopt.Opts) {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "calibration protocol rejected: %v\n", err)
-		os.Exit(1)
+		exitCommand(1)
 	}
 	report, err := executeCalibrationCommand(ctx,
 		optString(opts, "--calibration-inputs", ""), optString(opts, "--calibration-inputs-sha256", ""),
@@ -106,6 +106,6 @@ func runCalibrationAnalysis(opts docopt.Opts) {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "calibration rejected: %v\n", err)
-		os.Exit(1)
+		exitCommand(1)
 	}
 }

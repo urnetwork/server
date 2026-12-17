@@ -113,19 +113,20 @@ func TestProxyRelayConnectionTrafficHoldsTheDevice(t *testing.T) {
 	}
 }
 
-// A device that has carried no user traffic since it opened is held ten
+// A device that has carried no user traffic since it opened is held two
 // minutes past its last activity, and one that has carried traffic the full
-// 45. The manager's idle check runs often enough to close either on time.
-func TestProxyDeviceUnusedIdleHoldIs10Minutes(t *testing.T) {
+// 45. The manager's idle check runs at least twice within the unused hold, so
+// an unused device closes within the hold and one check.
+func TestProxyDeviceUnusedIdleHoldIs2Minutes(t *testing.T) {
 	for _, settings := range []*ProxyDeviceSettings{DefaultProxyDeviceSettings(), DefaultProxyDeviceSettingsWithBufferSize(64)} {
-		if settings.ProxyDeviceUnusedIdleTimeout != 10*time.Minute {
-			t.Fatalf("unused idle hold = %s, want 10m", settings.ProxyDeviceUnusedIdleTimeout)
+		if settings.ProxyDeviceUnusedIdleTimeout != 2*time.Minute {
+			t.Fatalf("unused idle hold = %s, want 2m", settings.ProxyDeviceUnusedIdleTimeout)
 		}
 		if settings.ProxyDeviceIdleTimeout <= settings.ProxyDeviceUnusedIdleTimeout {
 			t.Fatalf("the unused hold %s is not shorter than the hold %s", settings.ProxyDeviceUnusedIdleTimeout, settings.ProxyDeviceIdleTimeout)
 		}
 	}
-	if checkTimeout := DefaultProxyDeviceManagerSettings().CheckProxyDeviceIdleTimeout; DefaultProxyDeviceSettings().ProxyDeviceUnusedIdleTimeout < 5*checkTimeout {
+	if checkTimeout := DefaultProxyDeviceManagerSettings().CheckProxyDeviceIdleTimeout; DefaultProxyDeviceSettings().ProxyDeviceUnusedIdleTimeout < 2*checkTimeout {
 		t.Fatalf("the idle check every %s is coarse against the unused hold", checkTimeout)
 	}
 }
@@ -187,12 +188,12 @@ func TestProxyDeviceIdleCloseHoldsByUse(t *testing.T) {
 	}
 
 	settings := DefaultProxyDeviceSettings()
-	if newDevice(settings, false, 9*time.Minute).CancelIfIdle() {
+	if newDevice(settings, false, 2*time.Minute-5*time.Second).CancelIfIdle() {
 		t.Fatal("an unused device closed before its hold")
 	}
 	unusedBefore, usedBefore := unusedCloses(), usedCloses()
-	if !newDevice(settings, false, 10*time.Minute+time.Second).CancelIfIdle() {
-		t.Fatal("an unused device was held past ten minutes without activity")
+	if !newDevice(settings, false, 2*time.Minute+time.Second).CancelIfIdle() {
+		t.Fatal("an unused device was held past two minutes without activity")
 	}
 	if unusedCloses() != unusedBefore+1 || usedCloses() != usedBefore {
 		t.Fatal("the unused close was not counted as unused")
@@ -223,6 +224,39 @@ func TestProxyDeviceIdleCloseHoldsByUse(t *testing.T) {
 	short.ProxyDeviceIdleTimeout = 3 * time.Second
 	if !newDevice(short, false, 4*time.Second).CancelIfIdle() || !newDevice(short, true, 4*time.Second).CancelIfIdle() {
 		t.Fatal("a hold shorter than the unused hold did not close both devices")
+	}
+}
+
+// A device that never carried user traffic is closed two minutes after its
+// last activity, and one that carried traffic keeps the 45-minute hold. On
+// 2026-12-07 repeated cold opens of hosted proxies that never relayed traffic
+// came at three times their 2026-11-14 rate: live devices on the hosted proxy
+// hosts went from 33k to 66k, garbage collection took 10 to 19 cores a host,
+// and mints were refused at about 1,850 a second.
+func TestProxyDeviceNeverUsedClosesAfterTwoMinutes(t *testing.T) {
+	settings := DefaultProxyDeviceSettings()
+	idleDevice := func(carriedTraffic bool, idle time.Duration) *ProxyDevice {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		device := &ProxyDevice{ctx: ctx, cancel: cancel, settings: settings}
+		device.carriedTraffic.Store(carriedTraffic)
+		device.lastActivityNanos.Store(time.Now().Add(-idle).UnixNano())
+		return device
+	}
+
+	if idleDevice(false, 2*time.Minute-5*time.Second).CancelIfIdle() {
+		t.Fatal("a never-used device closed before two minutes without activity")
+	}
+	if !idleDevice(false, 2*time.Minute+time.Second).CancelIfIdle() {
+		t.Fatal("a never-used device was held past two minutes without activity")
+	}
+	for _, idle := range []time.Duration{2*time.Minute + time.Second, 10*time.Minute + time.Second, 44 * time.Minute} {
+		if idleDevice(true, idle).CancelIfIdle() {
+			t.Fatalf("a used device closed after %s without activity, before its 45-minute hold", idle)
+		}
+	}
+	if !idleDevice(true, 45*time.Minute+time.Second).CancelIfIdle() {
+		t.Fatal("a used device was held past 45 minutes without activity")
 	}
 }
 

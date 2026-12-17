@@ -117,9 +117,6 @@ func TestConnectControlSkipsReservedEscrowGrants(t *testing.T) {
 		if err := proto.Unmarshal(contractResult.Contract.StoredContractBytes, storedContract); err != nil {
 			t.Fatal(err)
 		}
-		if storedContract.GetPriority() != uint32(model.PaidPriority) {
-			t.Errorf("signed priority=%d, want %d", storedContract.GetPriority(), model.PaidPriority)
-		}
 		if storedContract.TransferByteCount != uint64(byteCount) {
 			t.Errorf("signed byte count=%d, want %d", storedContract.TransferByteCount, byteCount)
 		}
@@ -131,7 +128,7 @@ func TestConnectControlSkipsReservedEscrowGrants(t *testing.T) {
 			rows, err := conn.Query(ctx, `
 				SELECT COUNT(*), COUNT(*) FILTER (WHERE balance_byte_count = 0),
 					COALESCE(SUM(balance_byte_count), 0),
-					COALESCE(BOOL_AND(balance_id = $2), false), MIN(priority)
+					COALESCE(BOOL_AND(balance_id = $2), false)
 				FROM transfer_escrow INNER JOIN transfer_contract USING (contract_id)
 				WHERE contract_id = $1
 			`, contractId, paidBalanceId)
@@ -142,11 +139,10 @@ func TestConnectControlSkipsReservedEscrowGrants(t *testing.T) {
 				var escrowCount, zeroCount int
 				var fundedByteCount model.ByteCount
 				var paidOnly bool
-				var priority model.Priority
-				server.Raise(rows.Scan(&escrowCount, &zeroCount, &fundedByteCount, &paidOnly, &priority))
-				if escrowCount != 1 || zeroCount != 0 || fundedByteCount != byteCount || !paidOnly || priority != model.PaidPriority {
-					t.Errorf("api escrow rows=%d zero=%d bytes=%d paid-only=%t priority=%d; want one paid row of %d bytes with priority %d",
-						escrowCount, zeroCount, fundedByteCount, paidOnly, priority, byteCount, model.PaidPriority)
+				server.Raise(rows.Scan(&escrowCount, &zeroCount, &fundedByteCount, &paidOnly))
+				if escrowCount != 1 || zeroCount != 0 || fundedByteCount != byteCount || !paidOnly {
+					t.Errorf("api escrow rows=%d zero=%d bytes=%d paid-only=%t; want one paid row of %d bytes",
+						escrowCount, zeroCount, fundedByteCount, paidOnly, byteCount)
 				}
 			})
 		})

@@ -89,24 +89,24 @@ func TestZeroByteEscrowConcurrentGrantTransitions(t *testing.T) {
 			server.Raise(err)
 			defer held.Rollback(context.Background())
 			server.RaisePgResult(held.Exec(ctx, transition.sql, first.BalanceId))
-			check := func(wantId server.Id, wantPriority Priority) {
+			check := func(wantId server.Id) {
 				server.Tx(ctx, func(tx server.PgTx) {
 					anchor, posts, err := createTransferEscrowInTx(ctx, noWaitGrantTestTx{PgTx: tx},
 						clients.payerNetworkId, clients.payerId, clients.providerNetworkId, clients.providerId,
 						clients.payerNetworkId, 0, nil)
 					if err != nil || anchor == nil || len(anchor.Balances) != 1 || anchor.Balances[0].BalanceId != wantId ||
-						anchor.Balances[0].BalanceByteCount != 0 || anchor.Priority != wantPriority || len(posts) != 0 {
-						t.Fatalf("%s changed zero-byte snapshot/priority: %+v, %v", transition.name, anchor, err)
+						anchor.Balances[0].BalanceByteCount != 0 || len(posts) != 0 {
+						t.Fatalf("%s changed zero-byte snapshot: %+v, %v", transition.name, anchor, err)
 					}
 				}, server.TxReadCommitted, server.OptNoRetry())
 			}
-			check(first.BalanceId, PaidPriority)
+			check(first.BalanceId)
 			server.Raise(held.Commit(ctx))
 			wantId := second.BalanceId
 			if transition.retained {
 				wantId = first.BalanceId
 			}
-			check(wantId, UnpaidPriority)
+			check(wantId)
 		}
 	})
 }

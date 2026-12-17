@@ -38,9 +38,12 @@ package model
 //	{verify_cohort:<deployment>}e<epoch>       providers admitted for one settlement epoch
 //	{verify_cohort:<deployment>}e<epoch>draws  next hops drawn from that cohort
 //	{verify_cohort:<deployment>}lifetime       every provider ever admitted (no ttl)
-//	verify_dead_hop         set of providers on dead-hop probation (verify_dead_hop.go)
-//	verify_dead_hop_refresh held while the probation set is fresh
-//	{vdhp_<clientId>}       a provider's probe slot while on probation
+//	verify_dead_hop         set of providers on the dead-hop bench (verify_dead_hop.go)
+//	{verify_dead_hop}benched  benched providers -> unix ms they were benched
+//	{verify_dead_hop}released providers whose bench ended in the last window -> unix ms it ended
+//	{verify_dead_hop}state    the last refresh: its generation, whether the outage guard holds, the bench's size
+//	verify_dead_hop_refresh held while the bench is fresh
+//	{vdhp_<clientId>}       a benched provider's probe slot: unix ms of the probe, 0 once its outcome is known
 //
 // The egress index is fed by one bijection-gated feeder
 // (`feedVerifyEgressLease`, applied a chunk at a time by the proxy refresh's
@@ -138,13 +141,20 @@ func DefaultVerifySettings() *VerifySettings {
 		// today; note /48 v6, NOT the /56 of server.ClientIpHash).
 		EgressHashV4Prefix: 29,
 		EgressHashV6Prefix: 48,
-		// Dead-hop probation (verify_dead_hop.go, owner decision 2026-11-04):
-		// no confirmation of at least 50 assignments in 24 h, then one probe
-		// every 4 h until a confirmation.
-		DeadHopAssignments:     50,
-		DeadHopWindow:          24 * time.Hour,
-		DeadHopProbeInterval:   4 * time.Hour,
-		DeadHopRefreshInterval: 5 * time.Minute,
+		// The dead-hop bench (verify_dead_hop.go, owner decision 2026-12-02):
+		// at most 10% confirmed of at least 20 assignments in 24 h, then one
+		// probe every 8 h until one confirms; at most half of the cohort, and
+		// nobody during an outage.
+		DeadHopAssignments:      20,
+		DeadHopConfirmedPercent: 10,
+		DeadHopWindow:           24 * time.Hour,
+		DeadHopProbeInterval:    8 * time.Hour,
+		DeadHopAbsence:          30 * 24 * time.Hour,
+		DeadHopCohortPercent:    50,
+		DeadHopOutageDraws:      50,
+		DeadHopOutagePercent:    50,
+		DeadHopRefreshInterval:  5 * time.Minute,
+		DeadHopRefreshTimeout:   5 * time.Second,
 	}
 }
 
@@ -206,6 +216,21 @@ type VerifySettings struct {
 	// EgressHashKeyId is published.
 	EgressHashKey   []byte
 	EgressHashKeyId string
+	// EgressEpochKeysFromEpoch, when set, keys every egress hash of a scoring
+	// window from this settlement epoch on with the window's own random key
+	// (verify_egress_epoch_key_model.go, provider sweep Q5), deleted
+	// after the window, in place of EgressHashKey. Nil keeps the static key
+	// for every window. It is the epoch the subnet's egress hash scheme
+	// amendment takes effect, which every validator reads before it.
+	EgressEpochKeysFromEpoch *uint64
+	// EgressEpochKeySchemeId is the egress hash scheme GET /verify/stats
+	// publishes once windows are keyed with their own keys: the scheme the
+	// amendment names, which redefines the policy's egress_hash_key_id.
+	EgressEpochKeySchemeId string
+	// egressWindow names the scoring window a copy of the settings is keyed
+	// for (forEgressWindow): EgressHashKey is that window's key and its egress
+	// index is the window's. "" is the static key and its v4 index.
+	egressWindow string
 	// CohortSize, when positive, limits next-hop sampling to at most this many
 	// distinct providers per coordinator settlement epoch, and
 	// CohortLifetimeLimit to at most that many distinct providers over the
@@ -227,19 +252,35 @@ type VerifySettings struct {
 	// as before, the only record a validator's receipt check accepts until it
 	// takes the moved one; turn it on once every validator does.
 	HopLatencyFromAttributedAttempt bool
-	// DeadHopAssignments, when positive, puts on probation a provider with no
-	// confirmation and at least this many assignments over the trailing
-	// DeadHopWindow of verify_provider_stats (verify_dead_hop.go). Every draw,
-	// cohort or uniform, skips a provider on probation, except that it may be
-	// drawn once per DeadHopProbeInterval (zero or less: never) so that it
-	// can confirm again. Its probation ends at its first confirmation in the
-	// window, or once the window holds no assignment of it. Every
-	// DeadHopRefreshInterval one api process recomputes the probation set.
-	// Zero turns probation off.
-	DeadHopAssignments     int64
-	DeadHopWindow          time.Duration
-	DeadHopProbeInterval   time.Duration
+	// The dead-hop bench (verify_dead_hop.go): a provider with at least
+	// DeadHopAssignments over the trailing DeadHopWindow of
+	// verify_provider_stats, at most DeadHopConfirmedPercent of them confirmed,
+	// is left out of every draw, cohort or uniform, until it confirms. Zero
+	// assignments or a zero window turns the bench off.
+	DeadHopAssignments      int64
+	DeadHopConfirmedPercent int64
+	DeadHopWindow           time.Duration
+	// A benched provider may still be drawn once per this interval, the first
+	// time one interval after its bench, so that it can confirm again. Zero or
+	// less: never.
+	DeadHopProbeInterval time.Duration
+	// A provider benched longer ago than this with no assignment in the window
+	// went away and leaves the bench. Zero or less: never.
+	DeadHopAbsence time.Duration
+	// The most of this epoch's cohort, or of the eligible set without one, the
+	// bench takes; members past it stay in the draw. Zero: none of them, 100:
+	// no cap.
+	DeadHopCohortPercent int
+	// Two adjacent stats periods are an outage, which benches nobody and leaves
+	// every count, when the providers that confirmed in the window before got
+	// fewer than DeadHopOutageDraws of their draws, or confirmed under
+	// DeadHopOutagePercent of those. Zero turns either test off.
+	DeadHopOutageDraws   int64
+	DeadHopOutagePercent int64
+	// How often one api process recomputes the bench, and the most of a draw
+	// that takes. A zero interval turns the bench off.
 	DeadHopRefreshInterval time.Duration
+	DeadHopRefreshTimeout  time.Duration
 }
 
 // TrailTtl is the redis lifetime of one trail's state (VALIDATOR.md §5.5:
@@ -347,18 +388,56 @@ func verifyClientEgressV2Key(clientId server.Id) string {
 	return fmt.Sprintf("{vce2_%s}", clientId)
 }
 
-// Both reverse index versions, the current one first.
+// The v5 reverse index: the fields of every scoring window keyed with its own
+// key (verify_egress_epoch_key_model.go), each `<window>|<v4 field>`.
+func verifyClientEgressWindowKey(clientId server.Id) string {
+	return fmt.Sprintf("{vce5_%s}", clientId)
+}
+
+// The reverse index a space's fields are in: the v4 index for the static key,
+// the v5 index for a window's own key.
+func verifyClientEgressSpaceKey(clientId server.Id, space *VerifySettings) string {
+	if space != nil && space.egressWindow != "" {
+		return verifyClientEgressWindowKey(clientId)
+	}
+	return verifyClientEgressKey(clientId)
+}
+
+// Every reverse index version: the static key's v4 first, then v2, then the
+// windows' v5. Readers select a space's fields (verifySpaceEgressFields).
 func verifyClientEgressKeys(clientId server.Id) []string {
-	return []string{verifyClientEgressKey(clientId), verifyClientEgressV2Key(clientId)}
+	return []string{verifyClientEgressKey(clientId), verifyClientEgressV2Key(clientId), verifyClientEgressWindowKey(clientId)}
+}
+
+// A space's live fields from the versions verifyClientEgressKeys read, in
+// their order: the v4 fields for the static key (nil), else the v5 fields of
+// the space's window.
+func verifySpaceEgressFields(space *VerifySettings, versions []map[string]string) map[string]string {
+	if space == nil || space.egressWindow == "" {
+		return versions[0]
+	}
+	prefix := space.egressWindow + verifyEgressWindowSeparator
+	fields := map[string]string{}
+	if len(versions) < 3 {
+		return fields
+	}
+	for field, value := range versions[2] {
+		if strings.HasPrefix(field, prefix) {
+			fields[field] = value
+		}
+	}
+	return fields
 }
 
 // verifyEgressField is one field of a reverse index: an address hash, its
 // family, and the egress the family counts it as, the address itself or, for
-// IPv6, its /64. A bare v2 field has family 0.
+// IPv6, its /64. A bare v2 field has family 0. A v5 field also names the
+// window whose key made its hashes.
 type verifyEgressField struct {
 	address string
 	family  int
 	network string
+	window  string
 }
 
 // A v4 reverse field names one address: `<address hash>_4`, or
@@ -372,18 +451,27 @@ func verifyClientEgressField(ip netip.Addr, settings *VerifySettings) (string, v
 		address: hex.EncodeToString(addressHash[:]),
 		family:  server.IpVersionForAddr(ip),
 		network: hex.EncodeToString(networkHash[:]),
+		window:  settings.egressWindow,
 	}
+	name := fmt.Sprintf("%s_%d", field.address, field.family)
 	if field.family == 6 {
-		return fmt.Sprintf("%s_6_%s", field.address, field.network), field
+		name = fmt.Sprintf("%s_6_%s", field.address, field.network)
 	}
-	return fmt.Sprintf("%s_%d", field.address, field.family), field
+	if field.window != "" {
+		name = field.window + verifyEgressWindowSeparator + name
+	}
+	return name, field
 }
 
-// Reads a reverse field of either version. Anything but a v4 field is a bare
-// address with family 0.
+// Reads a reverse field of any version. A v5 field is its window and a v4
+// field; anything but a v4 field is a bare address with family 0.
 func parseVerifyClientEgressField(field string) verifyEgressField {
+	window, field, windowed := strings.Cut(field, verifyEgressWindowSeparator)
+	if !windowed {
+		window, field = "", window
+	}
 	parts := strings.Split(field, "_")
-	parsed := verifyEgressField{address: parts[0], network: parts[0]}
+	parsed := verifyEgressField{address: parts[0], network: parts[0], window: window}
 	switch {
 	case len(parts) == 2 && parts[1] == "4":
 		parsed.family = 4
@@ -611,8 +699,8 @@ func ClearVerifyEgress(ctx context.Context, clientId server.Id, ip netip.Addr, s
 	clearVerifyEgressLease(ctx, clientId, ip, verifyProxyEgressLeaseOwner, settings)
 }
 
-// RemoveVerifyEgressForClient drops all egress entries for a client, in both
-// reverse index versions — called when a client_id is reaped
+// RemoveVerifyEgressForClient drops all egress entries for a client, in every
+// reverse index version and window — called when a client_id is reaped
 // (`RemoveDisconnectedNetworkClients`) so a recycled ip is not miscredited to
 // the previous holder (§8.2).
 func RemoveVerifyEgressForClient(
@@ -638,45 +726,48 @@ func RemoveVerifyEgressForClient(
 	})
 }
 
-// readVerifyLiveEgress reads the client's live addresses from both reverse
-// index versions, opportunistically deleting expired v4 fields. The v2 index
-// is only read: no writer feeds it, so it empties within one EgressTtl of the
-// last v2 writer.
+// readVerifyLiveEgress reads the client's live addresses in one space (the
+// static key's for nil) beside the v2 index, opportunistically deleting
+// expired v4 and v5 fields. The v2 index is only read: no writer feeds it, so
+// it empties within one EgressTtl of the last v2 writer.
 func readVerifyLiveEgress(
 	ctx context.Context,
 	r server.RedisClient,
 	clientId server.Id,
 	nowMs uint64,
+	space *VerifySettings,
 ) verifyLiveEgress {
 	versions := []map[string]string{}
-	for _, reverseKey := range verifyClientEgressKeys(clientId) {
+	for version, reverseKey := range verifyClientEgressKeys(clientId) {
 		fields, err := r.HGetAll(ctx, reverseKey).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
 			server.Raise(err)
 		}
 		live, expired := splitVerifyEgressFields(fields, nowMs)
-		if 0 < len(expired) && reverseKey == verifyClientEgressKey(clientId) {
-			pruneVerifyExpiredEgressHashes(ctx, r, clientId, expired)
+		if 0 < len(expired) && version != 1 {
+			pruneVerifyExpiredEgressHashes(ctx, r, reverseKey, expired)
 		}
 		versions = append(versions, live)
 	}
-	return newVerifyLiveEgress(versions[0], versions[1])
+	return newVerifyLiveEgress(verifySpaceEgressFields(space, versions), versions[1])
 }
 
 // updateVerifyEligibleMembership recomputes one client's membership in the
 // eligible-provider set (§5.1): a family whose one live egress a forward
-// entry attributes to the client, and a non-empty provide mode set.
+// entry attributes to the client, and a non-empty provide mode set, judged in
+// the read space (verifyEgressSpaces; the static key's for nil).
 // Membership is also lazily re-checked at sampling time, so a small staleness
 // window here is safe.
 func updateVerifyEligibleMembership(
 	ctx context.Context,
 	clientId server.Id,
+	space *VerifySettings,
 ) {
 	nowMs := uint64(server.NowUtc().UnixMilli())
 
 	eligible := false
 	server.Redis(ctx, func(r server.RedisClient) {
-		eligible = verifyClientHasLiveEgress(ctx, r, clientId, nowMs)
+		eligible = verifyClientHasLiveEgress(ctx, r, clientId, nowMs, space)
 	})
 
 	if eligible {
@@ -708,8 +799,8 @@ func updateVerifyEligibleMembership(
 // ambiguous or refused family, or on an address another client holds, is
 // answered as retryable and resent on the other (§8.2, IPV6.md C7). A v2
 // entry keeps the old rule, one live address in all.
-func verifyClientHasLiveEgress(ctx context.Context, r server.RedisClient, clientId server.Id, nowMs uint64) bool {
-	live := readVerifyLiveEgress(ctx, r, clientId, nowMs)
+func verifyClientHasLiveEgress(ctx context.Context, r server.RedisClient, clientId server.Id, nowMs uint64, space *VerifySettings) bool {
+	live := readVerifyLiveEgress(ctx, r, clientId, nowMs, space)
 	return live.attributes(clientId, readVerifyEgressForwards(ctx, r, live.eligibilityForwardHashes()))
 }
 
@@ -815,7 +906,9 @@ func resolveVerifyEgressAt(
 	if !ip.IsValid() {
 		return
 	}
-	_, source := verifyClientEgressField(ip, settings)
+	// the space whose index decides attribution now
+	space := verifyEgressSpacesNow(ctx, settings).read
+	_, source := verifyClientEgressField(ip, space)
 
 	server.Redis(ctx, func(r server.RedisClient) {
 		// both entries are read whichever names a client
@@ -837,7 +930,7 @@ func resolveVerifyEgressAt(
 			return
 		}
 
-		live := readVerifyLiveEgress(ctx, r, resolvedId, nowMs)
+		live := readVerifyLiveEgress(ctx, r, resolvedId, nowMs, space)
 		networks := live.networks(source.family)
 		if (len(networks) == 1 && networks[0] == source.network) || (len(live.legacy) == 1 && live.legacy[0] == source.address) {
 			clientId = &resolvedId
@@ -856,9 +949,9 @@ func resolveVerifyEgressAt(
 // v1 approximation: `n` counts eligible-set members minus exclusions; members
 // that fail token validation at the draw are still counted in `n` (tokens
 // refill passively so set membership cannot track them). Members with no
-// provide modes are lazily evicted from the set.
+// provide modes and removed ones are lazily evicted from the set.
 //
-// Either draw skips providers on dead-hop probation, except for a due probe
+// Either draw skips providers on the dead-hop bench, except for a due probe
 // (verify_dead_hop.go). `n` still counts them, as it counts members without a
 // token.
 //
@@ -873,6 +966,7 @@ func SampleVerifyNextHop(
 	if 0 < settings.CohortSize {
 		return sampleVerifyCohortNextHop(ctx, excludeClientIds, settings)
 	}
+	space := verifyEgressSpacesNow(ctx, settings).read
 	server.Redis(ctx, func(r server.RedisClient) {
 		total, err := r.SCard(ctx, verifyEligibleKey).Result()
 		if err != nil && !errors.Is(err, redis.Nil) {
@@ -921,7 +1015,7 @@ func SampleVerifyNextHop(
 			server.Raise(err)
 			candidate := allowed[pickIndex.Int64()]
 
-			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate)
+			candidateId, ok := verifyCandidateAssignable(ctx, r, candidate, space)
 			if !ok {
 				excluded[candidate] = true
 				continue
@@ -945,17 +1039,17 @@ func SampleVerifyNextHop(
 
 // verifyCandidateAssignable re-checks one drawn provider before it can be
 // assigned: a parseable id, live attributable egresses with at most one per
-// family, and an active provide mode. A failed candidate is lazily evicted
-// from the eligible set, which may outlive an address lease or race a
-// disconnect; it must never spend a token or be assigned as an
-// unattributable source.
-func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string) (server.Id, bool) {
+// family, an active provide mode, and a client that was not removed. A failed
+// candidate is lazily evicted from the eligible set, which may outlive an
+// address lease or race a disconnect; it must never spend a token or be
+// assigned as an unattributable source.
+func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candidate string, space *VerifySettings) (server.Id, bool) {
 	candidateId, err := server.ParseId(candidate)
 	if err != nil {
 		r.SRem(ctx, verifyEligibleKey, candidate)
 		return server.Id{}, false
 	}
-	if !verifyClientHasLiveEgress(ctx, r, candidateId, uint64(server.NowUtc().UnixMilli())) {
+	if !verifyClientHasLiveEgress(ctx, r, candidateId, uint64(server.NowUtc().UnixMilli()), space) {
 		server.Raise(r.SRem(ctx, verifyEligibleKey, candidate).Err())
 		return server.Id{}, false
 	}
@@ -965,7 +1059,35 @@ func verifyCandidateAssignable(ctx context.Context, r server.RedisClient, candid
 		r.SRem(ctx, verifyEligibleKey, candidate)
 		return server.Id{}, false
 	}
+	if verifyClientRemoved(ctx, candidateId) {
+		r.SRem(ctx, verifyEligibleKey, candidate)
+		return server.Id{}, false
+	}
 	return candidateId, true
+}
+
+// Whether the client was removed. A removal deletes the client's provide keys
+// with its commit, and then, best effort, their Redis mirror, and has the
+// connect processes close its transports (CLIENTCLOSE.md), so the checks before
+// this one refuse it. A removal that loses what follows its commit leaves the
+// mirror, and the egress lease until the transports' next authorization check
+// or the lease's ttl. The client's row has the last word. A client with no row
+// was not removed, as SetProvide reads it.
+func verifyClientRemoved(ctx context.Context, clientId server.Id) (removed bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		removed = false
+		result, err := conn.Query(
+			ctx,
+			`SELECT NOT active FROM network_client WHERE client_id = $1`,
+			clientId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&removed))
+			}
+		})
+	})
+	return
 }
 
 // PadVerifySample performs the read/write pattern of `SampleVerifyNextHop`
@@ -985,9 +1107,10 @@ func PadVerifySample(
 		}
 		n = int(total)
 		r.SRandMemberN(ctx, verifyEligibleKey, int64(settings.SampleCandidateCount)).Result()
-		// mimic the candidate provide-mode read and token spend
+		// mimic the candidate provide-mode and removal reads and token spend
 		var zeroId server.Id
 		r.Get(ctx, provideModesKey(zeroId)).Result()
+		verifyClientRemoved(ctx, zeroId)
 		if 0 < settings.EligibilityInterval {
 			// only when the bucket is on (D26) does the real path
 			// (SpendVerifyEligibilityToken) write a token — keep the poison pad

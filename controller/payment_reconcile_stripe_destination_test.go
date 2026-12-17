@@ -30,7 +30,9 @@ func stripeTestUnresolvedInvoice(invoiceId string, now time.Time) map[string]any
 }
 
 // Two natural passes must retain the uncreditable payment's evidence and
-// advance normally without granting it to an unrelated live account.
+// advance normally without granting it to an unrelated live account. The
+// evidence is recorded once: the second pass lists the invoice again and adds
+// no record.
 func TestPaymentReconcileStripeUnresolvedDestinationIsDurableNotStoreError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -54,8 +56,15 @@ func TestPaymentReconcileStripeUnresolvedDestinationIsDurableNotStoreError(t *te
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, result.Credited, 0)
 			connect.AssertEqual(t, result.Errors, 0)
+			connect.AssertEqual(t, result.StoreResults[model.SubscriptionMarketStripe].Examined, 1)
 			events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
-			connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), 1)
+			// the first pass records the invoice; the second adds nothing
+			wantRecorded := 0
+			if pass == 0 {
+				wantRecorded = 1
+			}
+			connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable), wantRecorded)
+			connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, model.PaymentReconcileActionCreditUnfulfillable, invoiceId), 1)
 			connect.AssertEqual(t, countReconcileEvents(events, model.SubscriptionMarketStripe, model.PaymentReconcileActionError), 0)
 			for _, event := range events {
 				if event.Action == model.PaymentReconcileActionCreditUnfulfillable {
@@ -120,7 +129,9 @@ func TestPaymentReconcileStripeUnresolvedDestinationAuditFailurePinsWatermark(t 
 		invoiceId := "in_synthetic_unresolved_audit_2099"
 		env.listInvoices = []map[string]any{{"id": invoiceId, "total": 1700}}
 		env.fullInvoices[invoiceId] = stripeTestUnresolvedInvoice(invoiceId, server.NowUtc())
+		// a dry run appends its row, and a real run appends the disposition once
 		previousAdder := addPaymentReconciliationEvent
+		previousOnceAdder := addPaymentReconciliationEventOnce
 		failAppend := true
 		addPaymentReconciliationEvent = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) error {
 			if failAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
@@ -128,7 +139,16 @@ func TestPaymentReconcileStripeUnresolvedDestinationAuditFailurePinsWatermark(t 
 			}
 			return model.AddPaymentReconciliationEventInConn(connOwner, ctx, event)
 		}
-		t.Cleanup(func() { addPaymentReconciliationEvent = previousAdder })
+		addPaymentReconciliationEventOnce = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+			if failAppend && event.Action == model.PaymentReconcileActionCreditUnfulfillable {
+				return false, errors.New("synthetic unresolved audit append failure")
+			}
+			return model.AddPaymentReconciliationEventOnceInConn(connOwner, ctx, event)
+		}
+		t.Cleanup(func() {
+			addPaymentReconciliationEvent = previousAdder
+			addPaymentReconciliationEventOnce = previousOnceAdder
+		})
 		for _, dryRun := range []bool{true, false} {
 			result, err := RunPaymentReconciliationWithOptions(
 				reconcileTestSession(t, ctx), &PaymentReconcileRunOptions{DryRun: dryRun},

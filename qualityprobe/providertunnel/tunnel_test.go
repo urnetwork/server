@@ -1184,10 +1184,10 @@ func TestOpenUsesInTunnelOnlyDnsResolution(t *testing.T) {
 	var strategyCalled bool
 	orig := createTun
 	origStrategy := newControlplaneClientStrategy
-	createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) (*connect.Tun, error) {
 		called = true
 		captured = resolver
-		return orig(ctx, resolver)
+		return orig(ctx, resolver, dohResult)
 	}
 	newControlplaneClientStrategy = func(ctx context.Context) *connect.ClientStrategy {
 		strategyCalled = true

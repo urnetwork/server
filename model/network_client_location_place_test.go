@@ -620,8 +620,8 @@ places:
 
 // A lookup of a place adopts a stored row without an id only when that row
 // resolves to the place (location_match.go): spelled another way, or within
-// reach of it and of no other place. A row that is another place, however
-// alike, is never adopted.
+// reach of it and of no other place and stored at its coordinate. A row that
+// is another place, however alike, is never adopted.
 func TestCreateLocationAdoptsRowsThatResolveToThePlace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -681,13 +681,16 @@ func TestCreateLocationAdoptsRowsThatResolveToThePlace(t *testing.T) {
 		CreateLocation(ctx, stDenis)
 		connect.AssertEqual(t, stDenis.LocationId, saintDenis.LocationId)
 
-		// a loose match: "Kiev" is two edits from Kyiv and in reach of nothing else
+		// a loose match: "Kiev" is two edits from Kyiv, in reach of nothing
+		// else, and stored at Kyiv by the lookup that made it
 		kiev := &Location{
 			LocationType: LocationTypeCity,
 			City:         "Kiev",
 			Region:       "Kyiv City",
 			Country:      "Ukraine",
 			CountryCode:  "ua",
+			Latitude:     50.4501,
+			Longitude:    30.5234,
 		}
 		CreateLocation(ctx, kiev)
 		kyiv := &Location{

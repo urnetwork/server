@@ -1,6 +1,6 @@
 package monitor
 
-// Signal evs-format2 implements SIGNALS.md §29.8 (EVS2-M10-34; §19.8's versionless and drop history rows, §19.10's
+// Signal evs-format2 implements SIGNALS.md §30.8 (EVS2-M10-34; §19.8's versionless and drop history rows, §19.10's
 // drop rows, D-OPS-9, D-OPS-10, D-PHASE-10, X13; QD-635, QD-855). Every 5 min one Mimir query reads the series format
 // 2's purge, sweep and drop jobs push, none with a network or repo label:
 //
@@ -47,14 +47,14 @@ import (
 
 func NewEvsFormat2Signal() Signal {
 	return &signalAdapter{
-		number: "29.8", key: "evs-format2", name: "evs format 2's purge and drop jobs",
+		number: "30.8", key: "evs-format2", name: "evs format 2's purge and drop jobs",
 		probe: newEvsFormat2Probe(),
 	}
 }
 
 const evsFormat2ProbeId = "evs/format2"
 
-// SIGNALS.md §29.8's classes.
+// SIGNALS.md §30.8's classes.
 const (
 	evsFormat2ClassSweepShare    = "evs-sweep-deleted-share"
 	evsFormat2ClassDropRefused   = "evs-drop-refused"
@@ -270,7 +270,7 @@ func (self *evsFormat2Probe) format2Finding(settings *SidecarStorageSettings, cl
 		frame:    frame,
 		symptom:  symptom,
 		observed: observed,
-		playbook: "SIGNALS.md §29.8; §19.10's drop rows (DESIGN.md); xops FILE-CLUSTERS.md's format 2 rows",
+		playbook: "SIGNALS.md §30.8; §19.10's drop rows (DESIGN.md); xops FILE-CLUSTERS.md's format 2 rows",
 	}
 	switch class {
 	case evsFormat2ClassDropRefused:

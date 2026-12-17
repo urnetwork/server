@@ -13,7 +13,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -65,8 +64,8 @@ func networkCreateAuditEventDetails(t testing.TB, ctx context.Context, networkId
 }
 
 // Checks a network-create audit row: the stored request is exactly
-// wantRequest, the client address is the hash and port of clientAddress, and
-// no credential key or value appears anywhere in the row.
+// wantRequest, no part of clientAddress is kept, and no credential key or
+// value appears anywhere in the row.
 func requireNetworkCreateAuditAllowlist(
 	t testing.TB,
 	eventDetails string,
@@ -101,16 +100,11 @@ func requireNetworkCreateAuditAllowlist(
 	if request := details["network_create"]; !reflect.DeepEqual(request, wantRequest) {
 		t.Errorf("the audit row's request is %v, want %v", request, wantRequest)
 	}
-	clientIp, clientPort, err := server.SplitClientAddress(clientAddress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clientAddressHash, err := server.ClientIpHash(clientIp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if details["client_address_hash"] != hex.EncodeToString(clientAddressHash[:]) || details["client_port"] != float64(clientPort) {
-		t.Errorf("the audit row's client address is %v:%v, want the hash and port of %s", details["client_address_hash"], details["client_port"], clientAddress)
+	// no part of the client's address (owner, 2026-12-10)
+	for _, key := range []string{"client_address", "client_address_hash", "client_port"} {
+		if _, ok := details[key]; ok {
+			t.Errorf("the audit row holds the client's address as %q (%s)", key, clientAddress)
+		}
 	}
 }
 

@@ -44,6 +44,8 @@ func subscriberQualityTestRefused(ctx context.Context, t testing.TB, clientId se
 }
 
 func TestQualityRequiresSubscriberAcrossNativeForceAndNamed(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		cacheClock, cacheNow := subscriberCacheTestClock()
@@ -146,6 +148,8 @@ func TestQualityRequiresSubscriberAcrossNativeForceAndNamed(t *testing.T) {
 // Merely deploying the new reader/writer/guard must preserve published behavior.
 // Coordinated activation changes both the rollup and warm-cache request boundary.
 func TestSubscriberQualityActivationDefaultsOff(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("{}\n")))

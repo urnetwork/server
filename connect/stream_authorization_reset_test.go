@@ -232,3 +232,36 @@ func TestResidentStreamAuthorizationFirstResetWaitsForCompleteAuthority(t *testi
 		}
 	})
 }
+
+// The real worker over the real records: a listed stream whose records have
+// lapsed is refused in the first reset, and its hop leaves the client's hop set
+// with one move of the client's event id (model.RemoveLapsedStreamHop).
+func TestResidentRemovesALapsedStreamHopInRedis(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clientId := server.NewId()
+		hop := authorizedResetHop(t, clientId, 1)
+		lapsed := authorizedResetHop(t, clientId, 1)
+		// the lapsed stream's participants, binding and fence are gone
+		server.Raise(server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
+			return r.Del(ctx, streamRecordKey(lapsed.StreamId(), "p"), streamRecordKey(lapsed.StreamId(), "b"), streamRecordKey(lapsed.StreamId(), "r")).Err()
+		}))
+		eventId, hops := model.GetStreamHops(ctx, clientId)
+		if !hops[hop] || !hops[lapsed] {
+			t.Fatal("the client's hop set does not list both streams")
+		}
+
+		fixture := newStreamAuthorizationResetFixture(t, clientId)
+		reset, ok := fixture.publish(t, []model.StreamHop{hop, lapsed}).(*protocol.StreamReset)
+		if !ok || len(reset.Streams) != 1 || string(reset.Streams[0].StreamId) != string(hop.StreamId().Bytes()) {
+			t.Fatal("the first reset is not the live stream alone")
+		}
+		removedEventId, hops := model.GetStreamHops(ctx, clientId)
+		if !hops[hop] || hops[lapsed] || removedEventId != eventId+1 {
+			t.Fatalf("after the read the hop set lists the live stream %t and the lapsed one %t at event %d, want true, false at %d",
+				hops[hop], hops[lapsed], removedEventId, eventId+1)
+		}
+	})
+}

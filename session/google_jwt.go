@@ -11,6 +11,8 @@ import (
 type GoogleJwt struct {
 	UserAuth string
 	UserName string
+	// the `sub` of a verified token (ssoSubject); "" when re-read unverified
+	Subject string
 }
 
 func NewGoogleJwkValidator(ctx context.Context) *JwkValidator {
@@ -101,6 +103,7 @@ func parseGoogleJwtWithKeys(jwtSigned string, keys []any, allowedClientIds []str
 			jwt := &GoogleJwt{
 				UserAuth: userAuthString,
 				UserName: userNameString,
+				Subject:  ssoSubject(claims),
 			}
 			return jwt, nil
 		}

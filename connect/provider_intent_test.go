@@ -193,16 +193,21 @@ type testingProviderIntentStore struct {
 	connectCount  int
 	observeState  *model.ProviderIntentState
 	observePanic  any
+	countCount    int
 	scheduleTimes []time.Time
 	enforcedValue bool
 	nowValue      time.Time
+
+	// the app version of each connect, in order
+	connectAppVersions []string
 }
 
 // Returns the scripted result, or panics with the scripted error.
-func (self *testingProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
+func (self *testingProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.connectCount += 1
+	self.connectAppVersions = append(self.connectAppVersions, appVersion)
 	if self.connectPanic != nil {
 		panic(self.connectPanic)
 	}
@@ -217,6 +222,13 @@ func (self *testingProviderIntentStore) observe(ctx context.Context, networkId s
 		panic(self.observePanic)
 	}
 	return self.observeState
+}
+
+// Counts the counts.
+func (self *testingProviderIntentStore) count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.countCount += 1
 }
 
 // Records the schedule.
@@ -368,6 +380,32 @@ func TestProviderIntentCheckRestartsStoppedChain(t *testing.T) {
 	store.observeState = nil
 	connect.AssertEqual(t, check.observe(), true)
 	connect.AssertEqual(t, store.connectCount, connectCount+1)
+}
+
+// The check hands the store its connection's app version on every start,
+// including a start again when the client's record lapsed, so a new version
+// ends a DNS back-off (model.ConnectProviderIntent) on its first connection.
+// The production constructor keeps the version it is given.
+func TestProviderIntentCheckConnectsWithItsAppVersion(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	pending := &model.ProviderIntentState{
+		Status:    model.ProviderIntentStatusPending,
+		CheckTime: now.Add(time.Hour),
+	}
+	store := &testingProviderIntentStore{
+		connectResult: model.ProviderIntentConnectResult{State: pending},
+		nowValue:      now,
+	}
+	check := newTestingProviderIntentCheck(t.Context(), store)
+	check.appVersion = "2026.1.2-synthetic"
+	connect.AssertEqual(t, check.Start(), true)
+	// no live record: the observation starts again
+	connect.AssertEqual(t, check.observe(), true)
+	connect.AssertEqual(t, store.connectAppVersions, []string{"2026.1.2-synthetic", "2026.1.2-synthetic"})
+
+	production := newProviderIntentCheck(t.Context(), server.NewId(), server.NewId(), "2026.1.2-synthetic", connectTransportH3, DefaultProviderIntentCheckSettings(), nil)
+	connect.AssertEqual(t, production.appVersion, "2026.1.2-synthetic")
+	connect.AssertEqual(t, production.transport, connectTransportH3)
 }
 
 // Unset settings fall back to the defaults: a zero observe interval would spin
@@ -590,7 +628,7 @@ func TestConnectProvideIntentOverLimitKicksH1(t *testing.T) {
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
 			Status:      model.ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(model.ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0)
 
 		kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseProviderIntent, "enforced")
@@ -618,7 +656,7 @@ func TestConnectProvideIntentOverLimitKicksH3(t *testing.T) {
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
 			Status:      model.ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(model.ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0)
 
 		kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH3, clientLimitKickCauseProviderIntent, "enforced")
@@ -646,7 +684,7 @@ func TestConnectProvideIntentShadowServesOverLimitH1(t *testing.T) {
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
 			Status:      model.ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(model.ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0)
 
 		shadow := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseProviderIntent, "shadow")

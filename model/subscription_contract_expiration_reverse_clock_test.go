@@ -1,5 +1,5 @@
-// Reverse companion fixtures must fund their destination payer against the
-// real database clock without changing the source payer's live reservations.
+// Reply carriers must fund their inherited payer against the real database
+// clock without changing that payer's existing live reservations.
 package model
 
 import (
@@ -41,6 +41,10 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
 				var databaseNow time.Time
 				server.Db(ctx, func(conn server.PgConn) {
 					server.Raise(conn.QueryRow(ctx, `SELECT clock_timestamp() AT TIME ZONE 'UTC'`).Scan(&databaseNow))
+					// Keep the existing grant current in PostgreSQL and leave its two
+					// reservations live. Shifted discovery must select the new grant.
+					server.RaisePgResult(conn.Exec(ctx, `UPDATE transfer_balance SET end_time=$2 WHERE balance_id=$1`,
+						fixture.balanceId, databaseNow.Add(5*time.Minute)))
 				})
 				clock := &netEscrowFixtureClock{offset: databaseNow.Add(c.hostLead).Sub(server.NowUtc())}
 				if clock.offset <= 30*time.Second {
@@ -50,10 +54,10 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
 				server.Raise(err)
 				defer func() { server.Raise(scope.Close()) }()
 				shifted := context.WithValue(ctx, netEscrowFixtureClockContextKey{}, clock)
-				addContractExpirationReversePayerGrant(shifted, fixture.destinationNetworkId)
-				balances := GetActiveTransferBalances(shifted, fixture.destinationNetworkId)
-				if len(balances) != 1 {
-					t.Fatalf("%s: reverse payer did not discover its one host-current grant: %d", c.name, len(balances))
+				addContractExpirationReversePayerGrant(shifted, fixture.sourceNetworkId)
+				balances := GetActiveTransferBalances(shifted, fixture.sourceNetworkId)
+				if len(balances) != 1 || balances[0].BalanceId == fixture.balanceId {
+					t.Fatalf("%s: reply carrier's payer did not discover exactly the new host-current grant: %+v", c.name, balances)
 				}
 				balanceId := balances[0].BalanceId
 				reverse, admissionErr := server.HandleError2(func() (*TransferEscrow, error) {
@@ -126,8 +130,8 @@ func TestContractExpirationReversePayerFixtureReservesWhenHostTimeLeadsDatabase(
  FROM transfer_contract AS contract JOIN transfer_escrow AS escrow USING(contract_id)
  WHERE contract.contract_id=$1 AND escrow.balance_id=$2`, reverse.ContractId, balanceId).
 							Scan(&payer, &parent, &source, &destination, &redisReserved))
-						if payer != fixture.destinationNetworkId || parent != companion.ContractId || source != fixture.sourceNetworkId || destination != fixture.destinationNetworkId || !redisReserved {
-							t.Fatalf("%s: published reverse companion changed destination-payer, parent or Redis custody", c.name)
+						if payer != fixture.sourceNetworkId || parent != companion.ContractId || source != fixture.sourceNetworkId || destination != fixture.destinationNetworkId || !redisReserved {
+							t.Fatalf("%s: published reply carrier changed inherited payer, parent, direction or Redis custody", c.name)
 						}
 					})
 				} else if current || reverse != nil || admissionErr == nil || admissionErr.Error() != "selected Redis grant expired or changed before contract publication" ||

@@ -61,7 +61,7 @@ func TestPerfvarShapedAggregatePreservesLegacyInvalidDenominator(t *testing.T) {
 		perfvarAnnotateShapedRun(&records[i], process)
 	}
 	a := aggregatePerfvarRuns(records)
-	if a.SchemaVersion != 15 || a.ValidRunCount != 4 || a.InvalidRunCount != 1 || a.RunCount != 5 || a.CorrectRunCount != 5 || a.FailureRunCount != 0 {
+	if a.SchemaVersion != 17 || a.ValidRunCount != 4 || a.InvalidRunCount != 1 || a.RunCount != 5 || a.CorrectRunCount != 5 || a.FailureRunCount != 0 {
 		t.Fatalf("legacy denominator changed: %+v", a)
 	}
 	if a.GoodputMedianGbps != 2 || a.ShapedLink.Metrics["goodput_median_gigabits_per_second"] != 3 || a.ShapedLink.Metrics["loaded_latency_p95_median_nanoseconds"] != float64(3*time.Millisecond) {

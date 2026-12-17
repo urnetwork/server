@@ -52,11 +52,15 @@ The reason is the shared domain. Any host under `bringyour.com` can set a cookie
 
 ## 2. The token (`by_jwt`)
 
-**Signing.** Vault `jwt.yml` lists the legacy single keys under `tls_key_paths` and the keys for `admin_refused` credentials under `pair_key_paths`. Each pair file contains two PKCS #8 private keys in PEM form, RSA-3072 with exponent 65537 followed by ML-DSA-65. Provision these keys independently of the OAuth key sets in `auth.yml`. For a pair token the protected algorithm is `PS256+ML-DSA-65` and the signature contains both signatures in that order. The verifier requires both signatures and checks that the signing algorithm agrees with the `admin_refused` claim.
+**Signing.** The keys are the files the vault `jwt.yml` `tls_key_paths` lists, in that order, each path's versions newest first, and the shared secrets its `hs512_keys` lists ([TOKEN-HS512.md](TOKEN-HS512.md), PQ plan G3). A path may be a key made for tokens alone or a domain TLS key. A path that names one version's file (`tls/<version>/…`) lists that version only, so newer certificates do not enter the token keys through it. A shared secret signs HS512 from its `sign_from`; of several, the one whose `sign_from` is latest at or before now. Without one, tokens are signed with the first ECDSA key in that order whose file was written to the vault at least 2 hours ago (`byJwtKeySigningDelay`), else the first such RSA key. With no key that old, the first key signs. The header names the signing key's `kid`; a secret's is a one-way function of it. So a key listed second is accepted but does not sign, and so is a secret without `sign_from`.
 
-The signer waits for a key version whose file was written to the vault at least two hours ago (`byJwtKeySigningDelay`). For a legacy token it prefers the newest settled ECDSA key, then the newest settled RSA key. For an `admin_refused` token it uses the newest settled pair. If no eligible key has settled, the newest eligible key signs, with ECDSA preferred for legacy tokens. The header names the selected key's `kid`. Verification uses the specific key if the keyring holds that `kid`. For a missing or unknown `kid`, verification tries the held keys for the token's algorithm.
+**Pair keys.** The keys for `admin_refused` credentials are listed under `pair_key_paths` in the same `jwt.yml`. Each pair file contains two PKCS #8 private keys in PEM form, RSA-3072 with exponent 65537 followed by ML-DSA-65. Provision these keys independently of the OAuth key sets in `auth.yml`. For a pair token the protected algorithm is `PS256+ML-DSA-65` and the signature contains both signatures in that order. The verifier requires both signatures and checks that the signing algorithm agrees with the `admin_refused` claim. An `admin_refused` token is signed by the first pair in `pair_key_paths` order, each path's versions newest first, whose file was written to the vault at least two hours ago (`byJwtKeySigningDelay`), else the first pair; a pair never signs another token, and a pair is no classical key, so the classical stop never refuses its tokens. Verification uses the pair the `kid` names, or for a missing or unknown `kid` the held pairs.
 
-**Key rotation.** A certificate rotation adds a key version to the vault. A running process reads the vault again when a token names a `kid` it does not hold, or names none and fails every held key, at most once per 10 seconds, so it verifies the new version without a restart. The signing delay lets the vault push reach every host before any host signs with the version. Keys are only added while a process runs: a version removed from the vault keeps verifying until restart, and stops signing. Before 2026-10-12 a process read its keys once, and verifiers started before a rotation refused every token signed with the new version until they restarted (`session/by_jwt_keyring.go`).
+**Verification.** Each key verifies one algorithm: a secret HS512, a P-256 key ES256, P-384 ES384, P-521 ES512, an RSA key RS512; no other algorithm is accepted. A `kid` that names a held key selects that key alone, and a token whose algorithm is not that key's is refused, so an HS512 token never verifies against a public key and an ECDSA or RSA token never against a secret. An HS512 token must name its secret. An ECDSA or RSA token that names no held key is tried against the held key files of its algorithm.
+
+**Who uses which key.** `urnetwork_auth_jwt_key_verifications_total{algorithm,key,kind,kid}` counts each token verified in full, about once per 10 minutes for a token a process sees often. `key` is `signing` (the key this process signs with), `listed` (another listed key), `retired` (no longer listed, accepted until this process restarts) or `unnamed` (the token names no held key), and `kid` is the verifying key's. Before a key is taken out of `jwt.yml`, its counts show who its removal signs out: a removed key is refused only once each verifying process has restarted, and then the holder of an old token signs in again. `urnetwork_auth_jwt_app_verifications_total{algorithm,age,kind,version,platform}` counts the same verifications by the app that presented the token, so the owner can count the apps that do not swap a classical token for HS512 before the classical stop date ([TOKEN-HS512.md §6, §7](TOKEN-HS512.md)).
+
+**Key rotation.** A certificate rotation adds a key version to the vault, and a delivery of `jwt.yml` can add a shared secret. A running process reads the vault again when a token names a `kid` it does not hold, or names none and fails every held key of its algorithm, at most once per 10 seconds, so it verifies the new key without a restart. The signing delay lets the vault push reach every host before any host signs with the version. Keys are only added while a process runs: a version removed from the vault keeps verifying until restart, and stops signing. Before 2026-10-12 a process read its keys once, and verifiers started before a rotation refused every token signed with the new version until they restarted (`session/by_jwt_keyring.go`).
 
 **Registered claims:**
 
@@ -88,7 +92,7 @@ The signer waits for a key version whose file was written to the vault at least 
 
 Every API request (`ClientSession.Auth`) and every connect transport (`connect/transport.go`) verifies its token in this order. The connect transport requires the audience `urnetwork:connect` and a client token.
 
-1. **Signature and method.**
+1. **Signature and method** (§2), then the classical stop: from the date the owner sets in code (`classicalKeyStopTime`, unset today), a token signed with an ECDSA or RSA key is refused while the process signs with a shared secret, counted as `classical_key`.
 2. **Registered claims.**
    - A wrong `iss`, `aud` or `sub`, or a future `nbf` or `iat`, is always refused.
    - A token with no `exp` (or other missing claims) is accepted only while vault `auth.yml` `reject_missing_expiration` is false.
@@ -223,9 +227,10 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
   - A removal never ends a sign-in or auth-code session, which other clients may share.
 - **Sessions.** These routes are Network class: `GET /network/sessions`, `POST /network/revoke-session`, `POST /network/revoke-other-sessions` and `GET /network/session-operations/…`. Revoking writes a Redis marker that every check reads. See REVOKE-OPERATIONS.md.
 - **Session limit.** A network holds at most 5,000 live sessions, set in config `all/pro.yml`. A top-level client's own session does not count while the concurrent-client limit exempts the client: it declared provide intent, its qualification (a registered Public provide key, a passing egress probe and the 12-hour reliability floor) is pending or qualified, and its intent connection is live; a provider install also counts out for its first six minutes. Both limits use one rule (`intent_exempt_until`). An app with only a Stream key, a hosted proxy, and a network-only or friends-and-family provider count.
-  - While `all/pro.yml` `enforce_session_cap` is false, as shipped, nothing is refused. Each would-be refusal is counted in `urnetwork_session_cap_would_refuse_total`.
-  - Once it is true, a new session over the limit gets 409 `session_limit_reached`, with a message that points to Account → Sessions, the apps' path.
-  - Refreshing a tagged session is never refused, and no session is evicted. A legacy token's first renewal starts its session, so at an enforced limit it is refused; the owner decides that case before the switch flips.
+  - `all/pro.yml` `enforce_session_cap` was true from 2026-12-03 (config 66239cd) to 2026-12-08; it shipped false, and config main sets it false again from 2026-12-08, so the limit only counts while sessions start. While it is true, a new session over the limit gets 409 `session_limit_reached`, with a message that points to Account → Sessions, the apps' path.
+  - While it is false, nothing is refused. Each would-be refusal is counted in `urnetwork_session_cap_would_refuse_total`.
+  - Refreshing a tagged session is never refused, and no session is evicted.
+  - A legacy token's first renewal is never refused and never counted (Flag 4, owner decision 2026-11-20: "Renew it uncounted"). That is the renewal of a top-level token (a network token or a top-level client's) that carries no session, which starts the session its lineage derives. It is admitted at any count, live or retained, and the limit does not count that session while it is live. A child client's legacy token carries its root's lineage and is counted.
 - **API keys.** Removing a key stops it at its next request.
 - **No per-token deny list.** Apart from session markers, a JWT stays valid until expiry, a password reset, or its client's removal.
 
@@ -264,7 +269,7 @@ The reason: a password reset sets `credential_change_time = now()`, and in Postg
 
 The three flags read once per process need a restart to flip. `session_creation_enabled` is read at most every 5 s, and a failed read keeps the last value, so it flips on each host within 5 s of the vault delivery reaching it, with no restart. The fleet follows the delivery, with no per-block canary.
 
-Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (false). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release.
+Config `all/pro.yml` holds the session limit beside the concurrent-client limit: `max_sessions` (5,000) and `enforce_session_cap` (false: it shipped false, was true from 2026-12-03 to 2026-12-08, and is false again from 2026-12-08 while sessions start). Both are read once per process, like `enforce_concurrent_clients`, so the switch reaches each service at its next restart after the config release. A network on an Embed plan has the larger of `max_sessions` and its client allowance (owner decision 2026-12-08, model/session_cap.go), so each installation its API key creates keeps a session up to the allowance.
 
 | config `sidecar.yml` | main, 2026-11-06 | Effect |
 |---|---|---|
@@ -282,14 +287,14 @@ Config `all/pro.yml` holds the session limit beside the concurrent-client limit:
 
 After the flip, a network token that expired unrenewed needs a new sign-in.
 
-**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. The session limit stays unenforced until `all/pro.yml` `enforce_session_cap` flips, which is one config change (§6).
+**Turning on `session_creation_enabled`** starts sessions, the Sessions list and revocation for everyone at once (owner decision 5, 2026-11-18). There are no cohorts and no separate management switch. The flip needs the owner's go; the order is in REVOKE-OPERATIONS.md. Sessions are turned on with the session limit counting only (`all/pro.yml` `enforce_session_cap: false`). The limit is enforced only after the would-refuse counts have been reviewed and Flag 4 (§6) is deployed; enforcing is one config change.
 
 ## 9. Where it lives
 
 | Concern | Code | Tests |
 |---|---|---|
 | Claims, parsing, the gates, state validation | `session/by_jwt.go`, `session/session_state.go` | `session/*_test.go` |
-| Signing and verification keys, rereads, the signing delay | `session/by_jwt_keyring.go` | `session/by_jwt_keyring_test.go`, `session/by_jwt_rotation_test.go` |
+| Signing and verification keys, rereads, the signing delay, shared secrets (HS512) | `session/by_jwt_keyring.go`, `session/by_jwt_app_verifications.go`, [TOKEN-HS512.md](TOKEN-HS512.md) | `session/by_jwt_keyring_test.go`, `session/by_jwt_rotation_test.go`, `session/by_jwt_shared_secret_test.go`, `api/auth_refresh_hs512_db_test.go` |
 | API authentication, API keys, the unsigned and API-key markers | `session/client_session.go`, `apikey/apikey.go`, `mcp/auth.go` | `session/client_session_*_test.go` |
 | Session mint, renewal, revocation | `session/session_mint.go`, `session/session_operation.go` | `session/session_*_test.go` |
 | Route classes and the gate | `api/route_authz.go`, `router/client_credential.go` | `api/route_authz_test.go`, `api/route_authz_db_test.go` |

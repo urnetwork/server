@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -31,9 +32,11 @@ type routeAccessDbFixture struct {
 	networkId   server.Id
 	userId      server.Id
 	networkName string
-	rootToken   string
-	apiKey      string
-	apiKeyId    server.Id
+	// the admin's email login
+	userAuth  string
+	rootToken string
+	apiKey    string
+	apiKeyId  server.Id
 }
 
 func newRouteAccessDbFixture(t testing.TB, ctx context.Context) *routeAccessDbFixture {
@@ -41,13 +44,14 @@ func newRouteAccessDbFixture(t testing.TB, ctx context.Context) *routeAccessDbFi
 	networkId := server.NewId()
 	userId := server.NewId()
 	networkName := fmt.Sprintf("authz%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
-	model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+	userAuth := model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
 	self := &routeAccessDbFixture{
 		ctx:         ctx,
 		router:      router.NewRouter(ctx, Routes()),
 		networkId:   networkId,
 		userId:      userId,
 		networkName: networkName,
+		userAuth:    userAuth,
 		rootToken:   session.NewByJwt(networkId, userId, networkName, false, false).Testing_Sign(),
 	}
 
@@ -149,6 +153,10 @@ func (self *routeAccessDbFixture) mintClient(t testing.TB, authorization string,
 // The tables an admin route writes, by network and by user.
 var routeAccessNetworkTables = []string{
 	"network",
+	"network_early_access",
+	"embed_request",
+	"embed_terms_acceptance",
+	"embed_request_history",
 	"network_client",
 	"device",
 	"account_api_key",
@@ -171,6 +179,7 @@ var routeAccessNetworkTables = []string{
 	"test_balance_drain",
 	"stripe_customer",
 	"gamma_account",
+	"gamma_payment_intent",
 	// sign-in session revocation (session/REVOKE.md): a served revoke
 	// prepares an operation row and queues the network's index review
 	"network_session_operation",
@@ -226,6 +235,15 @@ func (self *routeAccessDbFixture) snapshot(t testing.TB) map[string]string {
 		for _, table := range routeAccessClientTables {
 			fingerprint(table, "t.client_id IN (SELECT client_id FROM network_client WHERE network_id = $1)", self.networkId)
 		}
+		// the opt-outs of the admin's email login, kept by the address's digest
+		// (the earnings email setting writes them)
+		var unsubscribes string
+		server.Raise(conn.QueryRow(
+			self.ctx,
+			`SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '') FROM email_unsubscribe t WHERE t.user_auth_hash = $1`,
+			model.EmailUnsubscribeUserAuthHash(self.userAuth),
+		).Scan(&unsubscribes))
+		fingerprints["email_unsubscribe"] = unsubscribes
 	})
 	return fingerprints
 }
@@ -281,10 +299,15 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/remove-clients":            {path: "/network/remove-clients", body: map[string]any{"client_ids": []server.Id{victimClientId}}},
 		"GET /network/proxies":                    {path: "/network/proxies"},
 		"POST /network/proxy/rotate-exit":         {path: "/network/proxy/rotate-exit", body: map[string]any{"client_id": victimClientId}},
+		"POST /network/proxy/wg-config":           {path: "/network/proxy/wg-config", body: map[string]any{"client_id": victimClientId}},
 		"POST /network/user/update":               {path: "/network/user/update", body: map[string]any{"network_name": "attacker" + self.networkName}},
 		"POST /network/client-data-cap":           {path: "/network/client-data-cap", body: map[string]any{"client_id": victimClientId, "monthly_byte_limit": 0}},
 		"GET /network/client-data-caps":           {path: "/network/client-data-caps?limit=100"},
 		"GET /network/embed":                      {path: "/network/embed"},
+		"POST /early-access/request":              {path: "/early-access/request", body: map[string]any{"program": "sidecar"}},
+		"POST /early-access/leave":                {path: "/early-access/leave", body: map[string]any{"program": "sidecar"}},
+		"POST /network/embed/request":             {path: "/network/embed/request", body: map[string]any{"app_name": "attacker", "website": "attacker.example", "use_case": "attacker", "expected_monthly_users": 1, "expected_monthly_bytes": 0}},
+		"POST /network/embed/accept":              {path: "/network/embed/accept", body: map[string]any{"terms_version": "v1"}},
 		"POST /network/client-acl-group":          {path: "/network/client-acl-group", body: map[string]any{"client_id": victimClientId, "acl_group": "default"}},
 		"POST /lag/drift-test":                    {path: "/lag/drift-test", body: map[string]any{"client_ip": "198.51.100.42"}},
 		"GET /lag/drift-test":                     {path: "/lag/drift-test?drift_test_id=" + server.NewId().String()},
@@ -401,6 +424,20 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/change-name":               {path: "/account/change-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"POST /account/claim-name":                {path: "/account/claim-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"GET /account/balance-codes":              {path: "/account/balance-codes"},
+		// the network's Gamma deposit: a code to the attacker's address
+		"POST /pay/gamma/intent":      {path: "/pay/gamma/intent", body: map[string]any{"item_id": "data_1tib", "delivery": "code", "email": "attacker@example.com"}},
+		"POST /pay/gift/gamma-intent": {path: "/pay/gift/gamma-intent", body: map[string]any{"quantity": 1, "delivery": "me", "email": "attacker@example.com"}},
+		// the gift orders that deposit pays, and their purchases' mint commands
+		"GET /pay/gift/gamma-orders": {path: "/pay/gift/gamma-orders"},
+		// the network's Stripe customer: an ephemeral key, and its subscriptions
+		"POST /stripe/payment-intent":             {path: "/stripe/payment-intent", body: map[string]any{}},
+		"POST /subscription/stripe/payment-sheet": {path: "/subscription/stripe/payment-sheet", body: map[string]any{"plan": "monthly"}},
+		// network only: a new OpenVPN profile would show its keys, a revoke
+		// would end the victim's tunnel
+		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},
+		"POST /network/proxy/openvpn-profile/revoke": {path: "/network/proxy/openvpn-profile/revoke", body: map[string]any{"client_id": victimClientId}},
+		// the earnings email setting: this one would record the admin's opt-out
+		"POST /preferences/set-epoch-earnings-email": {path: "/preferences/set-epoch-earnings-email", body: map[string]any{"epoch_earnings_email": false}},
 		// own client payout
 		"POST /sn/wallet":         {path: "/sn/wallet", body: map[string]any{"client_id": victimClientId, "coldkey_ss58": "attacker"}},
 		"POST /sn/wallet/consent": {path: "/sn/wallet/consent", body: map[string]any{"client_id": victimClientId, "coldkey_ss58": "attacker"}},
@@ -815,6 +852,11 @@ func TestNetworkCredentialAdministersTheNetwork(t *testing.T) {
 				t.Fatalf("auth code = %+v", code)
 			}
 			self.call(t, http.MethodPost, "/preferences/set-preferences", credential, map[string]any{"product_updates": true}, http.StatusOK, nil)
+			var earnings controller.EpochEarningsEmailSetResult
+			self.call(t, http.MethodPost, "/preferences/set-epoch-earnings-email", credential, map[string]any{"epoch_earnings_email": true}, http.StatusOK, &earnings)
+			if earnings.Error != nil || !earnings.EmailLogin || !earnings.EpochEarningsEmail {
+				t.Fatalf("earnings email setting = %+v", earnings)
+			}
 
 			// the clients list and the API keys
 			self.call(t, http.MethodGet, "/network/clients", credential, nil, http.StatusOK, nil)

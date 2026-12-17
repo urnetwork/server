@@ -55,26 +55,39 @@ func configureProxyControlFamily() {
 // Couples the identity-restoration hold to the deployment handoff feature.
 // A plain manager used by tests remains immediately restorable; production
 // releases this hold through wg.CompleteDeploymentHandoff. Every hosted window
-// dials the edge `platformPlacement` chooses, and the devices of a client
-// removed through the api close on its removal (CLIENTCLOSE.md section 5).
+// dials the edge `platformPlacement` chooses, the devices' dials of the api
+// name try `dialPreference` first, and the devices of a client removed through
+// the api close on its removal (CLIENTCLOSE.md section 5).
 func newProxyDeviceManagerSettings(
 	settings *proxy.ProxySettings,
 	platformPlacement connect.PlatformPlacement,
+	dialPreference connect.DialPreference,
 ) *proxy.ProxyDeviceManagerSettings {
 	managerSettings := proxy.DefaultProxyDeviceManagerSettings()
 	managerSettings.HoldWindowIdentityRestore = settings.EnableWgHandoff
 	managerSettings.PlatformPlacement = platformPlacement
+	managerSettings.DialPreference = dialPreference
 	managerSettings.ClientRemoved = proxy.DefaultClientRemovedSettings()
 	return managerSettings
 }
 
+// The process's placement prefers the host it runs on (edgeplacement local.go):
+// a hosted window's connection to its own edge never leaves the host. The
+// devices are pinned to h1, which the local preference requires. A proxy on a
+// host that is no edge has nothing to prefer and places as before.
+func newProxyEdgePlacementSettings(localHost string) *edgeplacement.EdgePlacementSettings {
+	placementSettings := edgeplacement.DefaultEdgePlacementSettings()
+	placementSettings.LocalHost = localHost
+	return placementSettings
+}
+
 func main() {
-	// Address scrubbing for everything this process writes to stdout and
-	// stderr, installed before anything can log. A failure here is not fatal:
-	// it degrades to the previous unscrubbed behavior rather than losing
-	// logging entirely. Every way out of main flushes it first, so the last
-	// lines written, a failure's report included, are not lost: the deferred
-	// Flush for a return or a panic, logs.Exit for an exit, and
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log. A failure here is
+	// fatal: the process says why and refuses to start, so nothing is logged
+	// unscrubbed (owner 2026-12-08). Every way out of main flushes it first, so
+	// the last lines written, a failure's report included, are not lost: the
+	// deferred Flush for a return or a panic, logs.Exit for an exit, and
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
@@ -163,20 +176,22 @@ Options:
 	proxyFeatureUses := model.NewProxyFeatureUses(ctx, model.DefaultProxyFeatureUseSettings())
 	defer proxyFeatureUses.Close()
 
-	// hosted windows dial the edge the platform's load model chooses, not the
-	// one DNS caches hand this host (connect/MOVE.md §13). Closed after the
-	// device manager, so no window is left to ask it.
-	edgePlacement := edgeplacement.NewEdgePlacement(ctx, edgeplacement.DefaultEdgePlacementSettings())
+	// hosted windows dial this process's own edge while the platform's load
+	// model allows it, else the edge the model chooses, not the one DNS caches
+	// hand this host (connect/MOVE.md §13). Closed after the device manager,
+	// so no window is left to ask it.
+	edgePlacement := edgeplacement.NewEdgePlacement(ctx, newProxyEdgePlacementSettings(server.RequireHost()))
 	defer edgePlacement.Close()
 
-	proxyDeviceManagerSettings := newProxyDeviceManagerSettings(settings, edgePlacement)
+	proxyDeviceManagerSettings := newProxyDeviceManagerSettings(settings, edgePlacement, edgePlacement)
 	proxyDeviceManagerSettings.FeatureUses = proxyFeatureUses
 	proxyDeviceManager := proxy.NewProxyDeviceManager(model.WithProviderAppearances(ctx, providerAppearances), proxyDeviceManagerSettings)
 	defer func() {
 		_ = proxyDeviceManager.CloseAndWait(context.Background())
 	}()
 
-	transportTls, err := server.NewTransportTlsFromConfigWithDefaults()
+	// the https proxy and proxy api keep TLS 1.2 for now
+	transportTls, err := server.NewTransportTlsFromConfig(server.DefaultProxyTransportTlsSettings())
 	if err != nil {
 		panic(err)
 	}
@@ -233,7 +248,19 @@ Options:
 	// and write the SOCKS and WireGuard uses noted during the drain
 	drainCoordinator.AddBeforeExit(proxyFeatureUses.Flush)
 
+	// the OpenVPN bridge, beside the wg server and, like it, no drain target:
+	// at drain end it tells its clients to reconnect, and their new sockets
+	// reach the replacement. Nil on a block without the port or a vault
+	// without openvpn.yml.
+	ovpn := proxy.NewOpenVpnServer(ctx, proxyDeviceManager, settings)
+	if ovpn != nil {
+		drainCoordinator.AddBeforeExit(ovpn.CloseForExit)
+	}
+
 	warmup := func(proxyClient *model.ProxyClient) error {
+		if ovpn != nil {
+			_ = ovpn.AddProxyClients(proxyClient)
+		}
 		return wg.AddProxyClients(proxyClient)
 	}
 
@@ -255,7 +282,12 @@ Options:
 	// instance can pre-warm them during a deploy (PROXYDRAIN1.md §3.3)
 	proxy.StartActivityFlusher(ctx, proxyDeviceManager, settings)
 
-	notif := proxy.NewProxyClientNotification(ctx, settings)
+	// Each ingress must be subscribed before the first change cursor advances.
+	watches := []proxy.ProxyClientWatch{wg.WatchProxyClients}
+	if ovpn != nil {
+		watches = append(watches, ovpn.WatchProxyClients)
+	}
+	notif := proxy.NewProxyClientNotification(ctx, settings, watches...)
 	// flip readiness once the initial sync has been applied (wg peers
 	// restored); until then /status returns 503 and warpctl will not flip
 	// traffic to this instance. Readiness is gated on the sync ONLY — the
@@ -267,6 +299,18 @@ Options:
 		case <-notif.InitialSyncDone():
 			glog.Infof("[proxy]initial proxy client sync applied; ready\n")
 			readiness.SetInitialSyncDone()
+		}
+		// from here this instance takes the block's new sessions, until it is
+		// told to stop: the api may give the block's new WireGuard configs a
+		// shared secret
+		go server.HandleError(func() {
+			wg.AnnounceSecretCapability(quitEvent.Ctx)
+		})
+		// and the api may place OpenVPN proxies here
+		if ovpn != nil {
+			go server.HandleError(func() {
+				ovpn.AnnounceCapability(quitEvent.Ctx)
+			})
 		}
 		// Consume the drained instance's endpoint handoff and re-establish
 		// its wg sessions from the server side (PROXYDRAIN1.md §3.4).
@@ -290,12 +334,6 @@ Options:
 		// identity restoration, and only then runs pre-warm.
 		wg.CompleteDeploymentHandoff(ctx)
 	})
-	// add the wg clients of new and changed proxy clients, and periodically
-	// reconcile the wg peers against the full set of proxy clients for this
-	// host/block. A new proxy opens no device: its device opens on first use.
-	unwatchProxyClients := wg.WatchProxyClients(notif)
-	defer unwatchProxyClients()
-
 	listenIpv4, _, listenPort := server.RequireListenIpPort(port)
 
 	glog.Infof(

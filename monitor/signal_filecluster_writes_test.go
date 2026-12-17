@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.2 on fixture admin info: a set short of its write quorum and a cluster showing other than one
+// SIGNALS.md §30.2 on fixture admin info: a set short of its write quorum and a cluster showing other than one
 // pool refuse writes, the first cluster's page says every cluster's writes stop, and an unread cluster is blind.
 
 import (

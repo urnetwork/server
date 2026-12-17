@@ -1,10 +1,11 @@
 package controller
 
-// Dead-hop probation (model/verify_dead_hop.go) skips, in the verify draw, a
-// provider with no confirmation of at least 50 assignments in 24 h. A skipped
-// draw is never an assignment. Had it been assigned it would have been one
-// more miss, and a provider with no confirmation earns nothing at any
-// exposure, so the payout is the same either way.
+// The dead-hop bench (model/verify_dead_hop.go) skips, in the verify draw, a
+// provider that confirmed at most a tenth of at least 20 assignments in 24 h. A
+// skipped draw is never an assignment. Had it been assigned to a provider that
+// confirms nothing it would have been one more miss, and a provider with no
+// confirmation earns nothing at any exposure, so the payout is the same either
+// way.
 
 import (
 	"reflect"
@@ -45,7 +46,7 @@ func TestStReleasePayoutIgnoresSkippedUnconfirmedDraws(t *testing.T) {
 			t.Fatalf("skipped %d: eligibility %+v", skipped, providers)
 		}
 		artifact, err := startifact.Build(startifact.BuildInput{
-			DeploymentID: "dead-hop-probation", GenesisHash: "0x" + strings.Repeat("ab", 32),
+			DeploymentID: "dead-hop-bench", GenesisHash: "0x" + strings.Repeat("ab", 32),
 			PolicyHash: "0x" + strings.Repeat("cd", 32), ChainID: 945, Netuid: 521,
 			Coordinator: common.HexToAddress("0x100"), SettlementVault: common.HexToAddress("0x200"), Epoch: 4, NoID: 1,
 			Start:                startifact.Boundary{Number: 100, Hash: "0x" + strings.Repeat("01", 32)},
