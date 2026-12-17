@@ -17,6 +17,11 @@ package model
 //	         as SetTlsSuspension's does. A revoke by grant id also clears the remembered sign-in's accept_charge, so the
 //	         next sign-in there asks again (tls-signin-front-charge-revoked-grant-renewal, QD-1719); one by origin
 //	         forgets the sign-in whole
+//	ended    by the endpoint's own network at a BR5 visitors-pay Off cutover (EndTlsEndpointChargeGrants; the owner's
+//	         answer to tls-signin-br5-off-cutover-authority, QD-1868): every unexpired grant of that network's host and
+//	         port, whoever's, the rows first and then each mark, as a visitor's revoke does, answered once every mark
+//	         is set. It leaves each visitor's remembered sign-in and its accept_charge alone: the consent stays the
+//	         visitor's (QD-1719), and the endpoint asks no charge while it is off, so no sign-in renews one there
 //	marks    soft state, rebuilt from the rows (§19.7: every Redis key is): RemarkRevokedTlsChargeGrants sets each mark
 //	         that is gone, so a mark Redis lost, or a revoke never retried, comes back with the next pass
 //	bytes    month_byte_count is what the grant paid for in the month month_start begins (tls-signin-plan-month-bytes,
@@ -491,6 +496,77 @@ func RevokeTlsChargeGrants(ctx context.Context, args *RevokeTlsChargeGrantsArgs)
 		result.GrantIds = append(result.GrantIds, grant.grantId)
 	}
 	return result, nil
+}
+
+// What an endpoint's network ends at a visitors-pay Off cutover: every grant at one of its endpoints.
+type EndTlsEndpointChargeGrantsArgs struct {
+	// the caller's own network, which published the endpoint
+	EndpointNetworkId server.Id
+	// the endpoint as a grant's row names it: the host its visitors' SNI names, and the port
+	Host string
+	Port int
+}
+
+// What an end did.
+type EndTlsEndpointChargeGrantsResult struct {
+	// the endpoint's grants not past their expiry, each revoked by now with its mark set, the ones revoked before
+	// included
+	GrantIds []server.Id
+}
+
+// Ends every visitor charge at the endpoint at now (the file header's ended): each grant of the endpoint not past its
+// expiry is revoked, the rows first, a grant revoked already keeping its time, and then each one's mark is set,
+// answering only once every mark is set. One whose mark could not be set answers ErrTlsChargeGrantUnmarked, and the
+// same call again finishes it; a call that finds nothing has nothing to do. Remembered sign-ins are left alone.
+func EndTlsEndpointChargeGrants(ctx context.Context, args *EndTlsEndpointChargeGrantsArgs) (*EndTlsEndpointChargeGrantsResult, error) {
+	if !server.SidecarMg5Linked() {
+		return nil, ErrTlsChargeGrantUnavailable
+	}
+	type endedGrant struct {
+		grantId    server.Id
+		expireTime time.Time
+	}
+	var ended []*endedGrant
+	server.Tx(ctx, func(tx server.PgTx) {
+		ended = []*endedGrant{}
+		now := server.NowUtc()
+		result, err := tx.Query(
+			ctx,
+			`
+				UPDATE network_tls_charge_grant
+				SET revoke_time = COALESCE(revoke_time, $4)
+				WHERE
+					endpoint_network_id = $1 AND
+					host = $2 AND
+					port = $3 AND
+					$4 < expire_time
+				RETURNING grant_id, expire_time
+			`,
+			args.EndpointNetworkId,
+			args.Host,
+			args.Port,
+			now,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				grant := &endedGrant{}
+				server.Raise(result.Scan(&grant.grantId, &grant.expireTime))
+				ended = append(ended, grant)
+			}
+		})
+	}, server.TxReadCommitted)
+	endResult := &EndTlsEndpointChargeGrantsResult{GrantIds: []server.Id{}}
+	for _, grant := range ended {
+		if !server.NowUtc().Before(grant.expireTime.UTC()) {
+			// past its expiry since: no token of it is live, so there is nothing to mark
+			continue
+		}
+		if err := setTlsChargeRevokedMark(ctx, grant.grantId, grant.expireTime); err != nil {
+			return nil, err
+		}
+		endResult.GrantIds = append(endResult.GrantIds, grant.grantId)
+	}
+	return endResult, nil
 }
 
 // The origin of an endpoint as its client_id writes it, 443 bare (QD-723).
