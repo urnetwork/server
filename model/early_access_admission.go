@@ -83,8 +83,10 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 	}
 	var result *EarlyAccessRun
 	var decisionErr error
+	var admissions []*NetworkEarlyAccess
 	server.Tx(ctx, func(tx server.PgTx) {
 		decisionErr = nil
+		admissions = nil
 		result = &EarlyAccessRun{Program: program, Date: date, Mode: config.Mode}
 		if !preview {
 			lockEarlyAccessProgramInTx(ctx, tx, program)
@@ -184,11 +186,12 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 		}
 		if config.Admits() {
 			for _, choice := range selections {
-				_, admitted, err := AdmitNetworkEarlyAccessInTx(ctx, tx, choice.NetworkId, program, choice.Path, now, now)
+				access, admitted, err := AdmitNetworkEarlyAccessInTx(ctx, tx, choice.NetworkId, program, choice.Path, now, now)
 				server.Raise(err)
 				if !admitted {
 					panic("locked early access request changed")
 				}
+				admissions = append(admissions, access)
 			}
 		}
 		server.RaisePgResult(tx.Exec(ctx, `
@@ -197,9 +200,11 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
             WHERE program=$1 AND run_date=$2::text::date
         `, program, date, result.Fifo, result.Random, config.Mode, config.Digest(), now))
 	}, options...)
-	if !preview && decisionErr == nil && !result.Finished && config.Admits() {
-		earlyAccessWaitingCache.invalidate(program)
-		earlyAccessPauseCache.invalidate(program)
+	if !preview && decisionErr == nil && !result.Finished {
+		for _, access := range admissions {
+			recordEarlyAccessAdmission(access)
+		}
+		updateEarlyAccessWaiting(ctx, program)
 	}
 	return result, decisionErr
 }
