@@ -7272,32 +7272,6 @@ func BackfillSweepDestinationIds(ctx context.Context, limit int) (backfilledCoun
 // payment uncovered.
 const completedReapBackfillPaymentLookback = StragglerContractExpiration + 7*24*time.Hour
 
-// BackfillCompletedContractReapTime seeds reap_time on existing contracts whose
-// payment already completed, so the indexed reaper can retire them on the normal
-// completed-payout window. New completions are handled by the recurring bounded
-// retention queue; this is the one-time companion to the reap_time deploy.
-// Idempotent: stamped
-// contracts (reap_time set) are skipped, so a converged re-run writes nothing.
-//
-// It drives from the payment side: only payments completed within
-// completedReapBackfillPaymentLookback can cover contracts that the straggler
-// assign pass does not already stamp (see the constant's invariant), and each
-// payment's contracts are reached through the transfer_escrow_sweep payment_id
-// index. This replaces two slower shapes: the original
-// `WHERE reap_time IS NULL ... LIMIT` batching (O(N^2): every batch re-read the
-// already-stamped prefix of the sweep/payment join) and a keyset-cursor page
-// over the whole sweep table (O(N), but N = every sweep ever written -- hours of
-// heap fetches at prod scale). The payment window makes the work proportional to
-// ~one straggler-expiration of payouts regardless of table history.
-//
-// A contract with several completed payments takes the first-encountered
-// payment's complete_time (the reap_time IS NULL guard, same semantics as the
-// original backfill); live queued retention keeps at least seven days after
-// every completion.
-// Each statement stamps at most rowLimit contracts of ONE payment in its own tx
-// (a single payment can cover a huge number of contracts, so bounding by
-// payments alone produced multi-minute WAL-heavy transactions — observed live as
-// a WalWrite stall). progress, when non-nil, is called after each payment.
 // One batch of a completed payment's unstamped contracts ($1 the payment, $2
 // the batch's row bound), reached through the sweeps' payment index; interval
 // '7 days' mirrors CompletedContractExpiration.
@@ -7325,6 +7299,32 @@ const completedReapBackfillBatchSql = `
 		transfer_contract.reap_time IS NULL
 `
 
+// BackfillCompletedContractReapTime seeds reap_time on existing contracts whose
+// payment already completed, so the indexed reaper can retire them on the normal
+// completed-payout window. New completions are handled by the recurring bounded
+// retention queue; this is the one-time companion to the reap_time deploy.
+// Idempotent: stamped
+// contracts (reap_time set) are skipped, so a converged re-run writes nothing.
+//
+// It drives from the payment side: only payments completed within
+// completedReapBackfillPaymentLookback can cover contracts that the straggler
+// assign pass does not already stamp (see the constant's invariant), and each
+// payment's contracts are reached through the transfer_escrow_sweep payment_id
+// index. This replaces two slower shapes: the original
+// `WHERE reap_time IS NULL ... LIMIT` batching (O(N^2): every batch re-read the
+// already-stamped prefix of the sweep/payment join) and a keyset-cursor page
+// over the whole sweep table (O(N), but N = every sweep ever written -- hours of
+// heap fetches at prod scale). The payment window makes the work proportional to
+// ~one straggler-expiration of payouts regardless of table history.
+//
+// A contract with several completed payments takes the first-encountered
+// payment's complete_time (the reap_time IS NULL guard, same semantics as the
+// original backfill); live queued retention keeps at least seven days after
+// every completion.
+// Each statement stamps at most rowLimit contracts of ONE payment in its own tx
+// (a single payment can cover a huge number of contracts, so bounding by
+// payments alone produced multi-minute WAL-heavy transactions — observed live as
+// a WalWrite stall). progress, when non-nil, is called after each payment.
 func BackfillCompletedContractReapTime(ctx context.Context, rowLimit int, progress func(stampedCount int64, processedPaymentCount int, totalPaymentCount int)) (backfilledCount int64) {
 	minCompleteTime := server.NowUtc().Add(-completedReapBackfillPaymentLookback)
 
