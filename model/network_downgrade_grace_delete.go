@@ -6,9 +6,10 @@ package model
 // time per metadata cluster, then removes its hosted log. What it reads and writes here:
 //
 //	due      a network whose grace the pass would delete: still on Community after a fall at the same
-//	         NetworkDowngradeTime, its kind set, its end passed, and its shortest warning lead sent and given its
-//	         whole lead (the pass's own rule before deps.QueueDelete). Read again before each repo move, with the
-//	         head row, so a payment mid-run keeps every repo not yet moved (CheckDowngradeGraceDeleteDue)
+//	         NetworkDowngradeTime, its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
+//	         and its shortest warning lead sent and given its whole lead (the pass's own rule before
+//	         deps.QueueDelete). Read again before each repo move, with the head row, so a payment mid-run keeps every
+//	         repo not yet moved (CheckDowngradeGraceDeleteDue)
 //	id       the deletion each moved repo names: the first 16 bytes of SHA-256("UR downgrade grace" || network_id ||
 //	         NDT ms, 8 bytes big-endian), the same on every run for one fall (DowngradeGraceDeletionId)
 //	repos    the repos the network's hosted log names, RestoreRepoIds's read of the worker's sequencer, taken only
@@ -101,6 +102,10 @@ func downgradeGraceRowDue(row downgradeGraceRow, now time.Time, settings *Downgr
 // which this read always locks, so no hand-back raises the head between this read and what tx then does with it.
 func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, networkId server.Id, downgradeTime time.Time, now time.Time, settings *DowngradeGraceSettings, lockHead bool) (*DowngradeGraceDue, error) {
 	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
+		return nil, nil
+	}
+	if networkStorageOnCreditsInTx(ctx, tx, networkId) {
+		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
 		return nil, nil
 	}
 	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
@@ -339,6 +344,9 @@ func DowngradeGraceDeleteEnded(ctx context.Context, networkId server.Id, downgra
 		server.Tx(ctx, func(tx server.PgTx) {
 			ended = false
 			if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
+				return
+			}
+			if networkStorageOnCreditsInTx(ctx, tx, networkId) {
 				return
 			}
 			head, err := getNetworkAclHeadIn(ctx, tx, networkId)

@@ -30,6 +30,10 @@ import (
 // its lapse's mail deposits taken while the hosted count is under the paid limit it fell from
 // (PaidStorageLimitByteCount, D-MAIL-20). Devices read the kind and end in QuotaLimits (NetworkQuotaLimits) from a
 // snapshot, with no Postgres read on a warm path (R-QUOTA-5).
+//
+// Since entry 23 (DESIGN-SECOND-PASS.md §48.11, Q-TIER-36; network_storage_plan_model.go) a grace is only for hosted
+// bytes a plan included: a store charged on credits, a compute plan's or a Team's or one kept after a fall from either,
+// takes no grace, its 90-day and 30-day keeps no longer applying, and the snapshot carries the facts that decide it.
 
 type NetworkDowngradeGraceSettings struct {
 	// A lapse's grace, from NetworkDowngradeTime to the deletion: 90 days (§20.7).
@@ -170,18 +174,23 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 
 // The storage limit of the tier a network fell from, after its rows: Pro's `storage`, Team's storage_overage_max
 // where the overage is priced and its `storage` where not (networkStorageLimitByteCount; section 8).
+//
+// It is the room the network had while it paid, under the plan's own limit before entry 23
+// (networkPlanStorageLimitByteCount), since a grace holds only bytes a plan included.
 func networkGracePaidStorageLimitByteCount(ctx context.Context, networkId server.Id, fromTier NetworkTier) int64 {
 	if fromTier == "" || fromTier == NetworkTierFree {
 		return 0
 	}
-	return networkStorageLimitByteCount(fromTier, networkSidecarLimitsOfTier(ctx, networkId, fromTier), &Pro().Team)
+	return networkPlanStorageLimitByteCount(fromTier, networkSidecarLimitsOfTier(ctx, networkId, fromTier), &Pro().Team)
 }
 
 // One network's snapshot.
 type networkDowngradeGraceSnapshotEntry struct {
 	grace           *NetworkDowngradeGrace
 	storedByteCount int64
-	loadTime        time.Time
+	// where its storage lives (network_storage_plan_model.go); nil where entry 23's rules do not hold
+	hosting  *networkStorageHosting
+	loadTime time.Time
 }
 
 // The process's snapshot of each network's grace and hosted count, read again past SnapshotTtl.
@@ -217,7 +226,8 @@ func (self *networkDowngradeGraceSnapshot) get(ctx context.Context, networkId se
 		return entry
 	}
 	grace, storedByteCount := loadNetworkDowngradeGrace(ctx, networkId)
-	entry = &networkDowngradeGraceSnapshotEntry{grace: grace, storedByteCount: storedByteCount, loadTime: now}
+	hosting := loadNetworkStorageHosting(ctx, networkId)
+	entry = &networkDowngradeGraceSnapshotEntry{grace: grace, storedByteCount: storedByteCount, hosting: hosting, loadTime: now}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if maxCount := settings.SnapshotMaxNetworkCount; 0 < maxCount && maxCount <= len(self.entries) {
@@ -233,6 +243,39 @@ func (self *networkDowngradeGraceSnapshot) get(ctx context.Context, networkId se
 	}
 	self.entries[networkId] = entry
 	return entry
+}
+
+// The network's entry while it is younger than SnapshotTtl, with no read; nil otherwise. A caller holding a
+// transaction reads through it on a miss rather than through the snapshot's own connection.
+func (self *networkDowngradeGraceSnapshot) peek(networkId server.Id) *networkDowngradeGraceSnapshotEntry {
+	settings := networkDowngradeGraceSettings
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	entry, ok := self.entries[networkId]
+	if !ok || settings.SnapshotTtl <= time.Since(entry.loadTime) {
+		return nil
+	}
+	return entry
+}
+
+// The network's hosting facts from this process's snapshot, nil where entry 23's rules do not hold.
+func networkStorageHostingOf(ctx context.Context, networkId server.Id) *networkStorageHosting {
+	if !server.SidecarMg2Linked() {
+		return nil
+	}
+	return networkDowngradeGraceSnapshotLocal.get(ctx, networkId).hosting
+}
+
+// The network's hosting facts in tx: the snapshot's while it is warm, else read through tx, which the snapshot does
+// not keep.
+func networkStorageHostingInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *networkStorageHosting {
+	if !networkStoragePlanRulesLinked() {
+		return nil
+	}
+	if entry := networkDowngradeGraceSnapshotLocal.peek(networkId); entry != nil {
+		return entry.hosting
+	}
+	return loadNetworkStorageHostingWithQuery(ctx, tx, networkId)
 }
 
 // The network's grace from this process's snapshot, nil outside one: no Postgres read while the snapshot is warm

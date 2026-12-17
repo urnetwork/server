@@ -335,8 +335,10 @@ func applyNetworkDowngrade(ctx context.Context, networkId server.Id, now time.Ti
 	}
 	limits := networkSidecarLimitsOfTier(ctx, networkId, tier)
 
-	// storage follows no clock
-	result.StorageOverCorrected = recomputeNetworkStorageOver(ctx, networkId, networkStorageLimitByteCount(tier, limits, &Pro().Team))
+	// storage follows no clock, under the hosted store's rule for where the network stores (§48.11)
+	hasStorageRow := networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey)
+	storageLimit := networkStorageLimitByteCount(tier, limits, &Pro().Team, loadNetworkStorageHosting(ctx, networkId), hasStorageRow)
+	result.StorageOverCorrected = recomputeNetworkStorageOver(ctx, networkId, storageLimit)
 	if mode == networkDowngradeModeHold {
 		return result, nil
 	}

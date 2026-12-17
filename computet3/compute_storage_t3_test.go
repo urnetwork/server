@@ -41,14 +41,20 @@ func (computeT3StorageSampler) StorageSample(ctx context.Context, after *operato
 	return samples, nil
 }
 
-// The network's hosted bytes as network_quota_state holds them, and its compute tier in state.
-func (self *computeT3Ledger) hosted(storedByteCount int64, tierState model.ComputeTierState) {
+// The network's hosted bytes as network_quota_state holds them, on no compute tier.
+func (self *computeT3Ledger) stored(storedByteCount int64) {
 	self.t3.t.Helper()
 	self.t3.mustExec(`
 		INSERT INTO network_quota_state (network_id, stored_byte_count, storage_over)
 		VALUES ($1, $2, false)
 		ON CONFLICT (network_id) DO UPDATE SET stored_byte_count = EXCLUDED.stored_byte_count
 	`, self.networkId, storedByteCount)
+}
+
+// The network's hosted bytes as network_quota_state holds them, and its compute tier in state.
+func (self *computeT3Ledger) hosted(storedByteCount int64, tierState model.ComputeTierState) {
+	self.t3.t.Helper()
+	self.stored(storedByteCount)
 	now := time.Now().UTC()
 	self.t3.mustExec(`
 		INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
@@ -58,28 +64,34 @@ func (self *computeT3Ledger) hosted(storedByteCount int64, tierState model.Compu
 }
 
 // The hour that ended last is charged once to each network whose hosted storage is on credits, at its stored bytes,
-// on the balance and to the network's own line; a network on an ended tier or on none is not; the spend view holds a
-// Storage line, kind 7, whose one member row is the network's own.
+// on the balance and to the network's own line: a compute plan's, and the copies kept after its tier ended, which no
+// 90-day or 30-day keep holds (§48.11's "A fall from a paid plan", Q-TIER-36; tier-storage-plan-rules); a network on
+// no tier, Pro's included storage before entry 23 among them, is not; the spend view holds a Storage line, kind 7,
+// whose one member row is the network's own.
 func TestComputeStorageChargesTheHostedStoreHourly(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		dana := newComputeT3Ledger(t3)
 		dana.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now().Add(-72*time.Hour), nil)
 		dana.hosted(120_000_000_000, model.ComputeTierStateActive)
-		ended := newComputeT3Ledger(t3)
-		ended.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now().Add(-72*time.Hour), nil)
-		ended.hosted(70_000_000_000, model.ComputeTierStateEnded)
+		kept := newComputeT3Ledger(t3)
+		kept.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now().Add(-72*time.Hour), nil)
+		kept.hosted(70_000_000_000, model.ComputeTierStateEnded)
+		noTier := newComputeT3Ledger(t3)
+		noTier.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now().Add(-72*time.Hour), nil)
+		noTier.stored(300_000_000_000)
 		settings := dana.settings
 		amount := controller.ComputeStorageHourNanoUsd(settings, 120_000_000_000)
 		if amount != 8_219_179 {
 			t.Fatalf("120 GB's hour: %d nano-USD", amount)
 		}
+		keptAmount := controller.ComputeStorageHourNanoUsd(settings, 70_000_000_000)
 
 		result, err := controller.ComputeStorageCharge(t3.env, t3.ctx, settings, computeT3StorageSampler{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.SampledCount != 1 || result.WrittenCount != 1 || result.AmountNanoUsd != amount {
+		if result.SampledCount != 2 || result.WrittenCount != 2 || result.AmountNanoUsd != amount+keptAmount {
 			t.Fatalf("the first run: %+v", result)
 		}
 		// a second run in the hour meets the hour's row and charges nothing more
@@ -87,14 +99,20 @@ func TestComputeStorageChargesTheHostedStoreHourly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again.SampledCount != 1 || again.WrittenCount != 0 || !again.HourStart.Equal(result.HourStart) {
+		if again.SampledCount != 2 || again.WrittenCount != 0 || !again.HourStart.Equal(result.HourStart) {
 			t.Fatalf("the second run: %+v", again)
 		}
 		if booked := dana.book(); booked.BookedCount != 1 {
 			t.Fatalf("the booking: %+v", booked)
 		}
-		if booked := ended.book(); booked.BookedCount != 0 {
-			t.Fatalf("an ended tier's network was charged: %+v", booked)
+		if booked := kept.book(); booked.BookedCount != 1 {
+			t.Fatalf("the copies kept after the tier ended: %+v", booked)
+		}
+		if settled := kept.account().SettledNanoUsd; settled != computeT3Usd(5)-keptAmount {
+			t.Errorf("the kept copies' network settled %d after the hour", settled)
+		}
+		if booked := noTier.book(); booked.BookedCount != 0 {
+			t.Fatalf("a network on no tier was charged: %+v", booked)
 		}
 
 		kind := int16(model.ComputeChargeKindStorage)

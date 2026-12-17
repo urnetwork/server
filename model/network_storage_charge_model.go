@@ -26,33 +26,45 @@ import (
 //	           migration wizard's reads and frees (evsservice/quota_gate.go); a top-up that lifts the account out of
 //	           suspension takes it off the list at the next reread, and nothing is deleted by it
 //
-// Who is on credits: a network whose compute tier has not ended (compute_tier, states active, in retry and ending at
-// its period's end), whose plan includes no hosted storage (§48.11's "Who stores where"). tier-storage-plan-rules
-// widens it with Team, whose pooled storage gives way to the charge, and with the hosted copies kept after a fall
-// from a paid plan and any hosted bytes a Community or Pro network keeps on credits (Q-TIER-36), each read here.
-// Until then Pro's 100 GiB, Team's pool and a downgrade's grace stay as they are, uncharged.
+// Who is on credits (§48.11's "Who stores where", "What changes for Team" and the retention reserve's "Where it
+// applies" and "A fall from a paid plan"; Q-TIER-31, Q-TIER-32, Q-TIER-36; tier-storage-plan-rules): a network that
+// has a compute_tier row in any state, a compute plan now or a fall from one, or a Team balance whose window has
+// started, a Team now, its pooled storage and storage meter given way to the charge, or a fall from one. So the hosted
+// copies a Community or Pro network keeps after a fall from a compute plan or a Team stay charged and reserved, with
+// no 90-day or 30-day keep (network_storage_plan_model.go reads the same rule per network). Hosted bytes a plan
+// included before entry 23 and no credits pay for, Pro's at the change, are not charged.
 //
 // Both reads need MG2's network_quota_state and MG-C1's compute tables: a binary that links either not reads nothing
-// here.
+// here. A Team is read only where MG6's transfer_balance.tier is linked.
 
 // Refused: this binary does not link the tables the storage charge reads.
 var ErrNetworkStorageChargeUnavailable = errors.New("network storage charge: this binary does not link network_quota_state and the compute ledger")
 
-// The compute tier states whose network's hosted storage is on credits: every state but ended.
-var networkStorageChargeTierStates = []int16{
-	int16(sidecarmodel.ComputeTierStateActive),
-	int16(sidecarmodel.ComputeTierStateRetry),
-	int16(sidecarmodel.ComputeTierStateEnding),
-}
-
-// The predicate, over network_quota_state AS state, of a network whose hosted storage is on credits, its tier
-// states the statement's argument numbered tierStatesArg.
-func networkStorageOnCreditsSql(tierStatesArg int) string {
-	return fmt.Sprintf(`EXISTS (
+// The predicate, over network_quota_state AS state, of a network whose hosted storage is on credits, now the
+// statement's argument numbered nowArg. With entry 23's plan rules off (a test of the rules before them), a compute
+// plan's alone, its tier not ended.
+func networkStorageOnCreditsSql(nowArg int) string {
+	if !networkStoragePlanRulesOn {
+		return fmt.Sprintf(`EXISTS (
+			SELECT 1
+			FROM compute_tier tier
+			WHERE tier.network_id = state.network_id AND tier.state = ANY(ARRAY[%d, %d, %d]::smallint[]) AND $%d::timestamp IS NOT NULL
+		)`, networkStorageHostedTierStates[0], networkStorageHostedTierStates[1], networkStorageHostedTierStates[2], nowArg)
+	}
+	// now is typed even where MG6 is not linked and nothing else reads it; never null, so the clause is false
+	team := fmt.Sprintf(` OR $%d::timestamp IS NULL`, nowArg)
+	if server.SidecarMg6Linked() {
+		team = fmt.Sprintf(` OR EXISTS (
+			SELECT 1
+			FROM transfer_balance team
+			WHERE team.network_id = state.network_id AND team.pro = true AND team.tier = 'team' AND team.start_time <= $%d
+		)`, nowArg)
+	}
+	return `(EXISTS (
 		SELECT 1
 		FROM compute_tier tier
-		WHERE tier.network_id = state.network_id AND tier.state = ANY($%d::smallint[])
-	)`, tierStatesArg)
+		WHERE tier.network_id = state.network_id
+	)` + team + `)`
 }
 
 func networkStorageChargeLinked() bool {
@@ -78,7 +90,7 @@ func NetworkStorageChargeSampleNetworks(ctx context.Context, after *server.Id, l
 	}
 	samples = []*NetworkStorageChargeSample{}
 	server.Db(ctx, func(conn server.PgConn) {
-		args := []any{limit, networkStorageChargeTierStates}
+		args := []any{limit, server.NowUtc()}
 		cursor := ``
 		if after != nil {
 			args = append(args, *after)
@@ -135,7 +147,7 @@ func getQuotaStorageSuspended(ctx context.Context) map[server.Id]*sidecar.QuotaR
 		}
 		page := []*suspendedRow{}
 		server.Db(ctx, func(conn server.PgConn) {
-			args := []any{settings.OverLimitPageSize, networkStorageChargeTierStates, int16(sidecarmodel.ComputeAccountStateSuspended)}
+			args := []any{settings.OverLimitPageSize, server.NowUtc(), int16(sidecarmodel.ComputeAccountStateSuspended)}
 			cursor := ``
 			if after != nil {
 				args = append(args, *after)

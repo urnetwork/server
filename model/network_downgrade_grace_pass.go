@@ -42,6 +42,12 @@ import (
 //
 // observe mode logs each send and deletion it would make and still writes the kind and end, which the read-only list
 // needs; warn sends and deletes nothing; on does both (server.SidecarDowngradeGraceMode).
+//
+// A network whose hosted bytes are on credits (DESIGN-SECOND-PASS.md §48.11, Q-TIER-36; network_storage_plan_model.go)
+// takes no grace: a compute plan's or a Team's store, and the copies a Community or Pro network keeps after a fall from
+// either, stay charged on the balance and reserved, the 90-day and 30-day keeps no longer applying, and Q-TIER-22's
+// path deletes them only after a suspension. The pass clears a grace such a network has, the detector and the pass
+// start none, read again in the transaction that would start it, and the deletion is never due for it.
 
 // Errors.
 var (
@@ -389,9 +395,13 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 	if !server.SidecarMg2Linked() {
 		return false, false
 	}
-	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier == NetworkTierFree {
+	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
+	if tierEntitlement.tier == NetworkTierFree {
 		return false, false
 	}
+	// the holder hands the log back only where the hosted store is current again: a compute plan's or a Team's under
+	// entry 23, whose Pro keeps its store local (§48.11)
+	hosted := networkStorageHostedOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId))
 	var inGrace bool
 	var graceEnd *time.Time
 	server.Raise(tx.QueryRow(
@@ -405,7 +415,7 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 		`,
 		networkId,
 	).Scan(&inGrace, &graceEnd))
-	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && GetNetworkLogLocalSettings().CommunityLocal {
+	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && GetNetworkLogLocalSettings().CommunityLocal && hosted {
 		recordConfigLogHandbackInTx(ctx, tx, networkId)
 	}
 	ended = inGrace && clearDowngradeGraceInTx(ctx, tx, networkId)
@@ -463,6 +473,21 @@ func runDowngradeGraceStep(
 	// the tier and the fall from the source of truth
 	_, tierEntitlement := loadNetworkTierInConn(nil, ctx, networkId)
 	downgradeTime, fromTier, fell := NetworkDowngradeTime(ctx, networkId)
+	// a store on credits takes no grace (§48.11, Q-TIER-36): one it has is cleared, read again in the transaction
+	if networkStorageOnCreditsOf(tierEntitlement.tier, loadNetworkStorageHosting(ctx, networkId)) {
+		server.Tx(ctx, func(tx server.PgTx) {
+			step = downgradeGraceStepResult{}
+			if !networkStorageOnCreditsInTx(ctx, tx, networkId) {
+				return
+			}
+			paid, ended := clearPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+			if ended || (!paid && clearDowngradeGraceInTx(ctx, tx, networkId)) {
+				step.cleared = 1
+				glog.Infof("[quota][grace]%s left its grace: its hosted bytes are on credits\n", networkId)
+			}
+		})
+		return
+	}
 	if tierEntitlement.tier != NetworkTierFree || !fell {
 		server.Tx(ctx, func(tx server.PgTx) {
 			step = downgradeGraceStepResult{}
@@ -507,6 +532,10 @@ func runDowngradeGraceStep(
 		if row.endTime == nil {
 			if !networkKeepsHostedLogInTx(ctx, tx, networkId) {
 				// keeps no hosted log, no network_acl_head row: nothing to hold or delete
+				return
+			}
+			if networkStorageOnCreditsInTx(ctx, tx, networkId) {
+				// on credits since the read above: no grace starts (§48.11, Q-TIER-36)
 				return
 			}
 			endTime, started := startDowngradeGraceInTx(ctx, tx, networkId, downgradeTime)
@@ -775,6 +804,10 @@ func startFallenNetworkDowngradeGrace(ctx context.Context, networkId server.Id) 
 		}
 		row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
 		if row.endTime != nil || !networkKeepsHostedLogInTx(ctx, tx, networkId) {
+			return
+		}
+		if networkStorageOnCreditsInTx(ctx, tx, networkId) {
+			// its hosted bytes stay charged and reserved: no grace (§48.11, Q-TIER-36)
 			return
 		}
 		_, started = startDowngradeGraceInTx(ctx, tx, networkId, downgradeTime)

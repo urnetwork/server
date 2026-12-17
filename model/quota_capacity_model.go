@@ -66,6 +66,12 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // enforce_sidecar_limits is on, as ProConfig.FeatureEnabled reports the plan, and the
 // switch beside them as Enforced, which a daemon's or a reader's local pre-checks follow,
 // refusing on a limit only while it is true (§20.5; owner decision 520).
+//
+// Under entry 23 (DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go) `storage` says where the
+// network stores, unless a row sets it: none where the hosted store is current, a compute plan's or a
+// Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
+// islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
+// compute plan too). A grace shows only on Community, and never for hosted bytes on credits (Q-TIER-36).
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
@@ -76,10 +82,14 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	if !server.SidecarMg2Linked() {
 		return quotaLimits
 	}
-	// the hosted count, §11.12's wizard's room (QD-1581), and a Community network's grace, from the snapshot with no
-	// Postgres read on a warm path (R-QUOTA-5)
+	// the hosted count, §11.12's wizard's room (QD-1581), where the network stores, and a Community network's grace,
+	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
 	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
-	if tier == NetworkTierFree {
+	hosting := networkStorageHostingOf(ctx, networkId)
+	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
+		quotaLimits.Limits[quotaStorageLimitKey] = storage
+	}
+	if tier == NetworkTierFree && !networkStorageOnCreditsOf(tier, hosting) {
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil {
 			quotaLimits.GraceKind = grace.EffectiveKind()
 			endTime := grace.EndTime

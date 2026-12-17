@@ -353,19 +353,79 @@ func TestClearSpentNetworksPagesThroughTheMarks(t *testing.T) {
 	})
 }
 
-// Team's limit is storage while storage_gib_month is unset, and storage_overage_max once it is priced
-// (owner decision 122); other tiers read storage, and a row past the overage max raises it.
+// The plan's own limit, the rule before entry 23 and a binary's that links no compute ledger: Team's is storage while
+// storage_gib_month is unset, and storage_overage_max once it is priced (owner decision 122); other tiers read storage,
+// and a row past the overage max raises it.
 func TestNetworkStorageLimitForTeam(t *testing.T) {
 	limits := ProSidecarLimits{}.withLimit("storage", 200*1024*1024*1024)
 	team := &ProTeamConfig{StorageOverageMax: ByteCount(2 * 1024 * 1024 * 1024 * 1024)}
-	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierTeam, &limits, team), int64(200*1024*1024*1024))
+	connect.AssertEqual(t, networkPlanStorageLimitByteCount(NetworkTierTeam, &limits, team), int64(200*1024*1024*1024))
 	team.overageStorageGibMonthUsd = 0.05
-	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierTeam, &limits, team), int64(2*1024*1024*1024*1024))
-	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierPro, &limits, team), int64(200*1024*1024*1024))
+	connect.AssertEqual(t, networkPlanStorageLimitByteCount(NetworkTierTeam, &limits, team), int64(2*1024*1024*1024*1024))
+	connect.AssertEqual(t, networkPlanStorageLimitByteCount(NetworkTierPro, &limits, team), int64(200*1024*1024*1024))
 	raised := limits.withLimit("storage", 3*1024*1024*1024*1024)
-	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierTeam, &raised, team), int64(3*1024*1024*1024*1024))
+	connect.AssertEqual(t, networkPlanStorageLimitByteCount(NetworkTierTeam, &raised, team), int64(3*1024*1024*1024*1024))
 	none := limits.withLimit("storage", -1)
-	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierTeam, &none, team), int64(-1))
+	connect.AssertEqual(t, networkPlanStorageLimitByteCount(NetworkTierTeam, &none, team), int64(-1))
+	// with no hosting read (entry 23's rules not linked) the plan's own limit
+	connect.AssertEqual(t, networkStorageLimitByteCount(NetworkTierTeam, &raised, team, nil, false), int64(3*1024*1024*1024*1024))
 	connect.AssertEqual(t, networkStorageOver(5, -1), false)
 	connect.AssertEqual(t, networkStorageOver(0, 0), true)
+}
+
+// Entry 23's limit (DESIGN-SECOND-PASS.md §48.11): a store on credits, a compute plan's, a Team's or the copies kept
+// after a fall from either, answers none, the balance its bound in place of Team's pool and its 2 TiB; Pro on none
+// answers 0, no hosted quota; Community on none keeps the plan's; a row binds wherever hosted bytes may be.
+func TestNetworkStorageLimitUnderThePlanRules(t *testing.T) {
+	limits := ProSidecarLimits{}.withLimit("storage", 200*1024*1024*1024)
+	team := &ProTeamConfig{StorageOverageMax: ByteCount(2 * 1024 * 1024 * 1024 * 1024)}
+	team.overageStorageGibMonthUsd = 0.05
+	none := &networkStorageHosting{}
+	computePlan := &networkStorageHosting{computePlan: true, computePlanEver: true}
+	fallenComputePlan := &networkStorageHosting{computePlanEver: true}
+	fallenTeam := &networkStorageHosting{teamEver: true}
+	teamNow := &networkStorageHosting{teamEver: true}
+	for _, c := range []struct {
+		name    string
+		tier    NetworkTier
+		hosting *networkStorageHosting
+		hasRow  bool
+		limit   int64
+	}{
+		{"Community", NetworkTierFree, none, false, -1},
+		{"Community under a row", NetworkTierFree, none, true, -1},
+		{"Pro", NetworkTierPro, none, false, 0},
+		{"Pro under a row", NetworkTierPro, none, true, 200 * 1024 * 1024 * 1024},
+		{"a compute plan", NetworkTierPro, computePlan, false, -1},
+		{"a compute plan under a row", NetworkTierPro, computePlan, true, 200 * 1024 * 1024 * 1024},
+		{"a Team past its 2 TiB", NetworkTierTeam, teamNow, false, -1},
+		{"a Team with no MG6 history", NetworkTierTeam, none, false, -1},
+		{"Pro after a fall from a compute plan", NetworkTierPro, fallenComputePlan, false, -1},
+		{"Community after a fall from a compute plan", NetworkTierFree, fallenComputePlan, false, -1},
+		{"Community after a fall from a Team", NetworkTierFree, fallenTeam, false, -1},
+		{"Community after a fall, under a row", NetworkTierFree, fallenTeam, true, 200 * 1024 * 1024 * 1024},
+	} {
+		if limit := networkStorageLimitByteCount(c.tier, &limits, team, c.hosting, c.hasRow); limit != c.limit {
+			t.Errorf("%s: %d", c.name, limit)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		tier    NetworkTier
+		hosting *networkStorageHosting
+		storage int64
+		ok      bool
+	}{
+		{"before entry 23", NetworkTierPro, nil, 0, false},
+		{"Community", NetworkTierFree, none, 0, true},
+		{"Community keeping copies", NetworkTierFree, fallenTeam, 0, true},
+		{"Pro", NetworkTierPro, none, 0, true},
+		{"Pro keeping copies", NetworkTierPro, fallenComputePlan, 0, true},
+		{"a compute plan", NetworkTierPro, computePlan, -1, true},
+		{"a Team", NetworkTierTeam, none, -1, true},
+	} {
+		if storage, ok := networkQuotaLimitsStorage(c.tier, c.hosting); storage != c.storage || ok != c.ok {
+			t.Errorf("%s: QuotaLimits' storage %d %t", c.name, storage, ok)
+		}
+	}
 }

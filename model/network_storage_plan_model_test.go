@@ -1,0 +1,280 @@
+//go:build sidecar_pending
+
+package model
+
+// tier-storage-plan-rules: who stores where under entry 23 (DESIGN-SECOND-PASS.md §48.11's "Who stores where", "What
+// changes for Team" and the retention reserve's "Where it applies" and "A fall from a paid plan"; D-TIER-11, D-TIER-33;
+// Q-TIER-31, Q-TIER-32, Q-TIER-36; DESIGN §20.4, §20.7 and §20.9 through entry 23's Appendix D item 50). Pro gets no
+// hosted quota and its devices read local; a compute plan's and a Team's store is hosted, bounded by the balance and
+// not by a plan limit, Team's pool or its 2 TiB; and the copies a network keeps after a fall from a compute plan or a
+// Team, a lapse or a chosen downgrade alike, start no 90-day or 30-day timer, stay in the hourly sample that charges
+// and reserves them, and leave no grace on the over-limit list or in QuotaLimits. A fall from Pro alone still takes
+// §20.7's grace, since those bytes were Pro's included storage. Under -tags sidecar_pending through
+// .stack/server-test.sh, since network_quota_state is MG2's, Team's grants MG6's and compute_tier MG-C1's.
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
+	"github.com/urnetwork/server"
+)
+
+// The hosted bytes each test's network keeps.
+const testStoragePlanHostedByteCount = int64(4096)
+
+// Writes the network's compute_tier row in state, as a tier's checkout and renewals keep it.
+func testingStoragePlanComputeTier(t testing.TB, ctx context.Context, networkId server.Id, state sidecarmodel.ComputeTierState) {
+	t.Helper()
+	now := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
+				ON CONFLICT (network_id) DO UPDATE SET state = EXCLUDED.state, update_time = EXCLUDED.update_time
+			`,
+			networkId,
+			int16(sidecarmodel.ComputeTierLevelMini),
+			int16(sidecarmodel.ComputeMarketStripe),
+			"sub_plan_rules_"+networkId.String(),
+			now.AddDate(0, -1, 0),
+			now.AddDate(0, 0, 1),
+			int16(state),
+		))
+	})
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+}
+
+// Whether the hourly sample that charges and reserves hosted storage names the network, and with what bytes.
+func testingStoragePlanSampled(t testing.TB, ctx context.Context, networkId server.Id) (int64, bool) {
+	t.Helper()
+	var after *server.Id
+	for {
+		samples, err := NetworkStorageChargeSampleNetworks(ctx, after, 100)
+		connect.AssertEqual(t, err, nil)
+		for _, sample := range samples {
+			if sample.NetworkId == networkId {
+				return sample.StoredByteCount, true
+			}
+		}
+		if len(samples) < 100 {
+			return 0, false
+		}
+		last := samples[len(samples)-1].NetworkId
+		after = &last
+	}
+}
+
+// The network's plan, QuotaLimits' `storage`, the hosted limit and its grace columns, read fresh.
+func testingStoragePlanRead(t testing.TB, ctx context.Context, networkId server.Id) (*NetworkStoragePlan, int64, int64) {
+	t.Helper()
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+	plan := GetNetworkStoragePlan(ctx, networkId)
+	connect.AssertEqual(t, plan.PlanRules, true)
+	limits := NetworkQuotaLimits(ctx, networkId)
+	storage, ok := limits.Limits[quotaStorageLimitKey]
+	connect.AssertEqual(t, ok, true)
+	return plan, storage, NetworkStorageLimitByteCount(ctx, networkId)
+}
+
+// Pro keeps its store local: no hosted quota in QuotaLimits, a hosted limit of 0 that hosted bytes are over, and
+// nothing charged; Community answers `storage` 0 too and keeps its none.
+func TestStoragePlanProGetsNoHostedQuota(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		now := server.NowUtc()
+
+		pro := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, pro, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+		connect.AssertEqual(t, NetworkTierOfFresh(ctx, pro), NetworkTierPro)
+		plan, storage, limit := testingStoragePlanRead(t, ctx, pro)
+		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierPro, PlanRules: true})
+		connect.AssertEqual(t, storage, int64(0))
+		connect.AssertEqual(t, limit, int64(0))
+		// Pro's hosted bytes from before the change are over its 0 and charged nothing
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, pro, testStoragePlanHostedByteCount), nil)
+		state, err := GetNetworkQuotaState(ctx, pro)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, state.StorageOver, true)
+		_, sampled := testingStoragePlanSampled(t, ctx, pro)
+		connect.AssertEqual(t, sampled, false)
+
+		community := testingSidecarLimitNetwork(t, ctx)
+		plan, storage, limit = testingStoragePlanRead(t, ctx, community)
+		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierFree, PlanRules: true})
+		connect.AssertEqual(t, storage, int64(0))
+		connect.AssertEqual(t, limit, proSidecarLimitNone)
+
+		// before entry 23, as a binary without the compute ledger keeps it, Pro's hosted limit was its own
+		restore := Testing_SetNetworkStoragePlanRules(false)
+		networkDowngradeGraceSnapshotLocal.forget(pro)
+		connect.AssertEqual(t, NetworkStorageLimitByteCount(ctx, pro), Pro().TierFor(NetworkTierPro).Sidecar.Limit(quotaStorageLimitKey))
+		connect.AssertEqual(t, NetworkQuotaLimits(ctx, pro).Limits[quotaStorageLimitKey], Pro().TierFor(NetworkTierPro).Sidecar.Limit(quotaStorageLimitKey))
+		restore()
+	})
+}
+
+// A compute plan's network, named pro, and a Team keep the hosted store: QuotaLimits answers `storage` none, the hosted
+// limit is none past the Team's old 2 TiB, and the sample charges each; a row for `storage` still binds.
+func TestStoragePlanComputePlanAndTeamKeepTheHostedStore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingTeamGraceSetup(t, ctx)
+		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
+		now := server.NowUtc()
+
+		mini := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, mini, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+		testingStoragePlanComputeTier(t, ctx, mini, sidecarmodel.ComputeTierStateActive)
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, mini, testStoragePlanHostedByteCount), nil)
+		plan, storage, limit := testingStoragePlanRead(t, ctx, mini)
+		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierPro, Hosted: true, OnCredits: true, PlanRules: true})
+		connect.AssertEqual(t, storage, proSidecarLimitNone)
+		connect.AssertEqual(t, limit, proSidecarLimitNone)
+		bytes, sampled := testingStoragePlanSampled(t, ctx, mini)
+		connect.AssertEqual(t, sampled, true)
+		connect.AssertEqual(t, bytes, testStoragePlanHostedByteCount)
+		// a tier ending at its period's end, or in its billing retry, keeps the store hosted
+		for _, state := range []sidecarmodel.ComputeTierState{sidecarmodel.ComputeTierStateRetry, sidecarmodel.ComputeTierStateEnding} {
+			testingStoragePlanComputeTier(t, ctx, mini, state)
+			plan, _, _ = testingStoragePlanRead(t, ctx, mini)
+			connect.AssertEqual(t, plan.Hosted, true)
+		}
+		// a row binds a compute plan's store, as it bound any hosted store
+		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, mini, quotaStorageLimitKey, 1000, "tier-storage-plan-rules test"), nil)
+		_, storage, limit = testingStoragePlanRead(t, ctx, mini)
+		connect.AssertEqual(t, storage, int64(1000))
+		connect.AssertEqual(t, limit, int64(1000))
+
+		owner := newKeyNoticePerson(t, ctx, newKeyNoticeEmail("plan-rules-team-owner"))
+		team := newKeyNoticeTeam(t, ctx, owner)
+		start, periodEnd := testingTeamPeriod()
+		testingAddTeamGrant(t, ctx, team.networkId, start, periodEnd)
+		connect.AssertEqual(t, NetworkTierOfFresh(ctx, team.networkId), NetworkTierTeam)
+		// past the pool and its 2 TiB: the balance is the bound, not a plan limit (§48.11's "What changes for Team")
+		pastTheOldBound := int64(3) << 40
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, team.networkId, pastTheOldBound), nil)
+		plan, storage, limit = testingStoragePlanRead(t, ctx, team.networkId)
+		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierTeam, Hosted: true, OnCredits: true, PlanRules: true})
+		connect.AssertEqual(t, storage, proSidecarLimitNone)
+		connect.AssertEqual(t, limit, proSidecarLimitNone)
+		state, err := GetNetworkQuotaState(ctx, team.networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, state.StorageOver, false)
+		bytes, sampled = testingStoragePlanSampled(t, ctx, team.networkId)
+		connect.AssertEqual(t, sampled, true)
+		connect.AssertEqual(t, bytes, pastTheOldBound)
+	})
+}
+
+// A fall from a compute plan to Community, a lapse and a chosen downgrade alike: no grace starts, by the pass or the
+// detector; the copies stay in the sample that charges and reserves them; and neither the over-limit list nor
+// QuotaLimits shows a grace. A grace such a network had is cleared by the next pass.
+func TestStoragePlanAFallFromAComputePlanStartsNoGrace(t *testing.T) {
+	for _, reason := range []string{DowngradeGraceEndReasonUnknown, DowngradeGraceEndReasonCustomerCancel} {
+		server.DefaultTestEnv().Run(t, func(t testing.TB) {
+			ctx := t.Context()
+			testingGraceSettings(t)
+			networkId, downgradeTime := testingFallenNetwork(t, ctx)
+			testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateEnded)
+			plan, storage, limit := testingStoragePlanRead(t, ctx, networkId)
+			connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierFree, OnCredits: true, PlanRules: true})
+			// local: its devices move the kept copies down with the wizard while the balance pays for them
+			connect.AssertEqual(t, storage, int64(0))
+			connect.AssertEqual(t, limit, proSidecarLimitNone)
+
+			detected, err := StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), DefaultDowngradeGraceSettings())
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, detected.StartedCount, 0)
+			deps := &testingGraceDeps{reason: reason, mode: server.SidecarDowngradeGraceOn}
+			for _, at := range []time.Time{server.NowUtc(), downgradeTime.Add(25 * time.Hour), downgradeTime.Add(31 * testGraceDay), downgradeTime.Add(91 * testGraceDay)} {
+				step := testingGraceStep(ctx, at, networkId, deps)
+				connect.AssertEqual(t, step.started, 0)
+				connect.AssertEqual(t, step.queued, 0)
+				connect.AssertEqual(t, step.warned, 0)
+			}
+			row := testingGraceRow(t, ctx, networkId)
+			connect.AssertEqual(t, row.endTime == nil, true)
+			connect.AssertEqual(t, row.kind, "")
+			connect.AssertEqual(t, len(deps.deletes), 0)
+			_, listed := testingOverLimit(t, ctx).GraceNetworks[connect.Id(networkId)]
+			connect.AssertEqual(t, listed, false)
+			limits := NetworkQuotaLimits(ctx, networkId)
+			connect.AssertEqual(t, limits.GraceKind, "")
+			connect.AssertEqual(t, limits.GraceEndTime == nil, true)
+			bytes, sampled := testingStoragePlanSampled(t, ctx, networkId)
+			connect.AssertEqual(t, sampled, true)
+			connect.AssertEqual(t, bytes, testStoragePlanHostedByteCount)
+
+			// a grace written before the rule, or by a writer that raced it, is cleared at the next pass
+			server.Tx(ctx, func(tx server.PgTx) {
+				StartNetworkDowngradeGraceInTx(ctx, tx, networkId, downgradeTime.Add(90*testGraceDay))
+			})
+			networkDowngradeGraceSnapshotLocal.forget(networkId)
+			_, listed = testingOverLimit(t, ctx).GraceNetworks[connect.Id(networkId)]
+			connect.AssertEqual(t, listed, false)
+			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			connect.AssertEqual(t, step.cleared, 1)
+			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			// and the deletion is never due for it
+			due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, downgradeTime, downgradeTime.Add(100*testGraceDay), nil)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, due == nil, true)
+		})
+	}
+}
+
+// A Team that lapses to Community keeps its hosted copies charged and reserved, with no 90-day grace (Q-TIER-36).
+func TestStoragePlanAFallenTeamStartsNoGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingTeamGraceSetup(t, ctx)
+		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
+		owner := newKeyNoticePerson(t, ctx, newKeyNoticeEmail("plan-rules-fallen-owner"))
+		team := newKeyNoticeTeam(t, ctx, owner)
+		downgradeTime := testingFallenTeam(t, ctx, team.networkId)
+		plan, storage, limit := testingStoragePlanRead(t, ctx, team.networkId)
+		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierFree, OnCredits: true, PlanRules: true})
+		connect.AssertEqual(t, storage, int64(0))
+		connect.AssertEqual(t, limit, proSidecarLimitNone)
+
+		detected, err := StartFallenNetworkDowngradeGraces(ctx, server.NowUtc(), DefaultDowngradeGraceSettings())
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, detected.StartedCount, 0)
+		deps := &testingGraceDeps{reason: testTeamGraceEndReasonPaymentFailed, mode: server.SidecarDowngradeGraceOn}
+		for _, at := range []time.Time{server.NowUtc(), downgradeTime.Add(60 * testGraceDay), downgradeTime.Add(91 * testGraceDay)} {
+			step := testingGraceStep(ctx, at, team.networkId, deps)
+			connect.AssertEqual(t, step.started+step.warned+step.queued, 0)
+		}
+		connect.AssertEqual(t, testingGraceRow(t, ctx, team.networkId).endTime == nil, true)
+		connect.AssertEqual(t, modelOutboxMessageCount(ctx, team.networkId, StorageGraceWarningTemplateName), 0)
+		connect.AssertEqual(t, len(deps.deletes), 0)
+		bytes, sampled := testingStoragePlanSampled(t, ctx, team.networkId)
+		connect.AssertEqual(t, sampled, true)
+		connect.AssertEqual(t, bytes, testTeamGraceHostedByteCount)
+	})
+}
+
+// A fall from Pro alone, whose hosted bytes no credits paid, still takes §20.7's grace: a lapse's 90 days.
+func TestStoragePlanAFallFromProStillTakesItsGrace(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		networkId, downgradeTime := testingFallenNetwork(t, ctx)
+		plan, _, _ := testingStoragePlanRead(t, ctx, networkId)
+		connect.AssertEqual(t, plan.OnCredits, false)
+		deps := &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceOn}
+		step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+		connect.AssertEqual(t, step.started, 1)
+		row := testingGraceRow(t, ctx, networkId)
+		connect.AssertEqual(t, row.endTime != nil && row.endTime.Equal(downgradeTime.Add(90*testGraceDay)), true)
+		_, sampled := testingStoragePlanSampled(t, ctx, networkId)
+		connect.AssertEqual(t, sampled, false)
+	})
+}

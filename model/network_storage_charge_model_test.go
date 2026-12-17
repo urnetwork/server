@@ -74,8 +74,9 @@ func testingStorageChargeAccount(ctx context.Context, networkId server.Id, state
 	})
 }
 
-// The sample names every network on a compute tier that has not ended and holds hosted bytes, with its stored
-// count, in network order a page at a time; a network on no tier, on an ended one, or holding nothing is left out.
+// The sample names every network on a compute tier and holding hosted bytes, with its stored count, in network order a
+// page at a time: a tier in any state, its ended one's kept copies too (§48.11's "A fall from a paid plan", Q-TIER-36);
+// a network on no tier, Pro's among them, or holding nothing is left out.
 func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -95,7 +96,8 @@ func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 		ended := server.NewId()
 		testingStorageChargeTier(ctx, ended, sidecarmodel.ComputeTierStateEnded)
 		testingStorageChargeStored(ctx, ended, 70_000_000_000)
-		// Pro's included storage, until tier-storage-plan-rules moves it to local islands, is not on credits
+		want[ended] = 70_000_000_000
+		// Pro keeps no hosted quota (tier-storage-plan-rules): bytes it held before entry 23 are not on credits
 		pro := server.NewId()
 		testingStorageChargeStored(ctx, pro, 300_000_000_000)
 		empty := server.NewId()
@@ -121,7 +123,7 @@ func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 				break
 			}
 		}
-		connect.AssertEqual(t, pages, 2)
+		connect.AssertEqual(t, pages, 3)
 		connect.AssertEqual(t, got, want)
 		_, err := NetworkStorageChargeSampleNetworks(ctx, nil, 0)
 		connect.AssertEqual(t, err != nil, true)
@@ -129,8 +131,9 @@ func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 }
 
 // A suspended compute account makes its network's hosted store read-only: the storage map names it, at the limit and
-// lifted by a payment, while limits ship dark too; a suspended network on no tier, or with nothing hosted, is not
-// named; and the account's top-up out of suspension takes it off the list.
+// lifted by a payment, while limits ship dark too, and so it names copies kept after a fall from the compute plan, which
+// no 90-day or 30-day keep holds (Q-TIER-22's path at suspension; TIER-25); a suspended network on no tier, or with
+// nothing hosted, is not named; and the account's top-up out of suspension takes it off the list.
 func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -147,6 +150,10 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 		testingStorageChargeTier(ctx, nothingHosted, sidecarmodel.ComputeTierStateActive)
 		testingStorageChargeStored(ctx, nothingHosted, 0)
 		testingStorageChargeAccount(ctx, nothingHosted, sidecarmodel.ComputeAccountStateSuspended)
+		kept := server.NewId()
+		testingStorageChargeTier(ctx, kept, sidecarmodel.ComputeTierStateEnded)
+		testingStorageChargeStored(ctx, kept, 40_000_000_000)
+		testingStorageChargeAccount(ctx, kept, sidecarmodel.ComputeAccountStateSuspended)
 		inGrace := server.NewId()
 		testingStorageChargeTier(ctx, inGrace, sidecarmodel.ComputeTierStateActive)
 		testingStorageChargeStored(ctx, inGrace, 120_000_000_000)
@@ -161,6 +168,11 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 				t.Fatalf("enforced %t: the suspended network's store is writable", enforced)
 			}
 			connect.AssertEqual(t, *refusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: 120_000_000_000, Used: 120_000_000_000, Upgrade: true})
+			keptRefusal := overLimit.StorageNetworkIdRefusals[connect.Id(kept)]
+			if keptRefusal == nil {
+				t.Fatalf("enforced %t: the kept copies of a suspended account are writable", enforced)
+			}
+			connect.AssertEqual(t, *keptRefusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: 40_000_000_000, Used: 40_000_000_000, Upgrade: true})
 			for _, networkId := range []server.Id{noTier, nothingHosted, inGrace} {
 				_, ok := overLimit.StorageNetworkIdRefusals[connect.Id(networkId)]
 				connect.AssertEqual(t, ok, false)
@@ -176,5 +188,8 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 		_, ok := overLimit.StorageNetworkIdRefusals[connect.Id(suspended)]
 		connect.AssertEqual(t, ok, false)
 		connect.AssertEqual(t, testingNetworkQuotaState(t, ctx, suspended).StoredByteCount, int64(120_000_000_000))
+		_, ok = overLimit.StorageNetworkIdRefusals[connect.Id(kept)]
+		connect.AssertEqual(t, ok, true)
+		connect.AssertEqual(t, testingNetworkQuotaState(t, ctx, kept).StoredByteCount, int64(40_000_000_000))
 	})
 }
