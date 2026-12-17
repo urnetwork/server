@@ -231,7 +231,7 @@ func finishUserWeb1DeviceLogin(t testing.TB, parent context.Context, browser *ht
 	defer clear(encoded)
 	signed := &bridge.Signed{}
 	if err := proto.Unmarshal(encoded, signed); err != nil || !bytes.Equal(signed.GetSignerId(), identity.SidecarId.Bytes()) ||
-		bridge.VerifySigned(signed, sidecar.TlsEdgeLoginPurpose, bridge.SignedType_SIGNED_TLS_EDGE_LOGIN, bridge.SignedKeyAlgEd25519, identity.IdentityPublicKey) != nil {
+		bridge.VerifySigned(signed, sidecar.TlsEdgeLoginPurpose, bridge.SignedType_SIGNED_TLS_EDGE_LOGIN, bridge.SignedKeyAlgDouble, identity.IdentityPublicKey) != nil {
 		t.Fatal("the SDK's device statement was missing Cleo's signed identity")
 	}
 	login := &protocol.TlsEdgeLogin{}

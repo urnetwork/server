@@ -432,7 +432,7 @@ func (stock *userRec7StockRun) checkTranscript(ctx context.Context, t testing.TB
 		t.Fatalf("the transcript signer did not match the phone's admitted VM at %s", stock.checkpoint)
 	}
 	if err := bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-		bridge.SignedKeyAlgEd25519, phoneKey); err != nil {
+		bridge.SignedKeyAlgDouble, phoneKey); err != nil {
 		t.Fatalf("verify the transcript with the phone's independently pinned VM key at %s: %v", stock.checkpoint, err)
 	}
 
