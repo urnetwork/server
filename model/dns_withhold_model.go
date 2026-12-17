@@ -19,9 +19,8 @@ package model
 //     row again lets the next pass withhold it again.
 //   - The record API keeps growth frozen: a withheld row still counts as an entry, so a write past the limit is
 //     refused (§20.7), and a write of a withheld RRset serves it again until the next pass.
-//   - Custom domains, "web hosts and mail From withheld; mail hosts keep MX, TLSA and routing" (owner, QD-840,
-//     on question dns-m6-05-custom-host-withheld-state): DnsWithholdCustomHostsInTx sets each active TLS web host
-//     of the network to network_dns_custom_host.state withheld, which takes it out of §13.4's map (its version
+//   - D-TIER-26 keeps mail active. The downgrade selects only web mappings past the DNS or TLS limit.
+//     Moving an active host to network_dns_custom_host.state withheld takes it out of §13.4's map (its version
 //     raised) and tlsedge's routing while its row, verification and CAA mode stay. A release after a renewal
 //     (DnsReleaseCustomHostsInTx, or DnsReleaseWithheldInTx with its custom hosts) sets each back to active with
 //     map_version 0, so it re-enters the map at the next version and is pending until every interface is

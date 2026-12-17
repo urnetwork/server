@@ -334,7 +334,7 @@ func TestApplyNetworkDowngradesRenewalInsideTheGraceCancels(t *testing.T) {
 
 // A lapsed Team that buys Pro after its 14 days is brought to Pro's limits: the oldest withheld RRsets are
 // served first up to Pro's dns_entries, one standing name fits Pro's tls_endpoints beside the one that expires,
-// and the web hosts stay withheld, since custom domains are Team only.
+// and the web hosts stay withheld because the other records consume both quotas.
 func TestApplyNetworkDowngradesReleasesInOrderUnderALowerTier(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
