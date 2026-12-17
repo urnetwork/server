@@ -65,6 +65,13 @@
 # Flags:
 #   --fresh      wipe the postgres data volume first (forces DB re-init)
 #   --keep-up    leave the containers running after this script exits
+#   -f, --reclaim-stale-hosts
+#                remove a stale /etc/hosts block left by a launcher that died
+#                without cleanup (e.g. at a reboot). Applies only when the
+#                block is exactly this launcher's own mappings, no interface
+#                holds the dedicated address (a live launcher always does),
+#                and this run holds the launcher lock. An unmanaged alias or
+#                any other managed content still stops startup.
 #   -h, --help   show this help and exit
 
 set -euo pipefail
@@ -76,11 +83,13 @@ usage() { sed -n '2,/^$/p' "$0" | sed 's/^#\{0,1\} \{0,1\}//'; }
 
 FRESH=0
 KEEP_UP=0
+RECLAIM_STALE_HOSTS=0
 RUN_OWNER_NONCE=""
 for arg in "$@"; do
   case "$arg" in
     --fresh)    FRESH=1 ;;
     --keep-up)  KEEP_UP=1 ;;
+    -f|--reclaim-stale-hosts) RECLAIM_STALE_HOSTS=1 ;;
     -h|--help)  usage; exit 0 ;;
     --urnetwork-local-owner-nonce=*)
       [[ -z "$RUN_OWNER_NONCE" ]] || die "duplicate internal owner nonce"
@@ -473,14 +482,41 @@ flush_hosts_cache() {
   fi
 }
 
+# Whether any interface holds the dedicated address. A live launcher adds it
+# after claiming the hosts names and removes it on exit, so while it is
+# assigned a managed block may still have a live owner, including a launcher
+# from before the lock, and is never reclaimed.
+dedicated_address_assigned() {
+  local addresses
+  # an inventory that cannot be read cannot prove absence: treat as assigned
+  case "$OS" in
+    Darwin)
+      addresses="$(ifconfig)" || return 0
+      grep -qF "inet $LOCAL_HOST_IP " <<<"$addresses" ;;
+    Linux)
+      addresses="$(ip -o addr show)" || return 0
+      grep -qF "inet $LOCAL_HOST_IP/" <<<"$addresses" ;;
+    *)
+      return 0 ;;
+  esac
+}
+
 install_hosts() {
+  local reclaim_stale="$RECLAIM_STALE_HOSTS"
+  if [[ "$reclaim_stale" == 1 ]] && dedicated_address_assigned; then
+    log "not reclaiming (-f): $LOCAL_HOST_IP is assigned to an interface, so a launcher may still own the hosts block"
+    reclaim_stale=0
+  fi
   if ! local_hosts_install \
       "$HOSTS_FILE" "$HOSTS_BACKUP" "$HOSTS_APPLIED" "$HOSTS_IP" \
-      "$PG_HOST" "$REDIS_HOST" "$MARKER_BEGIN" "$MARKER_END"; then
+      "$PG_HOST" "$REDIS_HOST" "$MARKER_BEGIN" "$MARKER_END" "$reclaim_stale"; then
     [[ "$LOCAL_HOSTS_FILE_MUTATED" == 1 ]] && HOSTS_INSTALLED=1
     return 1
   fi
   HOSTS_INSTALLED=1
+  if [[ "$LOCAL_HOSTS_RECLAIMED" == 1 ]]; then
+    log "reclaimed a stale managed block in $HOSTS_FILE (-f); exit restores the file without it"
+  fi
   flush_hosts_cache
 }
 
@@ -615,9 +651,10 @@ SUDO_KEEPALIVE_PID=$!
 
 # Claim the resolver names before every network, kernel, or Docker mutation.
 # A legacy managed block or any unmanaged spelling fails inside this transaction
-# before the hosts-file replacement callback is reached.
+# before the hosts-file replacement callback is reached, unless -f proves the
+# block is a dead launcher's exact mappings (see install_hosts).
 log "claiming unique local service mappings in $HOSTS_FILE"
-install_hosts || die "local service mappings are already owned; inspect $HOSTS_FILE and $RUN_LOCK_DIR"
+install_hosts || die "local service mappings are already owned; inspect $HOSTS_FILE and $RUN_LOCK_DIR (if a launcher died and left only its own block, rerun with -f)"
 
 configure_ephemeral_range
 configure_tcp_backlogs

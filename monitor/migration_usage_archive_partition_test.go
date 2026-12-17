@@ -32,7 +32,7 @@ func TestMigrationsUsageArchivePartitionContract(t *testing.T) {
 		"'CREATE INDEX st_provider_usage_archive_close_time ON public.st_provider_usage_archive USING btree (close_time, contract_id)'",
 		"'CREATE INDEX st_provider_usage_archive_close_time ON ONLY public.st_provider_usage_archive USING btree (close_time, contract_id)'",
 	} {
-		if !strings.Contains(providerUsageArchiveArtifactQuery, predicate) {
+		if !strings.Contains(providerUsageArchiveArtifactQuery(), predicate) {
 			t.Fatalf("v746 custody does not read the partitioned archive: missing %s", predicate)
 		}
 	}
@@ -43,13 +43,13 @@ func TestMigrationsUsageArchivePartitionContract(t *testing.T) {
 // version comes from the server's list (the cutover's) still lands in its own
 // column after a merge appends other migrations.
 func TestMigrationsCurrentSuffixContractsFollowTheMigrationList(t *testing.T) {
-	for i, contract := range migrationCurrentSuffixContracts {
+	for i, contract := range migrationCurrentSuffixContracts() {
 		version := 794 + i
 		if contract.artifact.requiredVersion != version || contract.artifact.rowColumn != version-589 {
 			t.Fatalf("suffix contract %d is %+v, want version %d in column %d", i, contract.artifact, version, version-589)
 		}
 	}
-	last := migrationCurrentSuffixContracts[len(migrationCurrentSuffixContracts)-1]
+	last := migrationCurrentSuffixContracts()[len(migrationCurrentSuffixContracts())-1]
 	if last.artifact.requiredVersion != server.MigrationCount() {
 		t.Fatalf("the suffix ends at version %d, the migration list at %d", last.artifact.requiredVersion, server.MigrationCount())
 	}

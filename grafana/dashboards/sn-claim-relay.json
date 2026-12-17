@@ -1,7 +1,7 @@
 {
   "uid": "urnetwork-sn-claim-relay",
   "title": "urnetwork / sn claim relay",
-  "description": "The settlement v2 claim relay (apple BTEASY.md, \"Claim relay\"; server controller/sn_claim_relay.go): relayer balance, spend against the daily cap, claims pending and refused, the cap and the stops. Counts and amounts only; no coldkey, network or account is a label. Each worker keeps its last pass's gauges, so these panels read the worker with the newest pass.",
+  "description": "The settlement v2 claim relay (apple BTEASY.md, \"Claim relay\"; server controller/sn_claim_relay.go): relayer balance, spend against the daily cap, claims pending and refused, the cap and the stops. Counts and amounts only; no coldkey, network or account is a label. Each worker keeps its last pass's gauges, so these panels read the worker with the newest pass, taken as one series: every restart or deploy starts a new process series, and without the max a 7-day panel drew a separate line, all with the same name, for each process that held the newest pass.",
   "tags": [
     "urnetwork",
     "subtensor"
@@ -120,7 +120,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_relayer_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_relayer_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "TAO",
           "instant": true,
           "range": false
@@ -149,14 +149,14 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_spent_today_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_spent_today_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "spent",
           "instant": true,
           "range": false
         },
         {
           "refId": "B",
-          "expr": "urnetwork_sn_claim_relay_daily_cap_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_daily_cap_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "cap",
           "instant": true,
           "range": false
@@ -185,7 +185,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_relayer_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_relayer_balance_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "balance"
         }
       ],
@@ -212,12 +212,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_spent_today_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_spent_today_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "spent today"
         },
         {
           "refId": "B",
-          "expr": "urnetwork_sn_claim_relay_daily_cap_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_daily_cap_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "cap"
         }
       ],
@@ -244,12 +244,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_claims_pending{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_claims_pending{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "pending"
         },
         {
           "refId": "B",
-          "expr": "urnetwork_sn_claim_relay_accounts_over_threshold{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_accounts_over_threshold{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "over the threshold"
         }
       ],
@@ -276,12 +276,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_claims_paid_today{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_claims_paid_today{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "paid today"
         },
         {
           "refId": "B",
-          "expr": "urnetwork_sn_claim_relay_accounts_refused{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_accounts_refused{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "refused, waiting"
         }
       ],
@@ -362,7 +362,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_gas_price_gwei{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_gas_price_gwei{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "gwei"
         }
       ],
@@ -389,7 +389,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_last_estimate_gas{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_last_estimate_gas{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "gas"
         }
       ],
@@ -416,7 +416,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_alpha_price_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_alpha_price_tao{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "TAO per alpha"
         }
       ],
@@ -470,7 +470,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "urnetwork_sn_claim_relay_pools_unavailable{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "expr": "max(urnetwork_sn_claim_relay_pools_unavailable{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) (urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} == scalar(max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
           "legendFormat": "pools unavailable"
         }
       ],

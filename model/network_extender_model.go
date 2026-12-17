@@ -228,6 +228,15 @@ type NetworkExtenderDnsAddress struct {
 	CountryCode   string
 	DirectoryTier int
 	CanaryChannel string
+	// when the extender's identity was first activated, which a re-activation
+	// keeps: where the stable extenders cannot fill a sample, the oldest
+	// identity is taken first
+	CreateTime time.Time
+	// whether a sample takes this address only once the stable ones cannot
+	// fill it (ExtenderSampleSettings.StableTimeout): its extender's identity
+	// was created, or last revoked, after the reader's stableBefore, or the
+	// address failed its latest uptime probe (C3). The zero value is stable.
+	Unstable bool
 }
 
 // GetActiveNetworkExtenderForRecord loads what a record of one extender is
@@ -296,13 +305,23 @@ type NetworkExtenderActivation struct {
 	// the directory tier the activation is signed into (connect/EXTENDER.md
 	// R1), decided by the caller from the operator's policy
 	DirectoryTier int
-	// the privacy-preserving hash of the activating address, kept with the
-	// activation history the way a connection keeps it (M1); nil when the
-	// address could not be read
-	ClientAddressHash []byte
+	// whether the operator's volunteer share selects this key for the gated
+	// tier (connect/EXTENDER.md R1, owner 2026-12-12). It applies only to an
+	// activation the policy left open, and the store decides with what it
+	// holds (volunteerGatedTierInTx): a key it holds keeps its tier, and a new
+	// key is gated only on an address no open record ever listed, from a
+	// build that keeps a gated record off every open channel
+	// (VolunteerGatedBuild)
+	VolunteerGated bool
+	// whether the activating build keeps a gated record, its own included,
+	// off every open channel. The caller reads it from the activation: a build
+	// that names its run does (connect/EXTENDER.md G3, R1)
+	VolunteerGatedBuild bool
 	// the accuracy radius in km of the lookup that placed the activating
 	// address, the extender's genesis confidence (connect/GEOMAP.md §5.1),
-	// kept on the history row; nil when the lookup gave none
+	// kept on the directory row beside the place it qualifies; nil when the
+	// lookup gave none. The history row keeps the country alone
+	// (insertNetworkExtenderActivationInTx).
 	AccuracyKm *float32
 	// the run of the extender process that sent the activation
 	// (connect/EXTENDER.md G3), kept on the history row: its id, when the
@@ -477,36 +496,60 @@ func CountActiveWebRtcOnlyNetworkExtenderAddresses(
 ) int {
 	count := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT COUNT(*)
-			FROM network_extender
-			INNER JOIN network_extender_address ON
-				network_extender_address.extender_id = network_extender.extender_id AND
-				network_extender_address.active
-			WHERE
-				network_extender.active AND
-				network_extender_address.carriers ~ $1 AND
-				network_extender_address.carriers !~ $2 AND
-				(
-					$3::bytea IS NULL OR
-					network_extender.public_key != $3::bytea OR
-					network_extender_address.ip_version != $4::int
-				)
-			`,
-			extenderWebRtcCarriersPattern,
-			extenderTcpCarriersPattern,
-			excludePublicKey,
-			excludeIpVersion,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&count))
-			}
-		})
+		count = countActiveWebRtcOnlyNetworkExtenderAddressesInConn(ctx, conn, excludePublicKey, excludeIpVersion)
 	})
 	return count
+}
+
+// CountActiveWebRtcOnlyNetworkExtenderAddresses on the caller's connection or
+// in its transaction.
+func countActiveWebRtcOnlyNetworkExtenderAddressesInConn(
+	ctx context.Context,
+	query server.PgCanQuery,
+	excludePublicKey []byte,
+	excludeIpVersion int,
+) int {
+	count := 0
+	result, err := query.Query(
+		ctx,
+		`
+		SELECT COUNT(*)
+		FROM network_extender
+		INNER JOIN network_extender_address ON
+			network_extender_address.extender_id = network_extender.extender_id AND
+			network_extender_address.active
+		WHERE
+			network_extender.active AND
+			network_extender_address.carriers ~ $1 AND
+			network_extender_address.carriers !~ $2 AND
+			(
+				$3::bytea IS NULL OR
+				network_extender.public_key != $3::bytea OR
+				network_extender_address.ip_version != $4::int
+			)
+		`,
+		extenderWebRtcCarriersPattern,
+		extenderTcpCarriersPattern,
+		excludePublicKey,
+		excludeIpVersion,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&count))
+		}
+	})
+	return count
+}
+
+// The lock of the operator's cap on addresses accepted on the webrtc carrier
+// without tcp (ActivateNetworkExtenderWithinWebRtcOnlyRoom): one for the
+// deployment, since the cap counts the addresses of every network.
+const networkExtenderWebRtcOnlyCapLockKey = "network-extender-webrtc-only-cap/v1"
+
+// The lock the activations of one identity key take turns on
+// (ActivateNetworkExtenderWithinWebRtcOnlyRoom).
+func networkExtenderActivationLockKey(publicKey []byte) string {
+	return fmt.Sprintf("network-extender-activation/v1:%x", publicKey)
 }
 
 // The inverse, tolerant of the empty column an address with no carrier would
@@ -568,7 +611,10 @@ func splitExtenderDnsPorts(dnsPorts string) []int {
 // active and neither would revoke -- leaving an extender with no address
 // marked active and no revocation ever published. Locking makes the second
 // transaction fail to serialize and run again on a snapshot that includes the
-// first, which is the only reading that can decide this correctly.
+// first, which is the only reading that can decide this correctly. A writer
+// that may lock several addresses of an extender locks the extender's row
+// first (lockNetworkExtenderInTx), so two of them queue there instead of each
+// holding one address and waiting for the other's.
 func getActiveNetworkExtenderAddressesInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -624,6 +670,27 @@ func getActiveNetworkExtenderAddressesInTx(
 		}
 	})
 	return addresses
+}
+
+// Locks one extender's row inside an open transaction, ahead of any of its
+// addresses. Every writer that locks more than one row of an extender takes
+// them in this order: the extender rows in extender id order, then their
+// addresses in family order. An activation upserts the extender before its
+// address, a probe for an address's return and a publish read the extender
+// FOR UPDATE before the addresses, and a probe's failure
+// (RecordNetworkExtenderProbeResult) and an activation's retirement of the
+// identities it displaced (RetireDisplacedNetworkExtenders) lock here first.
+// An extender that is gone locks nothing.
+func lockNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extenderId server.Id,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT 1 FROM network_extender WHERE extender_id = $1 FOR UPDATE`,
+		extenderId,
+	))
 }
 
 // Reads one extender inside an open transaction, or nil when it is gone.
@@ -737,7 +804,17 @@ func insertNetworkExtenderPublishInTx(
 //
 // Everything is one transaction: the upserts, the signature over what they
 // wrote, and the publish row. A caller that signed outside it could publish an
-// address set that was never stored.
+// address set that was never stored. The transaction reads committed rows,
+// which the cap's count needs (ActivateNetworkExtenderWithinWebRtcOnlyRoom): a
+// repeatable read count keeps the snapshot of before its wait for the cap's
+// lock. The activations of one key take turns on the key's lock, which the
+// transaction takes first, so the later reads what the first stored before it
+// decides anything (the volunteer tier, volunteerGatedTierInTx). The upserts
+// lock the rows they write before the store reads them, and an extender's
+// other writers lock its row first (lockNetworkExtenderInTx) or write one
+// address row, which the address upsert waits for, so the store reads what
+// the writer it waited for committed, as the rerun after a repeatable read
+// serialization failure read it.
 //
 // A re-activation of an address that is still active on the same ip keeps its
 // consecutive probe failures (C3). Passing the activation probe is not passing
@@ -751,11 +828,72 @@ func ActivateNetworkExtender(
 	activation *NetworkExtenderActivation,
 	signRecord NetworkExtenderRecordSigner,
 ) *NetworkExtenderWithAddresses {
-	var activated *NetworkExtenderWithAddresses
+	activated, _ := ActivateNetworkExtenderWithinWebRtcOnlyRoom(ctx, activation, nil, signRecord)
+	return activated
+}
 
+// ActivateNetworkExtender within the operator's room for addresses accepted on
+// the webrtc carrier without tcp (connect/EXTENDER.md S8). When the address
+// the activation stores is one (ExtenderAddressWebRtcOnly), the store first
+// takes the cap's lock, before any row, counts those addresses with the one
+// this activation replaces left out (CountActiveWebRtcOnlyNetworkExtenderAddresses),
+// and asks webRtcOnlyRoom about the count: its error stores nothing and is
+// returned. A nil webRtcOnlyRoom asks nothing.
+//
+// The caller asks the cap before its webrtc test, so a full cap refuses
+// without a probe, and asks again here, where the address is stored: two
+// activations of different keys that both found the cap's last place before
+// either stored used to both store, one past the cap. The stores of such
+// addresses take the cap's lock one at a time, each counting what the one
+// before it stored. Each lock's wait is bounded by the main pool's lock bound
+// (server.PgLockTimeout, 2 s); a wait past it raises out of the store with
+// nothing written. The locks are taken in one order: the key's, then the
+// cap's, then the extender's own rows in their order (lockNetworkExtenderInTx).
+// A waiter for the key's lock holds nothing, a waiter for the cap's holds only
+// its own key's, which no holder of the cap's waits for, and no other writer
+// takes either, so the locks add no cycle.
+func ActivateNetworkExtenderWithinWebRtcOnlyRoom(
+	ctx context.Context,
+	activation *NetworkExtenderActivation,
+	webRtcOnlyRoom func(count int) error,
+	signRecord NetworkExtenderRecordSigner,
+) (activated *NetworkExtenderWithAddresses, roomErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		activated = nil
+		roomErr = nil
 		issueTime := server.NowUtc()
+
+		// the activations of one key take turns, under the first lock this
+		// transaction takes, so each decides the tier below over the row the
+		// one before it stored: a repeatable read upsert of two activations
+		// that decided apart failed to serialize and ran again, which a read
+		// committed one does not
+		lockAccountActionBudgetsInTx(ctx, tx, []string{networkExtenderActivationLockKey(activation.PublicKey)})
+
+		if webRtcOnlyRoom != nil && ExtenderAddressWebRtcOnly(activation.Carriers) {
+			lockAccountActionBudgetsInTx(ctx, tx, []string{networkExtenderWebRtcOnlyCapLockKey})
+			roomErr = webRtcOnlyRoom(countActiveWebRtcOnlyNetworkExtenderAddressesInConn(
+				ctx,
+				tx,
+				activation.PublicKey,
+				activation.IpVersion,
+			))
+			if roomErr != nil {
+				return
+			}
+		}
+
+		// the tier the upsert writes: the policy's, or the gated tier where
+		// the volunteer share selects a key the store may gate. The decision
+		// and the upsert are one transaction under the key's lock, so two
+		// activations of one key never decide apart: the later decides over
+		// the row the first stored
+		requestedTier := activation.DirectoryTier
+		if requestedTier == connect.ExtenderDirectoryTierOpen &&
+			activation.VolunteerGated &&
+			volunteerGatedTierInTx(ctx, tx, activation) {
+			requestedTier = connect.ExtenderDirectoryTierGated
+		}
 
 		// false when the key is another network's: the upsert neither
 		// inserts nor updates, and returns no row
@@ -797,9 +935,10 @@ func ActivateNetworkExtender(
 				country_location_id,
 				directory_tier,
 				reality_public_key,
-				reality_public_key_network_id
+				reality_public_key_network_id,
+				accuracy_km
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, NULL, $11, $12, $13, $14, $15, $16, $17, $2)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, NULL, $11, $12, $13, $14, $15, $16, $17, $2, $18)
 			ON CONFLICT (public_key) DO UPDATE
 			SET
 				client_id = $3,
@@ -824,7 +963,8 @@ func ActivateNetworkExtender(
 					ELSE $16
 				END,
 				reality_public_key = $17,
-				reality_public_key_network_id = $2
+				reality_public_key_network_id = $2,
+				accuracy_km = $18
 			WHERE network_extender.network_id = $2
 			RETURNING
 				extender_id,
@@ -848,8 +988,9 @@ func ActivateNetworkExtender(
 			activation.CityLocationId,
 			activation.RegionLocationId,
 			activation.CountryLocationId,
-			activation.DirectoryTier,
+			requestedTier,
 			activation.RealityPublicKey,
+			activation.AccuracyKm,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -908,7 +1049,8 @@ func ActivateNetworkExtender(
 			activation.UdpPort,
 		))
 
-		// the history row: where this activation came from, as of now (M1)
+		// the history row: the country this activation came from, as of now
+		// (M1); the place and its radius are the directory row's
 		insertNetworkExtenderActivationInTx(ctx, tx, extenderId, activation, issueTime)
 
 		extender := &NetworkExtender{
@@ -961,9 +1103,9 @@ func ActivateNetworkExtender(
 			Extender:  extender,
 			Addresses: addresses,
 		}
-	})
+	}, server.TxReadCommitted)
 
-	return activated
+	return
 }
 
 // GetNetworkExtenderKeyNetworkId returns the network an identity key is
@@ -1062,6 +1204,18 @@ func RecordNetworkExtenderProbeResult(
 			return
 		}
 
+		// The extender's row first, then its addresses: the order an
+		// activation, a probe for an address's return and a publish take them
+		// in (lockNetworkExtenderInTx). A failure may deactivate its address
+		// and then lock the extender's other addresses to decide the
+		// revocation, so two workers of one pass that failed the two families
+		// of one extender, each holding its own address first, each waited for
+		// the other's: PostgreSQL broke the cycle after deadlock_timeout and
+		// Tx ran the loser again (Main 2026-12-09, 9-16 an hour). Now the
+		// second waits for the extender's row. A success writes one row and
+		// waits for nothing while it holds it, so it takes no lock first.
+		lockNetworkExtenderInTx(ctx, tx, extenderId)
+
 		var consecutiveProbeFailures int
 		found := false
 		result, err := tx.Query(
@@ -1111,30 +1265,48 @@ func RecordNetworkExtenderProbeResult(
 			return
 		}
 
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			UPDATE network_extender
-			SET active = false, revoke_time = $2
-			WHERE extender_id = $1
-			`,
-			extenderId,
-			probeTime.UTC(),
-		))
-		message, err := signRevocation(extender, probeTime)
-		server.Raise(err)
-		insertNetworkExtenderPublishInTx(
-			ctx,
-			tx,
-			extenderId,
-			NetworkExtenderPublishKindRevocation,
-			message,
-			probeTime,
-		)
+		revokeNetworkExtenderInTx(ctx, tx, extender, probeTime, signRevocation)
 		outcome.ExtenderRevoked = true
 	})
 
 	return outcome
+}
+
+// Revokes an active extender that has just lost its last active address,
+// inside the transaction that deactivated it: the extender is inactive from
+// revokeTime, and the revocation signed at the same time is queued with it, so
+// the directory never learns of a withdrawal without its proof, and the seed's
+// revocation, which is signed at the stored time, orders exactly as the queued
+// one. The probes revoke through here (RecordNetworkExtenderProbeResult), and
+// so does an activation that displaces an identity
+// (RetireDisplacedNetworkExtenders).
+func revokeNetworkExtenderInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	extender *NetworkExtender,
+	revokeTime time.Time,
+	signRevocation NetworkExtenderRevocationSigner,
+) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE network_extender
+		SET active = false, revoke_time = $2
+		WHERE extender_id = $1
+		`,
+		extender.ExtenderId,
+		revokeTime.UTC(),
+	))
+	message, err := signRevocation(extender, revokeTime)
+	server.Raise(err)
+	insertNetworkExtenderPublishInTx(
+		ctx,
+		tx,
+		extender.ExtenderId,
+		NetworkExtenderPublishKindRevocation,
+		message,
+		revokeTime,
+	)
 }
 
 // PublishNetworkExtenderRecord signs and queues a fresh record for one
@@ -1293,7 +1465,16 @@ func GetActiveNetworkExtenderProbeTargets(ctx context.Context) []*NetworkExtende
 // this pool are a client's first contact, and the webrtc carrier signals
 // through an exchange connection a client in first contact does not have
 // (connect/EXTENDER.md S8).
-func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtenderDnsAddress {
+//
+// stableBefore is ExtenderSampleSettings.StableBefore at the time of the
+// draw. An address is Unstable when its extender's identity was created after
+// it, when a revocation of the identity was queued after it, or when the
+// address failed its latest uptime probe. Every revocation is queued as a
+// publish row (revokeNetworkExtenderInTx), so an identity withdrawn and back
+// within the window is caught; one revoked before the window and back within
+// it is judged by its age alone. The revocations are read through the
+// queue's publish time index, which bounds the read to the window's rows.
+func GetActiveNetworkExtenderDnsAddresses(ctx context.Context, stableBefore time.Time) []*NetworkExtenderDnsAddress {
 	addresses := []*NetworkExtenderDnsAddress{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -1309,7 +1490,13 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				network_extender_address.ip,
 				network_extender.directory_tier,
 				COALESCE(network_extender.canary_channel, ''),
-				network_extender_address.carriers
+				network_extender_address.carriers,
+				network_extender.create_time,
+				(
+					$2 < network_extender.create_time OR
+					revocation.extender_id IS NOT NULL OR
+					0 < network_extender_address.consecutive_probe_failures
+				)
 			FROM network_extender
 			INNER JOIN network_extender_address ON
 				network_extender_address.extender_id = network_extender.extender_id AND
@@ -1319,10 +1506,21 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 				derived_location.node_id = network_extender.extender_id
 			LEFT JOIN location AS derived_country ON
 				derived_country.location_id = derived_location.country_location_id
+			LEFT JOIN (
+				SELECT DISTINCT extender_id
+				FROM network_extender_publish
+				WHERE
+					(published_time IS NULL OR $2 < published_time) AND
+					$2 < create_time AND
+					kind = $3
+			) AS revocation ON
+				revocation.extender_id = network_extender.extender_id
 			WHERE network_extender.active
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			DerivedLocationNodeKindExtender,
+			stableBefore.UTC(),
+			NetworkExtenderPublishKindRevocation,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1338,6 +1536,8 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context) []*NetworkExtende
 					&address.DirectoryTier,
 					&address.CanaryChannel,
 					&carriers,
+					&address.CreateTime,
+					&address.Unstable,
 				))
 				if !ExtenderAddressFirstContact(splitExtenderCarriers(carriers)) {
 					continue

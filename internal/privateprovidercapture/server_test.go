@@ -3,11 +3,13 @@ package privateprovidercapture
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,9 +20,13 @@ func syntheticIdentity() privateheapprofile.Identity {
 	return privateheapprofile.Identity{PID: 42, StartTicks: 12345, BootID: "synthetic-boot.example", Revision: strings.Repeat("a", 40), ExecutableSHA256: strings.Repeat("b", 64), Host: "synthetic-host.example", Block: "synthetic-block"}
 }
 
+// privateTestDir returns a fresh directory to hold a fixture's private socket
+// directory. Neither a long test name nor a caller-controlled TMPDIR may consume
+// sun_path: the qualification harness's 88-byte TMPDIR left no fixture path
+// under it within the 107-byte bound.
 func privateTestDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "pcap-")
+	dir, err := os.MkdirTemp("/tmp", "ur-pc-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,15 +44,38 @@ func privateTestServer(t *testing.T, peer func(*net.UnixConn) bool) *Server {
 	return s
 }
 
-func socketExchange(t *testing.T, s *Server, wire []byte) []byte {
+func dialSocket(t *testing.T, s *Server) *net.UnixConn {
 	t.Helper()
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: s.path, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	return conn
+}
+
+func socketExchange(t *testing.T, s *Server, wire []byte) []byte {
+	t.Helper()
+	return connExchange(t, dialSocket(t, s), wire, false)
+}
+
+// refusableExchange is socketExchange for a peer the server may refuse. The
+// server closes a refused connection without reading from it, so the request
+// write races that close and can fail with EPIPE or ECONNRESET. Either order
+// is the same observable refusal: no response bytes.
+func refusableExchange(t *testing.T, s *Server, wire []byte) []byte {
+	t.Helper()
+	return connExchange(t, dialSocket(t, s), wire, true)
+}
+
+func connExchange(t *testing.T, conn *net.UnixConn, wire []byte, refusable bool) []byte {
+	t.Helper()
+	defer conn.Close()
 	if _, err := conn.Write(wire); err != nil {
+		if refusable && (errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+			return nil
+		}
 		t.Fatal(err)
 	}
 	result, _ := io.ReadAll(io.LimitReader(conn, MaxResponseBytes+1))
@@ -114,13 +143,46 @@ func TestProviderCaptureSocketMalformedRequestsDoNotArm(t *testing.T) {
 func TestProviderCaptureSocketRequiresKernelRootPeer(t *testing.T) {
 	s := privateTestServer(t, privateheapprofile.RootPeer)
 	wire, _ := json.Marshal(Request{Schema: 1, Expected: s.identity, Operation: "arm", CaptureID: strings.Repeat("c", 32)})
-	out := socketExchange(t, s, append(wire, '\n'))
+	out := refusableExchange(t, s, append(wire, '\n'))
 	if os.Geteuid() == 0 {
 		if len(out) == 0 || !s.Recorder.Enabled() {
 			t.Fatal("kernel root peer refused")
 		}
 	} else if len(out) != 0 || s.Recorder.Enabled() {
 		t.Fatal("non-root peer accepted")
+	}
+}
+
+// Pins the order the race detector exposed: the server closes a refused peer
+// before the request is written. The write then fails, the refusal returns no
+// bytes, and nothing is armed.
+func TestProviderCaptureRefusedPeerClosedBeforeWriteArmsNothing(t *testing.T) {
+	s := privateTestServer(t, func(*net.UnixConn) bool { return false })
+	conn := dialSocket(t, s)
+	if n, err := conn.Read(make([]byte, 1)); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("refused peer was not closed before the write: n=%d err=%v", n, err)
+	}
+	wire, _ := json.Marshal(Request{Schema: 1, Expected: s.identity, Operation: "arm", CaptureID: strings.Repeat("c", 32)})
+	if out := connExchange(t, conn, append(wire, '\n'), true); len(out) != 0 || s.Recorder.Enabled() {
+		t.Fatal("refused peer armed or produced data")
+	}
+}
+
+// Long caller temp roots must not consume the fixture socket's pathname budget.
+func TestProviderCaptureFixtureSocketIgnoresLongTempDirectory(t *testing.T) {
+	root, err := os.MkdirTemp("", strings.Repeat("s", len(syscall.RawSockaddrUnix{}.Path)+1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv("TMPDIR", root)
+	s := privateTestServer(t, func(*net.UnixConn) bool { return true })
+	if len(syscall.RawSockaddrUnix{}.Path) <= len(s.path) {
+		t.Fatalf("fixture socket exceeds the native path limit: %d bytes", len(s.path))
 	}
 }
 

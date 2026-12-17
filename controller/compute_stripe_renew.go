@@ -45,7 +45,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
@@ -203,11 +203,17 @@ func (self *ComputeServerStripe) MonthlyCheckout(ctx context.Context, request *s
 			Quantity: stripe.Int64(1),
 		}},
 		PaymentMethodTypes: []*string{stripe.String(computeStripePaymentCard)},
-		SubscriptionData:   &stripe.CheckoutSessionCreateSubscriptionDataParams{Metadata: subscriptionMetadata},
-		Metadata:           metadata,
-		SuccessURL:         stripe.String(config.SuccessUrl),
-		CancelURL:          stripe.String(config.CancelUrl),
-		ExpiresAt:          stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
+		SubscriptionData: &stripe.CheckoutSessionCreateSubscriptionDataParams{
+			// as every subscription the server starts (stripeClassicBillingMode)
+			BillingMode: &stripe.CheckoutSessionCreateSubscriptionDataBillingModeParams{
+				Type: stripeClassicBillingMode().Type,
+			},
+			Metadata: subscriptionMetadata,
+		},
+		Metadata:   metadata,
+		SuccessURL: stripe.String(config.SuccessUrl),
+		CancelURL:  stripe.String(config.CancelUrl),
+		ExpiresAt:  stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
 	}
 	session, err := client.V1CheckoutSessions.Create(ctx, params)
 	if err != nil {
@@ -514,7 +520,7 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 // The PaymentIntent that paid invoiceId: its paid payment's, "" where none is listed yet.
 func (self *ComputeServerStripe) invoiceIntent(ctx context.Context, client *stripe.Client, invoiceId string) (string, error) {
 	params := &stripe.InvoicePaymentListParams{Invoice: stripe.String(invoiceId)}
-	for payment, err := range client.V1InvoicePayments.List(ctx, params) {
+	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
 		if err != nil {
 			return "", fmt.Errorf("compute stripe: the payments of %s: %w", invoiceId, err)
 		}

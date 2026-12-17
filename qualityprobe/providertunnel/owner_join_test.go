@@ -170,7 +170,7 @@ func TestOpenFailureRetainsActualGeneratorAfterDeadline(t *testing.T) {
 			return generator
 		}
 		openErr := errors.New("synthetic tun construction failed")
-		createTun = func(context.Context, *connect.DnsResolverSettings) (*connect.Tun, error) {
+		createTun = func(context.Context, *connect.DnsResolverSettings, providerDohResultCallback) (*connect.Tun, error) {
 			generator.RemoveClientArgs(&connect.MultiClientGeneratorClientArgs{ClientId: childId})
 			<-entered
 			return nil, openErr

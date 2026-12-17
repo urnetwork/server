@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -21,9 +22,11 @@ func accountExpiryTestIdAt(t time.Time) server.Id {
 
 // The hourly account expiry removes the rate limit histories, the reset codes
 // and the name cool-downs that are past every reader, and keeps every row a
-// reader can still count: an attempt inside its 24-hour window or its day of
-// margin, a reset code issued an hour ago, a device add inside the last 30
-// minutes, and a name still cooling down or just released.
+// reader can still count: an account action attempt inside its 24-hour window
+// or its day of margin, an attempt of a budget keyed by an address hash and a
+// sign-up attempt inside their own window only (owner, 2026-12-10), a reset
+// code issued an hour ago, a device add inside the last 30 minutes, and a name
+// still cooling down or just released.
 func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -37,15 +40,18 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 			keep  bool
 		}
 		rows := []row{}
-		insertAttempt := func(at time.Time, keep bool) {
+		insertActionAttempt := func(action string, at time.Time, keep bool) {
 			id := accountExpiryTestIdAt(at)
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `
 					INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-					VALUES ($1, $2, 'test_action', $3)
-				`, id, userId, at))
+					VALUES ($1, $2, $3, $4)
+				`, id, userId, action, at))
 			})
 			rows = append(rows, row{"network_user_action_attempt", id, keep})
+		}
+		insertAttempt := func(at time.Time, keep bool) {
+			insertActionAttempt("test_action", at, keep)
 		}
 		insertCreateAttempt := func(at time.Time, keep bool) {
 			id := accountExpiryTestIdAt(at)
@@ -92,8 +98,17 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 		insertAttempt(ago(72*time.Hour), false)
 		insertAttempt(ago(30*time.Hour), true)
 		insertAttempt(ago(time.Hour), true)
+		// the budgets keyed by an address hash keep their attempts for their
+		// own window: an hour for an extender activation's, a day for a card
+		// purchase start's
+		insertActionAttempt(model.AccountActionExtenderActivateAddressV4, ago(2*time.Hour), false)
+		insertActionAttempt(model.AccountActionExtenderActivateAddressV4, ago(30*time.Minute), true)
+		insertActionAttempt(model.AccountActionStripePurchaseStartAddress, ago(30*time.Hour), false)
+		insertActionAttempt(model.AccountActionStripePurchaseStartAddress, ago(23*time.Hour), true)
+		// a sign-up attempt is kept for its 24-hour window
 		insertCreateAttempt(ago(72*time.Hour), false)
-		insertCreateAttempt(ago(30*time.Hour), true)
+		insertCreateAttempt(ago(30*time.Hour), false)
+		insertCreateAttempt(ago(23*time.Hour), true)
 		insertCreateAttempt(ago(time.Hour), true)
 		insertReset(ago(8*24*time.Hour), false)
 		insertReset(ago(time.Hour), true)
@@ -131,6 +146,62 @@ func TestRemoveExpiredAuthCodesRemovesEndedAccountRows(t *testing.T) {
 			})
 			if exists != r.keep {
 				t.Fatalf("%s row kept=%t after the account expiry, want kept=%t", r.table, exists, r.keep)
+			}
+		}
+	})
+}
+
+// The hourly account expiry clears the address a reset code keeps once the
+// code is past its timeout, used or not, and leaves it on a live code, which a
+// request for the same address is sent again (model auth_code_resend.go). The
+// rows themselves are kept for their retention.
+func TestRemoveExpiredAuthCodesClearsEndedResetCodeAddresses(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		userId := server.NewId()
+		timeout := model.DefaultUserAuthCodeSettings().ResetCodeTimeout
+
+		type reset struct {
+			id   server.Id
+			used bool
+			// the address is kept after the expiry
+			keep bool
+		}
+		resets := []reset{
+			{id: accountExpiryTestIdAt(now.Add(-timeout - time.Minute)), used: false, keep: false},
+			{id: accountExpiryTestIdAt(now.Add(-timeout - time.Minute)), used: true, keep: false},
+			{id: accountExpiryTestIdAt(now.Add(-timeout + time.Minute)), used: false, keep: true},
+		}
+		for _, r := range resets {
+			server.MaintenanceTx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO user_auth_reset (user_auth_reset_id, user_id, reset_time, reset_code, used, user_auth_hash)
+					VALUES ($1, $2, $3, $4, $5, $6)
+				`, r.id, userId, server.ContractIdTime(r.id), r.id.String(), r.used, server.NewId()))
+			})
+		}
+
+		clientSession := session.NewLocalClientSession(ctx, "", nil)
+		defer clientSession.Cancel()
+		if _, err := RemoveExpiredAuthCodes(&RemoveExpiredAuthCodesArgs{}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+
+		for i, r := range resets {
+			var kept, exists bool
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`SELECT COUNT(*) = 1, COALESCE(bool_or(user_auth_hash IS NOT NULL), false) FROM user_auth_reset WHERE user_auth_reset_id = $1`,
+					r.id,
+				).Scan(&exists, &kept))
+			})
+			if !exists {
+				t.Fatalf("reset code %d was removed before its retention", i)
+			}
+			if kept != r.keep {
+				t.Fatalf("reset code %d keeps its address %t after the account expiry, want %t", i, kept, r.keep)
 			}
 		}
 	})

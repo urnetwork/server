@@ -8,9 +8,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A deadline-class Post panic is retained as the primary failure. Its existing
-// conservative connection policy quarantines, rather than reusing, this guard.
-func TestTaskFinalizationBorrowedDeadlineQuarantinesWithoutReplay(t *testing.T) {
+// An acknowledged rollback preserves the borrowed session and caller custody
+// after a deadline-class Post panic. The failed Post must never replay.
+func TestTaskFinalizationBorrowedDeadlineRollsBackWithoutReplay(t *testing.T) {
 	runOnceGenerationEnv(t, func(t testing.TB, ctx context.Context) {
 		worker, guard, owner, ids, _, results := runOnceGenerationClaimResults(t, ctx, false)
 		defer worker.Close()
@@ -18,6 +18,7 @@ func TestTaskFinalizationBorrowedDeadlineQuarantinesWithoutReplay(t *testing.T) 
 		defer owner.Cancel()
 		worker.AddTargets(&finalizationPhaseOwnedTarget{Target: NewTaskTarget(runOnceGenerationWork)})
 		result := results[0]
+		borrowedConn := guard.conn.Conn()
 		name := worker.metricName(result.task.FunctionName)
 		post := taskFinalizationPhaseErrorsTotal.WithLabelValues(name, "transactional_post", "deadline")
 		acquire := taskFinalizationPhaseErrorsTotal.WithLabelValues(name, "ownership_acquire", "deadline")
@@ -29,11 +30,11 @@ func TestTaskFinalizationBorrowedDeadlineQuarantinesWithoutReplay(t *testing.T) 
 		}
 		failure := server.HandleError(func() { worker.finalizeTaskWithGuard(result, guard) })
 		if failure != context.DeadlineExceeded || postCalls != 1 || ctx.Err() != nil ||
-			guard.completionSessionError() == nil || guard.conn.Conn().IsClosed() ||
-			guard.conn.Conn().PgConn().TxStatus() != 'I' ||
+			guard.completionSessionError() != nil || guard.conn.Conn() != borrowedConn ||
+			borrowedConn.IsClosed() || borrowedConn.PgConn().TxStatus() != 'I' ||
 			testutil.ToFloat64(post) != beforePost+1 || testutil.ToFloat64(acquire) != beforeAcquire ||
 			GetTasks(ctx, ids...)[ids[0]] == nil || len(GetFinishedTasks(ctx, ids...)) != 0 {
-			t.Fatal("deadline Post lost its original panic, phase, rollback or required quarantine", failure, guard.completionSessionError())
+			t.Fatal("deadline Post lost its original panic, phase, rollback or healthy session", failure, guard.completionSessionError())
 		}
 		checkExecution := func(wantFree bool) {
 			server.Db(ctx, func(probe server.PgConn) {
@@ -52,13 +53,18 @@ func TestTaskFinalizationBorrowedDeadlineQuarantinesWithoutReplay(t *testing.T) 
 		if err != nil || !owned {
 			t.Fatal("deadline control lost its declared business ownership", err)
 		}
-		refused := server.HandleError(func() {
-			guard.finalizeOwnedTx(ctx, keys, func(server.PgTx) { postCalls++ })
+		session := guard.completionSession
+		reuseCalls := 0
+		reused := server.HandleError(func() {
+			guard.finalizeOwnedTx(ctx, keys, func(server.PgTx) { reuseCalls++ })
 		})
-		if refused != guard.completionSessionError() || postCalls != 1 ||
-			testutil.ToFloat64(post) != beforePost+1 || testutil.ToFloat64(acquire) != beforeAcquire {
-			t.Fatal("quarantined guard replayed a callback or changed the failed finalization's metrics", refused)
+		if reused != nil || guard.completionSessionError() != nil || guard.completionSession != session ||
+			guard.conn.Conn() != borrowedConn || reuseCalls != 1 || postCalls != 1 ||
+			testutil.ToFloat64(post) != beforePost+1 || testutil.ToFloat64(acquire) != beforeAcquire ||
+			GetTasks(ctx, ids...)[ids[0]] == nil || len(GetFinishedTasks(ctx, ids...)) != 0 {
+			t.Fatal("independent reuse changed custody, replayed the Post or altered task state", reused)
 		}
+		checkExecution(false)
 		// The fixture's body already returned and no external Post committed.
 		// Its owner can now complete the ordinary whole-guard cleanup.
 		guard.release()

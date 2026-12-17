@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	// "fmt"
 	"io"
 	"net"
@@ -180,8 +181,11 @@ func (self *apiServer) httpConfiguration() (http.Handler, server.HttpServerOptio
 
 	// warp exposes this port by DNAT, with no nginx in front to set the
 	// forwarding headers the session trusts, so the api is its own ingress
-	// (router/ingress.go)
-	handler := router.NewIngressHandler(router.NewRouter(self.ctx, routes))
+	// (router/ingress.go). Each request is counted by its TLS version first
+	handler := newProxyTlsCountingHandler(
+		proxyTlsListenerApi,
+		router.NewIngressHandler(router.NewRouter(self.ctx, routes)),
+	)
 
 	httpServerOptions := server.HttpServerOptions{
 		ReadTimeout:     15 * time.Second,
@@ -239,6 +243,19 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 		proxyId,
 	)
 	if err != nil {
+		// a proxy gone for good is refused, not a server error: the same
+		// signed proxy id gets the same answer (proxy_gone.go)
+		if proxyDeviceGone(err) {
+			writeProxyGone(w)
+			return
+		}
+		// the proxy's last devices relayed nothing (proxy_device_unused_reopen.go)
+		var unusedReopen *proxyDeviceUnusedReopenRefusal
+		if errors.As(err, &unusedReopen) {
+			w.Header().Set("Retry-After", strconv.Itoa(unusedReopen.retryAfterSeconds()))
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

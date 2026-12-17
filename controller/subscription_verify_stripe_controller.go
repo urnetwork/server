@@ -41,7 +41,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 
@@ -73,7 +73,8 @@ var (
 		_, err := model.GetBalanceCodeIdForPurchaseEventId(clientSession.Ctx, stripeCheckoutPurchaseEventId(sessionId, 0))
 		return err == nil, nil
 	}
-	stripeVerifyFulfillCheckoutFunc = stripeHandleCheckoutSessionCompleted
+	// the checkout.session.completed handler, with what it did
+	stripeVerifyFulfillCheckoutFunc = stripeFulfillCheckoutSession
 	// the billing country of the card the sheet attached, "" when Stripe
 	// cannot say: what setup_intent.succeeded finalizes the tier from
 	stripeVerifyPaymentMethodCountry = stripePaymentMethodCountry
@@ -219,6 +220,9 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	it names no network (no client_reference_id / network_id) -> invalid
 //	it names another network                                  -> wrong_network
 //	checkout open, or complete and not yet paid               -> pending
+//	checkout expired for card cycling, its cool-down running  -> invalid, with error
+//	                                                             too_many_attempts and
+//	                                                             the wait
 //	checkout expired, setup mode                              -> invalid
 //	subscription incomplete, its invoice open or draft        -> pending
 //	subscription incomplete_expired or canceled unpaid,
@@ -227,6 +231,12 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	a trial (payment sheet or checkout) whose card failed its
 //	  CVC check when it was attached                          -> invalid, with error
 //	                                                             incorrect_cvc
+//	a trial whose card its bank declined, or that no
+//	  authorization could judge                               -> invalid, with error
+//	                                                             card_declined
+//	a data pack whose charge gave the money back (refunded in
+//	  full, or a dispute lost)                                -> invalid
+//	a data pack whose charge a dispute holds                  -> pending
 //	paid and this report landed the credit                    -> credited
 //	paid and the credit was there (webhook, reconcile, report)-> already_credited
 //	Stripe api or database failure                            -> error (non-2xx, retry)
@@ -301,8 +311,15 @@ func verifyStripeCheckoutSession(
 		// the customer has not finished the checkout
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	case "complete":
+	case "expired":
+		if refusal := stripeCheckoutClosedRefusal(clientSession.Ctx, sessionId); refusal != nil {
+			// closed for card cycling: the wait is the answer
+			// (subscription_stripe_checkout_cycling.go)
+			return &VerifyStorePurchaseResult{Status: VerifyPurchaseStatusInvalid, Error: refusal}, nil
+		}
+		return NewVerifyStorePurchaseInvalid(), nil
 	default:
-		// expired, or a status this server does not know
+		// a status this server does not know
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
@@ -348,8 +365,17 @@ func verifyStripeCheckoutSession(
 		if created := time.Unix(checkoutSession.Created, 0); checkoutSession.Created <= 0 || settings.CheckoutMaxAge < stripeVerifyNowFunc().Sub(created) {
 			return NewVerifyStorePurchaseInvalid(), nil
 		}
-		if _, err := stripeVerifyFulfillCheckoutFunc(checkoutSession.completedObject(), clientSession); err != nil {
+		fulfilment, err := stripeVerifyFulfillCheckoutFunc(checkoutSession.completedObject(), clientSession)
+		if err != nil {
 			return nil, err
+		}
+		switch fulfilment {
+		case stripeCheckoutFulfilmentRefused:
+			// its charge gave the money back: never fulfilled
+			return NewVerifyStorePurchaseInvalid(), nil
+		case stripeCheckoutFulfilmentWaiting, stripeCheckoutFulfilmentUnpaid:
+			// a dispute holds the money, or the payment has not cleared
+			return verifyStatusResult(VerifyPurchaseStatusPending), nil
 		}
 		return verifyStatusResult(VerifyPurchaseStatusCredited), nil
 
@@ -409,16 +435,17 @@ func verifyStripePaymentSheetInvoice(
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	case "active", "trialing", "past_due", "unpaid", "paused":
 	case "canceled":
+		if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
+			// a sheet refused for its card, and replaced since, or one whose
+			// credit raced the refusal and was ended with the trial
+			return verifyStripeCardRefused(stamp), nil
+		}
 		// a cancel can come with a refund: a report never credits a canceled
 		// subscription, and only says whether its last invoice was credited
 		if invoiceId != "" {
 			if result, done := stripeVerifyLedgerStatus(clientSession, invoiceId, nil); done {
 				return result, nil
 			}
-		}
-		if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) {
-			// a sheet refused for its card, and replaced since
-			return verifyStripeCardRefused(stamp), nil
 		}
 		return NewVerifyStorePurchaseInvalid(), nil
 	default:
@@ -427,6 +454,27 @@ func verifyStripePaymentSheetInvoice(
 	}
 	if invoiceId == "" {
 		return verifyStatusResult(VerifyPurchaseStatusPending), nil
+	}
+
+	if stamp := subscription.Metadata[stripeMetadataCardCheck]; stripeCardCheckRefusedStamp(stamp) &&
+		subscription.Metadata[stripeMetadataPaymentSheet] != stripePaymentSheetPending {
+		// a sheet attached by a pass that raced its card's refusal: the
+		// invoice.paid handler ends a window credited all the same, with the
+		// trial (subscription_stripe_card_check.go), and the refusal is the
+		// answer whatever the ledger holds
+		invoice, found, err := stripeVerifyGet[*stripeVerifyInvoice](
+			clientSession,
+			fmt.Sprintf("%s/v1/invoices/%s", stripeApiBaseUrl, url.PathEscape(invoiceId)),
+		)
+		if err != nil {
+			return nil, err
+		}
+		if found && invoice != nil && invoice.Id == invoiceId && invoice.Status == "paid" && invoice.Total == 0 {
+			if _, err := stripeVerifyCreditInvoiceFunc(invoice.eventObject(), clientSession); err != nil {
+				glog.Infof("[sub]verify stripe invoice %s: the refused trial's credit could not be ended now: %s\n", invoiceId, err)
+			}
+		}
+		return verifyStripeCardRefused(stamp), nil
 	}
 
 	if subscription.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending && subscription.Status == "trialing" {

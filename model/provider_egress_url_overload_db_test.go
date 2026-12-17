@@ -187,6 +187,8 @@ func overloadTestRecordedCount(ctx context.Context, from time.Time, to time.Time
 // before the overload, and the outcomes are still recorded. A late outcome of
 // the bucket is discounted with it, and counted once.
 func TestProviderEgressUrlOverloadKeepsScoresAndPoolsThroughAFleetWideOverload(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		egressTestCountryFloorOff(t)
@@ -289,6 +291,8 @@ func TestProviderEgressUrlOverloadKeepsScoresAndPoolsThroughAFleetWideOverload(t
 // Germany it is its usual third, so the bucket is scored, and the German good
 // providers leave Quality and Speed while the others keep them.
 func TestProviderEgressUrlOverloadScoresAOneCountryOutageAgainstItsProviders(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		egressTestCountryFloorOff(t)

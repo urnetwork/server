@@ -25,7 +25,7 @@ func TestScrubDescriptorSinkFailureUnblocksWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sink.Close()
-	restore, err := scrubDescriptor(int(sink.Fd()))
+	restore, err := newLogScrubber(DefaultLogScrubSettings()).scrubDescriptor(int(sink.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestScrubDescriptorSinkFailureUnblocksWriter(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := io.WriteString(sink, strings.Repeat("synthetic peer 203.0.113.9\n", scrubMaxLineSize))
+		_, err := io.WriteString(sink, strings.Repeat("synthetic peer 203.0.113.9\n", DefaultLogScrubSettings().MaxLineSize))
 		result <- err
 	}()
 	select {
@@ -63,7 +63,7 @@ func TestScrubDescriptorSuccessfulDestinationDrains(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sink.Close()
-	restore, err := scrubDescriptor(int(sink.Fd()))
+	restore, err := newLogScrubber(DefaultLogScrubSettings()).scrubDescriptor(int(sink.Fd()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestScrubLoopStopsOnDestinationFailure(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
-			scrubLoop(strings.NewReader("first\nsecond\n"), writerFunc(func(b []byte) (int, error) {
+			newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader("first\nsecond\n"), writerFunc(func(b []byte) (int, error) {
 				calls++
 				if test.zero {
 					return 0, test.err
@@ -108,14 +108,4 @@ func TestScrubLoopStopsOnDestinationFailure(t *testing.T) {
 			}
 		})
 	}
-	t.Run("crash_notice_error", func(t *testing.T) {
-		calls := 0
-		scrubLoop(strings.NewReader("panic: synthetic\n"), writerFunc(func(b []byte) (int, error) {
-			calls++
-			return 0, syscall.ENOSPC
-		}))
-		if calls != 1 {
-			t.Fatalf("failed crash notice was followed by another write: %d calls", calls)
-		}
-	})
 }

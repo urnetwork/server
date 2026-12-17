@@ -95,21 +95,33 @@ func TestMonitorProcessDrainsBeforeErrorReturn(t *testing.T) {
 	}
 }
 
-// Setup failures retain the existing nonfatal command and exit-code contract.
-func TestMonitorProcessPreservesScrubberSetupFailureBehavior(t *testing.T) {
+// Without the scrubber the monitor refuses to start: the command never runs,
+// so nothing is written unscrubbed, and the process exits 1 with the reason
+// (owner, 2026-12-08: "Refuse to start"). It used to run the command with its
+// output unscrubbed.
+func TestMonitorProcessRefusesToStartWithoutTheScrubber(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		commandErr error
-		exitCode   int
-		stderr     string
 	}{
 		{name: "successful command"},
-		{name: "failed command", commandErr: errors.New("synthetic command failure"), exitCode: 1, stderr: "synthetic command failure\n"},
+		{name: "failed command", commandErr: errors.New("synthetic command failure")},
 	} {
-		got := observeMonitorProcessLifecycle(t, test.commandErr, errors.New("synthetic scrubber setup unavailable"), false)
-		if got.returnedBeforeDrain || got.exitCode != test.exitCode || got.stderrAtDrain != test.stderr ||
-			got.stdoutAtDrain != "synthetic command output" {
-			t.Fatalf("%s: scrubber setup error changed command behavior: %+v", test.name, got)
+		var stderr bytes.Buffer
+		ran := false
+		restored := false
+		exitCode := runMonitorProcess(func() error {
+			ran = true
+			return test.commandErr
+		}, &stderr, func() (func(), error) {
+			return func() { restored = true }, errors.New("synthetic scrubber setup unavailable")
+		})
+		if ran || restored || exitCode != 1 {
+			t.Fatalf("%s: the command ran=%t (restored=%t) and the process exited %d without the scrubber", test.name, ran, restored, exitCode)
+		}
+		want := "[scrub]cannot scrub this process's logs (synthetic scrubber setup unavailable): refusing to start, so that nothing is logged unscrubbed\n"
+		if stderr.String() != want {
+			t.Fatalf("%s: stderr %q, want %q", test.name, stderr.String(), want)
 		}
 	}
 }

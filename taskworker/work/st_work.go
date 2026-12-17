@@ -120,6 +120,10 @@ func StSyncChain(
 		glog.Infof("[st]sync chain state failed: %s\n", err)
 		return &StSyncChainResult{}, nil
 	}
+	// What each epoch step has recorded, for the alerts on a step that is
+	// late, failing or missed (controller/st_publish_step_metrics.go). It cannot
+	// stop the steps below.
+	controller.StPublishStepMetrics(ctx, state)
 
 	if _, err := controller.StSyncChainEvents(ctx, state.HeadBlock); err != nil {
 		glog.Infof("[st]sync chain events failed: %s\n", err)
@@ -152,12 +156,19 @@ func StSyncChain(
 		scheduleStFinalizePoke(clientSession, deploymentKey, stEpoch.Epoch, 0, stBlockRunAt(state, stEpoch.FinalizeBlock))
 	}
 
-	// one automated deposit chain per (current) epoch, until it concludes
-	if !stDepositConcluded(ctx, deploymentKey, state.Epoch) {
+	// one automated deposit chain per (current) epoch, until it concludes; the step
+	// gauges say whether it is late or blocked
+	publishes := model.GetStPublishes(ctx, deploymentKey, state.Epoch)
+	concluded := stDepositConcludedIn(publishes)
+	if !concluded {
 		scheduleStDeposit(clientSession, deploymentKey, state.Epoch)
 	}
+	controller.StEpochStepDepositMetrics(state.Epoch, controller.StEstimateBlockTime(state.HeadBlock, state.HeadBlockTime, state.EpochStartBlock), concluded, publishes, server.NowUtc())
 	// a price published after the epoch's zero-price skip (st_deposit_late_entry_work.go)
 	scheduleStDepositLateEntry(clientSession, deploymentKey, state.Epoch)
+	// the automatic make-up of a pool's lost share (st_makeup_work.go); its own
+	// chain, which cannot stop the steps below
+	scheduleStMakeup(clientSession, deploymentKey)
 
 	// Before the epoch's close and census: the users count is exact only at the
 	// boundary. It cannot stop the steps below.
@@ -165,10 +176,21 @@ func StSyncChain(
 	// Each root's epochs read ahead (st_ledger_v2_usage_work.go); it cannot
 	// stop the steps below.
 	scheduleStLedgerV2PrecomputeSteps(clientSession, deploymentKey, state)
+	// The running epoch's shadow close at B-72h, B-24h and B-4h
+	// (st_ledger_v2_usage_work.go); it cannot stop the steps below.
+	scheduleStLedgerV2ShadowCloseSteps(clientSession, deploymentKey, state)
 	// Capture the flag's quarter-hour sample, and its census right after the
 	// boundary, as the users count. Off unless ctf.yml turns it on; it cannot
 	// stop the steps below.
 	scheduleStCtfDataSteps(clientSession, deploymentKey, state)
+	// The payout holds' record of their networks' extenders, every few
+	// minutes, before the steps that may build a held epoch (owner decision
+	// 56); it cannot stop the steps below.
+	server.HandleError(func() {
+		if err := controller.StLedgerV2KeepPayoutHoldExtenders(ctx); err != nil {
+			glog.Infof("[st]v2 the payout holds' extenders were not recorded: %s\n", err)
+		}
+	})
 	scheduleStLedgerV2Steps(clientSession, deploymentKey, state)
 	// Capture the flag's own chains, off unless st.yml turns them on.
 	scheduleStCtfDriverSteps(clientSession, deploymentKey, state)
@@ -219,7 +241,12 @@ func stDepositConcludes(publish *model.StPublish) bool {
 // stDepositConcluded reports whether the epoch's deposit chain has concluded, and so
 // needs no chain seeded (D-3).
 func stDepositConcluded(ctx context.Context, deploymentKey model.StDeploymentKey, epoch uint64) bool {
-	for _, publish := range model.GetStPublishes(ctx, deploymentKey, epoch) {
+	return stDepositConcludedIn(model.GetStPublishes(ctx, deploymentKey, epoch))
+}
+
+// stDepositConcludedIn is stDepositConcluded over the epoch's rows already read.
+func stDepositConcludedIn(publishes []*model.StPublish) bool {
+	for _, publish := range publishes {
 		if stDepositConcludes(publish) {
 			return true
 		}
@@ -458,6 +485,9 @@ func StDeposit(
 	}
 	if outcome.Status == model.StPublishStatusRefused {
 		glog.Errorf("[st]epoch %d deposit refused for the epoch (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
+	} else if controller.StDepositBlocked(outcome) {
+		// no attempt can change it; the operator must (incident 2026-12-11)
+		glog.Errorf("[st]epoch %d DEMAND DEPOSIT BLOCKED, nothing is sent (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
 	} else if outcome.Retry || outcome.Status == model.StPublishStatusFailed {
 		glog.Infof("[st]epoch %d deposit (attempt %d): %s\n", stDeposit.Epoch, stDeposit.Attempt, outcome)
 	} else if glog.V(1) {

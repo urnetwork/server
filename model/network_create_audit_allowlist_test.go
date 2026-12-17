@@ -6,7 +6,6 @@ package model
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -100,8 +99,7 @@ func TestAuditNetworkCreateDetailsKeepOnlyTheAllowlist(t *testing.T) {
 				"blockchain":     SOL.String(),
 			},
 		},
-		"client_address_hash": hex.EncodeToString(clientAddressHash[:]),
-		"client_port":         float64(4321),
+		// no part of the client's address (owner, 2026-12-10)
 	}
 	if !reflect.DeepEqual(details, want) {
 		t.Errorf("the details are %v, want %v", details, want)

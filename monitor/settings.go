@@ -155,11 +155,15 @@ type PostgreSQLSettings struct {
 	// Zero inherits the existing 30-second statement budget. Negative,
 	// fractional-millisecond or PostgreSQL-unrepresentable values refuse use.
 	StatementTimeout time.Duration
+	// The pg-freeze write heartbeat (SIGNALS.md §2.2b), which writes on its
+	// own direct session to Port with these credentials. Zero fields take
+	// DefaultPgFreezeHeartbeatSettings.
+	FreezeHeartbeat PgFreezeHeartbeatSettings
 }
 
 // Connection and statement defaults have one source for both SQL paths.
 func DefaultPostgreSQLSettings() PostgreSQLSettings {
-	return PostgreSQLSettings{Port: 5432, PgBouncerPort: 6432, StatementTimeout: 30 * time.Second}
+	return PostgreSQLSettings{Port: 5432, PgBouncerPort: 6432, StatementTimeout: 30 * time.Second, FreezeHeartbeat: DefaultPgFreezeHeartbeatSettings()}
 }
 
 // PostgreSQL's integer millisecond GUC must represent the exact owner budget.
@@ -502,19 +506,19 @@ type SignalSettings struct {
 	// route to inventory overlay addresses (SIGNALS.md §1.7). Empty leaves
 	// overlay route attribution explicitly unknown.
 	ObserverOverlay ObserverOverlaySettings
-	// DnsCanary is §12.6's dns canary at this monitor (SIGNALS.md §33.1): monitor.yml's dns_canary block
+	// DnsCanary is §12.6's dns canary at this monitor (SIGNALS.md §34.1): monitor.yml's dns_canary block
 	// beside dns.yml. nil reports the canary configured off.
 	DnsCanary *DnsCanarySettings
-	// SidecarStorage is the sidecar's storage signals (SIGNALS.md §29): monitor.yml's file_clusters and
+	// SidecarStorage is the sidecar's storage signals (SIGNALS.md §30): monitor.yml's file_clusters and
 	// sidecar_dump blocks. nil reports them configured off.
 	SidecarStorage *SidecarStorageSettings
-	// SidecarSlo is the sidecar services' SLO burn and failure signals (SIGNALS.md §30.1, §30.2):
+	// SidecarSlo is the sidecar services' SLO burn and failure signals (SIGNALS.md §31.1, §31.2):
 	// monitor.yml's sidecar_services block. nil reports them configured off.
 	SidecarSlo *SidecarSloSettings
-	// LbSplitProbe is the lb interfaces' SNI split probe (SIGNALS.md §31.1): monitor.yml's lb_split_probe
+	// LbSplitProbe is the lb interfaces' SNI split probe (SIGNALS.md §32.1): monitor.yml's lb_split_probe
 	// block beside services.yml. nil reports it configured off.
 	LbSplitProbe *LbSplitProbeSettings
-	// Compute is DESIGN-COMPUTE §14.7's signal families (SIGNALS.md §32): monitor.yml's compute block. nil
+	// Compute is DESIGN-COMPUTE §14.7's signal families (SIGNALS.md §33): monitor.yml's compute block. nil
 	// reports every family configured off.
 	Compute       *ComputeMonitorSettings
 	disabledHosts []HostSettings
@@ -635,6 +639,7 @@ func (s SignalSettings) withDefaults() SignalSettings {
 	if s.PostgreSQL.StatementTimeout == 0 {
 		s.PostgreSQL.StatementTimeout = DefaultPostgreSQLSettings().StatementTimeout
 	}
+	s.PostgreSQL.FreezeHeartbeat = s.PostgreSQL.FreezeHeartbeat.withDefaults()
 	if s.SourceAttribution.IPv4URL == "" {
 		s.SourceAttribution.IPv4URL = "https://api-v4.bringyour.com/my-ip-info"
 	}
@@ -671,6 +676,9 @@ func (s SignalSettings) Validate() error { return s.withDefaults().validate() }
 
 func (s SignalSettings) validate() error {
 	if _, err := pgStatementTimeoutMillis(s.PostgreSQL.StatementTimeout); err != nil {
+		return err
+	}
+	if err := s.PostgreSQL.FreezeHeartbeat.validate(); err != nil {
 		return err
 	}
 	if s.MigrationCensus == nil {

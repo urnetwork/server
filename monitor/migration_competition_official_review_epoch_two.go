@@ -9,10 +9,10 @@ import (
 )
 
 // No inherited predicate is retired without being owned by this successor.
-var competitionOfficialReviewEpochTwoMigrationContract = func() snMainnetMigrationContract {
+var competitionOfficialReviewEpochTwoMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	previous := server.CompetitionOfficialReviewBodiesSql()
 	bodies := server.CompetitionOfficialReviewEpochTwoBodiesSql()
-	query := competitionSecondRecoveryMigrationContract.query
+	query := competitionSecondRecoveryMigrationContract().query
 	for _, replacement := range []struct{ previous, next string }{
 		{previous: previous.RequestAuthorized, next: bodies.RequestAuthorized},
 		{previous: previous.AuthorizationGuard, next: bodies.AuthorizationGuard},
@@ -32,4 +32,4 @@ var competitionOfficialReviewEpochTwoMigrationContract = func() snMainnetMigrati
 		findings,
 		snMainnetMigrationFunction("competition_official_review_epoch_two_binding(uuid,jsonb,timestamp without time zone)", "boolean", "sql", "s", false, bodies.PrereviewBinding,
 			"round_uuid", "request", "imported_at"))
-}()
+})

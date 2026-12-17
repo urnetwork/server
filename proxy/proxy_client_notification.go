@@ -32,6 +32,9 @@ type ProxyClientsFunction = func(proxyClients []*model.ProxyClient) error
 // reconcile state that must be bounded by the current set (e.g. wg peers).
 type ProxyClientsFullSyncFunction = func(proxyClients []*model.ProxyClient, syncStartTime time.Time)
 
+// Registers an ingress for change deliveries and full snapshots.
+type ProxyClientWatch = func(*proxyClientNotification) func()
+
 type proxyClientNotification struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -61,7 +64,8 @@ type proxyClientNotification struct {
 	initialSyncNotify  chan struct{}
 }
 
-func NewProxyClientNotification(ctx context.Context, settings *ProxySettings) *proxyClientNotification {
+// Starts the change streams after every initial ingress is subscribed.
+func NewProxyClientNotification(ctx context.Context, settings *ProxySettings, watches ...ProxyClientWatch) *proxyClientNotification {
 	return newProxyClientNotificationWithAliasHosts(
 		ctx,
 		settings,
@@ -69,6 +73,7 @@ func NewProxyClientNotification(ctx context.Context, settings *ProxySettings) *p
 		model.GetProxyClientsSince,
 		hostProxyAliasHosts(),
 		model.GetActiveProxyWgClients,
+		watches...,
 	)
 }
 
@@ -79,8 +84,9 @@ func newProxyClientNotification(
 	settings *ProxySettings,
 	subscriptionSource *server.RedisShardSubscriptionSource,
 	getProxyClientsSince func(ctx context.Context, proxyHost string, block string, changeId int64) (map[server.Id]*model.ProxyClient, int64, error),
+	watches ...ProxyClientWatch,
 ) *proxyClientNotification {
-	return newProxyClientNotificationWithAliasHosts(ctx, settings, subscriptionSource, getProxyClientsSince, nil, nil)
+	return newProxyClientNotificationWithAliasHosts(ctx, settings, subscriptionSource, getProxyClientsSince, nil, nil, watches...)
 }
 
 // As newProxyClientNotification, also serving the WireGuard clients of the
@@ -92,6 +98,7 @@ func newProxyClientNotificationWithAliasHosts(
 	getProxyClientsSince func(ctx context.Context, proxyHost string, block string, changeId int64) (map[server.Id]*model.ProxyClient, int64, error),
 	aliasHosts []string,
 	getProxyWgClients func(ctx context.Context, proxyHost string, block string) (map[server.Id]*model.ProxyClient, error),
+	watches ...ProxyClientWatch,
 ) *proxyClientNotification {
 	cancelCtx, cancel := context.WithCancel(ctx)
 	p := &proxyClientNotification{
@@ -105,6 +112,11 @@ func newProxyClientNotificationWithAliasHosts(
 		proxyClientsCallbacks: connect.NewCallbackList[ProxyClientsFunction](),
 		fullSyncCallbacks:     connect.NewCallbackList[ProxyClientsFullSyncFunction](),
 		initialSyncNotify:     make(chan struct{}),
+	}
+	// The first delivery advances a shared cursor. A later subscriber would
+	// miss the profiles that the earlier subscribers have already received.
+	for _, watch := range watches {
+		watch(p)
 	}
 	go server.HandleError(p.run, cancel)
 	return p

@@ -23,9 +23,9 @@ import (
 // tlsClientOfferUnread in each field (Labels).
 type TlsClientOffer struct {
 	// the class of the server name: none for no server name; the class of a
-	// served name (connect, api, lb, forwarded, redirect); unknown for any
-	// other name, one nginx's rule refuses included, which gets the default
-	// server
+	// served name (connect, api, lb, forwarded, redirect); ech for an ECH
+	// public name; unknown for any other name, one nginx's rule refuses
+	// included, which gets the default server
 	NameClass string
 	// what the client offered to resume with: psk, a TLS 1.3 pre_shared_key,
 	// so a ticket it holds; psk_modes, TLS 1.3 PSK modes without a PSK, so a
@@ -56,6 +56,10 @@ func (self TlsClientOffer) Labels() (nameClass string, resumption string, versio
 
 // The NameClass of a ClientHello that presents no server name.
 const tlsClientOfferNameNone = "none"
+
+// The NameClass of a ClientHello that presents an ECH public name: a client
+// whose config the front could not open, or a probe (ech.go).
+const tlsClientOfferNameEch = "ech"
 
 // The Resumption values.
 const (

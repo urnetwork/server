@@ -42,7 +42,7 @@ func newStClientKeyProjectionNamespaceFixture(t testing.TB, currentPresent bool)
 			server.Raise(err)
 			server.RaisePgResult(tx.Exec(t.Context(), `INSERT INTO st_client_key_history (client_id, domain_hash, generation, registration_hash, registration, evidence_hash, evidence) VALUES ($1, $2, 1, $3, $4, $5, $6)`, input.ClientID, domainHash[:], registrationHash[:], registrationBytes, evidenceHash, evidenceBytes))
 			server.RaisePgResult(tx.Exec(t.Context(), `INSERT INTO st_client_key_head (client_id, domain_hash, network_id, generation, retired, is_current) VALUES ($1, $2, $3, 1, false, $4)`, input.ClientID, domainHash[:], networkId, index == 1))
-			records = append(records, StClientKeyHistoryRecord{Registration: registration, RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: evidenceBytes})
+			records = append(records, StClientKeyHistoryRecord{Registration: startifact.ClientKeyRegistrationOfV1(registration), RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: evidenceBytes})
 		}
 	})
 	return old, current, records

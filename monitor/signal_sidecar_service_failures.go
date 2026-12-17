@@ -1,6 +1,6 @@
 package monitor
 
-// Signal sidecar-service-failures implements SIGNALS.md §30.2 (OPS-M3-02; §19.8's warn on each service's and
+// Signal sidecar-service-failures implements SIGNALS.md §31.2 (OPS-M3-02; §19.8's warn on each service's and
 // the push sender's failures, D-OPS-8, D-OPS-9). Each minute one Mimir query reads, for each service
 // monitor.yml's sidecar_services block lists, its requests and 5xx answers over the last 5 minutes from
 // urnetwork_<svc>_http_requests_total, summed over every route and block:
@@ -10,7 +10,7 @@ package monitor
 //     push sender, the edges, dns and certs, until their owners publish theirs), reads
 //     sidecar-service-failure-unobservable, which holds its warn open.
 //
-// Its settings are §30's, SidecarSloSettings.
+// Its settings are §31's, SidecarSloSettings.
 
 import (
 	"context"
@@ -20,17 +20,17 @@ import (
 	"time"
 )
 
-// SIGNALS.md §30.2's signal.
+// SIGNALS.md §31.2's signal.
 func NewSidecarServiceFailuresSignal() Signal {
 	return &signalAdapter{
-		number: "30.2", key: "sidecar-service-failures", name: "Sidecar service failures",
+		number: "31.2", key: "sidecar-service-failures", name: "Sidecar service failures",
 		probe: sidecarServiceFailuresProbe{},
 	}
 }
 
 const sidecarServiceFailuresProbeId = "sidecar/service-failures"
 
-// SIGNALS.md §30.2's classes.
+// SIGNALS.md §31.2's classes.
 const (
 	sidecarServiceFailureClass             = "sidecar-service-failure"
 	sidecarServiceFailureClassUnobservable = "sidecar-service-failure-unobservable"
@@ -120,7 +120,7 @@ func sidecarServiceFailureFindings(settings *SidecarSloSettings, services []stri
 		return finding{
 			probeId: sidecarServiceFailuresProbeId, tier: tierWarn, class: sidecarServiceFailureClassUnobservable, target: service,
 			sustain: 1, unobservable: true, symptom: symptom, observed: observed,
-			playbook: "SIGNALS.md §30.2",
+			playbook: "SIGNALS.md §31.2",
 		}
 	}
 	findings := []finding{}
@@ -154,8 +154,8 @@ func sidecarServiceFailureFindings(settings *SidecarSloSettings, services []stri
 				baseline:  "Under 1% of a service's requests answered 5xx in any 5 minutes.",
 				verify:    "The 5xx share falls under 1% for two runs.",
 				observed:  "requests_" + sidecarStorageRange(settings.FailureWindow) + "=" + strconv.FormatFloat(requests, 'f', 0, 64) + " failures=" + strconv.FormatFloat(failures, 'f', 0, 64),
-				action:    "Read the service's logs and its blocks' readiness; a failure that burns its SLO budget pages through §30.1.",
-				playbook:  "SIGNALS.md §30.2; §19.8 (DESIGN.md)",
+				action:    "Read the service's logs and its blocks' readiness; a failure that burns its SLO budget pages through §31.1.",
+				playbook:  "SIGNALS.md §31.2; §19.8 (DESIGN.md)",
 			})
 		} else {
 			findings = append(findings, healthyFinding(sidecarServiceFailuresProbeId, tierWarn, sidecarServiceFailureClass, service))

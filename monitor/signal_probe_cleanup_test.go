@@ -293,11 +293,12 @@ func TestProbeCleanupQueryMatureActiveOnlyExactAggregate(t *testing.T) {
 				CREATE TEMP TABLE prober_identity (singleton boolean, network_id text, client_id text) ON COMMIT DROP;
 				CREATE TEMP TABLE network_client (
 					client_id text, network_id text, source_client_id text,
-					active boolean, create_time timestamp, deactivate_time timestamp
+					active boolean, create_time timestamp, deactivate_time timestamp,
+					has_connected boolean
 				) ON COMMIT DROP;
 				CREATE TEMP TABLE network_client_connection (client_id text, connected boolean) ON COMMIT DROP;
 				INSERT INTO pg_temp.prober_identity VALUES (true, 'synthetic-network', 'synthetic-parent');
-				INSERT INTO pg_temp.network_client VALUES
+				INSERT INTO pg_temp.network_client (client_id, network_id, source_client_id, active, create_time, deactivate_time) VALUES
 					('inactive-no-time', 'synthetic-network', 'synthetic-parent', false, statement_timestamp() AT TIME ZONE 'UTC' - interval '1 hour', NULL),
 					('inactive-with-time', 'synthetic-network', 'synthetic-parent', false, statement_timestamp() AT TIME ZONE 'UTC' - interval '2 hours', statement_timestamp() AT TIME ZONE 'UTC'),
 					('active-connected', 'synthetic-network', 'synthetic-parent', true, statement_timestamp() AT TIME ZONE 'UTC' - interval '20 minutes', NULL),
@@ -308,6 +309,9 @@ func TestProbeCleanupQueryMatureActiveOnlyExactAggregate(t *testing.T) {
 					('outside-six-hours', 'synthetic-network', 'synthetic-parent', true, statement_timestamp() AT TIME ZONE 'UTC' - interval '7 hours', NULL),
 					('other-parent', 'synthetic-network', 'other-parent', true, statement_timestamp() AT TIME ZONE 'UTC' - interval '1 hour', NULL),
 					('other-network', 'other-network', 'synthetic-parent', true, statement_timestamp() AT TIME ZONE 'UTC' - interval '1 hour', NULL);
+				-- connected once, and its closed connection left no row
+				INSERT INTO pg_temp.network_client VALUES
+					('active-has-connected', 'synthetic-network', 'synthetic-parent', true, statement_timestamp() AT TIME ZONE 'UTC' - interval '25 minutes', NULL, true);
 				INSERT INTO pg_temp.network_client_connection VALUES
 					('active-connected', true),
 					('active-ever-connected', false),
@@ -326,7 +330,7 @@ func TestProbeCleanupQueryMatureActiveOnlyExactAggregate(t *testing.T) {
 					dest[i] = &values[i]
 				}
 				server.Raise(rows.Scan(dest...))
-				want := []string{"1", "7", "5", "2", "1", "2", "1", "2", "2700", "1", "1"}
+				want := []string{"1", "8", "6", "2", "1", "3", "1", "2", "2700", "1", "2"}
 				for i := range want {
 					if values[i] != want[i] {
 						t.Errorf("field %d = %s, want %s", i, values[i], want[i])

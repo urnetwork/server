@@ -258,7 +258,10 @@ counts the packet rather than blocking a production receive callback.
 The scheduler currently applies these operations:
 
 1. reject or silently drop an oversized packet;
-2. enforce packet and byte queue bounds;
+2. enforce packet and byte queue bounds on the serialization backlog, the
+   packets waiting for or under token-bucket serialization. A packet whose
+   serialization has completed is on the wire: it crosses the unbounded
+   propagation delay line and no longer holds queue space;
 3. apply a live blackhole or the selected seeded loss model;
 4. calculate token-bucket serialization and burst allowance;
 5. add base delay, processing delay, and bounded uniform jitter while
@@ -926,16 +929,17 @@ and receives an `invalid_reason`; it must not support a route-throughput claim.
 This 10% rule identifies obvious simulator ceilings but is weaker than the
 original aspirational two-times headroom target.
 
-### Optional separated shaped-link gates (schema 15)
+### Optional separated shaped-link gates (schema 17)
 
 `CONNECT_PERFVAR_GATE_PROTOCOL=shaped-link-v1` is an explicit instrument
-change. It retains the schema-14 calibration flag, `invalid_reason`, filtered
+change. It retains the schema-16 calibration flag, `invalid_reason`, filtered
 legacy aggregate, all workload bytes, and every attempted run. The new
 `invalid_kind: "headroom-limited"` means only that a correct tunnel came within
 10% of direct goodput. Queue refusal, corruption, missing ownership, missing
 samples, failed setup, and failed payloads cannot receive that classification.
-Historical schema-14 invalid runs remain invalid; changing a label on an old
-record cannot create a schema-15 observation.
+Historical invalid runs remain invalid; changing a label on an old record
+cannot create a shaped-link observation. Shaped-link records were schema 15
+under link model version 1 and are schema 17 under version 2.
 
 Every opted-in measurement process runs an independent fixed open-loop fixture
 before and after its complete matrix. It submits exactly 8,192 packets in
@@ -988,7 +992,7 @@ qualified nested-run counts plus every exclusion reason. Other qualified
 metrics can expose regressions. `PARTIAL_METRIC_COVERAGE` preserves their
 statistics, but cannot issue a passing full-PERF receipt or promote a baseline.
 Even a statistically improved latency result does not promote unqualified
-throughput. Schema 14 remains the default until the new instrument's frozen
+throughput. Schema 16 remains the default until the new instrument's frozen
 A/A study and baseline are recorded in `tests/PERFVAR-MEASUREMENTS.md`.
 
 Unqualified metrics remain in the predeclared Holm family, equivalent to
@@ -1162,7 +1166,7 @@ this cohort did not promote a baseline.
 
 ## Result format
 
-Schema version 14 emits one compact JSON record per run and one aggregate JSON
+Schema version 16 emits one compact JSON record per run and one aggregate JSON
 record per scenario. Every line begins with `[perfvar]` so records can be
 extracted from `go test -v` output.
 
@@ -1187,6 +1191,17 @@ drop packet/byte counts. Both observations expose availability and endpoint
 generation changes; unrelated endpoint lifetimes are never subtracted. These
 fields are diagnostics and do not change gates or boundary readiness. The new
 instrument schema requires a fresh A/A study under `RUN-MAIN.md`.
+
+Schema 16 adopts link model version 2, which bounds each directional queue by
+its serialization backlog alone; schemas 14 and 15 used version 1, which also
+charged packets in the propagation delay line against the queue. The opt-in
+shaped-link record moves from schema 15 to 17 with it. The combined profile
+hash and the diagnostic TCP and DoH recovery identities also include the link
+model version, so results from the two models never share a schema or a
+compatibility key; trace seeds are unchanged. Link snapshots keep `queued_*`
+as link ownership, which includes the delay line, and add `buffered_*`
+serialization-backlog occupancy with lifetime and interval maxima. The first
+schema-16 results require a fresh A/A study.
 
 A run record includes:
 
