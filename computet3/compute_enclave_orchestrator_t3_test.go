@@ -283,12 +283,21 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 		var running *computeservice.EnclaveRecord
 		for _, to := range []protocol.EnclaveState{
 			protocol.EnclaveState_ENCLAVE_STATE_ATTESTING, protocol.EnclaveState_ENCLAVE_STATE_PROVISIONED,
-			protocol.EnclaveState_ENCLAVE_STATE_JOINING, protocol.EnclaveState_ENCLAVE_STATE_RUNNING,
+			protocol.EnclaveState_ENCLAVE_STATE_JOINING,
 		} {
 			running, err = fixture.orchestrator.Transition(t3.ctx, ref, to)
 			if err != nil || running == nil || running.State != to {
 				t3.t.Fatalf("transition to %v: %+v, %v", to, running, err)
 			}
+		}
+		running, err = fixture.orchestrator.Ready(t3.ctx, &computeservice.ComputeCaller{
+			NetworkId: fixture.networkId, SidecarId: request.SidecarId, MemberId: fixture.memberId, Consented: true,
+		}, computeservice.EnclaveReadinessReport{
+			Ref: ref, Role: request.Role, BootstrapSha256: created.BootstrapSha256,
+			Health: sidecar.EnclaveReadiness{HarnessServing: true, CardsTakenOver: true}, HostKeyVerified: true,
+		})
+		if err != nil || running == nil || running.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+			t3.t.Fatalf("readiness: %+v, %v", running, err)
 		}
 		window, err := fixture.store.ReadRunWindow(t3.ctx, ref)
 		if err != nil || window.RunningFrom.IsZero() || !window.RunningUntil.IsZero() ||
