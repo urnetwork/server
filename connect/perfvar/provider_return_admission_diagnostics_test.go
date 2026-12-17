@@ -131,7 +131,7 @@ func (e *providerReturnSourceFailureError) Unwrap() error { return e.cause }
 
 // Called only at the existing failed measured UDP provider-return boundary.
 // Validated return counts and the separate Pack prefix are never token-correlated.
-// The existing schema14 failure_reason string carries the receipt, not a new
+// The existing schema16 failure_reason string carries the receipt, not a new
 // record or schema field. No callback, successful run, or admission is changed.
 func (path *fullTunPath) providerReturnSourceFailure(ctx context.Context, boundary providerReturnFlowBoundary,
 	boundaryOK bool, targetPackets int64, targetBytes clientconnect.ByteCount, failedBefore int64) error {
@@ -374,7 +374,7 @@ func TestProviderReturnAdmissionReceiptConcurrentSnapshot(t *testing.T) {
 	wg.Wait()
 }
 
-func TestProviderReturnAdmissionReceiptSchema14AndOldRecords(t *testing.T) {
+func TestProviderReturnAdmissionReceiptSchema16AndOldRecords(t *testing.T) {
 	path := &fullTunPath{}
 	current := path.providerReturnSourceFailure(context.Background(), providerReturnFlowBoundary{}, false, 1, 64, 0).Error()
 	old := "provider return source did not complete flow: failures=22"
@@ -391,7 +391,7 @@ func TestProviderReturnAdmissionReceiptSchema14AndOldRecords(t *testing.T) {
 		if err = json.Unmarshal(data, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		if decoded.SchemaVersion != 14 || decoded.Correct || decoded.FailureReason != reason {
+		if decoded.SchemaVersion != 16 || decoded.Correct || decoded.FailureReason != reason {
 			t.Fatal("diagnostics changed record schema/correctness")
 		}
 		var fields map[string]json.RawMessage

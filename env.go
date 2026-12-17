@@ -1198,11 +1198,17 @@ func getAll[T any](obj map[string]any, objPath []string, out *[]T) {
 
 // Search every directory component and descending version under the same
 // scoped filesystem access contract, retaining original failure precedence.
+//
+// Its trace lines are V(2): a tls listener resolves a certificate for each new
+// server name a client sends, so at the default level they were most of the
+// proxy's log, and the paths they name hold the client's server name.
 func (self resolverFilesystem) versionLookup(root string, path []string) (returnPaths []string, returnErr error) {
 	// try root/<path[0]>/<versioned path[1:]>
 	// try root/<version>/<path[0]>/<versioned path[1:]>
 
-	glog.Infof("[env]try %s, %s\n", root, path)
+	if glog.V(2) {
+		glog.Infof("[env]try %s, %s\n", root, path)
+	}
 
 	if len(path) == 0 {
 		returnErr = fmt.Errorf("%w: empty resource path", ErrResourceUnavailable)
@@ -1273,7 +1279,9 @@ func (self resolverFilesystem) versionLookup(root string, path []string) (return
 	for i := len(versions) - 1; 0 <= i; i -= 1 {
 		observation := versionRoots[versions[i]]
 		versionedRoot := filepath.Join(root, observation.name)
-		glog.Infof("[env]test %s, %s\n", versionedRoot, path)
+		if glog.V(2) {
+			glog.Infof("[env]test %s, %s\n", versionedRoot, path)
+		}
 		if observation.err != nil {
 			recordError(observation.err)
 			continue

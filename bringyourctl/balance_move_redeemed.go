@@ -159,7 +159,7 @@ func redeemedBalanceMoveText(plan *model.RedeemedBalanceMovePlan, commit bool) s
 		fmt.Fprintf(b, "  on network %s; %d codes name it\n", *plan.BalanceNetworkId, plan.CodeCount)
 	}
 	if plan.BalanceFound {
-		fmt.Fprintf(b, "  use: %d escrows, %d debit journal rows\n", plan.EscrowCount, plan.DebitJournalCount)
+		fmt.Fprintf(b, "  use: %d unsettled escrows, %d debit journal rows\n", plan.EscrowCount, plan.DebitJournalCount)
 	}
 	if network := plan.ToNetwork; network != nil {
 		fmt.Fprintf(b, "to network %s %s\n", network.NetworkId, network.NetworkName)

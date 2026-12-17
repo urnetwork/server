@@ -59,6 +59,13 @@ type clientScoreCursor struct {
 	// Omitted partitioned pages retained without reading their payloads.
 	// Staleness activates them once within the existing row allowance.
 	modernRecoveryPages []clientScorePage
+	// the rows taken that the request's exit class refused
+	// (FindProviders2Args.ExitClass), of every phase and of the modern phase,
+	// which count toward no union allowance (allowanceReadCount); and whether
+	// the last take was in the modern phase
+	exitClassRefusedCount       int
+	modernExitClassRefusedCount int
+	lastTakeModern              bool
 }
 
 // Facet priority is unchanged. Within a facet, shuffle once for the whole
@@ -154,10 +161,43 @@ func (self *clientScoreCursor) take(additionalRows int) []clientScorePage {
 		self.nextPage++
 	}
 	self.readCount += rows
-	if start < self.modernPageCount {
+	self.lastTakeModern = start < self.modernPageCount
+	if self.lastTakeModern {
 		self.modernReadCount += rows
 	}
 	return self.pages[start:self.nextPage]
+}
+
+// Counts the rows of the last take that the request's exit class refused
+// (dropFindProviders2ExitClassRefusals), in the take's phase.
+func (self *clientScoreCursor) noteExitClassRefused(rows int) {
+	if self == nil || rows <= 0 {
+		return
+	}
+	self.exitClassRefusedCount += rows
+	if self.lastTakeModern {
+		self.modernExitClassRefusedCount += rows
+	}
+}
+
+// The rows a union read counts against its row allowance
+// (findProviders2RefillLoadCount): the rows it took, of the phase it is in for
+// a partitioned traversal, less those the request's exit class refused. The
+// residential lock admits a few rows in a hundred of a location's Online union,
+// so a residential-locked request whose allowance counted the rows the lock
+// refuses read about 2,500 rows of a draw of 128 and stopped, and offered
+// none of the location's residential members in the pages it never read
+// (2026-12-13). Counting only the rows the lock admits, it reads on until it
+// has its count or has read the location's union, each page once. The bound
+// is then the published union of the request's targets.
+func (self *clientScoreCursor) allowanceReadCount(modernFirst bool, modernPhase bool) int {
+	if !modernFirst {
+		return self.readCount - self.exitClassRefusedCount
+	}
+	if modernPhase {
+		return self.modernReadCount - self.modernExitClassRefusedCount
+	}
+	return (self.readCount - self.modernReadCount) - (self.exitClassRefusedCount - self.modernExitClassRefusedCount)
 }
 
 func (self *clientScoreCursor) read(ctx context.Context, additionalRows int) (scores map[server.Id]*ClientScore, returnErr error) {

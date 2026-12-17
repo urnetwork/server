@@ -20,6 +20,10 @@ import (
 // for an hour.
 const retryDelayCapFactor = 3
 
+// The stage of a URL load not measured because its last attempt failed while
+// the probing process itself stalled (Options.LocalStall).
+const FailureStageLocalStall = "local_stall"
+
 // Turns one draw of a unit-mean exponential (rand.ExpFloat64) into
 // a retry spacing with the given mean, capped at retryDelayCapFactor times it.
 //
@@ -181,9 +185,11 @@ func bound(ctx context.Context, signal context.Context) (context.Context, func()
 // last attempt is one of those (or local registration failed before any client
 // existed), the load is not measured -- neither a pass nor
 // a failure -- because its tunnel could not be re-created within its attempts.
+// So is a URL load whose last attempt failed while the probing process itself
+// stalled (Options.LocalStall): its timers timed the prober, not the provider.
 // A pass stands whenever it happened, and so does a TLS-authentication
 // failure: that is an identity that did not authenticate, which a dying tunnel
-// does not produce.
+// or a stalled prober does not produce.
 //
 // A TLS-authentication failure ends the chain at once. A forged certificate is
 // not a flake that a later attempt can wash out: it is a hard integrity
@@ -200,6 +206,26 @@ func (self *run) load(ctx context.Context, d Destination) CheckResult {
 	result := CheckResult{Name: d.Name, Class: d.Class}
 	lastFailure := ""
 	tunnelGone := false
+	// The last attempt failed across a stall of the probing process itself
+	// (Options.LocalStall): its phase timers timed the prober's wait.
+	localStall := false
+	// A failure that came back whatever the prober's timing stands through a
+	// stall: an address the policy refused, a judged response or redirect,
+	// a request or target the policy could not build. A TLS authentication
+	// failure ends the chain before this is asked. A failed IPv6 leg is
+	// judged by its own stage; a silent HTTP/3 leg heard nothing back in
+	// time, which a stall makes.
+	standsThroughStall := func(result CheckResult) bool {
+		stage := result.FailureStage
+		if stage == FailureStageIpv6 && result.Ipv6 != nil {
+			stage = result.Ipv6.FailureStage
+		}
+		switch stage {
+		case "policy", "request_build", "redirect_policy", "redirect_limit", "redirect_location", "response_content":
+			return true
+		}
+		return false
+	}
 attempts:
 	for attempt := 1; attempt <= self.loadAttempts; attempt++ {
 		if 1 < attempt {
@@ -258,6 +284,9 @@ attempts:
 			continue
 		}
 		attemptCtx, stop := bound(ctx, signal)
+		// the span the attempt's own phase timers ran in, which a stall of
+		// the probing process eats into
+		fetchStart := self.opts.now()
 		if self.opts.UrlProbe {
 			// Every leg -- each family the provider advertises and the URL
 			// serves, over TCP and, for h3, UDP -- rides the same slot, the
@@ -267,6 +296,7 @@ attempts:
 		} else {
 			result = fetchWithExitPolicy(attemptCtx, client, d, self.requestTimeout(client), self.profile, self.opts.now, self.opts.exitAddressAllowed)
 		}
+		fetchEnd := self.opts.now()
 		if 0 < result.StatusCode {
 			self.established(client)
 		}
@@ -279,6 +309,7 @@ attempts:
 				self.livenessFound()
 			}
 			tunnelGone = false
+			localStall = false
 			if !result.Ok {
 				lastFailure = result.Err
 			}
@@ -293,6 +324,12 @@ attempts:
 			(result.FailureStage == "response_content" || result.FailureStage == "response_performance") {
 			tunnelGone = false
 		}
+		// A provider cannot make the prober's own timers late. A URL attempt
+		// that failed while the probing process ran nothing for long enough
+		// timed the prober's wait, a response's slowness included, so it is
+		// not measured unless what failed it stands through a stall.
+		localStall = self.opts.UrlProbe && self.opts.LocalStall != nil &&
+			!standsThroughStall(result) && self.opts.LocalStall(fetchStart, fetchEnd)
 		// An HTTP/3 leg fails its load only when it heard nothing back
 		// (joinUrlProbeH3), and an IPv6 leg only with a measured failure
 		// (joinUrlProbeIpv6); either while the path disappears is the path's,
@@ -308,7 +345,14 @@ attempts:
 		lastFailure = result.Err
 	}
 	result.LastFailure = lastFailure
-	result.NotMeasured = tunnelGone && !result.Ok
+	// A stalled load names the stall, unless an earlier local proof already
+	// named why it was not measured, or a later leg's stage must stay to
+	// describe the legs its evidence carries (url_evidence.go).
+	if localStall && !result.Ok && !result.NotMeasured &&
+		result.FailureStage != FailureStageH3 && result.FailureStage != FailureStageIpv6 {
+		result.FailureStage = FailureStageLocalStall
+	}
+	result.NotMeasured = (tunnelGone || localStall) && !result.Ok
 	return result
 }
 

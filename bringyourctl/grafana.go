@@ -5,6 +5,8 @@ package main
 // Slack webhook from vault monitor.yml alerts.slack_webhook_url, the webhook
 // the monitor's notifier posts to, and the optional Watchdog heartbeat,
 // alerts.watchdog_heartbeat_url. Both are credentials: no command prints them.
+// The optional alerts.settlement_page_email, the addresses settlement and
+// validator pages also email, is private: no command prints it either.
 
 import (
 	"context"
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/docopt/docopt-go"
@@ -145,6 +148,24 @@ func grafanaReconcileAlerting(ctx context.Context, out io.Writer, grafanaUrl str
 		fmt.Fprintf(out, "The %s alert goes only to %s, the external heartbeat, about every 5 minutes; no other alert does.\n", grafana.WatchdogAlertName, grafana.WatchdogAlertContactName)
 	} else {
 		fmt.Fprintf(out, "Watchdog heartbeat left as it is: vault monitor.yml alerts.watchdog_heartbeat_url is empty.\n")
+	}
+	if result.SettlementPageConfigured {
+		fmt.Fprintf(out, "Pages of %s and of %s go to %s, Slack with a channel mention, repeated every hour while they fire.\n", grafana.SettlementPageAlertServices, grafana.ValidatorPageAlertServices, grafana.SettlementPageAlertContactName)
+		if result.SettlementPageEmailConfigured {
+			fmt.Fprintf(out, "They also email the %d address(es) of vault monitor.yml alerts.settlement_page_email, through the same contact point and hourly repeat.\n", result.SettlementPageEmailAddresses)
+			switch result.EmailTransport {
+			case grafana.EmailTransportEnabled:
+				fmt.Fprintf(out, "Grafana's email transport ([smtp]) is enabled.\n")
+			case grafana.EmailTransportDisabled:
+				fmt.Fprintf(out, "WARNING: Grafana's email transport ([smtp]) is disabled, so Grafana cannot send the settlement page email until the grafana service enables [smtp]. Slack still pages.\n")
+			default:
+				fmt.Fprintf(out, "WARNING: Grafana's email transport ([smtp]) could not be read. Without it Grafana cannot send the settlement page email. Slack still pages.\n")
+			}
+		} else {
+			fmt.Fprintf(out, "Settlement page email skipped: vault monitor.yml alerts.settlement_page_email is empty, so settlement pages reach Slack only (an email integration written earlier is left as it is).\n")
+		}
+	} else if strings.TrimSpace(settings.SettlementPageEmail) != "" {
+		fmt.Fprintf(out, "Settlement page email not written: it goes beside the settlement page Slack integration, which needs vault monitor.yml alerts.slack_webhook_url.\n")
 	}
 	if result.SlackConfigured {
 		fmt.Fprintf(out, "Unrouted alerts go to Slack: default receiver %s (was %s)\n", result.DefaultReceiver, result.PreviousDefaultReceiver)

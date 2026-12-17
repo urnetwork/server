@@ -244,6 +244,7 @@ func testEnvRedisPools() []*safeRedisClient {
 // socket). The same calls in a local process without an attestation are
 // refused, so the check can tell the two apart.
 func TestProductionPoolsKeepDefaultDialAndLookup(t *testing.T) {
+	testEnvGuardlessRefusalForTest(t, false)
 	t.Setenv("WARP_ENV", "main")
 	t.Setenv(testEnvAttestedAddrsEnvName, testEnvFixtureAttestation)
 	setTestEnvVariable(t, "WARP_SERVICE", "", true)

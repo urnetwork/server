@@ -1,6 +1,6 @@
 package monitor
 
-// The sidecar's storage signals, SIGNALS.md §29 (EVSB-M3-01): §19.6's file clusters, §11.13's write budget and
+// The sidecar's storage signals, SIGNALS.md §30 (EVSB-M3-01): §19.6's file clusters, §11.13's write budget and
 // D-OPS-18's sidecar dump, as §19.8 pages and warns on them (D-OPS-9, owner decision 143). What they share:
 //
 //   - monitor.yml's file_clusters and sidecar_dump blocks (config.go). Without its block a signal reports
@@ -77,7 +77,7 @@ const (
 	fileClusterExhaustionDaysMetricName  = "urnetwork_filecluster_exhaustion_days"
 )
 
-// Where the cohort signal publishes §19.8's urnetwork_filecluster_exhaustion_days (SIGNALS.md §29.7): a gauge set
+// Where the cohort signal publishes §19.8's urnetwork_filecluster_exhaustion_days (SIGNALS.md §30.7): a gauge set
 // that also meets this publishes them. Implementations are safe for concurrent use.
 type FileClusterExhaustionGauges interface {
 	// Sets the cluster's days until resource is exhausted at its 30-day slope, +Inf while it does not grow, or
@@ -161,7 +161,7 @@ type SidecarStorageSettings struct {
 	// The newest verified off-site generation older than this warns: 26 h.
 	DumpOffsiteMaxAge time.Duration
 
-	// §19.9's cohorts row (SIGNALS.md §29.7): a cluster's exhaustion is the first date its own growth reaches 80%
+	// §19.9's cohorts row (SIGNALS.md §30.7): a cluster's exhaustion is the first date its own growth reaches 80%
 	// raw, 70% inodes or a 0.75 DWPD 7-day mean on its busiest drive, and its cohort limit, where evs answers 507
 	// CLUSTER_FULL, is 80% raw or 70% inodes. Shares of capacity, and DWPD.
 	CohortRawLimit   float64
@@ -184,7 +184,7 @@ type SidecarStorageSettings struct {
 	NextClusterLeadTime time.Duration
 	HddTriggerLeadTime  time.Duration
 
-	// §19.8's format-2 rows (SIGNALS.md §29.8). The versionless sweep's `deleted` share of its DELETEs past this, 1%,
+	// §19.8's format-2 rows (SIGNALS.md §30.8). The versionless sweep's `deleted` share of its DELETEs past this, 1%,
 	// over SweepShareWindow, a day, warns.
 	SweepDeletedShareWarn float64
 	SweepShareWindow      time.Duration

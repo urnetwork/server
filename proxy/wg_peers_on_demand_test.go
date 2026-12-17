@@ -152,6 +152,8 @@ func TestProxyWgHostedSessionWithoutPeerPreRegistration(t *testing.T) {
 		fmt.Printf("[progress]start TestProxyWgHostedSessionWithoutPeerPreRegistration\n")
 		h := setupProxyTargetTest(t)
 		defer h.close(t)
+		// WireGuard is a Pro feature
+		h.givePro(t)
 
 		if count := h.wg.wgProxy.ClientCount(); count != 1 {
 			t.Fatalf("ClientCount = %d, want the harness client", count)

@@ -20,6 +20,9 @@ func TestConnectionRefusalTaskworkerExemplar(t *testing.T) {
 	}{
 		{"ipv4", "taskworker", line, "[extenderprobe]diagnostic exemplar ipv=4 class=dial_refused"},
 		{"ipv6 flattened error", "taskworker", strings.NewReplacer("ipv=4", "ipv=6", "class=dial_refused", "class=dial_error", "dial: connect", "quoted connect").Replace(line), "[extenderprobe]diagnostic exemplar ipv=6 class=dial_error"},
+		{"hashed extender", "taskworker", strings.Replace(line, "extender=11111111-1111-1111-1111-111111111111", "extender=h:0123456789ab", 1), "[extenderprobe]diagnostic exemplar ipv=4 class=dial_refused"},
+		{"extender without a key", "taskworker", strings.Replace(line, "extender=11111111-1111-1111-1111-111111111111", "extender=[id]", 1), "[extenderprobe]diagnostic exemplar ipv=4 class=dial_refused"},
+		{"short extender token", "taskworker", strings.Replace(line, "extender=11111111-1111-1111-1111-111111111111", "extender=h:0123456789", 1), ""},
 		{"wrong selected stream", "proxy", line, ""},
 		{"wrong outer service", "taskworker", strings.Replace(line, "[taskworker]", "[proxy]", 1), ""},
 		{"wrong severity", "taskworker", strings.Replace(line, "[I]", "[E]", 1), ""},

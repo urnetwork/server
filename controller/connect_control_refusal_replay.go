@@ -22,6 +22,11 @@ package controller
 // is terminal and was refused to a top-level source, for a pack without a
 // sender role, also counts toward the client's stuck provider run
 // (connect_control_stuck_provider.go), after the answer is made.
+//
+// A frame repeating a route refused for its payer's balance is answered the
+// same way, from a proof of the payer's grants made before the state query
+// (connect_control_balance_refusal.go). The proofs run only once every frame
+// of the pack has a recorded refusal of either kind.
 
 import (
 	"context"
@@ -39,11 +44,11 @@ import (
 
 var connectControlRefusalReplayCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_connect_control_refusal_replays_total",
-	Help: "Connect control requests answered from route refusals recorded for the credential's own client, after its signature, claims and session checks and without its client state query, by the refusals' cause (mixed when its frames differ).",
+	Help: "Connect control requests answered from route refusals recorded for the credential's own client, after its signature, claims and session checks and without its client state query, by the refusals' cause (mixed when its frames differ; insufficient_balance from a proof of the payer's grants made before the query).",
 }, []string{"cause"})
 
 func init() {
-	for _, cause := range []string{"inactive_destination", "missing_companion_origin", "mixed"} {
+	for _, cause := range []string{"inactive_destination", "missing_companion_origin", "insufficient_balance", "mixed"} {
 		connectControlRefusalReplayCounter.WithLabelValues(cause)
 	}
 	prometheus.MustRegister(connectControlRefusalReplayCounter)
@@ -66,19 +71,26 @@ type ConnectControlRefusals struct {
 	clientId           server.Id
 	frames             []*protocol.Frame
 	routeKeyRejections map[connectControlRefusalKey]model.ContractRouteRejection
-	cause              string
+	// the refusal a proof of the payer's grants made for each direct
+	// non-companion frame repeating a route refused for its payer's balance,
+	// by destination
+	destinationBalanceRefusals map[server.Id]error
+	cause                      string
 	// every frame's refusal is terminal and was refused to a top-level source,
 	// and no frame carries a sender role: the retry of a provider sdk that
 	// cannot retire the route (connect_control_stuck_provider.go)
 	stuckProviderRetry bool
 }
 
-// Decides from the owner's recorded refusals alone whether every frame of the
-// pack is a CreateContract that clientId was already refused for. Performs no
-// database, Redis or network work and records nothing.
+// Decides from the owner's recorded refusals whether every frame of the pack
+// is a CreateContract that clientId was already refused for. A route refusal
+// is decided from the record alone. A route refused for its payer's balance is
+// decided by a proof of the payer's grants, which reads them, only once every
+// frame has a record of either kind (prepareContractBalanceRefusal); no other
+// database, Redis or network work is done, and nothing is recorded.
 func PrepareConnectControlRefusals(ctx context.Context, clientId server.Id, connectControl *ConnectControlArgs) (*ConnectControlRefusals, bool) {
 	notifications := model.GetContractOriginNotifications(ctx)
-	if notifications == nil || connectControl == nil || clientId == ControlId {
+	if connectControl == nil || clientId == ControlId {
 		return nil, false
 	}
 	// a plain decode: the frames must not borrow a pooled buffer
@@ -91,11 +103,23 @@ func PrepareConnectControlRefusals(ctx context.Context, clientId server.Id, conn
 		return nil, false
 	}
 	refusals := &ConnectControlRefusals{
-		clientId:           clientId,
-		frames:             pack.Frames,
-		routeKeyRejections: map[connectControlRefusalKey]model.ContractRouteRejection{},
-		stuckProviderRetry: true,
+		clientId:                   clientId,
+		frames:                     pack.Frames,
+		routeKeyRejections:         map[connectControlRefusalKey]model.ContractRouteRejection{},
+		destinationBalanceRefusals: map[server.Id]error{},
+		stuckProviderRetry:         true,
 	}
+	addCause := func(cause string) {
+		switch refusals.cause {
+		case "", cause:
+			refusals.cause = cause
+		default:
+			refusals.cause = "mixed"
+		}
+	}
+	// the frames repeating a route refused for its payer's balance, proven
+	// once every frame has a record
+	balanceCreateContracts := map[server.Id]*protocol.CreateContract{}
 	for _, frame := range pack.Frames {
 		message, err := connect.FromFrame(frame)
 		if err != nil {
@@ -109,9 +133,22 @@ func PrepareConnectControlRefusals(ctx context.Context, clientId server.Id, conn
 		if err != nil || destinationId == ControlId {
 			return nil, false
 		}
-		rejection, ok := notifications.RouteRejection(clientId, destinationId, createContract.Companion)
+		var rejection model.ContractRouteRejection
+		if notifications != nil {
+			rejection, ok = notifications.RouteRejection(clientId, destinationId, createContract.Companion)
+		} else {
+			ok = false
+		}
 		if !ok {
-			return nil, false
+			// one proof per destination, for one request size
+			if _, repeated := balanceCreateContracts[destinationId]; repeated ||
+				!contractBalanceRefusalCandidate(clientId, destinationId, createContract) {
+				return nil, false
+			}
+			balanceCreateContracts[destinationId] = createContract
+			refusals.stuckProviderRetry = false
+			addCause("insufficient_balance")
+			continue
 		}
 		refusals.routeKeyRejections[connectControlRefusalKey{destinationId: destinationId, companion: createContract.Companion}] = rejection
 		if !rejection.Terminal() ||
@@ -123,12 +160,14 @@ func PrepareConnectControlRefusals(ctx context.Context, clientId server.Id, conn
 		if rejection.Cause == model.ContractRouteMissingOrigin {
 			cause = "missing_companion_origin"
 		}
-		switch refusals.cause {
-		case "", cause:
-			refusals.cause = cause
-		default:
-			refusals.cause = "mixed"
+		addCause(cause)
+	}
+	for destinationId, createContract := range balanceCreateContracts {
+		refusal := prepareContractBalanceRefusal(ctx, clientId, destinationId, createContract)
+		if refusal == nil {
+			return nil, false
 		}
+		refusals.destinationBalanceRefusals[destinationId] = refusal
 	}
 	return refusals, true
 }
@@ -139,6 +178,15 @@ func (self *ConnectControlRefusals) rejection(clientId server.Id, destinationId 
 	}
 	rejection, ok := self.routeKeyRejections[connectControlRefusalKey{destinationId: destinationId, companion: companion}]
 	return rejection, ok
+}
+
+// The refusal prepared for a frame repeating a route refused for its payer's
+// balance; nil when none was.
+func (self *ConnectControlRefusals) balanceRefusal(clientId server.Id, destinationId server.Id, companion bool) error {
+	if clientId != self.clientId || companion {
+		return nil
+	}
+	return self.destinationBalanceRefusals[destinationId]
 }
 
 func connectControlRefusalsFromContext(ctx context.Context) *ConnectControlRefusals {

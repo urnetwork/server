@@ -12,10 +12,10 @@ import (
 
 	"github.com/urnetwork/glog"
 
-	"github.com/stripe/stripe-go/v82"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
-	stripeprice "github.com/stripe/stripe-go/v82/price"
-	stripesub "github.com/stripe/stripe-go/v82/subscription"
+	"github.com/stripe/stripe-go/v85"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
+	stripeprice "github.com/stripe/stripe-go/v85/price"
+	stripesub "github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -517,6 +517,10 @@ func TeamCheckout(
 		params.LineItems = append(params.LineItems, lineItem)
 	}
 	params.SubscriptionData = &stripe.CheckoutSessionSubscriptionDataParams{
+		// as every subscription the server starts (stripeClassicBillingMode)
+		BillingMode: &stripe.CheckoutSessionSubscriptionDataBillingModeParams{
+			Type: stripeClassicBillingMode().Type,
+		},
 		BillingCycleAnchor: stripe.Int64(anchorTime.Unix()),
 		Metadata: map[string]string{
 			stripeMetadataNetworkId: networkId.String(),
@@ -578,9 +582,24 @@ func stripeNetworkCheckoutSessions(ctx context.Context, client stripecheckout.Cl
 	return nil, previousId, sessions.Err()
 }
 
+// The ui mode a checkout session was made in, as the routes name it
+// (StripeUiModeHosted, StripeUiModeEmbedded). Stripe's API since stripe-go v85
+// names them hosted_page and embedded_page, and a session made under the API
+// before, hosted and embedded; a hosted session may leave it unset. Any other
+// mode is none of the routes'.
+func stripeCheckoutSessionUiMode(checkoutSession *stripe.CheckoutSession) string {
+	switch checkoutSession.UIMode {
+	case stripe.CheckoutSessionUIModeHostedPage, "hosted", "":
+		return StripeUiModeHosted
+	case stripe.CheckoutSessionUIModeEmbeddedPage, "embedded":
+		return StripeUiModeEmbedded
+	}
+	return string(checkoutSession.UIMode)
+}
+
 // Returns an existing session only through its own UI, with its original redirect behavior.
 func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, checkoutSession *stripe.CheckoutSession, uiMode string, redirectNever bool) (*TeamCheckoutResult, error) {
-	if checkoutSession.Status == stripe.CheckoutSessionStatusOpen && stripeTeamMarked(checkoutSession.Metadata) && string(checkoutSession.UIMode) == uiMode &&
+	if checkoutSession.Status == stripe.CheckoutSessionStatusOpen && stripeTeamMarked(checkoutSession.Metadata) && stripeCheckoutSessionUiMode(checkoutSession) == uiMode &&
 		(uiMode == StripeUiModeHosted && checkoutSession.URL == "" || uiMode == StripeUiModeEmbedded && checkoutSession.ClientSecret == "") {
 		params := &stripe.CheckoutSessionParams{}
 		params.Context = ctx
@@ -594,7 +613,7 @@ func teamCheckoutFromSession(ctx context.Context, client stripecheckout.Client, 
 		return teamCheckoutRefusal(PurchaseErrorCodeAlreadySubscribed, teamCheckoutAlreadySubscribedMessage)
 	}
 	if checkoutSession.Status != stripe.CheckoutSessionStatusOpen || !stripeTeamMarked(checkoutSession.Metadata) ||
-		string(checkoutSession.UIMode) != uiMode || (checkoutSession.RedirectOnCompletion == stripe.CheckoutSessionRedirectOnCompletionNever) != redirectNever {
+		stripeCheckoutSessionUiMode(checkoutSession) != uiMode || (checkoutSession.RedirectOnCompletion == stripe.CheckoutSessionRedirectOnCompletionNever) != redirectNever {
 		return teamCheckoutRefusal(PurchaseErrorCodeCheckoutUnavailable, "A subscription checkout is already open. Complete it or wait for it to expire.")
 	}
 	result := &TeamCheckoutResult{

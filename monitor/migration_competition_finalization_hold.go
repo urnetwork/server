@@ -10,7 +10,7 @@ import (
 
 // New tables and operative guards are independently checked, not inferred from
 // schema head, names, an active hold, or a cooperative current application.
-var competitionFinalizationHoldArtifactQuery = func() string {
+var competitionFinalizationHoldArtifactQuery = migrationCatalogValue(func() string {
 	scope, hold, policy, roundScope, seal, decision, round := server.CompetitionFinalizationHoldBodiesSql()
 	predicates := []string{
 		migrationFp2Table("competition_finalization_hold"),
@@ -56,8 +56,10 @@ var competitionFinalizationHoldArtifactQuery = func() string {
 		snMainnetMigrationTrigger("competition_round", "competition_00_finalization_round", "competition_finalization_round_guard", 23),
 	}
 	return "(" + strings.Join(predicates, " AND ") + ")"
-}()
+})
 
 // Append-only migration positioning leaves all published artifact bytes intact.
-var competitionFinalizationHoldMigrationContract = migrationCurrentSuffix(server.CompetitionFinalizationHoldMigrationVersion(),
-	"prospective finalization hold and stale-snapshot writer fence", competitionFinalizationHoldArtifactQuery)
+var competitionFinalizationHoldMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.CompetitionFinalizationHoldMigrationVersion(),
+		"prospective finalization hold and stale-snapshot writer fence", competitionFinalizationHoldArtifactQuery())
+})

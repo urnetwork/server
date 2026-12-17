@@ -140,7 +140,7 @@ func connectTestDnsEdgeOptions(t testing.TB, settings *dnsservice.DnsSettings, f
 	return &connectDnsEdgeOptions{
 		enabled:       true,
 		dns:           settings,
-		whoDisTlds:    DefaultConnectHandlerSettings().ListenDnsTlds,
+		whoDisTlds:    h3DnsListenerTlds(DefaultConnectHandlerSettings()),
 		dataDirectory: t.TempDir(),
 		apiUrl:        "https://dns.example",
 		host:          "a-edge-1",

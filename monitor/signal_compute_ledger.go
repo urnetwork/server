@@ -1,6 +1,6 @@
 package monitor
 
-// Signal compute-ledger implements SIGNALS.md §32.1 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §9.7, §9.13): the compute
+// Signal compute-ledger implements SIGNALS.md §33.1 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §9.7, §9.13): the compute
 // ledger's pages from compute_settle's, compute_op_recover's, compute_rollup_day's and compute_direct_settle's
 // metrics, each a minute from Mimir while monitor.yml's compute block enables the ledger (compute_signals.go):
 //
@@ -16,7 +16,7 @@ import (
 	"strconv"
 )
 
-// SIGNALS.md §32.1's signal.
+// SIGNALS.md §33.1's signal.
 func NewComputeLedgerSignal() Signal {
 	return newComputeFamilySignal(computeLedgerFamily())
 }
@@ -24,7 +24,7 @@ func NewComputeLedgerSignal() Signal {
 // The ledger's family.
 func computeLedgerFamily() *computeFamily {
 	return &computeFamily{
-		family: computeFamilyLedger, number: "32.1", key: "compute-ledger", name: "Compute ledger",
+		family: computeFamilyLedger, number: "33.1", key: "compute-ledger", name: "Compute ledger",
 		probeId: "compute/ledger", liveness: computeMetricSettlementLag, unobservableClass: "compute-ledger-unobservable",
 		rules: []*computeRule{
 			{

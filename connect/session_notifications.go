@@ -148,16 +148,29 @@ func (self *keyEventSubscriber) resyncSessionRechecks() []func() {
 	}
 	return rechecks
 }
+
+// The group re-reads the revision once per corrective period of the key-event
+// delivery (KeyEventDeliverySettings.CorrectivePollInterval, 5 minutes) after
+// its last read, the bound every other key-event listener has on a lost event.
+// A change kicks the read at once through the network's eid event, and a
+// registration and every resync (resubscribe and the subscriber's own
+// corrective poll) kick every group, so the period only bounds a lost event.
+// It was a fixed 60 s ticker, which made about 5k revision reads a second over
+// the fleet that found nothing new (CPUOPT20 connect 4).
 func (self *keyEventSubscriber) runSessionNotifications(networkId server.Id, group *sessionNotificationGroup) {
 	var last time.Time
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
+	correctiveTimeout := defaultKeyEventCorrectivePollInterval
+	if self.settings != nil && 0 < self.settings.CorrectivePollInterval {
+		correctiveTimeout = self.settings.CorrectivePollInterval
+	}
+	correctiveTimer := time.NewTimer(correctiveTimeout)
+	defer correctiveTimer.Stop()
 	for {
 		select {
 		case <-group.ctx.Done():
 			return
 		case <-group.kick:
-		case <-ticker.C:
+		case <-correctiveTimer.C:
 			// The corrective pass refreshes hints only. Each lease rechecks
 			// on its own timer at most a minute apart, and session events and
 			// resubscribe resyncs still recheck at once; rechecking every
@@ -190,6 +203,8 @@ func (self *keyEventSubscriber) runSessionNotifications(networkId server.Id, gro
 			}
 			return false
 		}()
+		// the next corrective pass is a full period after this one
+		correctiveTimer.Reset(correctiveTimeout)
 		if !hinted {
 			continue
 		}

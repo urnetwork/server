@@ -248,8 +248,19 @@ func SelectedProviderUrlProbePolicyVersion() int {
 
 // ProviderEgressLocationMaxAge bounds how long a probed egress location is
 // trusted. Past this, the location is ignored and the caller falls back to the
-// mmdb lookup on the observed control ip.
+// mmdb lookup on the observed control ip, and the hourly egress sweep deletes
+// the row (owner 2026-12-12: probed egresses 7 days).
 const ProviderEgressLocationMaxAge = 7 * 24 * time.Hour
+
+// ProviderEgressKeyRetention is how long a probe's keyed egress, its class and
+// its carrier stay on the provider's row (owner 2026-12-12): as long as their
+// readers trust them, a unique exit's key (UniqueExitSettings.EgressKeyMaxAge),
+// the residential lock's class (ResidentialExitSettings.ClassMaxAge) and the
+// carrier filter's facts (ProviderCarrierSettings.MaxAge), each 24 hours. A
+// provider is probed about every four hours (ProviderEgressProbeRefreshAge), so
+// one still probed never loses them; the hourly egress sweep clears them from a
+// row whose probes stopped (ClearExpiredProviderEgressKeys).
+const ProviderEgressKeyRetention = 24 * time.Hour
 
 // Accepted full-quality evidence is refreshed halfway to its eight-hour
 // expiry. Location evidence has its own independent lifetime.
@@ -1214,6 +1225,54 @@ func RemoveExpiredProviderEgressLocations(ctx context.Context, minObservedAt tim
 			minObservedAt.UTC(),
 		))
 	})
+}
+
+// The rows whose keyed egress, class or carrier were observed before $1, at
+// most $2 of them, cleared to the columns' empty values: no key, a stable count
+// of zero, unclassified, no carrier. A row a probe holds is left for the next
+// run, and one a probe rewrote meanwhile is no longer old.
+const clearExpiredProviderEgressKeysSql = `
+	UPDATE provider_egress_location
+	SET
+		egress_key = NULL,
+		egress_key_alt = NULL,
+		egress_key_observed_at = NULL,
+		egress_key_stable_count = 0,
+		egress_class = DEFAULT,
+		egress_class_epoch = DEFAULT,
+		egress_class_observed_at = NULL,
+		egress_asn = DEFAULT,
+		egress_asn_org = DEFAULT,
+		egress_mobile = DEFAULT
+	WHERE
+		client_id IN (
+			SELECT client_id
+			FROM provider_egress_location
+			WHERE egress_key_observed_at < $1 OR egress_class_observed_at < $1
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED
+		) AND
+		(egress_key_observed_at < $1 OR egress_class_observed_at < $1)
+`
+
+// The rows one transaction of ClearExpiredProviderEgressKeys clears.
+const clearExpiredProviderEgressKeysBatchSize = 5000
+
+// ClearExpiredProviderEgressKeys clears the keyed egress, the class and the
+// carrier observed before minObservedAt from every provider's row, in bounded
+// batches: the hourly egress sweep's, at ProviderEgressKeyRetention. The
+// address behind a key was never stored. Returns how many rows it cleared.
+func ClearExpiredProviderEgressKeys(ctx context.Context, minObservedAt time.Time) (clearedCount int64) {
+	for {
+		var batchCount int64
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			batchCount = server.RaisePgResult(tx.Exec(ctx, clearExpiredProviderEgressKeysSql, minObservedAt.UTC(), clearExpiredProviderEgressKeysBatchSize)).RowsAffected()
+		}, server.TxReadCommitted)
+		clearedCount += batchCount
+		if batchCount < clearExpiredProviderEgressKeysBatchSize || ctx.Err() != nil {
+			return
+		}
+	}
 }
 
 // RemoveExpiredProviderEgressProbeAttempts drops attempts older than

@@ -53,9 +53,19 @@ var microsoftJwkValidator = sync.OnceValue(func() *JwkValidator {
 	return NewMicrosoftJwkValidator(context.Background())
 })
 
-var microsoftSsoClientIds = sync.OnceValue(func() []string {
+// Read on every sign-in, not once per process: Microsoft can be configured
+// after the api started (the vault ships separately), and a first read that
+// found no microsoft.yml must not refuse every Microsoft sign-in until a
+// restart. The vault resolver caches an unchanged file, so a read is a lookup.
+func microsoftSsoClientIds() []string {
 	return ssoAllowedClientIds("microsoft.yml")
-})
+}
+
+// Whether microsoft.yml names an audience, so a Microsoft identity token can
+// sign in (or a test set one with Testing_SetSsoClientIds).
+func MicrosoftSsoConfigured() bool {
+	return 0 < len(ssoClientIds(microsoftSsoClientIds))
+}
 
 func ParseMicrosoftJwt(jwtSigned string) (*MicrosoftJwt, error) {
 	return parseMicrosoftJwtWithKeys(jwtSigned, ssoJwkKeys(microsoftJwkValidator), ssoClientIds(microsoftSsoClientIds))

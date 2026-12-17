@@ -28,6 +28,8 @@ var SsoRedirectUrl = sync.OnceValue(func() string {
 type AuthWalletChallengeArgs struct {
 	WalletAddress *string `json:"wallet_address,omitempty"`
 	Blockchain    *string `json:"blockchain,omitempty"`
+	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
+	Operator *string `json:"operator,omitempty"`
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -44,6 +46,7 @@ func AuthWalletChallenge(
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
+		Operator:      args.Operator,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
@@ -206,9 +209,10 @@ func authVerifySendResult(
 
 type authVerifyCreateCodeFunction func(model.AuthVerifyCreateCodeArgs, *session.ClientSession) (*model.AuthVerifyCreateCodeResult, error)
 
-// Creates a verification code and sends it. A rate-limit refusal and a send
-// failure come back in the result `Error`, never dropped: the caller must not
-// tell the user a code was sent. Other errors are returned as errors.
+// Sends a verification code: the address's live code again, or a new one
+// (model.AuthVerifyCreateCode). A rate-limit refusal and a send failure come
+// back in the result `Error`, never dropped: the caller must not tell the user
+// a code was sent. Other errors are returned as errors.
 func authVerifySend(
 	verifySend AuthVerifySendArgs,
 	clientSession *session.ClientSession,
@@ -243,6 +247,12 @@ func authVerifySend(
 				},
 			}, nil
 		}
+		if blockedError := emailDomainBlockedVerifySendError(err); blockedError != nil {
+			return &AuthVerifySendResult{
+				UserAuth: *userAuth,
+				Error:    blockedError,
+			}, nil
+		}
 		return nil, err
 	}
 
@@ -268,9 +278,10 @@ func authVerifySend(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per
@@ -289,19 +300,39 @@ func authVerifySend(
 }
 
 // The error status /auth/verify-send answered before `result_errors`: 429 with
-// a Retry-After for a rate limit (unchanged), and 502 for a failed send, which
-// older clients show as a failed send instead of a 200 that claimed one.
+// a Retry-After for a rate limit (unchanged), a country's included, and 502 for
+// a failed send, which older clients show as a failed send instead of a 200
+// that claimed one.
 func legacyAuthVerifySendError(sendError *AuthVerifySendError) error {
 	switch sendError.Code {
-	case model.AuthVerifySendErrorCodeRateLimited:
+	case model.AuthVerifySendErrorCodeRateLimited, model.AuthVerifySendErrorCodeSmsCountryRateLimited:
 		return &verifySendStatusError{
 			message:           fmt.Sprintf("429 %s", sendError.Message),
 			retryAfterSeconds: sendError.RetryAfterSeconds,
+		}
+	case model.AuthVerifySendErrorCodeEmailDomainBlocked:
+		// a refusal of the address, not a failed send: retrying cannot help
+		return &verifySendStatusError{
+			message: fmt.Sprintf("400 %s", sendError.Message),
 		}
 	default:
 		return &verifySendStatusError{
 			message: fmt.Sprintf("502 %s", sendError.Message),
 		}
+	}
+}
+
+// The refusal of a code to an address at a blocked domain
+// (model/email_domain_block.go) as the code's send error, or nil for any other
+// error.
+func emailDomainBlockedVerifySendError(err error) *AuthVerifySendError {
+	var blocked *model.EmailDomainBlockedError
+	if !errors.As(err, &blocked) {
+		return nil
+	}
+	return &AuthVerifySendError{
+		Code:    model.AuthVerifySendErrorCodeEmailDomainBlocked,
+		Message: blocked.Message,
 	}
 }
 
@@ -366,10 +397,11 @@ const passwordResetSendFailedMessage = "The password reset code could not be sen
 
 type authPasswordResetCreateCodeFunction func(model.AuthPasswordResetCreateCodeArgs, *session.ClientSession) (*model.AuthPasswordResetCreateCodeResult, error)
 
-// Creates a password reset code and sends it. A rate-limit refusal and a send
-// failure come back in the result `Error` with the verify send codes, never
-// dropped: the caller must not tell the user a code was sent. Other errors are
-// returned as errors.
+// Sends a password reset code: the address's live code again, or a new one
+// (model.AuthPasswordResetCreateCode). A rate-limit refusal and a send failure
+// come back in the result `Error` with the verify send codes, never dropped:
+// the caller must not tell the user a code was sent. Other errors are returned
+// as errors.
 func authPasswordReset(
 	reset AuthPasswordResetArgs,
 	clientSession *session.ClientSession,
@@ -397,6 +429,12 @@ func authPasswordReset(
 				},
 			}, nil
 		}
+		if blockedError := emailDomainBlockedVerifySendError(err); blockedError != nil {
+			return &AuthPasswordResetResult{
+				UserAuth: *userAuth,
+				Error:    blockedError,
+			}, nil
+		}
 		return nil, err
 	}
 
@@ -422,9 +460,10 @@ func authPasswordReset(
 	)
 	if err != nil {
 		// a text the send caps refused (aws_sms_send_cap.go) is a rate limit
-		// with its wait, as the code budgets answer
-		if capError := smsSendCapVerifySendError(err); capError != nil {
-			result.Error = capError
+		// with its wait, as the code budgets answer; a text to a blocked
+		// country (aws_sms_blocked_country.go) asks for another sign-in method
+		if refusalError := smsSendRefusalVerifySendError(err); refusalError != nil {
+			result.Error = refusalError
 			return result, nil
 		}
 		// the sender counts the failure and reports it at most once per

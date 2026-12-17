@@ -2,6 +2,7 @@ package controller
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,24 +24,29 @@ type solanaFakePaymentLookups struct {
 	intents []*model.SolanaPaymentIntent
 }
 
-func (self *solanaFakePaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
+// as model.SearchOpenPaymentIntentsInConn: the open intents references name,
+// none created after createdBy, at most model.SolanaReferenceSearchLimit
+func (self *solanaFakePaymentLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	results := []*model.PaymentIntentSearchResult{}
 	for _, intent := range self.intents {
-		if intent.TxSignature != nil {
+		if intent.TxSignature != nil || !slices.Contains(references, intent.PaymentReference) {
 			continue
 		}
-		for _, reference := range references {
-			if intent.PaymentReference == reference {
-				networkId := intent.NetworkId
-				return &model.PaymentIntentSearchResult{
-					NetworkId:         &networkId,
-					PaymentReference:  intent.PaymentReference,
-					ExpectedAmountUsd: intent.ExpectedAmountUsd,
-					SubscriptionPlan:  intent.SubscriptionPlan,
-				}, nil
-			}
+		if createdBy != nil && intent.CreatedAt.After(*createdBy) {
+			continue
+		}
+		networkId := intent.NetworkId
+		results = append(results, &model.PaymentIntentSearchResult{
+			NetworkId:         &networkId,
+			PaymentReference:  intent.PaymentReference,
+			ExpectedAmountUsd: intent.ExpectedAmountUsd,
+			SubscriptionPlan:  intent.SubscriptionPlan,
+		})
+		if len(results) == model.SolanaReferenceSearchLimit {
+			break
 		}
 	}
-	return nil, nil
+	return results, nil
 }
 
 func (self *solanaFakePaymentLookups) isPaymentCompleted(signature string) bool {
@@ -57,6 +63,22 @@ func (self *solanaFakePaymentLookups) intentsByAmountMicro(amountMicro int64, mi
 	for _, intent := range self.intents {
 		if int64(math.Round(intent.ExpectedAmountUsd*1e6)) == amountMicro &&
 			intent.ExpiresAt != nil && minExpiresAt.Before(*intent.ExpiresAt) {
+			intents = append(intents, intent)
+		}
+	}
+	return intents, nil
+}
+
+// as model.ListSolanaPaymentIntentsQuotingPriceMicroInConn: a quote of the
+// price plus a sub-cent suffix, made by sentAt + skew, expiring at or after
+// sentAt
+func (self *solanaFakePaymentLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	intents := []*model.SolanaPaymentIntent{}
+	for _, intent := range self.intents {
+		quoteMicro := int64(math.Round(intent.ExpectedAmountUsd * 1e6))
+		if priceMicro < quoteMicro && quoteMicro <= priceMicro+model.SolanaUniqueAmountMaxSuffixMicro &&
+			intent.ExpiresAt != nil && !intent.ExpiresAt.Before(sentAt) &&
+			!intent.CreatedAt.After(sentAt.Add(solanaMemolessClockSkew)) {
 			intents = append(intents, intent)
 		}
 	}
@@ -132,6 +154,59 @@ func TestSolanaMemolessExactAmountIsCredited(t *testing.T) {
 	connect.AssertEqual(t, decision.tokenAmountUsd, 40.004317)
 }
 
+// A memo-less payment of a quote's unique amount sent after the quote expired,
+// while the amount is still held for it, is the quote's and is credited, an
+// hour late or 29 days late; one sent after the hold ended names it no more.
+// Root cause: the match took the quote's expiry as the end of its window, so a
+// late payment the amount still identified was recorded no_intent, credited by
+// nothing.
+func TestSolanaMemolessLatePaymentInsideTheHoldIsCredited(t *testing.T) {
+	networkId := server.NewId()
+	intent := solanaMemolessIntent("memoless-late", networkId, 40.004317)
+	expiresAt := *intent.ExpiresAt
+	for _, sentAt := range []time.Time{
+		expiresAt.Add(time.Second),
+		expiresAt.Add(61 * time.Minute),
+		expiresAt.Add(29 * 24 * time.Hour),
+	} {
+		transfer := &solanaMemolessTransfer{
+			amountMicro:     40_004_317,
+			tokenAmountUsd:  40.004317,
+			transactionTime: sentAt,
+		}
+		matched, note := solanaMatchMemolessIntent(transfer, []*model.SolanaPaymentIntent{intent})
+		if matched == nil {
+			t.Fatalf("a payment sent at %s, inside the amount's hold, was not matched: %s", sentAt.Format(time.RFC3339), note)
+		}
+		connect.AssertEqual(t, matched.PaymentReference, "memoless-late")
+
+		lookups := &solanaFakePaymentLookups{intents: []*model.SolanaPaymentIntent{intent}}
+		// the webhook's decision of a payment without a memo, and the amount
+		// leg's of an exchange's withdrawal with its own memo past the grace
+		for _, decision := range []*solanaPaymentDecision{
+			solanaDecidePayment(solanaMemolessPayment("sig-memoless-late", solanaReceiverAddresses[0], 40.004317, sentAt), lookups),
+			solanaDecidePaymentPastMemoGrace(solanaExchangeMemoPayment("sig-exchange-late", 40.004317, sentAt), lookups),
+		} {
+			if decision.action != solanaPaymentActionCredit {
+				t.Fatalf("a payment sent at %s, inside the amount's hold, was not credited: action=%d", sentAt.Format(time.RFC3339), decision.action)
+			}
+			connect.AssertEqual(t, decision.intent.PaymentReference, "memoless-late")
+			connect.AssertEqual(t, *decision.intent.NetworkId, networkId)
+		}
+	}
+
+	// past the hold, the amount may be another quote's
+	holdEnd := expiresAt.Add(model.SolanaUniqueAmountHold)
+	matched, note := solanaMatchMemolessIntent(&solanaMemolessTransfer{
+		amountMicro:     40_004_317,
+		tokenAmountUsd:  40.004317,
+		transactionTime: holdEnd.Add(time.Second),
+	}, []*model.SolanaPaymentIntent{intent})
+	connect.AssertEqual(t, matched, (*model.SolanaPaymentIntent)(nil))
+	connect.AssertEqual(t, note, "memo-less: intent memoless-late (network "+networkId.String()+", plan yearly, quoted 40.004317 USDC): sent at "+
+		holdEnd.Add(time.Second).Format(time.RFC3339)+", after the amount's hold ended at "+holdEnd.Format(time.RFC3339))
+}
+
 // TestSolanaMemolessNotCreditedWhenAmbiguousOrOutsideTheQuote pins that only an
 // unambiguous match is credited. Every other case is recorded for support with
 // the signature, amount and time, and nothing is credited.
@@ -182,9 +257,9 @@ func TestSolanaMemolessNotCreditedWhenAmbiguousOrOutsideTheQuote(t *testing.T) {
 			transaction: solanaMemolessPayment("sig-plain-price", solanaReceiverAddresses[0], 40, sentAt),
 		},
 		{
-			name:        "sent after the quote expired",
+			name:        "sent after the amount's hold ended",
 			intents:     []*model.SolanaPaymentIntent{solanaMemolessIntent("memoless-e", server.NewId(), 40.004317)},
-			transaction: solanaMemolessPayment("sig-expired", solanaReceiverAddresses[0], 40.004317, solanaMemolessQuoteTime.Add(time.Hour+time.Second)),
+			transaction: solanaMemolessPayment("sig-expired", solanaReceiverAddresses[0], 40.004317, solanaMemolessQuoteTime.Add(time.Hour+model.SolanaUniqueAmountHold+time.Second)),
 		},
 		{
 			name:        "sent before the quote was made",

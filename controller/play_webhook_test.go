@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,15 @@ type playWebhookTestEnv struct {
 	acknowledged map[string]*atomic.Int64
 	// purchase token -> synthetic status returned by the subscription GET
 	statusFailures map[string]int
+	// purchase token -> how many reads statusFailures answers before the
+	// subscription is served; none or zero fails every read
+	statusFailureCounts map[string]int
+	// purchase token -> the read statusFailures starts answering at (1 for
+	// the first read); none or zero starts at the first
+	statusFailureFirstReads map[string]int
+	// purchase token -> how many times the subscription GET was read
+	subscriptionReads map[string]int
+	readsLock         sync.Mutex
 	// when true, the acknowledge endpoint answers 500
 	failAcknowledge bool
 	// when true, acknowledging a purchase the subscription already reports as
@@ -42,16 +52,27 @@ type playWebhookTestEnv struct {
 	// purchase token -> extra top-level fields the subscription GET serves
 	// beside the encoded PlaySubscription (fields the struct may not decode)
 	extraFields map[string]map[string]any
+	// the voided purchases the refund leg lists
+	// (payment_reconcile_play_voided.go); empty unless a test sets them
+	voidedPurchases []map[string]any
+	voidedListReads atomic.Int64
 
 	testServer *httptest.Server
+	// when set, a subscription read it returns true for (the purchase token
+	// and its read count, from 1) is answered by it
+	subscriptionReadHook func(w http.ResponseWriter, r *http.Request, purchaseToken string, read int) bool
 }
 
 func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestEnv {
 	env := &playWebhookTestEnv{
-		packageName:    "network.ur.test",
-		subscriptions:  map[string]*PlaySubscription{},
-		acknowledged:   map[string]*atomic.Int64{},
-		statusFailures: map[string]int{},
+		packageName:         "network.ur.test",
+		subscriptions:       map[string]*PlaySubscription{},
+		acknowledged:        map[string]*atomic.Int64{},
+		statusFailures:      map[string]int{},
+		statusFailureCounts: map[string]int{},
+		subscriptionReads:   map[string]int{},
+
+		statusFailureFirstReads: map[string]int{},
 	}
 
 	mux := http.NewServeMux()
@@ -59,7 +80,20 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 	mux.HandleFunc(
 		fmt.Sprintf("GET /androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/{token}", env.packageName),
 		func(w http.ResponseWriter, r *http.Request) {
-			if status := env.statusFailures[r.PathValue("token")]; status != 0 {
+			env.readsLock.Lock()
+			env.subscriptionReads[r.PathValue("token")] += 1
+			reads := env.subscriptionReads[r.PathValue("token")]
+			totalReads := reads
+			failureCount := env.statusFailureCounts[r.PathValue("token")]
+			// reads counted from the first one that fails
+			if firstRead := env.statusFailureFirstReads[r.PathValue("token")]; 1 < firstRead {
+				reads -= firstRead - 1
+			}
+			env.readsLock.Unlock()
+			if hook := env.subscriptionReadHook; hook != nil && hook(w, r, r.PathValue("token"), totalReads) {
+				return
+			}
+			if status := env.statusFailures[r.PathValue("token")]; status != 0 && 0 < reads && (failureCount <= 0 || reads <= failureCount) {
 				http.Error(w, "synthetic provider failure", status)
 				return
 			}
@@ -107,29 +141,49 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 			w.Write([]byte("{}"))
 		},
 	)
+	// GET /androidpublisher/v3/applications/{pkg}/purchases/voidedpurchases
+	mux.HandleFunc(
+		fmt.Sprintf("GET /androidpublisher/v3/applications/%s/purchases/voidedpurchases", env.packageName),
+		func(w http.ResponseWriter, r *http.Request) {
+			env.voidedListReads.Add(1)
+			voided := env.voidedPurchases
+			if voided == nil {
+				voided = []map[string]any{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(map[string]any{"voidedPurchases": voided})
+		},
+	)
 	env.testServer = httptest.NewServer(mux)
 
 	prevBaseUrl := playPublisherApiBaseUrl
 	prevPackageName := playPackageNameFunc
 	prevSkus := playSkusFunc
-	prevAuthHeader := playAuthHeaderFunc
+	prevAuthorization := playAuthorizationFunc
 
 	playPublisherApiBaseUrl = env.testServer.URL
 	playPackageNameFunc = func() string { return env.packageName }
 	playSkusFunc = func() map[string]*Sku { return skus }
-	playAuthHeaderFunc = func(ctx context.Context, header http.Header) {
-		header.Add("Authorization", "Bearer test-token")
+	playAuthorizationFunc = func(ctx context.Context) (string, error) {
+		return "Bearer test-token", nil
 	}
 
 	t.Cleanup(func() {
 		playPublisherApiBaseUrl = prevBaseUrl
 		playPackageNameFunc = prevPackageName
 		playSkusFunc = prevSkus
-		playAuthHeaderFunc = prevAuthHeader
+		playAuthorizationFunc = prevAuthorization
 		env.testServer.Close()
 	})
 
 	return env
+}
+
+// How many times the subscription GET of purchaseToken was read.
+func (self *playWebhookTestEnv) readCount(purchaseToken string) int {
+	self.readsLock.Lock()
+	defer self.readsLock.Unlock()
+	return self.subscriptionReads[purchaseToken]
 }
 
 func (self *playWebhookTestEnv) acknowledgeCount(purchaseToken string) int64 {

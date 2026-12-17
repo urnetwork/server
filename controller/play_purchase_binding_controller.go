@@ -1,32 +1,45 @@
 package controller
 
 // Google Play purchases without an account link (UPGRADE.md A1, the Play half
-// of the App Store offer-code binding in apple_offer_code_binding_controller.go).
-// A purchase started in the app's billing flow carries the network as its
+// of the App Store binding in apple_offer_code_binding_controller.go). A
+// purchase started in the app's billing flow carries the network as its
 // obfuscatedExternalAccountId. A purchase made outside that flow -- a Play
 // Store promo code redemption, a purchase from the Play Store listing or the
-// subscriptions center -- carries no account identifiers, and the verify
-// endpoint used to credit such a token to whichever session reported it first.
-// It is now bound only through the welcome offer this server issued
-// (model.IssueOnboardingOffer), with the same rules as the App Store:
+// subscriptions center -- carries no account identifiers, so nothing in it
+// names a network, and such a purchase was refused unless it used the welcome
+// offer: the customer paid and got nothing (class X of factury
+// support/pro-uncredited-1208). Owner 2026-12-08, "Yes, bind via signed-in
+// app": the token is bound to a network, once, through the authenticated
+// verify endpoint only, for the network whose signed-in app reports it after
+// Google verified the token:
 //
-//   - only through the authenticated verify endpoint, for the session network;
-//   - only a purchase made under the welcome offer: a line item whose offer
-//     tags carry the configured play_offer_tag (or the tag the network was
-//     issued), or whose signupPromotion names the configured custom promotion
-//     code (onboarding.offer.play_promotion_code; one-time codes carry no
-//     identifier and are never matched);
-//   - only when the network was issued a welcome offer with a Play offer tag,
-//     has not redeemed it, and Google's startTime falls inside
+//   - a purchase made under the welcome offer this server issued the network
+//     (model.IssueOnboardingOffer) binds through it and redeems it: a line item
+//     whose offer tags carry the configured play_offer_tag (or the tag the
+//     network was issued), or whose signupPromotion names the configured custom
+//     promotion code (onboarding.offer.play_promotion_code; one-time codes
+//     carry no identifier and are never matched), while the offer is
+//     unredeemed and Google's startTime falls inside
 //     [issued_at - 5 min, expires_at);
-//   - only when the purchase token is not bound yet.
+//   - any other purchase binds to the reporting network as a signed-in report
+//     (model.PlayPurchaseBindingSignedInReport) and redeems nothing, UR Pro and
+//     the data plans alike;
+//   - a Play Store "Resubscribe" binds only to the network the expired
+//     subscription's account identifiers name;
+//   - a binding is never moved: a token bound to another network, one whose
+//     linkedPurchaseToken is, a re-subscription naming another network, and a
+//     token another network holds a credit of (the verify endpoint once
+//     credited unlinked tokens to the first network that reported them, with
+//     no binding) answer wrong_network, persist nothing, and are recorded once
+//     per token for support (credit_unfulfillable, bound_to_another_network),
+//     which the monitor drops once the token's own network is credited.
 //
-// The binding, the offer redemption and the credit (through the Play
+// The binding, any offer redemption and the credit (through the Play
 // purchase-token gate, playCreditSubscriptionInTx) commit together or not at
-// all. A token already bound to the session network -- or whose
-// linkedPurchaseToken is -- is credited as a renewal of that subscription, in
-// the verify endpoint, the RTDN webhook and the reconciler. Anything else is
-// `invalid`; there is no binding by email or any other guess.
+// all. A token bound to the session network -- or whose linkedPurchaseToken
+// is -- is credited as a renewal of that subscription, in the verify
+// endpoint, the RTDN webhook and the reconciler. There is no binding by email
+// or any other guess.
 //
 // There is no Play code pool like the App Store one: onboarding never issues
 // Play codes (the welcome offer is bought in-app with its offer token, which
@@ -72,6 +85,8 @@ type playPurchaseBindingTx interface {
 	BoundNetworkId(purchaseToken string) (networkId server.Id, rootPurchaseToken string, ok bool)
 	// NetworkExists locks the network row for the rest of the tx
 	NetworkExists(networkId server.Id) bool
+	// CreditedNetworkIds are the networks holding a credit of the token
+	CreditedNetworkIds(purchaseToken string) []server.Id
 	// OfferForUpdate reads the network's welcome offer and locks it
 	OfferForUpdate(networkId server.Id) *model.OnboardingOffer
 	// Bind records purchaseToken -> networkId; false if already bound
@@ -88,6 +103,9 @@ type playPurchaseBindingResult struct {
 	status string
 	// reason is why a report was refused (logged)
 	reason string
+	// boundNetworkId is the other network the purchase belongs to, with status
+	// wrong_network; the caller records the report for support
+	boundNetworkId *server.Id
 	// commit is false when the tx must roll back (nothing may persist)
 	commit bool
 	err    error
@@ -95,6 +113,16 @@ type playPurchaseBindingResult struct {
 
 func playPurchaseRefused(reason string) playPurchaseBindingResult {
 	return playPurchaseBindingResult{status: VerifyPurchaseStatusInvalid, reason: reason}
+}
+
+// playPurchaseOfAnotherNetwork answers a report of a purchase that belongs to
+// boundNetworkId: wrong_network, nothing persisted, never moved.
+func playPurchaseOfAnotherNetwork(boundNetworkId server.Id, reason string) playPurchaseBindingResult {
+	return playPurchaseBindingResult{
+		status:         VerifyPurchaseStatusWrongNetwork,
+		reason:         reason,
+		boundNetworkId: &boundNetworkId,
+	}
 }
 
 // playWelcomeOfferMatch is what identifies the welcome offer in a purchase.
@@ -142,6 +170,27 @@ func playPurchaseWelcomeOffer(sub *PlaySubscription, match playWelcomeOfferMatch
 	return ""
 }
 
+// playWelcomeOfferRedemption names the welcome offer a purchase redeems
+// (playPurchaseWelcomeOffer), or "" when the welcome offer's rules do not
+// hold: the network was issued a welcome offer with a Play offer tag, the
+// purchase was made under it, the offer is unredeemed, and Google's startTime
+// (not the time of the report, which can be retried days later) falls inside
+// the offer's window.
+func playWelcomeOfferRedemption(purchase *playUnlinkedPurchase, match playWelcomeOfferMatch, offer *model.OnboardingOffer) string {
+	if offer == nil || offer.PlayOfferTag == nil || strings.TrimSpace(*offer.PlayOfferTag) == "" {
+		return ""
+	}
+	welcomeOffer := playPurchaseWelcomeOffer(purchase.sub, match, offer)
+	switch {
+	case welcomeOffer == "",
+		offer.RedeemedAt != nil,
+		!purchase.startTime.Before(offer.ExpiresAt),
+		purchase.startTime.Before(offer.IssuedAt.Add(-playOfferIssueSkew)):
+		return ""
+	}
+	return welcomeOffer
+}
+
 // playCreditBound credits a purchase already bound to the session network:
 // the gate decides credited vs already_credited.
 func playCreditBound(store playPurchaseBindingTx, purchase *playUnlinkedPurchase, networkId server.Id) playPurchaseBindingResult {
@@ -155,8 +204,9 @@ func playCreditBound(store playPurchaseBindingTx, purchase *playUnlinkedPurchase
 	return playPurchaseBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
 }
 
-// playBindUnlinkedPurchase applies the binding rules to a verified ACTIVE
-// purchase that carries no account identifiers, reported by sessionNetworkId.
+// playBindUnlinkedPurchase applies the binding rules (the file header) to a
+// verified ACTIVE purchase that carries no account identifiers, reported by
+// sessionNetworkId.
 func playBindUnlinkedPurchase(
 	store playPurchaseBindingTx,
 	purchase *playUnlinkedPurchase,
@@ -172,7 +222,7 @@ func playBindUnlinkedPurchase(
 
 	if boundNetworkId, _, ok := store.BoundNetworkId(purchase.purchaseToken); ok {
 		if boundNetworkId != sessionNetworkId {
-			return playPurchaseRefused("purchase is bound to another network")
+			return playPurchaseOfAnotherNetwork(boundNetworkId, "purchase is bound to another network")
 		}
 		// a renewal (or a repeated report) of a purchase bound to this network
 		return playCreditBound(store, purchase, sessionNetworkId)
@@ -182,7 +232,7 @@ func playBindUnlinkedPurchase(
 	if linkedPurchaseToken != "" && linkedPurchaseToken != purchase.purchaseToken {
 		if boundNetworkId, rootPurchaseToken, ok := store.BoundNetworkId(linkedPurchaseToken); ok {
 			if boundNetworkId != sessionNetworkId {
-				return playPurchaseRefused("linked purchase is bound to another network")
+				return playPurchaseOfAnotherNetwork(boundNetworkId, "linked purchase is bound to another network")
 			}
 			// the same subscription continued under a new token (re-signup,
 			// plan change): it inherits the binding
@@ -197,7 +247,7 @@ func playBindUnlinkedPurchase(
 		// a Play Store "Resubscribe": the expired subscription's account
 		// identifiers name the network, as an in-app purchase's do
 		if *purchase.resubscribedNetworkId != sessionNetworkId {
-			return playPurchaseBindingResult{status: VerifyPurchaseStatusWrongNetwork, reason: "re-subscription of another network's subscription"}
+			return playPurchaseOfAnotherNetwork(*purchase.resubscribedNetworkId, "re-subscription of another network's subscription")
 		}
 		if !store.Bind(purchase.purchaseToken, purchase.purchaseToken, sessionNetworkId, model.PlayPurchaseBindingResubscribe) {
 			return playPurchaseRefused("purchase is already bound")
@@ -205,46 +255,32 @@ func playBindUnlinkedPurchase(
 		return playCreditBound(store, purchase, sessionNetworkId)
 	}
 
-	offer := store.OfferForUpdate(sessionNetworkId)
-	if offer == nil {
-		return playPurchaseRefused("network was never issued a welcome offer")
-	}
-	if offer.PlayOfferTag == nil || strings.TrimSpace(*offer.PlayOfferTag) == "" {
-		return playPurchaseRefused("network was never issued a Play welcome offer")
-	}
-	welcomeOffer := playPurchaseWelcomeOffer(purchase.sub, match, offer)
-	if welcomeOffer == "" {
-		return playPurchaseRefused("purchase is not the welcome offer")
-	}
-	if offer.RedeemedAt != nil {
-		return playPurchaseRefused("welcome offer already redeemed")
-	}
-	// the purchase must fall inside the offer's window: Google's startTime,
-	// not the time of the report (a report can be retried days later)
-	if !purchase.startTime.Before(offer.ExpiresAt) {
-		return playPurchaseRefused("welcome offer expired before the purchase")
-	}
-	if purchase.startTime.Before(offer.IssuedAt.Add(-playOfferIssueSkew)) {
-		return playPurchaseRefused("purchase predates the welcome offer")
+	// an older verify endpoint credited unlinked tokens to the first network
+	// that reported them, with no binding: that credit stays where it is
+	for _, creditedNetworkId := range store.CreditedNetworkIds(purchase.purchaseToken) {
+		if creditedNetworkId != sessionNetworkId {
+			return playPurchaseOfAnotherNetwork(creditedNetworkId, "purchase is credited to another network")
+		}
 	}
 
-	if !store.Bind(purchase.purchaseToken, purchase.purchaseToken, sessionNetworkId, welcomeOffer) {
+	offer := store.OfferForUpdate(sessionNetworkId)
+	if welcomeOffer := playWelcomeOfferRedemption(purchase, match, offer); welcomeOffer != "" {
+		if !store.Bind(purchase.purchaseToken, purchase.purchaseToken, sessionNetworkId, welcomeOffer) {
+			return playPurchaseRefused("purchase is already bound")
+		}
+		if !store.RedeemOffer(sessionNetworkId, purchase.startTime) {
+			// roll back the binding
+			return playPurchaseRefused("welcome offer could not be redeemed")
+		}
+		return playCreditBound(store, purchase, sessionNetworkId)
+	}
+
+	// any other purchase: bound to the network whose signed-in app reported
+	// it, the offer left as it was
+	if !store.Bind(purchase.purchaseToken, purchase.purchaseToken, sessionNetworkId, model.PlayPurchaseBindingSignedInReport) {
 		return playPurchaseRefused("purchase is already bound")
 	}
-	if !store.RedeemOffer(sessionNetworkId, purchase.startTime) {
-		// roll back the binding
-		return playPurchaseRefused("welcome offer could not be redeemed")
-	}
-	credited, err := store.Credit(purchase, sessionNetworkId)
-	if err != nil {
-		return playPurchaseBindingResult{err: err}
-	}
-	if !credited {
-		// the token is already credited under some network: it was never an
-		// unlinked purchase of this offer; roll everything back
-		return playPurchaseRefused("purchase already credited")
-	}
-	return playPurchaseBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
+	return playCreditBound(store, purchase, sessionNetworkId)
 }
 
 // ----- db implementation -----
@@ -260,6 +296,10 @@ func (self *playPurchaseBindingDbTx) BoundNetworkId(purchaseToken string) (serve
 
 func (self *playPurchaseBindingDbTx) NetworkExists(networkId server.Id) bool {
 	return appleNetworkExistsInTx(self.tx, self.clientSession.Ctx, networkId)
+}
+
+func (self *playPurchaseBindingDbTx) CreditedNetworkIds(purchaseToken string) []server.Id {
+	return model.GetPlayPurchaseCreditedNetworkIdsInTx(self.tx, self.clientSession.Ctx, purchaseToken)
 }
 
 func (self *playPurchaseBindingDbTx) OfferForUpdate(networkId server.Id) *model.OnboardingOffer {
@@ -374,6 +414,17 @@ func verifyPlayUnlinkedPurchase(
 	if result.err != nil {
 		return nil, result.err
 	}
+	if result.status == VerifyPurchaseStatusWrongNetwork {
+		glog.Infof(
+			"[sub]verify play unlinked purchase for network %s refused: %s\n",
+			sessionNetworkId,
+			result.reason,
+		)
+		if result.boundNetworkId != nil {
+			playRecordBoundToAnotherNetwork(clientSession.Ctx, purchaseToken, sub, sessionNetworkId, *result.boundNetworkId)
+		}
+		return verifyStatusResult(VerifyPurchaseStatusWrongNetwork), nil
+	}
 	if result.status == VerifyPurchaseStatusInvalid || result.status == "" {
 		glog.Infof(
 			"[sub]verify play unlinked purchase for network %s refused: %s\n",
@@ -387,6 +438,57 @@ func verifyPlayUnlinkedPurchase(
 		playPurchaseBindingProRefreshFunc(clientSession.Ctx, sessionNetworkId)
 	}
 	return &VerifyStorePurchaseResult{Status: result.status, ExpiryTime: &minExpiryTime}, nil
+}
+
+// playRecordBoundToAnotherNetwork records, once per purchase token, a
+// verified Play purchase that sessionNetworkId reported while it belongs to
+// boundNetworkId (bound_to_another_network): the customer is signed in to
+// another account than the one the purchase belongs to. Nothing is credited
+// and nothing picks an owner; the record is for support, beside the
+// customer's question. A purchase whose own network is credited (a balance
+// with the token) drops out of the monitor's count. Never fails the caller.
+func playRecordBoundToAnotherNetwork(
+	ctx context.Context,
+	purchaseToken string,
+	sub *PlaySubscription,
+	sessionNetworkId server.Id,
+	boundNetworkId server.Id,
+) {
+	if purchaseToken == "" || len(sub.LineItems) == 0 {
+		return
+	}
+	details := map[string]any{
+		"reason":             "bound_to_another_network",
+		"leg":                "verify",
+		"bound_network":      boundNetworkId.String(),
+		"subscription_state": sub.SubscriptionState,
+		"product":            sub.LineItems[0].ProductId,
+		"start_time":         sub.StartTime,
+		"expiry_time":        sub.LineItems[0].ExpiryTime,
+	}
+	if sub.LatestOrderId != "" {
+		details["order"] = sub.LatestOrderId
+	}
+	added, err := playRecordUnownedPurchaseFunc(ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketGoogle,
+		NetworkId: &sessionNetworkId,
+		Action:    model.PaymentReconcileActionCreditUnfulfillable,
+		Evidence:  purchaseToken,
+		Details:   details,
+	})
+	if err != nil {
+		glog.Errorf("[sub]play purchase %s: could not record the report of another network's purchase: %s\n", sub.LatestOrderId, err)
+		return
+	}
+	if added {
+		glog.Infof(
+			"[sub]play purchase %s of network %s was reported by network %s; recorded for support as credit_unfulfillable\n",
+			sub.LatestOrderId,
+			boundNetworkId,
+			sessionNetworkId,
+		)
+	}
 }
 
 // playLineItemExpiryRange is the latest and earliest line item expiry.

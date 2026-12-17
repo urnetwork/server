@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,25 +38,62 @@ import (
 // Requires the test DB env (WARP_ENV=local + postgres/redis/vault), like the rest of
 // this package; skipped under -short.
 func TestExchangeRelayPoolBalance(t *testing.T) {
-	runExchangeRelayPoolBalance(t, localDeliveryTestTcp)
+	runExchangeRelayPoolBalance(t, localDeliveryTestTcp, false)
 }
 
 // The same relay with both transports and both forwards delivered in process:
 // every resident shares the one exchange, so each attaches in memory.
 func TestExchangeRelayPoolBalanceInProcess(t *testing.T) {
-	runExchangeRelayPoolBalance(t, localDeliveryTestInProcess)
+	runExchangeRelayPoolBalance(t, localDeliveryTestInProcess, false)
 }
 
-func runExchangeRelayPoolBalance(t *testing.T, delivery localDeliveryTestMode) {
+// The in-process relay with the destination's admission held after its
+// resident record is written and before the exchange publishes the resident,
+// the window a slow profile read opens. A forward that looks the record up in
+// that window dials by design (resident_local_forward.go), which the in-process
+// count fails as a fallback. The relay waits for both publishes before its
+// first send, so both forwards attach in process. A forward's dial to the
+// destination also ends the hold, so a relay that sends in the window fails on
+// the count instead of hanging.
+func TestExchangeRelayPoolBalanceInProcessDestinationPublishedLate(t *testing.T) {
+	runExchangeRelayPoolBalance(t, localDeliveryTestInProcess, true)
+}
+
+func runExchangeRelayPoolBalance(t *testing.T, delivery localDeliveryTestMode, holdDestinationAdmission bool) {
 	if testing.Short() {
 		return
 	}
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		testExchangeRelayPoolBalance(t, delivery)
+		testExchangeRelayPoolBalance(t, delivery, holdDestinationAdmission)
 	})
 }
 
-func testExchangeRelayPoolBalance(t testing.TB, delivery localDeliveryTestMode) {
+// Waits until each client's resident is published in exchange, on the change
+// channel the accept path waits on. beforeWait, when set, runs before each wait
+// for a resident that is not published yet.
+func awaitPublishedResidents(t testing.TB, exchange *Exchange, beforeWait func(), clientIds ...server.Id) {
+	t.Helper()
+	timeout := time.NewTimer(30 * time.Second)
+	defer timeout.Stop()
+	for _, clientId := range clientIds {
+		for {
+			resident, _, residentChanged := exchange.matchResidentGeneration(clientId, server.Id{})
+			if resident != nil {
+				break
+			}
+			if beforeWait != nil {
+				beforeWait()
+			}
+			select {
+			case <-residentChanged:
+			case <-timeout.C:
+				t.Fatalf("the resident of %s was not published", clientId)
+			}
+		}
+	}
+}
+
+func testExchangeRelayPoolBalance(t testing.TB, delivery localDeliveryTestMode, holdDestinationAdmission bool) {
 	os.Setenv("WARP_SERVICE", "test")
 	os.Setenv("WARP_BLOCK", "test")
 
@@ -154,6 +192,35 @@ func testExchangeRelayPoolBalance(t testing.TB, delivery localDeliveryTestMode) 
 
 	clientIdA := server.NewId()
 	clientIdB := server.NewId()
+
+	// B's admission waits between its record and its publish until the relay's
+	// wait for the residents runs, or until a forward dials B
+	var destinationHeld chan struct{}
+	var releaseDestination func()
+	if holdDestinationAdmission {
+		destinationHeld = make(chan struct{})
+		release := make(chan struct{})
+		var heldOnce, releaseOnce sync.Once
+		releaseDestination = func() {
+			releaseOnce.Do(func() { close(release) })
+		}
+		defer releaseDestination()
+		exchange.beforeResidentProfileForTest = func(resident *Resident) {
+			if resident.clientId != clientIdB {
+				return
+			}
+			heldOnce.Do(func() { close(destinationHeld) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		exchange.beforeForwardDialForTest = func(header ExchangeHeader) {
+			if header.ClientId == clientIdB {
+				releaseDestination()
+			}
+		}
+	}
 	clientAInstanceId := server.NewId()
 	clientBInstanceId := server.NewId()
 
@@ -219,6 +286,29 @@ func testExchangeRelayPoolBalance(t testing.TB, delivery localDeliveryTestMode) 
 	clientStrategyB := connect.NewClientStrategyWithDefaults(ctx)
 	transportA := newTransport(clientStrategyA, clientA.RouteManager(), networkIdA, userIdA, deviceIdA, clientIdA, clientAInstanceId)
 	transportB := newTransport(clientStrategyB, clientB.RouteManager(), networkIdB, userIdB, deviceIdB, clientIdB, clientBInstanceId)
+
+	if holdDestinationAdmission {
+		select {
+		case <-destinationHeld:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the destination's admission did not reach its hold")
+		}
+		// the window: B's record is readable, B is not published, and an
+		// in-process attach to the record's generation is refused, so a
+		// forward that looks B up now dials
+		record := model.GetResidentForClient(ctx, clientIdB, 0)
+		if record == nil || exchange.localResident(clientIdB) != nil {
+			t.Fatalf("the held admission is not between its record and its publish: record=%t published=%t", record != nil, exchange.localResident(clientIdB) != nil)
+		}
+		if link := exchange.attachLocalForward(ctx, ExchangeHeader{ClientId: clientIdB, ResidentId: record.ResidentId, Op: ExchangeOpForward}); link != nil {
+			t.Fatal("a forward attached in process to a resident that is not published")
+		}
+	}
+	// A nomination writes the resident record before the exchange publishes
+	// the resident, and a forward attaches in process only to a published
+	// one. The first send waits for both publishes, so no forward looks up a
+	// record in between and dials, which the in-process count would fail.
+	awaitPublishedResidents(t, exchange, releaseDestination, clientIdA, clientIdB)
 
 	messageContentBytes := make([]byte, messageContentSize/2)
 	cryptorand.Read(messageContentBytes)

@@ -1,6 +1,6 @@
 package monitor
 
-// The heal debt filecluster-state reads (SIGNALS.md §29.1; §19.6, g0-recheck-1-s11-degraded-write-debt and
+// The heal debt filecluster-state reads (SIGNALS.md §30.1; §19.6, g0-recheck-1-s11-degraded-write-debt and
 // evsb-m3-01-file-cluster-signal-sources, both decided by the owner). The minio fork exports, on each host's node
 // metrics, per pool and set: its partial-write queue's depth, the entries the queue lost, the host's unclean
 // starts and when the set last lost anything there; and the cluster's last full heal, its start and end, which

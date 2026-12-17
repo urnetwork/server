@@ -105,6 +105,29 @@ def read_file(path,limit):
  with open(path,'rb') as source: raw=source.read(limit+1)
  if len(raw)>limit: raise ValueError()
  return raw.decode()
+def running(pid):
+ # A zombie, or a process that has exited since, is not a service.
+ try: stat=read_file('/proc/'+str(pid)+'/stat',8192)
+ except FileNotFoundError: return False
+ fields=stat[stat.rfind(')')+2:].split()
+ if not stat.startswith(str(pid)+' (') or not fields: raise ValueError()
+ return fields[0] not in ('Z','X','x')
+def main_process(pid):
+ # The scrubbing parent (server scrub_supervisor.go) is a container's first
+ # process and runs the service as its one child of the same executable.
+ # Without one, the first process is the service.
+ first=os.stat('/proc/'+str(pid)+'/exe'); children=set()
+ for task in os.listdir('/proc/'+str(pid)+'/task'):
+  if not re.fullmatch('[0-9]{1,7}',task): raise ValueError()
+  children.update(int(child) for child in read_file('/proc/'+str(pid)+'/task/'+task+'/children',65536).split())
+ same=[]
+ for child in sorted(children):
+  if not running(child): continue
+  try: executable=os.stat('/proc/'+str(child)+'/exe')
+  except FileNotFoundError: continue
+  if (executable.st_dev,executable.st_ino)==(first.st_dev,first.st_ino): same.append(child)
+ if len(same)>1: raise ValueError()
+ return same[0] if same else pid
 def command(argv,limit):
  child=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
  try:
@@ -150,6 +173,7 @@ try:
   executable=os.readlink('/proc/'+str(pid)+'/exe').removesuffix(' (deleted)')
   # An unsupported root process is a visibility gap, never an assumed app.
   if os.path.basename(executable)!='bringyour-'+service: raise ValueError()
+  pid=main_process(pid)
   stat=read_file('/proc/'+str(pid)+'/stat',8192)
   fields=stat[stat.rfind(')')+2:].split()
   start_ticks=int(fields[19]); start=btimes[0]+start_ticks/ticks

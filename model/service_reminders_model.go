@@ -17,8 +17,9 @@ type SupporterWindowEnding struct {
 	Market    string
 	// the coin of a crypto invoice the window was paid with, when its market
 	// does not name it: "sol" for a solana window a native SOL invoice paid
-	// (its transaction id is the invoice id, or after the 30-day unlink a
-	// random id with the SOL prefix), else ""
+	// (its transaction id is its invoice's unlink pointer with the SOL prefix,
+	// or the invoice id while an older build's credit left it linked), else
+	// ""
 	CryptoAsset string
 }
 

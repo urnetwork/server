@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §30.1 on fixture Mimir answers: a burn at each line pages or warns, a slow burn only warns, a
+// SIGNALS.md §31.1 on fixture Mimir answers: a burn at each line pages or warns, a slow burn only warns, a
 // service under 30 days old, a missing bucket, an unpublished SLI or a blind Mimir reads unobservable and
 // never healthy; check-burn reads clear, burning or unknown, the dns roles with the canary beside; and no
 // query holds a label that could carry an id.
@@ -108,7 +108,7 @@ func TestSloBurnPagesAtTwoPercentOfTheBudgetInAnHour(t *testing.T) {
 	}
 	for _, finding := range findings {
 		if finding.class == sloBurnClassPage && !finding.healthy {
-			alert := alertFromFinding(syntheticSettings(nil), "30.1", "slo-burn", "Sidecar SLO budget burn", finding)
+			alert := alertFromFinding(syntheticSettings(nil), "31.1", "slo-burn", "Sidecar SLO budget burn", finding)
 			if _, paged := pageClassOf(alert.Class); !paged || alert.Severity != SeverityPage || finding.sustain != 2 {
 				t.Errorf("the burn page does not reach the rota: %+v", alert)
 			}

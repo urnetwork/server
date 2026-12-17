@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.4 through the probe's own query, on a fake Mimir holding the series as the storage hosts and the
+// SIGNALS.md §30.4 through the probe's own query, on a fake Mimir holding the series as the storage hosts and the
 // budget loop ship them: the drive-write lines, SMART's spare and media errors, the rating projection and the
 // rating-days gauge, the join of a drive to its cluster, the blind cases (a drive whose SMART log cannot be found
 // among them, read as missing and never as healthy), and the SMART log read under job="node", the label the

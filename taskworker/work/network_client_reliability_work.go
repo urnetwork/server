@@ -3,6 +3,8 @@ package work
 import (
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -163,41 +165,131 @@ func UpdateNetworkReliabilityWindowPost(
 }
 
 type UpdateReliabilitiesArgs struct {
+	// the start of the network stage's range
 	MinTime time.Time `json:"min_time"`
+	// the first of the runs in a row whose client scores were disrupted; zero
+	// when the last run's were not
+	DisruptTime time.Time `json:"disrupt_time,omitzero"`
 }
 
 type UpdateReliabilitiesResult struct {
-	MaxTime time.Time `json:"max_time"`
+	MaxTime     time.Time `json:"max_time"`
+	DisruptTime time.Time `json:"disrupt_time,omitzero"`
+	// when the scores this run held can be judged; zero for the usual schedule
+	JudgeableTime time.Time `json:"judgeable_time,omitzero"`
+}
+
+// Settings of the reliability task.
+type UpdateReliabilitiesSettings struct {
+	// The next run comes this long after completion, not after start. Client
+	// windows are 5 minutes, 1 hour and 12 hours; a long network stage can
+	// still delay the next client refresh.
+	RunInterval time.Duration
+	// A run that held scores runs again once they can be judged, but no sooner
+	// than this after it completed, two rounds of the rollup: each run starts
+	// with a whole location pass.
+	MinRerunDelay time.Duration
+	// Client scores refresh first, with the network stage put off and the next
+	// run early, for at most this long from the first run in a row that found
+	// them disrupted. One gap is an hour at most: past that, scores are held
+	// again and again, by a drain that keeps losing blocks or an environment
+	// with idle minutes, and the runs go back to their usual stages and
+	// schedule until one is settled. Non-positive never refreshes first.
+	MaxDisruptTime time.Duration
+	// The network windows are updated over the time since the last network
+	// stage and this overlap, at least MinNetworkWindow.
+	NetworkWindowOverlap time.Duration
+	MinNetworkWindow     time.Duration
+	// The task's execution bound.
+	MaxTime time.Duration
+}
+
+func DefaultUpdateReliabilitiesSettings() *UpdateReliabilitiesSettings {
+	return &UpdateReliabilitiesSettings{
+		RunInterval:          30 * time.Minute,
+		MinRerunDelay:        2 * time.Minute,
+		MaxDisruptTime:       3 * time.Hour,
+		NetworkWindowOverlap: 5 * time.Minute,
+		MinNetworkWindow:     1 * time.Hour,
+		MaxTime:              120 * time.Minute,
+	}
+}
+
+// The next run of a run that completes at completeTime: RunInterval later, or
+// as soon before that as the scores it held can be judged.
+func (self *UpdateReliabilitiesSettings) nextRunTime(completeTime time.Time, result *UpdateReliabilitiesResult) time.Time {
+	nextRunTime := completeTime.Add(self.RunInterval)
+	if result.JudgeableTime.IsZero() {
+		return nextRunTime
+	}
+	return server.MinTime(
+		nextRunTime,
+		server.MaxTime(completeTime.Add(self.MinRerunDelay), result.JudgeableTime),
+	)
+}
+
+var updateReliabilitiesNetworkDeferralsCounter = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_update_reliabilities_network_deferrals_total",
+	Help: "UpdateReliabilities runs that deferred the network stage because a gap in the drain left client scores to refresh first",
+})
+
+func init() {
+	prometheus.MustRegister(updateReliabilitiesNetworkDeferralsCounter)
 }
 
 func ScheduleUpdateReliabilities(clientSession *session.ClientSession, tx server.PgTx, minTime time.Time) {
+	settings := DefaultUpdateReliabilitiesSettings()
+	scheduleUpdateReliabilities(
+		clientSession,
+		tx,
+		&UpdateReliabilitiesArgs{MinTime: minTime},
+		settings,
+		server.NowUtc().Add(settings.RunInterval),
+	)
+}
+
+func scheduleUpdateReliabilities(
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+	args *UpdateReliabilitiesArgs,
+	settings *UpdateReliabilitiesSettings,
+	runAt time.Time,
+) {
 	task.ScheduleTaskInTx(
 		tx,
 		UpdateReliabilities,
-		&UpdateReliabilitiesArgs{
-			MinTime: minTime,
-		},
+		args,
 		clientSession,
 		task.RunOnce("update_reliabilities"),
-		// Thirty minutes after completion, not after start. Client windows are
-		// 5 minutes, 1 hour and 12 hours; a long network stage can still delay the
-		// next client refresh. Early client publication below removes the current
-		// run's network barrier but does not change this scheduling contract.
-		task.RunAt(server.NowUtc().Add(30*time.Minute)),
-		task.MaxTime(120*time.Minute),
+		task.RunAt(runAt),
+		task.MaxTime(settings.MaxTime),
 		task.Priority(task.TaskPriorityFastest),
 	)
 }
 
+// Updates the location reliabilities, the client scores and the network
+// reliabilities, in that order: one run at a time, so every score has one
+// writer. Client scores publish before the network stage, which can take an
+// hour. After a gap in the drain (model.ClientReliabilityPass) the network
+// stage waits: the run ends with the client scores, and the next one comes as
+// soon as the scores it held can be judged, so a long network stage never
+// stands between a held score and its refresh.
 func UpdateReliabilities(
 	updateReliabilities *UpdateReliabilitiesArgs,
 	clientSession *session.ClientSession,
 ) (*UpdateReliabilitiesResult, error) {
+	settings := DefaultUpdateReliabilitiesSettings()
 	maxTime := server.NowUtc()
 	minTime := server.MinTime(
-		maxTime.Add(-1*time.Hour),
-		updateReliabilities.MinTime.Add(-5*time.Minute),
+		maxTime.Add(-settings.MinNetworkWindow),
+		updateReliabilities.MinTime.Add(-settings.NetworkWindowOverlap),
 	)
+	// as of this run, should it be disrupted
+	disruptTime := updateReliabilities.DisruptTime
+	if disruptTime.IsZero() {
+		disruptTime = maxTime
+	}
+	refreshFirst := maxTime.Sub(disruptTime) < settings.MaxDisruptTime
 
 	// the location reliabilities read the live connection tables, not the
 	// drained blocks, so they update regardless of the rollup state
@@ -208,21 +300,40 @@ func UpdateReliabilities(
 	// drift away from the present while the drain is down
 	if !model.ClientReliabilityRollupSynced(clientSession.Ctx, maxTime) {
 		glog.Infof("[ncr]reliability rollup is stale; waiting to update the reliability stats\n")
-		return &UpdateReliabilitiesResult{
-			MaxTime: updateReliabilities.MinTime,
-		}, nil
+		result := &UpdateReliabilitiesResult{
+			MaxTime:     updateReliabilities.MinTime,
+			DisruptTime: disruptTime,
+		}
+		if refreshFirst {
+			// every score is held; look again once the drain could be back
+			result.JudgeableTime = maxTime.Add(model.ReliabilityRollupStaleAfter)
+		}
+		return result, nil
 	}
 
 	// Publish client admission/ranking inputs before unrelated long network work.
 	// Each running window remains checkpointed; all client scores commit together.
-	model.UpdateClientReliabilityScoresCheckpointed(clientSession.Ctx, maxTime)
+	pass := model.UpdateClientReliabilityScoresCheckpointed(clientSession.Ctx, maxTime)
+
+	result := &UpdateReliabilitiesResult{
+		MaxTime: maxTime,
+	}
+	if pass.Disrupted() {
+		result.DisruptTime = disruptTime
+		if refreshFirst {
+			glog.Infof("[ncr]client scores disrupted since %s refresh before the network reliability stage\n", disruptTime.Format(time.RFC3339))
+			updateReliabilitiesNetworkDeferralsCounter.Inc()
+			// the network stage that runs later covers its whole range
+			result.MaxTime = updateReliabilities.MinTime
+			result.JudgeableTime = pass.JudgeableTime()
+			return result, nil
+		}
+	}
 
 	model.UpdateNetworkReliabilityRunningCheckpointed(clientSession.Ctx, maxTime)
 	model.UpdateNetworkReliabilityWindow(clientSession.Ctx, minTime, maxTime, false)
 
-	return &UpdateReliabilitiesResult{
-		MaxTime: maxTime,
-	}, nil
+	return result, nil
 }
 
 func UpdateReliabilitiesPost(
@@ -231,7 +342,17 @@ func UpdateReliabilitiesPost(
 	clientSession *session.ClientSession,
 	tx server.PgTx,
 ) error {
-	ScheduleUpdateReliabilities(clientSession, tx, updateReliabilitiesResult.MaxTime)
+	settings := DefaultUpdateReliabilitiesSettings()
+	scheduleUpdateReliabilities(
+		clientSession,
+		tx,
+		&UpdateReliabilitiesArgs{
+			MinTime:     updateReliabilitiesResult.MaxTime,
+			DisruptTime: updateReliabilitiesResult.DisruptTime,
+		},
+		settings,
+		settings.nextRunTime(server.NowUtc(), updateReliabilitiesResult),
+	)
 	return nil
 }
 

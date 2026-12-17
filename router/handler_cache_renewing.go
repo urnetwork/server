@@ -13,11 +13,19 @@ import (
 )
 
 // How long a renewing key's last published value stays answerable after its
-// own lifetime ends. A miss whose refresh is slower than its wait answers with
-// it instead of 503 (cacheJsonWithRenewingFill). It covers the pollers seen on
-// 2026-11-18, which come back every 1 and every ~5 minutes; the provider list's
-// created_time says how old the answer is.
-const handlerCacheLastGoodTtl = 15 * time.Minute
+// own lifetime ends. A miss whose refresh is slower than its wait, or that
+// falls in a fence, answers with it instead of 503 (cacheJsonWithRenewingFill);
+// the provider list's created_time says how old the answer is. Only the
+// provider lists renew their fills, so this is their lifetime alone.
+//
+// It outlasts a peak's worth of failing fills. On 2026-12-11 from 19 to 22Z,
+// with Main's primary at 62 to 70 busy cores, no fill of the two largest
+// networks' provider lists finished inside its 2-minute budget: each ran out
+// the budget and fenced its key for 5 minutes, about 12 times an hour. Kept 15
+// minutes then, the last good list expired a quarter of an hour into the peak,
+// and their once-a-minute pollers were answered the fence's 503 for the hours
+// that followed.
+const handlerCacheLastGoodTtl = 6 * time.Hour
 
 // A renewing key's fresh value lives longer the longer its fill took:
 // handlerCacheRenewingValueTtlFactor times the fill, and never shorter than
@@ -309,8 +317,9 @@ func callRenewingHandlerCacheFill[R any](
 // A miss that has no answer after handlerCacheFillWaitLimit, or whose attempt
 // ends unavailable (a failure fence, a lost lease, Redis, the fill budget),
 // answers the key's last published value while one is kept
-// (handlerCacheLastGoodTtl) instead of 503. A fill that answers within the
-// wait is answered fresh, as before, and other fill errors keep their status.
+// (handlerCacheLastGoodTtl, 6 hours) instead of 503. A fill that answers
+// within the wait is answered fresh, as before, and other fill errors keep
+// their status.
 //
 // Before 2026-11-18 the fill ran under its caller's context. A provider list
 // slower than its callers' patience (the lb cuts an upstream at 30 s; clients

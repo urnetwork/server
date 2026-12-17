@@ -1,0 +1,25 @@
+{{define "headline"}}EMBED REQUEST{{end}}
+{{define "why"}}Sent to URnetwork support when a network asks for an Embed
+starter pack.{{end}}
+{{define "content"}}
+A network asked for an Embed starter pack.
+
+Network: {{.NetworkName}}
+Network id: {{.NetworkId}}
+Account: {{.AccountLine}}
+App: {{.AppName}}
+Website: {{.Website}}
+Expected monthly users: {{.ExpectedMonthlyUsers}}
+Expected monthly data: {{.ExpectedMonthlyData}}
+Requested: {{.RequestDate}}
+
+Use case:
+{{.UseCase}}
+
+Review the pending requests:
+bringyourctl network embed-requests --status=pending
+
+Approve with the default offer, or decline:
+bringyourctl network embed-approve --network_id={{.NetworkId}}
+bringyourctl network embed-decline --network_id={{.NetworkId}}
+{{end}}

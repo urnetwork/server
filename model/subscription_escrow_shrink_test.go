@@ -62,7 +62,7 @@ func newFakeRedisReservations() *fakeRedisReservations {
 	return &fakeRedisReservations{reserved: map[server.Id]ByteCount{}}
 }
 
-func (self *fakeRedisReservations) admit(t *testing.T, balances []*escrowTransferBalance, requested ByteCount) ([]*TransferEscrowBalance, ByteCount, Priority, error) {
+func (self *fakeRedisReservations) admit(t *testing.T, balances []*escrowTransferBalance, requested ByteCount) ([]*TransferEscrowBalance, ByteCount, error) {
 	self.tokens = map[server.Id]ByteCount{}
 	self.released = nil
 	self.admitted = 0
@@ -139,7 +139,7 @@ func TestReserveRedisTransferEscrowBalancesShrinkToFit(t *testing.T) {
 				before[id] = byteCount
 			}
 
-			selected, granted, priority, err := fake.admit(t, balances, test.requested)
+			selected, granted, err := fake.admit(t, balances, test.requested)
 			for _, balance := range balances {
 				if balance.balanceByteCount < fake.reserved[balance.balanceId] {
 					t.Fatalf("reserved %d of a %d byte balance", fake.reserved[balance.balanceId], balance.balanceByteCount)
@@ -165,9 +165,6 @@ func TestReserveRedisTransferEscrowBalancesShrinkToFit(t *testing.T) {
 			}
 			if granted != test.wantGranted {
 				t.Fatalf("granted = %d, want %d", granted, test.wantGranted)
-			}
-			if priority != PaidPriority {
-				t.Fatalf("priority = %d, want %d", priority, PaidPriority)
 			}
 			if len(selected) != len(test.wantSelected) {
 				t.Fatalf("selected %d balances, want %d", len(selected), len(test.wantSelected))
@@ -197,18 +194,18 @@ func TestReserveRedisTransferEscrowBalancesNoDoubleReservation(t *testing.T) {
 	balances := shrinkTestBalances(false, 3*Mib)
 	fake := newFakeRedisReservations()
 
-	_, first, priority, err := fake.admit(t, balances, 2*Mib)
-	if err != nil || first != 2*Mib || priority != UnpaidPriority {
-		t.Fatalf("first = %d priority %d, %v", first, priority, err)
+	_, first, err := fake.admit(t, balances, 2*Mib)
+	if err != nil || first != 2*Mib {
+		t.Fatalf("first = %d, %v", first, err)
 	}
-	_, second, _, err := fake.admit(t, balances, 128*Mib)
+	_, second, err := fake.admit(t, balances, 128*Mib)
 	if err != nil || second != 1*Mib {
 		t.Fatalf("second = %d, %v; want the remaining %d", second, err, 1*Mib)
 	}
 	if reserved := fake.reserved[balances[0].balanceId]; reserved != 3*Mib {
 		t.Fatalf("reserved %d of a %d balance", reserved, 3*Mib)
 	}
-	if _, third, _, err := fake.admit(t, balances, 128*Mib); err == nil || third != 0 {
+	if _, third, err := fake.admit(t, balances, 128*Mib); err == nil || third != 0 {
 		t.Fatalf("exhausted balance granted %d, %v", third, err)
 	}
 	if reserved := fake.reserved[balances[0].balanceId]; reserved != 3*Mib {

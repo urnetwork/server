@@ -176,16 +176,18 @@ func (r *Recorder) Cursor(now time.Time) Snapshot {
 
 // Attribute joins the exact proxy-side dial to its return packets. The
 // diagnostic fixture has one outstanding request per protocol; more than one
-// matching dial is ambiguous. WireGuard supplies its own inner source port;
-// its server-side NAT changes only the source address, which is learned here.
+// matching dial is ambiguous. A tunnel, WireGuard or OpenVPN, supplies its own
+// inner source port; the device's tunnel NAT changes only the source address,
+// which is learned here.
 func Attribute(snapshot Snapshot, protocol string, origin netip.AddrPort, localPort uint16) (Flow, []Event, error) {
 	if snapshot.Lost || !snapshot.Now.Before(snapshot.Until) {
 		return Flow{}, nil, errors.New("trace interval incomplete")
 	}
+	tunnel := protocol == "wireguard" || protocol == "openvpn"
 	flows := map[Flow]bool{}
 	dials := 0
 	for _, event := range snapshot.Events {
-		if protocol == "wireguard" {
+		if tunnel {
 			if origin.IsValid() && localPort != 0 && event.Kind == "return" && event.Flow.Origin == origin && event.Flow.Local.Port() == localPort {
 				flows[event.Flow] = true
 			}
@@ -194,7 +196,7 @@ func Attribute(snapshot Snapshot, protocol string, origin netip.AddrPort, localP
 			flows[event.Flow] = true
 		}
 	}
-	if len(flows) != 1 || (protocol != "wireguard" && dials != 1) {
+	if len(flows) != 1 || (!tunnel && dials != 1) {
 		return Flow{}, nil, errors.New("origin flow unavailable or ambiguous")
 	}
 	var flow Flow

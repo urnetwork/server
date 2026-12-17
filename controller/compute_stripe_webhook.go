@@ -51,7 +51,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
@@ -245,7 +245,7 @@ func (self *ComputeServerStripe) priceMatches(ctx context.Context, client *strip
 	if err != nil {
 		return false, err
 	}
-	for checkoutSession, err := range client.V1CheckoutSessions.List(ctx, &stripe.CheckoutSessionListParams{PaymentIntent: stripe.String(intentId)}) {
+	for checkoutSession, err := range client.V1CheckoutSessions.List(ctx, &stripe.CheckoutSessionListParams{PaymentIntent: stripe.String(intentId)}).All(ctx) {
 		if err != nil {
 			return false, fmt.Errorf("compute stripe: the session of %s: %w", intentId, err)
 		}
@@ -253,7 +253,7 @@ func (self *ComputeServerStripe) priceMatches(ctx context.Context, client *strip
 			continue
 		}
 		lines := []*stripe.LineItem{}
-		for line, err := range client.V1CheckoutSessions.ListLineItems(ctx, &stripe.CheckoutSessionListLineItemsParams{Session: stripe.String(checkoutSession.ID)}) {
+		for line, err := range client.V1CheckoutSessions.ListLineItems(ctx, &stripe.CheckoutSessionListLineItemsParams{Session: stripe.String(checkoutSession.ID)}).All(ctx) {
 			if err != nil {
 				return false, fmt.Errorf("compute stripe: the lines of %s: %w", checkoutSession.ID, err)
 			}
@@ -492,7 +492,7 @@ func (self *ComputeServerStripe) refundsByLedger(ctx context.Context, client *st
 	params := &stripe.RefundListParams{Charge: stripe.String(chargeId)}
 	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
 	read := int64(0)
-	for refund, err := range client.V1Refunds.List(ctx, params) {
+	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
 		if err != nil {
 			return false, fmt.Errorf("compute stripe: the refunds of %s: %w", chargeId, err)
 		}

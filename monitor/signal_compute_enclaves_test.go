@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §32.5 (CSRV-M12-06): the enclaves' family reports only whether its series is current.
+// SIGNALS.md §33.5 (CSRV-M12-06): the enclaves' family reports only whether its series is current.
 
 import (
 	"testing"

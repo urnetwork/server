@@ -37,7 +37,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -275,7 +275,7 @@ func (self *ComputeServerStripe) customer(ctx context.Context, client *stripe.Cl
 	)
 	search := &stripe.CustomerSearchParams{SearchParams: stripe.SearchParams{Query: query, Limit: stripe.Int64(self.settings.CustomerSearchMaxCount)}}
 	read := int64(0)
-	for customer, err := range client.V1Customers.Search(ctx, search) {
+	for customer, err := range client.V1Customers.Search(ctx, search).All(ctx) {
 		if err != nil {
 			return "", fmt.Errorf("compute stripe: the customer search: %w", err)
 		}
