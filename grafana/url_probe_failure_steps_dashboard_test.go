@@ -37,7 +37,7 @@ func TestEgressProbeDashboardChartsUrlFailedLoadsByStep(t *testing.T) {
 			"sum(rate(urnetwork_url_probe_dns_common_mode_held_total{" + selector + "}[$__rate_interval])) * 60",
 		}, []string{"dns", "connect", "tls", "first_byte", "response", "h3", "ipv6", "other", "failure_stage", "held", "three quarters", "half of the probes", "in no step"}},
 		{"URL loads failed by step, share of loads (1h)", "percentunit", []string{
-			"sum by (step) (increase(" + metric + "{" + selector + "}[1h])) / clamp_min(sum (increase(urnetwork_url_probe_outcomes_total{" + selector + "}[1h])), 1)",
+			"sum by (step) (increase(" + metric + "{" + selector + "}[1h])) / on() group_left clamp_min(sum (increase(urnetwork_url_probe_outcomes_total{" + selector + "}[1h])), 1)",
 		}, []string{"passes included", "fleet-wide"}},
 	} {
 		panels := []testPanel{}
