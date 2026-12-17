@@ -13,6 +13,7 @@ import (
 
 func TestUrlProbeFleetScrapeUsesOneAtomicGeneration(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(99, 0) } // scraped while its synthetic census is current
 	metrics := make(chan prometheus.Metric)
 	collector.snapshot.Store(&providerUrlProbeFleetSnapshot{
 		fleet: model.ProviderUrlProbeFleet{Eligible: 1, Due: 1, Complete: 1, QuotaComplete: 1,
@@ -91,6 +92,7 @@ func TestUrlProbeFleetRefreshHasDeadlineAndRetainsFailedSnapshot(t *testing.T) {
 
 func TestUrlProbeAdmissionCohortMetricsPreserveOldContractAndUnknownAge(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(100, 0) } // scraped while its synthetic census is current
 	collector.snapshot.Store(&providerUrlProbeFleetSnapshot{
 		observedAt: time.Unix(100, 0),
 		fleet: model.ProviderUrlProbeFleet{

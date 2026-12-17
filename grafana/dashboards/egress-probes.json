@@ -4038,7 +4038,7 @@
       "id": 84,
       "type": "timeseries",
       "title": "URL due backlog age and current cohort age",
-      "description": "Age of the oldest eligible URL turn beyond its paced due time, and the age of the oldest durable first-eligibility timestamp in the current cohort. A zero cohort timestamp means no initialized admission and stays empty.",
+      "description": "Age of the oldest eligible URL turn beyond its paced due time, and the age of the oldest durable first-eligibility timestamp in the current cohort. A zero cohort timestamp means no initialized admission and stays empty. Both read the census of the taskworker whose census is newest while it is under 3 minutes old: only shard 0's owner refreshes the census, about once a minute, and a taskworker stops publishing its census 3 minutes after computing it. No data while no census is fresh. Until 2026-12-17 both took the max across taskworkers, so a former shard-0 owner's census, hours old, could win it.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -4070,12 +4070,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max(urnetwork_url_probe_oldest_due_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
+          "expr": "max(urnetwork_url_probe_oldest_due_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, urnetwork_url_probe_fleet_observed_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > time() - 180 and urnetwork_url_probe_fleet_observed_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} < time() + 30))",
           "legendFormat": "oldest overdue turn"
         },
         {
           "refId": "B",
-          "expr": "time() - max(urnetwork_url_probe_cohort_started_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0)",
+          "expr": "time() - max(urnetwork_url_probe_cohort_started_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0 and on (env, service, block, host, instance) topk(1, urnetwork_url_probe_fleet_observed_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > time() - 180 and urnetwork_url_probe_fleet_observed_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} < time() + 30))",
           "legendFormat": "cohort age"
         }
       ]
@@ -4304,7 +4304,7 @@
       "id": 90,
       "type": "timeseries",
       "title": "latest URL census read",
-      "description": "The latest attempted census only: numeric source clocks, completed acquisition and query counts, client wall seconds and decoded aggregate rows by state, with phase event counts (reset on the next attempt). It is not durable history.",
+      "description": "The latest attempted census only: numeric source clocks, completed acquisition and query counts, client wall seconds and decoded aggregate rows by state, with phase event counts (reset on the next attempt). It is not durable history. It reads the taskworker whose attempt has the newest comparison clock while it is under 3 minutes old: only shard 0's owner attempts the census, and a taskworker stops publishing its attempt 3 minutes after it.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -4336,12 +4336,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (state) (urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
+          "expr": "max by (state) (urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} > time() - 180 and urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} < time() + 30))",
           "legendFormat": "{{state}}"
         },
         {
           "refId": "B",
-          "expr": "max by (phase) (urnetwork_url_probe_fleet_read_phase_events{env=\"$env\",service=\"taskworker\",instance!=\"\"})",
+          "expr": "max by (phase) (urnetwork_url_probe_fleet_read_phase_events{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} > time() - 180 and urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} < time() + 30))",
           "legendFormat": "events {{phase}}"
         }
       ]
@@ -4350,7 +4350,7 @@
       "id": 91,
       "type": "timeseries",
       "title": "latest URL census phase age",
-      "description": "Age of the latest source UTC clock for each phase of the same attempted census. A zero clock means the phase was not reached and stays empty.",
+      "description": "Age of the latest source UTC clock for each phase of the same attempted census: the taskworker whose attempt has the newest comparison clock while it is under 3 minutes old. A zero clock means the phase was not reached and stays empty.",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -4382,7 +4382,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "time() - max by (phase) (urnetwork_url_probe_fleet_read_phase_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0)",
+          "expr": "time() - max by (phase) (urnetwork_url_probe_fleet_read_phase_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"} > 0 and on (env, service, block, host, instance) topk(1, urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} > time() - 180 and urnetwork_url_probe_fleet_read{env=\"$env\",service=\"taskworker\",instance!=\"\",state=\"comparison_timestamp_seconds\"} < time() + 30))",
           "legendFormat": "{{phase}}"
         }
       ]
