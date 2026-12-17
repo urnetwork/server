@@ -107,7 +107,7 @@ func (self *ComputeServerStripe) PaygoCheckout(ctx context.Context, change *side
 		computeStripeMetadataMonthMax: strconv.FormatInt(change.CapNanoUsd, 10),
 	}
 	if current != nil {
-		metadata[computeStripePaygoPrevious] = current.SetupId
+		metadata[computeStripePaygoPrevious] = current.SetupBinding()
 		if !current.Team && account.SubscriptionId == "" {
 			if current.MemberId != change.MemberId {
 				return "", sidecarcontroller.ErrComputePaygoUnavailable
@@ -193,7 +193,7 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return nil
 	}
 	previous := meta[computeStripePaygoPrevious]
-	if current == nil && previous != "" || current != nil && (previous != current.SetupId || current.State == sidecarmodel.ComputePaygoStateSuspended) {
+	if current.SetupBinding() != previous || current != nil && (current.InvoiceFailed || current.State == sidecarmodel.ComputePaygoStateSuspended) {
 		return sidecarcontroller.ErrComputePaygoArgs
 	}
 	account, err := self.paygoAccount(ctx, networkId, memberId)
