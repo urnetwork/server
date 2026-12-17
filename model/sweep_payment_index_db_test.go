@@ -43,8 +43,10 @@ func sweepIndexTestPaymentId(i int) server.Id {
 }
 
 // Every reader of transfer_escrow_sweep by payment plans on the partial index
-// of the paid sweeps, its condition bounding the payment id, and every reader
-// of unpaid sweeps plans on another index, never a scan of the day's leaf. The
+// of the paid sweeps, its condition bounding the payment id; the reaper's
+// anti-join on a contract's paid sweeps reads at most the partial index whole;
+// and every reader of unpaid sweeps plans on another index, never a scan of
+// the day's leaf. The
 // test database is cut over from the current day; the full index is dropped
 // the way the operator drops it on Main (server.DropTransferEscrowSweepPaymentContractIndex,
 // bringyourctl db drop-sweep-payment-index) once the partial index is prepared
@@ -201,6 +203,15 @@ func TestSweepPaymentReadersPlanOnThePaidIndex(t *testing.T) {
 				sql:  contractHorizonHoldSql,
 				args: []any{contractIds, now, []time.Time{windowStart}, []time.Time{windowEnd}},
 			},
+		}
+		// the readers of a contract's paid sweeps by anti-join: the reaper's
+		// straggler pass skips a contract a paid sweep's payment still holds
+		// (its join on account_payment proves payment_id IS NOT NULL). The
+		// partial index holds only the paid sweeps, none on Main's leaves
+		// since the payout cutover, so reading it whole to hash them is
+		// bounded by the paid sweeps; another index read whole, or the leaf
+		// scanned, is not
+		heldPaid := []sweepPlan{
 			{
 				name: "straggler reap time",
 				sql:  assignStragglerReapTimeSQL,
@@ -209,28 +220,34 @@ func TestSweepPaymentReadersPlanOnThePaidIndex(t *testing.T) {
 		}
 
 		var problems []string
-		check := func(plan sweepPlan) escrowLeafReads {
+		// wholeAllowed is an index the plan may read whole on the leaf
+		check := func(plan sweepPlan, wholeAllowed string) escrowLeafReads {
 			reads := explainEscrowLeafReads(t, ctx, conn, leaf, leafParents, leadingColumns, plan.sql, plan.args...)
 			t.Logf("%s reads %s (in full: %s; seq scan %t)", plan.name, strings.Join(reads.indexes, ", "), strings.Join(reads.unbounded, ", "), reads.seqScan)
 			if reads.seqScan {
 				problems = append(problems, fmt.Sprintf("%s scans all of %s", plan.name, leaf))
 			}
 			for _, index := range reads.unbounded {
-				problems = append(problems, fmt.Sprintf("%s reads all of %s on %s", plan.name, index, leaf))
+				if index != wholeAllowed {
+					problems = append(problems, fmt.Sprintf("%s reads all of %s on %s", plan.name, index, leaf))
+				}
 			}
 			return reads
 		}
 		for _, plan := range paid {
-			reads := check(plan)
+			reads := check(plan, "")
 			if !slices.Contains(reads.indexes, server.TransferEscrowSweepPaymentPaidIndex) {
 				problems = append(problems, fmt.Sprintf("%s does not read %s on %s", plan.name, server.TransferEscrowSweepPaymentPaidIndex, leaf))
 			}
 		}
 		for _, plan := range network {
-			check(plan)
+			check(plan, "")
+		}
+		for _, plan := range heldPaid {
+			check(plan, server.TransferEscrowSweepPaymentPaidIndex)
 		}
 		for _, plan := range unpaid {
-			reads := check(plan)
+			reads := check(plan, "")
 			if slices.Contains(reads.indexes, server.TransferEscrowSweepPaymentPaidIndex) {
 				problems = append(problems, fmt.Sprintf("%s, a reader of unpaid sweeps, reads %s", plan.name, server.TransferEscrowSweepPaymentPaidIndex))
 			}
