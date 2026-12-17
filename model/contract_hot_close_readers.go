@@ -176,13 +176,6 @@ var openTransferByteCountSideSql = contractHotCloseRewrite(openTransferByteCount
 			    payer_network_id = $1 AND
 			    NOT dispute`)
 
-func openTransferByteCountStatement(ctx context.Context) string {
-	if contractHotCloseReads.openSetReady(ctx) {
-		return openTransferByteCountSideSql
-	}
-	return openTransferByteCountSql
-}
-
 // A page of the payer's due contracts from the open set: its undisputed
 // contracts through the payer index, the due bound on the side table's
 // deadline and creation (both set at creation), each read by its primary key

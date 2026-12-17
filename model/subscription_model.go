@@ -7422,7 +7422,10 @@ func GetOpenTransferByteCount(
 
 	// the open set or the previous payer partial, decided before the
 	// transaction acquires its connection
-	statement := openTransferByteCountStatement(ctx)
+	statement := openTransferByteCountSql
+	if contractHotCloseReads.openSetReady(ctx) {
+		statement = openTransferByteCountSideSql
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 
 		result, err := tx.Query(
