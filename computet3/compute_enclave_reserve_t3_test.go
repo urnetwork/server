@@ -11,13 +11,19 @@ package computet3
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/operator-core/coretest"
 	"github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
 )
@@ -210,6 +216,86 @@ func TestComputeChargebackTakesWhatTheBalanceLacksFromTheMonth(t *testing.T) {
 		})
 		if err != nil || reserve == nil || reserve.LeftNanoUsd() != 10_000_000 {
 			t3.t.Fatalf("the cut month still runs: %+v, %v", reserve, err)
+		}
+	})
+}
+
+// A keeper reserves through the normal broker constructor. Reading and changing that same month through the
+// registered API must respect its sponsor and never debit or refund it twice.
+func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		coretest.SetGlobalEnv(t3.t, t3.env)
+		month := 720 * computeT3EnclavePricePerHourNanoUsd
+		fixture := newComputeT3Enclave(t3, 2*month)
+		request := fixture.launch()
+		request.Kept = true
+		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
+			t3.t.Fatal(err)
+		}
+		enclaveId := request.Spec.EnclaveId
+		sidecarId, memberId := operator.Id(fixture.sidecarId), operator.Id(fixture.memberId)
+		caller := &handler.ComputeApiCaller{
+			Credential: handler.ComputeApiCredentialSidecar, NetworkId: fixture.networkId, SidecarId: &sidecarId,
+			MemberId: &memberId, Role: bridge.MemberRole_MEMBER_ROLE_OWNER, Consented: true,
+		}
+		call := func(method string, on *bool, wantStatus int, answer any) {
+			t3.t.Helper()
+			for _, route := range handler.ComputeApiRoutes(nil) {
+				if route.Method != method || route.Path != "/compute/reserve" {
+					continue
+				}
+				var body []byte
+				var query url.Values
+				if on != nil {
+					var err error
+					body, err = json.Marshal(&handler.ComputeReserveChange{EnclaveId: &enclaveId, On: on})
+					if err != nil {
+						t3.t.Fatal(err)
+					}
+				} else {
+					query = url.Values{"enclave_id": {enclaveId.String()}}
+				}
+				served := route.Serve(t3.ctx, caller, query, body)
+				if served.Status != wantStatus {
+					t3.t.Fatalf("%s status %d, want %d: %s", method, served.Status, wantStatus, served.Body)
+				}
+				if answer != nil {
+					if err := json.Unmarshal(served.Body, answer); err != nil {
+						t3.t.Fatal(err)
+					}
+				}
+				return
+			}
+			t3.t.Fatalf("missing %s /compute/reserve", method)
+		}
+		initial := &handler.ComputeReserveListAnswer{}
+		call(http.MethodGet, nil, http.StatusOK, initial)
+		if len(initial.Reserves) != 1 || initial.Reserves[0].AmountNanoUsd != month || !initial.Reserves[0].Open {
+			t3.t.Fatalf("keeper's automatic month: %+v", initial)
+		}
+		other := operator.Id(server.NewId())
+		caller.SidecarId = &other
+		call(http.MethodPost, new(false), http.StatusForbidden, nil)
+		caller.SidecarId = &sidecarId
+		again := &handler.ComputeReserveChangeAnswer{}
+		call(http.MethodPost, new(true), http.StatusOK, again)
+		if again.Reserve == nil || again.Reserve.ReserveId != initial.Reserves[0].ReserveId {
+			t3.t.Fatalf("the same month was not kept: %+v", again)
+		}
+		off := &handler.ComputeReserveChangeAnswer{}
+		call(http.MethodPost, new(false), http.StatusOK, off)
+		if off.ReturnedNanoUsd <= 0 || off.ReturnedNanoUsd > month {
+			t3.t.Fatalf("first release: %+v", off)
+		}
+		replay := &handler.ComputeReserveChangeAnswer{}
+		call(http.MethodPost, new(false), http.StatusOK, replay)
+		if replay.ReturnedNanoUsd != 0 {
+			t3.t.Fatalf("replayed release: %+v", replay)
+		}
+		final := &handler.ComputeReserveListAnswer{}
+		call(http.MethodGet, nil, http.StatusOK, final)
+		if len(final.Reserves) != 1 || final.Reserves[0].Open || final.Reserves[0].ReturnedNanoUsd != off.ReturnedNanoUsd {
+			t3.t.Fatalf("released month: %+v", final)
 		}
 	})
 }
