@@ -250,7 +250,7 @@ func cryptoCreditComputeIntentInConn(
 			}
 			cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
 			addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-				notice := cryptoSalesNotice(intent, credit, false, 0)
+				notice := cryptoSalesNotice(intent, credit, false, 0, intent.RefundSecret != nil)
 				notice.Item = fmt.Sprintf("Compute credits, $%d", amount/sidecarmodel.ComputeCreditNanoUsd)
 				return notice
 			})
