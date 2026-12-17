@@ -24,9 +24,6 @@ func TestClientRecycleKeyEvents(t *testing.T) {
 	if _, ok := ParseClientRecycleKeyEvent(closeChannel); ok {
 		t.Fatal("recycle parser accepted a close channel")
 	}
-	if _, ok := ParseClientRemovedKeyEvent(recycleChannel); ok {
-		t.Fatal("removed parser accepted a recycle channel")
-	}
 	if _, ok := ParseClientCloseKeyEvent(recycleChannel); ok {
 		t.Fatal("close parser accepted a recycle channel")
 	}

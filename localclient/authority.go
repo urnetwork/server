@@ -294,6 +294,11 @@ func convert[T any](value any) (*T, error) {
 	return &out, err
 }
 
+// A mint reaches the authority by two paths, the hosted device's api through
+// the local api (Post) and its windows' credentials (connect
+// NetworkClientCredentials), and both end here. The owner's registration bound
+// admits it first; a keyed mint then runs under the route's record of its key
+// (authority_idempotency.go), and any other as before keys.
 func (self *Authority) AuthNetworkClient(ctx context.Context, args *connect.AuthNetworkClientArgs) (*connect.AuthNetworkClientResult, error) {
 	ctx = session.WithStateQuerySource(ctx, session.StateQueryHostedMint)
 	return server.HandleError2(func() (*connect.AuthNetworkClientResult, error) {
@@ -303,13 +308,25 @@ func (self *Authority) AuthNetworkClient(ctx context.Context, args *connect.Auth
 		if self.closed.Load() {
 			return nil, context.Canceled
 		}
-		// waits for a slot, and is refused, before any credential or database
-		// read
+		// waits for a slot, and is refused, before any credential, record or
+		// database read: past the bound a burst of keyed window mints costs
+		// the record nothing
 		lane, err := self.mintAdmission.acquire(ctx, self.noRoute, &self.reservedMints)
 		if err != nil {
 			return nil, err
 		}
 		defer self.mintAdmission.release(lane)
+		if key, ok := connect.IdempotencyKeyFromContext(ctx); ok {
+			return self.idempotentAuthNetworkClient(ctx, key, args)
+		}
+		return self.authNetworkClientAdmitted(ctx, args)
+	}, func(err error) (*connect.AuthNetworkClientResult, error) { return nil, err })
+}
+
+// The mint itself, once the registration bound admitted it, without the record
+// of a key.
+func (self *Authority) authNetworkClientAdmitted(ctx context.Context, args *connect.AuthNetworkClientArgs) (*connect.AuthNetworkClientResult, error) {
+	return server.HandleError2(func() (*connect.AuthNetworkClientResult, error) {
 		claims, err := self.parseClaimsPreflight(ctx, self.token(), true)
 		if err != nil {
 			return nil, err
@@ -430,7 +447,11 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 			return nil, err
 		}
 		self.withExitClass(request)
-		result, err := model.FindProviders2(request, s)
+		// the Quality pool follows the plan of the network that owns the
+		// hosted proxy (owner, 2026-12-09: "Yes, Pro proxies use Quality"),
+		// and only modern providers are answered, whatever the device's
+		// profile asks (model.FindProviders2ForLookup)
+		result, err := model.FindProviders2(model.FindProviders2ForLookup(request, s, model.FindProviders2LookupHosted), s)
 		if err != nil {
 			return nil, err
 		}
@@ -439,21 +460,74 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 }
 
 func (self *Authority) requestPath(requestUrl string) (string, error) {
+	path, _, err := self.requestPathQuery(requestUrl)
+	return path, err
+}
+
+// The path and, for a key history read only, whether it asks for registration
+// v2 (connect ClientKeyHistoryRegistrationV2Query, "registration=v2"). A
+// devices list read may carry its page or one-device query
+// (networkClientsListQuery). Any other query is refused, as before.
+func (self *Authority) requestPathQuery(requestUrl string) (path string, registrationV2 bool, resultErr error) {
 	if !strings.HasPrefix(requestUrl, self.apiUrl+"/") {
-		return "", errors.New("local API request escaped its origin")
+		return "", false, errors.New("local API request escaped its origin")
 	}
 	u, err := url.Parse(requestUrl)
-	if err != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("local API request URL is invalid")
+	if err != nil || u.Fragment != "" {
+		return "", false, errors.New("local API request URL is invalid")
 	}
-	return strings.TrimPrefix(requestUrl, self.apiUrl), nil
+	path = strings.TrimPrefix(requestUrl, self.apiUrl)
+	if u.RawQuery == "" {
+		return path, false, nil
+	}
+	path = strings.TrimSuffix(path, "?"+u.RawQuery)
+	if path == "/network/clients" {
+		if _, ok := networkClientsListQuery(u.RawQuery); ok {
+			return path, false, nil
+		}
+		return "", false, errors.New("local API request URL is invalid")
+	}
+	query := controller.ClientKeyHistoryRegistrationParameter + "=" + controller.ClientKeyHistoryRegistrationV2
+	if !strings.HasPrefix(path, "/key/") || !strings.HasSuffix(path, "/history") || u.RawQuery != query {
+		return "", false, errors.New("local API request URL is invalid")
+	}
+	return path, true, nil
+}
+
+// Reads a devices list read's query (`?` and after): its `client_id`,
+// `limit` and `cursor`, each at most once, and no other parameter. Nil when
+// the read has none of them, or only empty ones: the whole list.
+func networkClientsListQuery(rawQuery string) (*model.ListNetworkClientsArgs, bool) {
+	query, err := url.ParseQuery(strings.TrimPrefix(rawQuery, "?"))
+	if err != nil {
+		return nil, false
+	}
+	for key, values := range query {
+		switch key {
+		case "client_id", "cursor", "limit":
+		default:
+			return nil, false
+		}
+		if len(values) != 1 {
+			return nil, false
+		}
+	}
+	listNetworkClients := &model.ListNetworkClientsArgs{
+		ClientId: query.Get("client_id"),
+		Cursor:   query.Get("cursor"),
+		Limit:    query.Get("limit"),
+	}
+	if listNetworkClients.ClientId == "" && listNetworkClients.Cursor == "" && listNetworkClients.Limit == "" {
+		return nil, true
+	}
+	return listNetworkClients, true
 }
 
 // Only owned control operations are dispatched. Unsupported calls fail closed
 // locally, never retry through HTTP under another authority.
 func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byte, error) {
 	return server.HandleError2(func() ([]byte, error) {
-		path, err := self.requestPath(requestUrl)
+		path, registrationV2, err := self.requestPathQuery(requestUrl)
 		if err != nil {
 			return nil, err
 		}
@@ -489,7 +563,14 @@ func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byt
 		case "/network/provider-locations":
 			result, err = model.GetProviderLocations(s)
 		case "/network/clients":
-			result, err = model.GetNetworkClients(s)
+			// the sdk reads the devices a page or one device at a time, as
+			// GET /network/clients serves them (handlers.NetworkClients)
+			listNetworkClients, _ := networkClientsListQuery(strings.TrimPrefix(requestUrl, self.apiUrl+path))
+			if listNetworkClients == nil {
+				result, err = model.GetNetworkClients(s)
+			} else {
+				result, err = model.ListNetworkClients(listNetworkClients, s)
+			}
 		case "/network/peers":
 			result, err = model.GetNetworkPeersForSession(s)
 		default:
@@ -504,7 +585,7 @@ func (self *Authority) Get(ctx context.Context, requestUrl, token string) ([]byt
 			if len(parts) == 2 {
 				result, err = controller.GetClientKey(&controller.GetClientKeyArgs{ClientId: id}, s)
 			} else if len(parts) == 3 && parts[2] == "history" {
-				result, err = controller.GetClientKeyHistory(&controller.GetClientKeyHistoryArgs{ClientId: id}, s)
+				result, err = controller.GetClientKeyHistory(&controller.GetClientKeyHistoryArgs{ClientId: id, RegistrationV2: registrationV2}, s)
 			} else {
 				return nil, errors.New("unsupported local key operation")
 			}
@@ -548,7 +629,7 @@ func (self *Authority) Post(ctx context.Context, requestUrl string, body []byte,
 			var args model.FindProviders2Args
 			if err = json.Unmarshal(body, &args); err == nil {
 				self.withExitClass(&args)
-				result, err = model.FindProviders2(&args, s)
+				result, err = model.FindProviders2(model.FindProviders2ForLookup(&args, s, model.FindProviders2LookupHosted), s)
 			}
 		case "/network/find-provider-locations":
 			var args model.FindLocationsArgs

@@ -101,9 +101,15 @@ func TestGammaDirectPaymentIsRecordedAndClaimedOnce(t *testing.T) {
 		account := model.GetGammaAccount(ctx, networkId)
 		connect.AssertEqual(t, account == nil || account.Hotkey == "", true)
 
-		// claimed once
+		// claimed once: the same claim sent again is answered with the claim
+		// it made, and a new challenge finds nothing to claim
 		again := gammaClaimTestClaim(t, clientSession, &GammaClaimArgs{Hotkey: payer, Message: challenge.Message, Signature: gammaTestSign(t, keypair, challenge.Message)})
-		connect.AssertEqual(t, again.Error.Code, GammaErrorCodeNothingToClaim)
+		if again.Error != nil {
+			t.Fatalf("the claim sent again was refused: %+v", again.Error)
+		}
+		connect.AssertEqual(t, again.IntentId, claim.IntentId)
+		connect.AssertEqual(t, again.DataBytes, wantBytes)
+		connect.AssertEqual(t, again.RemainingGamma, "0")
 		connect.AssertEqual(t, gammaClaimTestChallenge(t, clientSession, payer).Error.Code, GammaErrorCodeNothingToClaim)
 		f.run()
 		connect.AssertEqual(t, model.GetActiveTransferBalanceByteCount(ctx, networkId), wantBytes)

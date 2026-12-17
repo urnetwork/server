@@ -1,6 +1,6 @@
 package monitor
 
-// Signal lb-split-probe implements SIGNALS.md §31.1 (OPS-M5-05; §13.4's probes, W1, D-OPS-9, R-OPS-11,
+// Signal lb-split-probe implements SIGNALS.md §32.1 (OPS-M5-05; §13.4's probes, W1, D-OPS-9, R-OPS-11,
 // FS-50, owner decision 143): each lb interface running §13.4's SNI split is probed each minute, on each
 // address family, as a visitor would reach it on 443, in two halves:
 //
@@ -41,17 +41,17 @@ import (
 	"time"
 )
 
-// SIGNALS.md §31.1's signal.
+// SIGNALS.md §32.1's signal.
 func NewLbSplitProbeSignal() Signal {
 	return &signalAdapter{
-		number: "31.1", key: "lb-split-probe", name: "lb interfaces' SNI split",
+		number: "32.1", key: "lb-split-probe", name: "lb interfaces' SNI split",
 		probe: lbSplitProbe{cadenceValue: DefaultLbSplitProbeSettings().Cadence},
 	}
 }
 
 const lbSplitProbeId = "lb/split-probe"
 
-// SIGNALS.md §31.1's classes.
+// SIGNALS.md §32.1's classes.
 const (
 	lbSplitProbeClassFailing      = "lb-split-probe-failing"
 	lbSplitProbeClassUnobservable = "lb-split-probe-unobservable"
@@ -492,6 +492,6 @@ func lbSplitBlindFinding(settings *LbSplitProbeSettings, block string, observed 
 		observed: observed,
 		action:   "Check the monitor host's route to the family named, then the interface's host and its lb.",
 		verify:   "The interface answers both halves, rightly or wrongly, on the next run.",
-		playbook: "SIGNALS.md §31.1",
+		playbook: "SIGNALS.md §32.1",
 	}
 }

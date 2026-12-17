@@ -202,6 +202,7 @@ func TestDefaultRegistryPushesUnderStatsPushGrouping(t *testing.T) {
 		"instance-test",
 		"writer",
 		"secret",
+		prometheus.DefaultGatherer,
 	).Push()
 	if err != nil {
 		t.Fatal(err)

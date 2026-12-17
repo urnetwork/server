@@ -21,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // The address of address bucket `bucket` (0-31, one ipv4 /29 each) of the
@@ -192,7 +193,7 @@ func TestSeedphraseSignupSourceNetworkBudgetsResetWithTheirWindows(t *testing.T)
 			clientSession := regressionSession(ctx, sourceNetworkV4Address(bucket, 41000+bucket))
 			defer clientSession.Cancel()
 			bucket += 1
-			return checkNetworkCreateRateLimit(ctx, clientSession, now, settings)
+			return checkNetworkCreateRateLimit(ctx, clientSession, now, settings, networkCreateSignupSeedphrase)
 		}
 		admit := func(now time.Time, what string) {
 			t.Helper()
@@ -229,49 +230,114 @@ func TestSeedphraseSignupSourceNetworkBudgetsResetWithTheirWindows(t *testing.T)
 	})
 }
 
-// TestNonSeedphraseSignupIsNotLimitedOrCountedBySourceNetwork: the budget is
-// for seed-phrase accounts only. An email sign-up from a /24 whose seed-phrase
-// budget is spent goes ahead and is not counted in it, while a seed-phrase
-// sign-up from the same address is refused.
-func TestNonSeedphraseSignupIsNotLimitedOrCountedBySourceNetwork(t *testing.T) {
+// An email sign-up with a password from clientSession, the i-th of a test.
+func emailSignupCreate(clientSession *session.ClientSession, i int) (*NetworkCreateResult, error) {
+	userAuth := fmt.Sprintf("source-network-%d-%s@example.com", i, emailClaimTestId())
+	password := "SomeValidPassword123!"
+	return NetworkCreate(NetworkCreateArgs{
+		UserAuth:    &userAuth,
+		Password:    &password,
+		NetworkName: emailClaimTestName(fmt.Sprintf("srcmail%d", i)),
+		Terms:       true,
+	}, clientSession)
+}
+
+func mustEmailSignupCreate(t testing.TB, clientSession *session.ClientSession, i int, what string) {
+	t.Helper()
+	result, err := emailSignupCreate(clientSession, i)
+	if err != nil {
+		t.Fatalf("%s was refused: %v", what, err)
+	}
+	if result.Error != nil {
+		t.Fatalf("%s failed: %s", what, result.Error.Message)
+	}
+	if result.VerificationRequired == nil {
+		t.Fatalf("%s returned %+v, want a verification-required result", what, result)
+	}
+}
+
+// TestEmailSignupOverItsSourceNetworkHourlyBudgetIsRefused is the root cause of
+// the 2026-12-08 fix (owner: "per-source limits for email"): the source budgets
+// held only seed-phrase sign-ups, so a farm rotating through the address
+// buckets of a /24 made email sign-ups without limit, each from a fresh
+// address with a fresh email. Now the email sign-up after the /24's hourly
+// budget is refused, even from an address bucket that has not signed up, with
+// the 429 a seed-phrase sign-up gets; the refusal is not recorded against that
+// address bucket, and another /24 is unaffected. The budgets are shared: a
+// seed-phrase sign-up from the spent /24 is refused too. Email sign-ups are
+// not counted in the seed-phrase sign-up metrics.
+func TestEmailSignupOverItsSourceNetworkHourlyBudgetIsRefused(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		limit := DefaultNetworkCreateSourceLimitSettings().ShortLimit
+		allowedBefore := seedphraseSignupAdmissionsCount(seedphraseSignupAllowed, "4")
+		limitedBefore := seedphraseSignupAdmissionsCount(seedphraseSignupLimitedNetworkShort, "4")
+
+		// one sign-up from each address bucket, as a rotating proxy pool makes them
 		for i := 0; i < limit; i += 1 {
-			clientSession := regressionSession(ctx, sourceNetworkV4Address(i/NetworkCreateDailyLimit, 41000+i))
-			if err := CheckNetworkCreateRateLimit(ctx, clientSession); err != nil {
-				t.Fatalf("signup %d of the source network's %d was refused: %v", i+1, limit, err)
-			}
+			clientSession := regressionSession(ctx, sourceNetworkV4Address(i, 41000+i))
+			mustEmailSignupCreate(t, clientSession, i, fmt.Sprintf("email signup %d of the source network's %d", i+1, limit))
 			clientSession.Cancel()
 		}
 
-		address := sourceNetworkV4Address(nextSourceNetworkBucket(limit), 42000)
-		clientSession := regressionSession(ctx, address)
-		defer clientSession.Cancel()
-
-		userAuth := "source-network-email@example.com"
-		password := "SomeValidPassword123!"
-		result, err := NetworkCreate(NetworkCreateArgs{
-			UserAuth:    &userAuth,
-			Password:    &password,
-			NetworkName: "sourcenetemail",
-			Terms:       true,
-		}, clientSession)
-		if err != nil {
-			t.Fatalf("an email signup from a /24 with no seed-phrase budget left was refused: %v", err)
-		}
-		if result.Error != nil {
-			t.Fatalf("the email signup returned the body error %q", result.Error.Message)
-		}
-		if result.VerificationRequired == nil {
-			t.Fatalf("the email signup returned %+v, want a verification-required result", result)
-		}
-		if count := sourceNetworkShortCount(t, ctx, address, server.NowUtc()); count != int64(limit) {
-			t.Fatalf("the source network counts %d sign-ups after %d seed-phrase sign-ups and 1 email sign-up, want %d", count, limit, limit)
+		over := regressionSession(ctx, sourceNetworkV4Address(limit, 42000))
+		defer over.Cancel()
+		_, err := emailSignupCreate(over, limit)
+		retryAfterSeconds := requireSourceNetworkRefusal(t, err, fmt.Sprintf("email signup %d from a fresh address bucket of the same /24", limit+1))
+		if retryAfterSeconds < 1 || 3600 < retryAfterSeconds {
+			t.Fatalf("the hourly refusal says retry after %d seconds, want 1 to 3600", retryAfterSeconds)
 		}
 
-		_, err = seedphraseCreate(clientSession)
-		requireSourceNetworkRefusal(t, err, "a seed-phrase signup from the same address")
+		// the refusal spent nothing: only the admitted sign-ups are recorded
+		// in their address budgets
+		if count := networkCreateAttemptRowCount(t, ctx); count != limit {
+			t.Fatalf("network_create_attempt holds %d rows after %d sign-ups and 1 refusal, want %d", count, limit, limit)
+		}
+
+		// another /24 has its own budget
+		other := regressionSession(ctx, "198.51.100.20:43000")
+		defer other.Cancel()
+		mustEmailSignupCreate(t, other, limit+1, "the first email signup from another /24")
+
+		// the budgets are shared with seed-phrase sign-ups
+		seedphrase := regressionSession(ctx, sourceNetworkV4Address(limit+1, 44000))
+		defer seedphrase.Cancel()
+		_, err = seedphraseCreate(seedphrase)
+		requireSourceNetworkRefusal(t, err, "a seed-phrase signup from the same /24")
+
+		if delta := seedphraseSignupAdmissionsCount(seedphraseSignupAllowed, "4") - allowedBefore; delta != 0 {
+			t.Fatalf("email sign-ups were counted as %v allowed seed-phrase sign-ups, want 0", delta)
+		}
+		if delta := seedphraseSignupAdmissionsCount(seedphraseSignupLimitedNetworkShort, "4") - limitedBefore; delta != 1 {
+			t.Fatalf("limited_network_short sign-ups counted %v, want 1, the seed-phrase one", delta)
+		}
+	})
+}
+
+// TestEmailSignupOverItsAddressBudgetIsRefused: an address bucket (ipv4 /29)
+// makes NetworkCreateDailyLimit email sign-ups a day, as it makes seed-phrase
+// ones. The next, from another address of the bucket and with another email,
+// is refused with the address budget's 429; before, only the auth attempt
+// limit applied, keyed on the email, so a fresh email was never refused.
+func TestEmailSignupOverItsAddressBudgetIsRefused(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		for i := 0; i < NetworkCreateDailyLimit; i += 1 {
+			clientSession := regressionSession(ctx, fmt.Sprintf("203.0.113.%d:%d", 1+i, 45000+i))
+			mustEmailSignupCreate(t, clientSession, i, fmt.Sprintf("email signup %d of the address bucket's %d", i+1, NetworkCreateDailyLimit))
+			clientSession.Cancel()
+		}
+
+		over := regressionSession(ctx, "203.0.113.6:46000")
+		defer over.Cancel()
+		_, err := emailSignupCreate(over, NetworkCreateDailyLimit)
+		if err == nil || !strings.HasPrefix(err.Error(), "429 ") || !strings.Contains(err.Error(), "from your network address") {
+			t.Fatalf("email signup %d from the address bucket: err = %v, want the address budget's 429", NetworkCreateDailyLimit+1, err)
+		}
+		var retryAfter interface{ RetryAfterSeconds() int }
+		if !errors.As(err, &retryAfter) || retryAfter.RetryAfterSeconds() < 1 {
+			t.Fatalf("the address budget's refusal %q carries no retry hint", err)
+		}
 	})
 }
 
@@ -332,7 +398,7 @@ func TestSeedphraseSignupSourceNetworkFailsOpen(t *testing.T) {
 
 		clientSession := regressionSession(ctx, sourceNetworkV4Address(0, 41000))
 		defer clientSession.Cancel()
-		if err := checkNetworkCreateRateLimit(ctx, clientSession, server.NowUtc(), settings); err != nil {
+		if err := checkNetworkCreateRateLimit(ctx, clientSession, server.NowUtc(), settings, networkCreateSignupSeedphrase); err != nil {
 			t.Fatalf("a signup whose source network budget cannot be read was refused: %v", err)
 		}
 		if count := networkCreateAttemptRowCount(t, ctx); count != 1 {
@@ -499,7 +565,7 @@ func TestSeedphraseSignupCountsItsAutonomousSystemWithoutLimitingIt(t *testing.T
 		check := func(address string) error {
 			clientSession := regressionSession(ctx, address)
 			defer clientSession.Cancel()
-			return checkNetworkCreateRateLimit(ctx, clientSession, now, settings)
+			return checkNetworkCreateRateLimit(ctx, clientSession, now, settings, networkCreateSignupSeedphrase)
 		}
 
 		for _, address := range []string{sourceNetworkV4Address(0, 41000), sourceNetworkV4Address(1, 41001)} {

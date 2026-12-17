@@ -42,6 +42,8 @@ func TestProxyCriticalControlUsesLocalAuthorityWithoutHttp(t *testing.T) {
 		defer restore()
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 		pd, err := h.proxyDeviceManager.OpenProxyDevice(h.proxyId)
 		if err != nil {
 			t.Fatal(err)

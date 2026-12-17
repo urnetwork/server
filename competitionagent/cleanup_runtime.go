@@ -102,10 +102,23 @@ func (self *Agent) validateHostCheckConfiguration(boundary *RuntimeResourceBound
 // Host configuration is non-executable data. Its exact bytes still require a
 // bounded protected content pin before the root audit may consume any path.
 func readHostCheckConfiguration(pin Pin, maximum int64, protected bool) ([]byte, error) {
-	if err := validateFilePin(pin, maximum, protected); err != nil {
+	if !filepath.IsAbs(pin.Path) || filepath.Clean(pin.Path) != pin.Path || !digestPattern.MatchString(pin.Sha256) {
+		return nil, errors.New("invalid trusted agent document pin")
+	}
+	if protected {
+		if err := protectedRootPath(pin.Path, false, false); err != nil {
+			return nil, err
+		}
+	}
+	content, err := readBounded(pin.Path, maximum)
+	if err != nil {
 		return nil, err
 	}
-	return readBounded(pin.Path, maximum)
+	// Validate the exact bytes returned to the caller, not an earlier read.
+	if digestDockerBytes(content) != pin.Sha256 {
+		return nil, errors.New("trusted agent document content pin mismatch")
+	}
+	return content, nil
 }
 
 // The legacy host document has additional hardware/marker fields. Only this

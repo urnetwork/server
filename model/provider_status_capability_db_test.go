@@ -91,6 +91,8 @@ func capabilityStatusTestUrlChecks(t testing.TB, status *ProviderStatus) *Provid
 // A dual-stack provider classed ipv4 by IPv6 HTTP/3 runs alone (mask 4)
 // counts them in its ipv4 sentence.
 func TestProviderStatusTellsTheCapabilityReason(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Capability City", "Capability Region", "United States", "us")

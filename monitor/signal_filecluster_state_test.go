@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.1's states on fixture admin info, the storage signals' shared fakes, and FS-50's file-cluster
+// SIGNALS.md §30.1's states on fixture admin info, the storage signals' shared fakes, and FS-50's file-cluster
 // conditions at 02:00 reaching the rota's pager sink.
 
 import (

@@ -10,11 +10,11 @@ import (
 
 // The predecessor's infrastructure transition and deferred all-host commit
 // guards remain unchanged and are still checked by the inherited query.
-var competitionOperatorRequestedPatchRetryMigrationContract = func() snMainnetMigrationContract {
+var competitionOperatorRequestedPatchRetryMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionOperatorRequestedPatchRetryBodiesSql()
 	_, oldAudit, _, oldImmutable, oldExecutor, oldIntake := server.CompetitionDistributedReevaluationBodiesSql()
 	_, oldInsert := server.CompetitionReevaluationPostCloseBodiesSql()
-	query := competitionDistributedReevaluationMigrationContract.query
+	query := competitionDistributedReevaluationMigrationContract().query
 	for _, replacement := range []struct{ previous, next string }{
 		{previous: oldInsert, next: bodies.Insert},
 		{previous: oldAudit, next: bodies.Audit},
@@ -32,4 +32,4 @@ var competitionOperatorRequestedPatchRetryMigrationContract = func() snMainnetMi
 		snMainnetMigrationFunction("competition_patch_retry_transition_allows(competition_job,competition_job)", "boolean", "plpgsql", "v", false, bodies.Transition, "previous_job", "next_job"),
 		snMainnetMigrationFunction("competition_patch_retry_insert_validate(competition_job_reevaluation)", "competition_job_reevaluation", "plpgsql", "v", false, bodies.InsertValidation, "next_audit"),
 		snMainnetMigrationFunction("competition_patch_retry_audit_validate(competition_job_reevaluation)", "competition_job_reevaluation", "plpgsql", "v", false, bodies.AuditValidation, "next_audit"))
-}()
+})

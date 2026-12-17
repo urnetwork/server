@@ -1,6 +1,6 @@
 package monitor
 
-// Signal postgres-primary implements SIGNALS.md §30.3 (OPS-M3-02; §19.8's "the Postgres primary down (the
+// Signal postgres-primary implements SIGNALS.md §31.3 (OPS-M3-02; §19.8's "the Postgres primary down (the
 // token exchange stops)" page, owner decision 143, FS-50). Every 30 s it asks the pg-primary host's
 // Postgres, through the monitor's own read-only session, which host answered (pg_primary_guard.go) and
 // whether it is in recovery:
@@ -20,17 +20,17 @@ import (
 	"time"
 )
 
-// SIGNALS.md §30.3's signal.
+// SIGNALS.md §31.3's signal.
 func NewPostgresPrimarySignal() Signal {
 	return &signalAdapter{
-		number: "30.3", key: "postgres-primary", name: "PostgreSQL primary serving",
+		number: "31.3", key: "postgres-primary", name: "PostgreSQL primary serving",
 		probe: postgresPrimaryProbe{},
 	}
 }
 
 const postgresPrimaryProbeId = "pg/primary"
 
-// SIGNALS.md §30.3's class.
+// SIGNALS.md §31.3's class.
 const postgresPrimaryClassDown = "postgres-primary-down"
 
 // What psql prints when it reached the host and the server there would not serve. psql prefixes every
@@ -97,7 +97,7 @@ func (self postgresPrimaryProbe) check(ctx context.Context, env *probeEnv) ([]fi
 			baseline: "The inventory's primary answers as itself, out of recovery.",
 			action:   "Repair the primary, or restore it (§19.10's restore order, its api step behind restore_hold).",
 			verify:   "The primary answers as itself, out of recovery, for two runs.",
-			playbook: "SIGNALS.md §30.3; §19.10 (DESIGN.md)",
+			playbook: "SIGNALS.md §31.3; §19.10 (DESIGN.md)",
 		}}
 	}
 	rows, err := env.runner.pg(ctx, postgresPrimaryQuery)

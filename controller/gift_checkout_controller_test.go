@@ -49,7 +49,7 @@ func giftPurchaseTestSession() *session.ClientSession {
 // giftPurchaseTestResetLimiters starts the gift routes' per-address windows,
 // and the crypto rail's, afresh: every test session shares one address.
 func giftPurchaseTestResetLimiters() {
-	for _, limiter := range []*payDataIpLimiter{giftPurchaseLimiter, giftReadLimiter, giftCheckCodeLimiter} {
+	for _, limiter := range []*payDataIpLimiter{giftPurchaseLimiter, giftReadLimiter, giftCheckCodeLimiter, giftGammaOrdersLimiter, giftGammaCancelLimiter} {
 		limiter.stateLock.Lock()
 		limiter.window = time.Time{}
 		limiter.stateLock.Unlock()
@@ -309,7 +309,7 @@ func TestGiftCheckoutStripeSessionParams(t *testing.T) {
 	connect.AssertEqual(t, params.RedirectOnCompletion == nil, true)
 
 	params = giftStripeSessionParams(order, StripeUiModeEmbedded)
-	connect.AssertEqual(t, *params.UIMode, "embedded")
+	connect.AssertEqual(t, *params.UIMode, "embedded_page")
 	connect.AssertEqual(t, *params.RedirectOnCompletion, "never")
 	// Stripe refuses an embedded session with the hosted pair, or with a
 	// return url beside "never"

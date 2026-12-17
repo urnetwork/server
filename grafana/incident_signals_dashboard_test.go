@@ -171,10 +171,11 @@ func TestIncidentSignalHoldsAreDescribed(t *testing.T) {
 			}
 		}
 	}
-	// the busiest edge carries the single-host level beside the four together
+	// the busiest edge carries the single-host level beside all the edges
+	// together, however many hosts run connect
 	edges := dashboardPanelById(readTestDashboard(t, "services-overview.json"), 19)
-	if edges == nil || len(edges.Targets) != 2 || edges.Targets[0].LegendFormat != "4 edges" || edges.Targets[1].LegendFormat != "busiest edge" {
-		t.Fatal("services-edge CPU does not show the four edges together beside the busiest one")
+	if edges == nil || len(edges.Targets) != 2 || edges.Targets[0].LegendFormat != "all edges" || edges.Targets[1].LegendFormat != "busiest edge" {
+		t.Fatal("services-edge CPU does not show all the edges together beside the busiest one")
 	}
 	busiest := []incidentLevel{}
 	for _, override := range edges.FieldConfig.Overrides {

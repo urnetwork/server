@@ -134,7 +134,9 @@ func assertProCycleGrantTaskReplay(t testing.TB, owner *session.ClientSession, p
 }
 
 // All three grants used to mint again after a crash between body commit and
-// task handback. Include paid/free classification and both referral sides.
+// task handback. The daily free grant goes to every network, a Pro one on top of
+// its cycle's grant (owner, 2026-11-11), and confers nothing but its data.
+// Include paid/free classification and both referral sides.
 func TestRecurringGrantTasksDoNotDuplicateCommittedBodyOnReplay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -163,7 +165,21 @@ func TestRecurringGrantTasksDoNotDuplicateCommittedBodyOnReplay(t *testing.T) {
 		owner := session.NewLocalClientSession(ctx, "", nil)
 		defer owner.Cancel()
 		assertTransferGrantTaskReplay(t, owner, RefreshFreeTransferBalances, RefreshFreeTransferBalancesPost,
-			&RefreshFreeTransferBalancesArgs{}, model.GrantKindFree, 3, 300)
+			&RefreshFreeTransferBalancesArgs{}, model.GrantKindFree, 4, 400)
+		// one daily grant a network for each of the two runs, the replayed one
+		// and the distinct one
+		for _, id := range []server.Id{freeId, proId, referrerId, refereeId} {
+			server.Db(ctx, func(conn server.PgConn) {
+				var rows int
+				var total int64
+				var conferring bool
+				server.Raise(conn.QueryRow(ctx, `SELECT count(*),COALESCE(sum(start_balance_byte_count),0),COALESCE(bool_or(pro OR paid),false)
+					FROM transfer_balance WHERE network_id=$1 AND grant_kind=$2`, id, model.GrantKindFree).Scan(&rows, &total, &conferring))
+				if rows != 2 || total != 200 || conferring {
+					t.Errorf("network %s (pro %t): daily grants rows=%d bytes=%d, pro or paid %t", id, id == proId, rows, total, conferring)
+				}
+			})
+		}
 		assertProCycleGrantTaskReplay(t, owner, proId, 400)
 		assertTransferGrantTaskReplay(t, owner, RefreshReferralTransferBalances, RefreshReferralTransferBalancesPost,
 			&RefreshReferralTransferBalancesArgs{}, model.GrantKindReferral, 2, 500)

@@ -36,7 +36,8 @@ func TestNetworkProxiesNoticeFollowsSocksAndWireguardUse(t *testing.T) {
 		yesterday := now.Add(-24 * time.Hour)
 		beforeWindow := now.Add(-ProxyFeatureUseWindow - time.Hour)
 
-		// enforcement dark, as pro.yml ships today
+		// enforcement dark, which the helper sets: pro.yml enforces the
+		// features since 2026-12-03
 		testProFeaturesProOnlyPlans(t)
 		connect.AssertEqual(t, Pro().EnforceFeatures, false)
 

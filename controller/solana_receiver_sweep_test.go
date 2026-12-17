@@ -366,3 +366,54 @@ func TestSolanaReceiverLegWithoutAKeyReadsNothing(t *testing.T) {
 	connect.AssertEqual(t, len(test.rpc.methodCalls), 0)
 	connect.AssertEqual(t, len(test.records), 0)
 }
+
+// A payment whose intent's network was deleted can never be credited. The leg
+// records it once for the owner and moves past it, so a later transfer into
+// the receiver is still examined. Before, the refused credit was "read it
+// again next run": the cursor never moved past it, an error was recorded on
+// every run, and no later transfer on the receiver was examined again.
+func TestSolanaReceiverLegMovesPastADeletedNetworksPayment(t *testing.T) {
+	test := newSolanaReceiverLegTest(t)
+	networkId := server.NewId()
+	test.lookups.intents[solanaReceiverTestReference] = &model.PaymentIntentSearchResult{
+		NetworkId:         &networkId,
+		PaymentReference:  solanaReceiverTestReference,
+		ExpectedAmountUsd: 40,
+		SubscriptionPlan:  model.SolanaPlanYearly,
+	}
+	test.creditErr = model.ErrPaymentNetworkNotFound
+	onceEvents := []*model.PaymentReconciliationEvent{}
+	previousOnce := addPaymentReconciliationEventOnce
+	addPaymentReconciliationEventOnce = func(connOwner server.PgConn, ctx context.Context, event *model.PaymentReconciliationEvent) (bool, error) {
+		for _, recorded := range onceEvents {
+			if recorded.Store == event.Store && recorded.Action == event.Action && recorded.Evidence == event.Evidence {
+				return false, nil
+			}
+		}
+		onceEvents = append(onceEvents, event)
+		return true, nil
+	}
+	t.Cleanup(func() { addPaymentReconciliationEventOnce = previousOnce })
+	test.history(
+		test.payment("later", 3, 2*time.Hour, 41_000_000),
+		test.payment("deleted", 2, 3*time.Hour, 40_000_000, solanaReceiverTestReference),
+	)
+
+	for range 2 {
+		run := test.run(false)
+		reconcileSolanaReceivers(run)
+		connect.AssertEqual(t, run.storeResult(model.SubscriptionMarketSolana).Errors, 0)
+	}
+	connect.AssertEqual(t, test.cursorSignature(), "later")
+	recordedLater := 0
+	for _, record := range test.records {
+		if record.TxSignature == "later" {
+			recordedLater += 1
+		}
+	}
+	connect.AssertEqual(t, recordedLater, 1)
+	connect.AssertEqual(t, len(onceEvents), 1)
+	connect.AssertEqual(t, onceEvents[0].Action, model.PaymentReconcileActionCreditUnfulfillable)
+	connect.AssertEqual(t, onceEvents[0].Evidence, "deleted")
+	connect.AssertEqual(t, onceEvents[0].Details["reason"], "destination_deleted")
+}

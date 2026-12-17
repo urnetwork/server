@@ -87,6 +87,14 @@ type SubnetReplaySettings struct {
 	ArtifactMaximumReads int
 	// Anchored payloads fetched per origin per run.
 	PayloadMaximumReads int
+	// Blocks after an anchor's block from which its payload is retired: not
+	// read, and its absence no loss. Once its deletion is on, the operator
+	// deletes attempt objects 72 days after their upload, once their epoch's
+	// claim window has closed (controller/st_attempt_object_retention.go,
+	// owner decisions 51 and 55), which is at least 65 days after an anchor of
+	// their epoch, so 60 days of 12-second blocks keeps every check before it.
+	// Zero retires none.
+	PayloadRetiredBlocks uint64
 	// New write-once anchors read back per run.
 	AnchorMaximumChecks int
 	// Remaining anchor deadline blocks below which a missing anchor is delayed.
@@ -131,6 +139,10 @@ type SubnetReplaySettings struct {
 	EvidenceFromBlock uint64
 	// Enrolled validator hotkeys in ss58 form; never rendered.
 	Validators []string
+	// The operator secret the monitor reads the anchored attempt payloads
+	// with at the two api origins (subnet_evidence_credential.go), from the
+	// vault, never from monitor.yml, and never rendered.
+	EvidenceSecret string
 	// Signed steering policy weight cap; zero leaves the cap check unknown.
 	MaximumWeightLimitU16 uint16
 	// Blocks after an epoch end within which its census anchor is required;
@@ -180,6 +192,7 @@ func DefaultSubnetReplaySettings() *SubnetReplaySettings {
 		HistoryPageObjects:             256,
 		ArtifactMaximumReads:           8,
 		PayloadMaximumReads:            8,
+		PayloadRetiredBlocks:           432000,
 		AnchorMaximumChecks:            256,
 		AnchorAtRiskBlocks:             300,
 		AuditReplaySloBlocks:           7200,

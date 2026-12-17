@@ -175,6 +175,8 @@ func livenessTestSetup(t testing.TB) {
 // connected on a live handler, was borrowed at the borrowed tier before; it is
 // now in no draw of the request.
 func TestFindProviders2LeaselessSpeedNativeIsNotBorrowedByQuality(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -195,6 +197,8 @@ func TestFindProviders2LeaselessSpeedNativeIsNotBorrowedByQuality(t *testing.T) 
 // online members through the Online fallback. A member without a lease was
 // lent there before; it is no longer.
 func TestFindProviders2LeaselessOnlineMemberIsNotInTheOnlineFallback(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -211,6 +215,8 @@ func TestFindProviders2LeaselessOnlineMemberIsNotInTheOnlineFallback(t *testing.
 // and answered every provider in the pool. A Speed native and an online member
 // without a lease are in neither answer now.
 func TestFindProviders2LeaselessProvidersLeaveOnlineAndForcedAnswers(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -231,6 +237,8 @@ func TestFindProviders2LeaselessProvidersLeaveOnlineAndForcedAnswers(t *testing.
 // announcement no longer refreshes its lease. Quality answered it at tier 0;
 // it is not answered now.
 func TestFindProviders2PhantomQualityNativeIsNotAnswered(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -252,6 +260,8 @@ func TestFindProviders2PhantomQualityNativeIsNotAnswered(t *testing.T) {
 // the phantom stayed in the answer. Its lease is read before any draw now, so
 // it is never drawn, and nothing is left to revoke.
 func TestFindProviders2PhantomSpeedNativeIsNotKeptByTheLaterPage(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -268,6 +278,8 @@ func TestFindProviders2PhantomSpeedNativeIsNotKeptByTheLaterPage(t *testing.T) {
 // later page's live read still revokes a drawn Speed native it finds without a
 // live connection: the lease adds refusals, and never undoes one.
 func TestFindProviders2CurrentLeaseKeepsTheLaterPageRevocation(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -292,6 +304,8 @@ func TestFindProviders2CurrentLeaseKeepsTheLaterPageRevocation(t *testing.T) {
 // the discovery request did not name is left out; and a mixed fleet and an
 // unreadable shard answer the named provider all the same.
 func TestFindProviders2LeaselessNamedProviderIsAnsweredInEveryMode(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -344,6 +358,8 @@ func TestFindProviders2LeaselessNamedProviderIsAnsweredInEveryMode(t *testing.T)
 // answers every provider, as before this change, and counts the candidates
 // unknown. Between them, the same fleet with every handler stamped enforces.
 func TestFindProviders2LeaseReadFailsOpen(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()
@@ -423,6 +439,8 @@ func TestFindProviders2LeaseReadFailsOpen(t *testing.T) {
 // not. The reference is earlier than both the Redis node's clock and this
 // process's, so neither clock moves it.
 func TestFindProviders2LeaseWindowBoundary(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		livenessTestSetup(t)
 		ctx := t.Context()

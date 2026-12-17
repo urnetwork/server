@@ -128,7 +128,9 @@ cycle.
 
 - **At renewal.** Every credit path calls `model.GrantProCycleInTx` in the
   transaction that writes the renewal. A new or renewing subscriber gets the
-  cycle's grant in the same commit as the payment.
+  cycle's grant in the same commit as the payment. The App Store offer-code
+  binding credits at RepeatableRead, where the cycle is not granted, so it grants
+  it in a ReadCommitted transaction of its own as soon as the credit commits.
 - **Sweep.** The taskworker task `RefreshProCycleTransferBalances` runs
   hourly. It finds networks covered by a supporter renewal whose chain has no
   running cycle, and grants each the cycle that is due. This covers the
@@ -206,8 +208,8 @@ the deadline close charge a contract's escrows in the same order.
 - A subscriber's 600 GiB activation credit from before per-cycle grants has no
   grant kind either. It funds after the daily grant, which matters only once
   the 10 TiB cycle grant is used up.
-- A Pro network's traffic draws its paid cycle grant while that has bytes, at
-  paid priority. The daily grant funds it only once the cycle grant is used up,
+- A Pro network's traffic draws its paid cycle grant while that has bytes. The
+  daily grant funds it only once the cycle grant is used up,
   or after it has expired in a grace. Daily grants still expire each day, unused
   while the cycle grant lasts. So in practice "plus 30 GiB a day" is a floor of
   30 GiB a day once the month's grant is used or has lapsed, not 900 GiB more a
@@ -218,8 +220,9 @@ the deadline close charge a contract's escrows in the same order.
 - The Redis admission census reads paid Pro grants in their own keyset phase,
   but only for a payer that its Pro cache reads as Pro. Every other payer runs
   the same statements as before. Reads inside a contract transaction (the
-  zero-byte anchor, the zero-escrow priority) use one bounded statement, gated
-  by one probe of `transfer_balance_pro`.
+  zero-byte anchor) use one bounded statement, gated by one probe of
+  `transfer_balance_pro`. Contracts carry no paid status (owner decision,
+  2026-12-08), so the zero-escrow path no longer reads grants for a priority.
 
 **Payouts.**
 
@@ -323,8 +326,8 @@ second grant in one cycle.
   period credited inside a running cycle therefore adds its revenue to the
   cycles after it, not to the running one. That part of an overlapping
   subscription's revenue is not counted.
-- A cycle grant of a paid period carries revenue, so it is `paid` (paid
-  contract priority), like the monthly grant. A period recorded without
+- A cycle grant of a paid period carries revenue, so it is `paid`, like the
+  monthly grant. A period recorded without
   revenue (an App Store sandbox purchase, a Stripe trial's $0 invoice, a
   manual upgrade) gives an unpaid grant, as before.
 - Because it is paid, a cycle grant funds before the daily free grant (The

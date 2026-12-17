@@ -6,57 +6,45 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// stripe_customer.billing_country caches the Stripe customer's billing country
-// (from the card's billing details or the customer address, upper-case ISO alpha-2)
-// so the plan response can resolve the price tier with one cheap read instead of a
-// Stripe API call per request. The Stripe webhooks keep it current.
+// A Stripe customer keeps what its card's billing country resolves to (the
+// card's billing details or the customer address), never the country (owner,
+// 2026-12-10: "Rule outcomes only"; purchase_outcomes_model.go): the price
+// tier, so the plan response resolves the tier with one cheap read instead of
+// a Stripe API call per request, the mail policy's outcomes and the mail
+// language. The Stripe webhooks keep them current.
 
-// SetStripeCustomerBillingCountry records the billing country for a Stripe
-// customer id known to the network table. Returns true when a row was updated.
+// SetStripeCustomerBillingCountry records what the billing country resolves
+// to for a Stripe customer id known to the network table, and removes a
+// country the release before kept. Returns true when a row was updated.
 func SetStripeCustomerBillingCountry(ctx context.Context, stripeCustomerId string, countryCode string) (updated bool) {
-	code := NormalizeCountryCode(countryCode)
-	if stripeCustomerId == "" || code == "" {
+	outcomes := PurchaseOutcomesForCountry(NormalizeCountryCode(countryCode))
+	if stripeCustomerId == "" || outcomes == nil {
 		return false
 	}
+	noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(outcomes)
 	server.Tx(ctx, func(tx server.PgTx) {
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE stripe_customer
-				SET billing_country = $2
+				SET
+					no_marketing = $2,
+					no_offer = $3,
+					evidence_needed = $4,
+					price_tier = $5,
+					mail_language = $6,
+					billing_country = NULL
 				WHERE stripe_customer_id = $1
 			`,
 			stripeCustomerId,
-			code,
+			noMarketing,
+			noOffer,
+			evidenceNeeded,
+			priceTier,
+			mailLanguage,
 		))
 		updated = tag.RowsAffected() == 1
 	}, server.TxReadCommitted)
-	return
-}
-
-// GetStripeCustomerBillingCountry is the cached billing country for the network's
-// Stripe customer, "" when there is no customer or no country yet.
-func GetStripeCustomerBillingCountry(ctx context.Context, networkId server.Id) (countryCode string) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT billing_country
-				FROM stripe_customer
-				WHERE network_id = $1
-			`,
-			networkId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				var value *string
-				server.Raise(result.Scan(&value))
-				if value != nil {
-					countryCode = *value
-				}
-			}
-		})
-	})
 	return
 }
 

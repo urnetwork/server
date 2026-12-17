@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/xml"
@@ -26,9 +27,38 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-func testBody() io.ReadCloser {
-	data := []byte("for testing log file upload")
-	return io.NopCloser(bytes.NewReader(data))
+// The text of testBody's one log file.
+const testBodyText = "for testing log file upload\n"
+
+// An upload as the sdk sends one: a zip of one log file.
+func testBody(t testing.TB) io.ReadCloser {
+	return io.NopCloser(bytes.NewReader(testBodyBytes(t)))
+}
+
+func testBodyBytes(t testing.TB) []byte {
+	return testingLogZip(t, map[string]string{"app/synthetic.log": testBodyText})
+}
+
+// The text of a stored upload's one log file.
+func testStoredLogText(t testing.TB, stored []byte) string {
+	t.Helper()
+	reader, err := zip.NewReader(bytes.NewReader(stored), int64(len(stored)))
+	if err != nil {
+		t.Fatalf("the stored log is not a zip: %v", err)
+	}
+	if len(reader.File) != 1 {
+		t.Fatalf("the stored log has %d files, want 1", len(reader.File))
+	}
+	entry, err := reader.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer entry.Close()
+	text, err := io.ReadAll(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
 }
 
 func testFeedback(t testing.TB, userSession *session.ClientSession) server.Id {
@@ -80,7 +110,7 @@ func TestLogFileShouldFail(t *testing.T) {
 		// upload should be blocked
 		_, err := UploadLogFile(
 			userSessionB,
-			testBody(),
+			testBody(t),
 			uploadArgs,
 		)
 		connect.AssertNotEqual(t, err, nil)
@@ -114,7 +144,7 @@ func TestLogFileUpload(t *testing.T) {
 			Now:         now,
 		}
 
-		result, err := UploadLogFile(userSession, testBody(), uploadArgs)
+		result, err := UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
@@ -125,11 +155,22 @@ func TestLogFileUpload(t *testing.T) {
 		connect.AssertEqual(t, uploads[0].NetworkId, networkId)
 		connect.AssertEqual(t, *uploads[0].ClientId, clientId)
 		connect.AssertEqual(t, uploads[0].ContentType, "text/plain")
-		connect.AssertEqual(t, uploads[0].ByteCount, int64(27))
+		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(testBodyBytes(t))))
 		connect.AssertEqual(t, uploads[0].Complete, true)
 
-		// a second upload in the same rate bucket is rejected
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		// the upload's retry is answered as uploaded, and uploads nothing
+		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.Error, nil)
+
+		uploads = model.GetFeedbackLogUploads(ctx, networkId)
+		connect.AssertEqual(t, len(uploads), 1)
+
+		// another feedback's upload in the same rate bucket is rejected
+		secondFeedbackId := testFeedback(t, userSession)
+		secondUploadArgs := uploadArgs
+		secondUploadArgs.FeedbackId = &secondFeedbackId
+		result, err = UploadLogFile(userSession, testBody(t), secondUploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, result.Error, nil)
 
@@ -137,8 +178,8 @@ func TestLogFileUpload(t *testing.T) {
 		connect.AssertEqual(t, len(uploads), 1)
 
 		// after the rate period the upload is allowed again
-		uploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		secondUploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
+		result, err = UploadLogFile(userSession, testBody(t), secondUploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
@@ -165,7 +206,7 @@ func TestLogFileUpload(t *testing.T) {
 			Now:         now,
 		}
 
-		result, err = UploadLogFile(userSessionB, testBody(), uploadArgsB)
+		result, err = UploadLogFile(userSessionB, testBody(t), uploadArgsB)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
@@ -208,7 +249,7 @@ func TestLogFileUploadMaxSize(t *testing.T) {
 		connect.AssertEqual(t, uploads[0].Complete, false)
 
 		// the rate bucket was consumed by the oversize attempt
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, result.Error, nil)
 
@@ -222,16 +263,15 @@ func (discardableReader) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// A stored log file's key names its network and feedback under the logs/
+// A stored log file's key names its feedback alone under the logs/
 // namespace.
 func TestFeedbackLogKey(t *testing.T) {
-	networkId := server.RequireParseId("0199a000-0000-7000-8000-00000000000a")
 	feedbackId := server.RequireParseId("0199a000-0000-7000-8000-00000000000b")
 
 	connect.AssertEqual(
 		t,
-		FeedbackLogKey(networkId, feedbackId),
-		"logs/network_0199a000-0000-7000-8000-00000000000a/feedback_0199a000-0000-7000-8000-00000000000b.zip",
+		FeedbackLogKey(feedbackId),
+		"logs/feedback_0199a000-0000-7000-8000-00000000000b.zip",
 	)
 }
 
@@ -318,35 +358,41 @@ func TestLogFileUploadStorageIsGatedByFeedbackLogBucket(t *testing.T) {
 
 		// a minio blob store without a feedback log bucket: discarded
 		pop := server.Vault.PushSimpleResource("minio.yml", []byte(fakeMinioYml(fake, "")))
-		result, err := UploadLogFile(userSession, testBody(), uploadArgs)
+		result, err := UploadLogFile(userSession, testBody(t), uploadArgs)
 		pop()
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 		connect.AssertEqual(t, fake.RequestCount(), 0)
 
-		// with a feedback log bucket: stored at the feedback's key
+		// with a feedback log bucket: another feedback's upload is stored at
+		// its feedback's key (the first feedback's logs are uploaded already)
 		pop = server.Vault.PushSimpleResource("minio.yml", []byte(fakeMinioYml(fake, "feedback-logs")))
 		defer pop()
 
+		storedFeedbackId := testFeedback(t, userSession)
+		uploadArgs.FeedbackId = &storedFeedbackId
 		uploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
 		writes := fake.Writes()
 		connect.AssertEqual(t, len(writes), 1)
-		connect.AssertEqual(t, writes[0].path, "/feedback-logs/"+FeedbackLogKey(networkId, feedbackId))
+		connect.AssertEqual(t, writes[0].path, "/feedback-logs/"+FeedbackLogKey(storedFeedbackId))
 		connect.AssertEqual(t, writes[0].contentType, "application/zip")
-		connect.AssertEqual(t, string(writes[0].body), "for testing log file upload")
+		connect.AssertEqual(t, testStoredLogText(t, writes[0].body), testBodyText)
 
 		uploads := model.GetFeedbackLogUploads(ctx, networkId)
 		connect.AssertEqual(t, len(uploads), 2)
-		connect.AssertEqual(t, uploads[0].FeedbackId, feedbackId)
-		connect.AssertEqual(t, uploads[0].ByteCount, int64(27))
+		connect.AssertEqual(t, uploads[0].FeedbackId, storedFeedbackId)
+		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(testBodyBytes(t))))
 		connect.AssertEqual(t, uploads[0].Complete, true)
 
-		// a second upload in the same rate bucket is rejected before anything is stored
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		// a third feedback's upload in the same rate bucket is rejected before
+		// anything is stored
+		rejectedFeedbackId := testFeedback(t, userSession)
+		uploadArgs.FeedbackId = &rejectedFeedbackId
+		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, result.Error, nil)
 		connect.AssertEqual(t, len(fake.Writes()), 1)
@@ -399,13 +445,106 @@ func TestLogFileUploadOverMaxSizeIsNotStored(t *testing.T) {
 		connect.AssertEqual(t, uploads[0].Complete, false)
 
 		uploadArgs.Now = now.Add(model.FeedbackLogUploadRatePeriod)
-		result, err = UploadLogFile(userSession, testBody(), uploadArgs)
+		result, err = UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.Error, nil)
 
 		writes := fake.Writes()
 		connect.AssertEqual(t, len(writes), 1)
-		connect.AssertEqual(t, string(writes[0].body), "for testing log file upload")
+		connect.AssertEqual(t, testStoredLogText(t, writes[0].body), testBodyText)
+
+	})
+}
+
+// With storage on, a body that is not a zip is refused and never stored, and
+// the client is told why: the sdk uploads a zip, and a body of any other form
+// could hold text the scrub cannot see, such as compressed text. Such a body
+// was scrubbed as text and stored (2026-12-09 review).
+func TestLogFileUploadThatIsNotAZipIsNotStored(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+
+		ctx := context.Background()
+		fake := newFakeMinio(t)
+		pop := server.Vault.PushSimpleResource("minio.yml", []byte(fakeMinioYml(fake, "feedback-logs")))
+		defer pop()
+
+		networkId := server.NewId()
+		clientId := server.NewId()
+
+		userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
+			NetworkId: networkId,
+			ClientId:  &clientId,
+		})
+
+		feedbackId := testFeedback(t, userSession)
+
+		body := []byte("I1208 12:00:00.000000 1 net.go:10] [net]dial 203.0.113.5:443\n")
+		result, err := UploadLogFile(userSession, io.NopCloser(bytes.NewReader(body)), UploadLogFileArgs{
+			FeedbackId:  &feedbackId,
+			ContentType: "text/plain",
+			NetworkId:   userSession.ByJwt.NetworkId,
+			UserId:      userSession.ByJwt.UserId,
+			ClientId:    userSession.ByJwt.ClientId,
+			Now:         server.NowUtc(),
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertNotEqual(t, result.Error, nil)
+		connect.AssertEqual(t, result.Error.Message, "Log file is not a zip.")
+		connect.AssertEqual(t, len(fake.Writes()), 0)
+
+		uploads := model.GetFeedbackLogUploads(ctx, networkId)
+		connect.AssertEqual(t, len(uploads), 1)
+		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(body)))
+		connect.AssertEqual(t, uploads[0].Complete, false)
+
+	})
+}
+
+// With storage on, a zip of more files than an sdk upload holds is refused
+// from its end records, never stored, and the client is told why. Its
+// directory was parsed whole and every entry stored, however many it held
+// (2026-12-09 review).
+func TestLogFileUploadWithTooManyFilesIsNotStored(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+
+		ctx := context.Background()
+		fake := newFakeMinio(t)
+		pop := server.Vault.PushSimpleResource("minio.yml", []byte(fakeMinioYml(fake, "feedback-logs")))
+		defer pop()
+
+		networkId := server.NewId()
+		clientId := server.NewId()
+
+		userSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
+			NetworkId: networkId,
+			ClientId:  &clientId,
+		})
+
+		feedbackId := testFeedback(t, userSession)
+
+		maxEntryCount := DefaultFeedbackLogScrubSettings().MaxEntryCount
+		entryNameContents := map[string]string{}
+		for i := range maxEntryCount + 1 {
+			entryNameContents[fmt.Sprintf("app/synthetic-%04d.log", i)] = testBodyText
+		}
+		body := testingLogZip(t, entryNameContents)
+		result, err := UploadLogFile(userSession, io.NopCloser(bytes.NewReader(body)), UploadLogFileArgs{
+			FeedbackId:  &feedbackId,
+			ContentType: feedbackLogContentType,
+			NetworkId:   userSession.ByJwt.NetworkId,
+			UserId:      userSession.ByJwt.UserId,
+			ClientId:    userSession.ByJwt.ClientId,
+			Now:         server.NowUtc(),
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertNotEqual(t, result.Error, nil)
+		connect.AssertEqual(t, result.Error.Message, fmt.Sprintf("Log file holds more than %d files.", maxEntryCount))
+		connect.AssertEqual(t, len(fake.Writes()), 0)
+
+		uploads := model.GetFeedbackLogUploads(ctx, networkId)
+		connect.AssertEqual(t, len(uploads), 1)
+		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(body)))
+		connect.AssertEqual(t, uploads[0].Complete, false)
 
 	})
 }
@@ -440,13 +579,13 @@ func TestLogFileUploadStoreFailureIsReported(t *testing.T) {
 			Now:         server.NowUtc(),
 		}
 
-		_, err := UploadLogFile(userSession, testBody(), uploadArgs)
+		_, err := UploadLogFile(userSession, testBody(t), uploadArgs)
 		connect.AssertNotEqual(t, err, nil)
 		connect.AssertEqual(t, strings.HasPrefix(err.Error(), "503 "), true)
 
 		uploads := model.GetFeedbackLogUploads(ctx, networkId)
 		connect.AssertEqual(t, len(uploads), 1)
-		connect.AssertEqual(t, uploads[0].ByteCount, int64(27))
+		connect.AssertEqual(t, uploads[0].ByteCount, int64(len(testBodyBytes(t))))
 		connect.AssertEqual(t, uploads[0].Complete, false)
 
 	})
@@ -463,7 +602,7 @@ func TestFeedbackLogRetentionRules(t *testing.T) {
 	connect.AssertEqual(t, rules[0].KeyPrefix, "logs/")
 	connect.AssertEqual(t, rules[0].TTL, 7*24*time.Hour)
 
-	key := FeedbackLogKey(server.NewId(), server.NewId())
+	key := FeedbackLogKey(server.NewId())
 	connect.AssertEqual(t, strings.HasPrefix(key, rules[0].KeyPrefix), true)
 }
 
@@ -513,7 +652,8 @@ feedback_log_bucket: %q
 // A minimal S3 endpoint for the minio client behind the feedback
 // log store; the repo has no local minio fixture. It answers bucket location
 // reads (the client asks before its first request to a bucket), serves retained
-// lifecycle state, accepts object and lifecycle writes, and records them.
+// lifecycle state, accepts object and lifecycle writes, and records them. It
+// also lists and removes the objects a test places (fake_minio_objects_test.go).
 type fakeMinio struct {
 	server *httptest.Server
 
@@ -524,6 +664,10 @@ type fakeMinio struct {
 	lifecycleConfigs    map[string][]byte
 	afterLifecycleRead  func(context.Context, string) error
 	afterLifecycleWrite func(string)
+	// listed and removable objects by bucket and key, and the removals the
+	// fake answered (fake_minio_objects_test.go)
+	objects map[string]map[string]fakeMinioObject
+	removes []fakeMinioRemove
 }
 
 // One write the fake accepted.
@@ -621,6 +765,10 @@ func (self *fakeMinio) serve(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/xml")
 			_, _ = w.Write(current)
 		}
+	case r.Method == http.MethodGet && query.Get("list-type") == "2":
+		self.serveListObjects(w, r)
+	case r.Method == http.MethodPost && query.Has("delete"):
+		self.serveRemoveObjects(w, r)
 	case r.Method == http.MethodPut && denyWrites:
 		writeFakeMinioXml(w, http.StatusForbidden, `<Error><Code>AccessDenied</Code><Message>denied</Message></Error>`)
 	case r.Method == http.MethodPut:

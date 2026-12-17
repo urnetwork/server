@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.5 on fixture Mimir answers: P0 past the refill pages, and P0's warn line, the bucket empty or
+// SIGNALS.md §30.5 on fixture Mimir answers: P0 past the refill pages, and P0's warn line, the bucket empty or
 // low, shedding and HDD refusals past 0.1% of a day's uploads warn; a loop that publishes nothing is blind.
 
 import (

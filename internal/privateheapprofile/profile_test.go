@@ -122,9 +122,27 @@ func testIdentity() Identity {
 	return Identity{PID: 7, StartTicks: 123, BootID: "00000000-0000-0000-0000-000000000001", Revision: strings.Repeat("a", 40), ExecutableSHA256: strings.Repeat("b", 64), Host: "by-us-fmt-5-edge-3", Block: "g2"}
 }
 
+// privateSocketBase returns a fresh directory to hold a fixture's private
+// socket directory. Neither a long test name nor a caller-controlled TMPDIR may
+// consume sun_path: the qualification harness's 88-byte TMPDIR left no fixture
+// path under it within the 107-byte bound.
+func privateSocketBase(t *testing.T) string {
+	t.Helper()
+	base, err := os.MkdirTemp("/tmp", "ur-hp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(base); err != nil {
+			t.Error(err)
+		}
+	})
+	return base
+}
+
 func testServer(t *testing.T, peer func(*net.UnixConn) bool, capture func(context.Context, func() Companion) (Capture, error)) *Server {
 	t.Helper()
-	dir := filepath.Join(t.TempDir(), "private")
+	dir := filepath.Join(privateSocketBase(t), "private")
 	s, err := start(context.Background(), Config{}, dir, testIdentity(), peer, capture)
 	if err != nil {
 		t.Fatal(err)

@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server/qualityprobe"
 )
 
 // Groups destinations so a partial failure is diagnosable: a provider
@@ -453,7 +455,9 @@ type CheckResult struct {
 	LastFailure string
 	// Set on a load whose tunnel was not there for its last
 	// attempt: the tunnel died, could not be re-created in time (see Path),
-	// or its own control registration failed before any client existed.
+	// or its own control registration failed before any client existed;
+	// and on a URL load whose last attempt failed while the probing process
+	// itself stalled (Options.LocalStall, stage FailureStageLocalStall).
 	// It is neither a pass nor a failure -- an unavailable instrument
 	// says nothing about the site -- and it is left out
 	// of every tally and reported on its own, so the server can leave it out
@@ -505,6 +509,11 @@ type CheckResult struct {
 	// AAAA comes and goes by resolver and place is the URL's fault, never the
 	// provider's (url_family.go).
 	AddressRecordMissing bool
+	// The DNS phase of a URL leg's final request, the one DnsLookupLatency
+	// times, as its transport's resolver recorded it: which resolver servers it
+	// tried and how each ended (url_dns.go). Nil when the transport records
+	// none, or the request needed no lookup. Diagnostic alone.
+	Dns *qualityprobe.UrlDnsPhase `json:"-"`
 }
 
 // Whether the IPv4 HTTPS (TCP) leg of the load passed, whatever its later
@@ -692,6 +701,15 @@ type Options struct {
 	// (url_e2e.go), which its evidence reports as e2e; nil, every other
 	// turn's and probe's, observes none.
 	E2e UrlProbeE2eObserver
+	// Whether the probing process itself stalled, ran nothing, for long enough
+	// within [from, to] that a timed failure there was the prober's wait
+	// (qualityprobe.LocalStallDetector). A URL load whose last attempt failed
+	// across such a stall is not measured, stage FailureStageLocalStall,
+	// unless what failed it came back whatever the prober's timing: a TLS
+	// authentication failure, an address the policy refused, a judged
+	// response or redirect (run.load). A pass stands. Nil, every probe but the
+	// taskworker's URL turns, judges no stall.
+	LocalStall func(from time.Time, to time.Time) bool
 
 	// The run's clock, with Sleep. Nil uses the wall clock and a sleep that
 	// selects on time.After and the context. Tests inject both so a run whose
@@ -1551,7 +1569,7 @@ func (self *Result) FailureStageSummary() string {
 }
 
 func failureStageSummary(checks []CheckResult) string {
-	order := []string{"dial_dns", "dial_tcp", "dial_dns_or_socket", "tls", "policy", "request_build", "request_dns_timeout", "request_dial_timeout", "request_tls_timeout", "request_connect_timeout", "request_write_timeout", "request_response_timeout", "request_timeout", "request_canceled", "request_eof", "request_unknown", "response_body", "response_judgment", FailureStageH3, FailureStageIpv6, "tunnel_unavailable", "local_control_registration", "local_contract_acquisition", "local_transport_admission", "run_ended", "unknown"}
+	order := []string{"dial_dns", "dial_tcp", "dial_dns_or_socket", "tls", "policy", "request_build", "request_dns_timeout", "request_dial_timeout", "request_tls_timeout", "request_connect_timeout", "request_write_timeout", "request_response_timeout", "request_timeout", "request_canceled", "request_eof", "request_unknown", "response_body", "response_judgment", FailureStageH3, FailureStageIpv6, "tunnel_unavailable", "local_control_registration", "local_contract_acquisition", "local_transport_admission", FailureStageLocalStall, "run_ended", "unknown"}
 	counts := map[string]int{}
 	for _, check := range checks {
 		if check.Ok {
@@ -1559,7 +1577,7 @@ func failureStageSummary(checks []CheckResult) string {
 		}
 		stage := check.FailureStage
 		switch stage {
-		case "dial_dns", "dial_tcp", "dial_dns_or_socket", "tls", "policy", "request_build", "request_dns_timeout", "request_dial_timeout", "request_tls_timeout", "request_connect_timeout", "request_write_timeout", "request_response_timeout", "request_timeout", "request_canceled", "request_eof", "request_unknown", "response_body", "response_judgment", FailureStageH3, FailureStageIpv6, "tunnel_unavailable", "local_control_registration", "local_contract_acquisition", "local_transport_admission", "run_ended":
+		case "dial_dns", "dial_tcp", "dial_dns_or_socket", "tls", "policy", "request_build", "request_dns_timeout", "request_dial_timeout", "request_tls_timeout", "request_connect_timeout", "request_write_timeout", "request_response_timeout", "request_timeout", "request_canceled", "request_eof", "request_unknown", "response_body", "response_judgment", FailureStageH3, FailureStageIpv6, "tunnel_unavailable", "local_control_registration", "local_contract_acquisition", "local_transport_admission", FailureStageLocalStall, "run_ended":
 		default:
 			stage = "unknown"
 		}

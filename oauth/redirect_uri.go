@@ -40,6 +40,10 @@ var allowedPrivateUseSchemes = map[string]bool{
 // Reports why a redirect uri may not be used by a client of the application
 // type, or nil when it may.
 func checkRedirectUri(redirectUri string, applicationType string) error {
+	// the code stores the redirect uri it was minted for
+	if !storableText(redirectUri, maxRedirectUriLength) {
+		return fmt.Errorf("%w: too long, or holds a character that cannot be stored", ErrInvalidRedirect)
+	}
 	if strings.ContainsAny(redirectUri, "#\\") {
 		return fmt.Errorf("%w: a fragment or a backslash is not allowed", ErrInvalidRedirect)
 	}

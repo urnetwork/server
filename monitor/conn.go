@@ -233,15 +233,15 @@ type monitorConfig struct {
 	lbAltStatus LbAltStatusSettings
 	// the operator's observer overlay route contract (§1.7)
 	observerOverlay ObserverOverlaySettings
-	// §12.6's dns canary (SIGNALS.md §33.1), nil where monitor.yml has no dns_canary block
+	// §12.6's dns canary (SIGNALS.md §34.1), nil where monitor.yml has no dns_canary block
 	dnsCanary *DnsCanarySettings
-	// the sidecar's storage signals (SIGNALS.md §29), nil where monitor.yml has neither block
+	// the sidecar's storage signals (SIGNALS.md §30), nil where monitor.yml has neither block
 	sidecarStorage *SidecarStorageSettings
-	// §30's sidecar service signals (SIGNALS.md §30.1, §30.2): monitor.yml's sidecar_services block
+	// §31's sidecar service signals (SIGNALS.md §31.1, §31.2): monitor.yml's sidecar_services block
 	sidecarSlo *SidecarSloSettings
-	// the lb interfaces' split probe (SIGNALS.md §31.1), nil where monitor.yml has no lb_split_probe block
+	// the lb interfaces' split probe (SIGNALS.md §32.1), nil where monitor.yml has no lb_split_probe block
 	lbSplitProbe *LbSplitProbeSettings
-	// DESIGN-COMPUTE §14.7's families (SIGNALS.md §32), nil where monitor.yml has no compute block
+	// DESIGN-COMPUTE §14.7's families (SIGNALS.md §33), nil where monitor.yml has no compute block
 	compute *ComputeMonitorSettings
 
 	// state dir for baselines and other local persistence
@@ -616,6 +616,12 @@ func (self *runner) sshArgs(target, remoteCmd string, connectTimeout time.Durati
 }
 
 func (self *runner) sshArgsWithKeys(target, remoteCmd string, connectTimeout time.Duration, keyPaths []string) []string {
+	return append(sshOptionArgs(connectTimeout, keyPaths), target, remoteCmd)
+}
+
+// The options of every monitor ssh session: no prompt, only the given
+// identities, a bounded connect, and a pinned host key.
+func sshOptionArgs(connectTimeout time.Duration, keyPaths []string) []string {
 	sshArgs := []string{
 		"-o", "BatchMode=yes",
 		"-o", "IdentitiesOnly=yes",
@@ -628,7 +634,6 @@ func (self *runner) sshArgsWithKeys(target, remoteCmd string, connectTimeout tim
 			sshArgs = append(sshArgs, "-i", keyPath)
 		}
 	}
-	sshArgs = append(sshArgs, target, remoteCmd)
 	return sshArgs
 }
 

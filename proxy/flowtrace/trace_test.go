@@ -120,3 +120,32 @@ func TestRecorderNeverBlocksPacketInjectionAndReportsContention(t *testing.T) {
 		t.Fatal("invalid future cursor did not fail closed")
 	}
 }
+
+// An OpenVPN tunnel's packets reach the device as a WireGuard peer's do: the
+// client's own inner source port, behind the same tunnel NAT. Its returns are
+// joined by origin and that port, with no proxy-side dial; a relay protocol's
+// dial does not stand in for them.
+func TestAttributeJoinsOpenVpnReturnsByInnerSourcePort(t *testing.T) {
+	now := time.Now()
+	recorder, err := New(443, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := connect.Id{3}
+	origin := netip.MustParseAddrPort("142.251.218.195:443")
+	recorder.Return(connect.SourceId(provider), [][]byte{returnPacket(25258, "openvpn payload"), returnPacket(25259, "another flow")}, now)
+	snapshot := recorder.Snapshot(0, 0, now)
+	flow, returned, err := Attribute(snapshot, "openvpn", origin, 25258)
+	if err != nil || flow.Origin != origin || flow.Local.Port() != 25258 || len(returned) != 1 || returned[0].Provider != ProviderAlias(snapshot.Session, provider) {
+		t.Fatalf("openvpn return flow = %v returns=%+v err=%v", flow, returned, err)
+	}
+	if _, _, err := Attribute(snapshot, "openvpn", origin, 0); err == nil {
+		t.Fatal("an unknown OpenVPN source port produced attribution")
+	}
+	dialOnly := Snapshot{Now: now, Until: now.Add(time.Second), Events: []Event{
+		{Kind: "dial", Protocol: "openvpn", Flow: Flow{netip.MustParseAddrPort("169.254.1.2:25258"), origin}},
+	}}
+	if _, _, err := Attribute(dialOnly, "openvpn", origin, 25258); err == nil {
+		t.Fatal("a dial event stood in for the tunnel's returns")
+	}
+}

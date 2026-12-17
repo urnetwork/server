@@ -209,6 +209,45 @@ func providerWorkPrepareCreationStore(t testing.TB, directory string, scope conn
 	}
 }
 
+// A same-network contract escrows from its network's transfer balance
+// (model/subscription_network_escrow.go), so the SDK's request is admitted only
+// when the network has one.
+func providerWorkFundNetwork(ctx context.Context, networkId server.Id) {
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Minute),
+		EndTime:               now.Add(24 * time.Hour),
+		StartBalanceByteCount: 64 * model.Mib,
+		BalanceByteCount:      64 * model.Mib,
+		NetRevenue:            model.UsdToNanoCents(1),
+	})
+}
+
+// Registers the modes through the SDK's actual control ingress and waits for
+// the server's ack. The session journal holds provider clients only, those with
+// a friends and family or public key (server
+// db_provider_work_session_providers.go), so an endpoint whose session
+// originals the work needs provides publicly before it connects, the source
+// included.
+func providerWorkProvide(t testing.TB, ctx context.Context, manager *connect.ContractManager, provideModes ...protocol.ProvideMode) {
+	t.Helper()
+	provideModeEnabled := map[protocol.ProvideMode]bool{}
+	for _, provideMode := range provideModes {
+		provideModeEnabled[provideMode] = true
+	}
+	provided := make(chan error, 1)
+	manager.SetProvideModesWithOobAckCallback(provideModeEnabled, func(err error) { provided <- err })
+	select {
+	case err := <-provided:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 // This single root follows nonempty original work through SDK custody, actual
 // stream creation and closes, production payout signing and public verification.
 func TestProviderWorkActualSdkStreamPublishesCompleteNonemptyAttribution(t *testing.T) {
@@ -251,6 +290,7 @@ func providerWorkActualSdkPublication(t *testing.T, missingSessionOriginal, keep
 		t.Cleanup(server.Vault.PushSimpleResource("provider_work.yml", []byte(fmt.Sprintf("schema: %s\ndomain_hash: %x\nrequest_public_key: %x\nauthority_signer: %s\nclient_key_root_signer: %s\nattribution_signer: %s\n", ProviderWorkPolicySchema, f.domain, f.authority.RequestPublicKey, root.Hex(), root.Hex(), root.Hex()))))
 		networkId := server.Id{11}
 		model.Testing_CreateNetwork(ctx, networkId, "actual-publisher.example", server.NewId())
+		providerWorkFundNetwork(ctx, networkId)
 		var clients []*connect.Client
 		var transports []*providerWorkPublisherOob
 		t.Cleanup(func() {
@@ -298,16 +338,8 @@ func providerWorkActualSdkPublication(t *testing.T, missingSessionOriginal, keep
 		}
 		destination := clients[1].ContractManager()
 		destination.LoadProvideSecretKeys(map[protocol.ProvideMode][]byte{protocol.ProvideMode_Network: bytes.Repeat([]byte{167}, 32)})
-		provided := make(chan error, 1)
-		destination.SetProvideModesWithOobAckCallback(map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true}, func(err error) { provided <- err })
-		select {
-		case err := <-provided:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+		providerWorkProvide(t, ctx, destination, protocol.ProvideMode_Network, protocol.ProvideMode_Public)
+		providerWorkProvide(t, ctx, clients[0].ContractManager(), protocol.ProvideMode_Public)
 		handlerId := model.CreateNetworkClientHandler(ctx)
 		connectionCtx := ctx
 		if missingSessionOriginal {

@@ -37,10 +37,6 @@ var (
 		Name: "urnetwork_key_events_dispatched_client_close_total",
 		Help: "client close-request key events dispatched to registered listeners",
 	})
-	keyEventsDispatchedClientRemoved = prometheus.NewCounter(prometheus.CounterOpts{
-		Name: "urnetwork_key_events_dispatched_client_removed_total",
-		Help: "client removed key events dispatched to the exchange",
-	})
 	keyEventsDispatchedClientRecycle = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "urnetwork_key_events_dispatched_client_recycle_total",
 		Help: "stuck provider recycle flag key events dispatched to the exchange",
@@ -62,7 +58,6 @@ func init() {
 		keyEventResubscribes,
 		keyEventResyncs,
 		keyEventsDispatchedClientClose,
-		keyEventsDispatchedClientRemoved,
 		keyEventsDispatchedClientRecycle,
 		keyEventsDispatchedSidecarPush,
 		keyEventsDispatchedAclVersion,
@@ -104,9 +99,6 @@ type keyEventSubscriber struct {
 	closeListeners   map[server.Id]map[int64]*clientCloseListener
 	// resident publishers by client (sidecar_publisher.go)
 	sidecarPushListeners map[server.Id]map[int64]sidecarPushListener
-	// closes what this process holds of a client removed through the api
-	// (CLIENTCLOSE.md); it must not block
-	clientRemoved func(server.Id)
 	// recycles a stuck provider the api reported, if its resident is here
 	// (client_recycle.go); it must not block. Nil ignores the flags.
 	clientRecycle func(server.Id)
@@ -166,7 +158,6 @@ func (self *keyEventSubscriber) patterns(db int) []string {
 		sessionEventPattern(db),
 		sessionRevocationEventPattern(db),
 		model.StreamHopsKeyEventPattern(db),
-		model.ClientRemovedKeyEventPattern(db),
 		model.ClientCloseKeyEventPattern(db),
 	}
 	if self.clientRecyclePattern {
@@ -270,13 +261,6 @@ func (self *keyEventSubscriber) AddSidecarPushListener(clientId server.Id, liste
 			delete(self.sidecarPushListeners, clientId)
 		}
 	}
-}
-
-// SetClientRemoved sets what a client's removed event runs. It must not block.
-func (self *keyEventSubscriber) SetClientRemoved(clientRemoved func(server.Id)) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.clientRemoved = clientRemoved
 }
 
 // Sets what a client's recycle flag event runs. It must not block.
@@ -489,21 +473,6 @@ func (self *keyEventSubscriber) dispatch(channel string, event string) {
 		// the increment is the report; its ttl's expiry is not
 		if event == "incrby" {
 			self.recheckSessionListeners(networkId)
-		}
-		return
-	}
-	if clientId, ok := model.ParseClientRemovedKeyEvent(channel); ok {
-		if event == "set" {
-			var clientRemoved func(server.Id)
-			func() {
-				self.stateLock.Lock()
-				defer self.stateLock.Unlock()
-				clientRemoved = self.clientRemoved
-			}()
-			if clientRemoved != nil {
-				clientRemoved(clientId)
-				keyEventsDispatchedClientRemoved.Inc()
-			}
 		}
 		return
 	}

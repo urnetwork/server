@@ -59,7 +59,9 @@ const (
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
 	// tokens to a third party (the Embed plan) is refused; for every other
-	// network this waits on the owner (AUTHZ1.md, decision 1)
+	// network this waits on the owner (AUTHZ1.md, decision 1). Account
+	// deletion and the sign-in method routes left this class for network only
+	// (decision 1, step 1)
 	routeAccessAppAdmin
 	// network or account administration: the network credential only. A client
 	// token is refused with 403
@@ -138,22 +140,25 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/password-set":                       routeAccessPublic,
 	"POST /auth/network-check":                      routeAccessPublic,
 	"POST /auth/network-create":                     routeAccessPublic,
-	"POST /auth/network-delete":                     routeAccessNetwork, // deletes the account; app admin until §7.4's stage 2 is live (stage2NetworkRoutes)
-	"POST /auth/code-create":                        routeAccessNetwork, // auth code → /auth/code-login returns a NETWORK token (escalation); app admin until stage 2 is live
+	"POST /auth/network-delete":                     routeAccessNetwork, // deletes the account: the sign-in only, never one device's token (AUTHZ1.md G6)
+	"POST /auth/code-create":                        routeAccessNetwork, // auth code → /auth/code-login returns a NETWORK token (escalation, AUTHZ1.md G5)
 	"POST /auth/code-login":                         routeAccessPublic,
 	"POST /auth/apple/callback":                     routeAccessPublic,
 	"GET /auth/apple/callback":                      routeAccessPublic,
 	"GET /auth/google/callback":                     routeAccessPublic,
 	"GET /auth/microsoft/start":                     routeAccessPublic,
 	"GET /auth/microsoft/callback":                  routeAccessPublic,
-	"POST /auth/add-auth":                           routeAccessNetwork,   // adds a sign-in method (takeover); app admin until stage 2 is live
-	"POST /auth/remove-auth":                        routeAccessNetwork,   // removes a sign-in method (takeover); app admin until stage 2 is live
+	"GET /auth/x/start":                             routeAccessPublic,
+	"GET /auth/x/callback":                          routeAccessPublic,
+	"GET /auth/sign-in-methods":                     routeAccessPublic,
+	"POST /auth/add-auth":                           routeAccessNetwork,   // adds a sign-in method (takeover, AUTHZ1.md G5)
+	"POST /auth/remove-auth":                        routeAccessNetwork,   // removes a sign-in method (lockout, AUTHZ1.md G6)
 	"GET /auth/email-change":                        routeAccessNetwork,   // the account's waiting email change
 	"POST /auth/email-change":                       routeAccessNetwork,   // starts a verified email change (takeover)
 	"POST /auth/email-change/confirm":               routeAccessNetwork,   // completes it with both codes (takeover)
 	"POST /auth/email-change/cancel":                routeAccessNetwork,   // ends the waiting email change
-	"POST /auth/regenerate-seedphrase":              routeAccessNetwork,   // returns a sign-in seedphrase (escalation); app admin until stage 2 is live
-	"POST /auth/generate-seedphrase":                routeAccessNetwork,   // returns a sign-in seedphrase (escalation); app admin until stage 2 is live
+	"POST /auth/regenerate-seedphrase":              routeAccessNetwork,   // returns a sign-in seedphrase (escalation, AUTHZ1.md G5)
+	"POST /auth/generate-seedphrase":                routeAccessNetwork,   // returns a sign-in seedphrase (escalation, AUTHZ1.md G5)
 	"POST /network/auth-client":                     routeAccessOwnClient, // mint/reissue client tokens
 	"POST /network/register-client-v1":              routeAccessNetwork,   // top-level client registration
 	"POST /network/remove-client":                   routeAccessOwnClient, // deactivate a client
@@ -183,9 +188,17 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/clients":                          routeAccessAppAdmin, // lists every client of the network
 	"GET /network/proxies":                          routeAccessNetwork,  // lists the network's proxy clients
 	"POST /network/proxy/rotate-exit":               routeAccessNetwork,  // moves a network's unique-exit proxy to a new exit
+	"POST /network/proxy/wg-config":                 routeAccessNetwork,  // makes a proxy a new WireGuard config and shows it once
+	"POST /network/proxy/openvpn-profile":           routeAccessNetwork,  // makes a proxy a new OpenVPN profile and shows it once
+	"POST /network/proxy/openvpn-profile/revoke":    routeAccessNetwork,  // revokes a proxy's OpenVPN profiles
+	"GET /network/client-exit":                      routeAccessClient,   // the caller's own device's unique exit; the model refuses a credential without a client
+	"POST /network/client-exit":                     routeAccessClient,   // sets the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/rotate":              routeAccessClient,   // rotates the caller's own device's unique exit (UR Pro)
+	"POST /network/client-exit/release":             routeAccessClient,   // ends the caller's own device's unique exit
 	"GET /network/peers":                            routeAccessClient,
 	"GET /network/provider-locations":               routeAccessPublic,
 	"POST /network/find-provider-locations":         routeAccessPublic,
+	"POST /network/find-provider-carriers":          routeAccessPublic, // aggregate only: carriers with at least 5 modern providers in a location
 	"POST /network/find-providers2":                 routeAccessPublic,
 	"GET /network/user":                             routeAccessAppAdmin, // account email/phone and sign-in methods
 	"GET /network/provider-status":                  routeAccessClient,
@@ -204,10 +217,15 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/client-acl-group":                routeAccessNetwork,   // set a client's ACL group
 	"GET /network/client-acl-group":                 routeAccessOwnClient, // read an ACL group
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
+	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
+	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
+	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
 	"GET /preferences":                              routeAccessClient,
+	"GET /preferences/epoch-earnings-email":         routeAccessClient,   // the earnings email setting, read as GET /preferences is
+	"POST /preferences/set-epoch-earnings-email":    routeAccessAppAdmin, // account email preferences, as set-preferences
 	"POST /feedback/send-feedback":                  routeAccessClient,
 	"POST /pay/stripe":                              routeAccessPublic,
 	"POST /pay/coinbase":                            routeAccessPublic,
@@ -217,7 +235,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/alchemy":                             routeAccessPublic, // each delivery verified by its webhook's signing key
 	"POST /solana/payment-intent":                   routeAccessClient,
 	"POST /solana/payment-transaction":              routeAccessClient,
-	"POST /stripe/payment-intent":                   routeAccessClient,
+	"POST /stripe/payment-intent":                   routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"POST /stripe/customer-portal":                  routeAccessAppAdmin, // Stripe billing portal (cancel, payment methods, invoices)
 	"POST /stripe/create-checkout-session":          routeAccessClient,
 	"POST /pay/data/checkout":                       routeAccessPublic,
@@ -231,18 +249,19 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /pay/crypto/status":                       routeAccessPublic, // the invoice's status token is the credential
 	"POST /pay/crypto/requote":                      routeAccessPublic, // the invoice's status token is the credential
 	"GET /pay/gift/config":                          routeAccessPublic,
-	"POST /pay/gift/checkout":                       routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/crypto-intent":                  routeAccessPublic, // optional bearer: referral credit for the caller's network
-	"POST /pay/gift/gamma-intent":                   routeAccessClient, // as POST /pay/gamma/intent: paid from the caller's network's deposit
-	"POST /pay/gift/gamma-cancel":                   routeAccessPublic, // the order's token, in the body, is the credential
-	"POST /pay/gift/order":                          routeAccessPublic, // the order's token, in the body, is the credential
-	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic, // the order's token, in the body, is the credential
+	"POST /pay/gift/checkout":                       routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/crypto-intent":                  routeAccessPublic,   // optional bearer: referral credit for the caller's network
+	"POST /pay/gift/gamma-intent":                   routeAccessAppAdmin, // as POST /pay/gamma/intent: transferable codes paid from the network's deposit
+	"POST /pay/gift/gamma-cancel":                   routeAccessPublic,   // the order's token, in the body; without one, the paying network's bearer, App admin as the gift Gamma intent (the controller refuses an Embed network's client token)
+	"GET /pay/gift/gamma-orders":                    routeAccessAppAdmin, // as POST /pay/gift/gamma-intent: the orders paid from the network's deposit
+	"POST /pay/gift/order":                          routeAccessPublic,   // the order's token, in the body, is the credential
+	"POST /pay/gift/cards\\.pdf":                    routeAccessPublic,   // the order's token, in the body, is the credential
 	"POST /pay/gift/check-code":                     routeAccessPublic,
 	"GET /pay/gamma/services.json":                  routeAccessPublic,
 	"GET /pay/gamma/terms":                          routeAccessPublic,
-	"POST /pay/gamma/intent":                        routeAccessClient,
-	"POST /pay/gamma/status":                        routeAccessPublic,  // the intent's status token is the credential
-	"GET /pay/gamma/settings":                       routeAccessNetwork, // the automatic charges' switches
+	"POST /pay/gamma/intent":                        routeAccessAppAdmin, // spends the network's Gamma deposit, a code delivery included
+	"POST /pay/gamma/status":                        routeAccessPublic,   // the intent's status token is the credential
+	"GET /pay/gamma/settings":                       routeAccessNetwork,  // the automatic charges' switches
 	"POST /pay/gamma/settings":                      routeAccessNetwork,
 	"POST /pay/gamma/claim/challenge":               routeAccessClient, // as POST /pay/gamma/intent: credits the caller's network
 	"POST /pay/gamma/claim":                         routeAccessClient,
@@ -259,11 +278,12 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /onboarding/answer":                       routeAccessPublic, // the launch email's token is the credential
 	"POST /onboarding/answer/call":                  routeAccessPublic, // the launch email's token is the credential
 	"POST /client/events":                           routeAccessClient,
+	"POST /client/crash-reports":                    routeAccessClient,
 	"GET /admin/onboarding/results":                 routeAccessPublic,
 	"GET /admin/onboarding/email-tracker":           routeAccessPublic,
 	"GET /admin/onboarding/experiments":             routeAccessPublic,
 	"GET /admin/reengagement/results":               routeAccessPublic,
-	"POST /subscription/stripe/payment-sheet":       routeAccessClient,
+	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"GET /subscription/stripe/prices":               routeAccessClient,
 	"GET /subscription/details":                     routeAccessNetwork, // subscription and billing details
 	"POST /subscription/cancel":                     routeAccessNetwork, // cancels the subscription
@@ -483,6 +503,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /lag/drift-test/finish":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /lag/drift-test/result":                   routeAccessPublic,  // the drift test's token, in the body, is the credential
 	"POST /updates/brevo":                           routeAccessPublic,
+	"GET /email/unsubscribe/([^/]+)":                routeAccessPublic, // a page; the signed link changes nothing on GET
+	"POST /email/unsubscribe/([^/]+)":               routeAccessPublic, // the signed link names the stream and the recipient
 	"POST /log/([^/]+)/upload":                      routeAccessClient,
 	"GET /\\.well-known/oauth-authorization-server": routeAccessPublic,
 	"GET /\\.well-known/openid-configuration":       routeAccessPublic,
@@ -730,37 +752,16 @@ var strictExpProofRoutes = map[string]bool{
 	"POST /network/auth-client": true,
 }
 
-// §7.4's stage 2 (D-TEAM-1, D-TRUST-3): the six routes the shipped desktop app
-// and extension still call with a network credential they persist readably
-// (.auth_state, chrome.storage.local's by_jwt), which the moved routes refuse
-// to app device tokens a same-user agent can read (owner decision 47). The
-// table holds their end state, Network; until stage 2 is live in this binary
-// (model.SidecarStage2Live) they keep the app admin class, so every binary
-// built before D-SDK-11's releases ship keeps stage 1's behavior.
-var stage2NetworkRoutes = map[string]bool{
-	"POST /auth/code-create":           true,
-	"POST /auth/add-auth":              true,
-	"POST /auth/remove-auth":           true,
-	"POST /auth/regenerate-seedphrase": true,
-	"POST /auth/generate-seedphrase":   true,
-	"POST /auth/network-delete":        true,
-}
-
-// Whether stage 2 is live in this binary. Tests replace it.
-var sidecarStage2Live = model.SidecarStage2Live
-
 func routeAccessKey(route *router.Route) string {
 	return route.Method() + " " + route.Pattern()
 }
 
-// The class a route's gates apply: its table entry, and app admin for a stage 2
-// route while stage 2 is not live.
+// The class a route's gates apply: its table entry. §7.4's stage 2 six (the G5
+// and G6 routes) are Network for every network since AUTHZ1.md's step 1
+// (2026-12-12), whatever stage 2's state.
 func routeAccessFor(route *router.Route) routeAccess {
 	key := routeAccessKey(route)
 	if access, ok := routeAccessByRoute[key]; ok {
-		if access == routeAccessNetwork && stage2NetworkRoutes[key] && !sidecarStage2Live() {
-			return routeAccessAppAdmin
-		}
 		return access
 	}
 	return routeAccessNetwork

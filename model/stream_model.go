@@ -654,6 +654,50 @@ if type(expiry) == 'table' and expiry.err then return expiry end
 return 1
 `
 
+// The hop leaves the client's hop set, and the client's event id moves only
+// when it was there, so the listeners read the set again once per removal.
+// Both keys share the client's slot.
+const removeLapsedStreamHopScript = `
+local removed = redis.call('SREM', KEYS[2], ARGV[1])
+if 0 < removed then
+	redis.call('INCR', KEYS[1])
+	redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return removed
+`
+
+// RemoveLapsedStreamHop removes a stream's hop from the client's hop set after
+// a read of the stream's permission found nothing stored for it
+// (StreamAuthorizationOutcomeMissing), and reports whether it was there.
+//
+// Such a stream has lapsed. Its publication stores the participants before any
+// hop (publishStreamHops), and they last as long as its membership. A stream
+// whose membership has ended is not published again: AddToStream starts a new
+// stream id once the old id's key is gone, and a repair past the membership's
+// deadline publishes nothing (storeStreamParticipantsUntil). The hop stayed
+// only because removeFromStreams skips a contract whose stream projection had
+// already lapsed, while the client's newer streams kept its hop set alive.
+// Its resident read the stream every 30 s for as long as it stayed listed
+// (CPUOPT20 connect 1).
+//
+// Only if Redis loses a live stream's records does this remove a live hop:
+// the stream was already refused then, and its next publication stores the
+// participants again and adds the hop back, which moves the event id.
+func RemoveLapsedStreamHop(ctx context.Context, clientId server.Id, hop StreamHop) (removed bool) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		count, err := r.Eval(
+			ctx,
+			removeLapsedStreamHopScript,
+			[]string{clientEventIdKey(clientId), clientStreamHopsKey(clientId)},
+			hop.Bytes(),
+			clientEventIdTtl.Milliseconds(),
+		).Int64()
+		server.Raise(err)
+		removed = 0 < count
+	})
+	return
+}
+
 // Batch independent contracts in three request groups, retaining same-slot
 // atomicity for every read pair, membership removal and client notification.
 // Cross-slot commands use a pipeline, never one cross-slot transaction/script.
