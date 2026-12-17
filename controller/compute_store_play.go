@@ -118,6 +118,11 @@ const (
 	computePlayStatePending   = "SUBSCRIPTION_STATE_PENDING"
 	computePlayStateGrace     = "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"
 	computePlayStateCancelled = "SUBSCRIPTION_STATE_CANCELED"
+	computePlayStateOnHold    = "SUBSCRIPTION_STATE_ON_HOLD"
+	computePlayStatePaused    = "SUBSCRIPTION_STATE_PAUSED"
+	computePlayStateExpired   = "SUBSCRIPTION_STATE_EXPIRED"
+	// A pending purchase the buyer cancelled before paying.
+	computePlayStatePendingCancelled = "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED"
 	// RTDN's types: a subscription recovered, renewed, purchased, restarted or revoked.
 	computePlaySubscriptionRecovered  = 1
 	computePlaySubscriptionRenewed    = 2
@@ -324,7 +329,7 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if len(old.LineItems) == 0 || old.LineItems[0] == nil {
 		return full, nil
 	}
-	oldProduct, ok := sidecar.ComputeStoreProductOf(self.deps.Products, old.LineItems[0].ProductId)
+	oldProduct, ok := sidecar.ComputeStoreProductOf(self.deps.products, old.LineItems[0].ProductId)
 	if !ok {
 		// Pro's subscription, or no tier sold: nothing of a grant to give back
 		return full, nil
@@ -377,7 +382,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if len(sub.LineItems) == 0 || sub.LineItems[0] == nil {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, sub.LineItems[0].ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, sub.LineItems[0].ProductId)
 	if !ok || !product.Monthly {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
@@ -465,10 +470,18 @@ func computePlayAccountIdOf(sub *computePlaySubscription) string {
 // (playSubscriptionRenews, as the deletion's cancellation reads it) and the subscription it replaced, its linked token,
 // so a replacement moves the plan's row along its chain.
 func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.Id, purchaseToken string, sub *computePlaySubscription, product *sidecar.ComputeStoreProduct) error {
-	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeStoreSubscriptionReport{
+	renews := playSubscriptionRenews(&sub.PlaySubscription)
+	report := &sidecarcontroller.ComputeStoreSubscriptionReport{
 		NetworkId: networkId, Market: sidecarmodel.ComputeMarketGooglePlay, StoreRef: purchaseToken, ReplacesStoreRef: sub.LinkedPurchaseToken,
-		Credits: product.ComputeCredits, Renews: playSubscriptionRenews(&sub.PlaySubscription),
-	})
+		NextTier: product.Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
+	}
+	if report.State != sidecarmodel.ComputeTierStateEnded && sub.SubscriptionState != computePlayStatePending {
+		// the period its line item paid for; a pending purchase has paid none
+		if start, paidEnd, err := computePlayPaidPeriod(sub); err == nil {
+			report.Tier, report.PeriodStart, report.PeriodEnd = product.Tier, start, paidEnd
+		}
+	}
+	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, report)
 	if err != nil {
 		return fmt.Errorf("compute play: the plan's report: %w", err)
 	}
@@ -477,6 +490,25 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 		glog.Infof("[compute]play: a Play compute subscription of %s renews beside its other monthly plan, unrecorded\n", networkId)
 	}
 	return nil
+}
+
+// A compute subscription's state as subscriptionsv2 holds it (§48.17): in grace or on hold, Play's billing retry;
+// cancelled, or paused (a reading: §48.17 names no paused state, and a paused subscription keeps its paid period and
+// bills nothing until it resumes), ending at its period's end; expired, revoked or its pending purchase cancelled,
+// ended; else active while it renews and ending where it does not.
+func computePlayTierState(subscriptionState string, renews bool) sidecarmodel.ComputeTierState {
+	switch subscriptionState {
+	case computePlayStateGrace, computePlayStateOnHold:
+		return sidecarmodel.ComputeTierStateRetry
+	case computePlayStateCancelled, computePlayStatePaused:
+		return sidecarmodel.ComputeTierStateEnding
+	case computePlayStateExpired, computePlayStatePendingCancelled:
+		return sidecarmodel.ComputeTierStateEnded
+	}
+	if renews {
+		return sidecarmodel.ComputeTierStateActive
+	}
+	return sidecarmodel.ComputeTierStateEnding
 }
 
 // A subscription's change of renewal (cancelled, on hold, in grace, paused, expired and the like), reported to
@@ -500,7 +532,7 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 	if len(sub.LineItems) == 0 || sub.LineItems[0] == nil {
 		return nil
 	}
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, sub.LineItems[0].ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, sub.LineItems[0].ProductId)
 	if !ok || !product.Monthly || (sub.TestPurchase != nil && !self.settings.TestCredit) {
 		return nil
 	}
@@ -518,7 +550,7 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 
 // The app's report of a compute purchase (see the file header), from clientSession's network.
 func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clientSession *session.ClientSession) (*VerifyStorePurchaseResult, error) {
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, args.ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, args.ProductId)
 	if !ok {
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
@@ -539,7 +571,7 @@ func (self *ComputePlayStore) Rtdn(ctx context.Context, message *PlayRtdnMessage
 	switch {
 	case message.OneTimeProductNotification != nil:
 		notification := message.OneTimeProductNotification
-		product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, notification.Sku)
+		product, ok := sidecar.ComputeStoreProductOf(self.deps.products, notification.Sku)
 		if !ok {
 			return sidecar.ComputeStoreProductFamilyOf(notification.Sku), nil
 		}

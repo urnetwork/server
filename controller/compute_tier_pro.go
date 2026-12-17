@@ -21,7 +21,9 @@ package controller
 // Overlapping periods keep the chain's boundaries, and a second market never splits a cycle (PRO-GRANT-CYCLE.md), so
 // a Pro subscription in another store keeps renewing there beside the tier, and a gamma or crypto Pro term runs to its
 // end: nothing is refunded (§48.6). A tier's Pro in a Team network changes nothing there, whose plan already includes
-// more. Pro itself grants no credits: no Pro product is of compute's family.
+// more: a period of a network on the Team tier, or with a live Team subscription, writes no Pro (a reading: §48.6 says
+// "changes nothing", so nothing is written, and a later period of the tier grants Pro once the Team plan has ended).
+// Pro itself grants no credits: no Pro product is of compute's family.
 //
 // The period records a net revenue for its Pro part, which the cycle grant carries pro-rated into the subsidy pool's
 // input and which makes the grant paid, so it funds a network's traffic before the daily free grant as a Pro
@@ -84,7 +86,7 @@ type ComputeTierProPeriod struct {
 var errComputeTierProArgs = errors.New("compute tier pro: a period names its network, a tier sold, its transaction and a positive length")
 
 // Grants Pro for period (see the file header); granted is true where this call wrote the period, false for one
-// written before or a network that is gone (model.ErrPaymentNetworkNotFound).
+// written before, a Team network's, or a network that is gone (model.ErrPaymentNetworkNotFound).
 func ComputeTierGrantPro(ctx context.Context, settings *ComputeTierProSettings, period *ComputeTierProPeriod) (granted bool, returnErr error) {
 	if settings == nil {
 		settings = DefaultComputeTierProSettings()
@@ -101,6 +103,10 @@ func ComputeTierGrantPro(ctx context.Context, settings *ComputeTierProSettings, 
 			granted = false
 			if err := model.LockPaymentNetworkInTx(tx, ctx, period.NetworkId); err != nil {
 				returnErr = err
+				return
+			}
+			// a Team's plan includes more than Pro: the tier's Pro changes nothing there (§48.6)
+			if computeTierProTeamInTx(ctx, tx, period.NetworkId) {
 				return
 			}
 			// once a period: its transaction id, under the network's lock
@@ -161,6 +167,15 @@ func ComputeTierGrantPro(ctx context.Context, settings *ComputeTierProSettings, 
 		glog.Infof("[compute]%s's %s period to %s grants Pro\n", period.NetworkId, period.Tier.Name(), paidEndTime.Format(time.RFC3339))
 	}
 	return granted, nil
+}
+
+// Whether networkId's plan is a Team's in tx: on the Team tier, or with a live Team subscription whose period's
+// balance is not written yet. Only a binary that links MG6 has Teams.
+func computeTierProTeamInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	if !server.SidecarMg6Linked() {
+		return false
+	}
+	return model.ReadNetworkTier(ctx, networkId, tx) == model.NetworkTierTeam || model.GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil
 }
 
 // Ends the Pro of a tier's refunded, revoked or voided periods by their transaction ids (see the file header): the

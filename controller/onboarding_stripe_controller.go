@@ -402,6 +402,7 @@ func StripePaymentSheet(
 
 	metadata := map[string]string{
 		stripeMetadataNetworkId:    networkId.String(),
+		stripeMetadataProPayer:     stripeProPayerMember(clientSession).String(),
 		stripeMetadataPlan:         plan,
 		stripeMetadataPriceTier:    tier.Tier.Name,
 		stripeMetadataPaymentSheet: stripePaymentSheetPending,

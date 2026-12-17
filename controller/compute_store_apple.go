@@ -157,7 +157,7 @@ func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeApp
 		return nil, errors.New("compute apple: an original transaction id past its bound")
 	}
 	productId, _ := appleControllerStringClaim(claims, "productId")
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, productId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, productId)
 	if !ok {
 		return nil, fmt.Errorf("compute apple: %q is no compute product sold", productId)
 	}
@@ -280,12 +280,31 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 	return answer, nil
 }
 
-// Reverses a refunded or revoked transaction's lot and ends its period's Pro.
+// Reverses a refunded or revoked transaction's lot and ends its period's Pro, and its tier where compute_tier holds
+// that period (sidecar/controller's ComputeTierChanged): a refund of an earlier period leaves the tier as it stands.
 func (self *ComputeAppleStore) reverse(ctx context.Context, transaction *computeAppleTransaction) error {
 	if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId); err != nil {
 		return err
 	}
-	return computeStoreEndPro(ctx, transaction.transactionId)
+	if err := computeStoreEndPro(ctx, transaction.transactionId); err != nil {
+		return err
+	}
+	if !transaction.product.Monthly || !self.deps.Active() {
+		return nil
+	}
+	networkId := transaction.networkId
+	if networkId == nil {
+		bound, err := computeAppleBoundNetworkId(ctx, transaction.originalTransactionId)
+		if err != nil || bound == nil {
+			return err
+		}
+		networkId = bound
+	}
+	return sidecarcontroller.ComputeTierChanged(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeTierChange{
+		NetworkId: *networkId, Market: sidecarmodel.ComputeMarketAppStore, MarketRef: transaction.originalTransactionId,
+		Tier: transaction.product.Tier, PeriodStart: transaction.purchaseTime, PeriodEnd: transaction.expiresTime,
+		State: sidecarmodel.ComputeTierStateEnded,
+	})
 }
 
 // The network transaction's original transaction id is bound to, read alone.
@@ -441,14 +460,16 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 // ComputeMonthlyStoreReport): by its original transaction id, the plan that renews next, the renewal info's
 // autoRenewProductId where that names a compute subscription, and whether it renews, which the renewal info's
 // autoRenewStatus says, an expiry renewing nothing. Renewal info absent or silent leaves it renewing, a grant's plan
-// being one that just billed.
+// being one that just billed. Beside it, the tier transaction's period paid for, that period, and the subscription's
+// state for compute_tier (computeAppleTierState); an expiry names no period, since it ends the subscription whichever
+// period it last paid.
 func (self *ComputeAppleStore) reportPlan(ctx context.Context, transaction *computeAppleTransaction, networkId server.Id, notification AppleNotificationDecodedPayload) error {
-	credits := transaction.product.ComputeCredits
+	next := transaction.product.Tier
 	renews := true
 	if notification.RenewalInfo != nil {
 		if productId, _ := appleControllerStringClaim(notification.RenewalInfo, "autoRenewProductId"); productId != "" {
-			if product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, productId); ok {
-				credits = product.ComputeCredits
+			if product, ok := sidecar.ComputeStoreProductOf(self.deps.products, productId); ok {
+				next = product.Tier
 			}
 		}
 		if status, ok := appleControllerInt64Claim(notification.RenewalInfo, "autoRenewStatus"); ok && status == 0 {
@@ -458,9 +479,14 @@ func (self *ComputeAppleStore) reportPlan(ctx context.Context, transaction *comp
 	if notification.NotificationType == "EXPIRED" {
 		renews = false
 	}
-	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeStoreSubscriptionReport{
-		NetworkId: networkId, Market: sidecarmodel.ComputeMarketAppStore, StoreRef: transaction.originalTransactionId, Credits: credits, Renews: renews,
-	})
+	report := &sidecarcontroller.ComputeStoreSubscriptionReport{
+		NetworkId: networkId, Market: sidecarmodel.ComputeMarketAppStore, StoreRef: transaction.originalTransactionId, NextTier: next, Renews: renews,
+		State: computeAppleTierState(notification.NotificationType, renews),
+	}
+	if report.State != sidecarmodel.ComputeTierStateEnded {
+		report.Tier, report.PeriodStart, report.PeriodEnd = transaction.product.Tier, transaction.purchaseTime, transaction.expiresTime
+	}
+	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, report)
 	if err != nil {
 		return fmt.Errorf("compute apple: the plan's report: %w", err)
 	}
@@ -468,6 +494,22 @@ func (self *ComputeAppleStore) reportPlan(ctx context.Context, transaction *comp
 		glog.Infof("[compute]apple: an App Store compute subscription of %s renews beside its other monthly plan\n", networkId)
 	}
 	return nil
+}
+
+// A compute subscription's state as an App Store notification of it says (§48.17): in the billing retry after a failed
+// renewal, with or without its grace period; ended at its expiry; else active while it renews, and ending at its
+// period's end once its holder turned renewal off.
+func computeAppleTierState(notificationType string, renews bool) sidecarmodel.ComputeTierState {
+	switch notificationType {
+	case "DID_FAIL_TO_RENEW", "GRACE_PERIOD_EXPIRED":
+		return sidecarmodel.ComputeTierStateRetry
+	case "EXPIRED":
+		return sidecarmodel.ComputeTierStateEnded
+	}
+	if renews {
+		return sidecarmodel.ComputeTierStateActive
+	}
+	return sidecarmodel.ComputeTierStateEnding
 }
 
 // Whether a verified notification is of a compute product: its transaction's product, else its renewal's.

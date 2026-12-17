@@ -2599,6 +2599,17 @@ func stripeCheckoutApplyUiMode(
 // durations, so iOS shows the nearest one StoreKit reports).
 const StripeSubscriptionTrialDays = 14
 
+// Stripe's Pro subscription records the paying membership, which changes on a Team rejoin.
+// A personal network uses its owner's user id as the member id.
+const stripeMetadataProPayer = "pro_payer_member_id"
+
+func stripeProPayerMember(clientSession *session.ClientSession) server.Id {
+	if member := clientSession.ByJwt.MemberId; member != nil {
+		return *member
+	}
+	return clientSession.ByJwt.UserId
+}
+
 func StripeCreateCheckoutSession(
 	args *StripeCreateCheckoutSessionArgs,
 	clientSession *session.ClientSession,
@@ -2717,7 +2728,8 @@ func StripeCreateCheckoutSession(
 		// credit_unfulfillable event, never credited.
 		params.SubscriptionData = &stripe.CheckoutSessionSubscriptionDataParams{
 			Metadata: map[string]string{
-				"network_id": networkId.String(),
+				stripeMetadataNetworkId: networkId.String(),
+				stripeMetadataProPayer:  stripeProPayerMember(clientSession).String(),
 			},
 		}
 		for key, value := range onboardingMetadata {

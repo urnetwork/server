@@ -47,10 +47,10 @@ import (
 // What one store path reads the ledger and the network from. A field left nil takes the process's own: operator's
 // global Env, the vault's ledger keys, the default settings, MG-C1 linked, and server's network table.
 type ComputeStoreDeps struct {
-	Env      func() operator.Env
-	Secrets  func() sidecarcontroller.ComputeLedgerSecrets
-	Ledger   *sidecarmodel.ComputeLedgerSettings
-	Products *sidecar.ComputeStoreProductSettings
+	Env     func() operator.Env
+	Secrets func() sidecarcontroller.ComputeLedgerSecrets
+	// The ledger's settings, whose TierPlans are the tiers the stores sell (QD-702).
+	Ledger *sidecarmodel.ComputeLedgerSettings
 	// A tier's grant, and the catalog's price of the enclave in it: nil takes the defaults and the registered price,
 	// which fails closed to the compute credits alone where none is registered.
 	TierGrant        *sidecarcontroller.ComputeTierGrantSettings
@@ -62,6 +62,10 @@ type ComputeStoreDeps struct {
 	Active func() bool
 	// Whether a network still exists, read under the payment network lock as Pro's credits read it.
 	NetworkExists func(ctx context.Context, networkId server.Id) (bool, error)
+
+	// The store products Ledger's TierPlans sell (sidecar/controller's ComputeTierProductSettings), made once with the
+	// deps.
+	products *sidecar.ComputeStoreProductSettings
 }
 
 // The deps with the process's own in every field left nil.
@@ -80,9 +84,7 @@ func computeStoreDepsOf(deps *ComputeStoreDeps) ComputeStoreDeps {
 	if filled.Ledger == nil {
 		filled.Ledger = sidecarmodel.DefaultComputeLedgerSettings()
 	}
-	if filled.Products == nil {
-		filled.Products = sidecar.DefaultComputeStoreProductSettings()
-	}
+	filled.products = sidecarcontroller.ComputeTierProductSettings(filled.Ledger)
 	if filled.TierGrant == nil {
 		filled.TierGrant = sidecarcontroller.DefaultComputeTierGrantSettings()
 	}
@@ -201,7 +203,7 @@ func ComputeStoreReverse(env operator.Env, ctx context.Context, deps *ComputeSto
 
 // A tier's month's grant at this renewal (see the file header).
 func computeStoreTierGrant(env operator.Env, ctx context.Context, deps *ComputeStoreDeps, product *sidecar.ComputeStoreProduct) (int64, error) {
-	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, deps.TierGrant, deps.TierEnclavePrice, product)
+	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, deps.Ledger, deps.TierGrant, deps.TierEnclavePrice, product)
 	if err != nil {
 		return 0, err
 	}
