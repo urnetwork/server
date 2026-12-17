@@ -951,6 +951,11 @@ tables:
       state: compute-3
       # when the account entered its state, which §9.9's grace age reads (BAL-M12-12), a later step of BAL's part
       state_time: compute-3
+      # the shortest warning of a suspended network's hosted storage deletion sent so far and when, for the
+      # suspension state_time dates (DESIGN-SECOND-PASS.md §48.11, Q-TIER-22; tier-storage-suspend-warnings), later
+      # steps of BAL's part
+      storage_warned_lead_days: compute-3
+      storage_warned_time: compute-3
       update_time: compute-3
       version: compute-3
   compute_lot:

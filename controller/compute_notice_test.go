@@ -25,6 +25,7 @@ import (
 // is.
 func TestComputeNoticeRendersEachKind(t *testing.T) {
 	retry := time.Date(2026, 11, 26, 15, 4, 0, 0, time.UTC)
+	deleteTime := time.Date(2027, 1, 14, 9, 0, 0, 0, time.UTC)
 	days := int64(3)
 	linkHref := regexp.MustCompile(`href="([^"]+)"`)
 	for _, kind := range sidecarcontroller.ComputeNoticeKinds() {
@@ -33,6 +34,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				NetworkId: server.NewId(), Kind: kind, Key: "k", AmountNanoUsd: 20_000_000_000, FailureCount: 1, RetryTime: &retry,
 				BalanceNanoUsd: 4_120_000_000, AtRiskEnclaveIds: []operator.Id{server.NewId(), server.NewId()}, IndexerDaysLeft: &days,
 				RefundedNanoUsd: 37_500_000_000, ForfeitedNanoUsd: 2_010_000_000,
+				LeadDays: 7, DeleteTime: &deleteTime, StoredByteCount: 120_000_000_000,
 			}, renewUrl)
 			template.nameNetwork("Synthetic & <compute>")
 			name := string(kind) + "/" + renewUrl
@@ -78,6 +80,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				sidecarcontroller.ComputeNoticeGrace:                  {"$4.12", "2 enclave(s)"},
 				sidecarcontroller.ComputeNoticeSuspended:              {"$4.12", "Local inference keeps working"},
 				sidecarcontroller.ComputeNoticeClosed:                 {"$37.50", "$2.01"},
+				sidecarcontroller.ComputeNoticeStorageDelete:          {"read-only", "deleted in 7 days, on January 14, 2027", "migration wizard"},
 			}[kind]
 			normalText := strings.Join(strings.Fields(bodyText), " ")
 			for _, words := range want {

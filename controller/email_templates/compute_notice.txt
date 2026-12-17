@@ -50,6 +50,15 @@ added. Local inference keeps working.
 {{.Network}} was deleted, so its compute balance is closed.
 {{.RefundedText}} of unspent purchased credit goes back to the card it was
 bought with; {{.ForfeitedText}} that could not be refunded is forfeited.
+{{- else if .IsStorageDelete}}
+Compute on {{.Network}} is suspended, so its hosted storage
+({{.StoredText}}) is read-only. It will be deleted {{.LeadText}}, on
+{{.DeleteDayText}}.
+
+Add credit to keep it and make it writable again, or move it to your
+devices' local islands with the migration wizard in the URnetwork app.
+Nothing is deleted before that day, and adding credit at any point keeps
+everything.
 {{- end}}
 {{- if .StateNotice}}
 {{- if .AtRiskEnclaveCount}}

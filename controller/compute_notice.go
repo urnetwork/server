@@ -17,7 +17,8 @@ package controller
 // One template family, compute_notice, whose body follows the notice's kind: a top-up's failure and its retry, threshold
 // turned off by the third, the bank's ask for authentication, a card detached, a monthly plan's unpaid invoice, a move
 // into low, grace or suspended (from low on naming how many enclaves a suspension would stop and the indexer enclave's
-// days left), and a deleted network's closure with what went back to the card and what was forfeited. It names amounts
+// days left), a deleted network's closure with what went back to the card and what was forfeited, and a suspended
+// network's hosted storage deletion at each warning lead, with its day and the stored bytes it deletes. It names amounts
 // to the cent and counts, never a charge, a model or a person's content, and names the network as it stands at
 // delivery (nameAccountMessageNetwork). Email only.
 //
@@ -112,11 +113,17 @@ func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl s
 		IndexerDaysLeft:    notice.IndexerDaysLeft,
 		RefundedNanoUsd:    notice.RefundedNanoUsd,
 		ForfeitedNanoUsd:   notice.ForfeitedNanoUsd,
+		LeadDays:           notice.LeadDays,
+		StoredByteCount:    notice.StoredByteCount,
 		RenewUrl:           renewUrl,
 	}
 	if notice.RetryTime != nil {
 		retry := notice.RetryTime.UTC()
 		template.RetryTime = &retry
+	}
+	if notice.DeleteTime != nil {
+		deleteTime := notice.DeleteTime.UTC()
+		template.DeleteTime = &deleteTime
 	}
 	return template
 }
@@ -280,6 +287,11 @@ type ComputeNoticeTemplate struct {
 	// A closure's: what went back to the card, and what was forfeited.
 	RefundedNanoUsd  int64
 	ForfeitedNanoUsd int64
+	// A hosted storage deletion's warning (DESIGN-SECOND-PASS.md §48.11, Q-TIER-22): its lead in days, the earliest
+	// the deletion may come, and the logical stored bytes it deletes.
+	LeadDays        int
+	DeleteTime      *time.Time
+	StoredByteCount int64
 	// Where the person adds credit or saves a card again; "" for none.
 	RenewUrl string
 	BaseTemplate
@@ -341,6 +353,27 @@ func (self *ComputeNoticeTemplate) IndexerText() string {
 	return fmt.Sprintf("%d days", *self.IndexerDaysLeft)
 }
 
+// A hosted storage deletion's day, in UTC; "" for none.
+func (self *ComputeNoticeTemplate) DeleteDayText() string {
+	if self.DeleteTime == nil {
+		return ""
+	}
+	return self.DeleteTime.UTC().Format("January 2, 2006")
+}
+
+// A hosted storage deletion's lead in words: "tomorrow", or "in N days".
+func (self *ComputeNoticeTemplate) LeadText() string {
+	if self.LeadDays <= 1 {
+		return "tomorrow"
+	}
+	return fmt.Sprintf("in %d days", self.LeadDays)
+}
+
+// The hosted store's logical stored bytes in words.
+func (self *ComputeNoticeTemplate) StoredText() string {
+	return model.ByteCountHumanReadable(model.ByteCount(max(self.StoredByteCount, 0)))
+}
+
 // Whether the kind is a state's, low, grace or suspended, which names the enclaves at risk.
 func (self *ComputeNoticeTemplate) StateNotice() bool {
 	switch sidecarcontroller.ComputeNoticeKind(self.Kind) {
@@ -387,6 +420,10 @@ func (self *ComputeNoticeTemplate) IsClosed() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeClosed)
 }
 
+func (self *ComputeNoticeTemplate) IsStorageDelete() bool {
+	return self.Kind == string(sidecarcontroller.ComputeNoticeStorageDelete)
+}
+
 // The subject: what happened, and in which network.
 func (self *ComputeNoticeTemplate) Subject() string {
 	network := self.Network()
@@ -409,6 +446,8 @@ func (self *ComputeNoticeTemplate) Subject() string {
 		return "Compute is suspended on " + network
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "The compute balance of " + network + " is closed"
+	case sidecarcontroller.ComputeNoticeStorageDelete:
+		return "The hosted storage of " + network + " will be deleted " + self.LeadText()
 	}
 	return "About the compute balance of " + network
 }
@@ -434,6 +473,8 @@ func (self *ComputeNoticeTemplate) Headline() string {
 		return "Compute suspended"
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "Compute balance closed"
+	case sidecarcontroller.ComputeNoticeStorageDelete:
+		return "Hosted storage deletion"
 	}
 	return "Compute balance"
 }
