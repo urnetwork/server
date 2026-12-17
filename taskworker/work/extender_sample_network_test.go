@@ -263,3 +263,103 @@ func TestExtenderSeedCohortHoldsEachNetworkToItsQuota(t *testing.T) {
 		t.Fatalf("with one other network the cohort holds %d, %d the other's; want 8 with the other's one", len(filled), otherCount)
 	}
 }
+
+// A network holds its quota of a dns location's extenders, not of each
+// family's set: the location's TXT set carries one record per extender behind
+// its A and AAAA sets. A fleet whose A and AAAA sets were answered by
+// different extenders held its quota of each set, two of eight, and so four of
+// the location's records; it now holds two, and every set is still full. An
+// extender already in one family's set takes its address in the other without
+// counting again.
+func TestExtenderDnsLocationHoldsEachNetworkToItsQuotaAcrossFamilies(t *testing.T) {
+	const sampleCount = 8
+	quota := model.DefaultExtenderSampleSettings().NetworkQuota(sampleCount)
+	fleetIndexes := []int{}
+	for i := range 12 {
+		fleetIndexes = append(fleetIndexes, 1+i)
+	}
+	// twelve other networks of one dual-stack extender each
+	others := func() []*model.NetworkExtenderDnsAddress {
+		addresses := []*model.NetworkExtenderDnsAddress{}
+		for i := range 12 {
+			networkId := server.NewId()
+			ipv4 := testSampleNetworkDnsAddresses(networkId, "DE", 4, 101+i)[0]
+			ipv6 := testSampleNetworkDnsAddresses(networkId, "DE", 6, 101+i)[0]
+			ipv6.ExtenderId = ipv4.ExtenderId
+			ipv6.PublicKey = ipv4.PublicKey
+			addresses = append(addresses, ipv4, ipv6)
+		}
+		return addresses
+	}
+	for _, c := range []struct {
+		name string
+		// the fleet's rows in its network
+		fleet func(networkId server.Id) []*model.NetworkExtenderDnsAddress
+	}{
+		{
+			name: "single-stack",
+			fleet: func(networkId server.Id) []*model.NetworkExtenderDnsAddress {
+				return append(
+					testSampleNetworkDnsAddresses(networkId, "DE", 4, fleetIndexes...),
+					testSampleNetworkDnsAddresses(networkId, "DE", 6, fleetIndexes...)...,
+				)
+			},
+		},
+		{
+			name: "dual-stack",
+			fleet: func(networkId server.Id) []*model.NetworkExtenderDnsAddress {
+				ipv4 := testSampleNetworkDnsAddresses(networkId, "DE", 4, fleetIndexes...)
+				ipv6 := testSampleNetworkDnsAddresses(networkId, "DE", 6, fleetIndexes...)
+				for i := range ipv6 {
+					ipv6[i].ExtenderId = ipv4[i].ExtenderId
+					ipv6[i].PublicKey = ipv4[i].PublicKey
+				}
+				return append(ipv4, ipv6...)
+			},
+		},
+	} {
+		fleetNetworkId := server.NewId()
+		addresses := append(c.fleet(fleetNetworkId), others()...)
+		extenderNetworkIds := map[server.Id]server.Id{}
+		for _, address := range addresses {
+			extenderNetworkIds[address.ExtenderId] = address.NetworkId
+		}
+		recordExtenderIds := map[string]server.Id{}
+		desiredSets := sampleExtenderDnsRecordSets(
+			addresses,
+			sampleCount,
+			testExtenderDnsSecret,
+			testExtenderDnsEpoch,
+			func(extenderId server.Id) (string, bool) {
+				record := "record-" + extenderId.String()
+				recordExtenderIds[record] = extenderId
+				return record, true
+			},
+		)
+		txtSetCount := 0
+		for _, desiredSet := range desiredSets {
+			if desiredSet.countryCode != "" {
+				continue
+			}
+			if desiredSet.ipVersion != 0 {
+				if len(desiredSet.ips) != sampleCount {
+					t.Errorf("%s: %s answers %d addresses, want %d", c.name, desiredSet.setIdentifier(), len(desiredSet.ips), sampleCount)
+				}
+				continue
+			}
+			txtSetCount += 1
+			fleetRecordCount := 0
+			for _, record := range desiredSet.records {
+				if extenderNetworkIds[recordExtenderIds[record]] == fleetNetworkId {
+					fleetRecordCount += 1
+				}
+			}
+			if quota < fleetRecordCount {
+				t.Errorf("%s: %s holds %d of the fleet's %d records, more than its quota of %d", c.name, desiredSet.setIdentifier(), fleetRecordCount, len(desiredSet.records), quota)
+			}
+		}
+		if txtSetCount != 2 {
+			t.Fatalf("%s: %d TXT sets, want the continent's and the default", c.name, txtSetCount)
+		}
+	}
+}

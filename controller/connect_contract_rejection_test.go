@@ -40,8 +40,8 @@ func TestContractRejectionCauseSchemaAndErrorClasses(t *testing.T) {
 			continue
 		}
 		// every cause, each ingress and each companion bit: §6.10.1's Service rule and D-PROTO-9's guard added three
-		// causes (PROTO-M5-04)
-		if want := len(contractRejectionCauses) * 2 * 2; len(family.Metric) != want || want != 72 {
+		// causes (PROTO-M5-04), and the self-pair refusal one
+		if want := len(contractRejectionCauses) * 2 * 2; len(family.Metric) != want || want != 76 {
 			t.Fatalf("rejection collector has %d cells, want %d initialized cells", len(family.Metric), want)
 		}
 		for _, sample := range family.Metric {

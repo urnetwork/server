@@ -12,9 +12,9 @@ import (
 
 	"github.com/urnetwork/glog"
 
-	"github.com/stripe/stripe-go/v82"
-	stripemeterevent "github.com/stripe/stripe-go/v82/billing/meterevent"
-	stripemetereventsummary "github.com/stripe/stripe-go/v82/billing/metereventsummary"
+	"github.com/stripe/stripe-go/v85"
+	stripemeterevent "github.com/stripe/stripe-go/v85/billing/meterevent"
+	stripemetereventsummary "github.com/stripe/stripe-go/v85/billing/metereventsummary"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"

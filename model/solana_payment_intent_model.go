@@ -80,8 +80,15 @@ type PaymentIntentSearchResult struct {
 	// before these were recorded: the webhook then falls back to the old behavior.
 	ExpectedAmountUsd float64 `json:"expected_amount_usd"`
 	SubscriptionPlan  string  `json:"subscription_plan"`
+	// its client showed the buyer the refund code (shows_refund_code): the
+	// intent has a refund secret, and its credit's sales notice names no
+	// network
+	ShowsRefundCode bool `json:"-"`
 }
 
+// SearchPaymentIntents is the open intent references name, when exactly one
+// does: nil when none does, and nil when more than one does, which no caller
+// may credit (SearchOpenPaymentIntentsInConn).
 func SearchPaymentIntents(
 	references []string,
 	session *session.ClientSession,
@@ -94,36 +101,69 @@ func SearchPaymentIntentsInConn(connOwner server.PgConn,
 	references []string,
 	session *session.ClientSession,
 ) (*PaymentIntentSearchResult, error) {
+	intents, err := SearchOpenPaymentIntentsInConn(connOwner, references, nil, session)
+	if err != nil || len(intents) != 1 {
+		return nil, err
+	}
+	return intents[0], nil
+}
 
-	var paymentIntent *PaymentIntentSearchResult
+// The most open intents SearchOpenPaymentIntentsInConn returns: two tell an
+// ambiguous payment from one that names a single intent.
+const SolanaReferenceSearchLimit = 2
+
+// SearchOpenPaymentIntentsInConn returns the open intents whose reference is
+// one of references, at most SolanaReferenceSearchLimit, in reference order.
+// More than one is an ambiguous payment: the caller credits none of them.
+//
+// createdBy, when set, leaves out an intent created after it: a payment's
+// reference comes from its intent, so an intent made after the payment was
+// sent did not give it (the caller passes the on-chain time plus the clock
+// skew). nil for no bound, when the payment's time is not known.
+func SearchOpenPaymentIntentsInConn(connOwner server.PgConn,
+	references []string,
+	createdBy *time.Time,
+	session *session.ClientSession,
+) ([]*PaymentIntentSearchResult, error) {
+
+	intents := []*PaymentIntentSearchResult{}
+	if len(references) == 0 {
+		return intents, nil
+	}
 
 	server.TxInConn(session.Ctx, connOwner, func(tx server.PgTx) {
 
 		result, err := tx.Query(
 			session.Ctx,
 			`
-			SELECT payment_reference, network_id, expected_amount_usd, subscription_plan
+			SELECT payment_reference, network_id, expected_amount_usd, subscription_plan, refund_secret IS NOT NULL
 		    FROM solana_payment_intent
 		    WHERE tx_signature IS NULL
 		      AND payment_reference = ANY($1)
-		    LIMIT 1
+		      AND ($2::timestamp IS NULL OR created_at <= $2::timestamp)
+		    ORDER BY payment_reference
+		    LIMIT $3
 			`,
 			references,
+			createdBy,
+			SolanaReferenceSearchLimit,
 		)
 		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				paymentIntent = &PaymentIntentSearchResult{}
+			for result.Next() {
+				paymentIntent := &PaymentIntentSearchResult{}
 				server.Raise(result.Scan(
 					&paymentIntent.PaymentReference,
 					&paymentIntent.NetworkId,
 					&paymentIntent.ExpectedAmountUsd,
 					&paymentIntent.SubscriptionPlan,
+					&paymentIntent.ShowsRefundCode,
 				))
+				intents = append(intents, paymentIntent)
 			}
 		})
 	})
 
-	return paymentIntent, nil
+	return intents, nil
 
 }
 
@@ -234,7 +274,9 @@ type UnfulfilledSolanaPayment struct {
 	// why a payment without a reference was not matched by its amount, with
 	// the candidate intents, for support to credit by hand
 	MatchNote *string
-	// when the webhook recorded it; set only by GetUnfulfilledSolanaPaymentInTx
+	// when it was recorded; set by GetUnfulfilledSolanaPaymentInTx and by the
+	// reconcile legs' reads (ListUnfulfilledSolanaPaymentsNewestInConn,
+	// ListUnfulfilledSolanaPaymentsSentBetweenInConn)
 	RecordTime time.Time
 }
 
@@ -349,6 +391,171 @@ func ListUnfulfilledSolanaPaymentsInConn(connOwner server.PgConn,
 		})
 	})
 	return payments
+}
+
+// ListUnfulfilledSolanaPaymentsSentBetweenInConn lists the recorded payments
+// of reason sent (on-chain time) in [minTransactionTime, maxTransactionTime]
+// that moved at least minAmountUsd, newest first, at most limit, each with
+// its signature, amount, on-chain time, record time and match note: the
+// payments the reconcile's amount leg matches by their exact amount. A record
+// without an on-chain time is never listed. Reuse the caller's PostgreSQL
+// session; nil selects the outer acquisition boundary.
+func ListUnfulfilledSolanaPaymentsSentBetweenInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	reason string,
+	minTransactionTime time.Time,
+	maxTransactionTime time.Time,
+	minAmountUsd float64,
+	limit int,
+) []*UnfulfilledSolanaPayment {
+	payments := []*UnfulfilledSolanaPayment{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT tx_signature, token_amount_usd, transaction_time, record_time, match_note
+			FROM solana_unfulfilled_payment
+			WHERE reason = $1
+			  AND $2 <= transaction_time
+			  AND transaction_time <= $3
+			  AND $4 <= token_amount_usd
+			ORDER BY transaction_time DESC, tx_signature
+			LIMIT $5
+			`,
+			reason,
+			minTransactionTime,
+			maxTransactionTime,
+			minAmountUsd,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				payment := &UnfulfilledSolanaPayment{
+					Reason: reason,
+				}
+				server.Raise(result.Scan(
+					&payment.TxSignature,
+					&payment.TokenAmountUsd,
+					&payment.TransactionTime,
+					&payment.RecordTime,
+					&payment.MatchNote,
+				))
+				payments = append(payments, payment)
+			}
+		})
+	})
+	return payments
+}
+
+// Where a newest-first read of recorded payments goes on: after the payment
+// recorded at RecordTime with TxSignature.
+type UnfulfilledSolanaPaymentCursor struct {
+	RecordTime  time.Time
+	TxSignature string
+}
+
+// ListUnfulfilledSolanaPaymentsNewestInConn lists one page of the recorded
+// payments of reason that moved at least minAmountUsd, newest recorded first,
+// at most limit, after before (nil starts at the newest), each with every
+// column the reconcile's reference leg reads: the signature, the amounts, the
+// reference, the network, the reference candidates, the on-chain time, the
+// match note and the record time. The next page starts after the last
+// payment of this one. Reuse the caller's PostgreSQL session; nil selects the
+// outer acquisition boundary.
+func ListUnfulfilledSolanaPaymentsNewestInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	reason string,
+	minAmountUsd float64,
+	before *UnfulfilledSolanaPaymentCursor,
+	limit int,
+) []*UnfulfilledSolanaPayment {
+	payments := []*UnfulfilledSolanaPayment{}
+	// with no cursor, every record is before the end of time
+	beforeRecordTime := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	beforeSignature := ""
+	if before != nil {
+		beforeRecordTime = before.RecordTime
+		beforeSignature = before.TxSignature
+	}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT tx_signature, token_amount_usd, expected_amount_usd,
+			       payment_reference, network_id, reference_candidates,
+			       transaction_time, match_note, record_time, sender_account
+			FROM solana_unfulfilled_payment
+			WHERE reason = $1
+			  AND $2 <= token_amount_usd
+			  AND (record_time < $3 OR (record_time = $3 AND $4 <> '' AND tx_signature < $4))
+			ORDER BY record_time DESC, tx_signature DESC
+			LIMIT $5
+			`,
+			reason,
+			minAmountUsd,
+			beforeRecordTime,
+			beforeSignature,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				payment := &UnfulfilledSolanaPayment{
+					Reason: reason,
+				}
+				var referenceCandidates *string
+				server.Raise(result.Scan(
+					&payment.TxSignature,
+					&payment.TokenAmountUsd,
+					&payment.ExpectedAmountUsd,
+					&payment.PaymentReference,
+					&payment.NetworkId,
+					&referenceCandidates,
+					&payment.TransactionTime,
+					&payment.MatchNote,
+					&payment.RecordTime,
+					&payment.SenderAccount,
+				))
+				if referenceCandidates != nil {
+					json.Unmarshal([]byte(*referenceCandidates), &payment.ReferenceCandidates)
+				}
+				payments = append(payments, payment)
+			}
+		})
+	})
+	return payments
+}
+
+// SetUnfulfilledSolanaPaymentNoteInConn replaces the match note of the
+// recorded payment of reason with txSignature, when it is another note:
+// why the reconcile, looking at it again, still did not credit it. updated =
+// false when there is no such record or its note is already that. Reuse the
+// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func SetUnfulfilledSolanaPaymentNoteInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	txSignature string,
+	reason string,
+	note string,
+) (updated bool) {
+	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+			UPDATE solana_unfulfilled_payment
+			SET match_note = $3
+			WHERE tx_signature = $1
+			  AND reason = $2
+			  AND match_note IS DISTINCT FROM $3
+			`,
+			txSignature,
+			reason,
+			note,
+		))
+		updated = tag.RowsAffected() == 1
+	})
+	return
 }
 
 // RemoveUnfulfilledSolanaPayment clears a recorded payment once it is no
@@ -597,15 +804,22 @@ func GetUnfulfilledSolanaPayment(
 	return
 }
 
-// todo - create a task to cleanup expired intents without a tx_signature
+// CleanupExpiredPaymentIntents deletes the unpaid intents whose unique amount's
+// hold ran out before now: an intent is kept until its expiry plus
+// SolanaUniqueAmountHold, as long as no other quote can take its amount, so a
+// late payment still finds it, by the reference it names or by its unique
+// amount, and is credited (owner, December 2026: "Keep them 30 days"). It used
+// to be deleted an hour past its expiry, and a payment that came later was
+// recorded no_intent, credited by nothing. A paid intent is never deleted.
 //
 // An intent linked from a crypto payment invoice (USDC on the generic API) is
-// kept while the invoice is: re-quoting the invoice extends its intent, and a
-// late payment must still find it (mmm/ZCASH-CONTRACT.md §3.13.11). It is swept once
-// the invoice's retention unlink has run.
+// also kept while the invoice is: re-quoting the invoice extends its intent,
+// and a late payment must still find it (mmm/ZCASH-CONTRACT.md §3.13.11). It
+// is swept once the invoice's retention unlink has run and its hold has run
+// out.
 func CleanupExpiredPaymentIntents(
 	ctx context.Context,
-	minTime time.Time,
+	now time.Time,
 ) (err error) {
 
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -622,7 +836,7 @@ func CleanupExpiredPaymentIntents(
 				  AND invoice.unlinked_at IS NULL
 			  )
 			`,
-			minTime,
+			now.Add(-SolanaUniqueAmountHold),
 		)
 		server.Raise(err)
 
@@ -683,7 +897,31 @@ type SolanaPaymentIntent struct {
 	ExpiresAt         *time.Time
 	// set once the intent was consumed by an on-chain payment
 	TxSignature *string
+	// the refund secret until the intent is unlinked, and the refund hash the
+	// unlink keeps in its place (crypto_payment_refund_model.go); both nil
+	// for an intent whose client did not show a refund code
+	// (shows_refund_code) or made before refund codes, and for a USDC
+	// invoice's, whose invoice holds them
+	RefundSecret []byte
+	RefundHash   []byte
+	// why the crypto invoice the intent is linked from (USDC on the generic
+	// crypto API) cannot take a credit by amount alone, one of the
+	// SolanaInvoiceHold values; "" when it can, or when no invoice links the
+	// intent. Only ListSolanaPaymentIntentsByAmountMicro reads it.
+	InvoiceHold string
 }
+
+// Why a Solana Pay intent's crypto invoice cannot take a credit by amount
+// alone (SolanaPaymentIntent.InvoiceHold): it is credited already, an
+// operator voided it, it was refunded, or a payment to it is held for
+// sanctions screening. Each reads in a match note after "its crypto invoice
+// is".
+const (
+	SolanaInvoiceHoldCredited  = "credited"
+	SolanaInvoiceHoldVoided    = "voided"
+	SolanaInvoiceHoldRefunded  = "refunded"
+	SolanaInvoiceHoldScreening = "held for sanctions screening"
+)
 
 // GetSolanaPaymentIntent reads one intent back by reference, consumed or not.
 // nil when there is none (or it was swept after expiring).
@@ -722,7 +960,9 @@ func getSolanaPaymentIntent(
 			subscription_plan,
 			created_at,
 			expires_at,
-			tx_signature
+			tx_signature,
+			refund_secret,
+			refund_hash
 		FROM solana_payment_intent
 		WHERE payment_reference = $1
 		`,
@@ -742,6 +982,8 @@ func getSolanaPaymentIntent(
 				&intent.CreatedAt,
 				&intent.ExpiresAt,
 				&intent.TxSignature,
+				&intent.RefundSecret,
+				&intent.RefundHash,
 			))
 			if networkId != nil {
 				intent.NetworkId = *networkId
@@ -821,6 +1063,25 @@ func CreateSolanaPaymentIntentWithUniqueAmount(
 	expiresAt time.Time,
 	pickSuffixMicro func() int64,
 ) (amountUsd float64, err error) {
+	return CreateSolanaPaymentIntentWithRefundSecret(ctx, reference, networkId, priceUsd, subscriptionPlan, expiresAt, pickSuffixMicro, "", nil)
+}
+
+// CreateSolanaPaymentIntentWithRefundSecret is
+// CreateSolanaPaymentIntentWithUniqueAmount with, in the same transaction, the
+// evidence of the plan's price tier (json, controller.PriceTierEvidence; ""
+// for nothing) and the intent's refund secret (crypto_payment_refund_model.go;
+// nil for none), which its credit replaces with its refund hash.
+func CreateSolanaPaymentIntentWithRefundSecret(
+	ctx context.Context,
+	reference string,
+	networkId server.Id,
+	priceUsd float64,
+	subscriptionPlan string,
+	expiresAt time.Time,
+	pickSuffixMicro func() int64,
+	priceTierEvidenceJson string,
+	refundSecret []byte,
+) (amountUsd float64, err error) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		amountUsd, err = CreateSolanaPaymentIntentWithUniqueAmountInTx(
 			tx,
@@ -832,6 +1093,33 @@ func CreateSolanaPaymentIntentWithUniqueAmount(
 			expiresAt,
 			pickSuffixMicro,
 		)
+		if err != nil {
+			return
+		}
+		if priceTierEvidenceJson != "" {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE solana_payment_intent
+					SET price_tier_evidence = $2::jsonb
+					WHERE payment_reference = $1
+				`,
+				reference,
+				priceTierEvidenceJson,
+			))
+		}
+		if refundSecret != nil {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE solana_payment_intent
+					SET refund_secret = $2
+					WHERE payment_reference = $1
+				`,
+				reference,
+				refundSecret,
+			))
+		}
 	})
 	if err != nil {
 		return 0, err
@@ -853,35 +1141,7 @@ func CreateSolanaPlanPaymentIntentWithUniqueAmount(
 	pickSuffixMicro func() int64,
 	priceTierEvidenceJson string,
 ) (amountUsd float64, err error) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		amountUsd, err = CreateSolanaPaymentIntentWithUniqueAmountInTx(
-			tx,
-			ctx,
-			reference,
-			&networkId,
-			priceUsd,
-			subscriptionPlan,
-			expiresAt,
-			pickSuffixMicro,
-		)
-		if err != nil || priceTierEvidenceJson == "" {
-			return
-		}
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE solana_payment_intent
-				SET price_tier_evidence = $2::jsonb
-				WHERE payment_reference = $1
-			`,
-			reference,
-			priceTierEvidenceJson,
-		))
-	})
-	if err != nil {
-		return 0, err
-	}
-	return amountUsd, nil
+	return CreateSolanaPaymentIntentWithRefundSecret(ctx, reference, networkId, priceUsd, subscriptionPlan, expiresAt, pickSuffixMicro, priceTierEvidenceJson, nil)
 }
 
 // CreateSolanaPaymentIntentWithUniqueAmountInTx is
@@ -976,36 +1236,83 @@ func CreateLinkedSolanaCryptoPaymentIntent(
 	priceUsd float64,
 	pickSuffixMicro func() int64,
 ) (returnErr error) {
-	if intent.SolanaReference == nil {
-		return errors.New("a linked USDC invoice needs a Solana reference")
-	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		returnErr = nil
-		amountUsd, err := CreateSolanaPaymentIntentWithUniqueAmountInTx(
-			tx,
-			ctx,
-			*intent.SolanaReference,
-			intent.NetworkId,
-			priceUsd,
-			intent.Item,
-			intent.ExpiresAt,
-			pickSuffixMicro,
-		)
-		if err != nil {
-			returnErr = err
-			return
-		}
-		intent.AmountAtomic = SolanaUsdToMicro(amountUsd)
-		CreateCryptoPaymentIntentInTx(tx, ctx, intent)
-	})
+	_, returnErr = CreateLinkedSolanaCryptoPaymentIntentOrReuse(ctx, intent, priceUsd, pickSuffixMicro, nil)
 	return
+}
+
+// CreateLinkedSolanaCryptoPaymentIntent for a purchase that hands out its open
+// invoice again (reuse; nil for none). Its invoice holds the purchase's reuse
+// slot (purchase_reuse_schema.go), and the look for the open invoice is
+// repeated in the insert's transaction, then read committed: of two copies of
+// one purchase that both looked before either inserted, one insert conflicts
+// on the slot, and that copy gets the other's invoice (open), rolling back its
+// Solana intent and the amount it reserved
+// (CreateCryptoPaymentIntentWithAddressOrReuse).
+func CreateLinkedSolanaCryptoPaymentIntentOrReuse(
+	ctx context.Context,
+	intent *CryptoPaymentIntent,
+	priceUsd float64,
+	pickSuffixMicro func() int64,
+	reuse *CryptoPaymentIntentReuse,
+) (open *CryptoPaymentIntent, returnErr error) {
+	if intent.SolanaReference == nil {
+		return nil, errors.New("a linked USDC invoice needs a Solana reference")
+	}
+	intent.Reusable = reuse != nil
+	options := []any{}
+	if reuse != nil {
+		// a look after the conflict sees the invoice that took the slot
+		options = append(options, server.TxReadCommitted)
+	}
+	var opened *CryptoPaymentIntent
+	open, err := recordCryptoPurchaseOrReuse(ctx, reuse, func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			opened = nil
+			returnErr = nil
+			if reuse != nil {
+				if opened = openOrReleaseCryptoPurchaseReuseInTx(tx, ctx, reuse); opened != nil {
+					return
+				}
+			}
+			amountUsd, err := CreateSolanaPaymentIntentWithUniqueAmountInTx(
+				tx,
+				ctx,
+				*intent.SolanaReference,
+				intent.NetworkId,
+				priceUsd,
+				intent.Item,
+				intent.ExpiresAt,
+				pickSuffixMicro,
+			)
+			if err != nil {
+				returnErr = err
+				return
+			}
+			intent.AmountAtomic = SolanaUsdToMicro(amountUsd)
+			if reuse != nil && cryptoPurchaseReuseBeforeInsert != nil {
+				cryptoPurchaseReuseBeforeInsert()
+			}
+			if !CreateCryptoPaymentIntentInTx(tx, ctx, intent) {
+				server.Raise(errCryptoPurchaseReuseTaken)
+			}
+		}, options...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if open != nil {
+		return open, nil
+	}
+	return opened, returnErr
 }
 
 // ListSolanaPaymentIntentsByAmountMicro returns every intent, open or consumed,
 // quoted exactly amountMicro that expires after minExpiresAt. The memo-less
 // match passes the payment time less SolanaUniqueAmountHold, so the result
 // holds every intent the amount could belong to; more than one is ambiguous
-// and is not credited.
+// and is not credited. Each intent carries why its crypto invoice, when one
+// links it, cannot take a credit by amount (InvoiceHold): credited, voided,
+// refunded, or a payment to it held for sanctions screening.
 func ListSolanaPaymentIntentsByAmountMicro(
 	ctx context.Context,
 	amountMicro int64,
@@ -1024,24 +1331,49 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 ) (intents []*SolanaPaymentIntent, returnErr error) {
 	intents = []*SolanaPaymentIntent{}
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		// the invoice by its unique Solana reference; its receipts by their
+		// intent index
 		result, err := conn.Query(
 			ctx,
 			`
 			SELECT
-				payment_reference,
-				network_id,
-				expected_amount_usd,
-				subscription_plan,
-				created_at,
-				expires_at,
-				tx_signature
-			FROM solana_payment_intent
-			WHERE expected_amount_micro = $1
-			  AND $2 < expires_at
+				intent.payment_reference,
+				intent.network_id,
+				intent.expected_amount_usd,
+				intent.subscription_plan,
+				intent.created_at,
+				intent.expires_at,
+				intent.tx_signature,
+				intent.refund_secret,
+				CASE
+					WHEN invoice.intent_id IS NULL THEN ''
+					WHEN invoice.credited_at IS NOT NULL THEN $3::text
+					WHEN invoice.voided_at IS NOT NULL THEN $4::text
+					WHEN invoice.refunded_at IS NOT NULL THEN $5::text
+					WHEN EXISTS (
+						SELECT 1 FROM crypto_payment_receipt receipt
+						WHERE receipt.intent_id = invoice.intent_id
+						  AND receipt.state = $6
+						  AND receipt.review_reason = ANY($7)
+					) THEN $8::text
+					ELSE ''
+				END
+			FROM solana_payment_intent intent
+			LEFT JOIN crypto_payment_intent invoice
+				ON invoice.solana_reference = intent.payment_reference
+			WHERE intent.expected_amount_micro = $1
+			  AND $2 < intent.expires_at
+			ORDER BY intent.payment_reference
 			LIMIT 8
 			`,
 			amountMicro,
 			minExpiresAt,
+			SolanaInvoiceHoldCredited,
+			SolanaInvoiceHoldVoided,
+			SolanaInvoiceHoldRefunded,
+			CryptoReceiptStateReview,
+			[]string{CryptoReviewReasonSanctionsHold, CryptoReviewReasonScreeningUnavailable},
+			SolanaInvoiceHoldScreening,
 		)
 		if err != nil {
 			returnErr = err
@@ -1059,6 +1391,8 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 					&intent.CreatedAt,
 					&intent.ExpiresAt,
 					&intent.TxSignature,
+					&intent.RefundSecret,
+					&intent.InvoiceHold,
 				))
 				if networkId != nil {
 					intent.NetworkId = *networkId
@@ -1070,14 +1404,113 @@ func ListSolanaPaymentIntentsByAmountMicroInConn(
 	return
 }
 
-// ----- the retention unlink of the old Solana Pay endpoints -----
+// ListSolanaPaymentIntentsQuotingPriceMicroInConn returns every intent, open or
+// consumed, quoted priceMicro plus a reserved sub-cent suffix (a quote of
+// priceMicro + 1 to priceMicro + SolanaUniqueAmountMaxSuffixMicro) whose window
+// covers sentAt: made by sentAt + clockSkew and expiring at sentAt or later.
+// A payment of exactly a plan's price, without the suffix the quote added,
+// names the intents of that price open when it was sent; more than one is
+// ambiguous and is not credited. Each intent carries its InvoiceHold, as
+// ListSolanaPaymentIntentsByAmountMicroInConn's do.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition
+// boundary. The payment reconcile's legs read on the run's session.
+func ListSolanaPaymentIntentsQuotingPriceMicroInConn(
+	connOwner server.PgConn,
+	ctx context.Context,
+	priceMicro int64,
+	sentAt time.Time,
+	clockSkew time.Duration,
+) (intents []*SolanaPaymentIntent, returnErr error) {
+	intents = []*SolanaPaymentIntent{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		// a range of the (expected_amount_micro, expires_at) index; the invoice
+		// by its unique Solana reference, its receipts by their intent index
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				intent.payment_reference,
+				intent.network_id,
+				intent.expected_amount_usd,
+				intent.subscription_plan,
+				intent.created_at,
+				intent.expires_at,
+				intent.tx_signature,
+				intent.refund_secret,
+				CASE
+					WHEN invoice.intent_id IS NULL THEN ''
+					WHEN invoice.credited_at IS NOT NULL THEN $5::text
+					WHEN invoice.voided_at IS NOT NULL THEN $6::text
+					WHEN invoice.refunded_at IS NOT NULL THEN $7::text
+					WHEN EXISTS (
+						SELECT 1 FROM crypto_payment_receipt receipt
+						WHERE receipt.intent_id = invoice.intent_id
+						  AND receipt.state = $8
+						  AND receipt.review_reason = ANY($9)
+					) THEN $10::text
+					ELSE ''
+				END
+			FROM solana_payment_intent intent
+			LEFT JOIN crypto_payment_intent invoice
+				ON invoice.solana_reference = intent.payment_reference
+			WHERE $1 < intent.expected_amount_micro
+			  AND intent.expected_amount_micro <= $2
+			  AND $3 <= intent.expires_at
+			  AND intent.created_at <= $4
+			ORDER BY intent.payment_reference
+			LIMIT 8
+			`,
+			priceMicro,
+			priceMicro+SolanaUniqueAmountMaxSuffixMicro,
+			sentAt,
+			sentAt.Add(clockSkew),
+			SolanaInvoiceHoldCredited,
+			SolanaInvoiceHoldVoided,
+			SolanaInvoiceHoldRefunded,
+			CryptoReceiptStateReview,
+			[]string{CryptoReviewReasonSanctionsHold, CryptoReviewReasonScreeningUnavailable},
+			SolanaInvoiceHoldScreening,
+		)
+		if err != nil {
+			returnErr = err
+			return
+		}
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				intent := &SolanaPaymentIntent{}
+				var networkId *server.Id
+				server.Raise(result.Scan(
+					&intent.PaymentReference,
+					&networkId,
+					&intent.ExpectedAmountUsd,
+					&intent.SubscriptionPlan,
+					&intent.CreatedAt,
+					&intent.ExpiresAt,
+					&intent.TxSignature,
+					&intent.RefundSecret,
+					&intent.InvoiceHold,
+				))
+				if networkId != nil {
+					intent.NetworkId = *networkId
+				}
+				intents = append(intents, intent)
+			}
+		})
+	})
+	return
+}
+
+// ----- the unlink of the old Solana Pay endpoints' payments -----
 //
 // The payments of POST /solana/payment-intent (a plan for the signed-in
 // network) and POST /pay/data/solana-intent (a data pack for a named network)
-// keep their link to the network for unlink_after past the credit, as a
-// crypto invoice's does (UnlinkCryptoPaymentIntents, mmm/ZCASH-CONTRACT.md
-// §3.13.6). An intent linked from a crypto invoice (USDC through the invoice
-// flow) is the invoice's to unlink, and these never touch it.
+// whose clients showed the refund code are unlinked from the network they
+// paid for once final, a minute after their credit, as a crypto invoice is
+// (crypto_payment_refund_model.go; UnlinkSolanaPaymentIntents); any other
+// 30 days after its credit, as before refund codes. An intent linked from a
+// crypto invoice (USDC through the invoice flow) is the invoice's to unlink,
+// and these never touch it.
 
 // solanaMatchNoteNetworkPattern finds a network id in an unfulfilled
 // payment's match note: the memo-less match describes a candidate intent as
@@ -1106,52 +1539,37 @@ func SolanaMatchNoteNetworkIds(note string) []server.Id {
 	return networkIds
 }
 
-// UnlinkSolanaPaymentIntents drops the link between the old endpoints' paid
-// intents and the networks they paid for, once cutoff has passed since the
-// credit. An intent keeps no credit time of its own. A plan's credit wrote
-// its renewal with its own clock (start_time), so that is a plan's credit
-// time. A data pack's credit wrote nothing the intent can be joined to, so its
-// clock is the intent's created_at: a pack is credited only while its intent
-// is open, and the sweep deletes an open intent an hour after its day-long
-// quote expires. Its link is kept at most unlink_after past the credit, and
-// at least about a day less.
-//
-// For each intent, in one transaction:
-//   - a plan's renewal gets a fresh random transaction id. The renewal is
-//     keyed by the reference, or by the signature for the credits of
-//     2025-09-06 to 2025-09-09, and neither finds it after;
-//   - the intent loses its network and the evidence of its price tier (the
-//     network's countries), and its times are truncated to the day;
-//   - the reconciliation events about its payment (store solana, evidence
-//     its signature) lose their network;
-//   - the unfulfilled payments about it lose their network, also in the
-//     match note: an underpayment of its quote, and a memo-less payment
-//     whose note names it.
+// What the unlink of one paid intent reads, under its row lock.
+type solanaUnlinkRow struct {
+	reference    string
+	networkId    server.Id
+	signature    string
+	refundSecret []byte
+}
+
+// UnlinkSolanaPaymentIntents is the unlink job's pass over the old endpoints'
+// payments, every paid intent still linked to its network, by its credit's
+// time (the renewal's start for a plan, the balance's for a data pack):
+//   - one with a refund secret (its client showed the refund code), once the
+//     payment is final, a minute after its credit (CryptoPaymentFinality;
+//     owner decision 31, 2026-12-11): until then a payment that leaves the
+//     chain still loses what it bought;
+//   - one with none, credited before cutoff (unlink_after, 30 days, before
+//     now): its client did not show a refund code (shows_refund_code), or it
+//     was made before refund codes, and it stays linked for those 30 days, as
+//     before them.
 //
 // After the batch, every Solana event older than cutoff loses its network,
-// whatever it names, as the crypto stores' events do.
-//
-// The reference, the signature, the amounts and the days stay for
-// accounting, as the crypto unlink keeps the txid. The signature also keeps a
-// redelivery of the payment from being credited again. The network's
-// renewal, balances and welcome offer are its own and stay; someone with
-// database access could still correlate their amounts and times with the
-// payment, as for the crypto invoices. The amount reservation names no
-// network, and its hold must run out. One batch per call, oldest first; the
-// caller repeats while a batch comes back full.
+// whatever it names, as the crypto stores' events do. One batch per call,
+// oldest first; the caller repeats while a batch comes back full.
 func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int) (unlinked int) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		unlinked = 0
-		type unlinkRow struct {
-			reference string
-			networkId server.Id
-			signature string
-		}
-		rows := []*unlinkRow{}
+		rows := []*solanaUnlinkRow{}
 		result, err := tx.Query(
 			ctx,
 			`
-				SELECT intent.payment_reference, intent.network_id, intent.tx_signature
+				SELECT intent.payment_reference, intent.network_id, intent.tx_signature, intent.refund_secret
 				FROM solana_payment_intent intent
 				LEFT JOIN LATERAL (
 					SELECT min(renewal.start_time) AS start_time
@@ -1160,13 +1578,22 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 					  AND renewal.market = $3
 					  AND renewal.transaction_id IN (intent.payment_reference, intent.tx_signature)
 				) credit ON true
+				LEFT JOIN LATERAL (
+					SELECT min(balance.start_time) AS start_time
+					FROM transfer_balance balance
+					WHERE balance.network_id = intent.network_id
+					  AND balance.purchase_token = $5 || intent.payment_reference
+				) pack ON true
 				WHERE intent.tx_signature IS NOT NULL
 				  AND intent.network_id IS NOT NULL
 				  AND NOT EXISTS (
 					SELECT 1 FROM crypto_payment_intent invoice
 					WHERE invoice.solana_reference = intent.payment_reference
 				  )
-				  AND COALESCE(credit.start_time, intent.created_at) < $1
+				  AND (
+					(intent.refund_secret IS NOT NULL AND COALESCE(credit.start_time, pack.start_time, intent.created_at) < $4)
+					OR COALESCE(credit.start_time, intent.created_at) < $1
+				  )
 				ORDER BY COALESCE(credit.start_time, intent.created_at), intent.payment_reference
 				LIMIT $2
 				FOR UPDATE OF intent SKIP LOCKED
@@ -1174,80 +1601,18 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			cutoff,
 			limit,
 			SubscriptionMarketSolana,
+			cryptoSolanaFinalBefore(server.NowUtc()),
+			solanaDataPackPurchasePrefix,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				row := &unlinkRow{}
-				server.Raise(result.Scan(&row.reference, &row.networkId, &row.signature))
+				row := &solanaUnlinkRow{}
+				server.Raise(result.Scan(&row.reference, &row.networkId, &row.signature, &row.refundSecret))
 				rows = append(rows, row)
 			}
 		})
-
-		references := []string{}
-		signatures := []string{}
 		for _, row := range rows {
-			// a plan's renewal; a data pack has none
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE subscription_renewal
-					SET transaction_id = $5
-					WHERE network_id = $1 AND market = $2 AND transaction_id IN ($3, $4)
-				`,
-				row.networkId,
-				SubscriptionMarketSolana,
-				row.reference,
-				row.signature,
-				server.NewId().String(),
-			))
-			references = append(references, row.reference)
-			signatures = append(signatures, row.signature)
-		}
-		if 0 < len(rows) {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE solana_payment_intent
-					SET network_id = NULL,
-						price_tier_evidence = NULL,
-						created_at = date_trunc('day', created_at),
-						expires_at = date_trunc('day', expires_at)
-					WHERE payment_reference = ANY($1)
-				`,
-				references,
-			))
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE payment_reconciliation_event
-					SET network_id = NULL
-					WHERE store = $1 AND network_id IS NOT NULL AND evidence = ANY($2)
-				`,
-				SubscriptionMarketSolana,
-				signatures,
-			))
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE solana_unfulfilled_payment
-					SET network_id = NULL,
-						match_note = regexp_replace(match_note, $2, $3, 'gi')
-					WHERE (network_id IS NOT NULL OR match_note ~* $2)
-					  AND (
-						payment_reference = ANY($1)
-						OR EXISTS (
-							SELECT 1 FROM unnest($1::text[]) AS unlinked(reference)
-							WHERE strpos(
-								solana_unfulfilled_payment.match_note,
-								'intent ' || unlinked.reference || ' (network '
-							) > 0
-						)
-					  )
-				`,
-				references,
-				solanaMatchNoteNetworkPattern,
-				solanaMatchNoteNetworkUnlinked,
-			))
+			unlinkSolanaPaymentIntentInTx(tx, ctx, row)
 		}
 		unlinked = len(rows)
 
@@ -1264,6 +1629,160 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			cutoff,
 		))
 	}, server.TxReadCommitted)
+	return
+}
+
+// unlinkSolanaPaymentIntentInTx drops the link between one paid intent of the
+// old endpoints and the network it paid for, in the caller's transaction,
+// which holds the intent's row lock:
+//   - a plan's renewal gets the payment's unlink pointer as its transaction id
+//     (CryptoUnlinkKeys.SolanaRenewalTransactionId), and a refund's markers of
+//     its window follow it. The renewal is keyed by the reference, or by the
+//     signature for the credits of 2025-09-06 to 2025-09-09, and neither finds
+//     it after: only the buyer's refund code does, for a refund
+//     (crypto_payment_refund_model.go);
+//   - a data pack's balance, which carries the reference as its purchase
+//     token (SolanaDataPackPurchaseToken), takes the payment's unlink pointer
+//     instead (CryptoUnlinkKeys.SolanaDataPackPurchaseToken), and the note
+//     that the pack is on its network takes a key that names the balance, not
+//     the reference;
+//   - the intent loses its network and the evidence of its price tier (the
+//     network's countries), its times are truncated to the day, and its
+//     refund secret is replaced by its refund hash (an intent whose client
+//     did not show its refund code, or made before refund codes, has none:
+//     it is unlinked 30 days after its credit, and its pointers are keyed by
+//     its reference, so an operator still refunds it);
+//   - the reconciliation events about its payment (store solana, evidence its
+//     signature or its reference) lose their network;
+//   - the unfulfilled payments about it lose their network, also in the
+//     match note: an underpayment of its quote, and a memo-less payment whose
+//     note names it.
+//
+// The reference, the signature, the amounts and the days stay for
+// accounting, and the signature also keeps a redelivery of the payment from
+// being credited again. The network's renewal, balances and welcome offer are
+// its own and stay; someone with database access could still correlate their
+// amounts and times with the payment, as for the crypto invoices. The amount
+// reservation names no network, and its hold must run out.
+func unlinkSolanaPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *solanaUnlinkRow) {
+	keys := SolanaPaymentUnlinkKeys(row.reference, row.refundSecret)
+	// a plan's renewal; a data pack has none
+	unlinkedTransactionId := keys.SolanaRenewalTransactionId()
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE subscription_renewal
+			SET transaction_id = $5
+			WHERE network_id = $1 AND market = $2 AND transaction_id IN ($3, $4)
+		`,
+		row.networkId,
+		SubscriptionMarketSolana,
+		row.reference,
+		row.signature,
+		unlinkedTransactionId,
+	))
+	carryRefundedRenewalMarkersInTx(tx, ctx, SubscriptionMarketSolana, []string{row.reference, row.signature}, unlinkedTransactionId)
+	// a data pack's balance; a plan has none
+	result, err := tx.Query(
+		ctx,
+		`
+			UPDATE transfer_balance
+			SET purchase_token = $3
+			WHERE network_id = $1 AND purchase_token = $2
+			RETURNING balance_id
+		`,
+		row.networkId,
+		SolanaDataPackPurchaseToken(row.reference),
+		keys.SolanaDataPackPurchaseToken(),
+	)
+	balanceIds := []server.Id{}
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var balanceId server.Id
+			server.Raise(result.Scan(&balanceId))
+			balanceIds = append(balanceIds, balanceId)
+		}
+	})
+	for _, balanceId := range balanceIds {
+		// the note that the data is on the network, owed by a credit of a
+		// build before refund codes, named the reference in its key
+		rekeyAccountMessageInTx(
+			tx,
+			ctx,
+			SubscriptionDataAppliedTemplateName,
+			"solana_data_pack/"+row.reference,
+			CryptoDataAppliedNoteKey(balanceId),
+		)
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE solana_payment_intent
+			SET network_id = NULL,
+				price_tier_evidence = NULL,
+				created_at = date_trunc('day', created_at),
+				expires_at = date_trunc('day', expires_at),
+				refund_hash = COALESCE($2, refund_hash),
+				refund_secret = NULL
+			WHERE payment_reference = $1
+		`,
+		row.reference,
+		CryptoRefundHash(row.refundSecret),
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE payment_reconciliation_event
+			SET network_id = NULL
+			WHERE store = $1 AND network_id IS NOT NULL AND evidence = ANY($2)
+		`,
+		SubscriptionMarketSolana,
+		[]string{row.signature, row.reference},
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE solana_unfulfilled_payment
+			SET network_id = NULL,
+				match_note = regexp_replace(match_note, $2, $3, 'gi')
+			WHERE (network_id IS NOT NULL OR match_note ~* $2)
+			  AND (
+				payment_reference = $1
+				OR strpos(match_note, 'intent ' || $1 || ' (network ') > 0
+			  )
+		`,
+		row.reference,
+		solanaMatchNoteNetworkPattern,
+		solanaMatchNoteNetworkUnlinked,
+	))
+}
+
+// GetSolanaPaymentIntentByRefundSecretInTx is the reference of the old
+// endpoints' paid intent a refund secret names: the one that keeps its refund
+// hash, or one an older build credited that still keeps the secret itself
+// until the unlink job unlinks it. ok = false when none does.
+func GetSolanaPaymentIntentByRefundSecretInTx(tx server.PgTx, ctx context.Context, secret []byte) (reference string, ok bool) {
+	if len(secret) == 0 {
+		return
+	}
+	for _, query := range []struct {
+		sql string
+		arg []byte
+	}{
+		{`SELECT payment_reference FROM solana_payment_intent WHERE refund_hash = $1`, CryptoRefundHash(secret)},
+		{`SELECT payment_reference FROM solana_payment_intent WHERE refund_secret = $1 AND tx_signature IS NOT NULL`, secret},
+	} {
+		result, err := tx.Query(ctx, query.sql, query.arg)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&reference))
+				ok = true
+			}
+		})
+		if ok {
+			return
+		}
+	}
 	return
 }
 

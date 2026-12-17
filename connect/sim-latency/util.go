@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+
+	"github.com/urnetwork/server"
 )
 
 var logLock sync.Mutex
@@ -38,7 +40,21 @@ func logf(format string, args ...any) {
 
 func fatalf(format string, args ...any) {
 	logf(format, args...)
-	os.Exit(1)
+	exitCommand(1)
+}
+
+// The command's scrubbed stderr, set by main before anything logs. Nil in
+// tests, which do not run main.
+var commandLogs *server.CommandLogs
+
+// Ends the process with code after forwarding what the scrubber still holds:
+// os.Exit at once would lose the last lines written, a failure's report
+// among them (server.CommandLogs.Exit).
+func exitCommand(code int) {
+	if commandLogs != nil {
+		commandLogs.Exit(code)
+	}
+	os.Exit(code)
 }
 
 // signalContext returns a context cancelled on SIGINT/SIGTERM.

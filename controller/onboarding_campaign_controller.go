@@ -185,12 +185,16 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		Email:        hasEmail,
 		Platform:     platform,
 		Distribution: distribution,
-		Locale:       localeFromSession(clientSession),
+		// the template locale the browser's first language resolves to,
+		// never the tag (owner decision 27, 2026-12-11)
+		Locale: onboardingTemplateLocale(localeFromSession(clientSession), cfg.EffectiveMailLanguageSettings()),
 	}
+	// the mail policy's outcomes for the sign-up address's country and the
+	// tier it resolves to, read once here: the row keeps them, never the
+	// country or the address's zone (owner, 2026-12-10: "Rule outcomes only")
 	if ip, ok := clientIp(clientSession); ok {
 		if ipInfo, err := server.GetIpInfoFromString(ip); err == nil && ipInfo != nil {
-			row.TimeZone = ipInfo.Timezone
-			row.Country = model.NormalizeCountryCode(ipInfo.CountryCode)
+			row.Outcomes, row.PriceTier = model.MailOutcomesForCountry(ipInfo.CountryCode)
 		}
 	}
 	if a := onboardingEnrollmentAssignment(cfg, networkId, now); a != nil {
@@ -198,23 +202,19 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 		row.EmailVariant = a.Variant
 	}
 
-	switch {
-	case !hasEmail:
-		row.ExitReason = onboarding.ExitNoEmail
+	if exitReason := onboardingEnrollmentExit(hasEmail, row.ExperimentId, row.EmailVariant); exitReason != "" {
+		row.ExitReason = exitReason
 		row.ExitedAt = &now
-	case row.EmailVariant == model.ExperimentVariantHoldout:
-		row.ExitReason = onboarding.ExitHoldout
-		row.ExitedAt = &now
-	default:
+	} else {
 		// E1 in the reader's zone as the mail chain resolves it now: a device
 		// may have reported one already (the device path, a sign-in before
-		// verification), else the sign-up IP's, the country's, or the
-		// sign-up's own time of day
+		// verification), else the sign-up hour, the network's creation's time
+		// of day
 		frameHour, frameMinute := onboardingFrameTime()
 		zone := resolveMailReader(mailReaderSources{
 			MailContext: model.GetNetworkMailContext(clientSession.Ctx, networkId),
 			Onboarding:  row,
-			ActivityAt:  &now,
+			SignupAt:    &createdAt,
 		}, frameHour, frameMinute).SendZone
 		day := onboardingSchedule().Day(onboarding.StepE1, onboarding.PathB)
 		at := onboarding.SendAt(now, day, zone.Loc(), zone.Window(onboardingSendWindow()))
@@ -257,12 +257,29 @@ func EnrollNetworkOnboarding(clientSession *session.ClientSession, networkId ser
 	}
 }
 
+// onboardingEnrollmentExit is the exit a new campaign row takes at once, or ""
+// when its sequence starts: the network has no email login, it is enrolled in
+// the held-out arm of its experiment, or in an experiment whose every arm is
+// paused, which has stopped (onboarding.AssignmentStopped) and mails nothing.
+func onboardingEnrollmentExit(hasEmail bool, experimentId string, variant string) string {
+	switch {
+	case !hasEmail:
+		return onboarding.ExitNoEmail
+	case variant == model.ExperimentVariantHoldout:
+		return onboarding.ExitHoldout
+	case onboarding.AssignmentStopped(experimentId, variant):
+		return onboarding.ExitPaused
+	}
+	return ""
+}
+
 // onboardingEnrollmentAssignment is the experiment and variant a campaign row
 // is enrolled with. The program-wide holdout comes first
 // (model.OnboardingConfig.ProgramHoldout): a network it holds out gets no
 // campaign email, so no email experiment assigns it, and its row exits as
-// holdout. Otherwise the sequence's own experiment (surface email.sequence),
-// or nil when none runs.
+// holdout, or as paused while every arm of the holdout is paused. Otherwise
+// the sequence's own experiment (surface email.sequence), or nil when none
+// runs.
 func onboardingEnrollmentAssignment(cfg *model.OnboardingConfig, networkId server.Id, now time.Time) *model.ExperimentAssignment {
 	if a := cfg.ProgramHoldout(networkId, now); a != nil {
 		return a
@@ -301,39 +318,37 @@ func recordOnboardingSignupCohort(clientSession *session.ClientSession, networkI
 	}
 }
 
-// onboardingFrameTime is the local time an activity frame reads a sign-up
-// as: the middle of the send window, so the sends keep the sign-up's own
-// time of day, unclamped, and a late step goes within half a window of it.
+// onboardingFrameTime is the local time the sign-up hour's frame reads a
+// sign-up as: the middle of the send window, so the sends keep the sign-up's
+// own time of day, unclamped, and a late step goes within half a window of
+// it.
 func onboardingFrameTime() (hour int, minute int) {
 	return onboardingSendWindow().Middle()
 }
 
 // onboardingMailReader resolves a row's send zone and languages as of now
-// (controller/mail_context.go): the network's mail context, the row's own
-// zone, locale and country, the purchase countries and the newest client
-// event's locale where they can change it, and the sign-up as the activity an
-// unknown zone falls back to.
+// (controller/mail_context.go): the network's mail context, the row's
+// locale, the network's creation time as the sign-up hour an unreported zone
+// falls back to, and the purchase countries and the newest client event's
+// locale where they can change the language.
 func onboardingMailReader(ctx context.Context, row *model.NetworkOnboarding) mailReader {
-	createdAt := row.CreatedAt
 	hour, minute := onboardingFrameTime()
-	return resolveMailReader(loadMailReaderSources(ctx, row.NetworkId, row, "", &createdAt), hour, minute)
+	return resolveMailReader(loadMailReaderSources(ctx, row.NetworkId, row), hour, minute)
 }
 
 // RecordOnboardingClientContext stores what a device reports on auth-client:
-// its time zone, locale, and platform with its app's distribution. Cheap
-// updates, only while the sequence runs, never fail the caller.
-func RecordOnboardingClientContext(clientSession *session.ClientSession, networkId server.Id, timeZone string, locale string, deviceSpec string) {
+// its locale, as the template locale it resolves to (a locale no template
+// serves leaves the row's), and platform with its app's distribution. Its
+// zone is kept in the network's mail context (RecordNetworkMailContext),
+// never on the row. Cheap updates, only while the sequence runs, never fail
+// the caller.
+func RecordOnboardingClientContext(clientSession *session.ClientSession, networkId server.Id, locale string, deviceSpec string) {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]client context failed for network %s: %v\n", networkId, r)
 		}
 	}()
-	if tz := strings.TrimSpace(timeZone); tz != "" && len(tz) <= 64 {
-		if _, err := time.LoadLocation(tz); err == nil {
-			model.SetNetworkOnboardingTimeZone(clientSession.Ctx, networkId, tz)
-		}
-	}
-	if l := normalizeLocale(locale); l != "" {
+	if l := onboardingTemplateLocale(locale, model.Onboarding().EffectiveMailLanguageSettings()); l != "" {
 		model.SetNetworkOnboardingLocale(clientSession.Ctx, networkId, l)
 	}
 	if p, d := devicePlatform(clientSession, deviceSpec); p != "" {
@@ -711,7 +726,7 @@ func OnboardingCampaignStep(
 	var sentAt *time.Time
 	if decision.Action == onboarding.ActionSend {
 		if decision.IssueOffer {
-			tier := model.Pro().PriceTierForCountry(row.Country)
+			tier := model.KeptPriceTier(row.PriceTier)
 			issued, _, err := IssueOnboardingOfferByEmail(clientSession, row.NetworkId, tier.Name)
 			if err != nil {
 				model.RecordNetworkOnboardingSendFailure(ctx, row.NetworkId, "offer: "+err.Error())
@@ -796,8 +811,9 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	// feedback step) reads this one fact: the connection rows, connect.day and
 	// connect.first, as the send plan's connect_days counts them
 	_, connected := model.NetworkConnectDays(ctx, row.NetworkId, row.CreatedAt)
-	// who may be mailed (country, consent evidence) and whether the offer
-	// steps may go (REVIEW.md findings 2, 3, 9 and 12)
+	// who may be mailed (the outcomes the sign-up kept for its country,
+	// consent evidence) and whether the offer steps may go (REVIEW.md
+	// findings 2, 3, 9 and 12)
 	cfg := model.Onboarding()
 	policy := cfg.MailPolicy()
 	mail := model.GetNetworkMailState(ctx, row.NetworkId)
@@ -808,12 +824,10 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 	offerByCountry := true
 	if cfg.Policy.ApplyToOnboarding {
 		policyExit = policy.Exit(onboarding.PurposeOnboarding, onboarding.MailFacts{
-			Country:       row.Country,
+			Outcomes:      row.Outcomes,
 			ConsentSource: mail.Source,
-			CreatedAt:     row.CreatedAt,
-			Now:           now,
 		})
-		offerByCountry = policy.OfferAllowed(row.Country)
+		offerByCountry = policy.OfferAllowed(row.Outcomes)
 	}
 	feedbackSubmitted := onboardingFeedbackAnswered(model.NetworkHasFeedback(ctx, row.NetworkId, row.CreatedAt), func(name string) bool {
 		return model.HasOnboardingEvent(ctx, row.NetworkId, name)
@@ -833,7 +847,7 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		Path:           path,
 		HasEmail:       row.Email,
 		Holdout:        row.EmailVariant == model.ExperimentVariantHoldout,
-		Paused:         row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant],
+		Paused:         onboardingRowPaused(row, now),
 		ProductUpdates: model.NetworkProductUpdates(ctx, row.NetworkId),
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
 		NetworkExists:  model.NetworkExists(ctx, row.NetworkId),
@@ -867,6 +881,18 @@ func loadOnboardingFactsIn(ctx context.Context, row *model.NetworkOnboarding, zo
 		SetupHelpTemplate:        cfg.Brevo.HasTemplateVariant(onboarding.TemplateE4bSetupHelp, onboarding.VariantDefault),
 	}
 	return facts, offer
+}
+
+// onboardingRowPaused is the row's Facts.Paused: the overlay pauses the arm
+// of the experiment the row is enrolled in, or the row was enrolled with no arm
+// while every arm was paused (onboarding.AssignmentStopped), so its sequence
+// ends at the next step. A row with no arm stays stopped once the overlay
+// resumes an arm: it never had one to resume.
+func onboardingRowPaused(row *model.NetworkOnboarding, now time.Time) bool {
+	if onboarding.AssignmentStopped(row.ExperimentId, row.EmailVariant) {
+		return true
+	}
+	return row.ExperimentId != "" && model.PausedVariantsForExperiment(row.ExperimentId, now)[row.EmailVariant]
 }
 
 // onboardingLastChanceAt is the Facts.LastChanceAt of an offer: the moment its
@@ -974,7 +1000,7 @@ func buildOnboardingSendPlan(ctx context.Context, row *model.NetworkOnboarding, 
 		return nil, fmt.Errorf("mint landing token: %w", err)
 	}
 	loc := reader.SendZone.DisplayLocation()
-	tier := model.Pro().PriceTierForCountry(row.Country)
+	tier := model.KeptPriceTier(row.PriceTier)
 	regular := tier.YearlyUsd
 	offerPrice := cfg.OfferPriceUsd(regular)
 	var offerExpires *time.Time
@@ -1188,7 +1214,7 @@ func sendOnboardingCampaignEmail(ctx context.Context, row *model.NetworkOnboardi
 			SentAt:            now,
 		})
 	})
-	writeOnboardingEmailEvent(ctx, row.NetworkId, model.EventEmailSent, plan.Template, step, row.ExperimentId, row.EmailVariant, row.Platform, now)
+	writeOnboardingEmailEvent(ctx, server.Id{}, row.NetworkId, model.EventEmailSent, plan.Template, step, row.ExperimentId, row.EmailVariant, row.Platform, now)
 	if plan.OfferExperiment != "" {
 		// the network's exposure to the offer email experiment, from its
 		// first such send (the rollup counts the first)
@@ -1209,8 +1235,11 @@ func sendOnboardingCampaignEmail(ctx context.Context, row *model.NetworkOnboardi
 
 // writeOnboardingEmailEvent records an email.* event with the sequence
 // experiment stamped from the row (WriteServerEvent would stamp a per-step
-// surface instead). Never fails the caller.
-func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name string, template string, flowStep string, experiment string, variant string, platform string, at time.Time) {
+// surface instead). eventId names the event (BrevoWebhookArgs.eventIdFor), so
+// a repeat of what writes it stores it once; the zero id names nothing.
+// repeated is true only when an event with eventId was stored already. Never
+// fails the caller.
+func writeOnboardingEmailEvent(ctx context.Context, eventId server.Id, networkId server.Id, name string, template string, flowStep string, experiment string, variant string, platform string, at time.Time) (repeated bool) {
 	props := map[string]any{"step": template}
 	if onboarding.IsFlowStep(flowStep) {
 		props["flow_step"] = flowStep
@@ -1222,9 +1251,10 @@ func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name st
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
 		glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
-		return
+		return false
 	}
 	event := &model.OnboardingEvent{
+		EventId:    eventId,
 		NetworkId:  networkId,
 		Name:       name,
 		At:         at,
@@ -1235,9 +1265,12 @@ func writeOnboardingEmailEvent(ctx context.Context, networkId server.Id, name st
 		Variant:    variant,
 		Props:      validated,
 	}
-	if err := model.AddOnboardingEvent(ctx, event); err != nil {
+	stored, err := model.AddOnboardingEventOnce(ctx, event)
+	if err != nil {
 		glog.Errorf("[onboarding]could not write %s for network %s: %s\n", name, networkId, err)
+		return false
 	}
+	return !stored
 }
 
 // ----- Brevo contacts -----
@@ -1251,11 +1284,16 @@ type brevoContactUpsertArgs struct {
 var brevoContactAttributesEnsured sync.Once
 
 // brevoUpsertOnboardingContact creates or updates the Brevo contact with the
-// attributes the campaign's segments use. Creates the attributes once per
-// process (idempotent against the account).
+// attributes the campaign's segments use (brevoOnboardingContactAttributes).
+// Creates the attributes once per process (idempotent against the account).
+// No zone is sent: the row keeps none (owner, 2026-12-10), and a contact
+// created before keeps the CONTACT_TIMEZONE it was given then; LOCALE is the
+// template locale of the row's locale (owner decision 27, 2026-12-11), which
+// the re-sync sends once to every contact made before
+// (ResyncBrevoOnboardingLocales).
 func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.NetworkOnboarding) error {
 	brevoContactAttributesEnsured.Do(func() {
-		for _, name := range []string{"EXT_ID", "CONTACT_TIMEZONE", "PLATFORM", "LOCALE"} {
+		for _, name := range []string{"EXT_ID", "PLATFORM", "LOCALE"} {
 			status, _, err := server.HttpPostWithStatus[brevoContactResult](
 				ctx,
 				brevoApiUrl("contacts/attributes/normal/"+name),
@@ -1279,12 +1317,7 @@ func brevoUpsertOnboardingContact(ctx context.Context, email string, row *model.
 	args := &brevoContactUpsertArgs{
 		Email:         email,
 		UpdateEnabled: true,
-		Attributes: map[string]string{
-			"EXT_ID":           row.NetworkId.String(),
-			"CONTACT_TIMEZONE": row.TimeZone,
-			"PLATFORM":         row.Platform,
-			"LOCALE":           row.Locale,
-		},
+		Attributes:    brevoOnboardingContactAttributes(row),
 	}
 	status, r, err := server.HttpPostWithStatus[brevoContactResult](
 		ctx,
@@ -1351,6 +1384,29 @@ func brevoWebhookAnonymous(args *BrevoWebhookArgs) bool {
 		return true
 	}
 	return messageId == "" && strings.TrimSpace(args.Email) == ""
+}
+
+// The id of the event a campaign stores as name for a delivery event, from
+// Brevo's own identity of the occurrence: the message id, Brevo's event, its
+// time to the second and, for a click, the link. Brevo posts an event again
+// when its post was not answered, and the redelivery then names the event the
+// first post stored, which is stored once (model.AddOnboardingEventsOnce),
+// as are two posts of it at once. Brevo's posts carry no id of the event
+// itself. A second occurrence (a later open) is a second event, and two
+// clicks of one link, or two opens, in the same second are one event. The
+// state an event sets runs again for a copy and is set once: a suppression
+// keeps its first time, and an episode exits once. Zero (an event named by
+// the server, as before) without a message id or a time.
+func (self *BrevoWebhookArgs) eventIdFor(name string) server.Id {
+	messageId := strings.TrimSpace(self.MessageId)
+	if messageId == "" || self.TsEvent <= 0 {
+		return server.Id{}
+	}
+	return model.OnboardingEventIdFor(
+		time.Unix(self.TsEvent, 0),
+		name,
+		fmt.Sprintf("brevo\x00%s\x00%s\x00%s\x00%d", messageId, self.Event, self.Link, self.TsEvent),
+	)
 }
 
 var brevoWebhookTemplateLabelPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -1422,8 +1478,11 @@ func handleOnboardingBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs) {
 	if 0 < args.TsEvent {
 		at = time.Unix(args.TsEvent, 0).UTC()
 	}
-	onboardingWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
-	writeOnboardingEmailEvent(ctx, email.NetworkId, name, email.Template, email.Step, email.Experiment, email.ExperimentVariant, "", at)
+	// a redelivery stores and counts the event once; what follows sets state,
+	// so it runs again, in case the first delivery stopped before it
+	if !writeOnboardingEmailEvent(ctx, args.eventIdFor(name), email.NetworkId, name, email.Template, email.Step, email.Experiment, email.ExperimentVariant, "", at) {
+		onboardingWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
+	}
 
 	switch name {
 	case model.EventEmailBounced:

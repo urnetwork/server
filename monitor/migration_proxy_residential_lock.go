@@ -9,7 +9,9 @@ import "github.com/urnetwork/server"
 // columns only, with constant defaults where they are not null; neither
 // publishes an index or a check. The default expressions are the catalog's
 // own text on PostgreSQL 18.
-var proxyResidentialLockMigrationContracts = proxyResidentialLockMigrationContractsFor(server.ProxyResidentialLockMigrationVersion())
+var proxyResidentialLockMigrationContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
+	return proxyResidentialLockMigrationContractsFor(server.ProxyResidentialLockMigrationVersion())
+})
 
 func proxyResidentialLockMigrationContractsFor(v server.ProxyResidentialLockMigrationVersions) []snMainnetMigrationContract {
 	return []snMainnetMigrationContract{

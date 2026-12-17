@@ -12,17 +12,33 @@ import (
 )
 
 // An exchange's nomination writes the resident record in the format of its
-// settings: gob, which a reader from before CPUOPT7 §12 reads, unless
-// TypedResidentRecords is set. The model reads either.
+// settings: typed by default, and gob, which a reader from before CPUOPT7 §12
+// reads, when TypedResidentRecords is off. The model reads either.
 func TestExchangeNominationWritesTheResidentRecordFormatOfItsSettings(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		for _, typed := range []bool{false, true} {
+		for _, c := range []struct {
+			// the default settings, or TypedResidentRecords set to typed
+			defaults    bool
+			typed       bool
+			networkName string
+		}{
+			{defaults: true, typed: true, networkName: "residentRecordFormatDefault"},
+			{typed: false, networkName: "residentRecordFormatGob"},
+			{typed: true, networkName: "residentRecordFormatTyped"},
+		} {
+			typed := c.typed
 			func() {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
 				exchangeSettings := DefaultExchangeSettings()
 				exchangeSettings.KeyEventDelivery.Enabled = false
-				exchangeSettings.TypedResidentRecords = typed
+				if c.defaults {
+					if exchangeSettings.TypedResidentRecords != typed {
+						t.Fatalf("the default settings: TypedResidentRecords=%t", exchangeSettings.TypedResidentRecords)
+					}
+				} else {
+					exchangeSettings.TypedResidentRecords = typed
+				}
 				exchange := NewExchange(
 					ctx,
 					"host0",
@@ -39,11 +55,7 @@ func TestExchangeNominationWritesTheResidentRecordFormatOfItsSettings(t *testing
 					}
 				}()
 				networkId, userId := server.NewId(), server.NewId()
-				networkName := "residentRecordFormatGob"
-				if typed {
-					networkName = "residentRecordFormatTyped"
-				}
-				model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+				model.Testing_CreateNetwork(ctx, networkId, c.networkName, userId)
 				clientId := server.NewId()
 				model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
 				instanceId := server.NewId()

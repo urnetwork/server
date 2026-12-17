@@ -132,3 +132,75 @@ func TestProxyExitAssignmentNetworkLiveIndexMigrationRecovers(t *testing.T) {
 		check("the audit form")
 	})
 }
+
+// The definition PostgreSQL reports for the held provider index, as the
+// monitor's contract pins it (monitor/migration_proxy_unique_exit.go).
+const proxyExitAssignmentProviderHeldIndexTestDefinition = "CREATE INDEX proxy_exit_assignment_provider_client_id_held ON public.proxy_exit_assignment USING btree (provider_client_id) WHERE ((state)::text = 'replacing'::text)"
+
+const proxyExitAssignmentProviderHeldIndexTestPredicate = "((state)::text = 'replacing'::text)"
+
+// The held provider index is in the migration list as an online build after a
+// recovery drop of its own name only: the table stays writable while it
+// builds, and nothing else is dropped.
+func TestProxyExitAssignmentProviderHeldIndexMigrationIsOnline(t *testing.T) {
+	version := ProxyExitAssignmentProviderHeldIndexMigrationVersion()
+	if version < 1 || len(migrations) < version || migrations[version-1] != proxyExitAssignmentProviderHeldIndexMigration {
+		t.Fatalf("the held provider index migration is not in the list (version %d)", version)
+	}
+	steps := proxyExitAssignmentProviderHeldIndexMigration.productionSqlSteps()
+	if len(steps) != 2 ||
+		strings.Join(strings.Fields(steps[0]), " ") != "DROP INDEX CONCURRENTLY IF EXISTS proxy_exit_assignment_provider_client_id_held" ||
+		strings.Join(strings.Fields(steps[1]), " ") != "CREATE INDEX CONCURRENTLY proxy_exit_assignment_provider_client_id_held ON proxy_exit_assignment (provider_client_id) WHERE state = 'replacing'" {
+		t.Fatalf("the held provider index migration is not a recovery drop and an online build: %q", steps)
+	}
+	if strings.Contains(strings.ToUpper(proxyExitAssignmentProviderHeldIndexMigration.auditSql), "CONCURRENTLY") {
+		t.Fatalf("the audit form must run in a transaction: %s", proxyExitAssignmentProviderHeldIndexMigration.auditSql)
+	}
+}
+
+// After every migration proxy_exit_assignment carries the held provider index
+// exactly as the monitor's contract pins it, valid and ready.
+func TestProxyExitAssignmentProviderHeldIndexAfterMigrations(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		MaintenanceDb(ctx, func(conn PgConn) {
+			definition, predicate, valid := writePathTestIndexShape(t, ctx, conn, "proxy_exit_assignment_provider_client_id_held")
+			if definition != proxyExitAssignmentProviderHeldIndexTestDefinition || predicate != proxyExitAssignmentProviderHeldIndexTestPredicate || !valid {
+				t.Fatalf("proxy_exit_assignment_provider_client_id_held = %q predicate %q valid=%t, want %q",
+					definition, predicate, valid, proxyExitAssignmentProviderHeldIndexTestDefinition)
+			}
+		}, OptReadOnly())
+	})
+}
+
+// The migration recovers from an interrupted or look-alike build: its recovery
+// step drops a same-name index over every row, the build makes the exact index,
+// again on replay, and its audit form makes the same index.
+func TestProxyExitAssignmentProviderHeldIndexMigrationRecovers(t *testing.T) {
+	(&TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		check := func(step string) {
+			MaintenanceDb(ctx, func(conn PgConn) {
+				definition, predicate, valid := writePathTestIndexShape(t, ctx, conn, "proxy_exit_assignment_provider_client_id_held")
+				if definition != proxyExitAssignmentProviderHeldIndexTestDefinition || predicate != proxyExitAssignmentProviderHeldIndexTestPredicate || !valid {
+					t.Fatalf("after %s proxy_exit_assignment_provider_client_id_held = %q predicate %q valid=%t", step, definition, predicate, valid)
+				}
+			}, OptReadOnly(), OptNoRetry())
+		}
+		MaintenanceDb(ctx, func(conn PgConn) {
+			RaisePgResult(conn.Exec(ctx, proxyExitAssignmentTableSql))
+			// same-name residue over every row, as a hand-made build could leave
+			RaisePgResult(conn.Exec(ctx, `CREATE INDEX proxy_exit_assignment_provider_client_id_held ON proxy_exit_assignment (provider_client_id)`))
+			Raise(executeOnlineSqlMigrationOnConn(ctx, conn, proxyExitAssignmentProviderHeldIndexMigration))
+		}, OptReadWrite(), OptNoRetry())
+		check("recovery")
+		MaintenanceDb(ctx, func(conn PgConn) {
+			Raise(executeOnlineSqlMigrationOnConn(ctx, conn, proxyExitAssignmentProviderHeldIndexMigration))
+		}, OptReadWrite(), OptNoRetry())
+		check("replay")
+		MaintenanceTx(ctx, func(tx PgTx) {
+			RaisePgResult(tx.Exec(ctx, proxyExitAssignmentProviderHeldIndexMigration.auditSql))
+		})
+		check("the audit form")
+	})
+}

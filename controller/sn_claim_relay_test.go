@@ -558,6 +558,12 @@ func requireClaimRelayState(t testing.TB, status *SnClaimRelayStatus, state stri
 	}
 }
 
+// claimRelayCapScale is how many times the daily cap holds 0.01 TAO, the cap the
+// cap tests' worlds were sized for: each must hold more claims than a day pays.
+func claimRelayCapScale() int {
+	return int(new(big.Int).Div(snClaimRelayDailyCapWei, big.NewInt(10_000_000_000_000_000)).Int64())
+}
+
 func claimRelayRepeat(amount *uint256.Int, count int) []*uint256.Int {
 	amounts := make([]*uint256.Int, count)
 	for index := range amounts {
@@ -814,7 +820,7 @@ func TestClaimRelayDailyCapHolds(t *testing.T) {
 		{name: "batched", gwei: 5, estimate: claimRelayTestEstimateGas, used: claimRelayTestBatchGas, batching: true, atLeast: 12},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			world := newClaimRelayWorld(t, claimRelayRepeat(over, 60)...)
+			world := newClaimRelayWorld(t, claimRelayRepeat(over, 60*claimRelayCapScale())...)
 			world.gasPriceWei = claimRelayGwei(c.gwei)
 			world.feeCapWei = snClaimRelayFeeCap(claimRelayGwei(c.gwei), new(big.Int))
 			world.batching = c.batching
@@ -829,8 +835,8 @@ func TestClaimRelayDailyCapHolds(t *testing.T) {
 			if 0 < spent.Cmp(snClaimRelayDailyCapWei) {
 				t.Fatalf("spent %s, over the cap %s", spent, snClaimRelayDailyCapWei)
 			}
-			if sent := len(world.claimsSent()); sent < c.atLeast || 60 <= sent {
-				t.Fatalf("sent %d claims, want at least %d and some left", sent, c.atLeast)
+			if sent := len(world.claimsSent()); sent < c.atLeast*claimRelayCapScale() || 60*claimRelayCapScale() <= sent {
+				t.Fatalf("sent %d claims, want at least %d and some left", sent, c.atLeast*claimRelayCapScale())
 			}
 			// nothing more goes today, however many passes come
 			sent := len(world.txs)
@@ -934,14 +940,14 @@ func TestClaimRelayReplacementIsTheBumpAlone(t *testing.T) {
 // same claims and the same cap, with a new relay before every pass.
 func TestClaimRelayCapHoldsAcrossARestart(t *testing.T) {
 	over := claimRelayTestAlpha(2 * snClaimRelayAutomaticTaoRao)
-	straight := newClaimRelayWorld(t, claimRelayRepeat(over, 40)...)
+	straight := newClaimRelayWorld(t, claimRelayRepeat(over, 40*claimRelayCapScale())...)
 	relay := straight.relay()
 	for range 100 {
 		if !relay.pass(context.Background()).Again {
 			break
 		}
 	}
-	restarted := newClaimRelayWorld(t, claimRelayRepeat(over, 40)...)
+	restarted := newClaimRelayWorld(t, claimRelayRepeat(over, 40*claimRelayCapScale())...)
 	restarted.passes()
 	if len(straight.txs) != len(restarted.txs) || len(restarted.txs) == 0 {
 		t.Fatalf("a restart changed the claims: %d against %d", len(restarted.txs), len(straight.txs))
@@ -983,7 +989,7 @@ func TestClaimRelayInFlightClaimCountsAtItsLimit(t *testing.T) {
 // cap, and a transaction belongs to the day it was created.
 func TestClaimRelayCapHoldsAcrossADayBoundary(t *testing.T) {
 	over := claimRelayTestAlpha(2 * snClaimRelayAutomaticTaoRao)
-	world := newClaimRelayWorld(t, claimRelayRepeat(over, 40)...)
+	world := newClaimRelayWorld(t, claimRelayRepeat(over, 40*claimRelayCapScale())...)
 	world.nowTime = time.Date(2026, 11, 9, 23, 59, 30, 0, time.UTC)
 	requireClaimRelayState(t, world.passes(), SnClaimRelayStateCapReached)
 	firstDay := len(world.txs)
@@ -1233,7 +1239,8 @@ func TestClaimRelayRefusedBatchItemLeavesTheRestAlone(t *testing.T) {
 // shrinks to what fits, and alone is the last resort.
 func TestClaimRelayBatchFitsTheFunds(t *testing.T) {
 	over := claimRelayTestAlpha(2 * snClaimRelayAutomaticTaoRao)
-	world := newClaimRelayWorld(t, claimRelayRepeat(over, 32)...)
+	many := 32 * claimRelayCapScale()
+	world := newClaimRelayWorld(t, claimRelayRepeat(over, many)...)
 	world.batching = true
 	world.pass()
 	if len(world.txs) != 1 || !world.txs[0].send.Batch {
@@ -1244,7 +1251,7 @@ func TestClaimRelayBatchFitsTheFunds(t *testing.T) {
 	if 0 < liability.Cmp(snClaimRelayDailyCapWei) {
 		t.Fatalf("a batch of %d may cost %s, over the cap", len(first.Claims), liability)
 	}
-	if len(first.Claims) < 2 || 32 <= len(first.Claims) {
+	if len(first.Claims) < 2 || many <= len(first.Claims) {
 		t.Fatalf("a batch of %d", len(first.Claims))
 	}
 
@@ -1481,21 +1488,22 @@ func TestClaimRelayClaimNowOldestFirst(t *testing.T) {
 // and goes first then.
 func TestClaimRelayClaimNowWaitsForTheCap(t *testing.T) {
 	over := claimRelayTestAlpha(2 * snClaimRelayAutomaticTaoRao)
-	amounts := append(claimRelayRepeat(over, 30), claimRelayTestAlpha(10*snClaimRelayFloorTaoRao))
+	tapped := 30 * claimRelayCapScale()
+	amounts := append(claimRelayRepeat(over, tapped), claimRelayTestAlpha(10*snClaimRelayFloorTaoRao))
 	world := newClaimRelayWorld(t, amounts...)
 	requireClaimRelayState(t, world.passes(), SnClaimRelayStateCapReached)
 	sent := len(world.claimsSent())
-	world.tap(30)
+	world.tap(tapped)
 	requireClaimRelayState(t, world.pass(), SnClaimRelayStateCapReached)
 	if len(world.claimsSent()) != sent {
 		t.Fatal("a tap went past the cap")
 	}
-	if _, queued := world.requests[claimRelayTestColdkey(30)]; !queued {
+	if _, queued := world.requests[claimRelayTestColdkey(tapped)]; !queued {
 		t.Fatal("the tap was dropped at the cap")
 	}
 	world.nowTime = world.nowTime.Add(24 * time.Hour)
 	world.pass()
-	if claims := world.claimsSent(); claims[sent].Account.Index != 30 {
+	if claims := world.claimsSent(); claims[sent].Account.Index != uint64(tapped) {
 		t.Fatalf("the next day's first claim is %d", claims[sent].Account.Index)
 	}
 }
@@ -1911,7 +1919,7 @@ func TestClaimRelayConversions(t *testing.T) {
 	if !snClaimRelayOverThreshold(big.NewInt(12_500_000)) || snClaimRelayOverThreshold(big.NewInt(12_499_999)) {
 		t.Fatal("the threshold moved")
 	}
-	if snClaimRelayDailyCapWei.Cmp(big.NewInt(10_000_000_000_000_000)) != 0 || 1e-12 < math.Abs(snClaimRelayWeiFloat(snClaimRelayDailyCapWei)-0.01) {
+	if snClaimRelayDailyCapWei.Cmp(big.NewInt(50_000_000_000_000_000)) != 0 || 1e-12 < math.Abs(snClaimRelayWeiFloat(snClaimRelayDailyCapWei)-0.05) {
 		t.Fatal("the cap moved")
 	}
 }
@@ -2234,7 +2242,7 @@ func TestClaimRelayMetricsOfAPass(t *testing.T) {
 		{"state", testutil.ToFloat64(snClaimRelayState.WithLabelValues(SnClaimRelayStateCapReached)), 1},
 		{"balance", testutil.ToFloat64(snClaimRelayBalanceTao), 0.5},
 		{"spent", testutil.ToFloat64(snClaimRelaySpentTodayTao), 0.0093},
-		{"cap", testutil.ToFloat64(snClaimRelayDailyCapTao), 0.01},
+		{"cap", testutil.ToFloat64(snClaimRelayDailyCapTao), 0.05},
 		{"gas price", testutil.ToFloat64(snClaimRelayGasPriceGwei), 5},
 		{"price", testutil.ToFloat64(snClaimRelayAlphaPriceTao), 0.004224},
 		{"pending", testutil.ToFloat64(snClaimRelayClaimsPending), 31},

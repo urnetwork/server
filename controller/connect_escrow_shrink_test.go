@@ -45,11 +45,10 @@ func TestNewContractReturnsGrantedEscrowSize(t *testing.T) {
 			ContractId:        grantedContractId,
 			ExpirationTime:    expirationTime,
 			TransferByteCount: granted,
-			Priority:          model.PaidPriority,
 		}, nil
 	}
 
-	contractId, count, priority, streamId, returnedExpirationTime, err := newContract(
+	contractId, count, streamId, returnedExpirationTime, err := newContract(
 		context.Background(),
 		sourceId,
 		destinationId,
@@ -68,8 +67,8 @@ func TestNewContractReturnsGrantedEscrowSize(t *testing.T) {
 	if escrowRequest != min(requested, MaxContractTransferByteCount) {
 		t.Fatalf("escrow requested %d, want %d", escrowRequest, min(requested, MaxContractTransferByteCount))
 	}
-	if contractId != grantedContractId || priority != model.PaidPriority || streamId != nil {
-		t.Fatalf("contract = %s priority %d stream %v", contractId, priority, streamId)
+	if contractId != grantedContractId || streamId != nil {
+		t.Fatalf("contract = %s stream %v", contractId, streamId)
 	}
 	if count != granted {
 		t.Fatalf("controller would sign %d bytes, want granted escrow %d", count, granted)

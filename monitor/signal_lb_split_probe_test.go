@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §31.1 (OPS-M5-05) on loopback stand-ins and fixture answers: tlsedge's own unrecognized_name
+// SIGNALS.md §32.1 (OPS-M5-05) on loopback stand-ins and fixture answers: tlsedge's own unrecognized_name
 // passes the probe.edge hello and a ServerHello from the http branch fails it; the platform name's
 // verified handshake passes only on a certificate that verifies; a timeout is a visibility alert that
 // holds a page open and never clears it; no finding or page names an address; and FS-50's M5 conditions

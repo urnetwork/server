@@ -80,8 +80,8 @@ func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	// every pattern. A switch turned on applies at the next start; one turned
 	// off stops new publishers at the file's reread (sidecar_publisher.go).
 	settings.EnableSidecarPush = server.CurrentSidecarConfig().Push()
-	// The formats of the records it writes, from connect.yml: gob until the
-	// owner's config release turns each on (CPUOPT7.md §12).
+	// The formats of the records it writes: typed, unless connect.yml sets
+	// one back to gob (CPUOPT7.md §12, exchange_record_format.go).
 	settings.ExchangeRecordFormatSettings = *exchangeRecordFormatSettingsFromConfig()
 	// C4's browser origins, from connect.yml: none until an environment names
 	// its key origin (session_admission_origin.go)
@@ -184,7 +184,8 @@ func runWithDnsEdge(
 	settings := exchangeSettingsForRun(options)
 	// counts the process's runtime timer changes by site and horizon
 	// (timer_census.go, CPUOPT7 §11) for its whole life, as the pprof
-	// listener below profiles it
+	// listener below profiles it, when the settings give a sample period.
+	// The default leaves it off (CPUOPT20).
 	stopTimerCensus, timerCensusErr := startTimerCensus(&settings.TimerCensus)
 	if timerCensusErr != nil {
 		// Optional diagnostics must not gate serving.
@@ -259,6 +260,10 @@ func runWithDnsEdge(
 		if err != nil {
 			return fmt.Errorf("initialize Connect ingress: %w", err)
 		}
+		// the platform's post-quantum signer: this host's server key, read in
+		// the background, which the front and the QUIC listeners sign each
+		// asking connection's exporter with (platform_auth.go)
+		connectRouter.connectHandler.setPlatformAuthSigner(newPlatformAuthSignerFromEnv(runCtx))
 		statusHandler = connectStatusWithDnsEdge(dnsEdge, func(w http.ResponseWriter, r *http.Request) {
 			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus, publicFront)
 		})

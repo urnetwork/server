@@ -591,9 +591,23 @@ func TestBackupArchiveDashboardFailsClosedPastTheObjective(t *testing.T) {
 		t.Error("backup host telemetry last-seen panel could be mistaken for current health")
 	}
 
+	// The archive jobs move from planetoid to passenger one job at a time
+	// (owner, 2026-12-05): freshness reads the newest copy on either host,
+	// and storage and telemetry show each host on its own.
+	if strings.Contains(joined, `host="planetoid"`) || strings.Count(joined, `host=~"planetoid|passenger"`) < 15 {
+		t.Errorf("backup archive dashboard does not read both archive hosts: %s", joined)
+	}
+	if !strings.Contains(telemetryLastSeen.Targets[0].Expr, "max by (host)") || telemetryLastSeen.Targets[0].LegendFormat != "{{host}}" {
+		t.Errorf("backup host telemetry last-seen does not show each archive host: %s", telemetryLastSeen.Targets[0].Expr)
+	}
+
 	storage := dashboardPanelById(dashboard, 15)
 	if storage == nil || storage.Type != "bargauge" || storage.Title != "archive volume storage breakdown" || len(storage.Targets) != 2 {
 		t.Fatal("backup archive storage breakdown panel is missing")
+	}
+	if !strings.Contains(storage.Targets[0].Expr, "max by (host, archive)") || !strings.Contains(storage.Targets[1].Expr, "max by (host)") ||
+		storage.Targets[0].LegendFormat != "{{host}} {{archive}}" || storage.Targets[1].LegendFormat != "{{host}} free" {
+		t.Errorf("backup archive storage does not show each archive host: %s / %s", storage.Targets[0].Expr, storage.Targets[1].Expr)
 	}
 	for _, required := range []string{
 		"urnetwork_backup_archive_storage_bytes",
@@ -899,6 +913,11 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"past due by store",
 		"open payment failures",
 		"payment failures resolved",
+		"payments no network can be credited for",
+		"reconciliation errors",
+		"reconciliation runs with errors",
+		"App Store Family Sharing grants (not sales)",
+		"A family grant is not a sale",
 	} {
 		if !strings.Contains(document, required) {
 			t.Errorf("subscriptions dashboard lacks %q", required)
@@ -914,6 +933,7 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_engaged_accounts",
 		"urnetwork_subscription_churned_accounts",
 		"urnetwork_subscription_reconciliation_events",
+		"urnetwork_subscription_reconciliation_error_runs",
 		"urnetwork_subscription_reconciliation_source_timestamp_seconds",
 		"urnetwork_subscription_data_pack_fulfillments",
 		"urnetwork_subscription_data_pack_bytes",
@@ -925,6 +945,8 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 		"urnetwork_subscription_trial_conversion_rate",
 		"urnetwork_subscription_trial_conversion_trials",
 		"urnetwork_subscription_revenue_refresh_failures",
+		"urnetwork_subscription_family_grant_accounts",
+		"urnetwork_subscription_family_grants",
 	} {
 		if !strings.Contains(document, metric) {
 			t.Errorf("subscriptions dashboard does not cover %s", metric)
@@ -1037,6 +1059,32 @@ func TestSubscriptionsDashboardUsesFreshPrivacySafeLedgerSnapshot(t *testing.T) 
 	}
 	if !strings.Contains(repairs.Targets[0].Expr, `action=~"credited|ended|entitlement_repaired"`) {
 		t.Errorf("repair panel has an unbounded or incomplete action set: %s", repairs.Targets[0].Expr)
+	}
+
+	// the reconciliation alarms: the payments no network can be credited for
+	// and the errors by action, the runs with errors by their own series, by
+	// the alarm stores (the tracked stores, x402 and gift) and the selected
+	// window. An error holds the store's watermark back, so none gates on it.
+	alarmStores := `store=~"` + subscriptionsDashboardAlarmStores() + `"`
+	for _, c := range []struct {
+		panelID  int
+		selector string
+	}{
+		{41, `max by (store) (urnetwork_subscription_reconciliation_events{env="$env",service="taskworker",` + alarmStores + `,action="credit_unfulfillable",window="$window"}`},
+		{42, `max by (store) (urnetwork_subscription_reconciliation_events{env="$env",service="taskworker",` + alarmStores + `,action="error",window="$window"}`},
+		{43, `max by (store) (urnetwork_subscription_reconciliation_error_runs{env="$env",service="taskworker",` + alarmStores + `,window="$window"}`},
+	} {
+		panel := dashboardPanelById(dashboard, c.panelID)
+		if panel == nil || len(panel.Targets) != 1 {
+			t.Fatalf("subscriptions dashboard lacks reconciliation alarm panel %d", c.panelID)
+		}
+		expression := panel.Targets[0].Expr
+		if !strings.HasPrefix(expression, c.selector) {
+			t.Errorf("reconciliation alarm panel %q reads %s, want it to start %s", panel.Title, expression, c.selector)
+		}
+		if strings.Contains(expression, "urnetwork_subscription_reconciliation_source_timestamp_seconds") {
+			t.Errorf("reconciliation alarm panel %q gates on a reconciliation source: %s", panel.Title, expression)
+		}
 	}
 
 	for _, panelID := range []int{17, 18} {
@@ -1438,8 +1486,11 @@ func TestWebAnalyticsDashboardPrivacyContract(t *testing.T) {
 			t.Fatalf("web analytics page-view panel %d is missing", panelID)
 		}
 		expression := panel.Targets[0].Expr
+		// ur.io's views are the mmm service's lines and ur.xyz's the web
+		// service's (mmm/mmm/nginx and web/web/nginx map one site each), so
+		// a panel that reads one service misses the other site
 		for _, required := range []string{
-			`service="web"`,
+			`service=~"web|mmm"`,
 			`event="web_page_view"`,
 			`privacy_safe="true"`,
 			"count_over_time",
@@ -2060,12 +2111,14 @@ func TestProvidersDashboardPinsInternalMeasurements(t *testing.T) {
 	// observes its own answers, so they are summed as rates across them, and
 	// TestProvidersDashboardShowsTheEgressBuckets pins those reads instead. So
 	// are the ARIN canary's decision reads, each process's own counter, which
-	// TestProvidersDashboardShowsTheArindbCanaryRow pins, and the selector-mode
+	// TestProvidersDashboardShowsTheArindbCanaryRow pins, the selector-mode
 	// and strict post-quantum request counters, which
-	// TestProvidersDashboardShowsTheCapabilityAwareSelection pins
+	// TestProvidersDashboardShowsTheCapabilityAwareSelection pins, and the
+	// quality lookups by plan, which
+	// TestProvidersDashboardShowsTheQualityLookupsByPlan pins
 	for _, expression := range expressions {
 		for _, metric := range metricNamePattern.FindAllString(expression, -1) {
-			if providersPerProcessMetric(metric) || metric == providersArindbDecisionReadsMetric || slices.Contains(providersCapabilityRequestMetrics, metric) {
+			if providersPerProcessMetric(metric) || metric == providersArindbDecisionReadsMetric || slices.Contains(providersCapabilityRequestMetrics, metric) || metric == providersQualityLookupsMetric {
 				continue
 			}
 			assertReplicaSafeReads(t, "providers dashboard", expression, metric, `{env="$env"`)
@@ -2351,7 +2404,7 @@ func inventoryApplicationMetrics(root string) ([]string, error) {
 						metrics[name] = true
 					}
 				}
-				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec") && 0 < len(call.Args) {
+				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec" || function.Name == "newStatsCounterVec") && 0 < len(call.Args) {
 					if name, ok := stringLiteral(call.Args[0]); ok {
 						metrics["urnetwork_stats_"+name] = true
 					}
@@ -2759,6 +2812,7 @@ func TestAuthenticationPanelSplitsLegacyAcceptsByCredentialKind(t *testing.T) {
 	for _, want := range []string{
 		`sum by (service, cause, kind) (rate(urnetwork_auth_jwt_legacy_accepts_total{env="$env"}[$__rate_interval]))`,
 		`sum by (service, outcome) (rate(urnetwork_auth_network_refreshes_total{env="$env"}[$__rate_interval]))`,
+		`sum by (service, algorithm, key, kind) (rate(urnetwork_auth_jwt_key_verifications_total{env="$env"}[$__rate_interval]))`,
 	} {
 		if !slices.Contains(expressions, want) {
 			t.Errorf("authentication panel lacks %q", want)

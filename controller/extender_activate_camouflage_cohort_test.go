@@ -92,7 +92,7 @@ func TestExtenderActivateCamouflageKeyDecidesTheCohortRequirement(t *testing.T) 
 		metrics := newExtenderReleaseMetrics(prometheus.NewRegistry())
 		release := func(clientSession *session.ClientSession, capabilities ...string) *ExtenderReleaseResult {
 			t.Helper()
-			result, err := extenderRelease(&ExtenderReleaseArgs{Capabilities: capabilities}, clientSession, metrics)
+			result, err := extenderRelease(&ExtenderReleaseArgs{Capabilities: capabilities, KeepsReceipts: true}, clientSession, metrics)
 			if err != nil {
 				t.Fatal(err)
 			}

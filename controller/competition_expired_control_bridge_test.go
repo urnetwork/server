@@ -310,8 +310,9 @@ func (self *competitionExpiredBridgeStore) expiredCompetitionJobCompleted(ctx co
 	return true, nil
 }
 
-// Full-package QA supplies protected root-owned TMPDIR; no production path or
-// identity is a fixture. The existing factory supplies frozen synthetic policy.
+// The record has real root custody (competitionExpiredBridgeRootCustody); no
+// production path or identity is a fixture. The existing factory supplies
+// frozen synthetic policy.
 func newCompetitionExpiredBridgeFixture(t *testing.T) (*Worker, *competitionAgentEvaluator, *competitionExpiredBridgeStore, *competitionExpiredBridgeTransport, competitionExpiredControlBridgeRecord, string) {
 	t.Helper()
 	worker, evaluator, old, _, _ := newCompetitionExistingWorkerFixture(t, true)
@@ -332,7 +333,7 @@ func newCompetitionExpiredBridgeFixture(t *testing.T) (*Worker, *competitionAgen
 		QualificationSha256: competitionExecutorQualificationSha256(worker.settings), SourceLockSha256: worker.settings.AutomationPolicy.SourceLockSha256,
 		RoundBaselineSha256: job.RoundBaseline.Sha256, EvaluatorImageDigest: competitionExecutionImageForJob(worker.settings, &job),
 		ManifestSha256: strings.Repeat("9", 64), RequestSha256: strings.Repeat("a", 64)}
-	path := filepath.Join(t.TempDir(), "synthetic-expired-bridge.json")
+	path := filepath.Join(competitionExpiredBridgeRecordDir(t), "synthetic-expired-bridge.json")
 	connection.ExpiredControlBridge = &competitionExpiredControlBridgeConnection{RecordPath: path}
 	worker.settings.distributedCoordinator.Config.Hosts[0] = connection
 	writeCompetitionExpiredBridgeRecord(t, worker.settings, record)
@@ -362,6 +363,9 @@ func writeCompetitionExpiredBridgeRecord(t testing.TB, settings *Settings, recor
 // The old held claim refuses, while the exact bridge changes only stale custody
 // to the normal elapsed-budget failure and never consumes the queued jobs.
 func TestExpiredControlBridgeCompletesOnlyOriginalExpiredFailure(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, record, _ := newCompetitionExpiredBridgeFixture(t)
 	if _, err := store.Claim(t.Context(), worker.settings, worker.workerId, worker.workerImageDigest); !errors.Is(err, ErrAutomationHeld) {
 		t.Fatal("old held path did not refuse", err)
@@ -377,6 +381,9 @@ func TestExpiredControlBridgeCompletesOnlyOriginalExpiredFailure(t *testing.T) {
 
 // Released, absent and later hold heads cannot reuse an older approval.
 func TestExpiredControlBridgeRequiresExactCurrentHold(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, item := range []struct {
 		active   bool
 		revision int
@@ -391,6 +398,9 @@ func TestExpiredControlBridgeRequiresExactCurrentHold(t *testing.T) {
 
 // The explicit post-RPC barrier mutates actual locked snapshot fields.
 func TestExpiredControlBridgeRejectsChangedLockedAuthority(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, mutate := range []func(*queuedJob){
 		func(job *queuedJob) { job.SlotFencingToken++ },
 		func(job *queuedJob) { job.LeaseOwner = "another-owner.example" },
@@ -412,6 +422,9 @@ func TestExpiredControlBridgeRejectsChangedLockedAuthority(t *testing.T) {
 
 // Even validly signed unknown/active/mismatched envelopes cannot grant custody.
 func TestExpiredControlBridgeRejectsNonterminalOrUnboundStatus(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, mutate := range []func(*competitionagent.Response){
 		func(response *competitionagent.Response) { response.State = "unknown" },
 		func(response *competitionagent.Response) { response.State = "accepted" },
@@ -440,6 +453,9 @@ func TestExpiredControlBridgeRejectsNonterminalOrUnboundStatus(t *testing.T) {
 
 // Both the original immutable deadline and abandoned database lease must expire.
 func TestExpiredControlBridgeRequiresOriginalElapsedDeadline(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, changeDeadline := range []bool{true, false} {
 		worker, evaluator, store, transport, record, path := newCompetitionExpiredBridgeFixture(t)
 		future := store.now.Add(time.Minute)
@@ -466,6 +482,9 @@ func TestExpiredControlBridgeRequiresOriginalElapsedDeadline(t *testing.T) {
 
 // Updated pinned roles cannot inherit a witness minted by the old endpoint.
 func TestExpiredControlBridgeRejectsChangedRoleAfterObservation(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, mutate := range []func(*Settings){
 		func(settings *Settings) {
 			settings.distributedCoordinator.Config.Hosts[0].AgentCommandSha256 = strings.Repeat("b", 64)
@@ -571,6 +590,9 @@ func TestExpiredControlBridgeRpcDurationBoundsRemainClosed(t *testing.T) {
 
 // A changed protected record after the external RPC cannot reach claim.
 func TestExpiredControlBridgeRecordMutationAfterObservationRefuses(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, _, path := newCompetitionExpiredBridgeFixture(t)
 	transport.after = func() {
 		if err := os.Chmod(path, 0600); err != nil {
@@ -590,6 +612,9 @@ func TestExpiredControlBridgeRecordMutationAfterObservationRefuses(t *testing.T)
 
 // A configured completed bridge remains closed; no implicit FIFO fallback exists.
 func TestExpiredControlBridgeEmptySlotNeverCallsFreshPath(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, _, _ := newCompetitionExpiredBridgeFixture(t)
 	store.job = nil
 	occupied, err := worker.reconcileExpiredControl(t.Context(), evaluator)
@@ -600,6 +625,9 @@ func TestExpiredControlBridgeEmptySlotNeverCallsFreshPath(t *testing.T) {
 
 // No corrected mixed observer or canceled parent can gain this legacy authority.
 func TestExpiredControlBridgeRejectsMixedRoleAndParentCancellation(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, _, _ := newCompetitionExpiredBridgeFixture(t)
 	worker.settings.distributedCoordinator.Config.Hosts[0].ExistingControl = &competitionExistingControlConnection{}
 	if _, err := worker.reconcileExpiredControl(t.Context(), evaluator); err == nil || transport.calls != 0 || store.claims != 0 {
@@ -615,6 +643,9 @@ func TestExpiredControlBridgeRejectsMixedRoleAndParentCancellation(t *testing.T)
 
 // Root ownership/0400/single-link and canonical exact SHA remain real I/O checks.
 func TestExpiredControlBridgeRecordCustodyAndCanonicalBytes(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, _, _, _, _, path := newCompetitionExpiredBridgeFixture(t)
 	connection, _ := competitionExpiredControlConnection(worker.settings)
 	limits := worker.settings.distributedCoordinator.Config.Settings.Limits

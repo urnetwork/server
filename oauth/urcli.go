@@ -427,7 +427,7 @@ func ExchangeUrcliCode(ctx context.Context, args *ExchangeCodeArgs, proofs []str
 	if len(proofs) != 1 {
 		return nil, fmt.Errorf("%w: the request does not carry exactly one proof", ErrInvalidDpopProof)
 	}
-	code, err := RedeemAuthorizationCode(ctx, args.Code, args.ClientId, args.RedirectUri, args.CodeVerifier, resource)
+	code, err := RedeemAuthorizationCode(ctx, args.Code, args.ClientId, args.RedirectUri, args.CodeVerifier, resource, false)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidGrant, err)
 	}

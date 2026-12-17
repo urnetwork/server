@@ -244,7 +244,12 @@ func stCtfBuildInput(ctx context.Context, cfg *StConfig, client StLedgerV2Client
 			return nil, err
 		}
 		in.FundedThrough[k] = funded
-		input := ctf.EpochInput{Epoch: k}
+		// Each covered epoch is drawn and capped by its own entry's rules.
+		entry, err := stCtfInForce(ctx, cfg, k)
+		if err != nil {
+			return nil, err
+		}
+		input := ctf.EpochInput{Epoch: k, Rules: stCtfRules(entry)}
 		if input.Recycled, err = ctfClient.CtfRecycledFor(ctx, carry, k); err != nil {
 			return nil, err
 		}
@@ -258,6 +263,11 @@ func stCtfBuildInput(ctx context.Context, cfg *StConfig, client StLedgerV2Client
 		}
 		if census != nil {
 			input.Census = census.input
+			// The commitment is final, so the build reveals the census's draw
+			// secret: ctf.Build publishes it with the root.
+			if err := stCtfRevealSecret(cfg, k, census.input.Hash, census.input.Objects); err != nil {
+				return nil, err
+			}
 			if err := stCtfDrawInputs(ctx, cfg, &input, census, recorded); err != nil {
 				return nil, err
 			}

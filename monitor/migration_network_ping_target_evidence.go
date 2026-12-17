@@ -11,6 +11,8 @@ import "github.com/urnetwork/server"
 // held none, and a required column would refuse that release's inserts. The
 // migration publishes no index or check. Follow the migration's position after
 // merges instead of pinning a number.
-var networkPingTargetEvidenceMigrationContract = migrationCurrentSuffix(server.NetworkPingTargetEvidenceSchemaMigrationVersion(), "ping target hour evidence refusals",
-	snMainnetMigrationColumns("network_ping_target_hour_tally",
-		snMainnetMigrationColumn{name: "evidence_rejection_count", kind: "bigint"}))
+var networkPingTargetEvidenceMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.NetworkPingTargetEvidenceSchemaMigrationVersion(), "ping target hour evidence refusals",
+		snMainnetMigrationColumns("network_ping_target_hour_tally",
+			snMainnetMigrationColumn{name: "evidence_rejection_count", kind: "bigint"}))
+})

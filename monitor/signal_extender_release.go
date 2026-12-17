@@ -126,7 +126,7 @@ func (self *ExtenderReleaseSettings) readSteps() int {
 // The release outcomes a client could have been served by: rate limits,
 // spent epochs and probation refuse a requester by design (connect/EXTENDER.md
 // R3), so they are no failure of the channel.
-const extenderReleaseByDesignRefusals = "rate_limited|epoch_spent|probation"
+const extenderReleaseByDesignRefusals = "rate_limited|epoch_spent|probation|update_required"
 
 // §28.1's expressions, each tagged with its part.
 func extenderReleaseQuery(environment string, settings *ExtenderReleaseSettings) string {

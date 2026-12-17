@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -217,7 +218,20 @@ func stCtfRunShadow(ctx context.Context, cfg *StConfig, chain stCtfShadowChain, 
 		stCtfDrandAlert(cfg, err)
 		return stLedgerV2Retry(err), nil
 	}
-	input := ctf.EpochInput{Epoch: epoch, Census: &ctf.CensusInput{Hash: census.Hash, Block: block, Time: blockTime, Objects: census.Objects}, Pulse: pulse, Coldkeys: census.Coldkeys}
+	// The shadow draws and caps as the entry in force would, as the census
+	// step committed it, and reveals the draw secret: the block it stands in
+	// for is the last a commitment could use, so no live commitment of this
+	// census can follow.
+	entry, err := stCtfInForce(ctx, cfg, epoch)
+	if err != nil {
+		return stLedgerV2Wait(cfg, state, fmt.Sprintf("capture the flag's terms are unknown: %s", err), 0), nil
+	}
+	objects := maps.Clone(census.Objects)
+	if err := stCtfRevealSecret(cfg, epoch, census.Hash, objects); err != nil {
+		stCtfAlert(cfg, StCtfAlertBuild, fmt.Sprintf("shadow epoch %d", epoch), "the shadow root of epoch %d cannot be built: %s", epoch, err)
+		return stLedgerV2Retry(err), nil
+	}
+	input := ctf.EpochInput{Epoch: epoch, Rules: stCtfRules(entry), Census: &ctf.CensusInput{Hash: census.Hash, Block: block, Time: blockTime, Objects: objects}, Pulse: pulse, Coldkeys: census.Coldkeys}
 	if decoded, err := ctf.DecodeCensus(census.Objects[census.Hash], census.Objects); err == nil {
 		clientIds := make([][16]byte, 0, len(decoded.Candidates))
 		for _, candidate := range decoded.Candidates {
@@ -276,11 +290,15 @@ type stCtfShadowPulse struct {
 	Signature string `json:"signature"`
 }
 
+// Mixed and AwardCap are the epoch's rules (sn ctf.Rules), written only when
+// a version 3 entry sets them, so a report under version 2 is unchanged.
 type stCtfShadowEpoch struct {
 	Epoch    uint64             `json:"epoch"`
 	Census   *stCtfShadowCensus `json:"census"`
 	Pulse    *stCtfShadowPulse  `json:"pulse"`
 	Recycled string             `json:"recycled"`
+	Mixed    bool               `json:"mixed,omitempty"`
+	AwardCap string             `json:"award_cap,omitempty"`
 }
 
 type stCtfShadowFundingBasis struct {
@@ -337,7 +355,7 @@ func stCtfShadowReportOf(cfg *StConfig, in *ctf.BuildInput, built *ctf.Ledger, c
 		report.FundedThrough[strconv.FormatUint(k, 10)] = through.Dec()
 	}
 	for _, input := range in.Epochs {
-		epoch := stCtfShadowEpoch{Epoch: input.Epoch, Recycled: input.Recycled.Dec()}
+		epoch := stCtfShadowEpoch{Epoch: input.Epoch, Recycled: input.Recycled.Dec(), Mixed: input.Rules.Mixed, AwardCap: stCtfAwardCapString(input.Rules)}
 		if input.Census != nil {
 			epoch.Census = &stCtfShadowCensus{Hash: input.Census.Hash.String(), Block: input.Census.Block, Time: input.Census.Time}
 		}
@@ -421,8 +439,11 @@ func stCtfShadowVerifyInput(data []byte, fetcher ledger.Fetcher) (*ctf.VerifyInp
 		}
 	}
 	for _, e := range report.Epochs {
-		facts := ctf.EpochFacts{}
+		facts := ctf.EpochFacts{Rules: ctf.Rules{Mixed: e.Mixed}}
 		if facts.Recycled, err = amount(e.Recycled); err != nil {
+			return nil, err
+		}
+		if facts.Rules.AwardCap, err = stCtfParseAwardCap(e.AwardCap); err != nil {
 			return nil, err
 		}
 		if e.Census != nil {

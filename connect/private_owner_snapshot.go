@@ -25,26 +25,9 @@ func privateHeapProfileCompanion(exchange *Exchange, handler *ConnectHandler) pr
 		}
 	}
 
-	classes := clientconnect.GetMessagePoolClassStats()
-	expectedSizes := [...]int{256, 2048, 4096, 8192}
-	if len(classes) == len(expectedSizes) {
-		complete := true
-		for i, size := range expectedSizes {
-			if classes[i] == nil || classes[i].Size != size {
-				complete = false
-				break
-			}
-		}
-		if complete {
-			out.PoolClassesComplete = true
-			for i, class := range classes {
-				out.PoolClasses[i] = privateheapprofile.PoolClass{
-					Size: class.Size, Capacity: class.Capacity, Retained: class.Retained,
-					Taken: class.Taken, Returned: class.Returned, Created: class.Created,
-				}
-			}
-		}
-	}
+	// The classes are connect's own list, so a class connect adds is reported
+	// with the others instead of leaving every sample incomplete.
+	out.PoolClasses, out.PoolClassesComplete = privateHeapPoolClasses(clientconnect.GetMessagePoolClassStats())
 
 	if exchange != nil {
 		snapshot := exchange.residentPayloadLedger().snapshot()
@@ -70,6 +53,27 @@ func privateHeapProfileCompanion(exchange *Exchange, handler *ConnectHandler) pr
 	// A nil SDKPayload means this diagnostic scope is disabled, not an
 	// observed zero-byte ACK or forward tail.
 	return out
+}
+
+// Copies connect's per-class pool counters in connect's order, however many
+// classes connect defines. The sample is complete only when every class is
+// present with sizes strictly increasing, the order connect keeps; an
+// incomplete sample carries no class values.
+func privateHeapPoolClasses(classes []*clientconnect.MessagePoolClassStats) ([]privateheapprofile.PoolClass, bool) {
+	if len(classes) == 0 {
+		return nil, false
+	}
+	poolClasses := make([]privateheapprofile.PoolClass, len(classes))
+	for i, class := range classes {
+		if class == nil || class.Size <= 0 || 0 < i && class.Size <= poolClasses[i-1].Size {
+			return nil, false
+		}
+		poolClasses[i] = privateheapprofile.PoolClass{
+			Size: class.Size, Capacity: class.Capacity, Retained: class.Retained,
+			Taken: class.Taken, Returned: class.Returned, Created: class.Created,
+		}
+	}
+	return poolClasses, true
 }
 
 func privateHeapSDKPayloadSnapshot(snapshot clientconnect.TransferPayloadOwnerSnapshot) *privateheapprofile.TransferPayloadOwnerSnapshot {

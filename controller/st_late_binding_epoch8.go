@@ -34,6 +34,7 @@ import (
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/stabi"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -180,7 +181,9 @@ func stEpoch8LateBindingPoolRows(rows []protocol.LedgerUsageRow, before []*model
 		if binding != nil && binding.Epoch8Window {
 			usage := beforeBytes[row.ClientID]
 			if row.UsageBytes < usage {
-				return nil, fmt.Errorf("st ledger v2: provider %x has %d bytes before the validator release of its %d in epoch %d", row.ClientID, usage, row.UsageBytes, protocol.Epoch8LateBindingEpoch)
+				// the provider as its canonical id, the shape the log scrubber
+				// hashes (server scrub.go)
+				return nil, fmt.Errorf("st ledger v2: provider %s has %d bytes before the validator release of its %d in epoch %d", server.Id(row.ClientID), usage, row.UsageBytes, protocol.Epoch8LateBindingEpoch)
 			}
 			row.UsageBytes, row.HeadExcluded = usage, false
 			if usage == 0 {

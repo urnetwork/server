@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §32.3 (CSRV-M12-06): the policy's and the tickets' pages at their lines and not before.
+// SIGNALS.md §33.3 (CSRV-M12-06): the policy's and the tickets' pages at their lines and not before.
 
 import (
 	"testing"

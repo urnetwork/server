@@ -48,10 +48,10 @@ import (
 	"github.com/urnetwork/server/reengagement"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/coupon"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/promotioncode"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/coupon"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/promotioncode"
 )
 
 var reengagementWinbackOffersTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -121,9 +121,9 @@ func winbackOfferFacts(ctx context.Context, row *model.NetworkReengagement, now 
 		}
 	}
 	if f.Store == reengagement.WinbackStoreStripe {
-		f.StripeBelowMinimumCharge = !winbackStripeChargeableForNetwork(ctx, row.NetworkId, row.Country, cfg.WinbackOffer.PercentOff)
+		f.StripeBelowMinimumCharge = !winbackStripeChargeableForNetwork(ctx, row.NetworkId, row.PriceTier, cfg.WinbackOffer.PercentOff)
 	}
-	f.CountryAllowed = model.Onboarding().MailPolicy().OfferAllowed(row.Country)
+	f.CountryAllowed = model.Onboarding().MailPolicy().OfferAllowed(row.Outcomes)
 	f.Paid = model.NetworkHasPaidSupporterPeriod(ctx, row.NetworkId)
 	if latest := model.GetLatestWinbackOffer(ctx, row.NetworkId); latest != nil && latest.IssuedAt.Before(row.StartedAt) {
 		f.OfferedWithinInterval = now.Before(latest.IssuedAt.Add(reengagement.WinbackOfferInterval))
@@ -133,22 +133,21 @@ func winbackOfferFacts(ctx context.Context, row *model.NetworkReengagement, now 
 
 // winbackStripeChargeableForNetwork reports whether Stripe charges the
 // offer's first month at every tier the network may be priced on at checkout:
-// its Stripe billing country's and its own country's (none known: the default
-// tier's). Checkout prices the purchase again and applies the code only when
-// Stripe charges it there too (stripeWinbackOfferForPurchase).
-func winbackStripeChargeableForNetwork(ctx context.Context, networkId server.Id, country string, percentOff int) bool {
-	pro := model.Pro()
-	countries := []string{}
-	for _, code := range []string{model.GetStripeCustomerBillingCountry(ctx, networkId), country} {
-		if code = model.NormalizeCountryCode(code); code != "" {
-			countries = append(countries, code)
-		}
+// the one its Stripe card's billing country resolved to, which the customer
+// kept in place of the country, and the one its episode kept (priceTier, the
+// sign-up's or a purchase's; none known: the default tier's). Checkout prices
+// the purchase again and applies the code only when Stripe charges it there
+// too (stripeWinbackOfferForPurchase).
+func winbackStripeChargeableForNetwork(ctx context.Context, networkId server.Id, priceTier string, percentOff int) bool {
+	tiers := []*model.ProPriceTier{}
+	if billingPriceTier := model.GetStripeCustomerBillingPriceTier(ctx, networkId); billingPriceTier != "" {
+		tiers = append(tiers, model.KeptPriceTier(billingPriceTier))
 	}
-	if len(countries) == 0 {
-		countries = append(countries, "")
+	if priceTier != "" || len(tiers) == 0 {
+		tiers = append(tiers, model.KeptPriceTier(priceTier))
 	}
-	for _, code := range countries {
-		if !reengagement.WinbackStripeChargeable(pro.PriceTierForCountry(code).MonthlyUsd, percentOff) {
+	for _, tier := range tiers {
+		if !reengagement.WinbackStripeChargeable(tier.MonthlyUsd, percentOff) {
 			return false
 		}
 	}
@@ -525,7 +524,10 @@ func stripeCreateWinbackPromotionCode(customerId string, networkId server.Id, ex
 		return "", err
 	}
 	created, err := promotioncode.New(&stripe.PromotionCodeParams{
-		Coupon:         stripe.String(couponId),
+		Promotion: &stripe.PromotionCodePromotionParams{
+			Type:   stripe.String(string(stripe.PromotionCodePromotionTypeCoupon)),
+			Coupon: stripe.String(couponId),
+		},
 		Customer:       stripe.String(customerId),
 		MaxRedemptions: stripe.Int64(1),
 		ExpiresAt:      stripe.Int64(expiresAt.Unix()),

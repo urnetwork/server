@@ -877,8 +877,9 @@ func discoverGoneStClientKeyHistoryPage(
 
 // A retired head answers for a client's key, so once the heads are gone the
 // legacy Redis key must be too, or a key the client reap failed to delete
-// would answer again (GetClientPublicKey). Best effort: the reap already
-// deleted these, and a failure is logged.
+// would answer again (GetClientPublicKey). The post-quantum key's hash goes
+// with it. Best effort: the reap already deleted these, and a failure is
+// logged.
 func removeGoneClientPublicKeys(ctx context.Context, clientIds []server.Id) {
 	if len(clientIds) == 0 {
 		return
@@ -889,6 +890,7 @@ func removeGoneClientPublicKeys(ctx context.Context, clientIds []server.Id) {
 				_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 					for _, clientId := range chunk {
 						pipe.Del(ctx, clientPublicKeyRedisKey(clientId))
+						pipe.Del(ctx, clientPostQuantumKeyRedisKey(clientId))
 					}
 					return nil
 				})

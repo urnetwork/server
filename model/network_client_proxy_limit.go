@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -12,10 +13,11 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The hosted proxy limits (owner, 2026-11-05; the free cap lowered to 1 on
-// 2026-11-24). Every network has two:
-//   - a cap on its active hosted proxies: free 1, Pro 1000, or its Embed plan
-//     row's limit when it has one (bringyourctl network client-limit);
+// The hosted proxy limits (owner, 2026-11-05; on 2026-11-24 the free cap
+// lowered to 1, and Pro to 20 with Pro (Founder)). Every network has two:
+//   - a cap on its active hosted proxies: free 1, Pro 20, Pro (Founder) the
+//     cap it kept at the cutoff, 1000 (network_founder_model.go), or its Embed
+//     plan row's limit when it has one (bringyourctl network client-limit);
 //   - a rate on its hosted proxy creates: free 5, Pro 20 a minute, counted in
 //     one redis key per network and minute.
 //
@@ -23,7 +25,11 @@ import (
 // they do not wait for enforce_concurrent_clients, which turns the rest of the
 // client limits on with the app release. Only a new proxy is refused. A
 // network's existing proxies keep working, those over a lowered cap too, and
-// the network creates again once it holds fewer than its cap.
+// the network creates again once it holds fewer than its cap. A create counts
+// the network's proxies before it writes anything, and once its own proxy is
+// written counts the others again under the network's cap lock
+// (lockNetworkProxyClientLimitInTx), so creates at the same time cannot each
+// find the same room.
 //
 // Why: on 2026-11-04/05 the two proxy hosts ran at 99.6% CPU with 91,000
 // installed hosted devices. Every live hosted proxy is a device on a proxy
@@ -42,10 +48,22 @@ import (
 // none. The free tier's pro.yml concurrent_clients (2) is the dark device
 // limit and is not used here.
 //
+// Pro is 20 for networks that became Pro after the Founder cutoff (owner,
+// 2026-11-24). The networks that paid for Pro in the 30 days before the
+// cutoff, and those in a trial then once it converts, keep the 1000 of that
+// day as Pro (Founder); their row holds the cap (server
+// network_founder_schema.go). Lowering the cap removes nothing: a network
+// over it keeps every proxy working and is refused a new one until it holds
+// fewer.
+//
+// Team (sidecar DESIGN.md §20) is not built: 20 per active seat, pooled per
+// network, decided here beside Pro once the tier lookup and the seat count
+// exist (network_founder_model.go).
+//
 // Variables only so tests can change them; 0 or less means no limit.
 var (
 	freeProxyClientLimit = 1
-	proProxyClientLimit  = 1000
+	proProxyClientLimit  = 20
 
 	freeProxyClientCreatesPerMinute = 5
 	proProxyClientCreatesPerMinute  = 20
@@ -53,12 +71,18 @@ var (
 
 // proxyClientLimitFor is the most active hosted proxies a network may hold: its
 // Embed plan row's limit when it has one (networkClientLimitOverride),
-// otherwise its plan's cap.
-func proxyClientLimitFor(isPro bool, overrideLimit int, override bool) int {
+// otherwise its plan's cap. A Pro network that holds Pro (Founder) passes the
+// cap it kept as founderLimit (0 when it holds none), and gets it, or the Pro
+// cap when that is higher. With no Pro cap (0 or less, a test's lift) a Founder
+// has none either.
+func proxyClientLimitFor(isPro bool, founderLimit int, overrideLimit int, override bool) int {
 	if override {
 		return overrideLimit
 	}
 	if isPro {
+		if 0 < founderLimit && 0 < proProxyClientLimit {
+			return max(founderLimit, proProxyClientLimit)
+		}
 		return proProxyClientLimit
 	}
 	return freeProxyClientLimit
@@ -136,15 +160,19 @@ func Testing_SetProxyClientLimitScanBudget(budget int) func() {
 // client_id. The lookup is a LATERAL ... LIMIT 1 subquery, which the planner
 // cannot turn into a join, so it stays one index probe per client. A hash join
 // would read all of proxy_client before returning a row.
-func countNetworkActiveProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int) (count int) {
-	count = countNetworkTopLevelProxyClientsInTx(ctx, tx, networkId, bound)
+//
+// Both walks leave out excludeClientId. The recount under the cap lock passes
+// the create's own client, whose rows its own transaction already sees; the
+// first count passes the zero id, which no client has.
+func countNetworkActiveProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int, excludeClientId server.Id) (count int) {
+	count = countNetworkTopLevelProxyClientsInTx(ctx, tx, networkId, bound, excludeClientId)
 	if bound <= count {
 		return
 	}
-	return max(count, countNetworkRecentProxyClientsInTx(ctx, tx, networkId, bound))
+	return max(count, countNetworkRecentProxyClientsInTx(ctx, tx, networkId, bound, excludeClientId))
 }
 
-func countNetworkTopLevelProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int) (count int) {
+func countNetworkTopLevelProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int, excludeClientId server.Id) (count int) {
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
@@ -153,7 +181,7 @@ func countNetworkTopLevelProxyClientsInTx(ctx context.Context, tx server.PgTx, n
 				FROM (
 					SELECT client_id
 					FROM network_client
-					WHERE network_id = $1 AND active = true AND source_client_id IS NULL
+					WHERE network_id = $1 AND active = true AND source_client_id IS NULL AND client_id <> $4
 					LIMIT $3
 				) top_level
 				CROSS JOIN LATERAL (
@@ -168,11 +196,12 @@ func countNetworkTopLevelProxyClientsInTx(ctx context.Context, tx server.PgTx, n
 		networkId,
 		bound,
 		proxyClientLimitScanBudget,
+		excludeClientId,
 	).Scan(&count))
 	return
 }
 
-func countNetworkRecentProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int) (count int) {
+func countNetworkRecentProxyClientsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, bound int, excludeClientId server.Id) (count int) {
 	server.Raise(tx.QueryRow(
 		ctx,
 		`
@@ -181,7 +210,7 @@ func countNetworkRecentProxyClientsInTx(ctx context.Context, tx server.PgTx, net
 				FROM (
 					SELECT client_id
 					FROM network_client
-					WHERE network_id = $1 AND active = true
+					WHERE network_id = $1 AND active = true AND client_id <> $4
 					ORDER BY client_id DESC
 					LIMIT $3
 				) recent
@@ -197,8 +226,117 @@ func countNetworkRecentProxyClientsInTx(ctx context.Context, tx server.PgTx, net
 		networkId,
 		bound,
 		proxyClientLimitScanBudget,
+		excludeClientId,
 	).Scan(&count))
 	return
+}
+
+// Holds the network's cap lock to the end of a hosted proxy create's
+// transaction. A create counts the network's active proxies before it writes
+// anything, and is refused there at the cap with nothing written. Creates at
+// the same time could each find the same room in that count, and each insert
+// (2026-12-11: free networks, cap 1, held 2 hosted proxies created in the same
+// second). So once a create has written its proxy, it takes this lock and
+// counts the network's other active proxies again, and is refused, rolling
+// back what it wrote, when they already reach the cap. The creates of one
+// network pass the recount one at a time, each once the one before it has
+// committed or rolled back, so each sees every proxy created before it.
+//
+// A transaction advisory lock on the network's own key, taken only here. It is
+// held only for the recount, the session's association, the mint and the
+// commit; the rest of a create, and the refusals before it, run at the same
+// time as the network's other creates.
+//
+// Lock order: a create takes it after all its other locks but two: its own new
+// client row (the association) and, when the mint's Redis publication fails,
+// its network's session outbox row. A create that waits here holds the shared
+// session lifecycle lock, its prober shard row (FOR SHARE), unique-exit try
+// locks, its own new rows, its source client (FOR KEY SHARE) and, when it
+// rewrote the spec, its device row. A holder asks for none of those, and none
+// of the writers that hold them in a conflicting mode (session revocation,
+// prober drain, client removal, provide writes) takes this lock, so it adds no
+// cycle. A wait is bounded by the transaction's lock timeout
+// (server.PgLockTimeout), and the create rate keeps the queue short.
+//
+// The recount reads the network after the lock is granted only because the
+// transaction is read committed: each statement reads what committed before
+// it began. Under repeatable read it would read the snapshot taken before the
+// wait.
+func lockNetworkProxyClientLimitInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		proxyClientLimitLockKey(networkId),
+	))
+}
+
+// The text of the network's cap lock key, which hashtextextended hashes into
+// the advisory lock's bigint.
+func proxyClientLimitLockKey(networkId server.Id) string {
+	return "network-client-proxy-limit/v1:" + networkId.String()
+}
+
+// The cap's refusal, the same from the first count and from the recount.
+func proxyClientLimitRefusal(limit int, isPro bool) *AuthNetworkClientError {
+	return &AuthNetworkClientError{
+		ClientLimitExceeded: true,
+		UpgradeRequired:     !isPro,
+		Message:             proxyClientLimitMessage(limit, isPro),
+	}
+}
+
+// The recount's refusal, raised in the create's transaction so that it rolls
+// back the rows the create wrote (recoverProxyClientLimitRefusal).
+type proxyClientLimitRefusalError struct {
+	refusal *AuthNetworkClientError
+}
+
+func (self *proxyClientLimitRefusalError) Error() string {
+	return self.refusal.Message
+}
+
+// Deferred by the create: once its transaction has rolled back for the
+// recount's refusal, answers the refusal. Raises anything else again.
+func recoverProxyClientLimitRefusal(result **AuthNetworkClientResult, err *error) {
+	recovered := recover()
+	if recovered == nil {
+		return
+	}
+	if recoveredErr, ok := recovered.(error); ok {
+		var refusalErr *proxyClientLimitRefusalError
+		if errors.As(recoveredErr, &refusalErr) {
+			*result = &AuthNetworkClientResult{
+				Error: refusalErr.refusal,
+			}
+			*err = nil
+			return
+		}
+	}
+	panic(recovered)
+}
+
+// Set only by tests (Testing_SetProxyClientLimitHooks). A hosted proxy create
+// runs the first in its transaction once it has counted the network's active
+// proxies, before the cap can refuse it and before it writes any row, and the
+// second once it has written its proxy and counted the network's other active
+// proxies again under the cap lock, before the recount can refuse it.
+var (
+	proxyClientLimitCountedHook   func(networkId server.Id, activeProxyCount int)
+	proxyClientLimitRecountedHook func(networkId server.Id, otherProxyCount int)
+)
+
+// Sets the hooks a hosted proxy create runs after its count and after its
+// recount (nil for none), and returns a function that restores them. Tests
+// that use it must not run in parallel.
+func Testing_SetProxyClientLimitHooks(
+	counted func(networkId server.Id, activeProxyCount int),
+	recounted func(networkId server.Id, otherProxyCount int),
+) func() {
+	prevCounted, prevRecounted := proxyClientLimitCountedHook, proxyClientLimitRecountedHook
+	proxyClientLimitCountedHook, proxyClientLimitRecountedHook = counted, recounted
+	return func() {
+		proxyClientLimitCountedHook, proxyClientLimitRecountedHook = prevCounted, prevRecounted
+	}
 }
 
 // The ur.io page that lists a network's hosted proxies and removes them. The

@@ -33,11 +33,11 @@ func TestSnCtfCtfYmlTurnsEveryBlockOn(t *testing.T) {
 		resetSnCtfApiConfigCache()
 	})
 	settings := model.CtfDataSettings()
-	if !settings.Presence.Enabled || !model.CtfPresenceEnabled() || settings.PresenceRetentionEpochs() != 4 {
+	if !settings.Presence.Enabled || !model.CtfPresenceEnabled() {
 		t.Fatalf("presence %+v", settings.Presence)
 	}
 	if !settings.Census.Enabled || settings.Census.FirstEpoch != 7 || len(settings.OwnNetworkIds()) != 0 ||
-		settings.ObjectRetentionEpochs() != 8 || settings.MemberRetentionEpochs() != 60 {
+		settings.ObjectRetentionEpochs() != 8 || settings.MemberRetentionEpochs() != 8 {
 		t.Fatalf("census %+v", settings.Census)
 	}
 	if api := snCtfApiConfigOf(); !api.Enabled || api.PageUrl != "https://ur.xyz/ctf" {

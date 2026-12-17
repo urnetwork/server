@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	perfvarSchemaVersion = 14
+	perfvarSchemaVersion = 16
 	// Mixed routes default to a bounded payload: a collapsed transfer reaches
 	// its directional deadline inside the run timeout, a healthy one still
 	// spans many relay bandwidth-delay products.
@@ -39,6 +39,12 @@ const (
 	perfvarMixedSchedulePayloadByteCount = int64(48 * 1024 * 1024)
 	perfvarTraceVersion                  = 1
 	perfvarScheduleVersion               = 3
+	// Version 2 bounds each directional queue by its serialization backlog
+	// alone; a packet in the propagation delay line holds no queue space.
+	// Version 1 (schemas 14 and 15) also charged the delay line. The same
+	// settings describe a different network under each version, so profile
+	// and diagnostic identity hashes carry it while trace seeds do not.
+	perfvarLinkModelVersion = 2
 	// The measured clean queue is 32 MiB. Keeping the accepted payload at or
 	// below it keeps the long-transfer default explicit and also leaves ample
 	// room beside the largest route-local BDP in the 256 MiB test contract.
@@ -939,7 +945,8 @@ func (self perfvarScenario) hash() (string, error) {
 
 // The profile identity includes both exchange access segments. P2P uses the
 // application profile for its direct link, but retaining the provider control
-// profile still makes setup comparisons reproducible.
+// profile still makes setup comparisons reproducible. The link model version
+// gives the queue settings their meaning, so it is part of the identity.
 func (self perfvarScenario) profilesHash() (string, error) {
 	profiles := []networkProfile{self.Profile, self.ProviderAccessProfile}
 	if self.DeviceAccessProfile != nil {
@@ -949,11 +956,13 @@ func (self perfvarScenario) profilesHash() (string, error) {
 		profiles = append(profiles, *self.InternalExchangeProfile)
 	}
 	identity := struct {
-		Profiles []networkProfile `json:"profiles"`
-		Schedule *profileSchedule `json:"schedule,omitempty"`
+		LinkModelVersion int              `json:"link_model_version"`
+		Profiles         []networkProfile `json:"profiles"`
+		Schedule         *profileSchedule `json:"schedule,omitempty"`
 	}{
-		Profiles: profiles,
-		Schedule: self.ProfileSchedule,
+		LinkModelVersion: perfvarLinkModelVersion,
+		Profiles:         profiles,
+		Schedule:         self.ProfileSchedule,
 	}
 	encoded, err := json.Marshal(identity)
 	if err != nil {

@@ -128,7 +128,7 @@ func TestMigrationsVerifyCohortRollingPublishedSchemaAndFaults(t *testing.T) {
 // The contract pins every column and the state table's key it publishes, so
 // a rolled-back shape of any of them is drift the rolling census owns.
 func TestMigrationsVerifyCohortRollingContractNamesItsArtifacts(t *testing.T) {
-	query := verifyCohortRollingMigrationContract.query
+	query := verifyCohortRollingMigrationContract().query
 	for _, want := range []string{
 		"sn_head_summary", "'census_providers'", "'bound_clients'", "'bound_clients_observed'",
 		"verify_cohort_census", "'last_epoch'",

@@ -29,7 +29,7 @@ func TestProviderHardExclusionsQuerySkipsCleanUrlHistory(t *testing.T) {
 				`INSERT INTO provider_egress_url_security SELECT lpad(to_hex(n),32,'0')::uuid,'unresolved',true FROM generate_series(1,4096) AS n WHERE n%17=0`,
 				`ANALYZE network_client_location_reliability`, `ANALYZE client_connection_reliability_score`,
 				`ANALYZE provider_egress_health`, `ANALYZE provider_egress_url_security`,
-				`PREPARE hard_exclusion_url_fanout(uuid[]) AS ` + providerHardExclusionsSql(),
+				`PREPARE hard_exclusion_url_fanout(uuid[]) AS ` + providerHardExclusionsSql(true),
 			} {
 				server.RaisePgResult(tx.Exec(ctx, query))
 			}

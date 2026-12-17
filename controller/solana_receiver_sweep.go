@@ -42,8 +42,12 @@ package controller
 // by hand on 2026-11-12 (the plan above), so a first run starts there.
 //
 // The cursor is checkpointed at the last transaction examined whenever the
-// leg stops (a call cap, a budget, a failure), so one failed transaction never
-// restarts the read; it is read again first on the next run.
+// leg stops (a call cap, a budget, a failure, a panic in one transaction's
+// step), so one failed transaction never restarts the read; it is read again
+// first on the next run. A panic is that transaction's error event
+// (paymentReconcileRun.isolatePurchase), and the store's other legs go on. A
+// read that failed transiently is sent once more first
+// (paymentReconcileLegRpc), the retry one of the leg's calls.
 
 import (
 	"context"
@@ -77,7 +81,8 @@ type SolanaReceiverSweepSettings struct {
 	// acted on, since an older transaction would be passed over for good.
 	MaxPages int
 	// The RPC calls the leg takes from the Solana store's budget in one run,
-	// so a backlog never starves the other legs; the next run goes on.
+	// so a backlog never starves the other legs; the next run goes on. A
+	// read's retry (payment_reconcile_retry.go) is one of them.
 	MaxCallsPerRun int
 	// The lookup of a Shopify order's Solana Pay payment
 	// (solana_shopify_order.go).
@@ -97,7 +102,7 @@ func DefaultSolanaReceiverSweepSettings() *SolanaReceiverSweepSettings {
 		PageSize:  1000,
 		// ten thousand transactions of history in one run
 		MaxPages: 10,
-		// a fifth of the store's default budget (paymentReconcileApiBudget)
+		// a fifth of the store's default budget (PaymentReconcileSettings.LegApiBudget)
 		MaxCallsPerRun: 100,
 		ShopifyOrders:  DefaultSolanaShopifyOrderSettings(),
 	}
@@ -191,7 +196,6 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 	if settings == nil {
 		settings = DefaultSolanaReceiverSweepSettings()
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
 	lookups := solanaChainLookupsFor(run)
 	storeDetailValues := run.storeDetail(store)
 
@@ -207,6 +211,17 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 		callCount += 1
 		return true
 	}
+	// a read's retry is one of the leg's calls too; a retry the cap refuses
+	// leaves the read's failure and marks nothing, as a retry the budget
+	// refuses does (payment_reconcile_retry.go)
+	retrySpend := func() bool {
+		if settings.MaxCallsPerRun <= callCount || !run.spend(store) {
+			return false
+		}
+		callCount += 1
+		return true
+	}
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), retrySpend)
 	fail := func(evidence string, err error) {
 		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
 			"error": err.Error(),
@@ -320,14 +335,29 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 					if transaction.Type == "TRANSFER" && settings.DustUsd <= receivedUsd(transaction) {
 						readCount += 1
 						run.examine(store)
-						decision := solanaDecidePayment(transaction, lookups)
-						recognized, err := solanaReceiverShopifyOrder(run, transaction, decision, settings)
-						if err != nil {
-							fail(tokenAccount, err)
-							stopped = true
-							break
+						// the transaction is its own step: a panic in it is its
+						// error event, and the leg stops here without moving its
+						// cursor past it, so it is read again next run; the
+						// store's other legs go on
+						act := func() bool {
+							if paymentReconcilePurchaseFault != nil {
+								paymentReconcilePurchaseFault(store, signature.Signature)
+							}
+							decision := solanaDecidePayment(transaction, lookups)
+							recognized, err := solanaReceiverShopifyOrder(run, transaction, decision, settings)
+							if err != nil {
+								fail(tokenAccount, err)
+								return false
+							}
+							return recognized || solanaChainAct(run, store, signature.Signature, decision, solanaReceiverLegName)
 						}
-						if !recognized && !solanaChainAct(run, store, signature.Signature, decision, solanaReceiverLegName) {
+						completed := false
+						acted := run.isolatePurchase(store, nil, signature.Signature, func() bool {
+							ok := act()
+							completed = true
+							return ok
+						})
+						if !completed || !acted {
 							stopped = true
 							break
 						}

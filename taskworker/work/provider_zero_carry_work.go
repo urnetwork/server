@@ -2,7 +2,9 @@
 // page of connected providers is judged on what their contracts carried, and
 // a provider whose contracts from several client networks carried nothing,
 // idle sessions left out, and that failed every URL probe leaves every
-// bucket, answer and count until it carries again. Each run first clears the verdicts
+// bucket, answer and count until it carries again. A provider too busy for
+// the confirming read's bound is judged on its whole day in a check of its
+// own, under the same rule. Each run first clears the verdicts
 // that no longer hold: a URL probe succeeded, the device reports a new app
 // version, or the verdict expired. Each run exports the verdicts in force by
 // country and when it ran, so the providers dashboard charts what the newest
@@ -31,7 +33,8 @@ import (
 const providerZeroCarryJudgeInterval = 2 * time.Minute
 
 // The bound on one run: a page's key lookups and the contract reads of its
-// candidates take seconds.
+// candidates take seconds, and its whole-day checks, at most
+// WholeDayCheckLimit of them, each the statement timeout at most.
 const providerZeroCarryJudgeMaxTime = 5 * time.Minute
 
 var providerZeroCarryProviders = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -59,14 +62,21 @@ var providerZeroCarryReadsTotal = prometheus.NewCounterVec(prometheus.CounterOpt
 	Namespace: "urnetwork",
 	Subsystem: "provider_zero_carry",
 	Name:      "reads_total",
-	Help:      "What the zero-carry judge read: connected providers paged (providers), those the URL condition left (candidates), those whose contracts it read (evaluated), those it read again to confirm a verdict (confirmed), and the contracts both reads read (contracts), the judge's load on transfer_contract",
+	Help:      "What the zero-carry judge read: connected providers paged (providers), those the URL condition left (candidates), those whose contracts it read (evaluated), those it read again to confirm a verdict (confirmed), and the contracts every read read and examined, the searches past the read limit and the whole-day checks included (contracts), the judge's load on transfer_contract",
 }, []string{"kind"})
 
 var providerZeroCarryConfirmationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",
 	Subsystem: "provider_zero_carry",
 	Name:      "confirmations_total",
-	Help:      "Candidates the zero-carry judge read again before a verdict, by outcome: verdict (confirmed), older_carried (the read stopped at its limit and a contract closed earlier in the day carried bytes), capped (the search of the rest of the day examined its bound of contracts and found none that carried, so the provider is too busy to confirm), idle (with the sessions their clients reported idle left out, they fell below the rule)",
+	Help:      "Candidates the zero-carry judge read again before a verdict, by outcome: verdict (confirmed), older_carried (the read stopped at its limit and a contract closed earlier in the day carried 1 KiB or more, or any byte for a network under two weeks old), capped (the search of the rest of the day examined its bound of contracts and found none that carried, so the provider's whole day is checked in a statement of its own, urnetwork_provider_zero_carry_whole_day_checks_total), idle (with the sessions their clients reported idle left out, they fell below the rule)",
+}, []string{"outcome"})
+
+var providerZeroCarryWholeDayChecksTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "provider_zero_carry",
+	Name:      "whole_day_checks_total",
+	Help:      "Whole-day checks of the candidates the zero-carry judge's confirming read capped, each the confirming read of one provider alone with its search reaching the start of the provider's day, by outcome: verdict (nothing in the whole day carried past the 1 KiB noise floor, under the same contract and network rule), older_carried (a contract earlier in the day carried 1 KiB or more, or any byte for a network under two weeks old), idle (the counted contracts fell below the rule), capped (the search examined its whole-day bound without finding one that carried), timeout (the statement ran past the judge's statement timeout), deferred (the run had made its most checks; the provider waits for its next turn in the pass)",
 }, []string{"outcome"})
 
 var providerZeroCarryJudgeLastRunTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
@@ -99,12 +109,16 @@ func init() {
 	for _, outcome := range providerZeroCarryConfirmationOutcomes {
 		providerZeroCarryConfirmationsTotal.WithLabelValues(outcome)
 	}
+	for _, outcome := range model.ProviderZeroCarryWholeDayOutcomes {
+		providerZeroCarryWholeDayChecksTotal.WithLabelValues(outcome)
+	}
 	prometheus.MustRegister(
 		providerZeroCarryProviders,
 		providerZeroCarryVerdicts,
 		providerZeroCarryChangesTotal,
 		providerZeroCarryReadsTotal,
 		providerZeroCarryConfirmationsTotal,
+		providerZeroCarryWholeDayChecksTotal,
 		providerZeroCarryJudgeLastRunTimestamp,
 		providerZeroCarryJudgeLastPassTimestamp,
 	)
@@ -128,6 +142,7 @@ type JudgeProviderZeroCarryResult struct {
 	KeptOlderCarried   int            `json:"kept_older_carried"`
 	KeptCapped         int            `json:"kept_capped"`
 	KeptIdle           int            `json:"kept_idle"`
+	WholeDay           map[string]int `json:"whole_day,omitempty"`
 	Contracts          int            `json:"contracts"`
 	Created            int            `json:"created"`
 	Cleared            map[string]int `json:"cleared,omitempty"`
@@ -204,6 +219,7 @@ func judgeProviderZeroCarry(
 	providerZeroCarryReadsTotal.WithLabelValues("evaluated").Add(float64(judgement.EvaluatedCount))
 	providerZeroCarryReadsTotal.WithLabelValues("confirmed").Add(float64(judgement.ConfirmedCount))
 	countProviderZeroCarryConfirmations(judgement)
+	countProviderZeroCarryWholeDayChecks(judgement)
 	providerZeroCarryReadsTotal.WithLabelValues("contracts").Add(float64(judgement.ContractRowCount))
 	// the countries of this run alone: one whose last verdict cleared leaves
 	providerZeroCarryProviders.Reset()
@@ -225,9 +241,9 @@ func judgeProviderZeroCarry(
 	}
 	if 0 < judgement.Created || 0 < cleared || 0 < providerZeroCarryKeptCount(judgement) {
 		glog.Infof(
-			"[zero-carry]judged %d providers (%d candidates, %d evaluated, %d confirmed, %d contracts read): %d verdicts made, %d kept by an older carrying contract, %d kept as too busy to confirm, %d kept with %d idle contracts left out, cleared %v; %d in force, connected by country: %s\n",
+			"[zero-carry]judged %d providers (%d candidates, %d evaluated, %d confirmed, %d contracts read): %d verdicts made, %d kept by an older carrying contract, %d too busy to confirm and checked on their whole day %v, %d kept with %d idle contracts left out, cleared %v; %d in force, connected by country: %s\n",
 			judgement.PageCount, judgement.CandidateCount, judgement.EvaluatedCount, judgement.ConfirmedCount, judgement.ContractRowCount,
-			judgement.Created, judgement.KeptOlderCarriedCount, judgement.KeptCappedCount, judgement.KeptIdleCount, judgement.IdleContractCount,
+			judgement.Created, judgement.KeptOlderCarriedCount, judgement.KeptCappedCount, judgement.WholeDayCounts, judgement.KeptIdleCount, judgement.IdleContractCount,
 			judgement.Cleared, judgement.ActiveCount, judgement.CountrySummary(),
 		)
 	} else if glog.V(1) {
@@ -249,6 +265,7 @@ func judgeProviderZeroCarry(
 		KeptOlderCarried:   judgement.KeptOlderCarriedCount,
 		KeptCapped:         judgement.KeptCappedCount,
 		KeptIdle:           judgement.KeptIdleCount,
+		WholeDay:           judgement.WholeDayCounts,
 		Contracts:          judgement.ContractRowCount,
 		Created:            judgement.Created,
 		Cleared:            judgement.Cleared,
@@ -269,4 +286,12 @@ func countProviderZeroCarryConfirmations(judgement *model.ProviderZeroCarryJudge
 	providerZeroCarryConfirmationsTotal.WithLabelValues("older_carried").Add(float64(judgement.KeptOlderCarriedCount))
 	providerZeroCarryConfirmationsTotal.WithLabelValues("capped").Add(float64(judgement.KeptCappedCount))
 	providerZeroCarryConfirmationsTotal.WithLabelValues("idle").Add(float64(judgement.KeptIdleCount))
+}
+
+// Adds one run's whole-day checks to their counter: each candidate the
+// confirming read capped ends in one outcome, deferred included.
+func countProviderZeroCarryWholeDayChecks(judgement *model.ProviderZeroCarryJudgement) {
+	for _, outcome := range model.ProviderZeroCarryWholeDayOutcomes {
+		providerZeroCarryWholeDayChecksTotal.WithLabelValues(outcome).Add(float64(judgement.WholeDayCounts[outcome]))
+	}
 }

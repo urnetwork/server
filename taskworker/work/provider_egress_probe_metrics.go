@@ -647,9 +647,13 @@ func (self *egressProbeMetricsReporter) submitEgressHealthScored(
 	if err == nil && scored != nil && !scored.CycleStartedAt.IsZero() {
 		urlProbeOutcomes.WithLabelValues("success").Add(float64(scored.OkCount))
 		urlProbeOutcomes.WithLabelValues("error").Add(float64(scored.Total - scored.OkCount))
+		// the step each of those errors failed at
+		observeUrlProbeFailureSteps(scored)
 		// every leg the acknowledged turn measured, probationary loads
 		// included: the transports are the provider's, whatever the site
 		observeUrlProbeTransportOutcomes(measured)
+		// which resolver servers its legs' DNS phases tried
+		observeUrlProbeDnsAttempts(measured, func() string { return self.country(ctx, providerClientId) })
 		// and a post-quantum turn's end-to-end session
 		observeUrlProbeE2eOutcome(measured)
 		// and every HTTP/3 leg its provider's country turned off

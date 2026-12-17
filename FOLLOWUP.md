@@ -253,9 +253,9 @@ wedge/crash class that caused every CLUSTERDOWN today.
   the 2026-07 reliability incident: most providers excluded).
 
   **Current mitigation and its limits**: degraded-block excusal via a
-  60-block (~5h) LOCAL median (`reliabilityDegradedMedianBlockCount = 60`,
-  `model/network_client_reliability_model.go` — see the KNOWN LIMITATION
-  comment there). It excuses SYSTEM-WIDE degraded blocks by comparing block
+  60-block (~5h) LOCAL median (`DegradedMedianBlockCount`, 60, in
+  `model/network_client_reliability_evidence.go` — see the known limitation
+  in its comment). It excuses SYSTEM-WIDE degraded blocks by comparing block
   totals to the recent median. Documented failure modes at both ends: the
   60-block memory cannot excuse degradation lasting longer than its window,
   and the 24h-anchor variant (tried 2026-07-15, reverted same day) froze ALL

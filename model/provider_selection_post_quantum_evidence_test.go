@@ -16,6 +16,8 @@ import (
 // and one with evidence is answered whether it declares or not. A provider
 // whose newest evidence turns classical leaves the answer.
 func TestFindProviders2PostQuantumRequestAnswersProvidersWithProbeEvidence(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

@@ -93,8 +93,10 @@ const (
 	// Nothing was measured, so nothing was submitted.
 	FailureHealthNotRun = "health_not_run"
 	// The run happened but no quality trial was measurable. A local tunnel or
-	// measurement limitation cannot accuse the provider's traffic. Independent
-	// URL authentication can still be published before a paced retry.
+	// measurement limitation, or a stall of the probing process itself
+	// (egresshealth.Options.LocalStall), cannot accuse the provider's
+	// traffic. Independent URL authentication can still be published before a
+	// paced retry.
 	FailureNotMeasured = "run_not_measured"
 	// Legacy pre-sampled-only failure class, retained to read historical rows.
 	// Missing optional exit evidence no longer fails acknowledged website quality.
@@ -105,8 +107,9 @@ const (
 )
 
 // ProbeOne's error for a run that measured nothing (see
-// FailureNotMeasured), so a caller counting outcomes can tell it from a
-// failure of the provider.
+// FailureNotMeasured): its tunnel or a local control step was unavailable, a
+// leg could not be made or timed, or the probing process stalled across the
+// load. A caller counting outcomes can tell it from a failure of the provider.
 var ErrNotMeasured = errors.New("prober: no quality trial was measured; the local path or measurement was unavailable")
 
 // Wires a tunnel opener, the health check, a submitter and an attempt

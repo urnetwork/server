@@ -309,7 +309,7 @@ func (self *subnetValidationProbe) observeProofs(ctx context.Context, run *subne
 		query := url.Values{"from": {pageFrom.UTC().Format(time.RFC3339Nano)}, "to": {now.UTC().Format(time.RFC3339Nano)}, "limit": {strconv.Itoa(limit)}, "originals": {"true"}}
 		raws := [][]byte{}
 		for i, origin := range run.settings.ApiOrigins {
-			raw, _, err := readSubnetApi(ctx, run, origin, "/verify/proofs", query, run.limits.maxResponseBytes)
+			raw, _, err := readSubnetEvidenceApi(ctx, run, origin, "/verify/proofs", query, run.limits.maxResponseBytes)
 			if canceled := subnetCanceled(ctx); canceled != nil {
 				return nil, nil, canceled
 			}
@@ -575,7 +575,7 @@ func observeSubnetVerifyStats(ctx context.Context, run *subnetRun, policy *proto
 		}, nil
 	}
 	query := url.Values{"from": {now.Add(-2 * run.limits.statsMaxAge).UTC().Format(time.RFC3339Nano)}, "to": {now.UTC().Format(time.RFC3339Nano)}, "limit": {"10000"}}
-	raw, _, err := readSubnetApi(ctx, run, run.settings.ApiOrigins[0], "/verify/stats", query, run.limits.maxResponseBytes)
+	raw, _, err := readSubnetEvidenceApi(ctx, run, run.settings.ApiOrigins[0], "/verify/stats", query, run.limits.maxResponseBytes)
 	if canceled := subnetCanceled(ctx); canceled != nil {
 		return nil, canceled
 	}

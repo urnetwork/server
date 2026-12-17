@@ -400,11 +400,12 @@ type ReengagementCohortEpisode struct {
 	Stream string
 	// the first step's flow step (r1, r2, n1, f1, w1)
 	FlowStep string
-	// the platform the step was sent with, and the network's country from its
-	// network_reengagement row ("" when unknown)
-	Platform string
-	Country  string
-	Facts    reengagement.EpisodeFacts
+	// the platform the step was sent with, and the price tier the network's
+	// network_reengagement row kept ("" when unknown): the row keeps no
+	// country (owner, 2026-12-10)
+	Platform  string
+	PriceTier string
+	Facts     reengagement.EpisodeFacts
 }
 
 // reengagementCohortSql loads the episodes whose first step fell in [$1, $2)
@@ -485,7 +486,8 @@ const reengagementCohortSql = `
 		episode.stream,
 		episode.flow_step,
 		episode.platform,
-		COALESCE(state.country, '') AS country,
+		COALESCE(state.price_tier, '') AS price_tier,
+		COALESCE(state.country, '') AS legacy_country,
 		facts.sent,
 		facts.delivered,
 		facts.landing_clicked,
@@ -654,6 +656,8 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 				e := &ReengagementCohortEpisode{}
 				f := &e.Facts
 				var answer string
+				// kept only by a row the release before wrote, which has no tier
+				var legacyCountry string
 				server.Raise(result.Scan(
 					&e.NetworkId,
 					&f.FirstStepAt,
@@ -663,7 +667,8 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 					&e.Stream,
 					&e.FlowStep,
 					&e.Platform,
-					&e.Country,
+					&e.PriceTier,
+					&legacyCountry,
 					&f.Sent,
 					&f.Delivered,
 					&f.LandingClicked,
@@ -677,6 +682,9 @@ func ListReengagementCohortEpisodes(ctx context.Context, cohortDay time.Time) (e
 					&f.PaidStarts,
 					&f.PaidPeriodStarts,
 				))
+				if e.PriceTier == "" {
+					_, e.PriceTier = MailOutcomesForCountry(legacyCountry)
+				}
 				if campaign := reengagement.OutboundStepCampaign(e.FlowStep); campaign != "" {
 					f.Outbound = &reengagement.OutboundResultsFacts{Campaign: campaign, Answer: answer}
 				}

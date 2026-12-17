@@ -1,6 +1,6 @@
 package monitor
 
-// Signal compute-policy implements SIGNALS.md §32.3 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §5.4): the compute policy's
+// Signal compute-policy implements SIGNALS.md §33.3 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §5.4): the compute policy's
 // and its freshness tickets' pages, each a minute from Mimir while monitor.yml's compute block enables the policy
 // family (compute_signals.go):
 //
@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// SIGNALS.md §32.3's signal.
+// SIGNALS.md §33.3's signal.
 func NewComputePolicySignal() Signal {
 	return newComputeFamilySignal(computePolicyFamily())
 }
@@ -38,7 +38,7 @@ func computeSecondsLeftRule(class string, metric string, line func(settings *Com
 // The policy's family.
 func computePolicyFamily() *computeFamily {
 	return &computeFamily{
-		family: computeFamilyPolicy, number: "32.3", key: "compute-policy", name: "Compute policy",
+		family: computeFamilyPolicy, number: "33.3", key: "compute-policy", name: "Compute policy",
 		probeId: "compute/policy", liveness: computeMetricPolicyExpiry, unobservableClass: "compute-policy-unobservable",
 		rules: []*computeRule{
 			computeSecondsLeftRule("compute-policy-expiring", computeMetricPolicyExpiry,

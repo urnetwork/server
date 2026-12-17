@@ -491,7 +491,7 @@ func TestClientCapExemptUntilIsTheConcurrentCountsExemption(t *testing.T) {
 		state := func(status ProviderIntentStatus) *ProviderIntentState {
 			return &ProviderIntentState{Status: status, AttemptTime: now, GraceEndTime: now.Add(providerIntentGraceTimeout), CheckTime: now.Add(providerIntentRecheckTimeout)}
 		}
-		recordEnd := state(ProviderIntentStatusQualified).expireTime(now)
+		recordEnd := state(ProviderIntentStatusQualified).expireTime(now, DefaultProviderIntentSettings())
 		for _, c := range []struct {
 			name     string
 			state    *ProviderIntentState
@@ -696,7 +696,7 @@ func TestIntentStateMovesTheSessionExemption(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, network.networkId, client, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, presence, now)
 		if exemptEnd() != 0 {
 			t.Fatal("a failed provider is exempt")
