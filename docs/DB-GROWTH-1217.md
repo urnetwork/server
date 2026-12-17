@@ -71,11 +71,11 @@ ideas that looked like levers and are not.
 
 **What stabilizes the disk.**
 - The contract families stop growing once the day size stops growing. The returns then match the
-  inflow, so the net is the plain tables (about +11 GiB a day).
+  inflow, so the net is the plain tables: about +11 GiB a day, by difference (gross growth minus the
+  live day, the archive and the returns).
 - The archive stops growing only if its exports keep pace. That needs SN25 epochs recorded on time,
   since unrecorded epochs pin its floor (§6).
-- So the first goal is to bend the hosted contract count (L1–L2). The +11 GiB a day for the plain tables is by
-  difference: gross growth minus the live day, the archive and the returns. L4 is the archive's biggest lever,
+- So the first goal is to bend the hosted contract count (L1–L2). L4 is the archive's biggest lever,
   and L6 or L9 buy time.
 
 ## 2. Disk state (06:00Z)
