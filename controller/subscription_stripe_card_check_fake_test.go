@@ -171,6 +171,20 @@ func (self *stripeCardCheckFake) addCard(paymentMethodId string, customerId stri
 	}
 }
 
+// A payment method of another kind than a card (link, us_bank_account, ...),
+// as Stripe answers it: no card, so no CVC check to read.
+func (self *stripeCardCheckFake) addPaymentMethod(paymentMethodId string, customerId string, paymentMethodType string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.paymentMethods[paymentMethodId] = map[string]any{
+		"id":              paymentMethodId,
+		"object":          "payment_method",
+		"type":            paymentMethodType,
+		"customer":        customerId,
+		paymentMethodType: map[string]any{},
+	}
+}
+
 // A customer, with its invoice default payment method ("" for none).
 func (self *stripeCardCheckFake) addCustomer(customerId string, defaultPaymentMethod string) {
 	self.stateLock.Lock()

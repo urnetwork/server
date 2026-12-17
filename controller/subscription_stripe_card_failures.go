@@ -280,6 +280,21 @@ type stripeCardFailureSetupIntentObject struct {
 	} `json:"last_setup_error"`
 }
 
+// stripeCardFailurePaymentMethodType reports whether a failure on a payment
+// method of this type (as a charge's details or a setup error name it, "" when
+// they name none) is a card check the watch counts: a card, or Link, whose
+// declines are its card's and which the trial card check authorizes too
+// (stripeTrialCheckAuthorizes). Until 2026-12-17 a declined Link counted for
+// nothing, so a burst of Links neither held the network nor closed its
+// Checkout session. A bank debit or transfer is not a card check.
+func stripeCardFailurePaymentMethodType(paymentMethodType string) bool {
+	switch paymentMethodType {
+	case "", "card", "link":
+		return true
+	}
+	return false
+}
+
 // The class of a failed card check's decline reason: a Radar or Stripe block
 // whatever its code, else the class of Stripe's decline code when it is one
 // the table knows, else of its error code, else other.
@@ -429,7 +444,7 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 			glog.Warningf("[stripe]card failure %s: the charge does not parse: %s\n", event.Id, err)
 			return nil
 		}
-		if charge.PaymentMethodDetails != nil && charge.PaymentMethodDetails.Type != "" && charge.PaymentMethodDetails.Type != "card" {
+		if charge.PaymentMethodDetails != nil && !stripeCardFailurePaymentMethodType(charge.PaymentMethodDetails.Type) {
 			// a bank debit or transfer is not a card check
 			return nil
 		}
@@ -458,7 +473,7 @@ func (self *stripeCardFailureRecorder) readFailure(ctx context.Context, event *S
 		}
 		code, declineCode := "", ""
 		if setupError := setupIntent.LastSetupError; setupError != nil {
-			if setupError.PaymentMethod != nil && setupError.PaymentMethod.Type != "" && setupError.PaymentMethod.Type != "card" {
+			if setupError.PaymentMethod != nil && !stripeCardFailurePaymentMethodType(setupError.PaymentMethod.Type) {
 				return nil
 			}
 			code, declineCode = setupError.Code, setupError.DeclineCode
