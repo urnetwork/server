@@ -133,6 +133,10 @@ func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepa
 		_, terminalReplay, returnErr = applyContractPartyCloseReportInTx(ctx, tx, contractId, clientId, party, usedTransferByteCount, checkpoint, nil)
 		server.Raise(returnErr)
 	})
+	if returnErr != nil {
+		// deleted at its close: already settled, and nothing is left to settle
+		return returnErr
+	}
 	if terminalReplay {
 		return nil
 	}
