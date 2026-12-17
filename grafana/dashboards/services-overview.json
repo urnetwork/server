@@ -201,8 +201,8 @@
         {
             "id": 19,
             "type": "stat",
-            "title": "services-edge CPU: 4 edges and busiest",
-            "description": "Busy share (neither idle nor I/O wait, summed over the CPUs before dividing) over five minutes of the hosts that run connect, the services edges that also run api and taskworker: the four together, orange from 80%, and the busiest edge, orange from 85%. WARN (SIGNALS.md section 26) when the four together stay above 80% for 10 minutes, or one edge above 85% for 30 minutes; a placement hot spot can hold one edge high for hours without a fault, hence the longer hold. On 2026-10-26 the four together held 82% through the night, and their CPU-starved clients held PgBouncer server connections idle in transaction. Detail: the postgres dashboard's backlog row. Fleet-wide in the selected env; the service, block and host pickers do not apply.",
+            "title": "services-edge CPU: all edges and busiest",
+            "description": "Busy share (neither idle nor I/O wait, summed over the CPUs before dividing) over five minutes of the hosts that run connect, the services edges that also run api and taskworker: all of them together, orange from 80%, and the busiest edge, orange from 85%. The edges are the hosts connect reports from, however many: an edge added to the placement, such as edge-7, counts as soon as its connect reports, while the SIGNALS.md section 26.2 probe names its edges. WARN (SIGNALS.md section 26) when the edges together stay above 80% for 10 minutes, or one edge above 85% for 30 minutes; a placement hot spot can hold one edge high for hours without a fault, hence the longer hold. On 2026-10-26 the services edges, four then, held 82% together through the night, and their CPU-starved clients held PgBouncer server connections idle in transaction. Detail: the postgres dashboard's backlog row. Fleet-wide in the selected env; the service, block and host pickers do not apply.",
             "gridPos": {
                 "h": 4,
                 "w": 6,
@@ -282,7 +282,7 @@
                 {
                     "refId": "A",
                     "expr": "1 - sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",mode=~\"idle|iowait\"}[5m])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"})) / sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\"}[5m])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"}))",
-                    "legendFormat": "4 edges"
+                    "legendFormat": "all edges"
                 },
                 {
                     "refId": "B",
