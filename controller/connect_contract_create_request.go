@@ -137,6 +137,11 @@ type ContractCreateRequestSettings struct {
 	// fails every call: every request creates without the record.
 	RedisTimeout time.Duration
 
+	// The Redis record's wire sizes in bytes. Only a new layout version
+	// changes these. Keep them private so a caller setting timeouts cannot
+	// change what the other readers of this key accept.
+	recordFormat contractCreateRecordFormat
+
 	// Runs once when a repeat finds its id held by another request, before it
 	// waits. Nil in production.
 	pendingForTest func()
@@ -146,8 +151,20 @@ type ContractCreateRequestSettings struct {
 	afterClaimForTest func(previous []byte, claimed bool, err error) ([]byte, bool, error)
 }
 
+// The shared prefix and the variable parts of the two record versions.
+type contractCreateRecordFormat struct {
+	headerByteCount  int
+	claimByteCount   int
+	createdByteCount int
+	sealsByteCount   int
+}
+
 // A new instance on every call.
 func DefaultContractCreateRequestSettings() *ContractCreateRequestSettings {
+	// Both versions begin with the version, state and fingerprint. A claim
+	// adds its token. A creation adds its facts, followed in version 2 by
+	// two optional ids, the class and a window delegation presence byte.
+	headerByteCount := 2 + 16
 	return &ContractCreateRequestSettings{
 		RecordTimeout:          1 * time.Minute,
 		ClaimTimeout:           20 * time.Second,
@@ -156,6 +173,12 @@ func DefaultContractCreateRequestSettings() *ContractCreateRequestSettings {
 		PendingPollInterval:    10 * time.Millisecond,
 		PendingPollMaxInterval: 200 * time.Millisecond,
 		RedisTimeout:           1 * time.Second,
+		recordFormat: contractCreateRecordFormat{
+			headerByteCount:  headerByteCount,
+			claimByteCount:   headerByteCount + 16,
+			createdByteCount: headerByteCount + 16 + 8 + 4 + 8 + 8 + 1 + 16,
+			sealsByteCount:   1 + 16 + 1 + 16 + 4 + 1,
+		},
 	}
 }
 
@@ -169,6 +192,12 @@ func withContractCreateRequestSettings(ctx context.Context, settings *ContractCr
 // The settings under ctx, else the defaults.
 func contractCreateRequestSettingsFromContext(ctx context.Context) *ContractCreateRequestSettings {
 	if settings, ok := ctx.Value(contractCreateRequestSettingsKey{}).(*ContractCreateRequestSettings); ok && settings != nil {
+		// A caller that supplied only timeouts still uses the same format.
+		if settings.recordFormat == (contractCreateRecordFormat{}) {
+			resolved := *settings
+			resolved.recordFormat = DefaultContractCreateRequestSettings().recordFormat
+			return &resolved
+		}
 		return settings
 	}
 	return DefaultContractCreateRequestSettings()
@@ -223,27 +252,14 @@ type contractCreated struct {
 const contractCreateRecordVersion = 1
 
 // The layout of a created contract's record that also holds its seals
-// (contractCreated.seals), the version 1 facts followed by
-// contractCreateRecordSealsLength bytes. A creation with no seals writes
-// version 1 instead.
+// (contractCreated.seals) after the version 1 facts. A creation with no
+// seals writes version 1 instead.
 const contractCreateRecordSealedVersion = 2
 
 const (
 	contractCreateRecordClaimed = 1
 	contractCreateRecordCreated = 2
 )
-
-// The fixed layout of a record value: version, state, fingerprint, then the
-// holder's claim token, or the created contract's facts.
-const contractCreateRecordHeaderLength = 2 + 16
-const contractCreateRecordClaimedLength = contractCreateRecordHeaderLength + 16
-const contractCreateRecordCreatedLength = contractCreateRecordHeaderLength + 16 + 8 + 4 + 8 + 8 + 1 + 16
-
-// The seals of a version 2 record: the source subject and the source network,
-// each a presence byte and an id, the contract class, and whether the window
-// delegation was sealed.
-const contractCreateRecordSealsLength = 1 + 16 + 1 + 16 + 4 + 1
-const contractCreateRecordSealedCreatedLength = contractCreateRecordCreatedLength + contractCreateRecordSealsLength
 
 // Whether the seals seal nothing.
 func (self contractSeals) empty() bool {
@@ -344,7 +360,7 @@ func beginContractCreateRecord(
 		return [16]byte(sum[:16])
 	}()
 	// the claim, with a token of this request's own for the compare-and-set
-	claimValue := make([]byte, 0, contractCreateRecordClaimedLength)
+	claimValue := make([]byte, 0, settings.recordFormat.claimByteCount)
 	claimValue = append(claimValue, contractCreateRecordVersion, contractCreateRecordClaimed)
 	claimValue = append(claimValue, fingerprint[:]...)
 	claimValue = append(claimValue, server.NewId().Bytes()...)
@@ -352,19 +368,19 @@ func beginContractCreateRecord(
 	// Reads a record value: its state and fingerprint, and the created
 	// contract when it holds one.
 	parse := func(value []byte) (state byte, recordFingerprint [16]byte, recordCreated contractCreated, err error) {
-		if len(value) < contractCreateRecordHeaderLength || (value[0] != contractCreateRecordVersion && value[0] != contractCreateRecordSealedVersion) {
+		if len(value) < settings.recordFormat.headerByteCount || (value[0] != contractCreateRecordVersion && value[0] != contractCreateRecordSealedVersion) {
 			err = errors.New("contract create request record has an unknown format")
 			return
 		}
-		createdLength := contractCreateRecordCreatedLength
+		createdLength := settings.recordFormat.createdByteCount
 		if value[0] == contractCreateRecordSealedVersion {
-			createdLength = contractCreateRecordSealedCreatedLength
+			createdLength += settings.recordFormat.sealsByteCount
 		}
 		state = value[1]
-		copy(recordFingerprint[:], value[2:contractCreateRecordHeaderLength])
+		copy(recordFingerprint[:], value[2:settings.recordFormat.headerByteCount])
 		switch state {
 		case contractCreateRecordClaimed:
-			if len(value) != contractCreateRecordClaimedLength {
+			if len(value) != settings.recordFormat.claimByteCount {
 				err = errors.New("contract create request claim is malformed")
 			}
 		case contractCreateRecordCreated:
@@ -372,7 +388,7 @@ func beginContractCreateRecord(
 				err = errors.New("contract create request record is malformed")
 				return
 			}
-			facts := value[contractCreateRecordHeaderLength:]
+			facts := value[settings.recordFormat.headerByteCount:]
 			recordCreated.contractId = server.Id(facts[0:16])
 			recordCreated.transferByteCount = model.ByteCount(binary.BigEndian.Uint64(facts[16:24]))
 			// facts[24:28] held the contract's priority: zero since contracts
@@ -384,7 +400,7 @@ func beginContractCreateRecord(
 				recordCreated.streamId = &streamId
 			}
 			if value[0] == contractCreateRecordSealedVersion {
-				recordCreated.seals = parseContractCreateRecordSeals(facts[61:], createContract)
+				recordCreated.seals = parseContractCreateRecordSeals(value[settings.recordFormat.createdByteCount:], createContract)
 			}
 		default:
 			err = errors.New("contract create request record has an unknown state")
@@ -497,10 +513,10 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	claimValue := self.claimValue
 	self.claimValue = nil
 	version := byte(contractCreateRecordVersion)
-	length := contractCreateRecordCreatedLength
+	length := self.settings.recordFormat.createdByteCount
 	if !created.seals.empty() {
 		version = contractCreateRecordSealedVersion
-		length = contractCreateRecordSealedCreatedLength
+		length += self.settings.recordFormat.sealsByteCount
 	}
 	value := make([]byte, 0, length)
 	value = append(value, version, contractCreateRecordCreated)
