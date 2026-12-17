@@ -822,6 +822,14 @@ func TestComputeTierRecordsTheNetworksPaidPeriod(t *testing.T) {
 			t.Fatal(err)
 		}
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateRetry)
+		// Replaying the earlier paid event does not recover an unpaid renewal.
+		if answer, _, err := controller.ComputeMonthlyGrant(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlyGrantRequest{
+			NetworkId: renewing.networkId, PaymentIntentId: "pi_t3_tier_1", Tier: sidecar.ComputeTierPro, EnclavePrice: computeT3TierEnclavePrice{},
+			SubscriptionId: subscriptionId, PeriodStart: start, PeriodEnd: end,
+		}); err != nil || answer.Credited {
+			t.Fatalf("replayed grant: %+v %v", answer, err)
+		}
+		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateRetry)
 		renewing.clock.Advance(30 * 24 * time.Hour)
 		grant("pi_t3_tier_2", end, end.Add(30*24*time.Hour))
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, end, end.Add(30*24*time.Hour), model.ComputeTierStateActive)
