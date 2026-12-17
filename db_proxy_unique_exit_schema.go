@@ -22,6 +22,24 @@ const proxyUniqueExitEgressKeyColumnsSql = `
         ADD COLUMN IF NOT EXISTS egress_key_stable_count integer NOT NULL DEFAULT 0
 `
 
+// The same probe's address keyed with the second secret a key cutover lists
+// (model/proxy_unique_exit_model.go, provider sweep Q5), NULL outside a
+// cutover. The allocator and the sweeper read a stored key of either secret
+// as that address. Nullable with no default, so no row is rewritten; the lock
+// timeout bounds the wait for the table's lock as above.
+const proxyUniqueExitEgressKeyAltColumnSql = `
+    SET LOCAL lock_timeout = '2s';
+    ALTER TABLE provider_egress_location
+        ADD COLUMN IF NOT EXISTS egress_key_alt bytea NULL
+`
+
+// The version of the column's migration in this binary, found by its body, so
+// the monitor's contract follows it to whatever position a merge gives it.
+// Zero when the binary lacks it.
+func ProxyUniqueExitEgressKeyAltMigrationVersion() int {
+	return sqlMigrationVersion(proxyUniqueExitEgressKeyAltColumnSql)
+}
+
 // One row per unique-exit proxy: what the customer asked for (the replace mode
 // and the location constraint as provider specs) and the state they see.
 const proxyUniqueExitTableSql = `
@@ -44,7 +62,8 @@ const proxyUniqueExitNetworkIndexSql = `
 
 // One row per exit a unique-exit proxy is pinned to. The assignment id is the
 // customer's opaque exit_id. Released rows are the audit trail for an abuse
-// report about an exit, kept for UniqueExitSettings.ReleasedRetention.
+// report about an exit, stripped of the exit's key and place by the sweep
+// after their release and kept for UniqueExitSettings.ReleasedRetention.
 const proxyExitAssignmentTableSql = `
     CREATE TABLE IF NOT EXISTS proxy_exit_assignment (
         assignment_id              uuid NOT NULL PRIMARY KEY,
@@ -143,6 +162,42 @@ var proxyExitAssignmentNetworkLiveIndexMigration = newRestartableOnlineSqlMigrat
 func ProxyExitAssignmentNetworkLiveIndexMigrationVersion() int {
 	for index, migration := range migrations {
 		if migration == proxyExitAssignmentNetworkLiveIndexMigration {
+			return index + 1
+		}
+	}
+	return 0
+}
+
+// A provider's held (replacing) assignments. A strict proxy's confirmed exit
+// that is down keeps its provider's slot for a day (owner decision,
+// 2026-12-13: "Reserve for 24 h"), so every count of a provider's slots
+// (model/proxy_unique_exit_model.go proxyExitSlotCountsSql) reads its held
+// exits as well as its live pins. The live provider index covers only pending
+// and active, and without this index the held half of the count would walk
+// every unreleased assignment of every provider, at each draw, insert, confirm
+// and reopen. The held exits are the parked and held proxies, a few per
+// provider.
+//
+// The build reads the table once, online, after a recovery drop of an
+// interrupted build or a look-alike. The running release never reads it, so
+// apply it before the deploy whose slot counts read it.
+var proxyExitAssignmentProviderHeldIndexMigration = newRestartableOnlineSqlMigration(
+	`DROP INDEX CONCURRENTLY IF EXISTS proxy_exit_assignment_provider_client_id_held`,
+	`CREATE INDEX CONCURRENTLY proxy_exit_assignment_provider_client_id_held
+		 ON proxy_exit_assignment (provider_client_id)
+		 WHERE state = 'replacing'`,
+	`DROP INDEX IF EXISTS proxy_exit_assignment_provider_client_id_held;
+		 CREATE INDEX proxy_exit_assignment_provider_client_id_held
+		 ON proxy_exit_assignment (provider_client_id)
+		 WHERE state = 'replacing'`,
+)
+
+// The version of the held provider index migration for the monitor's schema
+// contract: its position in the list, from 1, wherever a merge places it. Zero
+// when the list lacks it.
+func ProxyExitAssignmentProviderHeldIndexMigrationVersion() int {
+	for index, migration := range migrations {
+		if migration == proxyExitAssignmentProviderHeldIndexMigration {
 			return index + 1
 		}
 	}

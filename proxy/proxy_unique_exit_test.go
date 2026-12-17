@@ -137,11 +137,17 @@ func TestUniqueExitShareWithoutARateWritesAtOnce(t *testing.T) {
 }
 
 type testUniqueExitSource struct {
-	mutex     sync.Mutex
-	exit      *model.ProxyExitForDevice
-	confirms  [][]byte
-	failings  []string
-	confirmed []server.Id
+	mutex sync.Mutex
+	exit  *model.ProxyExitForDevice
+	// the exit a parked proxy's allocation moves it to, nil for none, and
+	// the allocations asked
+	allocated   *model.ProxyExitForDevice
+	allocations int
+	confirms    [][]byte
+	// every key of each confirm, the primary first
+	confirmKeys [][][]byte
+	failings    []string
+	confirmed   []server.Id
 	// what a confirm answers; empty answers match
 	outcome string
 }
@@ -156,10 +162,26 @@ func (self *testUniqueExitSource) GetProxyExitForDevice(ctx context.Context, pro
 	return &exit
 }
 
-func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string {
+func (self *testUniqueExitSource) AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	self.confirms = append(self.confirms, observedKey)
+	self.allocations += 1
+	if self.allocated != nil {
+		self.exit = self.allocated
+		self.allocated = nil
+	}
+	if self.exit == nil {
+		return nil
+	}
+	exit := *self.exit
+	return &exit
+}
+
+func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.confirms = append(self.confirms, observedKeys[0])
+	self.confirmKeys = append(self.confirmKeys, observedKeys)
 	self.confirmed = append(self.confirmed, assignmentId)
 	if self.outcome != "" {
 		return self.outcome
@@ -180,6 +202,8 @@ type testUniqueExitDevice struct {
 	locations []*sdk.ConnectLocation
 	echoIp    netip.Addr
 	echoErr   error
+	// called during each echo
+	echoHook func()
 }
 
 func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitForDevice) *testUniqueExitDevice {
@@ -196,6 +220,9 @@ func newTestUniqueExitDevice(initialProvider *server.Id, exit *model.ProxyExitFo
 			device.locations = append(device.locations, location)
 		},
 		echo: func(ctx context.Context) (netip.Addr, error) {
+			if device.echoHook != nil {
+				device.echoHook()
+			}
 			return device.echoIp, device.echoErr
 		},
 		share:             newUniqueExitShare(device.clock.Now),
@@ -290,6 +317,57 @@ func TestUniqueExitDeviceReportsAnUnreachableExit(t *testing.T) {
 	device.clock.Advance(device.loop.settings.ConfirmInterval)
 	device.loop.step(ctx)
 	connect.AssertEqual(t, len(device.source.confirms), 1)
+}
+
+// A parked proxy, idle when its exit failed, gets its new exit when its device
+// asks for one: the device created pinned to the parked exit asks for the
+// allocation at its first step, repins to the new provider and confirms it
+// there. An exit held for another reason (a cap, no supply, manual) asks for
+// nothing: the sweep moves it.
+func TestUniqueExitDeviceAsksForAParkedProxysNewExit(t *testing.T) {
+	defer model.Testing_SetUniqueExitKeySecret(bytes.Repeat([]byte{9}, 32))()
+	parkedProvider := server.NewId()
+	device := newTestUniqueExitDevice(&parkedProvider, &model.ProxyExitForDevice{
+		AssignmentId:     server.NewId(),
+		ProviderClientId: parkedProvider,
+		State:            "replacing",
+		FailingReason:    model.ProxyExitReasonOffline,
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+		Parked:           true,
+	})
+	next := server.NewId()
+	nextAssignment := server.NewId()
+	device.source.allocated = &model.ProxyExitForDevice{
+		AssignmentId:     nextAssignment,
+		ProviderClientId: next,
+		State:            "pending",
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+	}
+	ctx := context.Background()
+
+	device.loop.step(ctx)
+	connect.AssertEqual(t, device.source.allocations, 1)
+	connect.AssertEqual(t, len(device.locations), 1)
+	connect.AssertEqual(t, server.RequireIdFromBytes(device.locations[0].ConnectLocationId.ClientId.Bytes()), next)
+	connect.AssertEqual(t, device.source.confirmed, []server.Id{nextAssignment})
+
+	// the new exit is not parked: no allocation is asked again
+	device.clock.Advance(device.loop.settings.AssignmentPollInterval)
+	device.loop.step(ctx)
+	connect.AssertEqual(t, device.source.allocations, 1)
+
+	held := server.NewId()
+	heldDevice := newTestUniqueExitDevice(&held, &model.ProxyExitForDevice{
+		AssignmentId:     server.NewId(),
+		ProviderClientId: held,
+		State:            "replacing",
+		FailingReason:    model.ProxyExitReasonOffline,
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+	})
+	heldDevice.loop.step(ctx)
+	connect.AssertEqual(t, heldDevice.source.allocations, 0)
+	connect.AssertEqual(t, len(heldDevice.locations), 0)
+	connect.AssertEqual(t, len(heldDevice.source.confirms), 0)
 }
 
 // WireGuard packets over the share are dropped, counted, and the device's

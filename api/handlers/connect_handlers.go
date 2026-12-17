@@ -3,6 +3,8 @@ package handlers
 import (
 	"net/http"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
@@ -17,7 +19,9 @@ import (
 // the client state query (controller/connect_control_limit.go). A request
 // whose every frame repeats a route already refused for the credential's own
 // client is answered from that refusal, also before the query
-// (controller/connect_control_refusal_replay.go); every other request
+// (controller/connect_control_refusal_replay.go), a route refused for its
+// payer's balance only when a proof of the payer's grants made then refuses it
+// again (controller/connect_control_balance_refusal.go); every other request
 // authenticates as before.
 func ConnectControl(w http.ResponseWriter, r *http.Request) {
 	r, finish := router.ObserveConnectControl(r)
@@ -82,8 +86,15 @@ func GetClientKeyHistory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid client id.", http.StatusBadRequest)
 		return
 	}
+	// a client with post quantum on asks for the attestation of the head
+	// (connect PLATFORM-AUTH.md §11)
+	postQuantum, held := connect.ParsePlatformSignatureRequest(r.URL.Query())
 	args := &controller.GetClientKeyHistoryArgs{
-		ClientId: clientId,
+		ClientId:                    clientId,
+		PostQuantum:                 postQuantum,
+		HeldCertificateHashPrefixes: held,
+		// a client that reads registration v2 says so (registration=v2)
+		RegistrationV2: r.URL.Query().Get(controller.ClientKeyHistoryRegistrationParameter) == controller.ClientKeyHistoryRegistrationV2,
 	}
 	impl := func(clientSession *session.ClientSession) (*controller.GetClientKeyHistoryResult, error) {
 		return controller.GetClientKeyHistory(args, clientSession)

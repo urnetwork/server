@@ -20,7 +20,7 @@ func TestMigrationsSignalNetEscrowRevisionLifetime(t *testing.T) {
 			if strings.Contains(query, "FROM migration_catalog") {
 				return syntheticMigrationCatalogRows(version), nil
 			}
-			if !strings.Contains(query, netEscrowRevisionArtifactQuery) {
+			if !strings.Contains(query, netEscrowRevisionArtifactQuery()) {
 				t.Fatal("migration admission omitted net escrow fencing")
 			}
 			return []Row{row}, nil
@@ -52,7 +52,7 @@ func TestMigrationsSignalNetEscrowRevisionActualSchema(t *testing.T) {
 			assertAdmitted := func(want bool) {
 				t.Helper()
 				var admitted bool
-				server.Raise(conn.QueryRow(ctx, `SELECT `+netEscrowRevisionArtifactQuery).Scan(&admitted))
+				server.Raise(conn.QueryRow(ctx, `SELECT `+netEscrowRevisionArtifactQuery()).Scan(&admitted))
 				if admitted != want {
 					t.Fatalf("net escrow fence admitted=%t, want %t", admitted, want)
 				}

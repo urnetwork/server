@@ -57,12 +57,22 @@ type CtfEgress struct {
 // keyed /29 or /48, so the duplicate rule, not the bijection, picks one of the
 // providers sharing an address. The reads are pipelined 512 providers at a
 // time.
+//
+// From the per-epoch keys on (verify_egress_epoch_key_model.go) a unit and the
+// family of a pin are read from the epoch window's own index, under its key,
+// as every pin of the epoch is; a window whose key is gone gives no unpinned
+// unit. The keyed addresses, which the census compares between providers
+// only, are read where attribution reads now (verifyEgressSpaces), so every
+// provider's are under one key.
 func GetCtfProviderEgress(ctx context.Context, clientIds []server.Id, settings *VerifySettings, epoch uint64, pin bool) map[server.Id]*CtfEgress {
 	egresses := map[server.Id]*CtfEgress{}
 	if len(clientIds) == 0 {
 		return egresses
 	}
-	pins := getVerifyHeadPrefixPins(ctx, clientIds, settings, CtfVerifyHeadWindow(epoch), pin)
+	window := CtfVerifyHeadWindow(epoch)
+	pins := getVerifyHeadPrefixPins(ctx, clientIds, settings, window, pin)
+	windowSettings, windowKeyed := VerifyEgressSettingsForWindow(ctx, settings, window, pin)
+	readSpace := verifyEgressSpacesNow(ctx, settings).read
 	nowMs := uint64(server.NowUtc().UnixMilli())
 	server.Redis(ctx, func(r server.RedisClient) {
 		for start := 0; start < len(clientIds); start += 512 {
@@ -86,14 +96,17 @@ func GetCtfProviderEgress(ctx context.Context, clientIds []server.Id, settings *
 					live, _ := splitVerifyEgressFields(fields, nowMs)
 					versions = append(versions, live)
 				}
-				live := newVerifyLiveEgress(versions[0], versions[1])
-				egress := ctfEgressOfLive(live)
+				egress := ctfEgressOfLive(newVerifyLiveEgress(verifySpaceEgressFields(readSpace, versions), versions[1]))
+				windowLive := verifyLiveEgress{byFamily: map[int][]verifyLiveEgressAddress{}}
+				if windowKeyed {
+					windowLive = newVerifyLiveEgress(verifySpaceEgressFields(windowSettings, versions), versions[1])
+				}
 				if pinned, ok := pins[clientId]; ok {
 					unit := pinned
 					egress.Unit = &unit
-					egress.UnitFamily = ctfPinFamily(live, pinned)
+					egress.UnitFamily = ctfPinFamily(windowLive, pinned)
 					egress.Pinned = true
-				} else if unit, family, ok := ctfLiveUnit(live); ok {
+				} else if unit, family, ok := ctfLiveUnit(windowLive); ok {
 					egress.Unit = &unit
 					egress.UnitFamily = family
 				}

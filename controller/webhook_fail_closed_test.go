@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	stripewebhook "github.com/stripe/stripe-go/v82/webhook"
+	stripewebhook "github.com/stripe/stripe-go/v85/webhook"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"

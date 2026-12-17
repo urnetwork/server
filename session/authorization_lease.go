@@ -12,7 +12,11 @@
 // revocation_check.go). A transport admitted that way starts unverified: its
 // lease rechecks on the unavailable backoff, not a minute later, and a recheck
 // Redis does not answer holds the lease, as any unanswered recheck does,
-// rather than renewing it.
+// rather than renewing it. Once the credential's revocation checks have gone
+// unanswered for RevocationUncheckedCap, a recheck answers
+// ErrRevocationCheckStale, which closes the transport with
+// AuthorizationUnavailableCloseCode (revocation_unchecked_cap.go); an
+// unanswered recheck for any other reason still holds it.
 package session
 
 import (
@@ -53,8 +57,9 @@ func authorizationRetryJitter(credential *ByJwt) float64 {
 	return float64(id[len(id)-1]) / 256
 }
 
-// Retained in the close vocabulary. A lease no longer closes with it: an
-// unavailable store keeps admitted transports.
+// An unavailable store keeps admitted transports. A lease closes with this
+// only when its credential's revocation checks have gone unanswered for
+// RevocationUncheckedCap (revocation_unchecked_cap.go).
 const AuthorizationUnavailableCloseCode = 4002
 const AuthorizationRevokedCloseCode = 4003
 const AuthorizationExpiredCloseCode = 4004
@@ -384,6 +389,13 @@ func (self *AuthorizationLease) runChecks() {
 			err = errAuthorizationRecheckUnchecked
 		}
 		if err != nil {
+			if errors.Is(err, ErrRevocationCheckStale) {
+				// the credential's revocation checks have gone unanswered for
+				// the cap: the transport closes, and its client reconnects
+				noteAuthorizationUnanswered(self.credential, start.Sub(verified), err)
+				self.closeWithCause(AuthorizationUnavailableCloseCode)
+				return
+			}
 			if !authorizationRejectionDefinitive(err) {
 				noteAuthorizationUnanswered(self.credential, start.Sub(verified), err)
 				self.stateLock.Lock()

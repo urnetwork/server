@@ -44,17 +44,17 @@ type monitorYaml struct {
 	LbAltStatus yaml.Node `yaml:"lbalt_status"`
 	// observer_overlay: the operator's observer route contract (SIGNALS.md §1.7)
 	ObserverOverlay ObserverOverlaySettings `yaml:"observer_overlay"`
-	// dns_canary: §12.6's dns canary at this monitor (SIGNALS.md §33.1)
+	// dns_canary: §12.6's dns canary at this monitor (SIGNALS.md §34.1)
 	DnsCanary *dnsCanaryYaml `yaml:"dns_canary"`
-	// file_clusters: §19.6's file clusters and §11.13's write budget at this monitor (SIGNALS.md §29.1-§29.5)
+	// file_clusters: §19.6's file clusters and §11.13's write budget at this monitor (SIGNALS.md §30.1-§30.5)
 	FileClusters *fileClustersMonitorYaml `yaml:"file_clusters"`
-	// sidecar_dump: D-OPS-18's nightly dump of the sidecar tables (SIGNALS.md §29.6)
+	// sidecar_dump: D-OPS-18's nightly dump of the sidecar tables (SIGNALS.md §30.6)
 	SidecarDump *sidecarDumpMonitorYaml `yaml:"sidecar_dump"`
-	// sidecar_services: the sidecar services whose §19.8 SLOs and failures this monitor reads (SIGNALS.md §30)
+	// sidecar_services: the sidecar services whose §19.8 SLOs and failures this monitor reads (SIGNALS.md §31)
 	SidecarServices *sidecarServicesMonitorYaml `yaml:"sidecar_services"`
-	// lb_split_probe: the lb interfaces running §13.4's SNI split, which this monitor probes (SIGNALS.md §31.1)
+	// lb_split_probe: the lb interfaces running §13.4's SNI split, which this monitor probes (SIGNALS.md §32.1)
 	LbSplitProbe *lbSplitProbeYaml `yaml:"lb_split_probe"`
-	// compute: DESIGN-COMPUTE §14.7's signal families this monitor reads (SIGNALS.md §32)
+	// compute: DESIGN-COMPUTE §14.7's signal families this monitor reads (SIGNALS.md §33)
 	Compute *computeMonitorYaml `yaml:"compute"`
 	Hosts   []struct {
 		Name               string    `yaml:"name"`
@@ -357,9 +357,9 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 		VerificationEnabled:       stConfiguration.configuredEnabled,
 		STConfigStatus:            stConfiguration.status,
 		STDeploymentKey:           stConfiguration.deploymentKey,
-		SubnetCorrectness:         subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity),
+		SubnetCorrectness:         subnetCorrectnessSettingsWithEvidenceSecret(subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity), loadSubnetEvidenceSecret),
 		SubnetArtifacts:           subnetArtifactSettingsFromNode(y.SubnetArtifacts),
-		SubnetReplay:              subnetReplaySettingsFromNode(y.SubnetReplay),
+		SubnetReplay:              subnetReplaySettingsWithEvidenceSecret(subnetReplaySettingsFromNode(y.SubnetReplay), loadSubnetEvidenceSecret),
 		SubnetDeployment:          loadSubnetReplayPin(),
 		ContractDegradationConfig: loadContractDegradationConfig(),
 		SSHUser:                   y.Ssh.User,
@@ -934,6 +934,13 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			fields: []credentialFieldSpec{field("client_ip_hash_pepper", "client_ip_hash_pepper")},
 		},
 		{
+			// without it every keyed request runs unrecorded on a Redis route
+			// and is refused 503 on a Postgres (money) route
+			// (router/idempotency.go loadIdempotencyPepper)
+			key: "http-idempotency", resource: "idempotency.yml", purpose: "HTTP idempotency record and provider key derivation", required: required,
+			fields: []credentialFieldSpec{field("idempotency_pepper", "idempotency_pepper")},
+		},
+		{
 			key: "wireguard-handoff", resource: "wireguard.yml", purpose: "WireGuard peer handoff encryption", required: required,
 			fields: []credentialFieldSpec{field("handoff_encryption_key", "handoff_encryption_key")},
 		},
@@ -973,7 +980,7 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			},
 		},
 		{
-			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion", required: required,
+			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion, and the monitor's reads of the verification evidence", required: required,
 			fields: []credentialFieldSpec{field("ingest_secret", "ingest_secret")},
 		},
 		{
@@ -1656,7 +1663,7 @@ func yamlString(v any) string {
 	return ""
 }
 
-// monitor.yml's dns_canary block (SIGNALS.md §33.1): which copy this is and where the dns API block and
+// monitor.yml's dns_canary block (SIGNALS.md §34.1): which copy this is and where the dns API block and
 // its bearer are. dns.yml gives the roots, the NS glue, the anchors and which roots' DS is published
 // (ds_published, DNS-M7-04), so both copies read the one file the anchors the DS names are in.
 type dnsCanaryYaml struct {
@@ -1735,13 +1742,13 @@ func dnsCanaryNsAddresses(dnsSettings *dnsservice.DnsSettings) map[string][]neti
 	return addresses
 }
 
-// monitor.yml's file_clusters block (SIGNALS.md §29.1-§29.5). The clusters come from vault's
+// monitor.yml's file_clusters block (SIGNALS.md §30.1-§30.5). The clusters come from vault's
 // file-clusters-monitor.yml, whose MinIO user holds admin reads alone (OPS-M2-04).
 type fileClustersMonitorYaml struct {
 	Enabled bool `yaml:"enabled"`
 }
 
-// monitor.yml's sidecar_dump block (SIGNALS.md §29.6).
+// monitor.yml's sidecar_dump block (SIGNALS.md §30.6).
 type sidecarDumpMonitorYaml struct {
 	Enabled bool `yaml:"enabled"`
 }
@@ -1778,7 +1785,7 @@ func loadSidecarStorageSettings(fileClusters *fileClustersMonitorYaml, sidecarDu
 	return settings
 }
 
-// monitor.yml's sidecar_services block (SIGNALS.md §30): each service whose §19.8 SLO row and failure warn
+// monitor.yml's sidecar_services block (SIGNALS.md §31): each service whose §19.8 SLO row and failure warn
 // this monitor reads, named as slo_table.go names it, joining as the service does.
 type sidecarServicesMonitorYaml struct {
 	Services []string `yaml:"services"`
@@ -1786,7 +1793,7 @@ type sidecarServicesMonitorYaml struct {
 	WarmTls *SloWarmTlsSettings `yaml:"warm_tls"`
 }
 
-// §30's settings from the block: nil without one, so its signals report themselves configured off; with a
+// §31's settings from the block: nil without one, so its signals report themselves configured off; with a
 // service that has no SLO row, or one listed twice, its error, so they report themselves blind.
 func loadSidecarSloSettings(block *sidecarServicesMonitorYaml) *SidecarSloSettings {
 	if block == nil {
@@ -1817,7 +1824,7 @@ func loadSidecarSloSettings(block *sidecarServicesMonitorYaml) *SidecarSloSettin
 	return settings
 }
 
-// monitor.yml's lb_split_probe block (SIGNALS.md §31.1). Interfaces flip to the split one lb deploy at a
+// monitor.yml's lb_split_probe block (SIGNALS.md §32.1). Interfaces flip to the split one lb deploy at a
 // time during W1's rollout, so the block names those that run it until every one does.
 type lbSplitProbeYaml struct {
 	// The interfaces running the split, each as <host>-<interface>, the host without the domain, as

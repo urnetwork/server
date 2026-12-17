@@ -82,8 +82,18 @@ var subscriptionMetricsChurnedAccountsDesc = prometheus.NewDesc(
 
 var subscriptionMetricsReconciliationEventsDesc = prometheus.NewDesc(
 	"urnetwork_subscription_reconciliation_events",
-	"Durable non-dry-run payment lifecycle audit events inside the rolling window, by bounded store and action.",
+	"Durable non-dry-run payment audit events inside the rolling window, by bounded store and action. "+
+		"The lifecycle actions (credited, ended, entitlement_repaired, refunded, disputed, revoked) count rows, per tracked store. "+
+		"The alarm actions are per tracked store plus x402 and gift: credit_unfulfillable counts the paid store objects (an invoice, an App Store transaction, a Play purchase, an x402 settlement, a gift checkout) no live network could be credited for, each once however many times it was recorded, while the store's ledger still has no credit for it, and the x402 settlements the chain never showed within the reconciler's max age after the facilitator answered settlement_pending (reason settlement_unconfirmed), recorded once for support; error counts rows, one per failed store object or failed leg.",
 	[]string{"store", "action", "window"},
+	nil,
+)
+
+var subscriptionMetricsReconciliationErrorRunsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_reconciliation_error_runs",
+	"Distinct payment reconciliation runs that recorded at least one non-dry-run error for the store inside the rolling window (a webhook's error is a run of its own), per tracked store plus x402 and gift. "+
+		"One run can record an error for every store object it failed on (urnetwork_subscription_reconciliation_events{action=\"error\"} counts those rows); this counts the run once, so a leg that fails on most runs is told apart from one bad run. The runs are about 65 minutes apart.",
+	[]string{"store", "window"},
 	nil,
 )
 
@@ -110,7 +120,7 @@ var subscriptionMetricsDataPackBytesDesc = prometheus.NewDesc(
 
 var subscriptionMetricsUncreditedPaymentsDesc = prometheus.NewDesc(
 	"urnetwork_subscription_payments_uncredited",
-	"Payments received at least the snapshot's minimum age ago (30 minutes by default) that no credit consumed, per rail: a USDC payment into a Solana receiver that bought nothing (usdc_solana), a crypto rail receipt not credited (seen, confirmed or held for review), a Pay with Gamma charge spent but not credited (gamma).",
+	"Payments received at least the snapshot's minimum age ago (30 minutes by default) that no credit consumed, per rail: a USDC payment into a Solana receiver that bought nothing (usdc_solana), a crypto rail receipt not credited (seen, confirmed or held for review), a Pay with Gamma charge spent but not credited (gamma), an x402 settlement whose grant failed (settled_not_granted) or that the facilitator broadcast and could not confirm (settlement_pending) that the payment reconciler has not granted, failed on chain or recorded for support yet (x402). A pending x402 settlement may not have moved the money.",
 	[]string{"rail"},
 	nil,
 )
@@ -190,6 +200,20 @@ var subscriptionMetricsRevenueRefreshFailuresDesc = prometheus.NewDesc(
 	nil,
 )
 
+var subscriptionMetricsFamilyGrantAccountsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_family_grant_accounts",
+	"Networks holding Pro now through an App Store Family Sharing grant: a family member's copy of the organizer's subscription, bound to the network whose signed-in app reported it. A grant is not a sale: it records no revenue, and no subscription, trial, churn or revenue series counts it.",
+	nil,
+	nil,
+)
+
+var subscriptionMetricsFamilyGrantsDesc = prometheus.NewDesc(
+	"urnetwork_subscription_family_grants",
+	"App Store Family Sharing grants that started inside the rolling window, one per family member's transaction (the copy's first period and each renewal of the organizer's subscription). Not sales.",
+	[]string{"window"},
+	nil,
+)
+
 var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsActiveAccountsDesc,
 	subscriptionMetricsInGraceAccountsDesc,
@@ -200,6 +224,7 @@ var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsEngagedAccountsDesc,
 	subscriptionMetricsChurnedAccountsDesc,
 	subscriptionMetricsReconciliationEventsDesc,
+	subscriptionMetricsReconciliationErrorRunsDesc,
 	subscriptionMetricsReconciliationSourceTimestampDesc,
 	subscriptionMetricsDataPackFulfillmentsDesc,
 	subscriptionMetricsDataPackBytesDesc,
@@ -213,6 +238,8 @@ var subscriptionMetricsDescs = []*prometheus.Desc{
 	subscriptionMetricsTrialConversionRateDesc,
 	subscriptionMetricsTrialConversionTrialsDesc,
 	subscriptionMetricsRevenueRefreshFailuresDesc,
+	subscriptionMetricsFamilyGrantAccountsDesc,
+	subscriptionMetricsFamilyGrantsDesc,
 }
 
 // One immutable sample slice makes every Prometheus collection a coherent
@@ -413,6 +440,46 @@ func (self *subscriptionMetricsCollector) set(snapshot *model.SubscriptionMetric
 			"all",
 		))
 	}
+	// the alarm actions and the error runs, every alarm store and window,
+	// zero included
+	for _, store := range model.SubscriptionMetricsReconciliationAlarmStores() {
+		for _, window := range model.SubscriptionMetricsWindows() {
+			for _, action := range model.SubscriptionMetricsReconciliationAlarmActions() {
+				key := model.SubscriptionMetricsStoreActionWindow{Store: store, Action: action, Window: window}
+				metrics = append(metrics, prometheus.MustNewConstMetric(
+					subscriptionMetricsReconciliationEventsDesc,
+					prometheus.GaugeValue,
+					float64(snapshot.ReconciliationEvents[key]),
+					store,
+					action,
+					window,
+				))
+			}
+			metrics = append(metrics, prometheus.MustNewConstMetric(
+				subscriptionMetricsReconciliationErrorRunsDesc,
+				prometheus.GaugeValue,
+				float64(snapshot.ReconciliationErrorRuns[model.SubscriptionMetricsStoreWindow{Store: store, Window: window}]),
+				store,
+				window,
+			))
+		}
+	}
+
+	// the Family Sharing grants, apart from the sales above, every window,
+	// zero included
+	metrics = append(metrics, prometheus.MustNewConstMetric(
+		subscriptionMetricsFamilyGrantAccountsDesc,
+		prometheus.GaugeValue,
+		float64(snapshot.FamilyGrantAccounts),
+	))
+	for _, window := range model.SubscriptionMetricsWindows() {
+		metrics = append(metrics, prometheus.MustNewConstMetric(
+			subscriptionMetricsFamilyGrantsDesc,
+			prometheus.GaugeValue,
+			float64(snapshot.FamilyGrantsStarted[window]),
+			window,
+		))
+	}
 
 	dataPackSources := []string{
 		model.SubscriptionMetricsDataPackBalanceCode,
@@ -576,6 +643,9 @@ func SubscriptionMetricsSync(
 	snapshot := model.LoadSubscriptionMetricsSnapshotWithSettings(clientSession.Ctx, startedAt, subscriptionMetricsSettings())
 	completedAt := server.NowUtc()
 	subscriptionMetrics.set(snapshot, completedAt)
+	// the campaigns dashboard, after the subscription snapshot is published:
+	// its failure is counted and never fails this task
+	refreshCampaignMetrics(clientSession.Ctx)
 	return &SubscriptionMetricsSyncResult{
 		DurationSeconds:  completedAt.Sub(startedAt).Seconds(),
 		SnapshotUnixTime: completedAt.Unix(),

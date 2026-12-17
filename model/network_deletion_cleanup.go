@@ -17,6 +17,17 @@
 //     log upload records, the email campaigns' state, where the sign-up came
 //     from and the app analytics events, device associations, reset and
 //     verification codes;
+//   - at once, its Top 200 claim: its authorization, devices, generations,
+//     members, top-up and the relays final on chain; a relay still owed stays
+//     for the relay to settle (RemoveExpiredSnFleetAuto);
+//   - at once, its clients' capture the flag presence samples, and the link
+//     of its capture the flag awards to the account; its census members once
+//     a finalized root covers their epoch (removeDeletedNetworkRows,
+//     RemoveCoveredCtfCensusMembersOfDeletedNetworks);
+//   - at once, its extenders: each revoked with a signed revocation, its
+//     activation history, addresses, queued records and measurement probes
+//     deleted, and its directory row left as a key-only stub that no network
+//     can claim (network_extender_account_deletion.go);
 //   - its active clients are deactivated (deactivateLockedNetworkClientsInTx:
 //     the revocation records, the provide keys, and the connect, proxy and
 //     contract closes that follow);
@@ -105,6 +116,10 @@ type DeletedNetworkCleanupSettings struct {
 	// dry run): a count that runs longer is reported in TimedOutCounts and the
 	// counting goes on with the next table. Zero leaves the counts unbounded.
 	CountStatementTimeout time.Duration
+	// the counts CountDeletedNetworkData leaves out, by their labels
+	// (DeletedNetworkCountLabels; the dry run's --skip_counts): those that
+	// could read their table only whole, once for every network set
+	CountSkipTables map[string]bool
 	// how soon a run that stopped on its budget continues
 	ContinueInterval time.Duration
 	// how soon a network a live preservation hold covers is looked at again;
@@ -114,6 +129,16 @@ type DeletedNetworkCleanupSettings struct {
 	RetryInterval time.Duration
 	// bounds a stranded claim of the cleanup task; well over RunBudget
 	TaskMaxTime time.Duration
+	// signs the revocation of each of the network's extenders not yet revoked
+	// (network_extender_account_deletion.go). The run that must revoke one
+	// without it fails, and leaves the extender for a run that has it.
+	ExtenderRevocationSigner NetworkExtenderRevocationSigner
+	// records, in the transaction that stubs them, the network's extenders
+	// when a payout hold names the network (owner decision 56; controller
+	// st_ledger_v2_payout_hold.go), so the hold still finds their census rows
+	// once the stubs name no network. Nil records nothing. It panics to refuse
+	// the run when it cannot tell whether a hold names the network.
+	KeepHeldExtenders func(ctx context.Context, tx server.PgTx, networkId server.Id, extenderIds []server.Id)
 }
 
 func DefaultDeletedNetworkCleanupSettings() *DeletedNetworkCleanupSettings {
@@ -268,12 +293,31 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_onboarding_apple_offer_code", keyColumn: "network_id", keyColumns: []string{"code"}},
 	{table: "network_reengagement", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_reengagement_email", keyColumn: "network_id", keyColumns: []string{"message_id"}},
+	// the product-updates address of a network with no email login and its
+	// consent records (product_updates_email.go). The account deletion deletes
+	// them itself, with their Brevo contacts (controller
+	// RemoveNetworkAndContacts); this takes any a deletion left, such as a lag
+	// guest's expiry.
+	{table: "network_product_updates_email", keyColumn: "network_id", keyColumns: []string{"consent_id"}},
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the early access programs' waitlist and members (early_access_model.go);
 	// their run rows and pause switches name no network
 	{table: "network_early_access", keyColumn: "network_id", keyColumns: []string{"network_id", "program"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the Embed monthly data allowance (network_embed_grant_model.go); its
+	// balances go with the network's other balances
+	{table: "network_embed_grant", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// self-serve Embed (network_embed_request_model.go): the network's
+	// request with its decision and offer, and its acceptances of the terms
+	{table: "embed_request", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	{table: "embed_terms_acceptance", keyColumn: "network_id", keyColumns: []string{"acceptance_id"}},
+	{table: "embed_request_history", keyColumn: "network_id", keyColumns: []string{"history_id"}},
+	// the Pro (Founder) plan the network held (network_founder_model.go): no
+	// payment record, which the renewals keep
+	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the network's ban (network_ban_model.go), which goes with it
+	{table: "network_ban", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
@@ -300,6 +344,14 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "oauth_authorization_code", keyColumn: "network_id", keyColumns: []string{"code_hash"}},
 	{table: "oauth_consent", keyColumn: "network_id", keyColumns: []string{"user_id", "client_id"}},
 	{table: "oauth_refresh_token", keyColumn: "network_id", keyColumns: []string{"token_hash"}},
+	// small: the Top 200 claim's rows (sn_fleet_auto.go, owner 2026-12-12:
+	// deleted with the account); its relays go too, except those still owed to
+	// the chain (deletedNetworkSnFleetAutoRelaySql)
+	{table: "sn_fleet_auto_authorization", keyColumn: "network_id", keyColumns: []string{"deployment_key", "network_id"}},
+	{table: "sn_fleet_auto_device", keyColumn: "network_id", keyColumns: []string{"deployment_key", "network_id", "client_id"}},
+	{table: "sn_fleet_auto_member", keyColumn: "network_id", keyColumns: []string{"deployment_key", "network_id", "generation", "client_id"}},
+	{table: "sn_fleet_auto_generation", keyColumn: "network_id", keyColumns: []string{"deployment_key", "network_id", "generation"}},
+	{table: "sn_fleet_auto_top_up", keyColumn: "network_id", keyColumns: []string{"deployment_key", "network_id"}},
 }
 
 // The rows of a user that is gone.
@@ -349,150 +401,20 @@ var deletedClientTables = []string{
 	"provider_zero_carry",
 }
 
+// The tables keyed by an extender of the network, which the dry run counts;
+// the extender's own cleanup deletes them (network_extender_account_deletion.go).
+var deletedNetworkExtenderCountTables = []string{
+	"network_extender_activation",
+	"network_extender_address",
+	"network_extender_publish",
+	"network_extender_measurement_probe",
+}
+
 // A device's audit rows, those the deleted network wrote.
 var deletedDeviceTables = []*deletedNetworkTable{
 	{table: "audit_device_event", keyColumn: "device_id", keyColumns: []string{"event_time", "device_id", "event_id"}, matchNetwork: true},
 	{table: "audit_device_state", keyColumn: "device_id", keyColumns: []string{"device_id"}, matchNetwork: true},
 	{table: "audit_provider_state", keyColumn: "device_id", keyColumns: []string{"device_id"}, matchNetwork: true},
-}
-
-// The kinds of rows a deleted account keeps.
-const (
-	// payments, purchases, balances, payouts and the records that tie them
-	// to the account: kept for legal, tax and dispute reasons (owner decides
-	// any retention limit)
-	deletedNetworkKeepFinancial = "financial"
-	// contracts, close reports, signed keys, consents and bindings, the
-	// provider work journal and the epoch and SN25 records: kept as
-	// settlement evidence, each under its own retention
-	deletedNetworkKeepSettlement = "settlement evidence"
-	// rows another retention already ends, or aggregates and statistics
-	// that hold no more than an id
-	deletedNetworkKeepRetention = "own retention or aggregate"
-	// the prober's own system accounts, removed by the prober shard reap
-	deletedNetworkKeepSystem = "system account"
-	// the record that the account was deleted (deleted_network_model.go),
-	// which a store purchase's move to its owner's new account reads
-	deletedNetworkKeepDeletionRecord = "deletion record"
-)
-
-// Every table that names a network, user, client or device and keeps its rows
-// when the account is deleted, with why, the sidecar's beside them
-// (deletedNetworkKeptTableReasons). Every other such table is deleted
-// from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
-// checks the schema against both, so a new table must be classified.
-var deletedNetworkKeptTables = map[string]string{
-	"account_balance":                  deletedNetworkKeepFinancial,
-	"account_payment":                  deletedNetworkKeepFinancial,
-	"account_payment_bonus":            deletedNetworkKeepFinancial,
-	"account_point":                    deletedNetworkKeepFinancial,
-	"account_wallet":                   deletedNetworkKeepFinancial,
-	"apple_offer_code_binding":         deletedNetworkKeepFinancial,
-	"apple_subscription_move":          deletedNetworkKeepFinancial,
-	"apple_subscription_transaction":   deletedNetworkKeepFinancial,
-	"circle_transfer_observation":      deletedNetworkKeepFinancial,
-	"circle_transfer_request":          deletedNetworkKeepFinancial,
-	"circle_uc":                        deletedNetworkKeepFinancial,
-	"crypto_payment_intent":            deletedNetworkKeepFinancial,
-	"gamma_account":                    deletedNetworkKeepFinancial,
-	"gamma_deposit_hotkey":             deletedNetworkKeepFinancial,
-	"gamma_payment_intent":             deletedNetworkKeepFinancial,
-	"gift_order":                       deletedNetworkKeepFinancial,
-	"legacy_settlement_intent":         deletedNetworkKeepFinancial,
-	"operator_block_network_traffic":   deletedNetworkKeepFinancial,
-	"payment_plan_assignment":          deletedNetworkKeepFinancial,
-	"payment_plan_reliability_partial": deletedNetworkKeepFinancial,
-	"payment_plan_sweep":               deletedNetworkKeepFinancial,
-	"payment_reconciliation_event":     deletedNetworkKeepFinancial,
-	"payout_wallet":                    deletedNetworkKeepFinancial,
-	"play_purchase_binding":            deletedNetworkKeepFinancial,
-	"pro_grant_cycle":                  deletedNetworkKeepFinancial,
-	"solana_payment_intent":            deletedNetworkKeepFinancial,
-	"solana_unfulfilled_payment":       deletedNetworkKeepFinancial,
-	"stripe_customer":                  deletedNetworkKeepFinancial,
-	"stripe_invoice":                   deletedNetworkKeepFinancial,
-	"stripe_invoice_payment_failure":   deletedNetworkKeepFinancial,
-	"stripe_refund":                    deletedNetworkKeepFinancial,
-	"subscription_payment":             deletedNetworkKeepFinancial,
-	"subscription_renewal":             deletedNetworkKeepFinancial,
-	"test_balance_drain":               deletedNetworkKeepFinancial,
-	"transfer_balance":                 deletedNetworkKeepFinancial,
-	"transfer_balance_code":            deletedNetworkKeepFinancial,
-	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
-
-	"audit_contract_event":                deletedNetworkKeepSettlement,
-	"audit_extender_event":                deletedNetworkKeepSettlement,
-	"client_reliability":                  deletedNetworkKeepSettlement,
-	"contract_close_report_evidence":      deletedNetworkKeepSettlement,
-	"contract_extender":                   deletedNetworkKeepSettlement,
-	"contract_participant":                deletedNetworkKeepSettlement,
-	"ctf_award":                           deletedNetworkKeepSettlement,
-	"ctf_census_member":                   deletedNetworkKeepSettlement,
-	"ctf_presence":                        deletedNetworkKeepSettlement,
-	"hotkey_network_delegation":           deletedNetworkKeepSettlement,
-	"hotkey_network_delegation_challenge": deletedNetworkKeepSettlement,
-	"hotkey_wallet_mapping_submitter":     deletedNetworkKeepSettlement,
-	"network_extender":                    deletedNetworkKeepSettlement,
-	"network_wallet_mapping_challenge":    deletedNetworkKeepSettlement,
-	"network_wallet_mapping_consent":      deletedNetworkKeepSettlement,
-	"provider_client_verdict":             deletedNetworkKeepSettlement,
-	"provider_egress_exit_day":            deletedNetworkKeepSettlement,
-	"provider_work_owner":                 deletedNetworkKeepSettlement,
-	"provider_work_request":               deletedNetworkKeepSettlement,
-	"provider_work_session_event":         deletedNetworkKeepSettlement,
-	"provider_work_session_head":          deletedNetworkKeepSettlement,
-	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
-	"sn_fleet_auto_authorization":         deletedNetworkKeepSettlement,
-	"sn_fleet_auto_device":                deletedNetworkKeepSettlement,
-	"sn_fleet_auto_generation":            deletedNetworkKeepSettlement,
-	"sn_fleet_auto_member":                deletedNetworkKeepSettlement,
-	"sn_fleet_auto_relay":                 deletedNetworkKeepSettlement,
-	"sn_fleet_auto_top_up":                deletedNetworkKeepSettlement,
-	"sn_fleet_binding":                    deletedNetworkKeepSettlement,
-	"sn_top_fleet":                        deletedNetworkKeepSettlement,
-	"sn_top_network":                      deletedNetworkKeepSettlement,
-	"sn_top_network_daily":                deletedNetworkKeepSettlement,
-	"sn_trail_hop":                        deletedNetworkKeepSettlement,
-	// the client's delete starts their 7-day retention
-	// (st_client_key_history_retention.go)
-	"st_client_key_gone":             deletedNetworkKeepSettlement,
-	"st_client_key_head":             deletedNetworkKeepSettlement,
-	"st_client_key_history":          deletedNetworkKeepSettlement,
-	"st_fleet_binding_original":      deletedNetworkKeepSettlement,
-	"st_fleet_binding_signature":     deletedNetworkKeepSettlement,
-	"st_payout_leaf":                 deletedNetworkKeepSettlement,
-	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
-	"st_platform_endpoint":           deletedNetworkKeepSettlement,
-	"st_provider_wallet_history":     deletedNetworkKeepSettlement,
-	"st_verified_wallet_consent":     deletedNetworkKeepSettlement,
-	"st_wallet":                      deletedNetworkKeepSettlement,
-	"transfer_contract":              deletedNetworkKeepSettlement,
-	"verify_cohort_census":           deletedNetworkKeepSettlement,
-	"verify_original_request_closed": deletedNetworkKeepSettlement,
-	"verify_original_request_lookup": deletedNetworkKeepSettlement,
-	"wallet_mapping_challenge":       deletedNetworkKeepSettlement,
-	"wallet_mapping_consent":         deletedNetworkKeepSettlement,
-
-	// the network created and deleted events the network statistics replay
-	"audit_network_event": deletedNetworkKeepRetention,
-	// 180 days (AuditEventExpiration); no index leads with its device
-	"audit_provider_event": deletedNetworkKeepRetention,
-	// 24 hours after it completes (session.ExpireSessionReceipts)
-	"network_session_operation":          deletedNetworkKeepRetention,
-	"network_session_index_outbox":       deletedNetworkKeepRetention,
-	"network_extender_block_report":      deletedNetworkKeepRetention,
-	"network_extender_latency":           deletedNetworkKeepRetention,
-	"provider_bandwidth_quota":           deletedNetworkKeepRetention,
-	"provider_egress_country_site_tally": deletedNetworkKeepRetention,
-	"provider_egress_h3_place":           deletedNetworkKeepRetention,
-	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
-	// the OAuth applications: its client_id names an application, not ours
-	"oauth_client": deletedNetworkKeepRetention,
-
-	"prober_identity":  deletedNetworkKeepSystem,
-	"prober_shard_run": deletedNetworkKeepSystem,
-
-	"deleted_network": deletedNetworkKeepDeletionRecord,
 }
 
 // Every table that names a network, user, client or device whose rows go with
@@ -509,6 +431,10 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"network_user_auth_seedphrase": true,
 		// the cascade of network's delete
 		"network_client_registration": true,
+		// the cascade of proxy_client's delete
+		"proxy_client_wg_peer":                true,
+		"proxy_client_openvpn_profile":        true,
+		"proxy_client_openvpn_profile_revoke": true,
 		// the cleanup's own statements
 		"network_client":             true,
 		"device":                     true,
@@ -520,6 +446,19 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 		"auth_code":                  true,
 		"network_points_leaderboard": true,
 		"lag_drift_run":              true,
+		"lag_result":                 true,
+		// capture the flag's presence at once and census members at their
+		// epoch's coverage; the awards stay, unlinked from the account
+		"ctf_presence":      true,
+		"ctf_census_member": true,
+		// the Top 200 claim's relays but those still owed
+		"sn_fleet_auto_relay": true,
+		// the network's extenders' rows (retireDeletedNetworkExtendersInTx);
+		// the directory row itself stays, as a key-only stub
+		"network_extender_activation":        true,
+		"network_extender_address":           true,
+		"network_extender_publish":           true,
+		"network_extender_measurement_probe": true,
 	}
 	for _, table := range deletedNetworkTables {
 		tables[table.table] = true
@@ -607,6 +546,56 @@ const deletedNetworkLagDriftTestSql = `
 	)
 `
 
+// The presence samples of the networks' clients (owner 2026-12-12: deletion
+// removes presence at once), by their primary key: an epoch's census needs no
+// sample of a deleted account. The network's clients go inactive in the same
+// run, and the sampler writes only clients it finds present.
+const deletedNetworkCtfPresenceSql = `
+	DELETE FROM ctf_presence
+	WHERE (deployment_key, no_id, epoch, role, client_id, country_code) IN (
+		SELECT deployment_key, no_id, epoch, role, client_id, country_code
+		FROM ctf_presence
+		WHERE client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))
+		LIMIT $2
+	)
+`
+
+// The networks' census members whose epoch a finalized CTF root covers (owner
+// 2026-12-12: census rows at coverage); a first build of an epoch not yet
+// covered is paid from their coldkeys, and the census retention deletes them
+// once one is (RemoveCoveredCtfCensusMembersOfDeletedNetworks).
+var deletedNetworkCtfCensusMemberSql = `
+	DELETE FROM ctf_census_member
+	WHERE
+		(
+			ctf_census_member.network_id = ANY($1) OR
+			ctf_census_member.client_id IN (SELECT client_id FROM network_client WHERE network_id = ANY($1))
+		) AND
+		` + ctfFinalizedRootCoversSql("ctf_census_member")
+
+// The networks' awards lose their link to the account (owner 2026-12-12); the
+// award, the payout's record, stays.
+const deletedNetworkCtfAwardSql = `
+	UPDATE ctf_award SET network_id = NULL WHERE network_id = ANY($1)
+`
+
+// The networks' Top 200 relays that are final on chain (owner 2026-12-12:
+// deleted with the account, except relays still owed): one queued or sent
+// stays for the relay to settle, and the claim's retention deletes it then
+// (RemoveExpiredSnFleetAuto). A relay that holds its key's highest nonce stays
+// until a later one passes it, as the relay signs its next transaction above
+// it (snFleetAutoRelayNonceFloorSql).
+var deletedNetworkSnFleetAutoRelaySql = `
+	DELETE FROM sn_fleet_auto_relay AS relay
+	WHERE
+		relay.network_id = ANY($1) AND
+		relay.status IN ('done', 'failed') AND
+		NOT ` + snFleetAutoRelayNonceFloorSql("relay")
+
+// The counter label of the awards whose link to the account the cleanup
+// cleared, in RowCounts.
+const DeletedNetworkCleanupUnlinkedCtfAwards = "ctf_award_unlinked"
+
 // The network's rows in the points leaderboard snapshots, by the snapshots'
 // primary key. A new snapshot leaves a gone network out (it joins network),
 // and old snapshots are pruned, so this only ends them sooner.
@@ -623,7 +612,7 @@ const deletedNetworkPointsLeaderboardSql = `
 // Rows deleted by the account deletion cleanup, by table.
 var deletedNetworkCleanupRowsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_deleted_network_cleanup_rows_total",
-	Help: "Rows the account deletion cleanup deleted, by table, and clients it deactivated (network_client_deactivated)",
+	Help: "Rows the account deletion cleanup deleted, by table, and the clients it deactivated (network_client_deactivated), extenders it revoked and retired (network_extender_revoked, network_extender_retired) and capture the flag awards it unlinked (ctf_award_unlinked)",
 }, []string{"table"})
 
 // Cleanup runs, by outcome: complete, waiting (clients wait to become due),
@@ -670,6 +659,36 @@ func deletedNetworkExistsInTx(ctx context.Context, tx server.PgTx, networkId ser
 		networkId,
 	).Scan(&exists))
 	return
+}
+
+// The networks of networkIds whose network row is gone, in the order given,
+// read in one statement through the primary key: the dry run checks a network
+// set this way rather than with a round trip per network
+// (deletedNetworkExistsInTx), which through a tunnel made the checks most of
+// its time.
+func goneDeletedNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server.Id) []server.Id {
+	existing := map[server.Id]bool{}
+	if 0 < len(networkIds) {
+		result, err := tx.Query(
+			ctx,
+			`SELECT network_id FROM network WHERE network_id = ANY($1)`,
+			idStrings(networkIds),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				server.Raise(result.Scan(&networkId))
+				existing[networkId] = true
+			}
+		})
+	}
+	goneNetworkIds := []server.Id{}
+	for _, networkId := range networkIds {
+		if !existing[networkId] {
+			goneNetworkIds = append(goneNetworkIds, networkId)
+		}
+	}
+	return goneNetworkIds
 }
 
 // The users of userIds whose rows are gone; a user that exists keeps its rows.
@@ -818,6 +837,19 @@ func RemoveDeletedNetworkData(
 		}
 	}
 
+	// the network's extenders, revoked and stubbed at once, so the drip and
+	// the geo dns sets stop serving them now rather than when their probes fail
+	for {
+		if !budgetLeft() {
+			cleanupResult.More = true
+			return
+		}
+		full := removeDeletedNetworkExtenders(ctx, networkId, now, settings, cleanupResult)
+		if !full {
+			break
+		}
+	}
+
 	// the active clients go inactive first
 	for {
 		if !budgetLeft() {
@@ -890,9 +922,9 @@ func RemoveDeletedNetworkData(
 	return
 }
 
-// The deleted networks among networkIds that still have a client or a device,
-// which need RemoveDeletedNetworkData one at a time. A network that exists is
-// never among them. Reads only.
+// The deleted networks among networkIds that still have a client, a device or
+// an extender, which need RemoveDeletedNetworkData one at a time. A network
+// that exists is never among them. Reads only.
 func DeletedNetworksWithClientsOrDevices(ctx context.Context, networkIds []server.Id) map[server.Id]bool {
 	networkIdSet := map[server.Id]bool{}
 	if len(networkIds) == 0 {
@@ -916,6 +948,9 @@ func DeletedNetworksWithClientsOrDevices(ctx context.Context, networkIds []serve
 						) OR EXISTS (
 							SELECT 1 FROM device
 							WHERE device.network_id = candidate.network_id
+						) OR EXISTS (
+							SELECT 1 FROM network_extender
+							WHERE network_extender.network_id = candidate.network_id
 						)
 					)
 			`,
@@ -1054,6 +1089,10 @@ func removeDeletedNetworkRows(
 				&deletedNetworkStatement{table: "lag_result", sql: deletedNetworkLagResultSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
 				&deletedNetworkStatement{table: "lag_drift_run", sql: deletedNetworkLagDriftRunSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
 				&deletedNetworkStatement{table: "network_points_leaderboard", sql: deletedNetworkPointsLeaderboardSql, args: []any{networkIdStrings}},
+				&deletedNetworkStatement{table: "ctf_presence", sql: deletedNetworkCtfPresenceSql, args: []any{networkIdStrings, rowBatchCount}, limited: true},
+				&deletedNetworkStatement{table: "ctf_census_member", sql: deletedNetworkCtfCensusMemberSql, args: []any{networkIdStrings}},
+				&deletedNetworkStatement{table: DeletedNetworkCleanupUnlinkedCtfAwards, sql: deletedNetworkCtfAwardSql, args: []any{networkIdStrings}},
+				&deletedNetworkStatement{table: "sn_fleet_auto_relay", sql: deletedNetworkSnFleetAutoRelaySql, args: []any{networkIdStrings}},
 			)
 			for _, table := range deletedNetworkTables {
 				statements = append(statements, &deletedNetworkStatement{
@@ -1556,6 +1595,70 @@ type DeletedNetworkData struct {
 	TimedOutCounts map[string]int
 }
 
+// How a count says that its key is in the set a subquery reads: the
+// networks' clients, extenders or devices.
+type deletedNetworkKeySet func(column string, keySql string) string
+
+// The key set as an array, = ANY(ARRAY(...)). The array is a parameter of the
+// count, so the planner reads the counted table through the key's index. As
+// IN (...), the planner, which took a network for about 16,000 clients (on
+// Main its n_distinct of network_client.network_id is a sample's), hashed the
+// set and read the whole table, or the whole of its primary key, for every
+// network set: provide_key's 331 GB among them (EXPLAIN on Main, 2026-12-14).
+func deletedNetworkKeyArray(column string, keySql string) string {
+	return fmt.Sprintf("%s = ANY(ARRAY(%s))", column, keySql)
+}
+
+// The labels of the counts CountDeletedNetworkData runs, sorted: a table's
+// name, or DeletedNetworkCleanupUnlinkedCtfAwards for the awards whose link to
+// the account the cleanup clears. The dry run's --skip_counts names counts by
+// them.
+func DeletedNetworkCountLabels() []string {
+	return slices.Sorted(maps.Keys(deletedNetworkCountLabelSet))
+}
+
+// Every count's label; CountDeletedNetworkData refuses to run a count missing
+// from it, so a count added without its label fails every test that counts.
+var deletedNetworkCountLabelSet = func() map[string]bool {
+	labels := map[string]bool{
+		"auth_code":                            true,
+		"network_points_leaderboard":           true,
+		"network_client":                       true,
+		"device":                               true,
+		"network_client_connection":            true,
+		"proxy_device_config":                  true,
+		"proxy_unique_exit":                    true,
+		"ctf_presence":                         true,
+		"ctf_census_member":                    true,
+		DeletedNetworkCleanupUnlinkedCtfAwards: true,
+		"sn_fleet_auto_relay":                  true,
+		"network_extender":                     true,
+	}
+	for _, table := range deletedNetworkTables {
+		labels[table.table] = true
+	}
+	for _, table := range deletedUserTables {
+		labels[table.table] = true
+	}
+	for _, table := range deletedClientHistoryTables {
+		labels[table.table] = true
+	}
+	for _, table := range deletedClientTables {
+		labels[table] = true
+	}
+	// the client's owner row (§7.7), which deletedClientTableNames counts in a
+	// binary that links MG0; labelled whether or not, as the set is made before
+	// the links are known
+	labels["network_client_owner"] = true
+	for _, table := range deletedNetworkExtenderCountTables {
+		labels[table] = true
+	}
+	for _, table := range deletedDeviceTables {
+		labels[table.table] = true
+	}
+	return labels
+}()
+
 // A statement that ran past its statement_timeout. A cancel by an operator
 // (pg_cancel_backend) is not one: it ends the count with an error.
 func isPgStatementTimeout(err error) bool {
@@ -1564,12 +1667,16 @@ func isPgStatementTimeout(err error) bool {
 }
 
 // Counts what the deleted networks left, in one read-only transaction per
-// network set. Networks that exist count nothing. The client-keyed and
+// network set. Networks that exist count nothing; one statement finds them
+// (goneDeletedNetworkIdsInTx). The client-keyed and
 // device-keyed tables count the rows of the networks' clients and devices,
 // and the user tables those of the users given and of the users the
 // networks' rows name (deletedNetworkUserIds). With CountStatementTimeout set,
 // each count runs under its own savepoint and statement timeout, and a count
 // past it is reported in TimedOutCounts instead of holding the transaction.
+// The client-, extender- and device-keyed counts take their key sets as arrays
+// (deletedNetworkKeyArray), so each reads its table through the key's index.
+// The counts CountSkipTables names are left out.
 func CountDeletedNetworkData(
 	ctx context.Context,
 	networkIds []server.Id,
@@ -1577,22 +1684,31 @@ func CountDeletedNetworkData(
 	now time.Time,
 	settings *DeletedNetworkCleanupSettings,
 ) *DeletedNetworkData {
+	return countDeletedNetworkData(ctx, networkIds, userIds, now, settings, deletedNetworkKeyArray)
+}
+
+// CountDeletedNetworkData with the form of its key sets.
+func countDeletedNetworkData(
+	ctx context.Context,
+	networkIds []server.Id,
+	userIds []server.Id,
+	now time.Time,
+	settings *DeletedNetworkCleanupSettings,
+	keySet deletedNetworkKeySet,
+) *DeletedNetworkData {
 	data := &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}}
 	dueTime := now.UTC().Add(-settings.ClientReapAfterDeactivate)
 	userIds = append(slices.Clone(userIds), deletedNetworkUserIds(ctx, networkIds)...)
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		data = &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}}
-		goneNetworkIds := []server.Id{}
-		for _, networkId := range networkIds {
-			if !deletedNetworkExistsInTx(ctx, tx, networkId) {
-				goneNetworkIds = append(goneNetworkIds, networkId)
-			}
-		}
+		goneNetworkIds := goneDeletedNetworkIdsInTx(ctx, tx, networkIds)
 		goneUserIds := deletedUserIdsInTx(ctx, tx, userIds)
 		networkIdStrings := idStrings(goneNetworkIds)
 		bounded := 0 < settings.CountStatementTimeout
 		if bounded {
-			// the counts below only; the existence checks above stay unbounded
+			// the counts below only; the existence check and the user reads
+			// above keep the session's own bound, which the dry run sets
+			// (bringyourctl network cleanup-deleted)
 			_, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", max(settings.CountStatementTimeout.Milliseconds(), 1)))
 			server.Raise(err)
 		}
@@ -1600,6 +1716,12 @@ func CountDeletedNetworkData(
 		// savepoint: a count past the timeout rolls back to the savepoint, is
 		// recorded in TimedOutCounts and the next count runs.
 		scan := func(table string, sql string, args []any, dest ...any) bool {
+			if !deletedNetworkCountLabelSet[table] {
+				panic(fmt.Sprintf("count %q is not in DeletedNetworkCountLabels", table))
+			}
+			if settings.CountSkipTables[table] {
+				return false
+			}
 			if !bounded {
 				server.Raise(tx.QueryRow(ctx, sql, args...).Scan(dest...))
 				return true
@@ -1654,17 +1776,26 @@ func CountDeletedNetworkData(
 
 		clientIdsSql := `SELECT client_id FROM network_client WHERE network_id = ANY($1)`
 		for _, table := range deletedClientHistoryTables {
-			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table.table, clientIdsSql), networkIdStrings)
+			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table.table, keySet("client_id", clientIdsSql)), networkIdStrings)
 		}
 		for _, table := range deletedClientTableNames() {
-			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE client_id IN (%s)`, table, clientIdsSql), networkIdStrings)
+			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, keySet("client_id", clientIdsSql)), networkIdStrings)
 		}
-		count("network_client_connection", fmt.Sprintf(`SELECT count(*) FROM network_client_connection WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
-		count("proxy_device_config", fmt.Sprintf(`SELECT count(*) FROM proxy_device_config WHERE client_id IN (%s)`, clientIdsSql), networkIdStrings)
-		count("proxy_unique_exit", fmt.Sprintf(`SELECT count(*) FROM proxy_unique_exit WHERE proxy_client_id IN (%s)`, clientIdsSql), networkIdStrings)
+		count("network_client_connection", `SELECT count(*) FROM network_client_connection WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("proxy_device_config", `SELECT count(*) FROM proxy_device_config WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("proxy_unique_exit", `SELECT count(*) FROM proxy_unique_exit WHERE `+keySet("proxy_client_id", clientIdsSql), networkIdStrings)
+		count("ctf_presence", `SELECT count(*) FROM ctf_presence WHERE `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count("ctf_census_member", `SELECT count(*) FROM ctf_census_member WHERE network_id = ANY($1) OR `+keySet("client_id", clientIdsSql), networkIdStrings)
+		count(DeletedNetworkCleanupUnlinkedCtfAwards, `SELECT count(*) FROM ctf_award WHERE network_id = ANY($1)`, networkIdStrings)
+		count("sn_fleet_auto_relay", `SELECT count(*) FROM sn_fleet_auto_relay WHERE network_id = ANY($1)`, networkIdStrings)
+		count("network_extender", `SELECT count(*) FROM network_extender WHERE network_id = ANY($1)`, networkIdStrings)
+		extenderIdsSql := `SELECT extender_id FROM network_extender WHERE network_id = ANY($1)`
+		for _, table := range deletedNetworkExtenderCountTables {
+			count(table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, keySet("extender_id", extenderIdsSql)), networkIdStrings)
+		}
 		deviceIdsSql := `SELECT device_id FROM device WHERE network_id = ANY($1) UNION SELECT device_id FROM network_client WHERE network_id = ANY($1) AND device_id IS NOT NULL`
 		for _, table := range deletedDeviceTables {
-			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE device_id IN (%s) AND network_id = ANY($1)`, table.table, deviceIdsSql), networkIdStrings)
+			count(table.table, fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s AND network_id = ANY($1)`, table.table, keySet("device_id", deviceIdsSql)), networkIdStrings)
 		}
 	}, server.TxReadCommitted, server.OptReadOnly(), server.TxLockTimeout(settings.LockTimeout))
 	return data
@@ -1684,6 +1815,9 @@ type deletedNetworkAnchor struct {
 	table  string
 	column string
 	small  bool
+	// a condition on the anchor's rows, for a small anchor: the rows that
+	// name no deleted network
+	exclude string
 }
 
 // Every table the cleanup deletes from by network, so a network that left
@@ -1705,7 +1839,12 @@ var deletedNetworkAnchors = func() []*deletedNetworkAnchor {
 			"lag_track",
 			"oauth_authorization_code",
 			"oauth_consent",
-			"oauth_refresh_token":
+			"oauth_refresh_token",
+			"sn_fleet_auto_authorization",
+			"sn_fleet_auto_device",
+			"sn_fleet_auto_member",
+			"sn_fleet_auto_generation",
+			"sn_fleet_auto_top_up":
 			small = true
 		}
 		anchors = append(anchors, &deletedNetworkAnchor{
@@ -1715,6 +1854,14 @@ var deletedNetworkAnchors = func() []*deletedNetworkAnchor {
 		})
 	}
 	anchors = append(anchors, &deletedNetworkAnchor{table: "auth_code", column: "network_id", small: true})
+	// no index leads with its network; a retired extender's stub names the
+	// sentinel, which is no deleted network
+	anchors = append(anchors, &deletedNetworkAnchor{
+		table:   "network_extender",
+		column:  "network_id",
+		small:   true,
+		exclude: fmt.Sprintf(`network_extender.network_id <> '%s'`, NetworkExtenderRetiredId),
+	})
 	return anchors
 }()
 
@@ -1767,12 +1914,17 @@ func (self *deletedNetworkAnchor) loosePageSql() string {
 }
 
 func (self *deletedNetworkAnchor) smallSql() string {
+	exclude := "true"
+	if self.exclude != "" {
+		exclude = self.exclude
+	}
 	return fmt.Sprintf(
 		`
 			SELECT DISTINCT %[1]s.%[2]s
 			FROM %[1]s
 			WHERE
 				%[1]s.%[2]s IS NOT NULL AND
+				%[3]s AND
 				NOT EXISTS (
 					SELECT 1 FROM network
 					WHERE network.network_id = %[1]s.%[2]s
@@ -1780,6 +1932,7 @@ func (self *deletedNetworkAnchor) smallSql() string {
 		`,
 		self.table,
 		self.column,
+		exclude,
 	)
 }
 

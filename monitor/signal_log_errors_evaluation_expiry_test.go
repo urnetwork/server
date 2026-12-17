@@ -22,6 +22,10 @@ func TestEvaluationPingUnwrittenExpiryClassifiesAndRenders(t *testing.T) {
 		{name: "no-identity-prefix", line: evaluationPingExpiryFixture[strings.Index(evaluationPingExpiryFixture, "[ip_remote_multi_client.go:"):]},
 		{name: "uppercase-id", line: strings.Replace(evaluationPingExpiryFixture, "abcdefab", "ABCDEFAB", 1)},
 		{name: "throttled", line: evaluationPingExpiryFixture + " (7 suppressed)"},
+		// the taskworker logs the client's id as its token, or as the marker
+		// without a key (server scrub.go)
+		{name: "hashed-id", line: strings.Replace(evaluationPingExpiryFixture, "abcdefab-0000-4000-8000-000000000001", "h:0123456789ab", 1)},
+		{name: "id-marker", line: strings.Replace(evaluationPingExpiryFixture, "abcdefab-0000-4000-8000-000000000001", "[id]", 1)},
 	} {
 		tailer := newLogTailer("taskworker", nil)
 		for range novelRateThreshold {

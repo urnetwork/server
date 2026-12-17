@@ -307,9 +307,16 @@ func TestServiceMainsChooseTheirPgBouncerPath(t *testing.T) {
 		}
 	}
 	order := func(a pgBouncerPathChoiceCall, b pgBouncerPathChoiceCall) int {
-		return strings.Compare(a.path+" "+a.function, b.path+" "+b.function)
+		return strings.Compare(
+			a.path+" "+a.function+" "+a.chooser+" "+a.argument,
+			b.path+" "+b.function+" "+b.chooser+" "+b.argument,
+		)
 	}
 	slices.SortFunc(calls, order)
+	// a main may make the same choice on more than one of its run paths, as
+	// the taskworker's platform-auth-issue job does before its workers'
+	// (d922d08b1): one choice of one path is one entry
+	calls = slices.Compact(calls)
 	slices.SortFunc(want, order)
 	if !reflect.DeepEqual(calls, want) {
 		t.Errorf("path choices:\n%v\nwant:\n%v", calls, want)

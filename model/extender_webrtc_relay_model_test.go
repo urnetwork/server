@@ -215,7 +215,7 @@ func TestWebRtcOnlyExtendersAreNoFirstContact(t *testing.T) {
 		tcpId := newExtender(2, server.NewId(), address("192.0.2.202", connect.ExtenderCarrierTcp))
 
 		dnsIps := map[string]server.Id{}
-		for _, dnsAddress := range GetActiveNetworkExtenderDnsAddresses(ctx) {
+		for _, dnsAddress := range GetActiveNetworkExtenderDnsAddresses(ctx, server.NowUtc()) {
 			dnsIps[dnsAddress.Ip.String()] = dnsAddress.ExtenderId
 		}
 		if _, ok := dnsIps["192.0.2.200"]; ok {

@@ -7,7 +7,8 @@ package controller
 //	POST /pay/gift/checkout       a card order: a Stripe Checkout for N codes (this file)
 //	POST /pay/gift/crypto-intent  a coin order: a crypto invoice for N codes (gift_crypto_controller.go)
 //	POST /pay/gift/gamma-intent   a Gamma order: a purchase from the signed-in account's deposit (gift_gamma_controller.go)
-//	POST /pay/gift/gamma-cancel   a Gamma order's purchase voided, by its id and token (gift_gamma_controller.go)
+//	POST /pay/gift/gamma-cancel   a Gamma order's purchase voided, by its id and token, or by its id and the paying account's sign-in (gift_gamma_controller.go)
+//	GET  /pay/gift/gamma-orders   the signed-in account's Gamma orders that can still be charged, are being charged or were paid (gift_gamma_controller.go)
 //	POST /pay/gift/order          an order's status, by its id and token (gift_order_controller.go)
 //	POST /pay/gift/cards.pdf      an order's cards, by its id and token (gift_order_controller.go)
 //	POST /pay/gift/check-code     a code's kind and status, without signing in (gift_order_controller.go)
@@ -51,8 +52,8 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
+	"github.com/stripe/stripe-go/v85"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 )
 
 // The refusal codes of the gift purchase routes (§10.2), beside the shared
@@ -463,7 +464,12 @@ func giftCheckout(
 	}
 
 	stripe.Key = apiToken
-	checkoutSession, err := stripecheckout.New(giftStripeSessionParams(order, uiMode))
+	params := giftStripeSessionParams(order, uiMode)
+	// a keyed request's run again under its key never makes a second payable
+	// session: Stripe answers the key with the first one, or refuses it for
+	// the second run's other order (provider_idempotency.go)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
+	checkoutSession, err := stripecheckout.New(params)
 	if err != nil {
 		glog.Errorf("[gift]could not create the stripe checkout session of gift order %s: %s\n", order.GiftOrderId, err)
 		return giftCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil
@@ -549,7 +555,7 @@ func giftStripeSessionParams(order *model.GiftOrder, uiMode string) *stripe.Chec
 	case StripeUiModeEmbedded:
 		// stays in the dialog: Stripe calls the page's onComplete and never
 		// navigates, and the dialog follows the order by its token
-		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbedded))
+		params.UIMode = stripe.String(string(stripe.CheckoutSessionUIModeEmbeddedPage))
 		params.RedirectOnCompletion = stripe.String("never")
 	default:
 		params.SuccessURL = stripe.String(giftSuccessUrl(order))

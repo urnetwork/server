@@ -27,7 +27,7 @@ func TestProbeOpenSelectsPrivateRegionalDns(t *testing.T) {
 	t.Cleanup(func() { createTun = original })
 	stop := errors.New("synthetic stop at private TUN boundary")
 	var captured *connect.DnsResolverSettings
-	createTun = func(_ context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(_ context.Context, resolver *connect.DnsResolverSettings, _ providerDohResultCallback) (*connect.Tun, error) {
 		captured = resolver
 		return nil, stop
 	}
@@ -84,7 +84,7 @@ func TestProbeTunnelResolvesOverTcpWhereARegionalRecommendationExists(t *testing
 	stop := errors.New("synthetic stop at private TUN boundary")
 	for _, countryCode := range regionalRecommendationCountryCodes(t) {
 		var captured *connect.DnsResolverSettings
-		createTun = func(_ context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+		createTun = func(_ context.Context, resolver *connect.DnsResolverSettings, _ providerDohResultCallback) (*connect.Tun, error) {
 			captured = resolver
 			return nil, stop
 		}
@@ -149,7 +149,7 @@ func TestProbeOpenOwnsAndClosesTheRaceCache(t *testing.T) {
 	dialAddresses := []string{}
 	var built *connect.DohCache
 	buildCount := 0
-	newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings) *connect.DohCache {
+	newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) *connect.DohCache {
 		buildCount++
 		if !reflect.DeepEqual(resolver, recommendation) || tun.Ipv6Enabled() {
 			t.Errorf("racing cache built from %+v over ipv6=%t", resolver, tun.Ipv6Enabled())
@@ -160,7 +160,7 @@ func TestProbeOpenOwnsAndClosesTheRaceCache(t *testing.T) {
 			dialAddresses = append(dialAddresses, network+" "+address)
 			return nil, errors.New("synthetic provider path unavailable")
 		}
-		built = newTunnelDohCache(dial, tun.Ipv6Enabled(), resolver)
+		built = newTunnelDohCache(dial, tun.Ipv6Enabled(), resolver, dohResult)
 		return built
 	}
 	dials := func() []string {

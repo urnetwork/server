@@ -766,7 +766,7 @@ func loadDeriveGeneses(
 			clientIds = append(clientIds, key.id)
 		}
 	}
-	activations := model.GetLatestNetworkExtenderActivations(ctx, extenderIds)
+	activations := model.GetNetworkExtenderGeneses(ctx, extenderIds)
 	probes := model.GetFreshProviderEgressLocations(ctx, clientIds, now.Add(-model.ProviderEgressLocationMaxAge))
 	connections := model.GetConnectionGenesisLocations(ctx, clientIds)
 
@@ -831,8 +831,9 @@ type deriveGenesisResolver struct {
 	locations       map[server.Id]*model.Location
 }
 
-// An extender's latest activation, anchored with its lookup's radius.
-func (self *deriveGenesisResolver) extenderGenesis(activation *model.NetworkExtenderActivationRecord) (*deriveGenesis, bool) {
+// An extender's latest activation, as its directory row keeps it, anchored
+// with its lookup's radius.
+func (self *deriveGenesisResolver) extenderGenesis(activation *model.NetworkExtenderGenesis) (*deriveGenesis, bool) {
 	if activation == nil {
 		return nil, false
 	}

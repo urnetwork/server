@@ -218,6 +218,9 @@ func subscriptionMetricsPeriodPlanSql(period string) string {
 //     two), a crypto or gamma term.
 //   - ended_early: a paid window an end path (a refund, a dispute, a
 //     revocation) cut before its paid period was over. It counts nothing.
+//   - refunded: a crypto window a refund covers (its refunded_renewal event,
+//     AddCryptoRefundMarkersInTx), whether the refund cut it or it was over
+//     already: the coins went back. It counts nothing.
 //   - none: a grace hold (left out on Play), a free App Store promotion, a
 //     Stripe invoice discounted to nothing, the days Play adds.
 //
@@ -245,6 +248,7 @@ func subscriptionMetricsRevenueRowsSql(gateParam int) string {
     SELECT tracked.network_id,
            tracked.market,
            tracked.purchase_token,
+           tracked.transaction_id,
            tracked.price_tier,
            tracked.start_time,
            tracked.end_time,
@@ -399,6 +403,14 @@ func subscriptionMetricsRevenueRowsSql(gateParam int) string {
            sw.start_time,
            CASE
                WHEN sw.net_revenue_nano_cents <= 0 THEN 'none'
+               WHEN EXISTS (
+                   SELECT 1
+                   FROM payment_reconciliation_event refund
+                   WHERE refund.store = sw.market
+                     AND refund.action = '` + PaymentReconcileActionRefundedRenewal + `'
+                     AND NOT refund.dry_run
+                     AND refund.evidence = sw.transaction_id
+               ) THEN 'refunded'
                WHEN sw.end_time < sw.billed_end_time THEN 'ended_early'
                ELSE 'paid'
            END,

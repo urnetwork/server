@@ -44,9 +44,11 @@ func providerWorkSessionEventIndexArtifact(name string, columns string) string {
 
 // The receipt foreign key is absent, or present as the operative v776 key;
 // no other key may make the receipts depend on a mutable parent.
-var providerWorkSessionReceiptForeignKeyArtifactQuery = `(NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.provider_work_session_receipt') AND contype='f') OR ` +
-	snMainnetMigrationForeignKey("provider_work_session_receipt", "provider_work_session_event", providerWorkSessionReceiptForeignKeyDefinition) + `) AND ` +
-	snMainnetMigrationForeignKeyCensus("provider_work_session_receipt", providerWorkSessionReceiptForeignKeyDefinition)
+var providerWorkSessionReceiptForeignKeyArtifactQuery = migrationCatalogValue(func() string {
+	return `(NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.provider_work_session_receipt') AND contype='f') OR ` +
+		snMainnetMigrationForeignKey("provider_work_session_receipt", "provider_work_session_event", providerWorkSessionReceiptForeignKeyDefinition) + `) AND ` +
+		snMainnetMigrationForeignKeyCensus("provider_work_session_receipt", providerWorkSessionReceiptForeignKeyDefinition)
+})
 
 // The custody that migration publishes, in 824's order, with the journal, the
 // receipt and the published functions read as they are after it.
@@ -140,7 +142,7 @@ func providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend string, dro
 			"UNIQUE (receipt_hash)",
 			"CHECK ((octet_length(receipt_hash) = 32))",
 			"CHECK (((octet_length(original) >= 1) AND (octet_length(original) <= 65536)))"),
-		providerWorkSessionReceiptForeignKeyArtifactQuery,
+		providerWorkSessionReceiptForeignKeyArtifactQuery(),
 		snMainnetMigrationTrigger("provider_work_session_receipt", "original_guard", "provider_work_original_guard", 27),
 		snMainnetMigrationTrigger("provider_work_session_receipt", "original_truncate_guard", "provider_work_original_guard", 34),
 		// BEFORE INSERT FOR EACH ROW

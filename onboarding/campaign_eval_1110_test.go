@@ -58,11 +58,11 @@ func TestE1OfferLineFollowsTheOfferRule(t *testing.T) {
 	// unknown country
 	policy := DefaultMailPolicy()
 	for _, country := range []string{"IR", "CU", "KP", "SY", ""} {
-		if policy.OfferAllowed(country) {
+		if policy.OfferAllowed(policy.Outcomes(country)) {
 			t.Errorf("an offer may be emailed to %q", country)
 		}
 	}
-	if !policy.OfferAllowed("US") {
+	if !policy.OfferAllowed(policy.Outcomes("US")) {
 		t.Error("an offer may be emailed to US")
 	}
 }

@@ -408,15 +408,68 @@ const (
 	providerUsageArchiveSnBlockSeconds = 12
 )
 
+// Whether an SN epoch is recorded, as the archive's floor and the legacy
+// export count it (contractLegacyExportEpochsSql): a boolean over the st_epoch
+// row `epoch` and its deployment's st_ledger_v2_activation row `activation`,
+// NULL columns when it has none.
+//   - Before its deployment's v2 first epoch, or with no activation: its
+//     st_epoch status is finalized.
+//   - From the v2 first epoch on: the root of the activation's pool that
+//     covers the epoch is finalized with its amounts recorded (recorded_time),
+//     no root of the epoch is pending, and no rebuild of its rows is
+//     requested. The root that covers it is its own, or, for an epoch whose
+//     own commit was missed, the first finalized root after it, which covers
+//     the epochs after the previous finalized root (controller
+//     stLedgerV2Input) and so holds the epoch's recorded rows. Until
+//     2026-12-16 only an epoch's own root counted: a missed epoch, which
+//     never has one, held the floor for good, as epoch 7 did from 12-06
+//     although root 8 recorded it, while the earnings readers
+//     (GetStLedgerV2FinalizedEpochs) counted it.
+const providerUsageArchiveSnEpochRecordedSql = `
+	CASE
+		WHEN activation.first_epoch IS NULL OR epoch.epoch < activation.first_epoch THEN epoch.status = 'finalized'
+		ELSE (
+				EXISTS (
+					SELECT 1 FROM st_ledger_v2_root AS root
+					WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
+						AND root.status = 'finalized' AND root.recorded_time IS NOT NULL
+				)
+				OR (
+					EXISTS (
+						SELECT 1 FROM st_ledger_v2_epoch_rows AS epoch_rows
+						WHERE epoch_rows.deployment_key = epoch.deployment_key AND epoch_rows.no_id = activation.no_id AND epoch_rows.epoch = epoch.epoch
+					)
+					AND EXISTS (
+						SELECT 1 FROM st_ledger_v2_root AS cover
+						WHERE cover.deployment_key = epoch.deployment_key AND cover.no_id = activation.no_id AND epoch.epoch < cover.epoch
+							AND cover.status = 'finalized' AND cover.recorded_time IS NOT NULL
+							AND NOT EXISTS (
+								SELECT 1 FROM st_ledger_v2_root AS before_cover
+								WHERE before_cover.deployment_key = epoch.deployment_key AND before_cover.no_id = activation.no_id
+									AND epoch.epoch <= before_cover.epoch AND before_cover.epoch < cover.epoch
+									AND before_cover.status = 'finalized'
+							)
+					)
+				)
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM st_ledger_v2_root AS root
+				WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
+					AND root.status = 'pending'
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM st_ledger_v2_epoch_rows AS epoch_rows
+				WHERE epoch_rows.deployment_key = epoch.deployment_key AND epoch_rows.no_id = activation.no_id AND epoch_rows.epoch = epoch.epoch
+					AND epoch_rows.rebuild_requested_by IS NOT NULL
+			)
+	END
+`
+
 // The SN epochs' floor, as one timestamp: a week before the window of the
 // earliest epoch an epoch read can still read; '-infinity', so nothing drops
 // early, when such a window cannot be placed; NULL when the database holds no
-// epoch, which least() ignores. An epoch is recorded when
-//   - before its deployment's v2 first epoch (st_ledger_v2_activation), or
-//     with no activation: its st_epoch status is finalized;
-//   - from the v2 first epoch on: a root of the activation's pool is
-//     finalized with its amounts recorded (recorded_time), no root of the
-//     epoch is pending, and no rebuild of its rows is requested.
+// epoch, which least() ignores. An epoch read can still read an epoch not
+// recorded (providerUsageArchiveSnEpochRecordedSql).
 //
 // Every deployment's latest epoch counts as not recorded: an epoch the chain
 // sync has not mirrored yet starts after it. A v2 root or rows of an epoch
@@ -436,24 +489,7 @@ var providerUsageArchiveSnFloorSql = fmt.Sprintf(`
 		LEFT JOIN st_chain_sync AS anchor ON anchor.deployment_key = epoch.deployment_key AND anchor.singleton_id = 1
 		LEFT JOIN st_ledger_v2_activation AS activation ON activation.deployment_key = epoch.deployment_key
 		WHERE epoch.epoch = (SELECT max(latest.epoch) FROM st_epoch AS latest WHERE latest.deployment_key = epoch.deployment_key)
-			OR NOT CASE
-				WHEN activation.first_epoch IS NULL OR epoch.epoch < activation.first_epoch THEN epoch.status = 'finalized'
-				ELSE EXISTS (
-						SELECT 1 FROM st_ledger_v2_root AS root
-						WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
-							AND root.status = 'finalized' AND root.recorded_time IS NOT NULL
-					)
-					AND NOT EXISTS (
-						SELECT 1 FROM st_ledger_v2_root AS root
-						WHERE root.deployment_key = epoch.deployment_key AND root.no_id = activation.no_id AND root.epoch = epoch.epoch
-							AND root.status = 'pending'
-					)
-					AND NOT EXISTS (
-						SELECT 1 FROM st_ledger_v2_epoch_rows AS epoch_rows
-						WHERE epoch_rows.deployment_key = epoch.deployment_key AND epoch_rows.no_id = activation.no_id AND epoch_rows.epoch = epoch.epoch
-							AND epoch_rows.rebuild_requested_by IS NOT NULL
-					)
-			END
+			OR NOT %[3]s
 		UNION ALL
 		SELECT '-infinity'::timestamp
 		WHERE EXISTS (
@@ -466,7 +502,7 @@ var providerUsageArchiveSnFloorSql = fmt.Sprintf(`
 			WHERE NOT EXISTS (SELECT 1 FROM st_epoch AS known WHERE known.deployment_key = v2.deployment_key AND known.epoch = v2.epoch)
 		)
 	) AS unrecorded
-`, int64(providerUsageArchiveSnFloorMargin/time.Second), providerUsageArchiveSnBlockSeconds)
+`, int64(providerUsageArchiveSnFloorMargin/time.Second), providerUsageArchiveSnBlockSeconds, providerUsageArchiveSnEpochRecordedSql)
 
 // The week's figures that read no more of the leaf than its close-time index,
 // in one snapshot: the retention, the floor in force, whether a row has no

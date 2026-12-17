@@ -40,6 +40,7 @@ func TestAddClientReliabilityStats(t *testing.T) {
 		}
 
 		networkClientIds := map[server.Id][]server.Id{}
+		clientNetworkIds := map[server.Id]server.Id{}
 		clientIps := map[server.Id]netip.Addr{}
 		handlerIds := []server.Id{}
 
@@ -55,6 +56,7 @@ func TestAddClientReliabilityStats(t *testing.T) {
 				ip := ips[mathrand.IntN(len(ips))]
 
 				networkClientIds[networkId] = append(networkClientIds[networkId], clientId)
+				clientNetworkIds[clientId] = networkId
 				clientIps[clientId] = ip
 
 				// connect the client
@@ -91,6 +93,9 @@ func TestAddClientReliabilityStats(t *testing.T) {
 
 		netReliabilityScores := map[server.Id]float64{}
 		netIndependentReliabilityScores := map[server.Id]float64{}
+		// network -> bucket -> the network's clients' score in the bucket
+		networkBucketReliabilityScores := map[server.Id]map[int64]float64{}
+		blockCountPerBucket := ReliabilityBlockCountPerBucket()
 
 		// for each block, for each client, add one of stats:
 		// - normal
@@ -155,6 +160,14 @@ func TestAddClientReliabilityStats(t *testing.T) {
 
 				netReliabilityScores[clientId] += float64(count) / float64(ipCount)
 				netIndependentReliabilityScores[clientId] += float64(count)
+
+				networkId := clientNetworkIds[clientId]
+				bucketReliabilityScores, ok := networkBucketReliabilityScores[networkId]
+				if !ok {
+					bucketReliabilityScores = map[int64]float64{}
+					networkBucketReliabilityScores[networkId] = bucketReliabilityScores
+				}
+				bucketReliabilityScores[reliabilityBlockNumber(statsTime)/int64(blockCountPerBucket)] += float64(count) / float64(ipCount)
 			}
 		}
 		endTime := startTime.Add(time.Duration(n) * ReliabilityBlockDuration)
@@ -205,14 +218,7 @@ func TestAddClientReliabilityStats(t *testing.T) {
 
 		UpdateNetworkReliabilityWindow(ctx, startTime, endTime, true)
 
-		blockCountPerBucket := ReliabilityBlockCountPerBucket()
-
 		for networkId, clientIds := range networkClientIds {
-			netReliabilityScore := float64(0)
-			for _, clientId := range clientIds {
-				netReliabilityScore += netReliabilityScores[clientId]
-			}
-
 			isPro := false
 
 			byJwt := session.NewByJwt(
@@ -234,8 +240,13 @@ func TestAddClientReliabilityStats(t *testing.T) {
 			for _, totalClientCount := range reliabilityWindow.TotalClientCounts {
 				connect.AssertEqual(t, totalClientCount, len(clientIds))
 			}
-			// reconstruct the total score from the weight: the network's
-			// clients' scores
+			// reconstruct the score from the weight: the network's clients'
+			// scores in the buckets the window returns, the newest dropped.
+			// Every bucket here has rows, so none is excused.
+			netReliabilityScore := float64(0)
+			for bucketNumber := reliabilityWindow.MinBucketNumber; bucketNumber < reliabilityWindow.MaxBucketNumber; bucketNumber += 1 {
+				netReliabilityScore += networkBucketReliabilityScores[networkId][bucketNumber]
+			}
 			windowReliabilityScore := reliabilityWindow.MeanReliabilityWeight * float64(int(reliabilityWindow.MaxBucketNumber-reliabilityWindow.MinBucketNumber)*blockCountPerBucket)
 			d := windowReliabilityScore - netReliabilityScore
 			if d < -eps || eps < d {
@@ -457,25 +468,27 @@ func TestRecordClientReliabilityStatsScores(t *testing.T) {
 			SendByteCount:              1024,
 		}
 
+		// as many blocks as the shortest lookback is judged on, the only blocks
+		// this environment has
+		blockCount := DefaultClientReliabilitySettings().judgeableBlockCount(ClientLookbacks[0])
 		now := server.NowUtc()
-		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, now, now, stats)
+		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, now, now.Add(time.Duration(blockCount-1)*ReliabilityBlockDuration), stats)
 
-		later := now.Add(3 * ReliabilityBlockDuration)
+		later := now.Add(time.Duration(blockCount+2) * ReliabilityBlockDuration)
 		RollupClientReliabilityStats(ctx, later)
 
 		UpdateClientReliabilityScores(ctx, later, true)
 
 		lookbackClientScores := GetAllClientReliabilityScores(ctx)
-		found := false
-		for _, clientScores := range lookbackClientScores {
-			if score, ok := clientScores[clientId]; ok {
-				// one valid block, sole client on the ip
-				connect.AssertEqual(t, score.IndependentReliabilityScore, 1.0)
-				connect.AssertEqual(t, score.ReliabilityScore, 1.0)
-				found = true
-			}
-		}
+		score, found := lookbackClientScores[0][clientId]
 		connect.AssertEqual(t, found, true)
+		// valid in every block, sole client on the ip
+		connect.AssertEqual(t, score.IndependentReliabilityScore, float64(blockCount))
+		connect.AssertEqual(t, score.IndependentReliabilityWeight, 1.0)
+		connect.AssertEqual(t, score.ReliabilityScore, float64(blockCount))
+		// the longer lookbacks need more
+		connect.AssertEqual(t, len(lookbackClientScores[1]), 0)
+		connect.AssertEqual(t, len(lookbackClientScores[2]), 0)
 	})
 }
 
@@ -781,24 +794,32 @@ func TestClientReliabilityDrainGapExcused(t *testing.T) {
 		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, base, base, stats)
 		RollupClientReliabilityStats(ctx, base.Add(3*ReliabilityBlockDuration))
 
-		// blocks base+1..base+4 are lost before draining (nothing recorded)
+		// blocks base+1 and base+2 are lost before draining (nothing recorded)
 
-		// block base+5 is recorded and drained
-		b5Time := base.Add(5 * ReliabilityBlockDuration)
-		RecordClientReliabilityStatsRange(ctx, networkId, clientId, clientAddressHash, b5Time, b5Time, stats)
+		// blocks base+3..base+6 are recorded and drained: the fewest a five
+		// minute window is judged on
+		RecordClientReliabilityStatsRange(
+			ctx,
+			networkId,
+			clientId,
+			clientAddressHash,
+			base.Add(3*ReliabilityBlockDuration),
+			base.Add(6*ReliabilityBlockDuration),
+			stats,
+		)
 		scoreTime := base.Add(8 * ReliabilityBlockDuration)
 		RollupClientReliabilityStats(ctx, scoreTime)
 
 		UpdateClientReliabilityScores(ctx, scoreTime, true)
 
-		// the shortest lookback window spans only the lossy region: the client
+		// the shortest lookback window starts in the lossy region: the client
 		// reported in every covered block there, so its weight is a full 1.0
-		// (without coverage the gap would register as 1 present / 6 blocks)
+		// (without coverage the gap would register as 4 present / 6 blocks)
 		lookbackClientScores := GetAllClientReliabilityScores(ctx)
 		score, ok := lookbackClientScores[0][clientId]
 		connect.AssertEqual(t, ok, true)
 		eps := 0.001
-		connect.AssertEqual(t, score.IndependentReliabilityScore, 1.0)
+		connect.AssertEqual(t, score.IndependentReliabilityScore, 4.0)
 		if d := score.IndependentReliabilityWeight - 1.0; d < -eps || eps < d {
 			connect.AssertEqual(t, score.IndependentReliabilityWeight, 1.0)
 		}
@@ -907,7 +928,7 @@ func TestClientReliabilityReconnectTolerated(t *testing.T) {
 // Degraded-block classification uses a LOCAL (60-block) median: a sharp
 // synchronized drop (deploy, drain hiccup) inside an otherwise-healthy
 // neighborhood is excused, while gradual/diurnal change is not. This also
-// documents the KNOWN LIMITATION (see reliabilityDegradedMedianBlockCount): a
+// documents the known limitation (see DegradedMedianBlockCount): a
 // SUSTAINED multi-hour collapse adapts the local median down and is NOT
 // excused -- its blocks age out of the lookbacks instead. A future two-signal
 // event detector should flip the second assertion.
@@ -1104,6 +1125,10 @@ func TestUpdateClientLocationReliabilitiesExcludesOrphanHandler(t *testing.T) {
 // The disconnected fallback exists to retain a first location sample for
 // historical scoring; it must not advertise that client as currently live for
 // the one update cycle before the normal missing-row pass corrects it.
+//
+// The fallback reads closed connection rows, which only an earlier release
+// leaves: a disconnect deletes its row since 02a12749d (owner, 2026-12-10). So
+// the closed row here is marked closed as such a release left it.
 func TestUpdateClientLocationReliabilitiesKeepsDisconnectedFallbackDisconnected(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1124,8 +1149,14 @@ func TestUpdateClientLocationReliabilitiesKeepsDisconnectedFallbackDisconnected(
 		connect.AssertEqual(t, err, nil)
 		err = SetConnectionLocation(ctx, connectionId, location.LocationId, &ConnectionLocationScores{})
 		connect.AssertEqual(t, err, nil)
-		err = DisconnectNetworkClient(ctx, connectionId)
-		connect.AssertEqual(t, err, nil)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_client_connection SET connected = false, disconnect_time = $2 WHERE connection_id = $1`,
+				connectionId,
+				server.NowUtc().Add(-time.Minute),
+			))
+		})
 
 		now := server.NowUtc()
 		UpdateClientLocationReliabilities(ctx, now.Add(-time.Hour), now.Add(time.Second))

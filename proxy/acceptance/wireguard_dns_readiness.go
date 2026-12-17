@@ -38,7 +38,10 @@ type wireGuardDNSReadinessSample struct {
 // Frozen samples contain only finite classes/counters, never addresses, ports,
 // DNS payloads/IDs, credentials or arbitrary error strings.
 type wireGuardDNSReadiness struct {
-	mu                  sync.Mutex
+	mu sync.Mutex
+	// tunnel names the tunnel whose requests the window holds; empty is
+	// WireGuard (wireGuardStack.tunnelName)
+	tunnel              string
 	started             time.Time
 	requests, records   uint64
 	flows               [wireGuardDNSHistoryCap]wireGuardDNSHistory
@@ -50,7 +53,7 @@ type wireGuardDNSReadiness struct {
 	text                string
 }
 
-func (w *wireGuardDNSReadiness) begin() (uint64, time.Time) {
+func (w *wireGuardDNSReadiness) begin(tunnel string) (uint64, time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.frozen {
@@ -59,6 +62,7 @@ func (w *wireGuardDNSReadiness) begin() (uint64, time.Time) {
 	now := time.Now()
 	if w.started.IsZero() {
 		w.started = now
+		w.tunnel = tunnel
 	}
 	w.requests++
 	return w.requests, now
@@ -210,8 +214,8 @@ func (w *wireGuardDNSReadiness) freeze() string {
 		samples = append(samples, fmt.Sprintf("a%d{start_ms=%d duration_ms=%d %s}", s.request, s.startMS, s.durationMS, s.counts.summary()))
 	}
 	for {
-		w.text = fmt.Sprintf("WireGuard DNS readiness window frozen=true packet_scope=request_window_not_ownership checksums=unchecked generation=unproven provider=unavailable started=%d frozen_attempts=%d omitted_samples=%d flow_limit=%t text_limit=%t aggregate={%s} samples=[%s]",
-			w.requests, w.records, w.records-uint64(len(samples)), w.flowLimited, len(samples) != w.sampleN, w.counts.summary(), strings.Join(samples, ","))
+		w.text = fmt.Sprintf("%s DNS readiness window frozen=true packet_scope=request_window_not_ownership checksums=unchecked generation=unproven provider=unavailable started=%d frozen_attempts=%d omitted_samples=%d flow_limit=%t text_limit=%t aggregate={%s} samples=[%s]",
+			w.tunnelName(), w.requests, w.records, w.records-uint64(len(samples)), w.flowLimited, len(samples) != w.sampleN, w.counts.summary(), strings.Join(samples, ","))
 		if len(w.text) <= wireGuardDNSReadinessTextCap || len(samples) == 0 {
 			return w.text
 		}
@@ -220,6 +224,15 @@ func (w *wireGuardDNSReadiness) freeze() string {
 		i := len(samples) / 2
 		samples = append(samples[:i], samples[i+1:]...)
 	}
+}
+
+// tunnelName is the tunnel whose requests the window holds, as diagnostics
+// name it. The caller holds w.mu.
+func (w *wireGuardDNSReadiness) tunnelName() string {
+	if w.tunnel == "" {
+		return "WireGuard"
+	}
+	return w.tunnel
 }
 
 func (w *wireGuardDNSReadiness) failure(err error) error {

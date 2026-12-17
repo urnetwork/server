@@ -159,9 +159,21 @@ type Front struct {
 	clock             func() time.Time
 
 	routes *routeHttpTable
+	// the advertised ECH config list an api name's responses carry, ""
+	// without one (ech.go)
+	echConfigListHeader string
+	// the ECH keys, nil without them
+	ech *EchKeySet
 	// the request metrics' series, by service and block (observe)
 	requestMetrics *frontRequestMetricsTable
-	limits         *frontLimits
+	// the series of the requests over TLS, by service, counted path and
+	// version (observe)
+	tlsRequestMetrics *frontTlsRequestMetricsTable
+	// the paths a request over a connection older than the oldest version
+	// may ask for (TlsSettings.Tls12Paths); nil while no path is held to them,
+	// as while every api name takes TLS 1.2 (TlsSettings.ApiTakesTls12)
+	tls12Paths map[string]bool
+	limits     *frontLimits
 	// the connect connections by source address (LBALTOPT2 R16)
 	concentration *frontConcentration
 	interfaces    map[string]*frontInterface
@@ -207,7 +219,11 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 	}
 
 	matcher := newNameMatcher(routeTable)
-	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, defaultFrontMetrics, time.Now)
+	if err := checkEchPublicNames(settings.Tls.Ech, matcher); err != nil {
+		return nil, err
+	}
+	tls12Names := tls12NamesOf(routeTable, matcher, settings.Tls)
+	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, tls12Names, defaultFrontMetrics, time.Now)
 	bodyStore := newBodyStore(settings.Body)
 	serviceForwarders := map[string]serviceForwarder{}
 	for _, service := range routeTable.Services {
@@ -233,7 +249,17 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 		return nil, err
 	}
 	front.metrics.certificateExpiry.WithLabelValues().Set(float64(certificateStore.EarliestExpiry().Unix()))
+	front.metrics.setEch(settings.Tls.Ech)
 	return front, nil
+}
+
+// Counts one completed handshake, over transport (tcp or quic), by what it
+// did with ECH (EchKeySet.HandshakeResult): accepted or rejected. A
+// handshake that did neither counts nothing. Safe for concurrent use.
+func (self *Front) ObserveEchHandshake(transport string, state tls.ConnectionState) {
+	if result, ok := self.ech.HandshakeResult(state); ok {
+		self.metrics.echHandshakes.WithLabelValues(transport, result).Inc()
+	}
 }
 
 // Refuses a missing handler, or settings missing a group.
@@ -251,6 +277,21 @@ func checkFrontArguments(connectHandler http.Handler, settings *FrontSettings) e
 func newFront(ctx context.Context, routeTable *RouteTable, revision string, dependencies *frontDependencies, connectHandler http.Handler, version string, settings *FrontSettings) (*Front, error) {
 	if err := checkFrontArguments(connectHandler, settings); err != nil {
 		return nil, err
+	}
+	if err := checkTlsVersionCountPaths(settings.Tls.VersionCountPaths, routeTable); err != nil {
+		return nil, err
+	}
+	if err := checkTls12Paths(settings.Tls.Tls12Paths); err != nil {
+		return nil, err
+	}
+	// the carve-out's paths, looked at only once the api is TLS 1.3 only:
+	// while every api name takes TLS 1.2, nothing is held to them
+	var tls12Paths map[string]bool
+	if !settings.Tls.ApiTakesTls12 && 0 < len(settings.Tls.Tls12Paths) {
+		tls12Paths = map[string]bool{}
+		for _, tls12Path := range settings.Tls.Tls12Paths {
+			tls12Paths[tls12Path] = true
+		}
 	}
 	routes, err := newRouteHttpTable(routeTable, dependencies.serviceForwarders)
 	if err != nil {
@@ -281,13 +322,19 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 		accessLog:         dependencies.accessLog,
 		clock:             dependencies.now,
 		routes:            routes,
+		ech:               settings.Tls.Ech,
 		requestMetrics:    newFrontRequestMetricsTable(dependencies.metrics, routes),
+		tlsRequestMetrics: newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
+		tls12Paths:        tls12Paths,
 		limits:            newFrontLimits(frontCtx, settings.Limit, dependencies.now),
 		concentration:     newFrontConcentration(dependencies.metrics),
 		interfaces:        map[string]*frontInterface{},
 		lbStatusBody:      append(lbStatusBody, '\n'),
 		hijackedConns:     map[*responseHijackedConn]bool{},
 		cutDone:           make(chan struct{}),
+	}
+	if settings.Tls.Ech != nil {
+		front.echConfigListHeader = settings.Tls.Ech.EncodedConfigList()
 	}
 	gzipLevel := min(settings.Http.GzipLevel, gzip.BestCompression)
 	front.gzipWriters.New = func() any {

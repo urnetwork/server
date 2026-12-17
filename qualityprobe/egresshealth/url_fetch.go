@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/server/qualityprobe"
 )
 
 // A production transport grants only this request's exact redirect target.
@@ -62,6 +64,10 @@ func fetchUrlProbe(ctx context.Context, client *http.Client, destination Destina
 				return result
 			}
 		}
+		// The transport's resolver records the hop's DNS phase here; only the
+		// final hop's is kept, as its other measurements are (url_dns.go).
+		dnsRecorder := &qualityprobe.UrlDnsRecorder{}
+		hopCtx = qualityprobe.WithUrlDnsRecorder(hopCtx, dnsRecorder)
 		start := opts.now()
 		hopCtx, progress := traceRequestProgressAt(hopCtx, opts.now)
 		request, err := http.NewRequestWithContext(hopCtx, http.MethodGet, target.String(), nil)
@@ -83,6 +89,7 @@ func fetchUrlProbe(ctx context.Context, client *http.Client, destination Destina
 			request.Header.Del("Cookie2")
 		}
 		response, err := isolated.Do(request)
+		result.Dns = dnsRecorder.Phase()
 		targetDestination := destination
 		targetDestination.Url = target.String()
 		if !strings.EqualFold(origin, target.Host) {

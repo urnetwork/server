@@ -31,7 +31,40 @@ type StreamAuthorization struct {
 	Allowed            bool
 	Legacy             bool
 	HasIntermediaries  bool
+	Outcome            StreamAuthorizationOutcome
 }
+
+// What one read of a stream's permission found. The read looks at three Redis
+// records: the participants (p), the binding of their connections (b) and the
+// fence (r), which closes the binding for good.
+type StreamAuthorizationOutcome uint8
+
+const (
+	// The read failed, so it says nothing about the stream.
+	StreamAuthorizationOutcomeError StreamAuthorizationOutcome = iota
+	// None of the three records is stored.
+	StreamAuthorizationOutcomeMissing
+	// Participants, but no binding and no fence: they cannot be bound now.
+	StreamAuthorizationOutcomeNotBound
+	// The fence is set: this read found it or set it. The answer is final while
+	// the stream keeps its id:
+	//   - A fenced stream is never bound again (the bind script).
+	//   - No code deletes a fence.
+	//   - A fence ends no earlier than the records it closes. The withdrawal
+	//     gives it the longest of their lifetimes, and at least 8 hours
+	//     (retireStreamAuthorization). The stream's own end gives it 8 hours
+	//     and deletes the participants (removeFromStreams). A publication that
+	//     lengthens the others lengthens it too (storeStreamParticipantsUntil).
+	// So when the fence is gone, nothing of the stream is left.
+	//
+	// Only a fence that Redis loses early changes that. A later read may then
+	// allow the stream again, and a reader that remembers this answer keeps
+	// refusing it. That is the safer answer: a lost authority ends the
+	// permission for good.
+	StreamAuthorizationOutcomeWithdrawn
+	// The binding holds and the stream is allowed.
+	StreamAuthorizationOutcomeLive
+)
 
 // The stream's stable participant set is published before any StreamOpen. All
 // resident owners read the same immutable binding through migrations.
@@ -85,6 +118,11 @@ func storeStreamParticipantsUntil(ctx context.Context, streamId server.Id, key s
 func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (result StreamAuthorization, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	defer func() {
+		if err != nil {
+			result.Outcome = StreamAuthorizationOutcomeError
+		}
+	}()
 	var raw, participants string
 	var retired bool
 	err = server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
@@ -103,6 +141,15 @@ func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (re
 	})
 	if err != nil {
 		return
+	}
+	// what a refusal found, unless a step below finds more
+	switch {
+	case retired:
+		result.Outcome = StreamAuthorizationOutcomeWithdrawn
+	case raw == "" && participants == "":
+		result.Outcome = StreamAuthorizationOutcomeMissing
+	default:
+		result.Outcome = StreamAuthorizationOutcomeNotBound
 	}
 	if raw == "" && participants == "" {
 		return
@@ -181,6 +228,7 @@ func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (re
 		}
 	}
 	result.Allowed = true
+	result.Outcome = StreamAuthorizationOutcomeLive
 	result.HasIntermediaries = len(binding.Endpoints) > 2
 	if !binding.Legacy {
 		result.LeaseMillis = uint32(session.AuthorizationLeaseDuration / time.Millisecond)
@@ -190,6 +238,7 @@ func AuthorizeStream(ctx context.Context, streamId server.Id, now time.Time) (re
 }
 func retireStreamAuthorization(ctx context.Context, streamId server.Id, result StreamAuthorization) (StreamAuthorization, error) {
 	result.Allowed = false
+	result.Outcome = StreamAuthorizationOutcomeWithdrawn
 	err := server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 		return r.Eval(ctx, `
 			local ttl = math.max(28800000, redis.call('PTTL', KEYS[1]), redis.call('PTTL', KEYS[2]), redis.call('PTTL', KEYS[3]))

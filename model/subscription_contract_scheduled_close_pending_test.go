@@ -60,6 +60,13 @@ func deadlinePendingTraced(t testing.TB, ctx context.Context, tracer *deadlinePe
 	f()
 }
 
+// The owner turns' own flush of the journal off (TurnBatches), so a test reads
+// the journal as the turns' closes wrote it. The flush itself is covered in
+// subscription_contract_scheduled_close_turn_debit_test.go.
+func deadlinePendingTestWithoutTurnFlush(ctx context.Context) context.Context {
+	return testingWithTransferDebitFlushSettings(ctx, func(settings *transferDebitFlushSettings) { settings.TurnBatches = 0 })
+}
+
 // A due Redis contract on the fixture's grant with one source report.
 func deadlinePendingTestContract(t testing.TB, ctx context.Context, f netEscrowOrderingTestFixture, escrow, reported ByteCount) server.Id {
 	t.Helper()
@@ -94,7 +101,7 @@ func TestDeadlineOwnerTurnReadsGrantPendingOnce(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := WithProviderWorkSessionSource(t.Context(), nil)
+		ctx := deadlinePendingTestWithoutTurnFlush(WithProviderWorkSessionSource(t.Context(), nil))
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		var contractIds []server.Id
 		for range 4 {
@@ -151,7 +158,7 @@ func TestDeadlineOwnerTurnCommitsAroundAConcurrentSettlementWithinItsRoom(t *tes
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := WithProviderWorkSessionSource(t.Context(), nil)
+		ctx := deadlinePendingTestWithoutTurnFlush(WithProviderWorkSessionSource(t.Context(), nil))
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		primary := deadlinePendingTestContract(t, ctx, f, 100, 50)
 		siblings := []server.Id{
@@ -208,7 +215,7 @@ func TestDeadlineOwnerTurnKeepsPerMemberChargesUnderConcurrentSettlement(t *test
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := WithProviderWorkSessionSource(t.Context(), nil)
+		ctx := deadlinePendingTestWithoutTurnFlush(WithProviderWorkSessionSource(t.Context(), nil))
 		f := newNetEscrowOrderingTestFixture(t, ctx)
 		primary := deadlinePendingTestContract(t, ctx, f, 100, 50)
 		siblings := []server.Id{

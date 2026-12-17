@@ -5,8 +5,14 @@ URnetwork
 {{template "content" .}}
 
 {{template "why" .}}
-
+{{if AskStarsAndRatings}}
+If URnetwork works for you, star our builds on GitHub and rate the app:
+GitHub: https://github.com/urnetwork/build
+Google Play: https://play.google.com/store/apps/details?id=com.bringyour.network
+App Store: https://apps.apple.com/app/id6741000606?action=write-review
+{{end}}
 --
 © {{.CopyrightYear}} BringYour, Inc. · 2261 Market Street #5245, San Francisco, CA 94114, United States
 https://ur.io · {{block "footer_support" .}}Support{{end}} https://ur.io/support · {{block "footer_privacy" .}}Privacy{{end}} https://ur.io/privacy
-{{block "footer_operator" .}}URnetwork is provided by BringYour, Inc., a Network Operator for the UR protocol.{{end}}
+{{with UnsubscribeUrl}}{{block "footer_unsubscribe" $}}Unsubscribe{{end}}: {{.}}
+{{end}}{{block "footer_operator" .}}URnetwork is provided by BringYour, Inc., a Network Operator for the UR protocol.{{end}}

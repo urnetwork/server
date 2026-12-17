@@ -19,7 +19,7 @@ import (
 
 	schnorrkel "github.com/ChainSafe/go-schnorrkel"
 	"github.com/ethereum/go-ethereum/crypto"
-	"github.com/gagliardetto/solana-go"
+	"github.com/solana-foundation/solana-go/v2"
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/ss58"
 
@@ -243,7 +243,7 @@ func TestSecurityNoticeOwedOnceForEachSignInChange(t *testing.T) {
 		requireOneTestNotice(t, ctx, networkId, testSignInNoticeTemplate, recipients, map[string]any{
 			"action": "added", "method": "seedphrase",
 		})
-		if _, err := RegenerateSeedphrase(ctx, userId); err != nil {
+		if _, err := RegenerateSeedphrase(ctx, userId, AccountActionRegenerateSeedphraseDailyLimit, AccountActionDailyWindow); err != nil {
 			t.Fatal(err)
 		}
 		requireOneTestNotice(t, ctx, networkId, testSignInNoticeTemplate, recipients, map[string]any{
