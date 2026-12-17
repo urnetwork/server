@@ -292,7 +292,7 @@ A read that fails leaves the exit held. The reads hold no database connection an
 - `IsPro` (cached) for `exit_class` on the http find-providers2 route, for the network of the request's credential (§3.1).
 
 **Caps:**
-- unchanged hosted proxy caps (Pro: 1,000 active, 20 creates a minute);
+- unchanged hosted proxy caps (UR Pro: 20 active, Pro (Founder): 1,000 active; 20 creates a minute);
 - K = 3 pins per provider;
 - the unique-exit replacement caps (6 an hour per proxy, 10% of the network an hour), with `exit_class` counted as a failure;
 - rotate at most once a minute and 60 times a day;

@@ -190,6 +190,12 @@ func isBadConn(err error, allowTimeout bool, addr string) bool {
 		return false
 	}
 
+	// URNETWORK (URNETWORK.md): a command whose deadline passed before it was
+	// written left nothing on the connection
+	if errors.Is(err, pool.ErrDeadlineBeforeWrite) {
+		return false
+	}
+
 	// Check for context errors (works with wrapped errors)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true

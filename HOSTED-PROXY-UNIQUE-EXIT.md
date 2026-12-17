@@ -49,7 +49,7 @@ This document designs a hosted-proxy option that gives a network N simultaneous,
 1. **Unique exits.** A network asks for N proxies and gets N proxies whose exit IPs are pairwise distinct within the network, each held simultaneously.
 2. **Sticky.** A proxy keeps its exit until it fails or the customer rotates it.
 3. **Automatic replacement on failure,** with a new IP that is still unique.
-4. **Plan caps apply unchanged.** Pro allows 1,000 active hosted proxies and 20 creates a minute (`model/network_client_proxy_limit.go:42-46`), with no override.
+4. **Plan caps apply unchanged.** UR Pro allows 20 active hosted proxies and Pro (Founder) 1,000, with 20 creates a minute (`model/network_client_proxy_limit.go`), with no override. (Every Pro network held 1,000 when this was written; new Pro holds 20 since 2026-11-24.)
 
 **Non-goals:**
 - uniqueness across different networks;
@@ -215,8 +215,8 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 ## 7. Plans and pricing (Design)
 
 - Pro only.
-- A unique-exit proxy counts against the same caps as any hosted proxy: 1,000 active and 20 a minute.
-- No override is needed. Network X's 1,000 unique IPs fit the Pro cap.
+- A unique-exit proxy counts against the same caps as any hosted proxy: 20 active for UR Pro, 1,000 for Pro (Founder), and 20 a minute.
+- No override is needed. Network X's 1,000 unique IPs fit the Pro (Founder) cap, the Pro cap when this was written.
 - **Pricing is an open question (Q2):** included in Pro, or a premium tier. Each pinned exit concentrates traffic on one provider, and supply is finite per country (§4).
 
 ## 8. CPU and scale
