@@ -16,11 +16,16 @@ import (
 )
 
 // Start the requests together and collect both before checking their responses.
-func testFeedbackConcurrentPosts(t testing.TB, world *testFeedbackWorld, device *testFeedbackSender, refs [2]string) map[int]int {
+func testFeedbackConcurrentPosts(t testing.TB, world *testFeedbackWorld, device *testFeedbackSender, tier sidecar.SupportTier, refs [2]string) map[int]int {
 	t.Helper()
 	requests := make([]*http.Request, 0, len(refs))
 	for _, ref := range refs {
-		body := testFeedbackBody(ref, "", "Synthetic race.", "")
+		var body any
+		if tier == sidecar.SupportTierAuto {
+			body = testFeedbackReport(ref, "storage", "sync_stalled")
+		} else {
+			body = testFeedbackBody(ref, "", "Synthetic race.", "")
+		}
 		data, err := json.Marshal(body)
 		if err != nil {
 			t.Fatal(err)
@@ -29,7 +34,7 @@ func testFeedbackConcurrentPosts(t testing.TB, world *testFeedbackWorld, device 
 		request.Header.Set("Authorization", "Bearer "+device.Token)
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Idempotency-Key", ref)
-		request.Header.Set(feedbackHeaderTier, string(body.Tier))
+		request.Header.Set(feedbackHeaderTier, string(tier))
 		request.Header.Set(feedbackHeaderApproved, sidecar.SupportApprovedNone)
 		requests = append(requests, request)
 	}
@@ -59,14 +64,44 @@ func TestFeedbackConcurrentRetryAndAdmission(t *testing.T) {
 		world := newTestFeedbackWorld(t, settings, true)
 		device := world.device(server.NewId(), server.NewId())
 		ref := testFeedbackClientRef()
-		retry := testFeedbackConcurrentPosts(t, world, device, [2]string{ref, ref})
+		retry := testFeedbackConcurrentPosts(t, world, device, sidecar.SupportTierHuman, [2]string{ref, ref})
 		if retry[http.StatusCreated] != 1 || retry[http.StatusOK] != 1 {
 			t.Fatalf("concurrent retry answered %v", retry)
 		}
 		other := world.device(server.NewId(), server.NewId())
-		fresh := testFeedbackConcurrentPosts(t, world, other, [2]string{testFeedbackClientRef(), testFeedbackClientRef()})
+		fresh := testFeedbackConcurrentPosts(t, world, other, sidecar.SupportTierHuman, [2]string{testFeedbackClientRef(), testFeedbackClientRef()})
 		if fresh[http.StatusCreated] != 1 || fresh[http.StatusTooManyRequests] != 1 {
 			t.Fatalf("concurrent posts answered %v", fresh)
+		}
+	})
+}
+
+// Concurrent retries of both the first and a subsequent report count each submission just once.
+func TestFeedbackConcurrentReportRetry(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world := newTestFeedbackWorld(t, nil, true)
+		device := world.device(server.NewId(), server.NewId())
+		caller := &FeedbackCaller{SidecarId: device.SidecarId}
+		first := testFeedbackClientRef()
+		initial := testFeedbackConcurrentPosts(t, world, device, sidecar.SupportTierAuto, [2]string{first, first})
+		if initial[http.StatusCreated] != 1 || initial[http.StatusOK] != 1 {
+			t.Fatalf("concurrent first report answered %v", initial)
+		}
+		second := testFeedbackClientRef()
+		coalesced := testFeedbackConcurrentPosts(t, world, device, sidecar.SupportTierAuto, [2]string{second, second})
+		if coalesced[http.StatusOK] != 2 {
+			t.Fatalf("concurrent repeat answered %v", coalesced)
+		}
+		created, err := world.service.store.LookupClientRef(world.ctx, caller, first)
+		if err != nil || len(created) != 1 {
+			t.Fatal("first report did not keep exactly one item")
+		}
+		replay, err := world.service.store.LookupClientRef(world.ctx, caller, second)
+		if err != nil || len(replay) != 1 || replay[0].Id != created[0].Id || replay[0].Seq != created[0].Seq {
+			t.Fatal("coalesced report changed the item or sequence")
+		}
+		if count := testFeedbackColumn(t, world.ctx, created[0].Id, "occurrence_count"); count != "2" {
+			t.Fatalf("concurrent retries counted %s occurrences", count)
 		}
 	})
 }
