@@ -25,7 +25,8 @@ package taskworker
 // job's name is bound in the registry either way, so a queued run never finds no function.
 //
 // What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
-// settings, the model mirror's store over the process's blob store, where vault configures one, and a log.
+// settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
+// sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log.
 
 import (
 	"context"
@@ -101,6 +102,9 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	if store, ok := server.LoadBlobStore(); ok && store != nil {
 		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
 	}
+	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
+	// tables
+	deps.StorageSampler = newComputeStorageSampler()
 	removeDeps := work.InstallComputeJobDeps(deps)
 	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
 	// (BAL-M12-11, BAL-M12-12)
