@@ -2097,8 +2097,8 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 		if !proxyPacketMatchesReceiveAddress(packet, receiveAddr) {
 			continue
 		}
-		if !self.policeUniqueExitPacket("destination_to_client", len(packet)) {
-			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		if allowed, reason := self.policeUniqueExitPacket("destination_to_client", len(packet)); !allowed {
+			observeWireGuardDrop("destination_to_client", reason, len(packet))
 			continue
 		}
 		// an exit's syn-ack announces its own packetizer's mss; the peer must
@@ -2124,11 +2124,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2147,11 +2147,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2162,11 +2162,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 
 func (self *ProxyDevice) Send(packet []byte) bool {
 	if !self.UpdateActivity() {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+		observeWireGuardDrop("client_to_destination", wireGuardDropDeviceDone, len(packet))
 		return false
 	}
-	if !self.policeUniqueExitPacket("client_to_destination", len(packet)) {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	if allowed, reason := self.policeUniqueExitPacket("client_to_destination", len(packet)); !allowed {
+		observeWireGuardDrop("client_to_destination", reason, len(packet))
 		return false
 	}
 	// the device's tunnel nat sends the packet from the entry the peer's
@@ -2194,7 +2194,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		return true
 	}
 	connect.MessagePoolReturn(ownedPacket)
-	observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	observeWireGuardDrop("client_to_destination", wireGuardDropNotSent, len(packet))
 	return false
 }
 
@@ -2202,7 +2202,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 // handing it to the asynchronous DeviceLocal group path.
 func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 	if !self.UpdateActivity() {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropDeviceDone, packets, offset)
 		return 0
 	}
 	if self.uniqueExitShare != nil {
@@ -2213,8 +2213,8 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		for _, packet := range packets {
 			byteCount += max(0, len(packet)-offset)
 		}
-		if !self.policeUniqueExitPacket("client_to_destination", byteCount) {
-			observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		if allowed, reason := self.policeUniqueExitPackets("client_to_destination", len(packets), byteCount); !allowed {
+			observeWireGuardDrops("client_to_destination", reason, packets, offset)
 			return len(packets)
 		}
 	}
@@ -2230,7 +2230,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
 	if len(ownedPackets) == 0 {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets, offset)
 		return 0
 	}
 	recorder := self.flowTrace.Load()
@@ -2250,7 +2250,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 			connect.MessagePoolReturn(ownedPacket)
 		}
 		observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-		observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 		return sentPacketCount
 	}
 	// DeviceLocal's batch contract consumes every pooled packet, including
@@ -2260,7 +2260,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		recorder.CompleteDnsBatch(dnsEvents, sentPacketCount, len(ownedPackets))
 	}
 	observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-	observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+	observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 	return sentPacketCount
 }
 

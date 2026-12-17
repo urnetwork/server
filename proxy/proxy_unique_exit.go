@@ -503,17 +503,27 @@ func (self *ProxyDevice) newUniqueExitLoop(apiUrl string, initialProviderClientI
 	}
 }
 
-// policeUniqueExitPacket spends one WireGuard packet from the share, and
-// counts it when the share drops it. A strict device's closed gate drops
-// every packet. A device without unique exit allows all.
-func (self *ProxyDevice) policeUniqueExitPacket(direction string, n int) bool {
+// policeUniqueExitPacket spends one WireGuard packet of n bytes from the
+// share (policeUniqueExitPackets).
+func (self *ProxyDevice) policeUniqueExitPacket(direction string, n int) (allowed bool, reason wireGuardDropReason) {
+	return self.policeUniqueExitPackets(direction, 1, n)
+}
+
+// policeUniqueExitPackets spends a burst of packetCount WireGuard packets, n
+// bytes in all, from the share, which takes or drops the burst whole, and
+// counts every packet of a burst it drops. A strict device's closed gate drops
+// every packet. A device without unique exit allows all. When the burst is
+// dropped, reason says why.
+func (self *ProxyDevice) policeUniqueExitPackets(direction string, packetCount int, n int) (allowed bool, reason wireGuardDropReason) {
 	if self.uniqueExitGate.isClosed() {
-		return false
+		return false, wireGuardDropStrictGate
 	}
 	share := self.uniqueExitShare
 	if share == nil || share.allow(n) {
-		return true
+		return true, 0
 	}
-	proxyUniqueExitSharePoliced.WithLabelValues(direction).Inc()
-	return false
+	// the counter counts packets: a burst dropped whole is every one of its
+	// packets, not one
+	proxyUniqueExitSharePoliced.WithLabelValues(direction).Add(float64(packetCount))
+	return false, wireGuardDropShare
 }
