@@ -132,7 +132,7 @@ Alt's clients dial the `alt.*` names, which resolve to the proxy hosts today. Af
 
 Design: `../connect/EXTENDER.md` §L.
 
-- **Listeners.** QUIC on UDP 443, and whodis (decode53, `ur.xyz.`) on 4053 with 53 aliased to 4053. Both address families; one block per proxy host.
+- **Listeners.** QUIC on UDP 443, and whodis (decode53, `ur.xyz.` and `ww.dev.`) on 4053 with 53 aliased to 4053. Both address families; one block per proxy host.
 - **Dispatch by SNI** (alt/alt.go):
   - connect names go to `HandleQuicConn`;
   - api names go to an in-process http3 api router;

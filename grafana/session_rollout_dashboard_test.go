@@ -66,8 +66,8 @@ func TestSessionRolloutPanelsChartFailOpenLimitAndFrees(t *testing.T) {
 			{`sum by (service) (rate(` + unchecked + `[5m])) / (sum by (service) (rate(urnetwork_jwt_state_record_checks_total{env="$env"}[5m])) or sum by (service) (rate(` + unchecked + `[5m])))`, "{{service}}"},
 		}, []string{"session-auth.yml", "SessionChecksUnchecked", "5% held for 10 minutes", "at least 1", "SessionChecksUncheckedSevere", "25% held for 5 minutes", "at least 10", "record_unavailable", "reads 100%"}},
 		{"Redis pool dial failures / min by service", "short", [][2]string{
-			{`sum by (service) (count_over_time({env="$env"} |= "connection pool: failed to dial" [1m]))`, "{{service}}"},
-		}, []string{"failed to dial after N attempts", "No counter", "i/o timeout", "connection refused", "redis cluster"}},
+			{`sum by (service) (count_over_time({env="$env",service!="grafana"} |= "connection pool: failed to dial" [1m]))`, "{{service}}"},
+		}, []string{"failed to dial after N attempts", "No counter", "i/o timeout", "connection refused", "redis cluster", "Grafana's own logs"}},
 		{"mints issued untagged or unextended / s by service and kind (Redis unreachable at mint)", "ops", [][2]string{
 			{`sum by (service, kind) (rate(urnetwork_session_mint_untagged_total{env="$env"}[$__rate_interval]))`, "untagged {{service}} {{kind}}"},
 			{`sum by (service, kind) (rate(urnetwork_session_mint_unextended_total{env="$env"}[$__rate_interval]))`, "unextended {{service}} {{kind}}"},

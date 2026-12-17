@@ -286,3 +286,37 @@ func TestSolanaIntentRoutesRefuseRoleAccountReferences(t *testing.T) {
 		}
 	})
 }
+
+// Neither intent route opens an intent under a program a payment's transaction
+// names in another role (solanaTestPaymentProgramReferences): the guard
+// program a wallet adds, a swap aggregator, the Shopify app's payment program,
+// the native programs and sysvars.
+func TestSolanaIntentRoutesRefusePaymentProgramReferences(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoTestResetLimiters()
+		_, _, clientSession := cryptoDbTestNetwork(t, ctx, "refprogramroutes")
+
+		for _, reference := range solanaTestPaymentProgramReferences {
+			cryptoTestResetLimiters()
+			quote, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{Reference: reference, Plan: model.SolanaPlanMonthly}, clientSession)
+			connect.AssertEqual(t, err, nil)
+			if quote.Error == nil || quote.Error.Code != PurchaseErrorCodeInvalidRequest {
+				t.Errorf("plan intent under %q: got %+v, want the invalid reference refusal", reference, quote)
+			}
+			connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference), (*model.SolanaPaymentIntent)(nil))
+
+			pack, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{
+				ItemId:      StripeItemData1Tib,
+				NetworkName: "refprogramroutes",
+				Reference:   reference,
+			}, session.Testing_CreateClientSession(ctx, nil))
+			connect.AssertEqual(t, err, nil)
+			if pack.Error == nil || pack.Error.Code != PurchaseErrorCodeInvalidRequest {
+				t.Errorf("data pack intent under %q: got %+v, want the invalid reference refusal", reference, pack)
+			}
+			connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, reference), (*model.SolanaPaymentIntent)(nil))
+		}
+	})
+}

@@ -528,6 +528,7 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// rolling Connect-first / LB-second migration has no compatibility hole.
 		ListenDnsPort:               4053,
 		ListenDnsCompatibilityPorts: []int{8053},
+		DnsTlds:                     connect.DefaultDnsListenerTlds(),
 		ListenerRestartInitialDelay: 100 * time.Millisecond,
 		ListenerRestartMaxDelay:     5 * time.Second,
 		EnableProxyProtocol:         true,
@@ -599,6 +600,14 @@ type ConnectHandlerSettings struct {
 	ListenH3Port                int
 	ListenDnsPort               int
 	ListenDnsCompatibilityPorts []int
+	// The tlds the h3dns listener decodes (decode53), each ending in ".".
+	// The first names a reply to a client the listener has no query from, so
+	// it must be one every client decodes. The default is
+	// connect.DefaultDnsListenerTlds: the legacy tld, which every client
+	// build decodes and an old one alone encodes with, then
+	// connect.WhodisDnsTld, which a new one encodes with. Drop the legacy
+	// tld only once no client build before connect.WhodisDnsTld is left.
+	DnsTlds                     [][]byte
 	ListenerRestartInitialDelay time.Duration
 	ListenerRestartMaxDelay     time.Duration
 	EnableProxyProtocol         bool
@@ -2516,17 +2525,25 @@ func (self *ConnectHandler) listenH3Dns(
 			if self.settings.EnableProxyProtocol {
 				packetConn = NewPpPacketConn(packetConn, DefaultWarpPpSettings())
 			}
-			ptSettings := connect.DefaultPacketTranslationSettings()
-			// FIXME read from config
-			ptSettings.DnsTlds = [][]byte{[]byte("ur.xyz.")}
 			return connect.NewPacketTranslation(
 				self.ctx,
 				connect.PacketTranslationModeDecode53,
 				packetConn,
-				ptSettings,
+				h3DnsTranslationSettings(self.settings),
 			)
 		},
 	)
+}
+
+// The decode53 translation settings of the h3dns listener: the settings'
+// tlds, or connect.DefaultDnsListenerTlds when they name none.
+func h3DnsTranslationSettings(settings *ConnectHandlerSettings) *connect.PacketTranslationSettings {
+	ptSettings := connect.DefaultPacketTranslationSettings()
+	ptSettings.DnsTlds = settings.DnsTlds
+	if len(ptSettings.DnsTlds) == 0 {
+		ptSettings.DnsTlds = connect.DefaultDnsListenerTlds()
+	}
+	return ptSettings
 }
 
 func (self *ConnectHandler) listenQuic(

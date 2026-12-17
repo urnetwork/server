@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/urnetwork/server"
 )
@@ -22,6 +23,8 @@ import (
 type deadlineTurnPending struct {
 	locked map[server.Id]bool
 	grants map[server.Id]*deadlineTurnPendingGrant
+	// every grant the turn wrote a journal debit on
+	journaledIds map[server.Id]bool
 }
 
 type deadlineTurnPendingGrant struct {
@@ -37,7 +40,7 @@ type deadlineTurnPendingGrant struct {
 }
 
 func newDeadlineTurnPending() *deadlineTurnPending {
-	return &deadlineTurnPending{locked: map[server.Id]bool{}, grants: map[server.Id]*deadlineTurnPendingGrant{}}
+	return &deadlineTurnPending{locked: map[server.Id]bool{}, grants: map[server.Id]*deadlineTurnPendingGrant{}, journaledIds: map[server.Id]bool{}}
 }
 
 // The grant rows the turn's FOR UPDATE returned.
@@ -79,9 +82,21 @@ func (self *deadlineTurnPending) count(ctx context.Context, tx server.PgTx, escr
 // A journal debit the turn wrote; one written before the grant's read is in
 // the read.
 func (self *deadlineTurnPending) journaled(balanceId server.Id, debit ByteCount) {
+	self.journaledIds[balanceId] = true
 	if grant := self.grants[balanceId]; grant != nil {
 		grant.journaled = deadlinePendingSum(grant.journaled, max(0, debit))
 	}
+}
+
+// The grants the turn wrote a journal debit on, in id order, which the turn
+// flushes once it commits (flushTransferDebitsInOwnerTurn).
+func (self *deadlineTurnPending) journaledBalanceIds() []server.Id {
+	balanceIds := make([]server.Id, 0, len(self.journaledIds))
+	for balanceId := range self.journaledIds {
+		balanceIds = append(balanceIds, balanceId)
+	}
+	slices.SortFunc(balanceIds, server.Id.Cmp)
+	return balanceIds
 }
 
 var errDeadlineTurnPendingChanged = errors.New("a grant's pending debits changed during its deadline owner turn")
