@@ -29,6 +29,7 @@ import (
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
@@ -560,4 +561,92 @@ func (self *testComputeRenewFake) refundsMade() []map[string]string {
 		made = append(made, refund)
 	}
 	return made
+}
+
+// Only the payer moves an active Pro subscription. Another member starts Checkout
+// on a separate customer. A Team subscription survives both the search and cancel.
+func TestComputeTierFromProChargesOnlyThePayer(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, _, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		now := server.NowUtc().Truncate(time.Second)
+		clock := sidecartest.NewFakeClock(now.Add(-24 * time.Hour))
+		stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "tier payer", Clock: clock})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		defer stores.Close()
+		rail := stores.Stripe
+		instance.settings.ApiUrl = rail.Url()
+		instance.deps.ApiKey = func() (string, error) { return rail.ApiKey(), nil }
+		network, payer, other := server.NewId(), server.NewId(), server.NewId()
+		servermodel.Testing_CreateNetwork(ctx, network, "tier-payer", payer)
+		customer, err := instance.ComputeStripeCustomer(ctx, network, payer)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		card := &computetest.FakeStripeCard{Label: "pro payer", Behavior: computetest.FakeStripeCardSucceeds}
+		sub, err := rail.AddSubscription(customer, "prod_pro", 500, map[string]string{stripeMetadataNetworkId: network.String(), stripeMetadataProPayer: payer.String()}, card)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		team, err := rail.AddSubscription(customer, "prod_team", 1200, map[string]string{stripeMetadataNetworkId: network.String(), stripeMetadataTeam: stripeTeamMark}, card)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		clock.Advance(24 * time.Hour)
+		product, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierMini)
+		request := &sidecarcontroller.ComputeStripeTierRequest{NetworkId: network, MemberId: other, Tier: product.Tier, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd}
+		answer, err := instance.TierCheckout(ctx, request)
+		if err != nil || answer.Changed || answer.Session == nil || len(rail.SubscriptionInvoices(sub)) != 0 {
+			tb.Fatalf("other member: %+v, %v", answer, err)
+		}
+		request.MemberId = payer
+		answer, err = instance.TierCheckout(ctx, request)
+		if err != nil || !answer.Changed || answer.Session != nil || len(rail.SubscriptionInvoices(sub)) != 1 {
+			tb.Fatalf("payer: %+v, %v", answer, err)
+		}
+		paid := rail.Events().Last("invoice.paid")
+		if paid == nil {
+			tb.Fatal("no prorated invoice")
+		}
+		event := &StripeWebhookArgs{}
+		if err := json.Unmarshal(paid.Body, event); err != nil {
+			tb.Fatal(err)
+		}
+		invoice := &computeStripeInvoiceObject{}
+		if err := json.Unmarshal(event.Data.Object, invoice); err != nil {
+			tb.Fatal(err)
+		}
+		if invoice.Subtotal <= 999 || invoice.Subtotal >= 1499 || invoice.BillingReason != computeStripeBillingReasonUpdate {
+			tb.Fatalf("not prorated: %+v", invoice)
+		}
+		for range 2 {
+			if handled, _, err := instance.Webhook(ctx, event); err != nil || !handled {
+				tb.Fatalf("paid: %v, %v", handled, err)
+			}
+		}
+		tier, err := model.ComputeTierGet(env, ctx, network)
+		if err != nil || tier == nil || tier.MarketRef != sub || tier.Tier != model.ComputeTierLevelMini || !tier.PeriodStart.Equal(now) || !tier.PeriodEnd.Equal(now.AddDate(0, 1, 0)) {
+			tb.Fatalf("tier: %+v, %v", tier, err)
+		}
+		client, err := instance.client()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		intent, err := instance.invoiceIntent(ctx, client, invoice.Id)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		lot, err := instance.lotOf(ctx, intent)
+		if err != nil || lot == nil || lot.AmountNanoUsd != testComputeTierGrantNanoUsd(product.Tier, testComputeCpu1HourNanoUsd) {
+			tb.Fatalf("first grant: %+v, %v", lot, err)
+		}
+		if rows := computeTierProTestRenewals(tb, ctx, network, servermodel.SubscriptionMarketComputeTier); len(rows) != 1 || rows[0].transactionId != invoice.Id {
+			tb.Fatalf("renewals: %+v", rows)
+		}
+		if err := instance.replacePro(ctx, network); err != nil || rail.Subscription(team)["status"] != "active" || rail.Subscription(sub)["status"] != "active" {
+			tb.Fatalf("Team and tier must survive: %v", err)
+		}
+	})
 }

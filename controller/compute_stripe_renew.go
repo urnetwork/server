@@ -80,6 +80,8 @@ const (
 	computeStripeMetadataTierChange = "compute_tier_change_ms"
 	// The tier renewal's word.
 	computeStripeRenewTier = "tier"
+	// Pro itself, distinct from the compute tier named pro.
+	computeStripeFromPro = "urnetwork_pro"
 	// Stripe's words: a subscription's monthly interval, a session's subscription mode, an invoice's reason for a
 	// subscription's change, and the proration an upgrade invoices at once and a downgrade leaves to its renewal.
 	computeStripeIntervalMonth        = "month"
@@ -208,6 +210,13 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 	if request.ReplacesSubscriptionId != "" {
 		return self.tierChange(ctx, client, config, request, product, priceCents)
 	}
+	pro, err := self.proToMove(ctx, client, request)
+	if err != nil {
+		return nil, err
+	}
+	if pro != nil {
+		return self.updateTier(ctx, client, config, request, pro, priceCents, computeStripeFromPro, true)
+	}
 	customerId, err := self.customer(ctx, client, request.NetworkId, request.MemberId)
 	if err != nil {
 		return nil, err
@@ -257,6 +266,51 @@ func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *side
 	}}, nil
 }
 
+// Team uses the same network metadata as Pro. Neither a Team nor an existing compute
+// subscription can be changed or cancelled as Pro.
+func computeStripeProSubscription(sub *stripe.Subscription, networkId server.Id) bool {
+	return sub != nil && sub.ID != "" && sub.Metadata[stripeMetadataNetworkId] == networkId.String() &&
+		!stripeTeamMarked(sub.Metadata) && !computeStripeMarked(sub.Metadata) && !stripeSubscriptionTerminal(string(sub.Status))
+}
+
+// Only the member paying for the network's one active Pro subscription can move it
+// to a compute tier. Older subscriptions without a payer take the Checkout path.
+// Re-read the candidate because the search index can lag a subscription update.
+func (self *ComputeServerStripe) proToMove(ctx context.Context, client *stripe.Client, request *sidecarcontroller.ComputeStripeTierRequest) (*stripe.Subscription, error) {
+	if request.MemberId == (server.Id{}) || request.NetworkId == (server.Id{}) {
+		return nil, sidecarcontroller.ErrComputeCheckoutArgs
+	}
+	params := &stripe.SubscriptionSearchParams{}
+	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, request.NetworkId)
+	id := ""
+	for sub, err := range client.V1Subscriptions.Search(ctx, params) {
+		if err != nil {
+			return nil, fmt.Errorf("compute stripe: find Pro: %w", err)
+		}
+		if !computeStripeProSubscription(sub, request.NetworkId) {
+			continue
+		}
+		if id != "" || sub.Metadata[stripeMetadataProPayer] != request.MemberId.String() {
+			return nil, nil
+		}
+		id = sub.ID
+	}
+	if id == "" {
+		return nil, nil
+	}
+	sub, err := client.V1Subscriptions.Retrieve(ctx, id, nil)
+	if err != nil {
+		return nil, fmt.Errorf("compute stripe: read Pro: %w", err)
+	}
+	if !computeStripeProSubscription(sub, request.NetworkId) || sub.Metadata[stripeMetadataProPayer] != request.MemberId.String() ||
+		sub.Status != stripe.SubscriptionStatusActive || sub.CancelAtPeriodEnd || sub.CancelAt != 0 ||
+		sub.Customer == nil || sub.Customer.ID == "" || sub.Items == nil || sub.Items.HasMore || len(sub.Items.Data) != 1 ||
+		sub.Items.Data[0] == nil || sub.Items.Data[0].ID == "" || sub.Currency != stripe.CurrencyUSD {
+		return nil, nil
+	}
+	return sub, nil
+}
+
 // Moves the network's tier subscription on Stripe to request's tier in place (see the file header): its one item's
 // price to the new tier's, an upgrade invoiced at once with Stripe's proration, a downgrade from the next renewal.
 func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.Client, config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, product *sidecar.ComputeStoreProduct, priceCents int64) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
@@ -265,7 +319,8 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 		return nil, fmt.Errorf("compute stripe: the tier's subscription %s: %w", request.ReplacesSubscriptionId, err)
 	}
 	if !computeStripeMarked(subscription.Metadata) || subscription.Metadata[computeStripeMetadataRenewal] != computeStripeRenewTier ||
-		subscription.Metadata[computeStripeMetadataNetwork] != request.NetworkId.String() || subscription.Items == nil || len(subscription.Items.Data) != 1 {
+		subscription.Metadata[computeStripeMetadataNetwork] != request.NetworkId.String() || subscription.Metadata[computeStripeMetadataMember] != request.MemberId.String() ||
+		subscription.Items == nil || len(subscription.Items.Data) != 1 || subscription.Items.Data[0] == nil || subscription.Items.Data[0].ID == "" {
 		return nil, fmt.Errorf("compute stripe: %s is no tier subscription of %s", request.ReplacesSubscriptionId, request.NetworkId)
 	}
 	from, ok := sidecar.ParseComputeTier(subscription.Metadata[computeStripeMetadataTier])
@@ -276,9 +331,14 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 	if !ok || from == product.Tier {
 		return nil, fmt.Errorf("compute stripe: %s holds %s already, or a tier no longer sold", request.ReplacesSubscriptionId, from.Name())
 	}
-	upgrade := fromProduct.GroupLevel < product.GroupLevel
+	return self.updateTier(ctx, client, config, request, subscription, priceCents, from.String(), fromProduct.GroupLevel < product.GroupLevel)
+}
+
+// The first compute month starts now when moving from Pro. Stripe credits the unused
+// Pro period and bills the full tier month, even for a yearly Pro subscription.
+func (self *ComputeServerStripe) updateTier(ctx context.Context, client *stripe.Client, config *ComputeStripeConfig, request *sidecarcontroller.ComputeStripeTierRequest, subscription *stripe.Subscription, priceCents int64, from string, upgrade bool) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
 	metadata := computeStripeTierMetadata(request)
-	metadata[computeStripeMetadataTierFrom] = from.String()
+	metadata[computeStripeMetadataTierFrom] = from
 	metadata[computeStripeMetadataTierChange] = strconv.FormatInt(server.NowUtc().UnixMilli(), 10)
 	proration := computeStripeProrationNone
 	if upgrade {
@@ -301,7 +361,13 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 		PaymentBehavior:   stripe.String(computeStripePaymentBehaviorError),
 		Metadata:          metadata,
 	}
-	params.SetIdempotencyKey(fmt.Sprintf("compute_tier_change_%s_%s_%s", subscription.ID, from, product.Tier))
+	if from == computeStripeFromPro {
+		params.BillingCycleAnchorNow = stripe.Bool(true)
+		metadata[stripeMetadataNetworkId] = ""
+		metadata[stripeMetadataProPayer] = ""
+		metadata[stripeMetadataPlan] = ""
+	}
+	params.SetIdempotencyKey(fmt.Sprintf("compute_tier_change_%s_%s_%s", subscription.ID, from, request.Tier))
 	if _, err := client.V1Subscriptions.Update(ctx, subscription.ID, params); err != nil {
 		return nil, fmt.Errorf("compute stripe: the tier change of %s: %w", subscription.ID, err)
 	}
@@ -451,10 +517,11 @@ func computeStripeRenewalOf(ledger *sidecarmodel.ComputeLedgerSettings, metadata
 
 // A tier's invoice as the webhook reads it.
 type computeStripeInvoiceObject struct {
-	Id            string `json:"id"`
-	Subtotal      int64  `json:"subtotal"`
-	Currency      string `json:"currency"`
-	BillingReason string `json:"billing_reason"`
+	Customer      json.RawMessage `json:"customer"`
+	Id            string          `json:"id"`
+	Subtotal      int64           `json:"subtotal"`
+	Currency      string          `json:"currency"`
+	BillingReason string          `json:"billing_reason"`
 	// Its lines' periods: a renewal's line spans the month it pays for.
 	Lines *struct {
 		Data []*struct {
@@ -641,8 +708,17 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 		if err != nil {
 			return fmt.Errorf("compute stripe: the Pro subscriptions of %s: %w", networkId, err)
 		}
-		if subscription == nil || computeStripeMarked(subscription.Metadata) || subscription.Metadata[stripeMetadataNetworkId] != networkId.String() ||
-			stripeSubscriptionTerminal(string(subscription.Status)) {
+		if !computeStripeProSubscription(subscription, networkId) {
+			continue
+		}
+		current, err := client.V1Subscriptions.Retrieve(ctx, subscription.ID, nil)
+		if computeStripeGone(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("compute stripe: verify replaced Pro: %w", err)
+		}
+		if !computeStripeProSubscription(current, networkId) {
 			continue
 		}
 		cancel := &stripe.SubscriptionCancelParams{InvoiceNow: stripe.Bool(true), Prorate: stripe.Bool(true)}
@@ -673,7 +749,7 @@ func computeStripeInvoicePeriod(invoice *computeStripeInvoiceObject) (time.Time,
 	var start, end int64
 	if invoice.Lines != nil {
 		for _, line := range invoice.Lines.Data {
-			if line != nil && line.Period != nil && line.Period.Start < line.Period.End && end < line.Period.End {
+			if line != nil && line.Amount > 0 && line.Period != nil && line.Period.Start < line.Period.End && end < line.Period.End {
 				start, end = line.Period.Start, line.Period.End
 			}
 		}
@@ -695,11 +771,28 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		return nil
 	}
 	product, _ := self.tierProduct(renewal.tier)
-	upgrade := invoice.BillingReason == computeStripeBillingReasonUpdate
-	if !upgrade && invoice.Subtotal < product.PriceNanoUsd/computeStripeNanoUsdPerCent {
+	update := invoice.BillingReason == computeStripeBillingReasonUpdate
+	fromPro := update && invoice.Parent.SubscriptionDetails.Metadata[computeStripeMetadataTierFrom] == computeStripeFromPro
+	upgrade := update && !fromPro
+	if !update && invoice.Subtotal < product.PriceNanoUsd/computeStripeNanoUsdPerCent {
 		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
 		glog.Errorf("[compute]stripe invoice %s pays less than its tier\n", invoice.Id)
 		return nil
+	}
+	if fromPro {
+		// There is no checkout.session.completed for a move. The paid invoice
+		// carries the same customer and the subscription's new payer metadata.
+		customer := stripeIdFromRaw(invoice.Customer)
+		if customer == "" || subscriptionId == "" {
+			return errors.New("compute stripe: Pro change has no customer or subscription")
+		}
+		err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
+			NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
+			StripeCustomerId: customer, StripeSubscriptionId: subscriptionId,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	amount := int64(0)
 	if upgrade {

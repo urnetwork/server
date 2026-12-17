@@ -85,10 +85,12 @@ A network's cycles form one chain, whichever markets pay for them.
   store renews there beside it, a gamma or crypto Pro term runs to its end,
   and neither splits a cycle. In the stores the tiers sit in Pro's own
   subscription group above Pro, so taking one is an upgrade the store
-  prorates; on Stripe the tier's checkout cancels the network's Pro
-  subscriptions with Stripe's proration once it completes (QD-1930 moves
-  Pro's item to the tier's price in place where the member taking the tier
-  pays for Pro; not built yet). A Team network's plan includes more than
+  prorates. On Stripe a member who pays for the network's active Pro
+  subscription can move its item in place (QD-1930). The first full
+  compute month starts then, with the unused Pro period credited.
+  Pro subscriptions without matching payer metadata use Checkout,
+  which cancels Pro with proration upon completion. The Team subscription
+  is never replaced. A Team network's plan includes more than
   Pro, so a tier's period there writes nothing (§48.6; a network on the
   Team tier or with a live Team subscription); a period after the Team
   plan ends grants Pro as above. A refund,
