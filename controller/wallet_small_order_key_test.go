@@ -3,8 +3,9 @@ package controller
 // A small-order ed25519 key is no credential and no identity. Before
 // connect/protocol.VerifyEd25519 the identity key with R = B, S = 1, which
 // verifies over any message, created a network on a wallet challenge, signed
-// in to it, and registered as a client's identity key: a wallet or client
-// whose signature anyone can make, since no one holds its private key.
+// in to it, attached a coldkey as a network's wallet, and registered as a
+// client's identity key: a wallet or client whose signature anyone can make,
+// since no one holds its private key.
 
 import (
 	"context"
@@ -38,7 +39,8 @@ func smallOrderTestIdentityKeyForgery() ([32]byte, []byte) {
 }
 
 // Network create and wallet sign-in on a fresh challenge for the identity
-// wallet, Solana and Bittensor, through the controllers the routes call.
+// Solana wallet, through the controllers the routes call. (A TAO wallet is
+// refused there for other reasons; its signed path is the wallet set below.)
 func TestWalletNetworkCreateAndLoginRefuseSmallOrderKey(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -47,17 +49,12 @@ func TestWalletNetworkCreateAndLoginRefuseSmallOrderKey(t *testing.T) {
 		clientSession := session.Testing_CreateClientSession(ctx, nil)
 		defer clientSession.Cancel()
 		publicKey, signature := smallOrderTestIdentityKeyForgery()
-		taoAddress, err := ss58.Encode(publicKey, ss58.BittensorPrefix)
-		if err != nil {
-			t.Fatal(err)
-		}
 		wallets := []struct {
 			blockchain string
 			address    string
 			signature  string
 		}{
 			{blockchain: model.SOL.String(), address: solana.PublicKeyFromBytes(publicKey[:]).String(), signature: base64.StdEncoding.EncodeToString(signature)},
-			{blockchain: model.TAO.String(), address: taoAddress, signature: hex.EncodeToString(signature)},
 		}
 		walletAuth := func(blockchain string, address string, signature string) *model.WalletAuthArgs {
 			challenge := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
@@ -115,6 +112,49 @@ func TestSetClientKeyRefusesSmallOrderKey(t *testing.T) {
 		}
 		if len(stored) != 0 {
 			t.Fatalf("a client key %x was stored", stored)
+		}
+	})
+}
+
+// A wallet set on a TAO login challenge for the identity coldkey: refused as
+// a signature mismatch, and no wallet is attached. Before the fix the forged
+// signature attached it.
+func TestSnSetWalletRefusesSmallOrderColdkey(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		publicKey, signature := smallOrderTestIdentityKeyForgery()
+		address, err := ss58.Encode(publicKey, ss58.BittensorPrefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blockchain := model.TAO.String()
+		challenge := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
+			WalletAddress: &address,
+			Blockchain:    &blockchain,
+		}, ctx)
+		if challenge.Error != nil {
+			t.Fatalf("challenge: %s", challenge.Error.Message)
+		}
+		networkId := server.NewId()
+		clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
+			NetworkId: networkId,
+			UserId:    server.NewId(),
+		})
+		result, err := SnSetWallet(&SnSetWalletArgs{
+			ColdkeySs58: address,
+			Signature:   hex.EncodeToString(signature),
+			Message:     challenge.MessageTemplate,
+		}, clientSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result == nil || result.Error == nil || result.Error.Code != SnSetWalletErrorCodeSignatureMismatch {
+			t.Errorf("the identity coldkey's forged signature: %+v, want a signature mismatch", result)
+		}
+		if model.GetStWallet(ctx, networkId) != nil {
+			t.Errorf("the identity coldkey was attached as the network's wallet")
 		}
 	})
 }
