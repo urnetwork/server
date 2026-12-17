@@ -39,5 +39,8 @@ func oauthRoutes() []*router.Route {
 		// grants (oauth/charge_grant.go)
 		router.NewRoute("GET", "/oauth/charge-grants", handlers.GetChargeGrants),
 		router.NewRoute("POST", "/oauth/charge-grant-revoke", handlers.RevokeChargeGrant),
+		// a BR5 visitors-pay Off cutover: the endpoint's own network ends its
+		// visitors' charges (oauth/charge_grant.go; QD-1868)
+		router.NewRoute("POST", "/oauth/endpoint-charges-end", handlers.EndEndpointCharges),
 	}
 }
