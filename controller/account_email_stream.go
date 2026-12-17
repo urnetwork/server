@@ -94,6 +94,8 @@ func init() {
 		(&AuthEmailChangeCodeTemplate{}).Name(),
 		(&WalletDisconnectCodeTemplate{}).Name(),
 		(&SecurityApiKeyChangedTemplate{}).Name(),
+		(&SecurityAuthKeyChangedTemplate{}).Name(),
+		(&SecurityNetworkAuthorityChangedTemplate{}).Name(),
 		(&SecurityPayoutWalletChangedTemplate{}).Name(),
 		(&SecuritySignInChangedTemplate{}).Name(),
 	)
@@ -104,6 +106,8 @@ func init() {
 		(&SubscriptionEndedTemplate{}).Name(),
 		(&SubscriptionPaymentFailedTemplate{}).Name(),
 		(&GammaReceiptTemplate{}).Name(),
+		(&ComputeNoticeTemplate{}).Name(),
+		(&StorageGraceWarningTemplate{}).Name(),
 		(&GammaChargeSkippedTemplate{}).Name(),
 		(&GiftCardsBuyerTemplate{}).Name(),
 		(&GiftCardFriendTemplate{}).Name(),
@@ -119,6 +123,7 @@ func init() {
 		(&ProductUpdatesConfirmTemplate{}).Name(),
 		(&EmbedRequestTemplate{}).Name(),
 		(&ProviderUpgradeNoticeTemplate{}).Name(),
+		(&AbuseActionNoticeTemplate{}).Name(),
 	)
 	registerAccountEmailStreams(accountEmailClassEarnings, EmailUnsubscribeStreamEpochEarnings,
 		(&EpochEarningsTemplate{}).Name(),

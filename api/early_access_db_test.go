@@ -21,6 +21,7 @@ func earlyAccessRoutes(t testing.TB) *routeAccessDbFixture {
   sidecar:
     mode: dry_run
     run_at_utc: "15:00"
+    daily_admit: 17
     max_members: 90
     links:
       testflight: https://test.example/join
@@ -50,6 +51,9 @@ func TestEarlyAccessRoutesAndPlan(t *testing.T) {
 			}
 			fixture.call(t, http.MethodGet, "/subscription/balance", fixture.root(), nil, http.StatusOK, &result)
 			p := result.EarlyAccess.Sidecar
+			if p["daily_admit"] != float64(17) {
+				t.Fatalf("configured daily draw missing from %s: %v", want, p)
+			}
 			if p["state"] != want || p["paused"] != paused || (p["pause_reason"] == "review") != paused {
 				t.Fatalf("state %s, paused %t, got %v", want, paused, p)
 			}
@@ -123,7 +127,7 @@ func TestEarlyAccessKeyedRetriesAndConcurrentRequests(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		fixture := earlyAccessRoutes(t)
-		ctx := t.Context()
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-early-access-retry-test"))
 		body := map[string]any{"program": "sidecar"}
 		for _, name := range []string{"request", "leave"} {
 			path := "/early-access/" + name
@@ -168,13 +172,22 @@ func TestEarlyAccessInflightCopy(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		fixture := earlyAccessRoutes(t)
-		ctx := t.Context()
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-early-access-retry-test"))
 		const path = "/early-access/request"
 		entered, release := make(chan struct{}), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
 		route := router.NewRoute(http.MethodPost, path, func(w http.ResponseWriter, r *http.Request) {
-			close(entered)
+			// The retry starts only after the first copy enters. Even if
+			// replay breaks, release the first handler before failing.
+			select {
+			case <-entered:
+				unblock()
+				t.Error("retry ran the handler a second time")
+				return
+			default:
+				close(entered)
+			}
 			<-release
 			handlers.EarlyAccessRequest(w, r)
 		})
