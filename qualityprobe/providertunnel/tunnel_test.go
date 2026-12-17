@@ -877,10 +877,12 @@ func TestProviderTunnelMultiClientSettingsDisableNestedProviderProbe(t *testing.
 
 	settings := providerTunnelMultiClientSettings()
 	if settings.SecurityPolicyGenerator == nil || expected.SecurityPolicyGenerator == nil {
-		t.Fatal("provider tunnel settings lost the default security policy generator")
+		t.Fatal("provider tunnel settings lost the security policy generator")
 	}
-	if reflect.ValueOf(settings.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(expected.SecurityPolicyGenerator).Pointer() {
-		t.Fatal("provider tunnel settings changed the default security policy generator")
+	// the default policy with the probe's egress verdicts of the Network
+	// relationship (TestProviderTunnelSecurityPolicyKeepsTheNetworkVerdicts)
+	if reflect.ValueOf(settings.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(newProviderTunnelSecurityPolicy).Pointer() {
+		t.Fatal("provider tunnel settings changed the security policy generator")
 	}
 	// DeepEqual intentionally reports non-nil functions as unequal, even when
 	// both values name the same function. Compare that hook by code identity
@@ -891,7 +893,7 @@ func TestProviderTunnelMultiClientSettingsDisableNestedProviderProbe(t *testing.
 	actualComparable.SecurityPolicyGenerator = nil
 	expectedComparable.SecurityPolicyGenerator = nil
 	if !reflect.DeepEqual(actualComparable, expectedComparable) {
-		t.Fatal("provider tunnel settings must preserve every default except ProviderProbe=false, an unpaced re-dial and no direct mode")
+		t.Fatal("provider tunnel settings must preserve every default except ProviderProbe=false, an unpaced re-dial, no direct mode and the probe's security policy")
 	}
 	settings.ProviderProbe = true
 	if !connect.DefaultMultiClientSettings().ProviderProbe {

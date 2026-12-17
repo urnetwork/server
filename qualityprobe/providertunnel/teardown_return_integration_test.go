@@ -64,9 +64,12 @@ func (self *originConnections) connState(_ net.Conn, state http.ConnState) {
 type teardownReturnStack struct {
 	cfg              Config
 	providerClientId server.Id
-	payloadUrl       string
-	payloadHost      string
-	dnsConnections   *originConnections
+	// the probe's network, which pays for every contract of the tunnels and
+	// starts with 8 GiB
+	sourceNetworkId server.Id
+	payloadUrl      string
+	payloadHost     string
+	dnsConnections  *originConnections
 
 	retirementLock sync.Mutex
 	retirements    int
@@ -87,7 +90,7 @@ func newTeardownReturnStack(tb testing.TB, ctx context.Context) (stack *teardown
 	}()
 	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "API disabled", 503) }))
 	closes = append(closes, trap.Close)
-	seed := func(label string) (server.Id, string) {
+	seed := func(label string) (server.Id, server.Id, string) {
 		n, u, d, c := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, n, label, u)
 		model.Testing_CreateDevice(ctx, n, d, c, label, label)
@@ -99,10 +102,10 @@ func newTeardownReturnStack(tb testing.TB, ctx context.Context) (stack *teardown
 		if err != nil || redeemed.Error != nil {
 			tb.Fatal("balance redemption", err)
 		}
-		return c, session.NewByJwt(n, u, label, false, false).Client(d, c).Testing_Sign()
+		return n, c, session.NewByJwt(n, u, label, false, false).Client(d, c).Testing_Sign()
 	}
-	providerClientId, providerJwt := seed("drain-provider")
-	sourceClientId, sourceJwt := seed("drain-probe")
+	_, providerClientId, providerJwt := seed("drain-provider")
+	sourceNetworkId, sourceClientId, sourceJwt := seed("drain-probe")
 	pa, err := localclient.New(ctx, providerJwt, trap.URL)
 	if err != nil {
 		tb.Fatal(err)
@@ -228,6 +231,7 @@ func newTeardownReturnStack(tb testing.TB, ctx context.Context) (stack *teardown
 
 	stack = &teardownReturnStack{
 		providerClientId: providerClientId,
+		sourceNetworkId:  sourceNetworkId,
 		payloadUrl:       "https://" + net.JoinHostPort(payloadHost, port) + "/stream",
 		payloadHost:      payloadHost,
 		dnsConnections:   dnsConnections,
