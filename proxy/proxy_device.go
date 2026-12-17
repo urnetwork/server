@@ -1598,11 +1598,8 @@ func NewProxyDevice(
 	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl
 	deviceLocalSettings.LocalApi = localControl
-	// the windows read the device's own record of user traffic, which the tun's
-	// upkeep (the DoH keepalive pings it sends through the device) never
-	// refreshes; until the device exists they read as active
 	var activityDevice atomic.Pointer[ProxyDevice]
-	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(&activityDevice)
+	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
@@ -2523,10 +2520,11 @@ func (self *ProxyDevice) Active() bool {
 }
 
 // UpdateActivity records user traffic, holding the device against the idle
-// reaper for its hold (usedIdleTimeout) from now on. The first traffic after a gap
-// of proxyDeviceActivityWakeGap also wakes any window that waits for a user
-// (connect NoteUserActivity), so a window whose refill the idle hold kept
-// refills at once. False once the device is done.
+// reaper for its hold (usedIdleTimeout) from now on. The device's first
+// traffic, and the first traffic after a gap of proxyDeviceActivityWakeGap,
+// also wake any window that waits for a user (connect NoteUserActivity), so a
+// window the cold hold kept at one exit, or whose refill the idle hold kept,
+// expands at once. False once the device is done.
 func (self *ProxyDevice) UpdateActivity() bool {
 	return self.recordActivity(true)
 }
@@ -2548,24 +2546,28 @@ func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 	case <-self.ctx.Done():
 		return false
 	default:
+		firstTraffic := false
 		if userTraffic && !self.carriedTraffic.Load() && self.carriedTraffic.CompareAndSwap(false, true) {
+			firstTraffic = true
 			if self.firstTraffic != nil {
 				self.firstTraffic()
 			}
 		}
 		nowNanos := time.Now().UnixNano()
 		previousNanos := self.lastActivityNanos.Swap(nowNanos)
-		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos) && self.deviceLocal != nil {
+		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos, firstTraffic) && self.deviceLocal != nil {
 			self.deviceLocal.NoteUserActivity()
 		}
 		return true
 	}
 }
 
-// Whether activity at `nowNanos`, after the previous at `previousNanos`, ends a
-// gap long enough that a window may be waiting for it.
-func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
-	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
+// Whether activity at `nowNanos`, after the previous at `previousNanos`, may
+// end a window's wait: it is the device's first user traffic, which the cold
+// hold waits for however soon it follows the open that built the device, or it
+// ends a gap long enough that a window may be waiting for it.
+func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64, firstTraffic bool) bool {
+	return firstTraffic || int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
 // Whether the device had activity, user traffic or an open, at or after `since`.
@@ -2581,6 +2583,32 @@ func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) f
 	return func(since time.Time) bool {
 		device := activityDevice.Load()
 		return device == nil || device.userActivitySince(since)
+	}
+}
+
+// Points the windows of the device in `activityDevice` at its own records:
+//   - of user activity, which the tun's upkeep (the DoH keepalive pings it
+//     sends through the device) never refreshes; until the device exists they
+//     read as active;
+//   - of whether it has carried user traffic, which its opens do not set:
+//     until it has, its windows hold one exit between them (connect's cold
+//     hold), so a device opened and never used builds one window client and
+//     its contracts instead of every exit of its windows (server
+//     docs/DB-GROWTH-1217.md, L1). Its first traffic expands them at once
+//     (recordActivity).
+func setProxyDeviceWindowActivity(deviceLocalSettings *sdk.DeviceLocalSettings, activityDevice *atomic.Pointer[ProxyDevice]) {
+	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(activityDevice)
+	deviceLocalSettings.UserTrafficCarried = proxyDeviceUserTrafficCarried(activityDevice)
+}
+
+// The windows' read of whether the device in `activityDevice` has carried
+// user traffic since it opened, for the cold hold. Opens are not traffic.
+// Before the device is stored, while it is being created, it has carried
+// none, so its windows form cold.
+func proxyDeviceUserTrafficCarried(activityDevice *atomic.Pointer[ProxyDevice]) func() bool {
+	return func() bool {
+		device := activityDevice.Load()
+		return device != nil && device.carriedTraffic.Load()
 	}
 }
 

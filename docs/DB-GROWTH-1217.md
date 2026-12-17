@@ -56,7 +56,7 @@ Conventions:
 
 | # | Lever | GiB/day | Kind | Owner decision |
 |---|---|---|---|---|
-| L1 | Hosted proxy: no full window for a device until it relays user traffic | ~40–60 (+8–12 archive) | server code, ships with the proxy | yes: cold-device first-request latency |
+| L1 | Hosted proxy: no full window for a device until it relays user traffic | ~40–60 (+8–12 archive); ~17 (+~4) as measured 12-17 | server code, ships with the proxy | built 12-17 on the owner's go (§7) |
 | L2 | One opening contract per (window client, provider) pair across parallel send sequences | up to ~50, overlaps L1 | connect design | yes: design + throughput/cellular tests |
 | L3 | Halve the egress prober's contracts (reuse per provider, or a lower cadence) | ~24 (+5 archive) | taskworker code | yes: probe cadence |
 | L4 | Do not archive zero-byte settled contracts | ~30 of the archive's 55–65 | trigger migration | yes: SN25 proof coverage |
@@ -291,6 +291,36 @@ All four scale with contracts, with their row counts per contract fixed (§3).
 - **Ships** with the server deploy, since the proxy builds connect from source.
 - **Risk.** A cold device's first request waits for its window to grow, which matters given the
   owner's focus on proxy speed. **Owner decision.**
+
+**Measured and built, 12-17 (owner: "Yes, measure then build").**
+- **Measured** (Mimir 1-hour rates at 07:10Z and 6, 12 and 18 hours before; a 5-minute count of
+  the build lines; a page sample of 4,405 of the 12-17 contracts):
+  - The hosted proxy built 70–80 devices a second, 99% of them for an HTTP request. 15–17 a second
+    closed idle having carried no user traffic: about 22% of builds, not the 70% of 12-07, since the
+    unused-reopen hold and the 2-minute unused hold of 12-07 now stop most repeated cold opens.
+  - 40% of all contracts open within 150 s of their hosted window client's registration: about 3.2
+    contracts per window client (2.0 originals, 1.2 returns), and about 11 per device build.
+  - So devices that never carry traffic open about 8% of all contracts. One exit per such device
+    saves about two thirds of that: about 5% of contracts, **about 17 GiB a day** of contract
+    leaves plus about 4 in the archive once reaped. The 40–60 above assumed the 12-07 unused share.
+  - Time to the first request: a device is built for its first request (99%), whose first byte took
+    a median 1.6 s (cold) to 2.1 s (reopen) and a 90th percentile of 4.5–6.7 s.
+- **Built** (connect `MultiClientSettings.UserTrafficCarried`, the cold hold,
+  ip_remote_multi_client_cold_hold.go; sdk `DeviceLocalSettings.UserTrafficCarried`; the proxy's
+  `setProxyDeviceWindowActivity`):
+  - A hosted device's windows hold one exit between them until its first user traffic (a relayed
+    byte, a WireGuard packet, an attached device-rpc session; an open is not traffic). The lead
+    window builds it, and its enumerator mints nothing ahead.
+  - If the device still holds no exit a second after its windows start (`ColdHoldHedgeTimeout`),
+    the other window builds one: a hedge for a lead candidate that is slow or fails.
+  - The first traffic wakes the windows (the proxy signals it at once, not only after its 1 s gap),
+    and they expand to their targets within one expansion.
+  - Fixed destinations, among them unique-exit pins, and apps are unchanged. The client limits are
+    untouched.
+- **First-request cost,** in connect's cellular link model (16 seeds per profile, the device's
+  window clients reaching their providers over the link): the first exit came a median 30 ms later
+  on poor LTE (340 against 310 ms, at most 390 ms) and 40 ms later on very poor (920 against
+  880 ms, at most 2.25 s against 1.03 s, where the hedge carried the slow seeds).
 
 ### L2: one opening contract per pair across parallel sequences
 
