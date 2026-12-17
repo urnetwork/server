@@ -35,6 +35,8 @@ func testingIpv6JudgeAndStore(t testing.TB, health *ProviderEgressHealth) (*Prov
 // same URL over IPv6, a failed IPv6 HTTPS leg is the provider's: its outcome
 // fails, although its IPv4 legs passed.
 func TestIpv6FailureWhereThePlaceReachesTheUrlIsTheProviders(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "IPv6 City", "IPv6 Region", "IPv6 Country", "zt")
@@ -59,6 +61,8 @@ func TestIpv6FailureWhereThePlaceReachesTheUrlIsTheProviders(t *testing.T) {
 // say nothing of QUIC over IPv6, so a silent IPv6 HTTP/3 leg there is the
 // place's too.
 func TestIpv6FailureWhereThePlaceDoesNotReachTheUrlCountsItsIpv4Legs(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Thin IPv6 City", "Thin IPv6 Region", "Thin IPv6 Country", "zu")

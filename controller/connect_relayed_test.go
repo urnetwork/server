@@ -64,7 +64,7 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 		want := min(MaxContractTransferByteCount, max(MinContractTransferByteCount, 1*model.Gib/8))
 
 		// marked: reserved, the grant signed and the payer on the row
-		contractId, signed, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
+		contractId, signed, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings)
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +75,7 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 		connect.AssertEqual(t, stored, want)
 
 		// a companion normalized to Network takes the same path, its usage origin the destination
-		contractId, signed, _, _, _, err = newContract(relayedPairContext(ctx), clientIds[1], clientIds[0], nil, false, false,
+		contractId, signed, _, _, err = newContract(relayedPairContext(ctx), clientIds[1], clientIds[0], nil, false, false,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings)
 		if err != nil {
 			t.Fatal(err)
@@ -86,7 +86,7 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 
 		// an unmarked pair of the same network: main's Network contract, escrowed from the
 		// network as its source pays (main's owner decisions of 2026-11-10), never relayed
-		contractId, signed, _, _, _, err = newContract(ctx, clientIds[2], clientIds[3], nil, false, true,
+		contractId, signed, _, _, err = newContract(ctx, clientIds[2], clientIds[3], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings)
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +103,7 @@ func TestRelayedPairReservesAndAnUnmarkedPairDoesNot(t *testing.T) {
 		// friends and family is never relayed: a share's contract is escrowed from
 		// its dialer's network as Public (owner decision 11, ACL-M6-03), so it has
 		// escrow rows, which a relayed contract never has
-		contractId, _, _, _, _, err = newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
+		contractId, _, _, _, err = newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeFriendsAndFamily, false, 0, settings)
 		if err != nil {
 			t.Fatal(err)
@@ -125,7 +125,7 @@ func TestRelayedSpentNetworkIsInsufficientBalance(t *testing.T) {
 		ctx := t.Context()
 		defer model.Testing_SetRelayedReservationSettings(model.DefaultRelayedReservationSettings())()
 		_, clientIds := relayedTestNetwork(t, ctx, 0)
-		_, _, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
+		_, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, connect.DefaultContractManagerSettings())
 		if !errors.Is(err, model.ErrContractBalanceExhausted) {
 			t.Fatalf("%v, want an exhausted balance", err)
@@ -148,21 +148,21 @@ func TestRelayedWarmContractAddsNoPostgresRoundTrip(t *testing.T) {
 		_, clientIds := relayedTestNetwork(t, ctx, 1*model.Gib)
 		settings := connect.DefaultContractManagerSettings()
 		// warm the network's balances
-		if _, _, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
+		if _, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings); err != nil {
 			t.Fatal(err)
 		}
 		loads := model.Testing_RelayedDrawOrderCacheLoads()
 
 		before := contractPairAcquireCount(t)
-		if _, _, _, _, _, err := newContract(ctx, clientIds[2], clientIds[3], nil, false, true,
+		if _, _, _, _, err := newContract(ctx, clientIds[2], clientIds[3], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings); err != nil {
 			t.Fatal(err)
 		}
 		unmarked := contractPairAcquireCount(t) - before
 
 		before = contractPairAcquireCount(t)
-		if _, _, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
+		if _, _, _, _, err := newContract(relayedPairContext(ctx), clientIds[0], clientIds[1], nil, false, true,
 			MaxContractTransferByteCount, model.ProvideModeNetwork, false, 0, settings); err != nil {
 			t.Fatal(err)
 		}

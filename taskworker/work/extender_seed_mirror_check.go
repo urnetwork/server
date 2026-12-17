@@ -219,8 +219,10 @@ func extenderSeedVerifyAtIssue(
 func fetchExtenderSeedMirrorRoute(ctx context.Context, route *controller.ExtenderSeedMirrorRoute) ([]byte, string) {
 	dialer := &net.Dialer{Timeout: extenderSeedMirrorStepTimeout}
 	transport := &http.Transport{
-		Proxy:                  nil,
-		DialContext:            dialer.DialContext,
+		Proxy:       nil,
+		DialContext: dialer.DialContext,
+		// Go's floor, as the clients' seed pass keeps it: a mirror may be any
+		// operator's server
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: extenderSeedMirrorRootCAs()},
 		TLSHandshakeTimeout:    extenderSeedMirrorStepTimeout,
 		ResponseHeaderTimeout:  extenderSeedMirrorStepTimeout,
@@ -275,7 +277,10 @@ func fetchExtenderSeedMirrorRoute(ctx context.Context, route *controller.Extende
 }
 
 // A transport error's outcome: a certificate or handshake refusal is tls,
-// everything else unreachable.
+// everything else unreachable. A refusal the mirror sends, such as the
+// handshake_failure alert of a mirror that shares no suite with the check,
+// reaches the client as crypto/tls's "remote error", which is no
+// tls.AlertError: that type is only an alert of the client's own.
 func extenderSeedMirrorFetchErrorOutcome(err error) string {
 	var certificateErr *tls.CertificateVerificationError
 	var unknownAuthority x509.UnknownAuthorityError
@@ -283,9 +288,12 @@ func extenderSeedMirrorFetchErrorOutcome(err error) string {
 	var invalid x509.CertificateInvalidError
 	var alert tls.AlertError
 	var record tls.RecordHeaderError
+	var opErr *net.OpError
 	switch {
 	case errors.As(err, &certificateErr), errors.As(err, &unknownAuthority), errors.As(err, &hostname),
 		errors.As(err, &invalid), errors.As(err, &alert), errors.As(err, &record):
+		return extenderSeedMirrorOutcomeTls
+	case errors.As(err, &opErr) && opErr.Op == "remote error":
 		return extenderSeedMirrorOutcomeTls
 	}
 	return extenderSeedMirrorOutcomeUnreachable

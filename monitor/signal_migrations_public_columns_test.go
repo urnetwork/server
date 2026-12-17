@@ -58,7 +58,7 @@ func TestMigrationsPublicColumnsKeepPermissionViewAndSingleOwner(t *testing.T) {
 func TestMigrationsPublicColumnsPreserveDynamicRowAndFaultVisibility(t *testing.T) {
 	baseline, candidate, columns := migrationPublicColumnQueries(t)
 	column := -1
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if artifact.name == "account_payment.block_rollup_cursor" {
 			column = artifact.rowColumn
 		}

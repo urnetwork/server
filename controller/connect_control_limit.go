@@ -135,7 +135,9 @@ type ConnectControlAnswer struct {
 // The prepare of router.WrapWithInputRequireClientUnlessAnswered for
 // /connect/control. A request over its client's limit is answered with a
 // 429. Every other request counts against the limit and then may be answered
-// from the refusals recorded for it (PrepareConnectControlRefusals). A pack
+// from the refusals recorded for it (PrepareConnectControlRefusals), a route
+// refused for its payer's balance only after a proof of the payer's grants
+// refuses it again (connect_control_balance_refusal.go). A pack
 // the route's discard answered never gets here. With the discard off (a nil
 // discard), a pack of one audit is limited here and authenticated like any
 // other request.

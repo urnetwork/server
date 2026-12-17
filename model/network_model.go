@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,25 +85,26 @@ const (
 	AgreeToTerms NetworkCreateError = "The terms of service and privacy policy must be accepted."
 )
 
+// Whether network create would take the name, for the sign-up form: network
+// create's own check of the same text (checkNetworkNameAvailability), so the
+// answer is not available exactly when network create refuses the name. The
+// text is validated to the name network create stores (trimmed, lowercase,
+// spaces as dashes; an invalid name is not available), and that name gets the
+// near-duplicate rule, the exact name and its reclaim cooldown. The check used
+// to search for the request's text itself, with the near-duplicate rule only,
+// so a taken name sent with capitals or spaces, a name another process's
+// network had just taken, or a name in its cooldown showed as available.
 func NetworkCheck(check *NetworkCheckArgs, clientSession *session.ClientSession) (*NetworkCheckResult, error) {
-
-	validatedNetworkName, err := ValidateNetworkName(check.NetworkName)
-	if err != nil {
-		return &NetworkCheckResult{
-			Available: false,
-		}, nil
+	err := checkNetworkNameAvailability(check.NetworkName, clientSession)
+	if err == nil {
+		// a name §21.6's screen refuses is no more available than a taken one
+		// (ABUSE-M5-08), behind the dns gate
+		if validatedNetworkName, validationErr := ValidateNetworkName(check.NetworkName); validationErr != nil || ScreenNewNetworkName(validatedNetworkName) != nil {
+			err = errors.New(networkNameNotAvailableMessage)
+		}
 	}
-	// a name §21.6's screen refuses is no more available than a taken one (ABUSE-M5-08), behind the dns gate
-	if ScreenNewNetworkName(validatedNetworkName) != nil {
-		return &NetworkCheckResult{
-			Available: false,
-		}, nil
-	}
-
-	taken := networkNameSearch().AnyAround(clientSession.Ctx, check.NetworkName, 1)
-
 	result := &NetworkCheckResult{
-		Available: !taken,
+		Available: err == nil,
 	}
 	return result, nil
 }
@@ -266,9 +266,93 @@ func networkCreateAuthShapeError(networkCreate NetworkCreateArgs) *NetworkCreate
 	return &NetworkCreateResultError{Message: message, refusalStatus: http.StatusBadRequest}
 }
 
+// How a seedphrase sign-up names its network.
+type NetworkCreateSeedphraseSettings struct {
+	// GenerateName draws the network's name: a random word-word-NN name the
+	// new-network screen allows (generateScreenedRandomNetworkName).
+	GenerateName func() (string, error)
+	// NameAttempts is how many names one sign-up draws before it fails. A
+	// draw collides with the share of the 2048 x 2048 x 100 word-word-NN
+	// names other networks hold, so with 8 draws a sign-up that meets only
+	// taken names is vanishingly rare, where one draw failed the sign-up on
+	// every collision. Non-positive draws once.
+	NameAttempts int
+}
+
+func DefaultNetworkCreateSeedphraseSettings() *NetworkCreateSeedphraseSettings {
+	return &NetworkCreateSeedphraseSettings{
+		GenerateName: generateScreenedRandomNetworkName,
+		NameAttempts: 8,
+	}
+}
+
+// A random word-word-NN name (generateRandomNetworkName) the new-network screen
+// allows: a name the screen refuses is drawn again (ABUSE-M5-08), as a label
+// draw is.
+func generateScreenedRandomNetworkName() (string, error) {
+	return drawScreenedNetworkName(generateRandomNetworkName, DefaultAbuseScreenSettings())
+}
+
+// A sign-up's work after its network committed: the audit, the name search,
+// the auth attempt's success, a wallet sign-up's wallet and the session's
+// token. It runs on a context the request's end does not cancel, bounded by
+// server.TxPostCommitTimeout, so a client that left, such as one whose
+// transport resent the sign-up on another route, does not cut it short. The
+// network is committed whatever that work does, so a step that fails is
+// logged and the sign-up is still answered with the network: failing it would
+// give its idempotency key back, and a retry would make a second network, or
+// be refused as one that exists. A failed mint leaves the answer without a
+// token; the sign-in the body names, or a seedphrase sign-up's phrase in the
+// answer, signs in to the network.
+type networkCreateCommitted struct {
+	networkId   server.Id
+	postSession *session.ClientSession
+}
+
+// The committed network's work, and the end of its context.
+func newNetworkCreateCommitted(clientSession *session.ClientSession, networkId server.Id) (*networkCreateCommitted, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(clientSession.Ctx), server.TxPostCommitTimeout)
+	postSession := *clientSession
+	postSession.Ctx = ctx
+	postSession.Cancel = cancel
+	return &networkCreateCommitted{
+		networkId:   networkId,
+		postSession: &postSession,
+	}, cancel
+}
+
+// Runs one step of the work, and logs its failure.
+func (self *networkCreateCommitted) run(step string, do func(postSession *session.ClientSession)) {
+	server.HandleError(func() {
+		do(self.postSession)
+	}, func(err error) {
+		glog.Errorf("[network]create %s: %s failed after the network committed: %s\n", self.networkId, step, err)
+	})
+}
+
+// The network's session token, nil when its mint failed.
+func (self *networkCreateCommitted) mint(byJwt *session.ByJwt) (byJwtSigned *string) {
+	self.run("the session's mint", func(postSession *session.ClientSession) {
+		signed, err := session.MintNetworkSession(postSession.Ctx, byJwt, "signup")
+		server.Raise(err)
+		byJwtSigned = &signed
+		postSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
+	})
+	return
+}
+
 func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
+) (*NetworkCreateResult, error) {
+	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, DefaultNetworkCreateSeedphraseSettings())
+}
+
+// NetworkCreate with the seedphrase path's settings.
+func networkCreateWithSeedphraseSettings(
+	networkCreate NetworkCreateArgs,
+	clientSession *session.ClientSession,
+	seedphraseSettings *NetworkCreateSeedphraseSettings,
 ) (*NetworkCreateResult, error) {
 	userAuth, _ := NormalUserAuthV1(networkCreate.UserAuth)
 
@@ -301,9 +385,16 @@ func NetworkCreate(
 			return nil, err
 		}
 
-		// a generated name the new-network screen refuses is drawn again (ABUSE-M5-08), as a label draw is
-		validatedNetworkName, err := drawScreenedNetworkName(generateRandomNetworkName, DefaultAbuseScreenSettings())
+		// the name is drawn again while another network holds it
+		resultNetworkCreate, err := networkCreateSeedphrase(
+			clientSession.Ctx,
+			&networkCreate,
+			seedphraseSettings,
+		)
 		if err != nil {
+			if errors.Is(err, errSeedphraseNetworkNamesTaken) {
+				glog.Warningf("[network]seedphrase sign-up: %d drawn network names were all taken\n", max(1, seedphraseSettings.NameAttempts))
+			}
 			result := &NetworkCreateResult{
 				Error: &NetworkCreateResultError{
 					Message: "Failed to generate network name.",
@@ -311,15 +402,14 @@ func NetworkCreate(
 			}
 			return result, nil
 		}
-
-		resultNetworkCreate := networkCreateSeedphrase(
-			clientSession.Ctx,
-			&networkCreate,
-			validatedNetworkName,
-		)
+		validatedNetworkName := resultNetworkCreate.NetworkName
 
 		if resultNetworkCreate.Created {
-			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+			})
 
 			// Pro only with a gift code redeemed at sign-up
 			isPro := resultNetworkCreate.IsPro
@@ -330,15 +420,10 @@ func NetworkCreate(
 				false,
 				isPro,
 			)
-			byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-			if mintErr != nil {
-				return nil, mintErr
-			}
-			clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 			result := &NetworkCreateResult{
 				Seedphrase: &resultNetworkCreate.Seedphrase,
 				Network: &NetworkCreateResultNetwork{
-					ByJwt:       &byJwtSigned,
+					ByJwt:       committed.mint(byJwt),
 					NetworkName: validatedNetworkName,
 					NetworkId:   resultNetworkCreate.NetworkId,
 					IsPro:       resultNetworkCreate.IsPro,
@@ -374,17 +459,14 @@ func NetworkCreate(
 	// networkCreateWalletAuth, the search index Add, auditNetworkCreate, JWT
 	// minting -- stays below the limiter.
 	//
-	// Be precise about what the reorder does hand out unmetered, because the
-	// obvious sentence ("it is the same lookup /auth/network-check already
-	// serves") is not quite true and this comment is load-bearing for anyone
-	// moving code across the limiter later. checkNetworkNameAvailability is a
-	// SUPERSET of NetworkCheck: both run the fuzzy networkNameSearch, and it
-	// adds an exact `SELECT network_id FROM network WHERE network_name = $1`
-	// inside a transaction. So the reorder does widen the free oracle slightly
-	// -- exact-name existence for names the fuzzy search misses -- and costs
-	// one extra unmetered read transaction per unauthenticated request. That is
-	// acceptable because POST /auth/network-check (api/api.go) is already
-	// unauthenticated, unlimited and DB-backed, so no new capability appears;
+	// Be precise about what the reorder does hand out unmetered, because this
+	// comment is load-bearing for anyone moving code across the limiter later.
+	// checkNetworkNameAvailability is the very check POST /auth/network-check
+	// (NetworkCheck, api/api.go) answers, unauthenticated and unlimited: the
+	// fuzzy networkNameSearch, then the exact name and its reclaim cooldown in
+	// one read transaction. So the reorder hands out nothing that check does
+	// not already, and costs one unmetered read transaction per request, as
+	// that check does. That is acceptable because no new capability appears;
 	// it is not acceptable as licence to move anything else up here.
 
 	if !networkCreate.Terms {
@@ -395,6 +477,15 @@ func NetworkCreate(
 			},
 		}
 		return result, nil
+	}
+
+	// an X sign-up is named after its X handle when it asks for no name or
+	// for the handle's own name, resolved to a free one now
+	// (network_name_x.go): the name never fails such a sign-up. Like
+	// checkNetworkNameAvailability below, it only reads, and only for a token
+	// that verifies.
+	if networkCreate.UserAuth == nil && networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil && AuthType(*networkCreate.AuthJwtType) == AuthTypeX {
+		networkCreate.NetworkName = xSignUpNetworkName(clientSession.Ctx, networkCreate.NetworkName, *networkCreate.AuthJwt, networkNameTaken, suggestXNetworkName)
 	}
 
 	validatedNetworkName, error := ValidateNetworkName(networkCreate.NetworkName)
@@ -449,6 +540,18 @@ func NetworkCreate(
 		return &NetworkCreateResult{Error: shapeError}, nil
 	}
 
+	// an email sign-up at a blocked domain is refused before any limiter
+	// (email_domain_block.go); a Google, Apple or seed-phrase sign-up is not
+	if networkCreate.UserAuth != nil && userAuth != nil && EmailDomainBlocked(*userAuth) {
+		return &NetworkCreateResult{
+			Error: &NetworkCreateResultError{
+				Code:          NetworkCreateErrorCodeEmailDomainBlocked,
+				Message:       emailDomainBlockedMessage(emailDomainBlockedSignUp, emailDomainBlockedLanguages(clientSession, networkCreate.Locales)),
+				refusalStatus: http.StatusBadRequest,
+			},
+		}, nil
+	}
+
 	containsProfanity := goaway.IsProfane(validatedNetworkName)
 
 	// email/SSO/wallet paths use the existing auth rate limit. The input is
@@ -456,13 +559,23 @@ func NetworkCreate(
 	// would otherwise create an account.
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	if networkCreate.UserAuth != nil {
 		// user is creating a network via email/phone + pass
 		// validate the user does not exist
 		testAuthPolicy := testAuthPolicyForUserAuth(userAuth)
+
+		// the source's budgets, shared with seed-phrase sign-ups: 5 accounts
+		// per address bucket per day, and its /24 or /48 network's
+		// (CheckPasswordNetworkCreateRateLimit). The fixed acceptance phone is
+		// exercised repeatedly, as in UserAuthAttempt.
+		if !testAuthPolicy.BypassRateLimits {
+			if err := CheckPasswordNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+				return nil, err
+			}
+		}
 
 		resultNetworkCreate := networkCreateUserAuth(
 			clientSession.Ctx,
@@ -474,12 +587,19 @@ func NetworkCreate(
 		)
 
 		if resultNetworkCreate.Created {
-			auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
-
-			networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+			})
+			committed.run("the name search", func(postSession *session.ClientSession) {
+				networkNameSearch().Add(postSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+			})
 
 			if testAuthPolicy.BypassVerification {
-				SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+				committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+					SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+				})
 
 				byJwt := session.NewByJwt(
 					resultNetworkCreate.NetworkId,
@@ -488,14 +608,9 @@ func NetworkCreate(
 					false,
 					resultNetworkCreate.IsPro,
 				)
-				byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-				if mintErr != nil {
-					return nil, mintErr
-				}
-				clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 				return &NetworkCreateResult{
 					Network: &NetworkCreateResultNetwork{
-						ByJwt:       &byJwtSigned,
+						ByJwt:       committed.mint(byJwt),
 						NetworkName: validatedNetworkName,
 						NetworkId:   resultNetworkCreate.NetworkId,
 						IsPro:       resultNetworkCreate.IsPro,
@@ -555,11 +670,17 @@ func NetworkCreate(
 			)
 
 			if resultNetworkCreate.Created {
-				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, clientSession)
-
-				networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
-
-				SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+				committed, endCommitted := newNetworkCreateCommitted(clientSession, resultNetworkCreate.NetworkId)
+				defer endCommitted()
+				committed.run("the audit", func(postSession *session.ClientSession) {
+					auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
+				})
+				committed.run("the name search", func(postSession *session.ClientSession) {
+					networkNameSearch().Add(postSession.Ctx, validatedNetworkName, resultNetworkCreate.NetworkId, 0)
+				})
+				committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+					SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+				})
 
 				guestMode := false
 
@@ -571,14 +692,9 @@ func NetworkCreate(
 					guestMode, // false
 					resultNetworkCreate.IsPro,
 				)
-				byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-				if mintErr != nil {
-					return nil, mintErr
-				}
-				clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 				result := &NetworkCreateResult{
 					Network: &NetworkCreateResultNetwork{
-						ByJwt:       &byJwtSigned,
+						ByJwt:       committed.mint(byJwt),
 						NetworkName: networkCreate.NetworkName,
 						NetworkId:   resultNetworkCreate.NetworkId,
 						IsPro:       resultNetworkCreate.IsPro,
@@ -669,6 +785,16 @@ func NetworkCreate(
 			}, nil
 		}
 
+		// the source's budgets, shared with seed-phrase and password sign-ups:
+		// 5 accounts per address bucket per day, and its /24 or /48 network's
+		// (CheckWalletNetworkCreateRateLimit). The auth attempt limit above
+		// does not hold a wallet sign-up: a created account clears its
+		// history. Checked once the challenge is proven, so a signature
+		// mistake spends no budget.
+		if err := CheckWalletNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+			return nil, err
+		}
+
 		networkCreateResult, err := networkCreateWalletAuth(
 			clientSession.Ctx,
 			&networkCreate,
@@ -682,31 +808,38 @@ func NetworkCreate(
 		}
 
 		if networkCreateResult.Created {
-
-			auditNetworkCreate(networkCreate, networkCreateResult.NetworkId, clientSession)
-
-			networkNameSearch().Add(clientSession.Ctx, validatedNetworkName, networkCreateResult.NetworkId, 0)
-
-			SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+			committed, endCommitted := newNetworkCreateCommitted(clientSession, networkCreateResult.NetworkId)
+			defer endCommitted()
+			committed.run("the audit", func(postSession *session.ClientSession) {
+				auditNetworkCreate(networkCreate, networkCreateResult.NetworkId, postSession)
+			})
+			committed.run("the name search", func(postSession *session.ClientSession) {
+				networkNameSearch().Add(postSession.Ctx, validatedNetworkName, networkCreateResult.NetworkId, 0)
+			})
+			committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
+				SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
+			})
 
 			// the sign-in wallet of a Solana or Polygon sign-up is the
 			// network's first wallet
 			if networkCreate.WalletAuth.Blockchain == SOL.String() || networkCreate.WalletAuth.Blockchain == MATIC.String() {
-				walletId := CreateAccountWalletExternal(
-					clientSession,
-					&CreateAccountWalletExternalArgs{
-						NetworkId:        networkCreateResult.NetworkId,
-						Blockchain:       networkCreate.WalletAuth.Blockchain,
-						WalletAddress:    networkCreate.WalletAuth.PublicKey,
-						DefaultTokenType: "USDC",
-					},
-				)
-				// USDC provider payouts ended (owner decisions 2026-11-12 and
-				// 2026-11-13), so the wallet is recorded and never becomes
-				// the payout wallet
-				if walletId == nil {
-					glog.Errorf("[net]could not create the sign-in wallet for network %s\n", networkCreateResult.NetworkId)
-				}
+				committed.run("the sign-in wallet", func(postSession *session.ClientSession) {
+					walletId := CreateAccountWalletExternal(
+						postSession,
+						&CreateAccountWalletExternalArgs{
+							NetworkId:        networkCreateResult.NetworkId,
+							Blockchain:       networkCreate.WalletAuth.Blockchain,
+							WalletAddress:    networkCreate.WalletAuth.PublicKey,
+							DefaultTokenType: "USDC",
+						},
+					)
+					// USDC provider payouts ended (owner decisions 2026-11-12 and
+					// 2026-11-13), so the wallet is recorded and never becomes
+					// the payout wallet
+					if walletId == nil {
+						glog.Errorf("[net]could not create the sign-in wallet for network %s\n", networkCreateResult.NetworkId)
+					}
+				})
 			}
 
 			isGuest := false
@@ -719,14 +852,9 @@ func NetworkCreate(
 				isGuest,
 				networkCreateResult.IsPro,
 			)
-			byJwtSigned, mintErr := session.MintNetworkSession(clientSession.Ctx, byJwt, "signup")
-			if mintErr != nil {
-				return nil, mintErr
-			}
-			clientSession.WithByJwt(byJwt).ObserveAuthenticatedUse()
 			result := &NetworkCreateResult{
 				Network: &NetworkCreateResultNetwork{
-					ByJwt:       &byJwtSigned,
+					ByJwt:       committed.mint(byJwt),
 					NetworkName: networkCreate.NetworkName,
 					NetworkId:   networkCreateResult.NetworkId,
 					IsPro:       networkCreateResult.IsPro,
@@ -844,8 +972,9 @@ func networkCreateWalletAuth(
 		}
 
 		// NetworkCreate checked the name before this transaction (see
-		// networkNameHeldInTx)
-		if networkNameTakenForCreateInTx(ctx, tx, validatedNetworkName) {
+		// networkNameHeldInTx), and a name in its reclaim cooldown is refused
+		// as a held one
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -974,8 +1103,9 @@ func networkCreateAuthJwt(
 		}
 
 		// NetworkCreate checked the name before this transaction (see
-		// networkNameHeldInTx)
-		if networkNameTakenForCreateInTx(ctx, tx, validatedNetworkName) {
+		// networkNameHeldInTx), and a name in its reclaim cooldown is refused
+		// as a held one
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -1105,8 +1235,9 @@ func networkCreateUserAuth(
 		}
 
 		// the name as it is stored. NetworkCreate checked it before this
-		// transaction (see networkNameHeldInTx).
-		if networkNameTakenForCreateInTx(ctx, tx, validatedNetworkName) {
+		// transaction (see networkNameHeldInTx), and a name in its reclaim
+		// cooldown is refused as a held one.
+		if networkNameUnavailableInTx(ctx, tx, validatedNetworkName) {
 			refusalStatus = http.StatusConflict
 			refusalMessage = networkNameNotAvailableMessage
 			return
@@ -1188,72 +1319,102 @@ func networkCreateUserAuth(
 
 }
 
+// Every name a seedphrase sign-up drew was held by another network or in its
+// reclaim cooldown.
+var errSeedphraseNetworkNamesTaken = errors.New("every drawn network name is taken")
+
 /**
  * network create seedphrase
  */
+// Creates the network under a drawn name, drawing again while another
+// network holds it or it is in its reclaim cooldown: the name is written
+// through RaiseNetworkNameWrite, so a collision rolls the attempt back whole
+// (user, seedphrase, network, referral code and balance code) rather than
+// failing the sign-up, and the next attempt draws a new name. Returns the name
+// created, the draw's error, or errSeedphraseNetworkNamesTaken after
+// settings.NameAttempts draws.
 func networkCreateSeedphrase(
 	ctx context.Context,
 	networkCreate *NetworkCreateArgs,
-	validatedNetworkName string,
-) networkCreateResult {
-	created := false
-	var createdNetworkId server.Id
-	var createdUserId server.Id
-	var seedphrase string
-	isPro := false
-	var giftRedemption *GiftRedemption
+	settings *NetworkCreateSeedphraseSettings,
+) (networkCreateResult, error) {
+	for attempt := 0; attempt < max(1, settings.NameAttempts); attempt += 1 {
+		networkName, err := settings.GenerateName()
+		if err != nil {
+			return networkCreateResult{}, err
+		}
 
-	server.Tx(ctx, func(tx server.PgTx) {
-		// a rerun starts over
-		isPro = false
-		giftRedemption = nil
-		createdUserId = server.NewId()
-		createdNetworkId = server.NewId()
+		created := false
+		// the drawn name is in its reclaim cooldown
+		reclaimed := false
+		var createdNetworkId server.Id
+		var createdUserId server.Id
+		var seedphrase string
+		isPro := false
+		var giftRedemption *GiftRedemption
 
-		// generate seedphrase
-		entropy, err := bip39.NewEntropy(256)
-		server.Raise(err)
-		seedphrase, err = bip39.NewMnemonic(entropy)
-		server.Raise(err)
+		taken := NetworkNameTx(ctx, func(tx server.PgTx) {
+			// a rerun starts over
+			isPro = false
+			giftRedemption = nil
+			createdUserId = server.NewId()
+			createdNetworkId = server.NewId()
 
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO network_user (user_id, user_name, auth_type)
-			 VALUES ($1, $2, $3)`,
-			createdUserId, validatedNetworkName, AuthTypeSeedphrase,
-		)
-		server.Raise(err)
+			// a name another network just released is drawn again, as a
+			// held one is
+			reclaimed = networkNameInReclaimCooldown(ctx, tx, networkName)
+			if reclaimed {
+				return
+			}
 
-		err = CreateSeedphraseAuthInTx(tx, ctx, createdUserId, seedphrase)
-		server.Raise(err)
+			// generate seedphrase
+			entropy, err := bip39.NewEntropy(256)
+			server.Raise(err)
+			seedphrase, err = bip39.NewMnemonic(entropy)
+			server.Raise(err)
 
-		_, err = tx.Exec(
-			ctx,
-			`INSERT INTO network (network_id, network_name, admin_user_id)
-			 VALUES ($1, $2, $3)`,
-			createdNetworkId, validatedNetworkName, createdUserId,
-		)
-		server.Raise(err)
+			_, err = tx.Exec(
+				ctx,
+				`INSERT INTO network_user (user_id, user_name, auth_type)
+				 VALUES ($1, $2, $3)`,
+				createdUserId, networkName, AuthTypeSeedphrase,
+			)
+			server.Raise(err)
 
-		CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
+			err = CreateSeedphraseAuthInTx(tx, ctx, createdUserId, seedphrase)
+			server.Raise(err)
 
-		isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
-			networkCreate, createdNetworkId, ctx, tx,
-		)
+			RaiseNetworkNameWrite(tx.Exec(
+				ctx,
+				`INSERT INTO network (network_id, network_name, admin_user_id)
+				 VALUES ($1, $2, $3)`,
+				createdNetworkId, networkName, createdUserId,
+			))
 
-		created = true
-	})
+			CreateNetworkReferralCodeInTx(ctx, tx, createdNetworkId)
 
-	return networkCreateResult{
-		Created:     created,
-		NetworkId:   createdNetworkId,
-		NetworkName: validatedNetworkName,
-		UserId:      createdUserId,
-		Seedphrase:  seedphrase,
-		IsPro:       isPro,
-		// a gift redeemed at sign-up, for the caller once this commits
-		giftRedemption: giftRedemption,
+			isPro, giftRedemption = networkCreateRedeemBalanceCodeInTx(
+				networkCreate, createdNetworkId, ctx, tx,
+			)
+
+			created = true
+		})
+		if taken || reclaimed {
+			continue
+		}
+
+		return networkCreateResult{
+			Created:     created,
+			NetworkId:   createdNetworkId,
+			NetworkName: networkName,
+			UserId:      createdUserId,
+			Seedphrase:  seedphrase,
+			IsPro:       isPro,
+			// a gift redeemed at sign-up, for the caller once this commits
+			giftRedemption: giftRedemption,
+		}, nil
 	}
+	return networkCreateResult{}, errSeedphraseNetworkNamesTaken
 }
 
 /**
@@ -1319,21 +1480,19 @@ type auditNetworkCreateWallet struct {
 	Blockchain string `json:"blockchain,omitempty"`
 }
 
-// The event details of a created network. The client address is the peppered
-// hash (server.ClientIpHash) and the port, never the raw ip:port: the hash
-// keeps the abuse-correlation value (same /29 or /56 bucket, same hash)
-// without holding the address. The rows are kept for
-// AuditNetworkEventExpiration (RemoveOldAuditNetworkEvents), longer than the
-// request, and backups keep them longer still. Rows written before the hash
-// were rewritten by migration_20260807_ScrubTaskAndAuditClientAddresses.
+// The event details of a created network: the sign-up request's allowlisted
+// fields, and no part of the client's address (owner, 2026-12-10: the audit
+// rows are cut to what the device lifecycle needs). The peppered hash of the
+// address and its port, which rows written before kept, had no reader; those
+// rows leave with AuditNetworkEventExpiration (RemoveOldAuditNetworkEvents).
+// Rows written before the hash were rewritten by
+// migration_20260807_ScrubTaskAndAuditClientAddresses.
 func auditNetworkCreateDetails(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) string {
 	type Details struct {
-		NetworkCreate     auditNetworkCreateRequest `json:"network_create"`
-		ClientAddressHash string                    `json:"client_address_hash,omitempty"`
-		ClientPort        int                       `json:"client_port,omitempty"`
+		NetworkCreate auditNetworkCreateRequest `json:"network_create"`
 	}
 
 	details := Details{
@@ -1354,11 +1513,6 @@ func auditNetworkCreateDetails(
 			Blockchain: networkCreate.WalletAuth.Blockchain,
 		}
 	}
-	if clientAddressHash, clientPort, err := clientSession.ClientAddressHashPort(); err == nil {
-		details.ClientAddressHash = hex.EncodeToString(clientAddressHash[:])
-		details.ClientPort = clientPort
-	}
-
 	detailsJson, err := json.Marshal(details)
 	if err != nil {
 		panic(err)
@@ -1380,20 +1534,9 @@ func auditNetworkCreate(
 	AddAuditEvent(clientSession.Ctx, auditNetworkEvent)
 }
 
-type NetworkUpdateArgs struct {
-	NetworkName string
-}
-
-type NetworkUpdateError struct {
-	Message string `json:"message"`
-}
-
-type NetworkUpdateResult struct {
-	Error *NetworkUpdateError `json:"error,omitempty"`
-}
-
-// The refusal of a name another network holds, from the name checks and the
-// endpoints that answer them as is.
+// The refusal of a name that is not available: another network holds it or a
+// name within one edit of it (networkNameNearAnotherNetwork), or it is in its
+// reclaim cooldown. Network create and every rename (NetworkUpdate) answer it.
 const networkNameNotAvailableMessage = "Network name not available"
 
 // The unique constraint on network.network_name (postgres's name for the
@@ -1466,6 +1609,32 @@ func IndexNetworkNameInTx(ctx context.Context, tx server.PgTx, networkId server.
 	return networkNameSearch().AddInTxPost(ctx, networkName, networkId, 0, tx)
 }
 
+// The near-duplicate name rule: whether the network name search holds a
+// network's name within one edit of the name, the name itself included. A name
+// one character from another network's could pass for that network, so every
+// path that names a network applies the rule. Network create,
+// /auth/network-check and an X sign-up's name apply it to every network
+// (exceptNetworkId nil). Every rename (NetworkUpdate) applies it to every
+// network but the one it renames (exceptNetworkId), so a network may keep its
+// name or correct it by a character.
+func networkNameNearAnotherNetwork(ctx context.Context, networkName string, exceptNetworkId *server.Id) bool {
+	if exceptNetworkId == nil {
+		return networkNameSearch().AnyAround(ctx, networkName, 1)
+	}
+	for networkId := range networkNameSearch().AroundIds(ctx, networkName, 1) {
+		if networkId != *exceptNetworkId {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether network create may take the name: the text validated to the name
+// network create stores (ValidateNetworkName), then for that name the
+// near-duplicate rule (networkNameNearAnotherNetwork), then the exact name and
+// its reclaim cooldown (networkNameUnavailableInTx), which each create repeats
+// in its own transaction. /auth/network-check answers this check too
+// (NetworkCheck).
 func checkNetworkNameAvailability(
 	networkName string,
 	clientSession *session.ClientSession,
@@ -1477,7 +1646,7 @@ func checkNetworkNameAvailability(
 		return
 	}
 
-	taken := networkNameSearch().AnyAround(clientSession.Ctx, validatedNetworkName, 1)
+	taken := networkNameNearAnotherNetwork(clientSession.Ctx, validatedNetworkName, nil)
 
 	if taken {
 		err = errors.New(networkNameNotAvailableMessage)
@@ -1486,49 +1655,12 @@ func checkNetworkNameAvailability(
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		err = nil
-		if networkNameTakenForCreateInTx(clientSession.Ctx, tx, validatedNetworkName) {
+		if networkNameUnavailableInTx(clientSession.Ctx, tx, validatedNetworkName) {
 			err = errors.New(networkNameNotAvailableMessage)
 		}
 	})
 
 	return err
-}
-
-// Test-only scheduling hook between NetworkUpdate's availability check and its
-// write, in the write's transaction. Production leaves it nil; tests use it to
-// commit the name for another network in between, without sleeps or scheduler
-// luck.
-var networkUpdateBeforeWrite func()
-
-// Renames the session's network through RenameNetwork, which applies §7.12's
-// rules to every rename path. A name the network already has is refused here as
-// not available, as this route always answered it.
-func NetworkUpdate(
-	networkUpdate NetworkUpdateArgs,
-	clientSession *session.ClientSession,
-) (*NetworkUpdateResult, error) {
-	refusal := func(message string) (*NetworkUpdateResult, error) {
-		return &NetworkUpdateResult{
-			Error: &NetworkUpdateError{
-				Message: message,
-			},
-		}, nil
-	}
-
-	result := RenameNetwork(clientSession, &RenameNetworkArgs{
-		NewName:     networkUpdate.NetworkName,
-		BeforeWrite: networkUpdateBeforeWrite,
-	})
-	if result.Unchanged {
-		return refusal(networkNameNotAvailableMessage)
-	}
-	if result.Error != nil {
-		if result.Error.Code == RenameNetworkRefusalNotAvailable {
-			return refusal(networkNameNotAvailableMessage)
-		}
-		return refusal(result.Error.Message)
-	}
-	return &NetworkUpdateResult{}, nil
 }
 
 type Network struct {

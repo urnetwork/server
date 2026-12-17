@@ -9,6 +9,8 @@ import (
 )
 
 func TestFindProviders2SelectionZeroWithoutDrawableCandidate(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

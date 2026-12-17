@@ -242,7 +242,9 @@ func stSendEpochEarnings(
 				template.nameBillingMailNetwork(teamName, true)
 			}
 			for i, userAuth := range userAuths {
-				if err := sender.SendAccountMessageTemplate(userAuth, template); err != nil {
+				// the network names the email's one-click unsubscribe link, and a
+				// recipient who used it gets nothing (account_email_stream.go)
+				if err := sender.SendAccountMessageTemplate(userAuth, template, AccountEmailNetwork(networkId)); err != nil {
 					glog.Warningf(
 						"[st]epoch %d earnings email %d of %d to network %s: send %s\n",
 						epoch,

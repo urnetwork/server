@@ -9,12 +9,14 @@ import (
 
 func TestSafeHttpHeadersForLogUsesAllowlist(t *testing.T) {
 	header := http.Header{
-		"Authorization":  []string{"Bearer secret"},
-		"Cookie":         []string{"session=secret"},
-		"X-Payment":      []string{"signed-payment"},
-		"Content-Type":   []string{"application/json"},
-		"Content-Length": []string{"123"},
-		"User-Agent":     []string{"test-agent"},
+		"Authorization":         []string{"Bearer secret"},
+		"Cookie":                []string{"session=secret"},
+		"X-Payment":             []string{"signed-payment"},
+		"Content-Type":          []string{"application/json"},
+		"Content-Length":        []string{"123"},
+		"User-Agent":            []string{"test-agent"},
+		"X-Ur-Appversion":       []string{"2026.12.1"},
+		"X-Ur-Transportversion": []string{"4"},
 	}
 
 	safe := SafeHttpHeadersForLog(header)
@@ -27,7 +29,15 @@ func TestSafeHttpHeadersForLogUsesAllowlist(t *testing.T) {
 	if _, ok := safe["X-Payment"]; ok {
 		t.Fatal("payment header was retained")
 	}
-	if safe["Content-Type"][0] != "application/json" || safe["User-Agent"][0] != "test-agent" {
+	// a client detail: service output holds none (owner 2026-12-01)
+	if _, ok := safe["User-Agent"]; ok {
+		t.Fatal("user agent header was retained")
+	}
+	if len(safe) != 4 ||
+		safe["Content-Type"][0] != "application/json" ||
+		safe["Content-Length"][0] != "123" ||
+		safe["X-Ur-Appversion"][0] != "2026.12.1" ||
+		safe["X-Ur-Transportversion"][0] != "4" {
 		t.Fatalf("safe metadata was removed: %v", safe)
 	}
 

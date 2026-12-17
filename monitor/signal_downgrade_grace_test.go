@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §34.1. On fixture reads: each class fires while downgrade_grace reads on and the aggregate counts a late
+// SIGNALS.md §35.1. On fixture reads: each class fires while downgrade_grace reads on and the aggregate counts a late
 // network, and clears when the count goes to zero or the mode goes back to warn or observe, in which mode Postgres is
 // not read at all; a Postgres read that fails or answers a malformed row, or a sidecar.yml loader that fails, is blind.
 // On Postgres (TestDowngradeGraceSignalStatementOnFakeClock, where the binary links MG2's network_quota_state, so
@@ -164,7 +164,7 @@ func TestDowngradeGraceSignalFiresAndClearsWhileOn(t *testing.T) {
 		finding := downgradeGraceFinding(t, findings, class)
 		if finding.probeId != downgradeGraceProbeId || finding.tier != tierWarn || finding.target != downgradeGraceTargetGraces ||
 			finding.sustain != want.sustain || finding.observed != want.observed || finding.symptom == "" || finding.action == "" ||
-			!strings.Contains(finding.playbook, "§34.1") || finding.isUnobservable() {
+			!strings.Contains(finding.playbook, "§35.1") || finding.isUnobservable() {
 			t.Errorf("finding %+v", finding)
 		}
 	}
@@ -374,7 +374,7 @@ func TestDowngradeGraceSignalRegisteredAndClassified(t *testing.T) {
 			continue
 		}
 		found += 1
-		if signal.Number() != "34.1" || signal.ID() != downgradeGraceProbeId || signal.Cadence() != 5*time.Minute {
+		if signal.Number() != "35.1" || signal.ID() != downgradeGraceProbeId || signal.Cadence() != 5*time.Minute {
 			t.Fatalf("downgrade-grace registered as §%s %s every %s", signal.Number(), signal.ID(), signal.Cadence())
 		}
 	}
@@ -390,7 +390,7 @@ func TestDowngradeGraceSignalRegisteredAndClassified(t *testing.T) {
 	}
 	_, section, ok := strings.Cut(string(catalogBytes), "\n### 34.1 ")
 	if !ok {
-		t.Fatal("SIGNALS.md has no §34.1")
+		t.Fatal("SIGNALS.md has no §35.1")
 	}
 	section, _, _ = strings.Cut(section, "\n## ")
 	for _, class := range []string{downgradeGraceClassDeletionLate, downgradeGraceClassWarningLate, downgradeGraceClassKindUnknown} {
@@ -398,14 +398,14 @@ func TestDowngradeGraceSignalRegisteredAndClassified(t *testing.T) {
 			t.Errorf("%s: %v %v", class, kind, ok)
 		}
 		if !strings.Contains(section, "- `"+class+"` **WARN**") {
-			t.Errorf("SIGNALS.md §34.1 does not list %s as a warn", class)
+			t.Errorf("SIGNALS.md §35.1 does not list %s as a warn", class)
 		}
 	}
 	if !isVisibilityAlertClass(downgradeGraceClassUnobservable) {
 		t.Errorf("%s is not a visibility class", downgradeGraceClassUnobservable)
 	}
 	if !strings.Contains(section, "- `"+downgradeGraceClassUnobservable+"` (visibility)") {
-		t.Errorf("SIGNALS.md §34.1 does not list %s", downgradeGraceClassUnobservable)
+		t.Errorf("SIGNALS.md §35.1 does not list %s", downgradeGraceClassUnobservable)
 	}
 	// the watcher's leads, day and lapse are the pass's own
 	settings, pass := DefaultDowngradeGraceMonitorSettings(), model.DefaultDowngradeGraceSettings()

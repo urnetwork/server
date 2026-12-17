@@ -1,6 +1,6 @@
 package monitor
 
-// Signal sidecar-dump implements SIGNALS.md §29.6 (EVSB-M3-01; D-OPS-18, D-TRUST-7, D-OPS-14, §19.6's sidecar dump
+// Signal sidecar-dump implements SIGNALS.md §30.6 (EVSB-M3-01; D-OPS-18, D-TRUST-7, D-OPS-14, §19.6's sidecar dump
 // and §19.8's warn rows). Every 5 min one Mimir query reads what the nightly dump of the sidecar tables and its
 // off-site pull publish:
 //
@@ -26,14 +26,14 @@ import (
 
 func NewSidecarDumpSignal() Signal {
 	return &signalAdapter{
-		number: "29.6", key: "sidecar-dump", name: "Sidecar table dump and its off-site copy",
+		number: "30.6", key: "sidecar-dump", name: "Sidecar table dump and its off-site copy",
 		probe: sidecarDumpProbe{},
 	}
 }
 
 const sidecarDumpProbeId = "backup/sidecar-dump"
 
-// SIGNALS.md §29.6's classes.
+// SIGNALS.md §30.6's classes.
 const (
 	sidecarDumpClassRunFailed    = "sidecar-dump-run-failed"
 	sidecarDumpClassOffsiteStale = "sidecar-dump-offsite-stale"
@@ -197,7 +197,7 @@ func (self sidecarDumpProbe) dumpFinding(class string, target string, frame stri
 		symptom:  symptom,
 		observed: observed,
 		sustain:  1,
-		playbook: "SIGNALS.md §29.6; §19.6's sidecar dump row (DESIGN.md); xops postgres-backup/restore.md",
+		playbook: "SIGNALS.md §30.6; §19.6's sidecar dump row (DESIGN.md); xops postgres-backup/restore.md",
 	}
 	switch class {
 	case sidecarDumpClassRunFailed:

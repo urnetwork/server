@@ -1,6 +1,6 @@
 package monitor
 
-// Signal compute-search implements SIGNALS.md §32.4 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §21.5, §21.8): web search's
+// Signal compute-search implements SIGNALS.md §33.4 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §21.5, §21.8): web search's
 // pages, the broker's and searchsigner's, each a minute from Mimir while monitor.yml's compute block enables the search
 // family (compute_signals.go), none naming a network (compute-10, compute-11):
 //
@@ -25,7 +25,7 @@ import (
 	"strconv"
 )
 
-// SIGNALS.md §32.4's signal.
+// SIGNALS.md §33.4's signal.
 func NewComputeSearchSignal() Signal {
 	return newComputeFamilySignal(computeSearchFamily())
 }
@@ -33,7 +33,7 @@ func NewComputeSearchSignal() Signal {
 // The search family.
 func computeSearchFamily() *computeFamily {
 	return &computeFamily{
-		family: computeFamilySearch, number: "32.4", key: "compute-search", name: "Compute web search",
+		family: computeFamilySearch, number: "33.4", key: "compute-search", name: "Compute web search",
 		probeId: "compute/search", liveness: computeMetricSearchAuthorizations, unobservableClass: "compute-search-unobservable",
 		rules: []*computeRule{
 			{

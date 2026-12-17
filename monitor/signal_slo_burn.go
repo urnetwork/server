@@ -1,6 +1,6 @@
 package monitor
 
-// Signal slo-burn implements SIGNALS.md §30.1 (OPS-M3-02; §19.8's SLOs and burn rows, D-OPS-8, D-OPS-9,
+// Signal slo-burn implements SIGNALS.md §31.1 (OPS-M3-02; §19.8's SLOs and burn rows, D-OPS-8, D-OPS-9,
 // owner decision 143, FS-50). Each minute one Mimir query reads, for every objective of every row
 // slo_table.go holds for a service monitor.yml's sidecar_services block lists, its 30 days' events, its
 // bad events over the last hour and the last 6 h, whether its series is current, and whether it reaches
@@ -28,17 +28,17 @@ import (
 	"time"
 )
 
-// SIGNALS.md §30.1's signal.
+// SIGNALS.md §31.1's signal.
 func NewSloBurnSignal() Signal {
 	return &signalAdapter{
-		number: "30.1", key: "slo-burn", name: "Sidecar SLO budget burn",
+		number: "31.1", key: "slo-burn", name: "Sidecar SLO budget burn",
 		probe: sloBurnProbe{},
 	}
 }
 
 const sloBurnProbeId = "sidecar/slo-burn"
 
-// SIGNALS.md §30.1's classes.
+// SIGNALS.md §31.1's classes.
 const (
 	sloBurnClassPage         = "slo-burn-page"
 	sloBurnClassWarn         = "slo-burn-warn"
@@ -54,11 +54,11 @@ const (
 	sloBurnPartHistory = "history"
 )
 
-// The settings of §30's signals (slo-burn and sidecar-service-failures): monitor.yml's sidecar_services
+// The settings of §31's signals (slo-burn and sidecar-service-failures): monitor.yml's sidecar_services
 // block and §19.8's lines. DefaultSidecarSloSettings is the only source of a default.
 type SidecarSloSettings struct {
 	// The services whose SLO rows and failure warns run: monitor.yml's sidecar_services block, each a row of
-	// slo_table.go. nil settings, or no block, report §30's signals configured off.
+	// slo_table.go. nil settings, or no block, report §31's signals configured off.
 	Services []string
 	WarmTls  *SloWarmTlsSettings
 	// Why the block did not read: an unknown service, or one listed twice. Set, every service reads
@@ -86,7 +86,7 @@ type SidecarSloSettings struct {
 	PageSustain int
 	// Consecutive failing runs before a warn opens: 2.
 	WarnSustain int
-	// sidecar-service-failure (§30.2): a service's 5xx share over FailureWindow past FailureShare warns,
+	// sidecar-service-failure (§31.2): a service's 5xx share over FailureWindow past FailureShare warns,
 	// judged once the window holds FailureMinRequests requests. 1% over 5 min, from 100 requests.
 	FailureShare       float64
 	FailureWindow      time.Duration
@@ -127,7 +127,7 @@ func cloneSidecarSloSettings(settings *SidecarSloSettings) *SidecarSloSettings {
 	return &clone
 }
 
-// The finding a §30 signal returns in place of its checks: configured off without a block, blind with one
+// The finding a §31 signal returns in place of its checks: configured off without a block, blind with one
 // that does not read. ok is false when the signal may run.
 func sidecarSloSignalGate(settings *SidecarSloSettings, probeId string, class string) (finding, bool) {
 	switch {
@@ -149,7 +149,7 @@ func sidecarSloSignalGate(settings *SidecarSloSettings, probeId string, class st
 }
 
 // The production query: curl to the loopback Mimir on the first services host that answers, as the
-// storage signals query it, under §30's own limits.
+// storage signals query it, under §31's own limits.
 func sidecarSloMimirQuery(ctx context.Context, env *probeEnv, query string) ([]*sidecarStorageSample, error) {
 	metricHosts := env.cfg.hostsWithRole("services")
 	if len(metricHosts) == 0 {
@@ -402,7 +402,7 @@ func sloBurnFindings(settings *SidecarSloSettings, burn *sloObjectiveBurn) []fin
 			verify:    "The objective reads a budget and a burn for two runs.",
 			observed:  burn.observed,
 			action:    "Until it reads, nothing shows its burn, and a rollout step of the service stops unless an operator names it (warp_rollout_gate).",
-			playbook:  "SIGNALS.md §30.1; §19.8's SLOs (DESIGN.md)",
+			playbook:  "SIGNALS.md §31.1; §19.8's SLOs (DESIGN.md)",
 		}}
 	}
 	page, warn := burn.burning(settings)
@@ -417,7 +417,7 @@ func sloBurnFindings(settings *SidecarSloSettings, burn *sloObjectiveBurn) []fin
 			verify:    "The hour's burn falls under 2% of the budget for two runs.",
 			observed:  burn.observed,
 			action:    "Roll the service back, or switch it off in config/<env>/sidecar.yml (D-OPS-10); its next rollout step waits.",
-			playbook:  "SIGNALS.md §30.1; §19.8 and §19.10 (DESIGN.md)",
+			playbook:  "SIGNALS.md §31.1; §19.8 and §19.10 (DESIGN.md)",
 		})
 	} else {
 		findings = append(findings, healthyFinding(sloBurnProbeId, tierPage, sloBurnClassPage, target))
@@ -432,7 +432,7 @@ func sloBurnFindings(settings *SidecarSloSettings, burn *sloObjectiveBurn) []fin
 			verify:    "The 6 hours' burn falls under 10% of the budget for two runs.",
 			observed:  burn.observed,
 			action:    "Find what burns it before it pages; the service's next rollout step waits.",
-			playbook:  "SIGNALS.md §30.1; §19.8 (DESIGN.md)",
+			playbook:  "SIGNALS.md §31.1; §19.8 (DESIGN.md)",
 		})
 	} else {
 		findings = append(findings, healthyFinding(sloBurnProbeId, tierWarn, sloBurnClassWarn, target))

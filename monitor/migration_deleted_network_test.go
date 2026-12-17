@@ -54,9 +54,9 @@ func TestMigrationsDeletedNetworkContractsNameTheirArtifacts(t *testing.T) {
 		contract snMainnetMigrationContract
 		want     []string
 	}{
-		{deletedNetworkMigrationContract, []string{"deleted_network", "'network_id'", "'delete_time'", "'source'", "'character varying(32)'", "PRIMARY KEY (network_id)"}},
-		{appleSubscriptionMoveMigrationContract, []string{"apple_subscription_move", "'original_transaction_id'", "'from_network_id'", "'to_network_id'", "'transaction_id'", "'move_time'", "PRIMARY KEY (original_transaction_id)"}},
-		{deletedNetworkBackfillMigrationContract, []string{"deleted_network", "'source'", "PRIMARY KEY (network_id)"}},
+		{deletedNetworkMigrationContract(), []string{"deleted_network", "'network_id'", "'delete_time'", "'source'", "'character varying(32)'", "PRIMARY KEY (network_id)"}},
+		{appleSubscriptionMoveMigrationContract(), []string{"apple_subscription_move", "'original_transaction_id'", "'from_network_id'", "'to_network_id'", "'transaction_id'", "'move_time'", "PRIMARY KEY (original_transaction_id)"}},
+		{deletedNetworkBackfillMigrationContract(), []string{"deleted_network", "'source'", "PRIMARY KEY (network_id)"}},
 	} {
 		for _, want := range test.want {
 			if !strings.Contains(test.contract.query, want) {

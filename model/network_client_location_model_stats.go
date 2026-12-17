@@ -163,7 +163,6 @@ func topFindProviders2Candidates(
 type findProviders2SampleJob struct {
 	stats                   *stats.Stats
 	timeUnixMilli           uint64
-	callerCountryCode       string
 	rankMode                RankMode
 	forceMinimum            bool
 	forceCount              bool
@@ -241,12 +240,16 @@ var findProviders2EmptyOutcomesTotal = prometheus.NewCounterVec(prometheus.Count
 	Help: "FindProviders2 completed empty responses by the outcome request class, requested target kind (or the region or country a location fallback answered from), the target country of a supply-empty country or region, and terminal selection reason",
 }, []string{"ip_family", "location_kind", "caller_country", "rank_mode", "force_minimum", "capability", "target_kind", "target_country", "reason"})
 
-// The capability filter a request names, as the outcome label reads it.
+// The capability filter a request names, as the outcome label reads it: what
+// the request itself asked for, so a lookup the modern rule alone requires
+// modern providers of is "none" (findProviders2WithModernRule), and the
+// cohorts of requests that ask stay apart from those that do not.
 func findProviders2OutcomeCapability(findProviders2 *FindProviders2Args) string {
+	requestedModernProvider := findProviders2RequestedModernProvider(findProviders2)
 	switch {
-	case findProviders2.RequireModernProvider && findProviders2.PostQuantumEncryption:
+	case requestedModernProvider && findProviders2.PostQuantumEncryption:
 		return "modern_post_quantum"
-	case findProviders2.RequireModernProvider:
+	case requestedModernProvider:
 		return "modern"
 	case findProviders2.PostQuantumEncryption:
 		return "post_quantum"
@@ -444,8 +447,9 @@ func appendFindProviders2Sample(job *findProviders2SampleJob) {
 		chosen = append(chosen, job.stats.Anonymize(clientId))
 	}
 	job.stats.Append(findProviders2StatsStream, &sample.FindProviders2Sample{
+		// no caller country: a sample keeps no place of the caller (owner,
+		// 2026-12-10: a client that does not provide keeps no location)
 		TimeUnixMilli:           job.timeUnixMilli,
-		CallerCountryCode:       job.callerCountryCode,
 		RankMode:                job.rankMode,
 		ForceMinimum:            job.forceMinimum,
 		ForceCount:              job.forceCount,
@@ -476,7 +480,6 @@ func recordFindProviders2Sample(
 	findProviders2 *FindProviders2Args,
 	rankMode RankMode,
 	count int,
-	callerCountryCode string,
 	loadMillis float64,
 	clientScores map[server.Id]*ClientScore,
 	chosenClientIds []server.Id,
@@ -531,7 +534,6 @@ func recordFindProviders2Sample(
 	enqueueFindProviders2Sample(&findProviders2SampleJob{
 		stats:                   s,
 		timeUnixMilli:           uint64(server.NowUtc().UnixMilli()),
-		callerCountryCode:       callerCountryCode,
 		rankMode:                rankMode,
 		forceMinimum:            findProviders2.ForceMinimum,
 		forceCount:              findProviders2.ForceCount,

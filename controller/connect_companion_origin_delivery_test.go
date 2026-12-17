@@ -42,9 +42,9 @@ func newOriginDeliveryTestOwner(ctx context.Context, broker *redisshardtest.Brok
 		})
 }
 
-// Which channels of an origin's pipeline a publisher sends: the bucket
-// channel only (a publisher from before Build A), the pair channel only (a
-// Build B publisher), or both (Build A).
+// Which channels a publisher sends: Build A's bucket channel only (a publisher
+// from before Build A), the pair channel only (Build B), or both (Build A). No
+// Build B socket subscribes the bucket channel.
 type originDeliveryTestPublisher int
 
 const (
@@ -65,11 +65,14 @@ func (self originDeliveryTestPublisher) String() string {
 }
 
 func publishOriginDeliveryTestEdge(broker *redisshardtest.Broker, publisher originDeliveryTestPublisher, sourceId server.Id, destinationId server.Id) {
-	for i, channelPayload := range model.Testing_ContractOriginPublications(sourceId, destinationId) {
-		if (i == 0 && publisher == originDeliveryTestPairChannel) || (i == 1 && publisher == originDeliveryTestBucketChannel) {
-			continue
-		}
-		broker.Publish(channelPayload[0], channelPayload[1])
+	pairChannel := model.Testing_ContractOriginPublications(sourceId, destinationId)[0][0]
+	if publisher != originDeliveryTestPairChannel {
+		// Build A's bucket channel: the pair's hash tag, and its digest as the payload
+		tag := pairChannel[strings.Index(pairChannel, "{") : strings.Index(pairChannel, "}:")+1]
+		broker.Publish("contract-origin:v1:"+tag, pairChannel[strings.Index(pairChannel, "}:")+2:])
+	}
+	if publisher != originDeliveryTestBucketChannel {
+		broker.Publish(pairChannel, "")
 	}
 }
 
@@ -206,7 +209,7 @@ func originDeliveryTestReferenceReads(commit originDeliveryTestCommit, edgeArriv
 }
 
 // Keeps a watch on the pair, as a busy api process does, until its bucket's
-// socket has acknowledged the bucket channel.
+// socket has acknowledged its anchor.
 func warmOriginDeliveryTestBucket(owner *model.ContractOriginNotifications, latency time.Duration, sourceId server.Id, destinationId server.Id) *model.ContractOriginWatch {
 	watch := owner.Watch(sourceId, destinationId)
 	synctest.Wait()
@@ -217,7 +220,8 @@ func warmOriginDeliveryTestBucket(owner *model.ContractOriginNotifications, late
 
 // §4.3 test 3. Every order of the read snapshot, the subscription applying
 // (a), its acknowledgement (a′), the commit (c) and its edge (p), with the
-// acknowledgement before and after the 100ms read, for each publisher kind.
+// acknowledgement before and after the 100ms read, for Build A and Build B
+// publishers.
 // The broker's latency is both a′ and each edge's delivery delay; the pair's
 // subscription applies when the first read misses, so a commit during that
 // read publishes before a. While a′ comes before the 100ms read the reads are
@@ -240,7 +244,8 @@ func TestContractOriginSubscribeAfterMissOrderings(t *testing.T) {
 		{never: true},
 	}
 	publishDelays := []time.Duration{0, 37 * time.Millisecond}
-	publishers := []originDeliveryTestPublisher{originDeliveryTestBucketChannel, originDeliveryTestPairChannel, originDeliveryTestBothChannels}
+	// after Build B's gate every publisher runs A or B
+	publishers := []originDeliveryTestPublisher{originDeliveryTestPairChannel, originDeliveryTestBothChannels}
 	for _, latency := range latencies {
 		for _, commit := range commits {
 			for _, publishDelay := range publishDelays {
@@ -301,9 +306,8 @@ func TestContractOriginSubscribeAfterMissOrderings(t *testing.T) {
 // first read missed, and acknowledges it then: after the 100ms read. A commit
 // after that read, whose edge went out on the pair channel before the
 // subscription applied and so reached no one, is found by the read the
-// acknowledgement wakes (`registration`), not by the 600ms fallback. On a cold
-// bucket Build A's bucket channel resync wakes the wait first, so the bucket
-// is warm here.
+// acknowledgement wakes (`registration`), not by the 600ms fallback. The
+// bucket's socket is already open, so only the pair's subscription is slow.
 func TestContractOriginSlowAcknowledgementWakesForReread(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		broker := redisshardtest.NewBroker()
@@ -333,8 +337,8 @@ func TestContractOriginSlowAcknowledgementWakesForReread(t *testing.T) {
 // §4.3 test 5. With every subscribe refused, no subscription is ever
 // acknowledged: the wait reads on today's poll schedule, no read is fenced,
 // and its missing origin is not recorded. With only the pair channels refused
-// each failed write replaces the socket, whose bucket channel resync may bring
-// a read forward; the bounds still hold and nothing is fenced.
+// each failed write replaces the socket; the new socket's anchor wakes no one,
+// so the schedule is the same.
 func TestContractOriginSubscriptionFailureFallsBackToPolls(t *testing.T) {
 	for _, refused := range []string{"every channel", "pair channels"} {
 		synctest.Test(t, func(t *testing.T) {
@@ -349,11 +353,9 @@ func TestContractOriginSubscriptionFailureFallsBackToPolls(t *testing.T) {
 			if !errors.Is(wait.err, model.ErrMissingCompanionOrigin) || wait.reads[len(wait.reads)-1] != CompanionOriginWaitTimeout {
 				t.Fatalf("%s refused: an absent origin ended with %v after %v", refused, wait.err, wait.reads)
 			}
-			if refused == "every channel" {
-				want := []time.Duration{0, 100 * time.Millisecond, 600 * time.Millisecond, 1100 * time.Millisecond, 1600 * time.Millisecond, 2100 * time.Millisecond, 2600 * time.Millisecond, 3 * time.Second}
-				if !slices.Equal(wait.reads, want) {
-					t.Fatalf("%s refused: reads %v, want the poll schedule %v", refused, wait.reads, want)
-				}
+			want := []time.Duration{0, 100 * time.Millisecond, 600 * time.Millisecond, 1100 * time.Millisecond, 1600 * time.Millisecond, 2100 * time.Millisecond, 2600 * time.Millisecond, 3 * time.Second}
+			if !slices.Equal(wait.reads, want) {
+				t.Fatalf("%s refused: reads %v, want the poll schedule %v", refused, wait.reads, want)
 			}
 			for i := 1; i < len(wait.reads); i++ {
 				if gap := wait.reads[i] - wait.reads[i-1]; gap < CompanionOriginWaitPollTimeout || companionOriginFallbackTimeout < gap {

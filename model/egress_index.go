@@ -145,6 +145,17 @@ type EgressIndexSettings struct {
 	// restart of those readers, each applying it within
 	// RequestSettingsMaxAge. `location_fallback` in the block.
 	LocationFallback bool
+	// The fewest providers FindProviders2 draws for a discovery request that
+	// does not force its count, so a client asking for a few at a time comes
+	// back less often: a request for fewer is answered up to this many. A
+	// need fill, a selector-mode request whose count is its whole target and
+	// that holds none of it, is answered its own count instead
+	// (findProviders2DiscoveryCount): connect's udp fill leads its discovery
+	// round, and the extra exits of a block would take one exit of every
+	// payout party the window does not hold, leaving the round's main fill
+	// none (provider_payout_diversity.go). Non-positive answers every request
+	// its own count. Code only.
+	DiscoveryMinCount int
 	// how old the settings a request path reads may be. The passes read
 	// provider.yml on every call; a request path runs far too often to read
 	// and parse a file each time.
@@ -166,6 +177,36 @@ type EgressIndexSettings struct {
 	// (readProviderOnlineSuccessPreviousBaseline). Zero is the plain floor.
 	// `online_success_country_floor_margin` in provider.yml, within [0, 1].
 	OnlineSuccessCountryFloorMargin float64
+	// The guard's outlier networks (egress_online_success.go,
+	// selectProviderOnlineSuccessOutlierNetworks): a network whose providers
+	// in a country mostly fail, far below the rest of the country, is left out
+	// of the country's share, so one fleet with a broken egress cannot exempt
+	// the country it sits in. These three bound it. Code only, with no
+	// provider.yml keys; the rule's kill switch turns it off with the rule.
+	//
+	// The fewest measured providers a network needs in the country before
+	// the guard can leave it out. Ten keeps a household or a small office,
+	// whose few providers can fail together on their own line, in the share,
+	// while a fleet that can move a country's share has far more. Below one
+	// is one.
+	OnlineSuccessOutlierNetworkMinMeasured int
+	// How far below the rest of the country a network's share must be for
+	// the guard to leave it out, in share points, compared exactly like the
+	// floor. At 0.3, against a rest just at the floor (0.36), a network
+	// leaves only with at most 6% of its providers succeeding. A fleet with
+	// a broken egress fails nearly every run (99.1% on Main on 2026-12-06),
+	// while where the probe itself fails every network fails together, so
+	// none is this far below the others. In a country the previous guard
+	// exempted the floor's margin is added, as it is to the floor, so a
+	// network near the line does not move the country in and out of its
+	// exemption between passes. Above one leaves out none.
+	OnlineSuccessOutlierNetworkGap float64
+	// The fewest networks of the rest of the country with a provider that
+	// has a success, the networks that show the probe works there: the
+	// server's distinct-network quorum (ProviderClientVerdictQuorum), so one
+	// or two networks never decide that another's failures are its own.
+	// Below one is one.
+	OnlineSuccessOutlierQuorumNetworks int
 	// The Online URL ratio (egress_online_success.go; the owner is
 	// considering it, 2026-10-15): a provider measured
 	// ProviderOnlineMinMeasuredUrlRuns or more times in the evidence window,
@@ -219,6 +260,105 @@ type EgressIndexSettings struct {
 	// rollback: the next pass writes gob again. False, the default, writes
 	// gob. `typed_score_pages` in the egress_index block.
 	TypedScorePages bool
+	// The most discovered exits of one payout group that FindProviders2
+	// answers a client's window with (provider_payout_diversity.go), counted
+	// across the request's window destinations and the answer as each pool is
+	// drawn. A payout group is whatever pays one party: the exit's operator
+	// network, the subnet claim wallet or payout address that networks share,
+	// and the coldkey the exit's settled epochs paid. One, the default, keeps
+	// every party to one slot of a window, so colluding exits need as many
+	// parties as slots; exits under one payout wallet carried over a quarter
+	// of all credited bytes (paper data, 2026-12-08). A window that distinct
+	// parties cannot fill may hold up to PayoutGroupShortfallMaxCount of a
+	// party for the slots they leave. The api, alt and the proxy apply it as
+	// they answer. Non-positive turns the rule off, and zero
+	// in the block is the kill switch: a config release and a restart of
+	// those readers, each applying it within RequestSettingsMaxAge.
+	// `max_providers_per_payout_group` in the block.
+	MaxProvidersPerPayoutGroup int
+	// How long the payout group reads of one request may take, their own
+	// durations summed: the request's other work between them does not
+	// count. A read that fails or runs out ends the request's reads, and the
+	// rule then groups exits as PayoutGroupStaleMaxAge and
+	// PayoutGroupUnverifiedMaxCount say. Non-positive bounds the reads by the
+	// request alone. Code only.
+	PayoutGroupReadTimeout time.Duration
+	// The most window destinations whose exits the rule counts, in the
+	// request's order: a window holds a handful, then the round's answers and
+	// remembered exits, so this bounds the read a request can ask for.
+	// Non-positive counts none, and the rule then counts the answer alone.
+	// Code only.
+	PayoutGroupWindowMaxCount int
+	// How many of the newest settled epochs of each deployment the rule reads
+	// earning coldkeys from (st_payout_wallet_resolution): an exit that
+	// earned to a coldkey in any of them belongs to that coldkey's group.
+	// Four keeps a provider that sat out an epoch or two in its group, at four
+	// primary key probes per exit read. Non-positive reads none. Code only.
+	PayoutGroupEarningEpochCount int
+	// The most draws one pool makes for an answer: a draw that loses
+	// candidates to the rule draws again from the rest of its pool, so a
+	// party that holds most of a pool cannot crowd out the pool's other
+	// parties. Each draw reads the groups of what it drew. A network's exits
+	// leave the pool without a read, so four is room for parties that share a
+	// wallet across networks. Below one is read as one. Code only.
+	PayoutGroupDrawMaxCount int
+	// How long the payout groups this process read for an exit answer the
+	// rule's draws without a read. Groups change seldom: a network's wallets
+	// when its owner sets them, an earning coldkey when an epoch settles. Read
+	// on every draw, the rule read Main 1,000 to 1,500 times a second, two
+	// statements a read and about 7% of its buffer hits (2026-12-13). At five
+	// minutes half the draws still read, about 330 reads a second from the
+	// proxies alone (2026-12-14). Fifteen minutes applies a wallet change, or
+	// a settled epoch's earning coldkeys, within fifteen minutes, and reads
+	// each exit a process draws at most once in that time;
+	// PayoutGroupStaleMaxCount bounds what it keeps. Non-positive reads on
+	// every draw. Code only.
+	PayoutGroupFreshMaxAge time.Duration
+	// How old the payout groups this process last read for an exit may be
+	// when a request whose reads fail groups the exit by them in their place.
+	// Groups change seldom: a network's wallets when its owner sets them, an
+	// earning coldkey when an epoch settles. An hour carries a process
+	// through a database or replica outage with the rule whole for every exit
+	// it read in that hour. Non-positive uses none. Code only.
+	PayoutGroupStaleMaxAge time.Duration
+	// The most exits whose last read payout groups, or network, this process
+	// keeps for requests whose reads fail, a few hundred bytes each; a new
+	// exit replaces an arbitrary one. 32 Ki holds about ten megabytes, room
+	// for the exits that answer windows. Non-positive keeps none. Code only.
+	PayoutGroupStaleMaxCount int
+	// The most exits one answer adds whose payout groups this process has not
+	// read in PayoutGroupStaleMaxAge, its reads having failed or held no row
+	// for them: each is grouped by its operator network alone, so a party
+	// whose networks share a wallet is not known as one. One refills a window
+	// an exit at a time, a dying exit replaced. Non-positive adds none. Code
+	// only.
+	PayoutGroupUnverifiedMaxCount int
+	// The most such exits a window and its answer hold, the window's own
+	// included, so however many answers an outage spans, a party whose
+	// networks share a wallet holds at most this many slots of a window, where
+	// the rule otherwise holds it to one. Two lets a window that holds one
+	// such exit still replace a dying exit with another; one would stop it
+	// refilling from exits this process has not read at all. Exits it read
+	// before, up to PayoutGroupStaleMaxAge, still join. Non-positive adds
+	// none. Code only.
+	PayoutGroupUnverifiedWindowMaxCount int
+	// The most exits of one payout group a window and its answer may hold
+	// when distinct parties run out before the window's open slots are
+	// covered (provider_payout_diversity.go, drawShortfall): a selector-mode
+	// request that sends its target and names its window may then be answered
+	// a second exit of a party the window and the answer hold one of, for
+	// each open slot its draws left, the largest party first. Wherever
+	// parties suffice, MaxProvidersPerPayoutGroup holds exactly. Two holds a
+	// party to two slots of a window, and only where no other party is left
+	// to take them (owner decision 2026-12-14); the unverified groups keep
+	// their own counts. At most MaxProvidersPerPayoutGroup answers no second
+	// exit. Code only.
+	PayoutGroupShortfallMaxCount int
+	// How often at most this process logs that payout group reads fail, with
+	// how many failed since its last line;
+	// urnetwork_findproviders2_payout_group_reads counts each one.
+	// Non-positive logs none. Code only.
+	PayoutGroupReadFailureLogInterval time.Duration
 }
 
 // The format the score export writes its pages in.
@@ -263,6 +403,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// a city or region without admitted supply answers from its region,
 		// then its country (owner decision 2026-10-31)
 		LocationFallback: true,
+		// the block FindProviders2 has always answered
+		DiscoveryMinCount: 20,
 		// The floor is pending the owner's confirmation. Measured on
 		// 2026-10-13, it exempts the countries whose probe failed
 		// structurally (VN 0.03, JP 0.24, RU 0.25, TW 0.27, ZA and IN 0.35)
@@ -278,6 +420,13 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// the 0.36 floor on 2026-10-13; the margin keeps such a country's
 		// exemption until its share passes the noise of one pass to the next.
 		OnlineSuccessCountryFloorMargin: 0.03,
+		// Owner decision 2026-12-06: fleets with a broken egress must not
+		// exempt their country. That day two networks failing about 99% of
+		// their probes held the US exempt and kept over 40,000 providers
+		// without a success in Online.
+		OnlineSuccessOutlierNetworkMinMeasured: 10,
+		OnlineSuccessOutlierNetworkGap:         0.3,
+		OnlineSuccessOutlierQuorumNetworks:     ProviderClientVerdictQuorum,
 		// Shadow first (owner decision 2026-10-14); absent is off, since
 		// modern-first priority replaced the gate (owner decision 2026-10-28)
 		QualitySpeedRequiresModernProvider: nil,
@@ -288,6 +437,33 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		CountryFloorProviders: 3,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
+		// one slot of a window per party (see the field)
+		MaxProvidersPerPayoutGroup: 1,
+		// the budget of FindProviders2's other per-request primary read
+		// (providerQualityValidationTimeout)
+		PayoutGroupReadTimeout: 250 * time.Millisecond,
+		// a quality window holds six exits; the rest is room for a round's
+		// answers and remembered exits
+		PayoutGroupWindowMaxCount: 64,
+		// see the field
+		PayoutGroupEarningEpochCount: 4,
+		// see the field
+		PayoutGroupDrawMaxCount: 4,
+		// see the field
+		PayoutGroupFreshMaxAge: 15 * time.Minute,
+		// see the field
+		PayoutGroupStaleMaxAge: time.Hour,
+		// see the field
+		PayoutGroupStaleMaxCount: 32 * 1024,
+		// see the field
+		PayoutGroupUnverifiedMaxCount: 1,
+		// see the field
+		PayoutGroupUnverifiedWindowMaxCount: 2,
+		// a second exit of a party, only for a window parties cannot fill
+		// (owner decision 2026-12-14)
+		PayoutGroupShortfallMaxCount: 2,
+		// a failing process says so once a minute
+		PayoutGroupReadFailureLogInterval: time.Minute,
 	}
 }
 
@@ -310,6 +486,8 @@ type egressIndexSettingsBlock struct {
 	// non-positive turns the country floor off
 	CountryFloorProviders *int  `yaml:"country_floor_providers"`
 	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	// zero turns the payout rule off
+	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
 
 // Whether this process has logged that its provider.yml still carries the
@@ -563,6 +741,8 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	// zero turns the country floor off; a negative value is out of range
 	// and keeps the default, like any other
 	setInt("country_floor_providers", overrides.CountryFloorProviders, 0, &settings.CountryFloorProviders)
+	// zero turns the payout rule off, the same way
+	setInt("max_providers_per_payout_group", overrides.MaxProvidersPerPayoutGroup, 0, &settings.MaxProvidersPerPayoutGroup)
 
 	numerator := settings.QualityOkNumerator
 	denominator := settings.QualityOkDenominator
@@ -947,7 +1127,7 @@ func (self providerCountFilter) egressFactsWithCounts(
 	return &providerEgressFacts{
 		arinRisk:                self.arinRisk[clientId],
 		arinNonQuality:          self.arinNonQuality[clientId],
-		reliabilityFailed:       self.reliabilityFailed[clientId],
+		reliabilityFailed:       self.failsReliability(clientId),
 		blackholed:              self.isBlackholed(clientId),
 		tlsAuthenticationFailed: self.tlsAuthenticationFailed[clientId],
 		zeroCarry:               self.zeroCarry[clientId],
@@ -1183,36 +1363,126 @@ func providerHardExclusionsMembers(clientId server.Id) (member string, checkedMe
 	return checkedMember[len(checkedPrefix):], checkedMember
 }
 
-// Replace exclusions, checked identities and their expiry in one transaction.
+// The hard exclusions are also published sharded by client id
+// (provider_set_shards.go), so readers spread over the cluster and keep a
+// per-process copy (provider_set_snapshot.go) instead of reading the one
+// {provider_hard_exclusions} slot for every page of every find request.
+// Every shard holds the cohort ready member and the checked and excluded
+// members of its clients; a shard without a ready member holds no
+// publication.
+//
+// Rollout: this build writes both layouts, and reads a shard's clients from
+// the single key while that shard holds no publication (a publisher of an
+// older build, or none yet). Builds before it read only the single key. Once
+// every reader runs a build that reads the shards, a later build stops
+// writing the single key, which its ttl then removes; a shard without a
+// publication then reads through to the database, as a missing single key
+// does today.
+const providerHardExclusionsShardCount = 16
+
+var providerHardExclusionsShardKeys = providerSetShardKeys("provider_hard_exclusions", providerHardExclusionsShardCount)
+
+// The flags of a client in a hard-exclusion shard.
+const (
+	providerHardExclusionsFlagExcluded uint8 = 1 << iota
+	providerHardExclusionsFlagChecked
+)
+
+// A member as a shard holds it: a ready member, a checked id or an excluded
+// id. Other members, which a newer publisher may add, are skipped.
+func parseProviderHardExclusionsMember(member string) (providerSetMember, bool) {
+	switch member {
+	case providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember:
+		return providerSetMember{marker: member}, true
+	}
+	flag := providerHardExclusionsFlagExcluded
+	if idString, ok := strings.CutPrefix(member, "checked:"); ok {
+		member = idString
+		flag = providerHardExclusionsFlagChecked
+	}
+	clientId, err := server.ParseId(member)
+	if err != nil {
+		return providerSetMember{}, false
+	}
+	return providerSetMember{clientId: clientId, flag: flag}, true
+}
+
+// This process's copy of the sharded hard exclusions.
+var providerHardExclusionsSnapshot = newProviderSetSnapshot(
+	"hard_exclusions",
+	defaultProviderSetSnapshotSettings(),
+	providerHardExclusionsShardKeys,
+	parseProviderHardExclusionsMember,
+	redisProviderSetSnapshotIo{},
+	time.Now,
+)
+
+// A reset environment reads the shards again.
+func init() {
+	server.OnReset(func() {
+		providerHardExclusionsSnapshot.reset()
+	})
+}
+
+// Replace exclusions, checked identities and their expiry, in one
+// transaction for the single key and, for each shard whose members changed,
+// one for the shard with its generation (publishProviderSetShards). A shard
+// that fails keeps its previous publication until its ttl, and the error
+// fails the export, which runs again.
 func publishProviderHardExclusions(ctx context.Context, clientIds []server.Id, filter providerCountFilter, ttl time.Duration) error {
 	members := []any{providerHardExclusionsCohortReadyMember}
+	shardMembers := make([][]string, providerHardExclusionsShardCount)
+	for i := range shardMembers {
+		shardMembers[i] = []string{providerHardExclusionsCohortReadyMember}
+	}
 	seen := map[server.Id]bool{}
 	for _, clientId := range clientIds {
 		if seen[clientId] {
 			continue
 		}
 		seen[clientId] = true
-		members = append(members, providerHardExclusionsCheckedMember(clientId))
+		shard := providerSetShard(clientId, providerHardExclusionsShardCount)
+		member, checkedMember := providerHardExclusionsMembers(clientId)
+		members = append(members, checkedMember)
+		shardMembers[shard] = append(shardMembers[shard], checkedMember)
 		if filter.hasHardEgressFailure(clientId) {
-			members = append(members, clientId.String())
+			members = append(members, member)
+			shardMembers[shard] = append(shardMembers[shard], member)
 		}
 	}
-	var err error
+	var returnErr error
 	server.Redis(ctx, func(r server.RedisClient) {
-		_, err = r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 			pipe.Del(ctx, providerHardExclusionsKey)
 			pipe.SAdd(ctx, providerHardExclusionsKey, members...)
 			pipe.Expire(ctx, providerHardExclusionsKey, ttl)
 			return nil
 		})
+		if err != nil {
+			returnErr = err
+			return
+		}
+		_, returnErr = publishProviderSetShards(ctx, r, providerHardExclusionsShardKeys, shardMembers, ttl)
 	})
-	return err
+	// this process's own readers see the publication at once
+	providerHardExclusionsSnapshot.invalidate()
+	return returnErr
 }
 
 // Bound every input before evaluating the shared fleet policy. Without these
 // request-only relation names, hashed EXISTS alternatives can scan the fleet
-// even though the outer candidate list and returned rows are bounded.
-func providerHardExclusionsSql() string {
+// even though the outer candidate list and returned rows are bounded. With
+// witnessRequired (providerReliabilityWitnessRequiredSql, read by the caller
+// before, since these names shadow the fleet's scores), a connected provider
+// without a completed reliability check is held too
+// (providerReliabilityUncheckedSql).
+func providerHardExclusionsSql(witnessRequired bool) string {
+	uncheckedSql := ""
+	if witnessRequired {
+		uncheckedSql = `
+		UNION
+		` + providerReliabilityUncheckedSql(true)
+	}
 	return `
 		WITH client_connection_reliability_score AS MATERIALIZED (
 			SELECT client_id, lookback_index, independent_reliability_weight
@@ -1228,7 +1498,7 @@ func providerHardExclusionsSql() string {
 		)
 		SELECT client_id
 		FROM network_client_location_reliability AS provider_location
-		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)
+		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)` + uncheckedSql + `
 		UNION
 		SELECT client_id
 		FROM provider_egress_health
@@ -1244,42 +1514,66 @@ func providerHardExclusionsSql() string {
 // Read complete v2 snapshots during a rolling upgrade, or the checked members
 // of a v3 cohort. Missing coverage uses only those candidates on the primary
 // database. Backend errors never become an empty exclusion set.
+//
+// A candidate is answered from this process's copy of its shard; without a
+// usable copy, from its shard in redis; and while its shard holds no
+// publication, from the single key. Every redis read carries at most
+// DirectReadMaxMembers members a command, pipelined, so neither a page of a
+// thousand candidates nor a fleet-wide read holds one node's thread.
 func getProviderHardExclusions(ctx context.Context, clientIds []server.Id) (excludedClientIds map[server.Id]bool, returnErr error) {
 	excludedClientIds = map[server.Id]bool{}
 	if len(clientIds) == 0 {
 		return
 	}
-	members := make([]any, 0, 2*len(clientIds)+2)
-	members = append(members, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember)
-	for _, clientId := range clientIds {
-		member, checkedMember := providerHardExclusionsMembers(clientId)
-		members = append(members, member, checkedMember)
+	settings := providerHardExclusionsSnapshot.settings
+	unknownClientIds := []server.Id{}
+	unpublishedClientIds := []server.Id{}
+	observe := func(source string, count int) {
+		if 0 < count {
+			providerSetCandidates.WithLabelValues(providerHardExclusionsSnapshot.name, source).Add(float64(count))
+		}
 	}
-	unknownClientIds := make([]server.Id, 0, len(clientIds))
-	server.Redis(ctx, func(r server.RedisClient) {
-		memberships, err := r.SMIsMember(ctx, providerHardExclusionsKey, members...).Result()
-		if err != nil {
-			returnErr = err
-			return
-		}
-		if len(memberships) != len(members) {
-			returnErr = fmt.Errorf("incomplete provider hard-exclusion membership response")
-			return
-		}
-		complete, cohort := memberships[0], memberships[1]
-		for i, clientId := range clientIds {
-			// A mixed-version set is not a valid atomic publication.
-			covered := complete && !cohort || cohort && !complete && memberships[2*i+3]
+	if snapshot := providerHardExclusionsSnapshot.get(ctx); snapshot != nil {
+		for _, clientId := range clientIds {
+			shard := snapshot.shards[providerSetShard(clientId, providerHardExclusionsShardCount)]
+			complete := shard.markers[providerHardExclusionsReadyMember]
+			cohort := shard.markers[providerHardExclusionsCohortReadyMember]
+			if !complete && !cohort {
+				unpublishedClientIds = append(unpublishedClientIds, clientId)
+				continue
+			}
+			flags := shard.clientIdFlags[clientId]
+			// a mixed-version set is not a valid atomic publication
+			covered := complete && !cohort || cohort && !complete && flags&providerHardExclusionsFlagChecked != 0
 			if !covered {
 				unknownClientIds = append(unknownClientIds, clientId)
-			} else if memberships[2*i+2] {
+			} else if flags&providerHardExclusionsFlagExcluded != 0 {
 				excludedClientIds[clientId] = true
 			}
 		}
-	})
-	if returnErr != nil {
-		return nil, returnErr
+		observe("copy", len(clientIds)-len(unknownClientIds)-len(unpublishedClientIds))
+	} else {
+		var err error
+		unknownClientIds, unpublishedClientIds, err = readProviderHardExclusionsDirect(ctx, clientIds, func(clientId server.Id) string {
+			return providerHardExclusionsShardKeys[providerSetShard(clientId, providerHardExclusionsShardCount)].setKey
+		}, settings.DirectReadMaxMembers, excludedClientIds)
+		if err != nil {
+			return nil, err
+		}
+		observe("shards", len(clientIds)-len(unknownClientIds)-len(unpublishedClientIds))
 	}
+	if 0 < len(unpublishedClientIds) {
+		unknown, unpublished, err := readProviderHardExclusionsDirect(ctx, unpublishedClientIds, func(server.Id) string {
+			return providerHardExclusionsKey
+		}, settings.DirectReadMaxMembers, excludedClientIds)
+		if err != nil {
+			return nil, err
+		}
+		observe("single_key", len(unpublishedClientIds)-len(unknown)-len(unpublished))
+		unknownClientIds = append(unknownClientIds, unknown...)
+		unknownClientIds = append(unknownClientIds, unpublished...)
+	}
+	observe("database", len(unknownClientIds))
 	if len(unknownClientIds) != 0 {
 		unknownExcluded, err := readProviderHardExclusions(ctx, unknownClientIds)
 		if err != nil {
@@ -1289,6 +1583,86 @@ func getProviderHardExclusions(ctx context.Context, clientIds []server.Id) (excl
 			excludedClientIds[clientId] = true
 		}
 	}
+	return
+}
+
+// Reads clientIds' exclusion and checked members from the set keyOf names
+// for each, in SMISMEMBER commands of at most maxMembers members, each led by
+// the two ready members so it reads as a publication of its own, in one
+// pipeline. Adds the excluded to excludedClientIds; returns the candidates
+// their set does not cover, and those whose set holds no publication.
+func readProviderHardExclusionsDirect(
+	ctx context.Context,
+	clientIds []server.Id,
+	keyOf func(server.Id) string,
+	maxMembers int,
+	excludedClientIds map[server.Id]bool,
+) (unknownClientIds []server.Id, unpublishedClientIds []server.Id, returnErr error) {
+	keyClientIds := map[string][]server.Id{}
+	keys := []string{}
+	for _, clientId := range clientIds {
+		key := keyOf(clientId)
+		if _, ok := keyClientIds[key]; !ok {
+			keys = append(keys, key)
+		}
+		keyClientIds[key] = append(keyClientIds[key], clientId)
+	}
+	chunkUnits := providerSetChunkUnits(maxMembers, 2, 2)
+	type chunkRead struct {
+		clientIds []server.Id
+		cmd       *redis.BoolSliceCmd
+	}
+	chunks := []*chunkRead{}
+	server.Redis(ctx, func(r server.RedisClient) {
+		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for _, key := range keys {
+				ids := keyClientIds[key]
+				for start := 0; start < len(ids); start += chunkUnits {
+					chunkClientIds := ids[start:min(start+chunkUnits, len(ids))]
+					members := make([]any, 0, 2*len(chunkClientIds)+2)
+					members = append(members, providerHardExclusionsReadyMember, providerHardExclusionsCohortReadyMember)
+					for _, clientId := range chunkClientIds {
+						member, checkedMember := providerHardExclusionsMembers(clientId)
+						members = append(members, member, checkedMember)
+					}
+					chunks = append(chunks, &chunkRead{
+						clientIds: chunkClientIds,
+						cmd:       pipe.SMIsMember(ctx, key, members...),
+					})
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			returnErr = err
+			return
+		}
+		for _, chunk := range chunks {
+			memberships, err := chunk.cmd.Result()
+			if err != nil {
+				returnErr = err
+				return
+			}
+			if len(memberships) != 2*len(chunk.clientIds)+2 {
+				returnErr = fmt.Errorf("incomplete provider hard-exclusion membership response")
+				return
+			}
+			complete, cohort := memberships[0], memberships[1]
+			if !complete && !cohort {
+				unpublishedClientIds = append(unpublishedClientIds, chunk.clientIds...)
+				continue
+			}
+			for i, clientId := range chunk.clientIds {
+				// a mixed-version set is not a valid atomic publication
+				covered := complete && !cohort || cohort && !complete && memberships[2*i+3]
+				if !covered {
+					unknownClientIds = append(unknownClientIds, clientId)
+				} else if memberships[2*i+2] {
+					excludedClientIds[clientId] = true
+				}
+			}
+		}
+	})
 	return
 }
 
@@ -1310,11 +1684,16 @@ func readProviderHardExclusions(ctx context.Context, clientIds []server.Id) (map
 	if len(uniqueClientIds) == 0 {
 		return excludedClientIds, nil
 	}
-	query := providerHardExclusionsSql()
 	var returnErr error
 	// This is a safety decision, not an analytics read: do not use a replica
 	// whose lag could re-admit a provider with a newly accepted hard verdict.
 	server.Db(ctx, func(conn server.PgConn) {
+		var witnessRequired bool
+		if err := conn.QueryRow(ctx, `SELECT `+providerReliabilityWitnessRequiredSql()).Scan(&witnessRequired); err != nil {
+			returnErr = err
+			return
+		}
+		query := providerHardExclusionsSql(witnessRequired)
 		for start := 0; start < len(uniqueClientIds); start += chunkSize {
 			chunkClientIds := uniqueClientIds[start:min(start+chunkSize, len(uniqueClientIds))]
 			chunkClientIdSet := make(map[server.Id]bool, len(chunkClientIds))
@@ -1419,6 +1798,12 @@ type ProviderEgressCounts struct {
 	// §12.4): bucket, then signal, to providers; every bucket and signal
 	// present.
 	PostQuantumCounts map[string]map[string]int64
+	// The seal-proven providers, the online bucket's positive signal, by
+	// whether the platform lists a post-quantum identity key for them
+	// (ProviderPostQuantumIdentityStates): the share that starts strict
+	// post-quantum identity (network_client_post_quantum_identity.go). nil
+	// when the listings could not be read, and in a snapshot written before it.
+	PostQuantumIdentityCounts map[string]int64
 }
 
 // The IP and protocol labels the dashboard counts publish, in that order.
@@ -1549,7 +1934,8 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 				network_client_location_reliability.egress_quality,
 				country_location.country_code,
 				network_client_location_reliability.ipv4_proven,
-				network_client_location_reliability.ipv6_proven
+				network_client_location_reliability.ipv6_proven,
+				network_client.network_id
 			FROM network_client_location_reliability
 			INNER JOIN network_client ON
 				network_client.client_id = network_client_location_reliability.client_id
@@ -1573,19 +1959,22 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 			for result.Next() {
 				var row providerCountRow
 				var ipv4Proven, ipv6Proven bool
-				server.Raise(result.Scan(&row.clientId, &row.egressIndex, &row.egressQuality, &row.claimedCountryCode, &ipv4Proven, &ipv6Proven))
+				server.Raise(result.Scan(&row.clientId, &row.egressIndex, &row.egressQuality, &row.claimedCountryCode, &ipv4Proven, &ipv6Proven, &row.networkId))
 				rows = append(rows, row)
 				clientIds = append(clientIds, row.clientId)
 				clientIdIpFamilies[row.clientId] = clientScoreIpFamilies(ipv4Proven, ipv6Proven)
 			}
 		})
 	})
+	// the online bucket's seal-proven providers, for the post-quantum
+	// identity share
+	sealProvenClientIds := []server.Id{}
 	// Capture the exact dashboard population before loading its evidence.
 	// Quality follows the score export's published ARIN decision.
 	countFilter := newProviderQualityFilterForClients(ctx, clientIds)
 	// the URL-success rule's country guard over this same population, its
 	// margin held against the export's last published guard
-	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
+	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), providerCountRowNetworkIds(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
 	for _, row := range rows {
 		facts := countFilter.egressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings)
 		decision := decideProviderEgress(facts, egressTestEnabled)
@@ -1618,7 +2007,38 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 			classifiedFacts := countFilter.classifiedEgressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings, classification)
 			classifiedDecision = decideProviderEgress(classifiedFacts, egressTestEnabled)
 		}
-		counts.addCapability(classifiedDecision, classification, providerPostQuantumSignal(healthCounts))
+		signal := providerPostQuantumSignal(healthCounts)
+		counts.addCapability(classifiedDecision, classification, signal)
+		if classifiedDecision.online && signal == ProviderPostQuantumSignalPositive {
+			sealProvenClientIds = append(sealProvenClientIds, row.clientId)
+		}
+	}
+	counts.PostQuantumIdentityCounts = countProviderPostQuantumIdentity(ctx, sealProvenClientIds, ReadClientPostQuantumKeyListed)
+	return counts
+}
+
+// The seal-proven providers by whether a post-quantum identity key is listed
+// for them, every state present; nil when the listings cannot be read, so an
+// unknown never reads as a share.
+func countProviderPostQuantumIdentity(
+	ctx context.Context,
+	sealProvenClientIds []server.Id,
+	readListed func(context.Context, []server.Id) (map[server.Id]bool, error),
+) map[string]int64 {
+	listed, err := readListed(ctx, sealProvenClientIds)
+	if err != nil {
+		return nil
+	}
+	counts := map[string]int64{
+		ProviderPostQuantumIdentityListed:   0,
+		ProviderPostQuantumIdentityUnlisted: 0,
+	}
+	for _, clientId := range sealProvenClientIds {
+		if listed[clientId] {
+			counts[ProviderPostQuantumIdentityListed] += 1
+		} else {
+			counts[ProviderPostQuantumIdentityUnlisted] += 1
+		}
 	}
 	return counts
 }
@@ -1686,6 +2106,12 @@ type ProviderEgressInspection struct {
 	OnlineSuccessCountryMeasured     int
 	OnlineSuccessCountrySucceeded    int
 	OnlineSuccessCountryExempt       bool
+	// the outlier networks the published guard left out of the country's
+	// share, with their measured Online providers and those with a success,
+	// which the two above include
+	OnlineSuccessCountryOutlierNetworks  int
+	OnlineSuccessCountryOutlierMeasured  int
+	OnlineSuccessCountryOutlierSucceeded int
 	// the Online URL ratio the score export applied, zero for off, and
 	// whether it kept the country exemption
 	OnlineUrlSuccessBaselineRatio          float64
@@ -1783,6 +2209,9 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 		count := baseline.countryCodeCounts[inspection.PublishedCountryCode]
 		inspection.OnlineSuccessCountryMeasured = count.Measured
 		inspection.OnlineSuccessCountrySucceeded = count.Succeeded
+		inspection.OnlineSuccessCountryOutlierNetworks = count.OutlierNetworks
+		inspection.OnlineSuccessCountryOutlierMeasured = count.OutlierMeasured
+		inspection.OnlineSuccessCountryOutlierSucceeded = count.OutlierSucceeded
 		inspection.OnlineUrlSuccessBaselineRatio = baseline.urlSuccessRatio
 		inspection.OnlineUrlRatioBaselineCountryExemption = baseline.urlRatioCountryExemption
 	}

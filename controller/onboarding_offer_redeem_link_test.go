@@ -42,11 +42,12 @@ func TestOnboardingClickOfferOpensAppleRedeemLink(t *testing.T) {
 			networkId := server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, "synthetic-redeem-"+name+"-"+networkId.String(), server.NewId())
 			sendAt := now.Add(time.Hour)
-			row := &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now.Add(-7 * 24 * time.Hour), Email: true, TimeZone: "UTC",
+			row := &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now.Add(-7 * 24 * time.Hour), Email: true,
 				Platform: platform, Path: onboarding.PathB, NextStep: onboarding.StepE5, NextSendAt: &sendAt}
 			if !model.CreateNetworkOnboarding(ctx, row) {
 				tb.Fatal("fixture row not created", name)
 			}
+			testingReportUtcMailZone(tb, ctx, networkId)
 			surface := model.OnboardingOfferSurfaceEmailLink
 			if issuedBy == model.OnboardingOfferIssuedByInApp {
 				surface = model.OnboardingOfferSurfaceFinalScreen

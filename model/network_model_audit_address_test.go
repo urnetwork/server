@@ -13,14 +13,15 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// audit_network_event rows are permanent (no reaper), so the network-create
-// audit blob must carry the peppered address hash, never the raw ip:port.
-func TestAuditNetworkCreateStoresAddressHash(t *testing.T) {
+// The network-create audit row keeps no part of the client's address (owner,
+// 2026-12-10): neither the raw ip:port nor the peppered hash of its network
+// and the port, which rows written before kept and nothing read.
+func TestAuditNetworkCreateStoresNoAddress(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
 		clientAddress := "192.0.2.6:4321"
-		expectedHash, err := server.ClientIpHash("192.0.2.6")
+		addressHash, err := server.ClientIpHash("192.0.2.6")
 		assert.Equal(t, err, nil)
 
 		clientSession := session.NewLocalClientSession(ctx, clientAddress, nil)
@@ -53,17 +54,18 @@ func TestAuditNetworkCreateStoresAddressHash(t *testing.T) {
 			})
 		})
 
-		// the raw address must not appear anywhere in the stored blob
-		if strings.Contains(eventDetails, "192.0.2.6") {
-			t.Fatalf("audit event details contain the raw client ip: %s", eventDetails)
+		for _, address := range []string{"192.0.2.6", "4321", hex.EncodeToString(addressHash[:])} {
+			if strings.Contains(eventDetails, address) {
+				t.Fatalf("audit event details hold the client's address (%q): %s", address, eventDetails)
+			}
 		}
 
 		details := map[string]any{}
 		assert.Equal(t, json.Unmarshal([]byte(eventDetails), &details), nil)
-		_, hasRaw := details["client_address"]
-		assert.Equal(t, hasRaw, false)
-		assert.Equal(t, details["client_address_hash"], hex.EncodeToString(expectedHash[:]))
-		assert.Equal(t, details["client_port"], float64(4321))
+		for _, key := range []string{"client_address", "client_address_hash", "client_port"} {
+			_, has := details[key]
+			assert.Equal(t, has, false)
+		}
 	})
 }
 
