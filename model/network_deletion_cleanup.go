@@ -270,6 +270,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_reengagement_email", keyColumn: "network_id", keyColumns: []string{"message_id"}},
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the early access programs' waitlist and members (early_access_model.go);
+	// their run rows and pause switches name no network
+	{table: "network_early_access", keyColumn: "network_id", keyColumns: []string{"network_id", "program"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
