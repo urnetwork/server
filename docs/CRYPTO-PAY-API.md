@@ -274,6 +274,38 @@ signed-in invoice, and the reverse.
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.
 
+### Compute credits over x402 (`POST /x402/purchase`, sku `compute_credits`)
+
+Entry 23 §48.8 (Q-TIER-5) and the answer to tier-credits-card-crypto's x402 question (QD-1892): an agent tops up its
+own network by x402, from a wallet it holds, in $5 steps within its daily budget. The agent's sidecar carries the
+payment: its broker counts the top-up against the agent's day budget, and the sidecar presents the signed payment to
+server's x402 purchase under the network's credential. Server's half is built (controller/x402_compute.go); the
+sidecar's half, the agent's route and the broker's count, is not yet, so no agent reaches the sku today.
+
+The sku is in `/x402/skus` and sold only when `x402.yml` lists `compute_credits` under `skus` (its `price_usd` is not
+read: the price is the steps') and the binary links the compute ledger (MG-C1). The catalog quotes one step, with
+`quantity` 1 and `quantity_max` 20. `POST /x402/purchase` takes `{"sku_id": "compute_credits", "quantity": n}`, n of
+the ledger's $5 steps, 1 to 20 as an invoice's (0 or absent is 1), so $5 to $100 a payment; the terms quote n × $5 in
+USDC. Every other sku is sold one at a time. Before the terms are quoted, and again before a payment is verified, so no
+money moves for a refused purchase, the purchase is checked, each refusal a plain answer with no terms:
+
+| Status | When |
+|---|---|
+| 400 | `quantity` outside 1 to 20, naming the steps and the $100 a payment; or `x402.yml` does not list the sku |
+| 503 | this binary links no compute ledger (MG-C1) |
+| 403 | sales closed (Q-BAL-13); the payment would take the balance past $10,000; or it would pass the network's $1,500 of compute purchases this UTC day |
+| 502 | the ledger's limits could not be read |
+
+Like a crypto invoice, an x402 payment has no chargeback: no new-account limit binds it and it names no payer, the
+daily load and the cap kept. The network credited is always the caller's own, the network whose credential presented
+the payment; the purchase names no other. Once the facilitator settles, the compute ledger writes one purchase lot,
+market `x402` (7), its `market_ref` the settlement's transaction, so the agent's retry of the same payment, which the
+facilitator settles to the same transaction, credits nothing more. A grant that fails after settlement is recorded as
+`settled_not_granted`, with the payment's `quantity`, as every x402 grant's is; the payment reconciliation run leaves
+compute events to `X402ComputeLotSweep`, which credits them after the run releases its lock (the ledger takes
+connections of its own, which the run's pinned session may not) and records each `credited`. No receipt is mailed for
+compute credits. Refunds are credits, never coins.
+
 Response `CryptoPaymentIntentResult`:
 
 ```json

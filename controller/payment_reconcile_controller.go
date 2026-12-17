@@ -1088,8 +1088,11 @@ func RunPaymentReconciliationWithOptions(
 		return nil, ErrPaymentReconcileRunInProgress
 	}
 	// the run's lock and session are released: compute credits invoices the
-	// run credited or took back get their lots now (crypto_pay_compute.go)
+	// run credited or took back get their lots now (crypto_pay_compute.go),
+	// and so do x402 compute credits payments settled but not credited
+	// (x402_compute.go)
 	CryptoComputeLotSweep(clientSession.Ctx)
+	X402ComputeLotSweep(clientSession.Ctx)
 	return result, nil
 }
 
@@ -2783,6 +2786,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 
 	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, paymentReconcileRenewalLimit)
 	for _, event := range events {
+		if x402ComputeEvent(event) {
+			// the compute ledger takes connections of its own, which the
+			// run's pinned session may not: X402ComputeLotSweep credits it
+			// after the run releases its lock (x402_compute.go)
+			continue
+		}
 		if !run.spend(store) {
 			return false, nil
 		}

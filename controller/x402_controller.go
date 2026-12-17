@@ -433,6 +433,10 @@ type X402Sku struct {
 	// skus grant data only and never confer Pro.
 	Pro       bool            `json:"pro"`
 	ByteCount model.ByteCount `json:"byte_count,omitempty"`
+	// compute_credits alone (x402_compute.go): how many of the compute ledger's $5 steps the sku is quoted for, and
+	// the most steps one payment buys.
+	Quantity    int64 `json:"quantity,omitempty"`
+	QuantityMax int64 `json:"quantity_max,omitempty"`
 }
 
 // X402Skus is everything purchasable over x402, with prices and amounts from pro.yml
@@ -497,6 +501,12 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 			Pro:         false,
 			ByteCount:   dataSku.Data,
 		})
+	}
+
+	// compute credits, one $5 step quoted, when x402.yml lists the sku and this binary links the compute ledger
+	// (x402_compute.go); a purchase names its quantity
+	if sku := x402ComputeSkuForConfig(c, 0); sku != nil {
+		skus = append(skus, sku)
 	}
 
 	return skus
@@ -576,6 +586,21 @@ func x402TermsForConfig(
 	if sku == nil {
 		return nil, fmt.Errorf("unknown x402 sku: %s", skuId)
 	}
+	return x402TermsForSkuConfig(c, resource, sku, reason)
+}
+
+// x402TermsForSkuConfig is x402TermsForConfig for a sku already resolved, as a
+// compute credits purchase's quantity resolves it (x402_compute.go).
+func x402TermsForSkuConfig(
+	c *X402Config,
+	resource string,
+	sku *X402Sku,
+	reason string,
+) (*X402Terms, error) {
+	if !c.Enabled {
+		return nil, fmt.Errorf("x402 is not enabled")
+	}
+	skuId := sku.SkuId
 	if sku.PriceUsd <= 0 {
 		return nil, fmt.Errorf("x402 sku %s has no price set", skuId)
 	}
@@ -857,6 +882,9 @@ type X402PurchaseArgs struct {
 	Network string `json:"network,omitempty"`
 	// Email to send the receipt to. Optional.
 	Email string `json:"email,omitempty"`
+	// For compute_credits alone: how many of the compute ledger's $5 steps to
+	// buy; 0 is one (x402_compute.go). Every other sku is sold one at a time.
+	Quantity int64 `json:"quantity,omitempty"`
 }
 
 type X402PurchaseResult struct {
@@ -1135,14 +1163,16 @@ func X402Purchase(
 		return nil, fmt.Errorf("x402 is not enabled")
 	}
 
-	sku := X402SkuById(purchase.SkuId)
-	if sku == nil {
-		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)}
+	// a compute credits purchase is checked against the network's limits here,
+	// before any money moves (x402_compute.go)
+	sku, err := x402PurchaseSku(ctx, networkId, purchase)
+	if err != nil {
+		return nil, err
 	}
 
 	// rebuild the terms we would have quoted, so the payment is checked against OUR
 	// price and OUR merchant address -- never against anything the agent supplied
-	terms, err := X402TermsFor(resource, sku.SkuId, "")
+	terms, err := x402TermsForSkuConfig(c, resource, sku, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1328,9 +1358,13 @@ func x402GrantSettled(
 	netRevenue := model.UsdToNanoCents(sku.PriceUsd)
 
 	var err error
-	if sku.Pro {
+	switch {
+	case sku.SkuId == X402SkuComputeCredits:
+		// a lot of the network's compute balance; no receipt (x402_compute.go)
+		err = x402GrantComputeCreditsFunc(ctx, networkId, sku, settleResponse)
+	case sku.Pro:
 		err = x402GrantProMonthFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
-	} else {
+	default:
 		err = x402GrantDataFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
 	}
 	if err != nil {
@@ -1362,7 +1396,7 @@ func x402GrantSettled(
 // x402SettledNotGrantedDetails is what the reconciler needs to retry the grant
 // exactly as bought: the price paid and the amount, not the current config.
 func x402SettledNotGrantedDetails(sku *X402Sku, settleResponse *X402SettleResponse, err error) map[string]any {
-	return map[string]any{
+	details := map[string]any{
 		"sku_id":     sku.SkuId,
 		"pro":        sku.Pro,
 		"byte_count": int64(sku.ByteCount),
@@ -1370,6 +1404,10 @@ func x402SettledNotGrantedDetails(sku *X402Sku, settleResponse *X402SettleRespon
 		"network":    settleResponse.Network,
 		"error":      err.Error(),
 	}
+	if 0 < sku.Quantity {
+		details["quantity"] = sku.Quantity
+	}
+	return details
 }
 
 // x402SkuFromSettledNotGrantedDetails reverses x402SettledNotGrantedDetails
@@ -1383,11 +1421,14 @@ func x402SkuFromSettledNotGrantedDetails(details map[string]any) (*X402Sku, stri
 	if skuId == "" || !proOk || !byteCountOk || !priceUsdOk {
 		return nil, "", fmt.Errorf("settled_not_granted details are incomplete: %v", details)
 	}
+	// a compute credits payment's steps; absent for every other sku
+	quantity, _ := details["quantity"].(float64)
 	return &X402Sku{
 		SkuId:     skuId,
 		PriceUsd:  priceUsd,
 		Pro:       pro,
 		ByteCount: model.ByteCount(byteCount),
+		Quantity:  int64(quantity),
 	}, network, nil
 }
 
@@ -1937,10 +1978,17 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if payment == "" {
-		// not paid yet: quote the terms
-		terms, err := X402TermsFor(
+		// not paid yet: quote the terms, for a compute credits purchase only
+		// once the network's limits would take it (x402_compute.go)
+		sku, err := x402PurchaseSku(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase)
+		if err != nil {
+			writeX402PurchaseError(w, err)
+			return
+		}
+		terms, err := x402TermsForSkuConfig(
+			X402(),
 			x402PurchaseResource,
-			purchase.SkuId,
+			sku,
 			fmt.Sprintf("payment required for %s", purchase.SkuId),
 		)
 		if err != nil {
