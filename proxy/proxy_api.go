@@ -256,6 +256,11 @@ func (self *apiServer) HandleWarmup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		// the proxy's one provider is offline (proxy_device_pinned_exit.go)
+		if proxyPinnedExitOffline(err) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
