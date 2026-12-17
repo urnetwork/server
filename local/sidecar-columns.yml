@@ -943,7 +943,6 @@ tables:
     group: MG-C1
     columns:
       first_charge_day: compute-3
-      indexer_reserve_nano_usd: compute-3
       negative_floor_nano_usd: compute-3
       network_id: compute-3
       search_cap_override: compute-3

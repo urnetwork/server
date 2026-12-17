@@ -564,6 +564,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /compute/promo/redeem": routeAccessClient,
 	"GET /compute/terms":         routeAccessClient,
 	"POST /compute/terms":        routeAccessClient,
+	"GET /compute/reserve":       routeAccessClient,
+	"POST /compute/reserve":      routeAccessClient,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
@@ -694,6 +696,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /compute/promo/redeem": true,
 	"GET /compute/terms":         true,
 	"POST /compute/terms":        true,
+	"GET /compute/reserve":       true,
+	"POST /compute/reserve":      true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner
