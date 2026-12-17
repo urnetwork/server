@@ -1266,6 +1266,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the Embed terms acceptance without an address, versioned by its
 		// position
 		[]snMainnetMigrationContract{embedTermsAcceptanceAddressMigrationContract()},
+		// the side tables of a HOT contract close, versioned by its position;
+		// the operator's triggers are absent or exactly the published three
+		[]snMainnetMigrationContract{contractHotCloseMigrationContract()},
 	))
 })
 
