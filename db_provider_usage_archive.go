@@ -74,8 +74,9 @@ const providerUsageArchiveSchemaSql = `
 // then "the rule for zero usage contracts can be just delete on close"). A
 // settled contract whose snapshot is exactly zero-byte, with no expiry, no
 // exclusion and no legacy exclusion, credits nothing in any reader of the
-// archive: the epoch usage statement and the extender pool sum bytes and skip
-// zero-byte snapshots, the census of a large window holds no records, and the
+// archive: in the epoch usage statement it adds only zero-byte provider rows,
+// which the epoch's rows leave out (a row has settled bytes), it adds nothing
+// to the extender pool, the census of a large window holds no records, and the
 // export compares the archive with itself (docs/DB-GROWTH-1217.md L4). Such a
 // contract leaves no copy when it is deleted, whether at its close
 // (model/contract_zero_usage_close.go), at the zero-byte horizon or at the
@@ -84,21 +85,30 @@ const providerUsageArchiveSchemaSql = `
 // retained reports, and a contract with a provider-work reservation keeps its
 // window row for the whole-work inventory, which refuses a contract the
 // provider's own cut lists and the window lacks.
-const ProviderUsageArchiveCaptureFunctionBodySql = `
-BEGIN
-	IF OLD.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination') AND NOT (
-		OLD.provider_usage IS NOT NULL
-		AND jsonb_typeof(OLD.provider_usage) = 'object'
-		AND jsonb_typeof(OLD.provider_usage->'byte_count') = 'number'
-		AND OLD.provider_usage->'byte_count' = '0'::jsonb
-		AND OLD.provider_usage->'expiry' IS NULL
-		AND OLD.provider_usage->'excluded_reason' IS NULL
-		AND OLD.provider_usage->'legacy_exclusion' IS NULL
+//
+// The condition on the deleted row named row (OLD in the capture). The
+// reapers count what they archived with the same condition
+// (model/contract_horizon_reaper.go).
+func ProviderUsageArchiveKeepsSql(row string) string {
+	return row + `.outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination') AND NOT (
+		` + row + `.provider_usage IS NOT NULL
+		AND jsonb_typeof(` + row + `.provider_usage) = 'object'
+		AND jsonb_typeof(` + row + `.provider_usage->'byte_count') = 'number'
+		AND ` + row + `.provider_usage->'byte_count' = '0'::jsonb
+		AND ` + row + `.provider_usage->'expiry' IS NULL
+		AND ` + row + `.provider_usage->'excluded_reason' IS NULL
+		AND ` + row + `.provider_usage->'legacy_exclusion' IS NULL
 		AND NOT EXISTS (
 			SELECT 1 FROM provider_work_reservation_original AS work
-			WHERE work.contract_id = OLD.contract_id
+			WHERE work.contract_id = ` + row + `.contract_id
 		)
-	) THEN
+	)`
+}
+
+// The capture's body from the migration that skips zero-byte snapshots on.
+var ProviderUsageArchiveCaptureFunctionBodySql = `
+BEGIN
+	IF ` + ProviderUsageArchiveKeepsSql("OLD") + ` THEN
 		INSERT INTO st_provider_usage_archive (contract_id,outcome,close_time,provider_usage)
 		VALUES (OLD.contract_id,OLD.outcome,OLD.close_time,OLD.provider_usage);
 	END IF;

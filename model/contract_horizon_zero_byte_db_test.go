@@ -23,8 +23,8 @@ var zeroByteTestRows = [6]int{1, 2, 1, 0, 0, 1}
 // settled with nothing paid out, no sweep, no extender party and a usage
 // snapshot of zero bytes, goes with its rows once it is 8 days old, and leaves
 // no copy in the archive, which keeps only snapshots that can credit (owner
-// 2026-12-17, ProviderUsageArchiveCaptureFunctionBodySql). Every contract beside it keeps every row
-// for the horizon: one with bytes in a close, a sweep or its usage; the
+// 2026-12-17, server.ProviderUsageArchiveKeepsSql). Every contract beside it
+// keeps every row for the horizon: one with bytes in a close, a sweep or its usage; the
 // zero-byte sweep of a payment under attribution review;
 // one open, in review or resolved by a dispute; one closed by one party only;
 // one with an extender party; one whose escrow is unsettled or paid out; one
@@ -87,9 +87,10 @@ func TestContractHorizonRemovesZeroByteContractsPastEightDays(t *testing.T) {
 }
 
 // The zero-byte pass reports what it read, deleted and kept, each contract
-// under the first reason that kept it, apart from the horizon's pass; counts
-// its deletes in its own metric; and hands on its cursor, so the next run
-// reads nothing before it.
+// under the first reason that kept it, apart from the horizon's pass, and
+// archived none of them: their snapshots are exactly zero-byte, which the
+// capture no longer copies (owner 2026-12-17); counts its deletes in its own
+// metric; and hands on its cursor, so the next run reads nothing before it.
 func TestContractHorizonZeroBytePassReports(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -129,7 +130,7 @@ func TestContractHorizonZeroBytePassReports(t *testing.T) {
 				t.Errorf("zero-byte deleted %s = %d, want %d", table, report.ZeroByteDeleted[table], count)
 			}
 		}
-		if report.ZeroByteScanned != read || report.ZeroByteEligible != 2 || report.ZeroByteArchived != 2 ||
+		if report.ZeroByteScanned != read || report.ZeroByteEligible != 2 || report.ZeroByteArchived != 0 ||
 			report.ZeroByteMode != ContractHorizonModeOn || !report.ZeroByteHorizonTime.Equal(now.Add(-ContractHorizonZeroByteFloor)) ||
 			!report.ZeroByteCaughtUp || report.ZeroByteBehind || !report.CaughtUp || report.Stop != contractHorizonStopHorizon {
 			t.Fatalf("wrong zero-byte report: %+v", report)

@@ -177,8 +177,10 @@ func TestProberShardPassEndRetainsUntilItsGenerationDrops(t *testing.T) {
 }
 
 // The drop deletes the pass's zero-byte contracts, origins and companions,
-// with their escrows, closes and reports, archiving their usage; it keeps a
-// contract that carries bytes, and every contract of another payer.
+// with their escrows, closes and reports, and archives none of their usage:
+// each snapshot is exactly zero-byte, which the capture no longer copies
+// (owner 2026-12-17); it keeps a contract that carries bytes, and every
+// contract of another payer.
 func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -229,7 +231,7 @@ func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 		}
 		connect.AssertEqual(t, report.Contracts[proberShardRetentionContractDeleted], int64(len(zeroIds)))
 		connect.AssertEqual(t, report.Contracts[proberShardRetentionContractKeptBytes], int64(1))
-		connect.AssertEqual(t, report.Archived, int64(len(zeroIds)))
+		connect.AssertEqual(t, report.Archived, int64(0))
 
 		zero := proberRetentionTestContractRows(t, ctx, zeroIds)
 		for _, table := range []string{"transfer_contract", "transfer_escrow", "transfer_escrow_sweep", "contract_close", "contract_close_report"} {
@@ -237,7 +239,7 @@ func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 				t.Fatalf("the drop left %d %s rows of zero-byte contracts", zero[table], table)
 			}
 		}
-		connect.AssertEqual(t, zero["st_provider_usage_archive"], len(zeroIds))
+		connect.AssertEqual(t, zero["st_provider_usage_archive"], 0)
 		bytesAfter := proberRetentionTestContractRows(t, ctx, []server.Id{bytesId})
 		if bytesAfter["transfer_contract"] != 1 || bytesAfter["transfer_escrow"] != bytesBefore["transfer_escrow"] ||
 			bytesAfter["transfer_escrow_sweep"] != bytesBefore["transfer_escrow_sweep"] || bytesAfter["contract_close"] != bytesBefore["contract_close"] ||

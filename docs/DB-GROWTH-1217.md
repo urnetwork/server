@@ -59,7 +59,7 @@ Conventions:
 | L1 | Hosted proxy: no full window for a device until it relays user traffic | ~40–60 (+8–12 archive) | server code, ships with the proxy | yes: cold-device first-request latency |
 | L2 | One opening contract per (window client, provider) pair across parallel send sequences | up to ~50, overlaps L1 | connect design | yes: design + throughput/cellular tests |
 | L3 | Halve the egress prober's contracts (reuse per provider, or a lower cadence) | ~24 (+5 archive) | taskworker code | yes: probe cadence |
-| L4 | Do not archive zero-byte settled contracts | ~30 of the archive's 55–65 | trigger migration | built with §10 (owner 12-17) |
+| L4 | Do not archive zero-byte settled contracts | ~17–22 of the archive's 55–65 | trigger migration | built with §10 (owner 12-17) |
 | L5 | Zero-byte usage snapshots without the provider list | ~10 (+~12 archive unless L4) | settlement code | mostly moot after §10: ~2 left, not built |
 | L6 | Reaper horizon 18 → 16 (or 14) days | one-time +660 (+1,300); slope −11% (−22%) | control value | yes: SN25 epoch slack |
 | L7 | Sweep payment indexes made partial (`payment_id IS NOT NULL`) | ~7 | operator DDL + migration | yes: a lock window on 25 leaves |
@@ -272,7 +272,8 @@ All four scale with contracts, with their row counts per contract fixed (§3).
 - **Narrowing options:**
   - The snapshot values are below the TOAST threshold, so they are never compressed. Forcing
     compression gains little, because the payload is mostly hex ids (§8).
-  - The real levers are fewer rows (L4, about 53% of rows) and shorter zero-byte snapshots (L5).
+  - The real levers are fewer rows (L4: 53% of rows are zero-byte, 33% exactly zero-byte with no
+    expiry or exclusion, §10.3) and shorter zero-byte snapshots (L5).
   - A binary snapshot format would also work, but it changes the SN25 proof readers and the export
     format.
 
@@ -318,7 +319,8 @@ All four scale with contracts, with their row counts per contract fixed (§3).
   byte_count 0, with no expiry, exclusion or legacy exclusion.
 - **Why it is safe for credit.** Every reader of the archive sums bytes, and the owner's zero-byte
   rule of 11-21 states that such contracts add nothing any reader sums, pays, awards or bills.
-- **Saves** about 30 GiB a day of archive growth (53% of rows).
+- **Saves** about 17–22 GiB a day of archive growth: the 33% of rows that are exactly zero-byte with no
+  expiry or exclusion (§10.3). The other zero-byte rows are expiry snapshots, which stay.
 - **The work.** A trigger-body migration with its monitor contract, and a check of every archive
   reader: the epoch census, the extender pool, close originals, export verification and restore.
 - **Risk.** A change to SN25 proof coverage. **Owner decision.**
@@ -440,8 +442,11 @@ Three read-only inventories of server main 5efc58163 and sn main.
 
 - payouts, plans, attribution review and block points read sweeps, which these contracts never have;
 - the audit rollup, the clock, provider byte sums and the transfer rollup read bytes;
-- the SN25 epoch usage statement, the extender pool and the v2 rows sum bytes and skip zero-byte
-  snapshots;
+- the SN25 epoch usage reader: a zero-byte snapshot adds only zero-byte rows of its providers, which
+  the v2 rows leave out ("a row has settled bytes"), and nothing to the extender pool. The rows with
+  bytes and the pool are the same with or without zero-usage contracts
+  (`TestStEpochUsageWithBytesIsIdenticalWithoutZeroUsageContracts`). The wallet resolutions the close
+  retains no longer include a provider seen only on zero-byte contracts;
 - billing reads the debit journal, whose zero row still releases the reservation.
 
 **Changed or needing a decision:**
@@ -468,8 +473,17 @@ the day (§8).
     escrow, and about 600 bytes of index.
   - The heaps are reused within the day, less the deletes after the day's last vacuum. About half of
     the two destination-keyed indexes is reused; the time-ordered keys come back only at S1.
-- **Usage archive, about 30 GiB a day, from the migration.** The capture no longer copies an exactly
+- **Usage archive, about 17–22 GiB a day, from the migration.** The capture no longer copies an exactly
   zero-byte snapshot from any delete: at close, at the zero-byte horizon or at the horizon (L4).
+  - In the archive leaf of the week of 11-23 (a 0.002% sample of 17,195 rows, 12-17 08:46Z), 46.8% of
+    rows are zero-byte and 33.3% are exactly zero-byte with no expiry, exclusion or legacy exclusion.
+    Only those are skipped. About 279 bytes of heap and about 100 of index per row.
+  - The inflow is the cohort created 18 days earlier: about 140M contracts a day now (17 GiB a day
+    skipped), about 187M from 01-03 (22 GiB a day).
+  - The reapers' archived counts (`urnetwork_contract_horizon_archived_contracts_total`, the zero-byte
+    pass's, `urnetwork_prober_retention_archived_contracts_total`) count with the capture's own
+    condition (`server.ProviderUsageArchiveKeepsSql`), so they still count what was archived.
+- **Together, about 42–47 GiB a day** of the ~456 GiB a day of gross growth.
 - **S1:** for 18 days S1 returns full-size days. From then on each returned day is about 25 GiB
   smaller, and the contract families hold about 450 GiB less at the horizon. S1's reaper has about 18%
   fewer rows to delete.
@@ -485,4 +499,6 @@ the day (§8).
   with no lock on any table; its monitor contract is versioned.
 - It touches what the epoch close reads, so it merges after epoch 10's close (12-18 23:00Z) and ships
   with the next nightly.
+- L5 (zero-byte snapshots without the provider list) is not built: the owner asked for nothing more
+  than delete on close.
 - No setting. Rollback: revert the merge; a later migration can restore the original capture body.
