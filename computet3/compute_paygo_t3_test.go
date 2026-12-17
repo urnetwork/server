@@ -173,6 +173,11 @@ func TestComputePaygoConcurrentWorkers(t *testing.T) {
 		if err := controller.ComputePaygoActivate(n.env, t3.ctx, n.settings, setup, ""); err != nil {
 			t.Fatal(err)
 		}
+		older := *setup
+		older.SetupId = "cs_started_before_off"
+		if err := controller.ComputePaygoActivate(n.env, t3.ctx, n.settings, &older, setup.SetupId); err != controller.ErrComputePaygoArgs {
+			t.Fatalf("checkout from before turn-off was accepted: %v", err)
+		}
 		n.spend(computeT3Usd(5))
 		if _, err := controller.ComputePaygoStep(n.env, t3.ctx, n.settings, n.networkId, meter); err != nil || n.settled() != computeT3Usd(4) || len(meter.reports) != 1 {
 			t.Fatal("off still billed")
