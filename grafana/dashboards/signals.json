@@ -471,7 +471,7 @@
     },
     {
       "type": "row",
-      "title": "log signal taxonomy (SIGNALS.md \u00a74) \u2014 all services, lines/min",
+      "title": "log signal taxonomy (SIGNALS.md \u00a74) \u2014 every service but grafana, lines/min",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -487,6 +487,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -525,7 +526,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `dial tcp [0-9.]+:[0-9]+.*i/o timeout` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `dial tcp [0-9.]+:[0-9]+.*i/o timeout` [1m]))",
           "refId": "A",
           "legendFormat": "dial-io-timeout (page >10/min)"
         },
@@ -534,7 +535,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connect: connection refused` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connect: connection refused` [1m]))",
           "refId": "B",
           "legendFormat": "connection-refused (page >10/min)"
         },
@@ -543,7 +544,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `CLUSTERDOWN` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `CLUSTERDOWN` [1m]))",
           "refId": "C",
           "legendFormat": "clusterdown (page >5/min)"
         },
@@ -552,7 +553,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `OOM command not allowed` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `OOM command not allowed` [1m]))",
           "refId": "D",
           "legendFormat": "oom-writes (page >1/min)"
         },
@@ -561,12 +562,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `panic:|goroutine [0-9]+ \\[` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `panic:|goroutine ` |~ `panic:|goroutine [0-9]+ \\[` [1m]))",
           "refId": "E",
           "legendFormat": "panic (page >5/min)"
         }
       ],
-      "description": "First-match taxonomy from the monitor tailers. dial-io-timeout = accept-path starvation (5.2); connection-refused = process dead / wrong interface (5.2); clusterdown = slot coverage lost (5.3); oom-writes = node at maxmemory, writes fail while reads work (5.4); panic = read the innermost app frame."
+      "description": "First-match taxonomy from the monitor tailers. dial-io-timeout = accept-path starvation (5.2); connection-refused = process dead / wrong interface (5.2); clusterdown = slot coverage lost (5.3); oom-writes = node at maxmemory, writes fail while reads work (5.4); panic = read the innermost app frame. The panic class keeps lines containing panic: or goroutine first and runs the goroutine-frame regex on those alone: the regex over every log line took 25 s for one hour and timed out at the 3-hour default. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board; and the Grafana stack's ring gossip (memberlist) logs its dial timeouts to departed members, which read as dial-io-timeout (about one a minute on 2026-12-17) though no service's accept path was starved."
     },
     {
       "type": "timeseries",
@@ -575,6 +576,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -613,7 +615,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connect: cannot assign requested address` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connect: cannot assign requested address` [1m]))",
           "refId": "F",
           "legendFormat": "port-exhaustion (warn >100/min)"
         },
@@ -622,7 +624,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `redis: connection pool timeout` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `redis: connection pool timeout` [1m]))",
           "refId": "G",
           "legendFormat": "pool-timeout (warn >10/min)"
         },
@@ -631,7 +633,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `channel is full for .* \\(message is dropped\\)` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `channel is full for .* \\(message is dropped\\)` [1m]))",
           "refId": "H",
           "legendFormat": "pubsub-drops (warn >10/min)"
         },
@@ -640,7 +642,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connection reset by peer|unexpected EOF` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connection reset by peer|unexpected EOF` [1m]))",
           "refId": "I",
           "legendFormat": "conn-reset (warn >50/min)"
         },
@@ -649,7 +651,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `LOADING|READONLY` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `LOADING|READONLY` [1m]))",
           "refId": "J",
           "legendFormat": "redis-loading (warn >50/min)"
         },
@@ -658,12 +660,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `\\[taskworker\\]drain gave up` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `\\[taskworker\\]drain gave up` [1m]))",
           "refId": "L",
           "legendFormat": "taskworker-drain-gave-up (warn >1/min)"
         }
       ],
-      "description": "port-exhaustion self-drains ~60s after its target is fixed; redis-loading only matters sustained > 2 min; drain-gave-up = check stranded task leases (12.1)."
+      "description": "port-exhaustion self-drains ~60s after its target is fixed; redis-loading only matters sustained > 2 min; drain-gave-up = check stranded task leases (12.1). Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "timeseries",
@@ -672,6 +674,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -710,7 +713,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `\\[contract\\]\\[error\\].*Insufficient balance` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `\\[contract\\]\\[error\\].*Insufficient balance` [1m]))",
           "refId": "M",
           "legendFormat": "insufficient-balance (warn >4000/min)"
         },
@@ -719,12 +722,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `Missing origin contract for companion` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `Missing origin contract for companion` [1m]))",
           "refId": "N",
           "legendFormat": "missing-origin-contract (warn >500/min)"
         }
       ],
-      "description": "SAMPLED log exemplars (the api rate-limits these lines) \u2014 judge rates from the lossless contract-failures counter above once the instrumented build is live."
+      "description": "SAMPLED log exemplars (the api rate-limits these lines) \u2014 judge rates from the lossless contract-failures counter above once the instrumented build is live. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "timeseries",
@@ -733,6 +736,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -771,12 +775,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum by (service) (count_over_time({env=\"$env\"} |~ `error|panic|fatal` [1m]))",
+          "expr": "sum by (service) (count_over_time({env=\"$env\",service!=\"grafana\"} |~ `error|panic|fatal` [1m]))",
           "refId": "O",
           "legendFormat": "{{service}}"
         }
       ],
-      "description": "Cheap approximation of the monitor's `novel` classifier (the full word-boundary regex times out in loki at fleet volume). A NEW sustained band that no \u00a74 class explains is the novel signal \u2014 drill in with urnetwork / service logs; the monitor normalizes and samples the exact shapes."
+      "description": "Cheap approximation of the monitor's `novel` classifier (the full word-boundary regex times out in loki at fleet volume). A NEW sustained band that no \u00a74 class explains is the novel signal \u2014 drill in with urnetwork / service logs; the monitor normalizes and samples the exact shapes. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "row",
@@ -3859,6 +3863,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -3899,6 +3904,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4542,6 +4548,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
@@ -4593,7 +4600,7 @@
     {
       "type": "timeseries",
       "title": "Redis pool dial failures / min by service",
-      "description": "go-redis connection pool dial failures logged per minute by service, the line `redis: connection pool: failed to dial after N attempts: dial tcp <node>:<port>: <error>`. No counter records them; this log line is the signal. A rise here with unchecked acceptances or untagged mints means checks and mints could not reach Redis. i/o timeout points at the network path or a stalled node, connection refused at a node that is down; the \u00a74 page-tier classes chart those dial errors across every client. Drill in with urnetwork / service logs (the port names the node), then urnetwork / redis cluster.",
+      "description": "go-redis connection pool dial failures logged per minute by service, the line `redis: connection pool: failed to dial after N attempts: dial tcp <node>:<port>: <error>`. No counter records them; this log line is the signal. A rise here with unchecked acceptances or untagged mints means checks and mints could not reach Redis. i/o timeout points at the network path or a stalled node, connection refused at a node that is down; the \u00a74 page-tier classes chart those dial errors across every client. Drill in with urnetwork / service logs (the port names the node), then urnetwork / redis cluster. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -4604,6 +4611,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4625,7 +4633,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service) (count_over_time({env=\"$env\"} |= \"connection pool: failed to dial\" [1m]))",
+          "expr": "sum by (service) (count_over_time({env=\"$env\",service!=\"grafana\"} |= \"connection pool: failed to dial\" [1m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "loki",
@@ -4738,6 +4746,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4818,6 +4827,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4873,6 +4883,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -5362,6 +5373,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -5416,6 +5428,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,

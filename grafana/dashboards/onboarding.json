@@ -116,6 +116,8 @@
             "uid": "warp-mimir"
           },
           "expr": "sum(increase(urnetwork_onboarding_starts_total{env=\"$env\",email=\"true\"}[1d]))",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -158,6 +160,8 @@
             "uid": "warp-mimir"
           },
           "expr": "sum(increase(urnetwork_onboarding_emails_total{env=\"$env\",result=\"sent\"}[1d]))",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -200,6 +204,8 @@
             "uid": "warp-mimir"
           },
           "expr": "sum(increase(urnetwork_onboarding_emails_total{env=\"$env\",result=\"failed\"}[1d]))",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -207,6 +213,7 @@
     {
       "type": "stat",
       "title": "apple offer codes available",
+      "description": "Unassigned App Store one-time offer codes that an offer issued before the next daily top-up can still take, as the last top-up counted them (controller/onboarding_apple_offer_codes_controller.go). Only the taskworker that ran the daily top-up sets the gauge; every other process exports 0 for it, so the panel reads the largest taskworker value. A taskworker restarted since the top-up reports 0 until the next top-up, so a drop to 0 right after a deploy is not an empty pool.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -241,7 +248,9 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "urnetwork_onboarding_apple_offer_codes_available{env=\"$env\"}",
+          "expr": "max(urnetwork_onboarding_apple_offer_codes_available{env=\"$env\",service=\"taskworker\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -501,6 +510,8 @@
             "uid": "warp-mimir"
           },
           "expr": "max(urnetwork_onboarding_results_rows{env=\"$env\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -543,6 +554,8 @@
             "uid": "warp-mimir"
           },
           "expr": "max(urnetwork_onboarding_results_cohort_networks{env=\"$env\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -585,6 +598,8 @@
             "uid": "warp-mimir"
           },
           "expr": "max(urnetwork_onboarding_experiment_variants_paused{env=\"$env\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -627,6 +642,8 @@
             "uid": "warp-mimir"
           },
           "expr": "sum by (result) (increase(urnetwork_onboarding_results_rollup_total{env=\"$env\"}[1d]))",
+          "instant": true,
+          "range": false,
           "refId": "A",
           "legendFormat": "{{result}}"
         }
@@ -1238,6 +1255,7 @@
     {
       "type": "timeseries",
       "title": "offer codes available",
+      "description": "Unassigned App Store one-time offer codes that an offer issued before the next daily top-up can still take, as the last top-up counted them (controller/onboarding_apple_offer_codes_controller.go). Only the taskworker that ran the daily top-up sets the gauge; every other process exports 0 for it, so the panel reads the largest taskworker value. A taskworker restarted since the top-up reports 0 until the next top-up, so a drop to 0 right after a deploy is not an empty pool.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -1281,7 +1299,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "urnetwork_onboarding_apple_offer_codes_available{env=\"$env\"}",
+          "expr": "max(urnetwork_onboarding_apple_offer_codes_available{env=\"$env\",service=\"taskworker\"})",
           "refId": "A",
           "legendFormat": "available"
         }
@@ -1455,6 +1473,8 @@
         {
           "datasource": {"type": "prometheus", "uid": "warp-mimir"},
           "expr": "time() - max(urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -1471,6 +1491,8 @@
         {
           "datasource": {"type": "prometheus", "uid": "warp-mimir"},
           "expr": "sum(urnetwork_onboarding_email_tracker_networks{env=\"$env\",outcome=\"sent\"} and on(env,service,block,host,instance) topk(1, (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -1487,6 +1509,8 @@
         {
           "datasource": {"type": "prometheus", "uid": "warp-mimir"},
           "expr": "sum(urnetwork_onboarding_email_tracker_networks{env=\"$env\",outcome=\"engaged\"} and on(env,service,block,host,instance) topk(1, (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))) / clamp_min(sum(urnetwork_onboarding_email_tracker_networks{env=\"$env\",outcome=\"sent\"} and on(env,service,block,host,instance) topk(1, (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))), 1)",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -1503,6 +1527,8 @@
         {
           "datasource": {"type": "prometheus", "uid": "warp-mimir"},
           "expr": "sum(urnetwork_onboarding_email_tracker_networks{env=\"$env\",outcome=\"attribution_ambiguous\"} and on(env,service,block,host,instance) topk(1, (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -1957,6 +1983,8 @@
             "uid": "warp-mimir"
           },
           "expr": "max(urnetwork_reengagement_results_rows{env=\"$env\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -1964,7 +1992,7 @@
     {
       "type": "stat",
       "title": "re-engagement episodes in the results window",
-      "description": "Episodes (a first real or virtual send) in the cohort days the last completed rollup recomputed, every stream, the holdout included.",
+      "description": "Episodes (a first real or virtual send) in the cohort days the last completed rollup recomputed, every stream, the holdout included. Only the taskworker that ran the nightly rollup (02:45 UTC) exports these series, and a restart drops them until the next rollup, so the panel shows the last value in the dashboard's range.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2043,6 +2071,8 @@
             "uid": "warp-mimir"
           },
           "expr": "sum by (result) (increase(urnetwork_reengagement_results_rollup_total{env=\"$env\"}[1d]))",
+          "instant": true,
+          "range": false,
           "refId": "A",
           "legendFormat": "{{result}}"
         }
@@ -2087,6 +2117,8 @@
             "uid": "warp-mimir"
           },
           "expr": "max(urnetwork_reengagement_results_rollup_duration_seconds{env=\"$env\"})",
+          "instant": true,
+          "range": false,
           "refId": "A"
         }
       ]
@@ -2379,6 +2411,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "15m",
       "gridPos": {
         "h": 8,
         "w": 24,
