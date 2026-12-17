@@ -6,9 +6,11 @@ package nginx_test
 // misses, and a difference no entry names is left unaccepted, so the harness
 // fails on it. Its recording upstreams (parity_upstream_test.go): a scenario
 // meets each request's attempts as that request's own. Its timeout cases
-// (parity_corpus_test.go): each straddles the timeout it is for.
+// (parity_corpus_test.go): each straddles the timeout it is for, and so does
+// each header limit case the buffer it is for.
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,15 +88,17 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 	lbStatus := parityGet(parityLbName, parityLbName, parityLbPrefix+"/status")
 	lbStatusRange := parityWith(lbStatus, "", [2]string{"Range", "bytes=0-3"})
 	apiGet := parityGet(parityApiName, parityApiName, "/one")
-	// an api request whose head is count header lines of 6600 bytes
+	// an api request whose head is count header lines of the corpus's
+	// HeadFillLineBytes, 13200 bytes
+	headFillLineBytes := defaultParityHarnessSettings().HeadFillLineBytes
 	filledHead := func(count int) *parityRequest {
 		request := parityGet(parityApiName, parityApiName, "/hello")
 		for i := range count {
-			request = parityWith(request, "", parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), 6600))
+			request = parityWith(request, "", parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), headFillLineBytes))
 		}
 		return request
 	}
-	// nine 6600-byte lines, which nginx's packed buffers refuse
+	// nine filler lines, which nginx's packed buffers refuse
 	packedHead := filledHead(9)
 	// the front's observation of a packed head it forwarded, its fourth
 	// line cut short when cut
@@ -125,6 +129,27 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 		}
 	}
 	http10 := &parityRequest{scheme: "https", sni: parityApiName, method: http.MethodGet, target: "/hello", host: parityApiName, proto: "HTTP/1.0"}
+	// TLS 1.2 on both sides, and the group each chose
+	tls12Groups := func(group string) [][2]string {
+		return [][2]string{{"conn[0].tls.version", "TLS 1.2"}, {"conn[0].tls.group", group}}
+	}
+	tls13Groups := func(group string) [][2]string {
+		return [][2]string{{"conn[0].tls.version", "TLS 1.3"}, {"conn[0].tls.group", group}}
+	}
+	// a TLS 1.2 client that offers only X25519, which nginx refuses for its
+	// P-256 certificate, and the front's observation of it served
+	x25519Tls12 := parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519)
+	certificateCurveRefused := [][2]string{{"conn[0].tls.error", "tls: handshake failure"}}
+	certificateCurveServed := func(group string, host string) [][2]string {
+		return [][2]string{
+			{"conn[0].tls.version", "TLS 1.2"},
+			{"conn[0].tls.group", group},
+			{"response[0].status", "200"},
+			{"upstream.count", "1"},
+			{"upstream[0].host", host},
+			{"upstream[0].uri", "/hello"},
+		}
+	}
 	// a chunked body beside a Content-Length, alone and then followed by a
 	// second request on its connection
 	chunkedBesideLength := parityWith(parityWithBody(parityGet(parityApiName, parityApiName, "/upload"), http.MethodPost, []byte("hello"), true), "", [2]string{"Content-Length", "5"}, [2]string{"Transfer-Encoding", "chunked"})
@@ -491,6 +516,25 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 			wantId:     "in-process-switch-headers",
 		},
 		{
+			name:       "nginx's Sidecar-Tls-Group on connect's in-process 101",
+			parityCase: &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
+			front:      [][2]string{{"response[0].status", "101"}},
+			difference: parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: parityAbsent},
+			wantId:     "in-process-switch-headers",
+		},
+		{
+			name:        "another Sidecar-Tls-Group on connect's in-process 101",
+			parityCase:  &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
+			front:       [][2]string{{"response[0].status", "101"}},
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a different Sidecar-Tls-Group on an answer",
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
 			name:        "an always header missing from an in-process 200",
 			parityCase:  &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
 			front:       [][2]string{{"response[0].status", "200"}},
@@ -661,6 +705,116 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 			nginx:       longSniRefused,
 			front:       longSniRouted(parityLbName, parityWebName),
 			difference:  parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityWebName},
+			wantUnnamed: true,
+		},
+		{
+			name:       "Go's TLS 1.2 group from the client's order, where OpenSSL takes nginx's",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:      tls12Groups("X25519"),
+			front:      tls12Groups("CurveP384"),
+			difference: parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP384"},
+			wantId:     "tls12-group-choice",
+		},
+		{
+			name:       "each side's Sidecar-Tls-Group naming its TLS 1.2 group",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:      tls12Groups("X25519"),
+			front:      tls12Groups("CurveP384"),
+			difference: parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519", front: "secp384r1"},
+			wantId:     "tls12-group-choice",
+		},
+		{
+			name:        "a different group on TLS 1.3",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls13Groups("X25519MLKEM768"),
+			front:       tls13Groups("X25519"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a TLS 1.2 group outside nginx's",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP521"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP521"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a Sidecar-Tls-Group that names no group nginx offers",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP384"),
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519", front: "CurveP384"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "the TLS 1.2 group choice in a case not written for it",
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP384"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP384"},
+			wantUnnamed: true,
+		},
+		{
+			name:       "a TLS 1.2 client without the certificate's curve, which nginx refuses, routed as sent",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:       "its group",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "conn[0].tls.group", nginx: parityAbsent, front: "X25519"},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:       "its upstream attempt",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityApiName},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:        "the front on a group the client never offered",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{x25519Tls12},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("CurveP256", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "the request reaching an upstream under another Host",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{x25519Tls12},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityWebName),
+			difference:  parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityWebName},
+			wantUnnamed: true,
+		},
+		{
+			name:        "nginx refusing a client that offered the certificate's curve",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519, tls.CurveP256)},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "nginx refusing on TLS 1.3",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.X25519)},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
 			wantUnnamed: true,
 		},
 		{
@@ -1229,6 +1383,112 @@ func TestParityTimeoutCasesStraddleTheirTimeouts(t *testing.T) {
 	}
 	if !(clientBodyTimeout < settings.StallWithinOverride && settings.StallWithinOverride < artifactTimeout && artifactTimeout < settings.StallPastOverride) {
 		t.Errorf("the stalls within (%s) and past (%s) the artifact override (%s) don't straddle it above client_body_timeout (%s)", settings.StallWithinOverride, settings.StallPastOverride, artifactTimeout, clientBodyTimeout)
+	}
+}
+
+// Each header limit case sits where its name puts it against nginx's
+// `large_client_header_buffers 8 16k` (owner decision 821), as the front's
+// defaults carry them: a request line and a header line at the limit and one
+// past it; nine filler lines, each over half a buffer, which nginx holds one
+// to a buffer and so refuses, in a head the front takes; heads past the
+// front's total and inside LBALT-IMPL §7's band, which the front refuses
+// itself; and a head past the band, where Go answers 431.
+func TestParityHeaderLimitCasesStraddleTheBuffers(t *testing.T) {
+	httpSettings := nginx.DefaultHttpSettings()
+	// nginx's large buffers: one holds the longest line, and the head limit
+	// is all of them
+	bufferBytes := httpSettings.MaxRequestHeaderBytes
+	if httpSettings.MaxRequestLineBytes != bufferBytes || bufferBytes <= 0 || httpSettings.MaxRequestHeadersTotalBytes%bufferBytes != 0 {
+		t.Fatalf("line limits %d and %d and head limit %d are not whole buffers of one size", httpSettings.MaxRequestLineBytes, bufferBytes, httpSettings.MaxRequestHeadersTotalBytes)
+	}
+	bufferCount := httpSettings.MaxRequestHeadersTotalBytes / bufferBytes
+	if bufferBytes != 16*1024 || bufferCount != 8 {
+		t.Fatalf("the front's defaults are %d buffers of %d bytes, want nginx's 8 16k", bufferCount, bufferBytes)
+	}
+	bandBytes := parityMaxHeaderBytesFactor*httpSettings.MaxRequestHeadersTotalBytes + parityGoHeaderSlopBytes
+	fillLineBytes := defaultParityHarnessSettings().HeadFillLineBytes
+	if !(bufferBytes < 2*fillLineBytes && fillLineBytes <= bufferBytes) {
+		t.Errorf("a filler line of %d bytes is not over half of a %d-byte buffer and within it", fillLineBytes, bufferBytes)
+	}
+
+	cases := map[string]*parityCase{}
+	for _, parityCase := range parityCorpus() {
+		cases[parityCase.name] = parityCase
+	}
+	// a simple case's head as the front receives it, split into its lines
+	// with their CRLFs, the blank line last
+	headLines := func(name string) []string {
+		t.Helper()
+		parityCase := cases[name]
+		if parityCase == nil || parityCase.request == nil {
+			t.Fatalf("the corpus has no simple case %s", name)
+		}
+		return strings.SplitAfter(string(parityCase.request.h1Head("front/"+name, 0)), "\r\n")
+	}
+	headBytes := func(lines []string) int {
+		return len(strings.Join(lines, ""))
+	}
+	longestHeaderLineBytes := func(lines []string) int {
+		longest := 0
+		for _, line := range lines[1:] {
+			longest = max(longest, len(line))
+		}
+		return longest
+	}
+	fillLineCount := func(lines []string) int {
+		count := 0
+		for _, line := range lines {
+			if strings.HasPrefix(line, "X-Parity-Fill-") {
+				if len(line) != fillLineBytes {
+					t.Errorf("filler line of %d bytes, want %d", len(line), fillLineBytes)
+				}
+				count += 1
+			}
+		}
+		return count
+	}
+
+	if lineBytes := len(headLines("limits/request-line-at-16k")[0]); lineBytes != httpSettings.MaxRequestLineBytes {
+		t.Errorf("the request line at the limit is %d bytes, want %d", lineBytes, httpSettings.MaxRequestLineBytes)
+	}
+	if lineBytes := len(headLines("limits/request-line-past-16k")[0]); lineBytes <= httpSettings.MaxRequestLineBytes {
+		t.Errorf("the request line past the limit is %d bytes, within %d", lineBytes, httpSettings.MaxRequestLineBytes)
+	}
+	if lineBytes := longestHeaderLineBytes(headLines("limits/header-at-16k")); lineBytes != httpSettings.MaxRequestHeaderBytes {
+		t.Errorf("the header line at the limit is %d bytes, want %d", lineBytes, httpSettings.MaxRequestHeaderBytes)
+	}
+	if lineBytes := longestHeaderLineBytes(headLines("limits/header-past-16k")); lineBytes <= httpSettings.MaxRequestHeaderBytes {
+		t.Errorf("the header line past the limit is %d bytes, within %d", lineBytes, httpSettings.MaxRequestHeaderBytes)
+	}
+
+	// what nginx's packing refuses on h1 and the front takes; over h2, where
+	// nginx bounds the head's total alone, both take it
+	packedLines := headLines("limits/head-of-119k")
+	if count := fillLineCount(packedLines); count <= bufferCount {
+		t.Errorf("limits/head-of-119k has %d filler lines, which nginx's %d buffers hold", count, bufferCount)
+	}
+	if !slices.Contains(cases["limits/head-of-119k"].tags, "header-packing") {
+		t.Error("limits/head-of-119k is not tagged header-packing")
+	}
+	for _, name := range []string{"limits/head-of-119k", "limits/head-of-119k-over-h2"} {
+		lines := headLines(name)
+		if count := fillLineCount(lines); count != fillLineCount(packedLines) {
+			t.Errorf("%s has %d filler lines, want the packed head's %d", name, count, fillLineCount(packedLines))
+		}
+		if byteCount := headBytes(lines); httpSettings.MaxRequestHeadersTotalBytes < byteCount {
+			t.Errorf("%s is %d bytes, past the front's %d", name, byteCount, httpSettings.MaxRequestHeadersTotalBytes)
+		}
+	}
+	for _, name := range []string{"limits/head-of-132k", "limits/head-of-145k"} {
+		if byteCount := headBytes(headLines(name)); byteCount <= httpSettings.MaxRequestHeadersTotalBytes || bandBytes < byteCount {
+			t.Errorf("%s is %d bytes, not past the front's %d and within the band's %d", name, byteCount, httpSettings.MaxRequestHeadersTotalBytes, bandBytes)
+		}
+	}
+	if byteCount := headBytes(headLines("limits/head-of-277k")); byteCount <= bandBytes {
+		t.Errorf("limits/head-of-277k is %d bytes, within the band's %d", byteCount, bandBytes)
+	}
+	if !slices.Contains(cases["limits/head-of-277k"].tags, "past-max-header-bytes") {
+		t.Error("limits/head-of-277k is not tagged past-max-header-bytes")
 	}
 }
 

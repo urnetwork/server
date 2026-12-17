@@ -166,6 +166,15 @@ func parityOverH2(request *parityRequest) *parityRequest {
 	return &changed
 }
 
+// A request whose TLS offers only the given key exchange groups, in order, up
+// to maxTlsVersion (zero for Go's default).
+func parityWithGroups(request *parityRequest, maxTlsVersion uint16, curvePreferences ...tls.CurveID) *parityRequest {
+	changed := *request
+	changed.maxTlsVersion = maxTlsVersion
+	changed.curvePreferences = curvePreferences
+	return &changed
+}
+
 // A request from another client address.
 func parityFrom(request *parityRequest, clientAddr netip.Addr) *parityRequest {
 	changed := *request
@@ -522,10 +531,11 @@ func parityCorpus() []*parityCase {
 	// the lines an h1 GET carries besides its own: Host, the case's two,
 	// User-Agent and Connection
 	const parityGetOwnHeaderLines = 5
+	// count filler lines of HeadFillLineBytes each
 	headLines := func(count int) [][2]string {
 		lines := [][2]string{}
 		for i := range count {
-			lines = append(lines, parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), 6600))
+			lines = append(lines, parityLongHeader("X-Parity-Fill-"+strconv.Itoa(i), settings.HeadFillLineBytes))
 		}
 		return lines
 	}
@@ -617,8 +627,19 @@ func parityCorpus() []*parityCase {
 		{name: "tls/alpn-without-overlap", request: &parityRequest{scheme: "https", sni: parityApiName, alpn: []string{"spdy/3"}, method: http.MethodGet, target: "/hello", host: parityApiName}},
 		{name: "tls/alpn-none", request: &parityRequest{scheme: "https", sni: parityApiName, alpn: []string{}, method: http.MethodGet, target: "/hello", host: parityApiName}},
 		{name: "tls/tls13-suite", request: &parityRequest{scheme: "https", sni: parityApiName, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites"}},
-		{name: "tls/tls12-suite", request: &parityRequest{scheme: "https", sni: parityApiName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites"}},
-		{name: "tls/tls12-suite-connect-name", request: &parityRequest{scheme: "https", sni: parityConnectName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityConnectName}, tags: []string{"tls-suites"}},
+		{name: "tls/tls12-suite", request: &parityRequest{scheme: "https", sni: parityApiName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites", "tls12-group"}},
+		{name: "tls/tls12-suite-connect-name", request: &parityRequest{scheme: "https", sni: parityConnectName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityConnectName}, tags: []string{"tls-suites", "tls12-group"}},
+		// Sidecar-Tls-Group names the group each side's TLS chose (sidecar
+		// DESIGN §19, owner decision 821's answer 4), as nginx's $ssl_curve
+		// does: every other https case offers Go's defaults, X25519MLKEM768
+		// first; these offer each classical group alone, on TLS 1.3 and 1.2,
+		// and a classical key share ahead of a group both sides prefer
+		{name: "tls/group-x25519", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.X25519)},
+		{name: "tls/group-p256", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP256)},
+		{name: "tls/group-p384", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP384)},
+		{name: "tls/group-x25519-tls12", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519), tags: []string{"tls12-certificate-curve"}},
+		{name: "tls/group-p256-tls12", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.CurveP256), tags: []string{"tls12-group"}},
+		{name: "tls/group-p384-share-then-x25519", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP384, tls.X25519)},
 		{
 			name: "tls/h2-two-authorities-on-one-connection",
 			// one after another on one h2 connection, each response read
@@ -868,18 +889,21 @@ func parityCorpus() []*parityCase {
 			},
 		},
 
-		// header limits, methods, header names and bodies
-		{name: "limits/request-line-at-8k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 8*1024-len("GET / HTTP/1.1\r\n")))},
-		{name: "limits/request-line-past-8k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 8*1024))},
-		{name: "limits/header-at-8k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 8*1024))},
-		{name: "limits/header-past-8k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 8*1024+100))},
-		{name: "limits/head-of-60k", request: parityWith(api, "", headLines(9)...), tags: []string{"header-packing"}},
-		{name: "limits/head-of-66k", request: parityWith(api, "", headLines(10)...)},
-		// inside LBALT-IMPL §7's band, twice the 64 KiB, where the front
+		// header limits, methods, header names and bodies; the head limits
+		// are nginx's `large_client_header_buffers 8 16k` (owner decision
+		// 821), and TestParityHeaderLimitCasesStraddleTheBuffers holds these
+		// cases to them
+		{name: "limits/request-line-at-16k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 16*1024-len("GET / HTTP/1.1\r\n")))},
+		{name: "limits/request-line-past-16k", request: parityGet(parityApiName, parityApiName, "/"+strings.Repeat("a", 16*1024))},
+		{name: "limits/header-at-16k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 16*1024))},
+		{name: "limits/header-past-16k", request: parityWith(api, "", parityLongHeader("X-Parity-Long", 16*1024+100))},
+		{name: "limits/head-of-119k", request: parityWith(api, "", headLines(9)...), tags: []string{"header-packing"}},
+		{name: "limits/head-of-132k", request: parityWith(api, "", headLines(10)...)},
+		// inside LBALT-IMPL §7's band, twice the 128 KiB, where the front
 		// answers nginx's 400 itself; past it, Go's 431 is accepted
-		{name: "limits/head-of-73k", request: parityWith(api, "", headLines(11)...)},
-		{name: "limits/head-of-139k", request: parityWith(api, "", headLines(21)...), tags: []string{"past-max-header-bytes"}},
-		{name: "limits/head-of-60k-over-h2", request: parityOverH2(parityWith(api, "", headLines(9)...))},
+		{name: "limits/head-of-145k", request: parityWith(api, "", headLines(11)...)},
+		{name: "limits/head-of-277k", request: parityWith(api, "", headLines(21)...), tags: []string{"past-max-header-bytes"}},
+		{name: "limits/head-of-119k-over-h2", request: parityOverH2(parityWith(api, "", headLines(9)...))},
 		// nginx's max_headers: 1000 header lines, Host included, and one more
 		// is a 400
 		{name: "limits/header-lines-at-1000", request: parityWith(api, "", shortHeaderLines(1000-parityGetOwnHeaderLines)...)},

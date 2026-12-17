@@ -37,10 +37,12 @@ import (
 // network again after the pass clears it; the next lease or batch settles it.
 //
 // GetQuotaOverLimit is Quota.OverLimit's answer, which evs and sockets re-read every 5 s. Storage
-// refusals ship dark: while enforce_sidecar_limits is false the storage map stays empty and no
-// storage row is read. The spent map never goes dark, since an empty balance refuses as escrow does
-// (§20.5). A network over storage but holding balance is in the storage map only, so a Find does not
-// answer it quota (SOCK reading 9).
+// refusals ship dark: while enforce_sidecar_limits is false the storage map holds no network over its
+// limit and no limit row is read. The spent map never goes dark, since an empty balance refuses as escrow
+// does (§20.5), and neither does a network whose hosted storage is on credits while its compute account
+// is suspended (DESIGN-SECOND-PASS.md §48.11, network_storage_charge_model.go), which the storage map
+// names whatever the switch says. A network over storage but holding balance is in the storage map only,
+// so a Find does not answer it quota (SOCK reading 9).
 
 // Refused: this binary does not link MG2, so network_quota_state does not exist for it.
 var ErrNetworkQuotaStateUnavailable = errors.New("network quota state is not available")
@@ -608,6 +610,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 			overLimit.SpentNetworkIdRefusals[connect.Id(row.networkId)] = networkSpentRefusal()
 		}
 	}
+	// a suspended compute account's hosted store is read-only whatever the switch says (§48.11)
+	addQuotaStorageSuspended(overLimit, getQuotaStorageSuspended(ctx))
 	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
 		overLimit.GraceNetworks[connect.Id(networkId)] = grace
 	}

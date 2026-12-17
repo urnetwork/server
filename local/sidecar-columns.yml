@@ -887,6 +887,33 @@ tables:
       record_time: compute-7
       recorded_by: compute-7
       reference: compute-7
+  # the prepaid USDC account's newest balance and exposure under compute-7, and each call's reservation against it
+  # under compute-1, as the owner's answer QD-1793 (teep-m12b-chutes-usdc-durable-store) widens those rows
+  compute_usdc_account:
+    group: MG-C2
+    columns:
+      account_id: compute-7
+      balance_read_time: compute-7
+      balance_units: compute-7
+      held_units: compute-7
+      provider: compute-7
+      unit_id: compute-7
+      unreflected_units: compute-7
+  compute_usdc_request:
+    group: MG-C2
+    columns:
+      account_id: compute-1
+      billing_scope: compute-1
+      held_units: compute-1
+      provider: compute-1
+      provider_request_id: compute-1
+      reflected_time: compute-1
+      request_id: compute-1
+      reserve_time: compute-1
+      served_units: compute-1
+      settle_time: compute-1
+      state: compute-1
+      unit_id: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11
@@ -975,6 +1002,8 @@ tables:
     columns:
       agent_id: compute-1
       amount_nano_usd: compute-1
+      # entry 25's cache writes, every lifetime summed (DESIGN-SECOND-PASS.md §50.11; tier-ledger-schema-1216)
+      cache_write_tokens: compute-1
       cached_tokens: compute-1
       catalog_id: compute-1
       count: compute-1
@@ -995,6 +1024,8 @@ tables:
     group: MG-C1
     columns:
       amount_nano_usd: compute-3
+      # entry 25's cache writes, every lifetime summed (DESIGN-SECOND-PASS.md §50.11; tier-ledger-schema-1216)
+      cache_write_tokens: compute-3
       cached_tokens: compute-3
       catalog_id: compute-3
       count: compute-3
@@ -1148,6 +1179,50 @@ tables:
       network_id: compute-2
       terms_version: compute-2
       user_id: compute-2
+  # entry 23's tables (DESIGN-SECOND-PASS.md §48.17, §48.19; tier-ledger-schema-1216), ahead of QD-1838's fold: a
+  # network's compute tier and its pay as you go under compute-6, credit set aside for an enclave's month or a hosted
+  # store's retention under compute-4
+  compute_tier:
+    group: MG-C1
+    columns:
+      market: compute-6
+      market_ref: compute-6
+      network_id: compute-6
+      period_end: compute-6
+      period_start: compute-6
+      state: compute-6
+      tier: compute-6
+      update_time: compute-6
+  compute_reserve:
+    group: MG-C1
+    columns:
+      amount_nano_usd: compute-4
+      drawn_nano_usd: compute-4
+      enclave_id: compute-4
+      end_time: compute-4
+      held_bytes: compute-4
+      kind: compute-4
+      network_id: compute-4
+      period_end: compute-4
+      period_start: compute-4
+      renew: compute-4
+      reserve_id: compute-4
+      returned_nano_usd: compute-4
+      source: compute-4
+      target_nano_usd: compute-4
+  compute_paygo:
+    group: MG-C1
+    columns:
+      bill_at_nano_usd: compute-6
+      cap_nano_usd: compute-6
+      first_paid: compute-6
+      network_id: compute-6
+      period_blocks_nano_usd: compute-6
+      period_start: compute-6
+      state: compute-6
+      stripe_sub: compute-6
+      threshold_nano_usd: compute-6
+      update_time: compute-6
   # an operator's suspension of a network's compute (DESIGN-COMPUTE §17.2; CARCH-M12-01), CARCH's part of MG-C1, under
   # compute-3 by the owner's answer QD-1438 (carch-m12-01-compute-hold-row)
   compute_abuse_hold:
@@ -1160,3 +1235,43 @@ tables:
       resume_staff_id: compute-3
       resume_time: compute-3
       version: compute-3
+  # DESIGN-COMPUTE §14.4's MG-C3, ENC's part (ENC-M14-04), registered from sidecar/model's
+  # compute_enclave_migrations.go: each incarnation's lifecycle row and its transition events, under compute-4
+  compute_enclave:
+    group: MG-C3
+    columns:
+      approval_id: compute-4
+      approval_use: compute-4
+      bootstrap_sha256: compute-4
+      catalog_out: compute-4
+      create_time: compute-4
+      effect_key: compute-4
+      egress_mode: compute-4
+      enclave_id: compute-4
+      incarnation: compute-4
+      label: compute-4
+      last_seen_time: compute-4
+      lease_fence: compute-4
+      network_id: compute-4
+      price_per_hour_nano_usd: compute-4
+      provider: compute-4
+      provider_vm_id: compute-4
+      removed_time: compute-4
+      role: compute-4
+      shape: compute-4
+      sponsor_sidecar_id: compute-4
+      state: compute-4
+      state_cause: compute-4
+      state_sequence: compute-4
+      state_time: compute-4
+      try_count: compute-4
+      vm_gone: compute-4
+  compute_enclave_event:
+    group: MG-C3
+    columns:
+      cause: compute-4
+      enclave_id: compute-4
+      incarnation: compute-4
+      state: compute-4
+      state_sequence: compute-4
+      state_time: compute-4

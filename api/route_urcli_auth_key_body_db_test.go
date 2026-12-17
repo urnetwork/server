@@ -5,8 +5,6 @@
 package api_test
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -35,18 +33,8 @@ func TestUrcliAuthKeyRouteKeepsSignedBody(t *testing.T) {
 		const domain = "urcli-key-body.example"
 		t.Setenv("WARP_DOMAIN", domain)
 		defer oauth.Testing_SetIssuer("https://auth." + domain)()
-		privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		set := oauth.SignerKeySetAdmin
-		defer oauth.Testing_SetSignerKeys(&oauth.SignerKey{
-			Kid: set.KidPrefix() + thumbprint, Alg: "ES256", Set: set, PrivateKey: privateKey,
-		})()
+		// the admin set's signer is a PS256 and ML-DSA-65 pair under its thumbprint's kid (§7.8, D-TEAM-43)
+		defer oauth.Testing_SetSignerKeys(oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin))()
 		networkId, ownerUserId := server.NewId(), server.NewId()
 		networkName := "urcli-" + strings.ToLower(networkId.String()[24:])
 		model.Testing_CreateNetwork(ctx, networkId, networkName, ownerUserId)

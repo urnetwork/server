@@ -110,18 +110,49 @@ func (self *computeT3Network) redisNow() time.Time {
 	return time.UnixMilli(ms).UTC()
 }
 
-// Writes the projection from a snapshot of settled, the floor and the state, and the counters given.
+// Writes the fixture's chosen account and counters under the ledger's rebuild fence.
 func (self *computeT3Network) rebuild(version int64, settled int64, floor int64, promo int64, state model.ComputeAccountState, counters ...*model.ComputeProjectionCounter) {
-	self.t3.t.Helper()
-	err := model.ComputeProjectionRebuild(self.t3.env, self.t3.ctx, self.settings, &model.ComputeProjectionSnapshot{
-		NetworkId: self.networkId,
-		Account: &model.ComputeProjectionAccount{
-			Version: version, SettledNanoUsd: settled, PromoNanoUsd: promo, FloorNanoUsd: floor, State: state,
-		},
-		Counters: counters,
-	})
+	t3 := self.t3
+	t3.t.Helper()
+	clock, err := t3.env.Clock()
 	if err != nil {
-		self.t3.t.Fatal(err)
+		t3.t.Fatal(err)
+	}
+	err = t3.db.Tx(t3.ctx, func(tx operator.DbTx) error {
+		if err := model.ComputeFenceInTx(t3.env, t3.ctx, tx, self.networkId); err != nil {
+			return err
+		}
+		projection, err := model.ComputeProjectionRead(t3.env, t3.ctx, self.networkId)
+		if err != nil {
+			return err
+		}
+		if projection.Present && !projection.Marked {
+			if err := model.ComputeProjectionMarkRebuild(t3.env, t3.ctx, self.networkId); err != nil {
+				return err
+			}
+		}
+		generation, err := model.ComputeProjectionBeginRebuild(t3.env, t3.ctx, self.settings, self.networkId)
+		if err != nil {
+			return err
+		}
+		operations, err := model.ComputeRebuildOpsInTx(t3.env, t3.ctx, tx, self.networkId)
+		if err != nil {
+			return err
+		}
+		if err := model.ComputeRebuildPendingIntervalsInTx(t3.env, t3.ctx, tx, self.settings, generation, operations, clock.Now()); err != nil {
+			return err
+		}
+		return model.ComputeProjectionRebuild(t3.env, t3.ctx, self.settings, &model.ComputeProjectionSnapshot{
+			NetworkId: self.networkId,
+			Account: &model.ComputeProjectionAccount{
+				Version: version, SettledNanoUsd: settled, PromoNanoUsd: promo, FloorNanoUsd: floor, State: state,
+			},
+			Counters:          counters,
+			RebuildGeneration: generation,
+		})
+	}, operator.DbIsolationReadCommitted)
+	if err != nil {
+		t3.t.Fatalf("rebuild fixture projection: %v", err)
 	}
 }
 

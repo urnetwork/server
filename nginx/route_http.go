@@ -609,6 +609,7 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 	if location != nil {
 		if location.serviceHeaders {
 			exchange.response.headers.security = true
+			exchange.response.headers.tlsGroup = responseTlsGroup(r.TLS)
 			exchange.response.headers.cors = location.service.cors
 		}
 		exchange.response.headers.jsonContentType = location.jsonContentType

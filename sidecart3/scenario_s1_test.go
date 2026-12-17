@@ -337,7 +337,7 @@ func runS1McpSession(ctx context.Context, run *sidecartest.ScenarioRun, device *
 	sessionCtx, cancel := context.WithCancel(ctx)
 	served := make(chan error, 1)
 	go func() {
-		hello := &sidecar.DaemonHello{Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: "claude-code"}
+		hello := &sidecar.DaemonHello{Mode: sidecar.DaemonModeMcp, Version: sidecar.Version, Harness: "claude"}
 		served <- mcpServer.Serve(sessionCtx, hello, &s1McpStream{ReadWriter: serverConn, results: run.Net.Capture().Writer(sidecartest.PrivacyClassMcp, "mcp results of "+device.Name)})
 		serverConn.Close()
 	}()

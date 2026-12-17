@@ -22,6 +22,20 @@ package nginx_test
 //	export GOFLAGS=-trimpath GOCACHE=<the shared cache>
 //	NGINX_PARITY=1 go test -count=1 -v -timeout 30m -run '^TestNginxParity$' ./nginx
 //
+// The pinned image is built locally and never pushed or pulled: warp's
+// lb/Dockerfile, unchanged, at the warp commit its tag names (ubuntu:26.04,
+// OpenSSL 3.5, nginx at the Dockerfile's pinned commit), for linux/arm64,
+// from a context holding the Dockerfile, lb/nginx/mime.types, the fixture's
+// nginx.conf as build/test/nginx.conf/<the fixture's block>.conf, a
+// build/test/status.json and warp's lb binary built for linux/arm64 as
+// build/linux/arm64/lb:
+//
+//	docker buildx build --build-arg warp_env=test --platform linux/arm64 \
+//	    --provenance=false --load -t <Image> <context>
+//
+// The harness mounts its own nginx.conf and status.json over the image's, so
+// the image's copies only have to exist.
+//
 // TestNginxParity, on the host, cross-compiles this package's tests for
 // linux/arm64 and runs them in one container of the pinned lb image, with
 // NET_ADMIN only and no network. In there, TestNginxParityContainer
@@ -59,7 +73,10 @@ import (
 
 // The parity harness's tunables.
 type parityHarnessSettings struct {
-	// the pinned lb image, linux/arm64, whose nginx is the reference
+	// the pinned lb image, linux/arm64, whose nginx is the reference: built
+	// locally from the received warp (above), as no published image has
+	// OpenSSL 3.5 for the X25519MLKEM768 the lb offers first (QD-1823,
+	// QD-1847, QD-1848)
 	Image string
 	// the least free space, in bytes, the host's build cache filesystem must
 	// have before the harness cross-compiles: the contract's 25 GB floor
@@ -108,6 +125,11 @@ type parityHarnessSettings struct {
 	// client_header_timeout of 15 s: the head stall bounds that timeout from
 	// above, and this from below
 	HeaderPause time.Duration
+	// each filler header line of the head-size cases, name, value and CRLF:
+	// over half of one of nginx's `large_client_header_buffers 8 16k`, so
+	// nginx holds one line per buffer and refuses a ninth, and short enough
+	// that nine fit in the 8 x 16 KiB head the front allows
+	HeadFillLineBytes int
 	// the most body bytes a recording upstream keeps of one attempt
 	UpstreamMaxBodyBytes int64
 	// how long before the run a generated certificate becomes valid, so a
@@ -121,7 +143,7 @@ type parityHarnessSettings struct {
 // A new instance on every call.
 func defaultParityHarnessSettings() *parityHarnessSettings {
 	return &parityHarnessSettings{
-		Image:              "bringyour/main-lb:2026.11.16-outerwerld-1100770680",
+		Image:              "sidecar-test-lb:warp-3ee0992",
 		MinHostFreeBytes:   25 * 1000 * 1000 * 1000,
 		MinDockerFreeBytes: 4 * 1024 * 1024 * 1024,
 		ContainerTimeout:   20 * time.Minute,
@@ -140,6 +162,7 @@ func defaultParityHarnessSettings() *parityHarnessSettings {
 		StallPastOverride:       25 * time.Second,
 		HeaderStall:             20 * time.Second,
 		HeaderPause:             10 * time.Second,
+		HeadFillLineBytes:       13200,
 
 		UpstreamMaxBodyBytes: 32 * 1024 * 1024,
 		CertificateBackdate:  1 * time.Hour,

@@ -327,7 +327,8 @@ Consolidated on 2026-11-19 from the units', round 2's and the final review's par
 The front accepts these differences.
 
 TLS:
-- Groups: `X25519MLKEM768`, then nginx's `X25519:prime256v1:secp384r1`. Go's other default groups are left out, and Go ignores the configured order, which equals its own.
+- Groups: nginx's `X25519MLKEM768:X25519:prime256v1:secp384r1` since the received warp (owner decision 821's answer 4; its lb image needs OpenSSL 3.5). Go's other default groups are left out, and Go ignores the configured order. On TLS 1.3 both sides choose the same group, a key share the client already sent included (Go 1.27.5, OpenSSL 3.5). On TLS 1.2 Go's server takes the first of the client's groups it offers, where OpenSSL under `ssl_prefer_server_ciphers` takes nginx's first, X25519; a Go client lists P-384 first since Go 1.27 (`tlsdemote256ecc`) [tls12-group-choice; QD-1875].
+- A TLS 1.2 client whose groups leave out the ECDSA certificate's curve completes the handshake with a group it offered, where OpenSSL refuses it with handshake_failure (RFC 8422 §5.3); crypto/tls checks the curve only when it picks among several certificates [tls12-certificate-curve; QD-1875].
 - TLS 1.2 suites are ECDHE with AES-GCM. nginx's `EECDH+AESGCM:EDH+AESGCM` also allows finite-field DHE, which Go lacks; with ECDSA certificates, DHE-RSA can't be chosen on nginx either.
 - Within those suites Go picks AES-128-GCM, where OpenSSL under `ssl_prefer_server_ciphers` picks AES-256-GCM. crypto/tls ignores a server's order and has no TLS 1.3 suite setting [tls-suite-choice].
 - Session tickets follow D6c: Go's per-process keys, for TLS and QUIC. nginx has `ssl_session_tickets off` and a per-interface session cache.
@@ -338,8 +339,8 @@ TLS:
 - `findLatestTls` breaks a version tie by the greatest directory name, ignores symlinked version directories, has no flat-file fallback, and searches the host's flat `<vault>/tls` after `<vault>/<env>/tls` and `<vault>/all/tls`.
 
 Request parsing and limits:
-- Header limits match nginx's totals (414 for a request line over 8 KiB; 400 for a header line over 8 KiB or a head over 64 KiB) but not its packing. nginx fills whole 8 KiB buffers and refuses some heads from about 33 KiB, when lines are just over 4 KiB each [header-buffer-packing].
-- Past `MaxHeaderBytes` (twice `MaxRequestHeadersTotalBytes`, §7) plus Go's 4 KiB of read slack, about 132 KiB, Go's server answers 431 where nginx answers 400, or 414 for a long request line [max-header-bytes-431].
+- Header limits match nginx's totals, `large_client_header_buffers 8 16k` since owner decision 821 (414 for a request line over 16 KiB; 400 for a header line over 16 KiB or a head over 128 KiB) but not its packing. nginx fills whole 16 KiB buffers and refuses some heads from about 66 KiB, when lines are just over 8 KiB each [header-buffer-packing].
+- Past `MaxHeaderBytes` (twice `MaxRequestHeadersTotalBytes`, §7) plus Go's 4 KiB of read slack, about 260 KiB, Go's server answers 431 where nginx answers 400, or 414 for a long request line [max-header-bytes-431].
 - max_headers (1000) is counted as nginx counts it, except that on h1 the count also takes in two lines Go's server may make up, which the handler can't tell from the client's own: the `Cache-Control: no-cache` that net/http's fixPragmaCacheControl adds beside a `Pragma: no-cache` sent without one, and the Host of an HTTP/1.0 request in absolute form sent without a Host line. A head of exactly 1000 lines with either is a 400 that nginx serves (`TestFrontE2eCountsTheHeaderLinesGoAdds`). Discounting the Cache-Control line would let the common browser-reload head of 1001 lines, with both lines sent, through where nginx answers 400. Past `MaxHeaderValueCount` (2000, §7), Go's server answers 431 where nginx answers 400.
 - A request with Content-Length beside `Transfer-Encoding: chunked` is read as chunked (RFC 9112 §6.3) and forwarded re-framed, where nginx answers 400. Each request reaches the upstream once, as its own request [content-length-beside-chunked].
 - Go's h1 and h2 servers and the quic-go fork's http3 merge repeated identical Content-Length values into one before the handler (net/http's fixLength, the h2 server's newWriterAndRequest, http3's parseHeaders). The front then forwards the request framed by that one length, where nginx answers a second Content-Length 400 on h1 and h2 alike (ngx_http_process_unique_header_line). Nothing is smuggled. Different values are refused before the handler: 400 on h1, as nginx answers, and a stream reset on h2 (PROTOCOL_ERROR) and h3 (H3_MESSAGE_ERROR), where nginx's h2 answers 400 [repeated-identical-content-length].
@@ -361,7 +362,7 @@ Responses and errors:
 - No duplicate `Content-Type` on status routes. On the port-80 per-block status, the front replaces the upstream's only on 2xx and 3xx [status-content-type].
 - The lb status JSON adds `"front":"lbalt"` (§2.6) [lb-status-json, lb-status-head-length]. It has no Last-Modified, ETag or Accept-Ranges [lb-status-static-file], so a Range or conditional request gets 200 [lb-status-range].
 - A preflight's 204 has no `Content-Length: 0` [preflight-content-length].
-- A 101 connect writes in-process carries none of nginx's `always` headers [in-process-switch-headers].
+- A 101 connect writes in-process carries none of nginx's `always` headers, `Sidecar-Tls-Group` included [in-process-switch-headers].
 - `Connection: keep-alive` is left implicit on a persistent HTTP/1.1 response [keepalive-connection-header].
 - An HTTP/1.0 request gets an HTTP/1.0 status line [http10-status-line].
 - gzip's compressed bytes differ from zlib's; the decoded body and the headers match [gzip-bytes].
@@ -413,7 +414,7 @@ h2 and h3:
   - an authority other than an api name gets 421;
   - `/status` gets alt's 404, after the limits, and so does a path with no location, whatever the method;
   - nginx's method rule applies, where alt took any token;
-  - the idle timeout is `keepalive_timeout` and the header limit 64 KiB, where alt used http3's defaults;
+  - the idle timeout is `keepalive_timeout` and the header limit 128 KiB, where alt used http3's defaults;
   - each api connection is charged to the per-address QUIC connection cap, and a request stream's HEADERS must arrive within client_header_timeout (§2.8; LBALT.md §11.3 (b));
   - keepalive_requests and keepalive_time don't apply;
   - early data is refused, and a resumed session reports `Used0RTT == false`.
@@ -434,7 +435,7 @@ Ports and packet paths:
 
 The front reproduces these:
 - `Host` normalization (lowercase, no port, one trailing dot removed), with nginx's host validation, else 400;
-- header limits (414 and 400 at 8 KiB);
+- header limits (414 and 400 at 16 KiB);
 - nginx's max_headers, 1000 header lines: on h1 every kept line, Host and Transfer-Encoding included; on h2 and h3 every field but the pseudo-headers and Cookie. The 1001st line is a 400, but for the off by one above;
 - a second line of Authorization, Proxy-Authorization, Content-Range, Expect, If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since or If-Range answered 400, and so a second Host field on h2 and h3, even one equal to `:authority`;
 - on h2, a Content-Length that isn't a decimal length answered 400, as nginx's ngx_http_v2_run_request does; Go's h1 server and the quic-go fork's http3 refuse one before the handler;
@@ -455,7 +456,7 @@ The front reproduces these:
 - on a streamed route, the request head sent upstream at once, and client_body_timeout bounding only the wait for the client's next bytes;
 - a streamed body that fails on the client's side while its response is relayed ends that response short: a timed-out body terminates it, and a broken or oversized body ends it without its last bytes. The block's side is cut, and the refusal counted by its reason;
 - a forwarded request whose client goes away, mid-body or while its block holds the answer, gets no response: h1 aborts and closes, h2 and h3 reset the stream. It is recorded with status class none, as nginx terminates it (c->error; 499);
-- CORS, `Vary: Origin` and the preflight, the security headers with nginx's `always` rules, and frame options from the upstream's CSP;
+- CORS, `Vary: Origin` and the preflight, the security headers with nginx's `always` rules, and frame options from the upstream's CSP; the CORS lists of the received warp (PUT and DELETE; DPoP, If-Match and If-None-Match; ETag, Retry-After, Date and Sidecar-Tls-Group exposed); `Sidecar-Tls-Group`, always beside the security headers, the group of the connection the front ended as nginx's `$ssl_curve` names it (X25519MLKEM768, X25519, prime256v1, secp384r1), none over plain http (sidecar DESIGN §19, owner decision 821's answer 4; checked against the lb image's nginx in the parity run of 2026-12-16);
 - `/status` denied on service names, on the normalized URI; port 80; redirect aliases; the default server; the hidden lb routes; the lb status exemptions, in any case;
 - `Connection: close` on the front's own h1 400, 413, 414, 500 and 501;
 - a PROXY header on TCP 80 answered 400, and on TCP 443 failing TLS;

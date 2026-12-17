@@ -19,9 +19,10 @@ package evshost
 // since it was given no Quota, builds no Purger and lists it missing, so the block is not ready rather than running
 // with every purge left to the sweep.
 //
-// The Purger runs on the host's context (RunHost's ends only at Close). Host.Drain drains it after the engine and
-// before the usage producer, so the producer's last window carries what it freed, and Host.Close ends it before the
-// producer. What it leaves queued is the sweep's.
+// The Purger runs on the host's context (RunHost's ends only at Close), or on HostDeps.PurgeContext where a test's evs
+// world gives one that marks the purge as its instance's own work, apart from its answers (QD-1889). Host.Drain
+// drains it after the engine and before the usage producer, so the producer's last window carries what it freed, and
+// Host.Close ends it before the producer. What it leaves queued is the sweep's.
 
 import (
 	"context"
