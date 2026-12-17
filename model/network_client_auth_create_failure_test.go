@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -164,9 +165,22 @@ func TestAuthNetworkClientRedisFailureAfterCommitKeepsClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
-		_, userSession := authClientTestNetwork(ctx, "test")
+		networkId, userSession := authClientTestNetwork(ctx, "test")
+		// WireGuard is a Pro feature, and pro.yml enforces it (config 66239cd,
+		// 2026-12-03): the network gets Pro as a paid period gives it, a 0-byte
+		// Pro balance in its window, and its cached plan is refreshed
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(AddProTransferBalanceInTx(tx, ctx, networkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+		})
+		if !UpdateProNetwork(ctx, networkId) {
+			t.Fatal("the network has no Pro after its Pro balance")
+		}
 		sourceClientId, _ := authClientTestClient(ctx, t, userSession)
 		authClientTestSeedProxyClientIpv4s(ctx)
+		// every new WireGuard config has a secret, which a proxy host block
+		// must be able to set
+		Testing_AnnounceProxyWgSecretCapability(ctx, time.Hour)
 
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -247,8 +261,13 @@ func TestAuthNetworkClientRedisFailureAfterCommitKeepsClient(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, storedProxyClient, nil)
 		connect.AssertEqual(t, storedProxyClient.ClientId, clientId)
-		connect.AssertNotEqual(t, storedProxyClient.WgConfig, nil)
-		connect.AssertEqual(t, storedProxyClient.WgConfig.ClientIpv4, proxyClient.WgConfig.ClientIpv4)
+		// the config has a secret, so its peer is in the proxy's rows rather
+		// than the stored json
+		peers := storedProxyClient.HostWgPeers(server.NowUtc())
+		if len(peers) != 1 || !peers[0].Preshared || peers[0].PresharedKey != proxyClient.WgConfig.PresharedKey ||
+			peers[0].ClientIpv4 != proxyClient.WgConfig.ClientIpv4 {
+			t.Fatalf("the host reads %v", peers)
+		}
 	})
 }
 

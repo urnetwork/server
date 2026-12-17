@@ -198,8 +198,9 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		connect.AssertEqual(t, ledgerRows, 0)
 		connect.AssertEqual(t, model.IsProNetworkFresh(ctx, network.networkId), false)
 		connect.AssertEqual(t, stripeCardCheckRefusals(stripeCardCheckFlowPaymentSheet), refusalsBefore+1)
-		// the refused card's country is not recorded as the customer's
-		connect.AssertEqual(t, model.GetStripeCustomerBillingCountry(ctx, network.networkId), "")
+		// what the refused card's country resolves to is not recorded as the
+		// customer's
+		connect.AssertEqual(t, model.GetStripeCustomerBillingPriceTier(ctx, network.networkId), "")
 
 		// the report sees the card first: the same refusal, and the webhooks
 		// after it agree
@@ -253,7 +254,7 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		connect.AssertEqual(t, stripeNetworkSubscriptionBills(ctx, retry.networkId, retry.customerId), false)
 		connect.AssertEqual(t, stripeNewSubscriptionRefusal(retry.clientSession, retry.customerId), "")
 		// StripePaymentSheet replaces the abandoned sheet before it makes the new one
-		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId)
+		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId, "")
 		connect.AssertEqual(t, fake.status("sub_retrybad"), "canceled")
 		addStripeCardCheckTrial(fake, retry, "retrygood", true, "pass")
 		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_retrygood", retry.customerId))
@@ -740,7 +741,7 @@ func TestStripeTrialCardCheckPaymentSheetDeclined(t *testing.T) {
 		connect.AssertEqual(t, len(forms), 1)
 
 		// a new sheet with a card the bank approves starts the trial
-		stripeCancelPendingPaymentSheetSubscriptions(network.customerId, network.networkId)
+		stripeCancelPendingPaymentSheetSubscriptions(network.customerId, network.networkId, "")
 		addStripeCardCheckTrial(fake, network, "sheetapproved", true, "pass")
 		deliverStripeCardCheckEvent(t, ctx, "invoice.paid", stripeCardCheckInvoicePaid("in_sheetapproved", network.customerId))
 		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(network.customerId, "pm_sheetapproved"))

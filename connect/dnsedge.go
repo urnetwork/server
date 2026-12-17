@@ -243,7 +243,7 @@ func connectDnsEdgeOptionsFromEnv(ctx context.Context, handlerSettings *ConnectH
 		return options
 	}
 	options.dns, options.dnsErr = dnshost.LoadHostDnsSettings()
-	options.whoDisTlds = append([]string{}, handlerSettings.ListenDnsTlds...)
+	options.whoDisTlds = h3DnsListenerTlds(handlerSettings)
 	options.dataDirectory = os.Getenv("WARP_DATA")
 	options.apiUrl = os.Getenv(sidecarhost.DnsUrlEnvName)
 	options.block = os.Getenv("WARP_BLOCK")

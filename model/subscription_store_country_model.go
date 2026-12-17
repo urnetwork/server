@@ -7,18 +7,22 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// subscription_renewal.country is the country a store sold a subscription row
-// in: the App Store storefront (ISO alpha-3 in the signed transaction) or the
-// Google Play region code, kept as upper-case ISO 3166-1 alpha-2. The store
-// purchase paths record it beside the row's price tier, from the same value
-// (controller/onboarding_store_controller.go). Rows credited before the column
-// existed are NULL: the stores' signed payloads were not kept, so only their
-// APIs know those countries. The re-engagement program reads it as a network's
-// country when the network has no onboarding row (mmm/reengagement/PLAN.md
-// "Server" 10).
+// A subscription row a store sold keeps what the store's country resolves to,
+// never the country (owner, 2026-12-10: "Rule outcomes only";
+// purchase_outcomes_model.go): the country is the App Store storefront (ISO
+// alpha-3 in the signed transaction) or the Google Play region code, and the
+// row keeps the mail policy's outcomes for it and its mail language beside the
+// price tier the store purchase paths record from the same value
+// (controller/onboarding_store_controller.go), which is filled here too where
+// no path recorded one. Rows credited before the
+// release before kept the country have none: the stores' signed payloads were
+// not kept, so only their APIs know those countries. The re-engagement
+// program reads the outcomes for a network that has no onboarding row
+// (mmm/reengagement/PLAN.md "Server" 10), and the mail chain the language.
 
-// SetSubscriptionRenewalCountryByTransactionInTx records the store country on
-// the renewal row of a store transaction. Returns the rows stamped.
+// SetSubscriptionRenewalCountryByTransactionInTx records what the store
+// country resolves to on the renewal row of a store transaction. Returns the
+// rows stamped.
 func SetSubscriptionRenewalCountryByTransactionInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -27,27 +31,39 @@ func SetSubscriptionRenewalCountryByTransactionInTx(
 	transactionId string,
 	country string,
 ) int64 {
-	country = CountryCodeFromStorefront(country)
-	if transactionId == "" || country == "" {
+	outcomes := PurchaseOutcomesForCountry(country)
+	if transactionId == "" || outcomes == nil {
 		return 0
 	}
+	noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(outcomes)
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE subscription_renewal
-			SET country = $4
+			SET
+				no_marketing = $4,
+				no_offer = $5,
+				evidence_needed = $6,
+				price_tier = COALESCE(price_tier, $7),
+				mail_language = $8,
+				country = NULL
 			WHERE network_id = $1 AND market = $2 AND transaction_id = $3
 		`,
 		networkId,
 		market,
 		transactionId,
-		country,
+		noMarketing,
+		noOffer,
+		evidenceNeeded,
+		priceTier,
+		mailLanguage,
 	))
 	return tag.RowsAffected()
 }
 
-// SetSubscriptionRenewalCountryByPurchaseTokenInTx records the store country on
-// the renewal row of a Play purchase token ending at endTime.
+// SetSubscriptionRenewalCountryByPurchaseTokenInTx records what the store
+// country resolves to on the renewal row of a Play purchase token ending at
+// endTime.
 func SetSubscriptionRenewalCountryByPurchaseTokenInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -57,55 +73,33 @@ func SetSubscriptionRenewalCountryByPurchaseTokenInTx(
 	endTime time.Time,
 	country string,
 ) int64 {
-	country = CountryCodeFromStorefront(country)
-	if purchaseToken == "" || country == "" {
+	outcomes := PurchaseOutcomesForCountry(country)
+	if purchaseToken == "" || outcomes == nil {
 		return 0
 	}
+	noMarketing, noOffer, evidenceNeeded, priceTier, mailLanguage := purchaseOutcomeColumns(outcomes)
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE subscription_renewal
-			SET country = $5
+			SET
+				no_marketing = $5,
+				no_offer = $6,
+				evidence_needed = $7,
+				price_tier = COALESCE(price_tier, $8),
+				mail_language = $9,
+				country = NULL
 			WHERE network_id = $1 AND market = $2 AND purchase_token = $3 AND end_time = $4
 		`,
 		networkId,
 		market,
 		purchaseToken,
 		endTime,
-		country,
+		noMarketing,
+		noOffer,
+		evidenceNeeded,
+		priceTier,
+		mailLanguage,
 	))
 	return tag.RowsAffected()
-}
-
-// NetworkStoreCountries are the store countries of the network's latest App
-// Store row and latest Google Play row that carry one (upper-case alpha-2), ""
-// for a store without one.
-func NetworkStoreCountries(ctx context.Context, networkId server.Id) (appStore string, play string) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT DISTINCT ON (market) market, country
-				FROM subscription_renewal
-				WHERE network_id = $1 AND market = ANY($2::text[]) AND country IS NOT NULL
-				ORDER BY market, start_time DESC, end_time DESC
-			`,
-			networkId,
-			[]string{SubscriptionMarketApple, SubscriptionMarketGoogle},
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var market string
-				var country string
-				server.Raise(result.Scan(&market, &country))
-				switch market {
-				case SubscriptionMarketApple:
-					appStore = CountryCodeFromStorefront(country)
-				case SubscriptionMarketGoogle:
-					play = CountryCodeFromStorefront(country)
-				}
-			}
-		})
-	})
-	return
 }

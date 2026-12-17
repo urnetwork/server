@@ -444,7 +444,7 @@ func TestOutboundLeavesOutOtherHoldoutsOpenEpisodesAndOnboarding(t *testing.T) {
 		}
 		inOnboarding := f.reader("in-onboarding", outboundTestTeamExperiment, "control", "")
 		nextAt := now.Add(24 * time.Hour)
-		if !model.CreateNetworkOnboarding(f.ctx, &model.NetworkOnboarding{NetworkId: inOnboarding, CreatedAt: now.Add(-2 * 24 * time.Hour), Email: true, TimeZone: "UTC", NextStep: onboarding.StepE2, NextSendAt: &nextAt}) {
+		if !model.CreateNetworkOnboarding(f.ctx, &model.NetworkOnboarding{NetworkId: inOnboarding, CreatedAt: now.Add(-2 * 24 * time.Hour), Email: true, NextStep: onboarding.StepE2, NextSendAt: &nextAt}) {
 			t.Fatal("onboarding row")
 		}
 		eligible := f.reader("eligible", outboundTestTeamExperiment, "control", "")
@@ -499,7 +499,7 @@ func TestOutboundSevenDayCapAcrossEveryProgram(t *testing.T) {
 			networkId := server.NewId()
 			model.Testing_CreateNetwork(f.ctx, networkId, "synthetic-outbound-onboarding-"+networkId.String(), server.NewId())
 			if !model.CreateNetworkOnboarding(f.ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now.Add(-time.Hour), Path: onboarding.PathB,
-				Email: true, TimeZone: "UTC", Platform: "android", NextStep: onboarding.StepE1, NextSendAt: &now}) {
+				Email: true, Platform: "android", NextStep: onboarding.StepE1, NextSendAt: &now}) {
 				t.Fatal("onboarding row")
 			}
 			return networkId

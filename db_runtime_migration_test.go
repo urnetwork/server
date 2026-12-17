@@ -24,15 +24,117 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 	}
 }
 
-// The real list: its last migration, 1011, is the fleet's URL outcome buckets
-// (ProviderEgressUrlFleetBucketSql). Every URL window reads the table, in the
-// api, the taskworker and the other services that score providers, so their
-// binaries require the full head 1011. Pinned to this list: whoever appends
-// migration 1012 updates this test, and decides there whether binaries with
-// it run against a head without it.
+// The real list: its last migrations are an authorization code's refresh
+// family, 1065, the address a password reset code was sent to, 1066, the
+// x402 renewals' unique settle transaction index, 1067, and the OpenVPN
+// profiles a proxy's revoke revoked, 1068 (below). Before them is network_client's pages kept a tenth free and its
+// vacuum at a pace of its own, 1064 (network_client_storage_schema.go), table
+// settings no binary reads; it takes no allowance, as a catalog change the
+// migrate applies within 35 s (a routine autovacuum of the table yields to it
+// after a second), rerun if a holder that does not yield, such as a vacuum to
+// prevent wraparound, keeps the lock past its four tries. Before it is the
+// provider list's day rows packed to 90%, 1063
+// (provider_transfer_rollup_schema.go), a fillfactor no binary reads; it
+// takes no allowance, as a catalog change the nightly's migrate applies under
+// a five-second lock bound, rerun if a vacuum of the table holds the lock past
+// it. Before it is the index of each provider's held
+// unique-exit assignments, 1062 (db_proxy_unique_exit_schema.go), built online
+// and read only by the release that counts held slots, so it takes no
+// allowance; the gated release's epoch keys, 1061
+// (extender_release_epoch_key_schema.go), a new table only the release that
+// reads it touches, registration v2, 1060, the
+// payout holds' extenders, 1059, the unique exits' second key and the verify
+// egress keys, 1057 and 1058, and the provider records sweep's three, 1054 to
+// 1056, come before it (below). Before them is the provider
+// list's hourly transfer rollup, 1053 (provider_transfer_rollup_schema.go):
+// new empty tables the taskworker that ships with it fills and the api reads,
+// so it takes no allowance. Before it come the verification originals' 30-day
+// retention (verify_retention_schema.go): the request index by its
+// transition, 1050, and
+// the trails by their create time, 1051, both built concurrently, and the
+// guards that admit the retention's deletes alone, 1052. The taskworker that
+// ships with them deletes through the guards, which refuse it on a head
+// without them, so they take no allowance. Before them come the
+// OpenVPN profiles of hosted proxies, 1049
+// (proxy_client_openvpn_profile_schema.go): a new empty table the api and the
+// proxy hosts that ship with it read and write, so it takes no allowance.
+// Before it come the SSO sign-ins' provider subject column, 1048
+// (sso_provider_sub_schema.go), the crypto payment refund columns, 1047
+// (crypto_payment_refund_schema.go), and the non-provider data's
+// six, 1041
+// to 1046: a client's connect facts (network_client_connect_facts_schema.go),
+// the address-keyed account action index
+// (account_action_address_retention_schema.go), and the outcomes kept in place
+// of countries and places by the mail programs
+// (mail_policy_outcomes_schema.go), purchases (purchase_outcomes_schema.go),
+// unique exits (unique_exit_place_schema.go) and the extender ledger
+// (extender_ledger_split_schema.go). Each of those six adds only what the
+// release after it reads and writes, the running release naming its columns
+// beside it, so it takes no allowance. Before them come the purchases' reuse
+// slots, 1040 (purchase_reuse_schema.go), the durable idempotency record
+// table, 1039 (http_idempotency_schema.go), the monitor's write heartbeat
+// table, 1038 (monitor_heartbeat_schema.go), the weekly pay-in sweep's tables,
+// 1037 (payin_sweep_schema.go), the confidential oauth clients' secret column,
+// 1036 (oauth_client_secret_schema.go), the fronts' server key table, 1035
+// (platform_auth_schema.go), and the one-click unsubscribe table, 1034
+// (email_unsubscribe_schema.go). Every mint reads the bans
+// (session.RegisterAndSignInTx refuses a banned network's), every send of a
+// stream a recipient can stop reads the unsubscribes, the taskworker's sweep
+// reads and writes its tables, every keyed request to a money route claims its
+// key in the record table, every Gamma or crypto purchase for an account
+// writes its reuse slot, and every crypto invoice and Solana Pay intent the
+// api makes, and every credit, reads and writes the refund columns, and every
+// SSO sign-in reads and writes the subject column. No service reads the
+// heartbeat table, but it takes no allowance: the running release never reads
+// it, so it is migrated before the release that writes it, like the others.
+//
+// The provider records sweep's migrations follow (owner 2026-12-12): the
+// extender directory's activation radius, 1054 (extender_history_schema.go),
+// which every activation writes and the derive phase reads; the unused
+// provider exit day record dropped, 1055 (provider_egress_exit_day_schema.go),
+// which no release reads; and the Top 200 members' prefix hash made nullable,
+// 1056 (sn_fleet_auto_prefix_schema.go), which this release leaves null once
+// the release before is gone. Then the unique exits' second key, 1057
+// (db_proxy_unique_exit_schema.go), which every probe ingest writes and the
+// allocator and sweeper read, the verify egress keys per scoring window,
+// 1058 (db_verify_egress_epoch_key_schema.go), which the trail sweep empties
+// whether or not the keys are switched on. The payout holds' record of their
+// networks' extenders follows (owner decision 56, 2026-12-12), 1059
+// (st_payout_hold_extender_schema.go), which the taskworker writes and the
+// ledger build reads.
+//
+// Registration v2's key history head columns and guards follow, 1060
+// (db_client_key_registration_v2.go): the api and the taskworker that ship
+// with it read and write the columns, so it takes no allowance. Then the
+// gated release's epoch keys, 1061 (extender_release_epoch_key_schema.go),
+// which every gated release and the taskworker's release sweep read and
+// write. The index of each provider's held unique-exit assignments follows,
+// 1062 (db_proxy_unique_exit_schema.go): the running release never reads it,
+// and the release that counts a held strict exit's kept slot reads it at
+// every draw, insert, confirm and reopen, so it takes no allowance either.
+// The provider list's day rows packed to 90% follow, 1063, then network_client's
+// storage settings, 1064, as above.
+//
+// Then an authorization code's refresh family, 1065
+// (oauth_code_refresh_family_schema.go), which every code exchange of the
+// release after it writes and every reuse of a code reads; the running release
+// never names it, so it takes no allowance. Then the address a password reset
+// code was sent to, 1066 (user_auth_reset_address_schema.go), a nullable
+// column and a partial index that every reset code the api sends, uses or
+// replaces reads or writes, which the running release neither reads nor
+// writes, so it takes no allowance. Then the x402 renewals' unique settle
+// transaction index, 1067 (x402_settle_transaction_schema.go), built online,
+// which the api's x402 grants read; the running release writes x402 renewals
+// it keeps unique, so it takes no allowance either. Then the OpenVPN profiles
+// a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
+// a new empty table every revoke of the api that ships with it writes and a
+// repeated revoke reads; the running release never names it, so it takes no
+// allowance. Binaries require the full head 1068. Pinned to this list:
+// whoever appends migration 1069 updates this test, and decides there whether
+// binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1011 || required != 1011 {
-		t.Fatalf("%d migrations require head %d, want 1011 requiring 1011", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1068 || required != 1068 {
+		t.Fatalf("%d migrations require head %d, want 1068 requiring 1068", count, required)
 	}
 }
 

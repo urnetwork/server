@@ -21,10 +21,12 @@ import (
 // columns, identifier truncation, canonical index definitions, etc., so the
 // diff has no parser false positives.
 //
-// Code migrations are intentionally NOT replayed: all of them are data
-// backfills or database-level settings with no effect on the audited public
-// catalog. Online SQL migrations provide a transaction-safe audit equivalent,
-// so concurrent index changes remain visible to the expected schema.
+// Code migration callbacks are intentionally NOT replayed: they backfill data
+// or change database-level settings, and may read config. A code migration
+// whose callback also changes the audited public catalog declares that DDL
+// (newSchemaCodeMigration), which is replayed in the callback's place. Online
+// SQL migrations provide a transaction-safe audit equivalent, so concurrent
+// index changes remain visible to the expected schema.
 
 type auditColumn struct {
 	name       string
@@ -274,9 +276,9 @@ db: "%s"`,
 }
 
 // applyAuditMigrations replays the SQL migrations at slice indices [0, upTo)
-// onto the database the pool currently points at. Code migrations are skipped
-// (see the package comment above); online migrations use their transaction-safe
-// audit form.
+// onto the database the pool currently points at. Online migrations use their
+// transaction-safe audit form; a code migration replays only the catalog DDL
+// it declares, and none for most (see the package comment above).
 func applyAuditMigrations(ctx context.Context, upTo int) {
 	if upTo > len(migrations) {
 		upTo = len(migrations)
@@ -287,6 +289,8 @@ func applyAuditMigrations(ctx context.Context, upTo int) {
 		case *SqlMigration:
 			sql = m.sql
 		case *OnlineSqlMigration:
+			sql = m.auditSql
+		case *CodeMigration:
 			sql = m.auditSql
 		}
 		if sql != "" {

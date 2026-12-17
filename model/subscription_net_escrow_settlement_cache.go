@@ -49,16 +49,24 @@ func lockSettlementReservations(ctx context.Context, tx server.PgTx, contractId 
 			var amount ByteCount
 			var settled, redisReserved bool
 			server.Raise(rows.Scan(&id, &amount, &settled, &redisReserved))
-			if allowed[id] && !settled && amount > 0 {
-				if redisReserved {
-					approximate = append(approximate, id)
-				} else {
-					positive[id] = amount
-				}
-			}
+			approximate = addSettlementReservation(allowed, positive, approximate, id, amount, settled, redisReserved)
 		}
 	})
 	return positive, approximate
+}
+
+// Where one locked reservation row goes: an unsettled positive reservation on
+// one of the settlement's balances is exact (positive) unless Redis reserved
+// it (approximate); any other row is neither.
+func addSettlementReservation(allowed map[server.Id]bool, positive map[server.Id]ByteCount, approximate []server.Id, id server.Id, amount ByteCount, settled bool, redisReserved bool) []server.Id {
+	if allowed[id] && !settled && amount > 0 {
+		if redisReserved {
+			approximate = append(approximate, id)
+		} else {
+			positive[id] = amount
+		}
+	}
+	return approximate
 }
 
 func settlementReservationIds(positive map[server.Id]ByteCount) []server.Id {

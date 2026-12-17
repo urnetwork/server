@@ -312,11 +312,11 @@ func TestOpenContractRuntimeQueriesUseStructuralPredicate(t *testing.T) {
 	}
 
 	minimumPredicates := map[string]int{
-		"createCompanionTransferEscrow":                     2,
-		"GetOpenTransferEscrowsOrderedByPriorityCreateTime": 1,
-		"GetOpenContractIds":                                1,
-		"GetOpenContractIdsForSourceOrDestination":          1,
-		"GetOpenTransferByteCount":                          1,
+		"createCompanionTransferEscrow":             2,
+		"GetOpenTransferEscrowsOrderedByCreateTime": 1,
+		"GetOpenContractIds":                        1,
+		"GetOpenContractIdsForSourceOrDestination":  1,
+		"GetOpenTransferByteCount":                  1,
 	}
 	// The statement constants of the file, so a function that sends its
 	// statement through one is checked as if it held the literal
@@ -459,7 +459,7 @@ func TestOpenContractPlansIgnoreFalseZeroGeneratedOpenStats(t *testing.T) {
 
 			// the executed open escrow read, with its contract id bounds
 			escrowPlan := explainOpenContractPlan(t, ctx, conn,
-				modelFunctionStatement(t, "GetOpenTransferEscrowsOrderedByPriorityCreateTime"), sourceId, destinationId, ByteCount(1024))
+				modelFunctionStatement(t, "GetOpenTransferEscrowsOrderedByCreateTime"), sourceId, destinationId, ByteCount(1024))
 			assertPlanUsesAnyIndex(t, escrowPlan, openContractSourcePairIndex, openContractDestinationPairIndex)
 			assertPlanAvoidsIndexes(t, escrowPlan, openContractGenericIndex, openContractOutcomeNullIndex, openContractPayerIndex)
 

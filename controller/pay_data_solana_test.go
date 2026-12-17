@@ -71,22 +71,6 @@ func TestSolanaDataPackIntentIsNeverReadAsAPlan(t *testing.T) {
 	connect.AssertEqual(t, byteCount, model.Tib)
 }
 
-func TestPayDataSolanaValidReference(t *testing.T) {
-	// a Solana Pay reference: a base58 public key
-	connect.AssertEqual(t, payDataSolanaValidReference("7Gk3sQx9pLmN2vB4cD6eF8hJ1kM5nP7rS9tU2wY4zA6B"), true)
-	connect.AssertEqual(t, payDataSolanaValidReference("abcdefgh"), true)
-	connect.AssertEqual(t, payDataSolanaValidReference("abcdefg"), false)
-	connect.AssertEqual(t, payDataSolanaValidReference(""), false)
-	connect.AssertEqual(t, payDataSolanaValidReference("has a space in it"), false)
-	connect.AssertEqual(t, payDataSolanaValidReference("has\ttab-in-it"), false)
-	connect.AssertEqual(t, payDataSolanaValidReference("non-ascii-référence"), false)
-	long := ""
-	for len(long) <= payDataSolanaReferenceMaxLength {
-		long += "x"
-	}
-	connect.AssertEqual(t, payDataSolanaValidReference(long), false)
-}
-
 // TestPayDataSolanaStatusOf pins the status the page shows for each intent state.
 func TestPayDataSolanaStatusOf(t *testing.T) {
 	now := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
@@ -168,10 +152,10 @@ func TestSolanaReferenceCandidates(t *testing.T) {
 		},
 	}
 
+	// our receiver is never a candidate (solanaWellKnownAccount)
 	candidates := solanaReferenceCandidates(transaction)
 	connect.AssertEqual(t, candidates, []string{
 		"CustomerWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-		solanaReceiverAddresses[0],
 		reference,
 		base58.Encode([]byte("  " + reference + "\n")),
 		other,

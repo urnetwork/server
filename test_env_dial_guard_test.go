@@ -611,6 +611,7 @@ func TestNilTestEnvDialGuardLeavesDialPathsUnchanged(t *testing.T) {
 // lookup its own producers configure (the write-tracking dialer over pgx's, and
 // the bounded liveness lookup); only a test process gets both replaced.
 func TestPgPoolOpenReplacesDialFunctionsOnlyForTestProcess(t *testing.T) {
+	testEnvGuardlessRefusalForTest(t, false)
 	pushTestEnvGuardPgResources(t)
 	reference, err := pgxpool.ParseConfig("postgres://synthetic:synthetic@192.0.2.10:5432/synthetic?sslmode=disable&connect_timeout=5")
 	if err != nil {
@@ -1776,6 +1777,7 @@ func TestRequireAttestedLocalEndpointsChecksEveryPoolResource(t *testing.T) {
 // through to loopback is refused before any socket. In production the
 // configuration keeps the caller's own dial and lookup.
 func TestConfigureLocalPgDialPinsOnlyLocalProcesses(t *testing.T) {
+	testEnvGuardlessRefusalForTest(t, false)
 	config, err := pgx.ParseConfig("postgres://synthetic@" + testEnvFixturePgHost + ":5432/synthetic?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)

@@ -103,9 +103,11 @@ func TestContractDayRetentionFollowsTheReaperHorizon(t *testing.T) {
 	connect.AssertEqual(t, ContractDayRetentionFloor, 14*testDay)
 }
 
-// Each lock a retirement step requests waits at most a second, and its work
-// under the lock is cut off soon enough that an application statement queued
-// behind it stays under PgLockTimeout. The compaction's statements take the
+// Each lock a retirement step requests that an application statement can
+// queue behind waits at most a second, and its work under the lock is cut off
+// soon enough that a statement queued behind it stays under PgLockTimeout. A
+// leaf's concurrent detach waits longer, for locks no application statement
+// waits behind (TestContractDayDropStatementsAndBackoff). The compaction's statements take the
 // leaf's lock first, then rewrite it along its key with every planner cost
 // zero (CLUSTER then always scans the key, never the whole heap), then clear
 // the index's clustered mark. Before S1 a drop waited up to 5 s for each of

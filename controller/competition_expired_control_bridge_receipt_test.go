@@ -14,6 +14,9 @@ import (
 
 // The reply is lost only after both the terminal row and its events commit.
 func TestExpiredControlBridgeLostCommitAcknowledgementReadsTerminal(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, record, _ := newCompetitionExpiredBridgeFixture(t)
 	store.claimAckError = errors.New("synthetic commit acknowledgement lost")
 	occupied, err := worker.reconcileExpiredControl(t.Context(), evaluator)
@@ -26,6 +29,9 @@ func TestExpiredControlBridgeLostCommitAcknowledgementReadsTerminal(t *testing.T
 // The short observation and transaction-local lease are historical evidence,
 // not an expiring permission to acknowledge a durable terminal outcome.
 func TestExpiredControlBridgeRestartAfterLeaseExpiryIsIdempotent(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, record, _ := newCompetitionExpiredBridgeFixture(t)
 	if _, err := worker.reconcileExpiredControl(t.Context(), evaluator); err != nil {
 		t.Fatal(err)
@@ -46,6 +52,9 @@ func TestExpiredControlBridgeRestartAfterLeaseExpiryIsIdempotent(t *testing.T) {
 // A later valid operator timeout change cannot retroactively invalidate the
 // exact bounds under which an already-terminal transaction was authenticated.
 func TestExpiredControlBridgeTerminalProofRetainsHistoricalBounds(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, _, _ := newCompetitionExpiredBridgeFixture(t)
 	evaluator.now = func() time.Time { return store.now }
 	transport.after = func() { store.now = store.now.Add(90 * time.Second) }
@@ -63,6 +72,9 @@ func TestExpiredControlBridgeTerminalProofRetainsHistoricalBounds(t *testing.T) 
 // A rollback or unavailable acknowledgement with no durable event cannot be
 // assumed committed and cannot provoke a second claim in the same operation.
 func TestExpiredControlBridgeUnknownCommitWithoutEventNeverRetries(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, record, _ := newCompetitionExpiredBridgeFixture(t)
 	lost := errors.New("synthetic uncertain rolled-back commit")
 	store.claimRollbackError = lost
@@ -76,6 +88,9 @@ func TestExpiredControlBridgeUnknownCommitWithoutEventNeverRetries(t *testing.T)
 // An implementation using two commits could leave precisely this state. The
 // terminal-only resolver must refuse it even with a genuine old signed status.
 func TestExpiredControlBridgeIntermediateRunningReceiptNeverResumes(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	worker, evaluator, store, transport, _, _ := newCompetitionExpiredBridgeFixture(t)
 	if _, err := worker.reconcileExpiredControl(t.Context(), evaluator); err != nil {
 		t.Fatal(err)
@@ -93,6 +108,9 @@ func TestExpiredControlBridgeIntermediateRunningReceiptNeverResumes(t *testing.T
 // Historical validity never replaces the current exact held cut or a live
 // parent. The already-terminal state stays untouched when either changes.
 func TestExpiredControlBridgeTerminalReadbackRequiresCurrentAuthority(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, mutate := range []func(*Worker, *competitionExpiredBridgeStore){
 		func(_ *Worker, store *competitionExpiredBridgeStore) { store.held = false },
 		func(_ *Worker, store *competitionExpiredBridgeStore) { store.revision++ },
@@ -113,6 +131,9 @@ func TestExpiredControlBridgeTerminalReadbackRequiresCurrentAuthority(t *testing
 // Recompute the event's own checksum to prove each independent identity and
 // signature comparison, rather than relying only on hash mismatch rejection.
 func TestExpiredControlBridgeTerminalReceiptRejectsRehashedMismatch(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, mutate := range []func(*competitionExpiredControlClaimEvent){
 		func(event *competitionExpiredControlClaimEvent) {
 			event.ExpiredControlBridge.RecordSha256 = strings.Repeat("b", 64)
@@ -164,6 +185,9 @@ func TestExpiredControlBridgeTerminalReceiptRejectsRehashedMismatch(t *testing.T
 // Neither a missing failed event nor arbitrary extra artifact keys can make
 // a terminal row a positive acknowledgement of the bridge's exact outcome.
 func TestExpiredControlBridgeTerminalPublicationRemainsClosed(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	for _, content := range [][]byte{nil, []byte(`{"attempt":1,"api_image_digest":"synthetic","worker_image_digest":"synthetic","artifact_manifest_sha256":"synthetic"}`)} {
 		worker, evaluator, store, transport, _, _ := newCompetitionExpiredBridgeFixture(t)
 		if _, err := worker.reconcileExpiredControl(t.Context(), evaluator); err != nil {

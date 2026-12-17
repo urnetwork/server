@@ -176,9 +176,12 @@ func providerEgressVerdict(
 // placed with the server's GeoLite2 (connect/GEOMAP.md §11.3).
 //
 // The address itself is never stored -- only the location row it resolves
-// to, its country and whether it was placed to a city. No ip-intelligence
-// verdict is recorded either: hosting, proxy and mobile are not known and are
-// written false, and the columns go one release later.
+// to, its country and whether it was placed to a city, and beside its keyed
+// hash its ARIN class and its carrier (its GeoLite2 ASN and organization, and
+// the ARIN database's mobile mark), each from the server's own databases. The
+// prober's retired vendor verdicts are not recorded: the vendor-era hosting,
+// proxy and mobile columns are written false, and the asn and org columns
+// stay empty; the carrier is egress_asn, egress_asn_org and egress_mobile.
 //
 // A submission without exit_ip is the retired vendor-consensus shape. It is
 // refused rather than stored: the prober and the server deploy together, and a
@@ -235,13 +238,15 @@ func SubmitProviderEgressLocation(
 	})
 
 	// the keyed egress a unique-exit allocation compares
-	// (model/proxy_unique_exit_model.go), and the class the residential lock
-	// reads (model/proxy_exit_class_model.go): the address is classified,
-	// hashed and dropped here, as the location's is above.
+	// (model/proxy_unique_exit_model.go), the class the residential lock
+	// reads (model/proxy_exit_class_model.go), and the carrier the carrier
+	// filter reads (model/provider_carrier_model.go): the address is
+	// classified, hashed and dropped here, as the location's is above.
 	// ResolveProviderEgressExit already parsed it, so this parse cannot fail.
 	if addr, err := netip.ParseAddr(strings.TrimSpace(args.ExitIp)); err == nil {
 		egressClass, classDatabaseBuildEpoch := classifyProviderEgress(addr.Unmap())
-		model.SetProviderEgressKeyAndClass(ctx, args.ClientId, addr, egressClass, classDatabaseBuildEpoch, args.ObservedAt)
+		carrier := lookupProviderEgressCarrier(addr.Unmap())
+		model.SetProviderEgressKeyClassAndCarrier(ctx, args.ClientId, addr, egressClass, classDatabaseBuildEpoch, carrier, args.ObservedAt)
 	}
 
 	return &SubmitProviderEgressLocationResult{LocationId: exit.Location.LocationId}, nil
@@ -273,6 +278,36 @@ func Testing_SetProviderEgressClassifier(classify func(addr netip.Addr) (egressC
 	classifyProviderEgress = classify
 	return func() {
 		classifyProviderEgress = previous
+	}
+}
+
+// lookupProviderEgressCarrier is the carrier of a probed exit address: its
+// autonomous system and organization from the GeoLite2 ASN database, and
+// whether the latest ARIN database marks its route mobile
+// (server.ArinInfo.Mobile), the database classifyProviderEgress reads. A
+// process without the ASN database reads no system, and a failed ARIN lookup
+// reads not mobile: neither ever matches the carrier filter. Injectable for
+// tests.
+var lookupProviderEgressCarrier = func(addr netip.Addr) *model.ProviderEgressCarrier {
+	carrier := &model.ProviderEgressCarrier{}
+	if asn := server.GetIpAsn(addr); asn != nil {
+		carrier.Asn = asn.Number
+		carrier.AsnOrg = asn.Organization
+	}
+	server.HandleError(func() {
+		info, err := server.GetArinInfo(addr)
+		if err == nil && info != nil {
+			carrier.Mobile = info.Mobile
+		}
+	})
+	return carrier
+}
+
+func Testing_SetProviderEgressCarrierLookup(lookup func(addr netip.Addr) *model.ProviderEgressCarrier) func() {
+	previous := lookupProviderEgressCarrier
+	lookupProviderEgressCarrier = lookup
+	return func() {
+		lookupProviderEgressCarrier = previous
 	}
 }
 

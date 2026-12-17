@@ -108,6 +108,7 @@ func checkUrlProbe(ctx context.Context, client *http.Client, opts Options) (*Res
 				BodyFirstByteWaitMillis: float64(check.BodyFirstByteWait) / float64(time.Millisecond),
 				H3:                      urlProbeH3EvidenceOf(check.H3),
 				Ipv6:                    urlProbeIpv6EvidenceOf(check.Ipv6),
+				Dns:                     urlProbeDnsEvidenceOf(check.Dns),
 			}
 			if opts.ProviderIpFamily.Ipv6() {
 				result.UrlProbeEvidence.IpFamily = opts.ProviderIpFamily.Normalize()

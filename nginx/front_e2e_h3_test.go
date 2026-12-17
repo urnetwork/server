@@ -29,8 +29,9 @@ type e2eH3ApiServer struct {
 }
 
 // Serves the front's api handler for eth1 over h3. The server and its
-// socket close when the test ends.
-func newE2eH3ApiServer(t *testing.T, e2e *e2eFront) *e2eH3ApiServer {
+// socket close when the test ends. edit, when set, changes the server before it
+// serves.
+func newE2eH3ApiServer(t *testing.T, e2e *e2eFront, edit func(h3Server *http3.Server)) *e2eH3ApiServer {
 	t.Helper()
 	// quic-go warns once per process when it can't raise the socket buffers
 	t.Setenv("QUIC_GO_DISABLE_RECEIVE_BUFFER_WARNING", "true")
@@ -49,6 +50,9 @@ func newE2eH3ApiServer(t *testing.T, e2e *e2eFront) *e2eH3ApiServer {
 	servedLog := newE2eServedLog()
 	h3Server := &http3.Server{
 		Handler: newE2eServedHandler(e2e.front.H3ApiHandler("eth1"), servedLog),
+	}
+	if edit != nil {
+		edit(h3Server)
 	}
 	go h3Server.ServeListener(listener)
 	t.Cleanup(func() {
@@ -88,7 +92,13 @@ func (self *e2eH3ApiServer) openRequestStream(t *testing.T, e2e *e2eFront) *http
 // The server, its socket and the client close when the test ends.
 func newE2eH3ApiClient(t *testing.T, e2e *e2eFront) *http.Client {
 	t.Helper()
-	h3ApiServer := newE2eH3ApiServer(t, e2e)
+	return newE2eH3ApiClientWithServer(t, e2e, nil)
+}
+
+// As newE2eH3ApiClient, with the server edited before it serves.
+func newE2eH3ApiClientWithServer(t *testing.T, e2e *e2eFront, edit func(h3Server *http3.Server)) *http.Client {
+	t.Helper()
+	h3ApiServer := newE2eH3ApiServer(t, e2e, edit)
 	h3Transport := &http3.Transport{
 		TLSClientConfig: e2e.clientTlsConfig("api.service.example", nil),
 		Dial: func(ctx context.Context, _ string, tlsConfig *tls.Config, quicConfig *quic.Config) (*quic.Conn, error) {

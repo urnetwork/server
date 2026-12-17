@@ -754,7 +754,12 @@ func snHeadRankingSafe(ctx context.Context) (ranking *snHeadRanking) {
 
 func snComputeHeadRanking(ctx context.Context) *snHeadRanking {
 	clientIds := model.GetVerifyEligibleClientIds(ctx)
-	hashesByClient := model.GetVerifyLiveEgressHashes(ctx, clientIds)
+	// every client's hash under one key: the egress index attribution reads
+	var settings *model.VerifySettings
+	if StEnabled() {
+		settings = VerifySettings()
+	}
+	hashesByClient := model.GetVerifyLiveEgressHashes(ctx, clientIds, settings)
 	networkByClient := model.GetNetworkIdsForClientIds(ctx, clientIds)
 	return snScoreHeadRanking(hashesByClient, networkByClient)
 }

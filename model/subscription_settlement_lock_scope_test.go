@@ -15,12 +15,25 @@ import (
 // A second PostgreSQL transaction must still acquire the shared grant at each
 // read; the outcome/debit owner retains its contract lock throughout. The
 // owner admits transaction ownership (ddad361c), so this is a statement hook
-// rather than a wrapper around its transaction.
-func settlementParticipantLockScopeHook(observe func()) *legacyStatementHook {
+// rather than a wrapper around its transaction. A batch is observed before it
+// is sent, once for each participant read in it; the outcome claim that
+// follows the batch is observed too, so the batch's other statements are
+// covered as well.
+func settlementParticipantLockScopeHook(observe func(participantRead bool)) *legacyStatementHook {
 	return &legacyStatementHook{
 		before: func(_ context.Context, sql string, queued []string) {
-			if queued == nil && strings.Contains(sql, "FROM contract_extender") {
-				observe()
+			if queued == nil {
+				if strings.Contains(sql, "FROM contract_extender") {
+					observe(true)
+				} else if strings.Contains(sql, "UPDATE transfer_contract") && strings.Contains(sql, "outcome = $2") {
+					observe(false)
+				}
+				return
+			}
+			for _, query := range queued {
+				if strings.Contains(query, "FROM contract_extender") {
+					observe(true)
+				}
 			}
 		},
 	}
@@ -39,9 +52,12 @@ func TestSettlementParticipantReadsDoNotHoldSharedGrant(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET usage_origin_is_source=true WHERE contract_id=$1`, escrow.ContractId))
 				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO contract_close(contract_id,party,used_transfer_byte_count,close_time,checkpoint) VALUES($1,'source',11,$2,false),($1,'destination',11,$2,false)`, escrow.ContractId, server.NowUtc()))
 			})
-			probes, blocked := 0, 0
-			probe := func() {
+			probes, reads, blocked := 0, 0, 0
+			probe := func(participantRead bool) {
 				probes++
+				if participantRead {
+					reads++
+				}
 				conn := acquireContractLifecycleTestConnection(t, ctx)
 				defer conn.Release()
 				tx, err := conn.Begin(ctx)
@@ -84,8 +100,8 @@ func TestSettlementParticipantReadsDoNotHoldSharedGrant(t *testing.T) {
 			if err != nil || usage.ByteCount != 11 || remaining != 989 {
 				t.Fatalf("financial owner changed: remaining=%d usageError=%v", remaining, err)
 			}
-			if probes < 2 {
-				t.Fatal("billing and usage participant reads not exercised")
+			if reads < 2 || probes <= reads {
+				t.Fatal("billing and usage participant reads or the outcome claim not exercised")
 			}
 			if blocked != 0 {
 				t.Errorf("participant lookups held shared grant: blocked=%d/%d", blocked, probes)

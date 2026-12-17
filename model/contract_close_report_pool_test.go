@@ -110,7 +110,7 @@ func (self *closeReportCommittedPoolHold) ProcessPipelineHook(next redis.Process
 func (self *closeReportCommittedPoolHold) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		args := command.Args()
-		if command.Name() == "eval" && len(args) > 9 && args[1] == contractHoleEventScript && args[8] == "remove" && args[9] == self.contractId.String() && self.armed.CompareAndSwap(true, false) {
+		if contractHoleEventCommand(command) && len(args) > 9 && args[8] == "remove" && args[9] == self.contractId.String() && self.armed.CompareAndSwap(true, false) {
 			self.started.Store(true)
 			ready := make(chan error, 1)
 			go func() {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/stats"
 )
 
@@ -14,16 +15,19 @@ import (
 // before any lifecycle write. Concurrent workers with the same configuration
 // therefore write the same full desired set, even if their bucket reads overlap.
 // Retention remains best-effort and local reapers retain the caller's lifetime
-// context.
+// context. MinIO applies these rules only from its data scanner; the feedback
+// logs' and crash reports' expiry is also enforced by the upload reaper
+// (blob_reaper.go), which does not depend on it.
 func ApplyBlobRetention(ctx context.Context) {
 	streamStore, _ := server.LoadBlobStore()
 	feedbackStore, _ := LoadFeedbackLogStore()
-	applyBlobRetention(ctx, streamStore, feedbackStore)
+	crashReportStore, _ := model.LoadCrashReportStore()
+	applyBlobRetention(ctx, streamStore, feedbackStore, crashReportStore)
 }
 
 // Distinct targets proceed independently and every operation joins before
 // return. This coordinates these code-owned rules, not external bucket writers.
-func applyBlobRetention(ctx context.Context, streamStore, feedbackStore server.BlobStore) {
+func applyBlobRetention(ctx context.Context, streamStore, feedbackStore, crashReportStore server.BlobStore) {
 	var streamRules, feedbackRules []server.BlobLifecycleRule
 	if streamStore != nil {
 		env, _ := server.Env()
@@ -35,9 +39,20 @@ func applyBlobRetention(ctx context.Context, streamStore, feedbackStore server.B
 		streamRules = append(streamRules, extenderSeedHistoryLifecycleRules(streamStore)...)
 		// and the settlement v2 usage checkpoints (st_ledger_v2_epoch_read.go)
 		streamRules = append(streamRules, stLedgerV2UsageCheckpointLifecycleRules(streamStore)...)
+		// and the validators' attempt objects (st_attempt_object_retention.go)
+		streamRules = append(streamRules, stAttemptObjectLifecycleRules(streamStore)...)
 	}
 	if feedbackStore != nil {
 		feedbackRules = feedbackLogLifecycleRules(feedbackStore)
+	}
+	// the crash reports are in the feedback log bucket (model
+	// LoadCrashReportStore), under a prefix of their own
+	if crashReportStore != nil {
+		crashReportRules := model.CrashReportLifecycleRules(crashReportStore, model.DefaultCrashReportSettings())
+		if feedbackStore == nil {
+			feedbackStore = crashReportStore
+		}
+		feedbackRules = append(feedbackRules, crashReportRules...)
 	}
 	if server.BlobStoresShareLifecycle(streamStore, feedbackStore) {
 		streamRules = append(streamRules, feedbackRules...)

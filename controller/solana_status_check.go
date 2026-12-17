@@ -183,7 +183,7 @@ func solanaCheckReferenceNow(clientSession *session.ClientSession, settings *sol
 				continue
 			}
 			if creditedNow {
-				solanaChainOnboarding(clientSession, decision.intent)
+				solanaChainOnboarding(nil, clientSession, decision.intent)
 				glog.Infof("[sub]status check: credited solana reference %s from the chain before its webhook\n", reference)
 				credited = true
 			}

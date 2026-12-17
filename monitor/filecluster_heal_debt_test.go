@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.1's heal debt from the fork's series as a scrape labels them: a set's debt is known only when
+// SIGNALS.md §30.1's heal debt from the fork's series as a scrape labels them: a set's debt is known only when
 // every host its cluster's admin info lists shows its queue and the full heal reads, the state probe reads it in
 // one query, and the queues' sums are published as §19.6 names them.
 

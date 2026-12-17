@@ -166,7 +166,8 @@ func httpDrainCutLogSample(line string) string {
 var (
 	signalSendLegacyRe = regexp.MustCompile(
 		`\[transport_p2p_webrtc\.go:[0-9]+\]\[signal\]send failed ->` +
-			`[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}[[:space:]]*$`,
+			// the peer's id, as its token, or as the marker without a key
+			`(?:[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}|` + logIdTokenPattern + `|` + logIdMarkerPattern + `)[[:space:]]*$`,
 	)
 	signalSendStructuredRe = regexp.MustCompile(
 		`\[transport_p2p_webrtc\.go:[0-9]+\](\[signal\]send failed mode=(sender|receive-reply) ` +
@@ -999,7 +1000,8 @@ var logClasses = []logClass{
 	},
 	{name: "window-evaluation-unwritten-expiry", re: regexp.MustCompile(
 		`\[ip_remote_multi_client\.go:[0-9]+\]\[multi\]evaluation ping error ` +
-			`\[[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}\] = ` +
+			// the client's id, as its token, or as the marker without a key
+			`\[(?:[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}|` + logIdTokenPattern + `|` + logIdMarkerPattern + `)\] = ` +
 			`queued Pack expired before serialization: send Pack was not admitted(?: \([1-9][0-9]{0,18} suppressed\))?[[:space:]]*$`,
 	),
 		sample: func(string) string {
@@ -1104,7 +1106,7 @@ var egressHealthResultRecordRe = regexp.MustCompile(
 		`(?: table=[1-9][0-9]*)?(?: retried=[1-9][0-9]*)?(?: not_measured=[1-9][0-9]*)?` +
 		`(?: short=(?:dns|connectivity|cdn|site)(?:,(?:dns|connectivity|cdn|site))*)?` +
 		`(?: canary=(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*))?(?: exit=unobserved)?(?: tls_authentication_failure=true)?` +
-		`(?: failure_stages=(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*(?:,(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|run_ended|unknown):[1-9][0-9]*)*)?` +
+		`(?: failure_stages=(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|local_stall|run_ended|unknown):[1-9][0-9]*(?:,(?:dial_dns|dial_tcp|dial_dns_or_socket|tls|policy|request_build|request_dns_timeout|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_canceled|request_eof|request_unknown|response_body|response_judgment|h3|ipv6|tunnel_unavailable|local_control_registration|local_contract_acquisition|local_transport_admission|local_stall|run_ended|unknown):[1-9][0-9]*)*)?` +
 		`(?: h3=(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
 		`(?: ipv6=(?:ok|skipped|not_measured|no_url|dial_tcp|tls|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|skipped|not_measured|no_url|dial_tcp|tls|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
 		`(?: ipv6_h3=(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*(?:,(?:ok|silent|skipped|not_measured|country_disabled|tls|quic|redirect_policy|redirect_limit|redirect_location|request_dial_timeout|request_tls_timeout|request_connect_timeout|request_write_timeout|request_response_timeout|request_timeout|request_eof|request_unknown|response_encoding|response_body|response_content|response_performance|unknown):[1-9][0-9]*)*)?` +
@@ -1177,7 +1179,8 @@ func isEgressHealthResultRecord(line string) bool {
 // The payer-close result is a counter record, not an error merely because
 // its complete schema includes failed=0. Unknown fields and error records
 // stay eligible; a zero failure counter does not establish business success.
-var payerDueCloseZeroFailureSummaryRe = regexp.MustCompile(`^(?:\[I\]\[([^\]\r\n]+)\]\[subscription_payer_due_close\.go:[1-9][0-9]*\] ?)?\[payer-due-close\][0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} due=(0|[1-9][0-9]*) closed=(0|[1-9][0-9]*) already_closed=(0|[1-9][0-9]*) busy=(0|[1-9][0-9]*) failed=0 more=(true|false)$`)
+// The run's id is logged as its token, or without a key a marker.
+var payerDueCloseZeroFailureSummaryRe = regexp.MustCompile(`^(?:\[I\]\[([^\]\r\n]+)\]\[subscription_payer_due_close\.go:[1-9][0-9]*\] ?)?\[payer-due-close\](?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|` + logIdTokenPattern + `|` + logIdMarkerPattern + `) due=(0|[1-9][0-9]*) closed=(0|[1-9][0-9]*) already_closed=(0|[1-9][0-9]*) busy=(0|[1-9][0-9]*) failed=0 more=(true|false)$`)
 
 func isPayerDueCloseZeroFailureSummary(line string) bool {
 	if bounds := warpLogIdentityRe.FindStringIndex(line); len(bounds) == 2 && bounds[0] == 0 {
@@ -1201,8 +1204,9 @@ func isPayerDueCloseZeroFailureSummary(line string) bool {
 }
 
 // novelNormalizeRes strip identifiers so distinct occurrences of one shape
-// group together: hex ids, uuids, ips, ports, numbers.
-var logIDRe = regexp.MustCompile(`[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}`)
+// group together: hex ids, uuids and the tokens a service logs for them, ips,
+// ports, numbers.
+var logIDRe = regexp.MustCompile(`[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}|` + logIdTokenPattern + `\b`)
 
 var (
 	novelWarpCorrelationRe = regexp.MustCompile(`\[cid:[^\]]+\]`)
@@ -1496,7 +1500,7 @@ const (
 
 var extenderProbeRefusalRecordRe = regexp.MustCompile(
 	`^\[[A-Za-z0-9._-]+\]\[taskworker\]\[g[0-9]+\]\[cid:[0-9a-f]{12}\]\[I\]` + logTimestampRe.String() +
-		`\[extender_probe_diagnostics\.go:[1-9][0-9]{0,5}\]\[extenderprobe\]diagnostic extender=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}` +
+		`\[extender_probe_diagnostics\.go:[1-9][0-9]{0,5}\]\[extenderprobe\]diagnostic extender=(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|` + logIdTokenPattern + `|` + logIdMarkerPattern + `)` +
 		` ipv=([46]) class=(` + extenderProbeLogClass + `) detail=("(?:[^"\\\x00-\x1f]|\\[^\r\n])*") server_name=` + extenderProbeLogLabel + `(?:\.` + extenderProbeLogLabel + `)*\.?` +
 		` (?:elapsed=\? connect=\? server_bytes=\?|elapsed=` + extenderProbeLogDuration + ` connect=(?:none|` + extenderProbeLogDuration + `) server_bytes=` + extenderProbeLogNumber + `)` +
 		` (?:since_activation=\? since_uptime_ok=\? failures_before=\?|since_activation=-?` + extenderProbeLogDuration + ` since_uptime_ok=(?:never|-?` + extenderProbeLogDuration + `) failures_before=` + extenderProbeLogNumber + `)$`,

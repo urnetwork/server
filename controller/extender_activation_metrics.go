@@ -48,7 +48,9 @@ const (
 	// only where the tcp path failed or was not offered. An activation that
 	// offered both required paths and failed both ends here, the last of its
 	// required steps; the step histogram has both. So does one whose webrtc
-	// test the operator's cap refused untried (cap).
+	// test the operator's cap refused untried (cap), and one whose passed
+	// webrtc test the cap refused to store, its room taken by others while it
+	// probed (cap).
 	extenderActivationStageWebRtc = "webrtc"
 	// the required test passed, and the activation was stored, or storing or
 	// signing it failed
@@ -73,10 +75,11 @@ const (
 	extenderActivationOutcomeCanceled = extenderProbeStepOutcomeCanceled
 	// the forward arrived on the other family (A7)
 	extenderActivationOutcomeOtherFamily = extenderProbeRefusalOtherFamily
-	// the webrtc stage: the webrtc test was not tried, since the operator had
-	// as many addresses on webrtc without tcp as it takes for now
-	// (ExtenderActivateSettings.MaxWebRtcOnlyAddresses, connect/EXTENDER.md
-	// S8). A cap that could not be read is counted as error.
+	// the webrtc stage: the webrtc test was not tried, or its pass was not
+	// stored, since the operator had as many addresses on webrtc without tcp
+	// as it takes for now (ExtenderActivateSettings.MaxWebRtcOnlyAddresses,
+	// connect/EXTENDER.md S8). A cap that could not be read is counted as
+	// error.
 	extenderActivationOutcomeCap = "cap"
 	// the busy stage: the process's concurrent probes were all taken, or a
 	// budget's lock was held by other spends past its bound
@@ -177,7 +180,7 @@ func newExtenderActivationMetrics(registerer prometheus.Registerer) *extenderAct
 				"Stages: request, refused before any budget was spent; config, the operator's extender configuration is unusable; owner, the key is registered to another network; " +
 				"busy, the api was too busy to take it before any budget was spent (probes, it was probing as many activations as it takes at once; budget_lock, other spends held a budget past the lock bound); " +
 				"budget, an activation budget refused it, the outcome naming which (client, address, proven_address -- a key's own at the address it was proved at -- account, or unproven_account -- the account's, for an account none of whose hosts has passed on the family in 7 days, answered with a wait that grows to 6 hours), or error when the budget check failed rather than refused; " +
-				"tcp and forward, the required test over public tcp, and webrtc, the required test over the peer-to-peer webrtc carrier, run only where the tcp path failed or was not offered, each of which fails on its own (error), runs out of its probe budget (timeout), forwards on the other family (other_family), or is cut off when the activation's caller leaves (canceled, at the step the caller left at, with no webrtc test run in place of a tcp path the caller left); an activation that failed both required paths ends at webrtc, as does one whose webrtc test the operator's cap on extenders without tcp refused untried (cap); " +
+				"tcp and forward, the required test over public tcp, and webrtc, the required test over the peer-to-peer webrtc carrier, run only where the tcp path failed or was not offered, each of which fails on its own (error), runs out of its probe budget (timeout), forwards on the other family (other_family), or is cut off when the activation's caller leaves (canceled, at the step the caller left at, with no webrtc test run in place of a tcp path the caller left); an activation that failed both required paths ends at webrtc, as does one whose webrtc test the operator's cap on extenders without tcp refused untried, or refused to store once others took its room while it probed (cap); " +
 				"store, activated, or storing the passed activation failed.",
 		}, []string{"stage", "outcome", "family"}),
 		stepSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{

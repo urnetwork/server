@@ -36,7 +36,9 @@ const deviceRpcPath = "/device-rpc"
 // Auth is the signed proxy id in native Authorization or the browser `proxy`
 // query parameter (a browser WebSocket cannot set request headers). The signed
 // proxy id is an HMAC bearer token — the same credential the wg and https data
-// planes authenticate with (see model.SignProxyId) — so no JWT is needed.
+// planes authenticate with (see model.SignProxyId) — so no JWT is needed. A
+// signed proxy id whose proxy is gone for good is refused with 401 and the code
+// proxy_gone (proxy_gone.go); any other open failure is 503.
 type deviceRpcHandler struct {
 	proxyDeviceManager *ProxyDeviceManager
 	settings           *ProxySettings
@@ -312,6 +314,16 @@ func (self *deviceRpcHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	pd, err := self.proxyDeviceManager.openProxyDeviceFor(proxyDeviceCaller{path: proxyDevicePathRpc}, proxyId)
 	if err != nil {
+		// a proxy gone for good is refused, not reported unavailable: the
+		// same signed proxy id gets the same answer (proxy_gone.go)
+		if proxyDeviceGone(err) {
+			if custom {
+				connect.RecordH1PlusSelection(self.settings.DeviceRpcH1PlusStats, time.Since(upgradeStart), &connect.HTTPUpgradeError{StatusCode: http.StatusUnauthorized, Reason: "authorization", Terminal: true})
+			}
+			glog.Infof("[drpc][%s]proxy gone = %s\n", proxyId, err)
+			writeProxyGone(w)
+			return
+		}
 		glog.Infof("[drpc][%s]open device err = %s\n", proxyId, err)
 		http.Error(w, "device unavailable", http.StatusServiceUnavailable)
 		return

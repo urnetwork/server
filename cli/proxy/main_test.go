@@ -66,7 +66,7 @@ func TestResizeProxyMessagePoolsCapsAllClassesAtEightGiB(t *testing.T) {
 func TestProxyMainReadsHostedContractConcurrencyFromConfig(t *testing.T) {
 	popConfig := server.Config.PushSimpleResource("proxy.yml", []byte("hosted_contract_concurrency: 384\n"))
 	defer popConfig()
-	if bound := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil).HostedContractConcurrency; bound != 384 {
+	if bound := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil, nil).HostedContractConcurrency; bound != 384 {
 		t.Fatalf("the proxy builds a contract creation bound of %d, want the configured 384", bound)
 	}
 }
@@ -74,21 +74,26 @@ func TestProxyMainReadsHostedContractConcurrencyFromConfig(t *testing.T) {
 func TestProxyMainHoldsIdentityRestoreForDeploymentHandoff(t *testing.T) {
 	settings := proxy.DefaultProxySettings()
 	settings.EnableWgHandoff = true
-	if !newProxyDeviceManagerSettings(settings, nil).HoldWindowIdentityRestore {
+	if !newProxyDeviceManagerSettings(settings, nil, nil).HoldWindowIdentityRestore {
 		t.Fatal("wg handoff did not hold replacement window identity restoration")
 	}
 
 	settings.EnableWgHandoff = false
-	if newProxyDeviceManagerSettings(settings, nil).HoldWindowIdentityRestore {
+	if newProxyDeviceManagerSettings(settings, nil, nil).HoldWindowIdentityRestore {
 		t.Fatal("disabled wg handoff left window identity restoration held forever")
 	}
 }
 
 // The process closes the devices of a client removed through the api instead
-// of leaving them to their idle timeout (CLIENTCLOSE.md section 5).
+// of leaving them to their idle timeout (CLIENTCLOSE.md section 5), and reads
+// the removal notices for it.
 func TestProxyMainClosesRemovedClientDevices(t *testing.T) {
-	if newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil).ClientRemoved == nil {
+	clientRemoved := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), nil, nil).ClientRemoved
+	if clientRemoved == nil {
 		t.Fatal("the proxy leaves a removed client's devices to their idle timeout")
+	}
+	if clientRemoved.Notices == nil {
+		t.Fatal("the proxy does not read the removal notices")
 	}
 }
 
@@ -102,13 +107,36 @@ func (self *testProxyMainPlacement) PlatformPlacementTargets(host string) []neti
 func (self *testProxyMainPlacement) PlatformPlacementFailed(host string, targetIps []netip.Addr) {
 }
 
+func (self *testProxyMainPlacement) PreferredDialAddrs(host string) []netip.Addr {
+	return nil
+}
+
+func (self *testProxyMainPlacement) PreferredDialEnded(host string, addr netip.Addr, err error) {
+}
+
+// The process prefers the host it runs on, by its code defaults.
+func TestProxyMainPrefersItsOwnHost(t *testing.T) {
+	placementSettings := newProxyEdgePlacementSettings("test-edge-1")
+	if placementSettings.LocalHost != "test-edge-1" || !placementSettings.EnablePlacement || !placementSettings.EnableLocalPlacement {
+		t.Fatalf("placement settings = %+v, want the process's host preferred", placementSettings)
+	}
+	if placementSettings.LocalFailHold <= 0 || placementSettings.LocalFailHoldMax < placementSettings.LocalFailHold {
+		t.Fatalf("placement settings = %+v, want a bounded hold after a failed local dial", placementSettings)
+	}
+}
+
 // The production entry point places every hosted window from the platform's
-// load model (connect/MOVE.md §13): main builds one placement for the process
-// and the device manager hands it to every device.
+// load model (connect/MOVE.md §13): main builds one placement for the process,
+// preferring its own host, and the device manager hands it to every device and
+// to the devices' dials of the api.
 func TestProxyMainPlacesHostedWindows(t *testing.T) {
 	placement := &testProxyMainPlacement{}
-	if got := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), placement).PlatformPlacement; got != connect.PlatformPlacement(placement) {
+	managerSettings := newProxyDeviceManagerSettings(proxy.DefaultProxySettings(), placement, placement)
+	if got := managerSettings.PlatformPlacement; got != connect.PlatformPlacement(placement) {
 		t.Fatalf("manager placement = %v, want the process placement", got)
+	}
+	if got := managerSettings.DialPreference; got != connect.DialPreference(placement) {
+		t.Fatalf("manager dial preference = %v, want the process placement", got)
 	}
 	source, err := os.ReadFile("main.go")
 	if err != nil {
@@ -119,9 +147,9 @@ func TestProxyMainPlacesHostedWindows(t *testing.T) {
 		t.Fatal("main function not found")
 	}
 	mainSource := string(source[mainStart:])
-	if !strings.Contains(mainSource, "edgeplacement.NewEdgePlacement(ctx, edgeplacement.DefaultEdgePlacementSettings())") ||
-		!strings.Contains(mainSource, "newProxyDeviceManagerSettings(settings, edgePlacement)") {
-		t.Fatal("production main does not place the hosted windows")
+	if !strings.Contains(mainSource, "edgeplacement.NewEdgePlacement(ctx, newProxyEdgePlacementSettings(server.RequireHost()))") ||
+		!strings.Contains(mainSource, "newProxyDeviceManagerSettings(settings, edgePlacement, edgePlacement)") {
+		t.Fatal("production main does not place the hosted windows on its own host first")
 	}
 }
 
