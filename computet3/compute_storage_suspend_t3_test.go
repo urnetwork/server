@@ -131,9 +131,9 @@ func TestComputeStorageSuspendWarnsAtEachLead(t *testing.T) {
 			at   time.Time
 			days int
 		}{
-			{day.Add(-14 * 24 * time.Hour), 14},
-			{day.Add(-7*24*time.Hour + time.Hour), 7},
-			{day.Add(-24 * time.Hour), 1},
+			{at: day.Add(-14 * 24 * time.Hour), days: 14},
+			{at: day.Add(-7*24*time.Hour + time.Hour), days: 7},
+			{at: day.Add(-24 * time.Hour), days: 1},
 		} {
 			dana.clock.AdvanceTo(lead.at)
 			if result := dana.warnRun(); result.WarnedCount != 1 {
