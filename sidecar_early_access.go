@@ -110,8 +110,7 @@ func (self *SidecarConfig) withAdmissions(members map[Id]bool) *SidecarConfig {
 		return self
 	}
 	config := *self
-	config.previewNetworkIds = maps.Clone(self.previewNetworkIds)
-	maps.Copy(config.previewNetworkIds, members)
+	config.admittedNetworkIds = members
 	adapt := func(gate *SidecarServiceGate) *SidecarServiceGate {
 		if !gate.Enabled() {
 			return gate

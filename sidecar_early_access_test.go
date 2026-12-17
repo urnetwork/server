@@ -45,6 +45,9 @@ func TestEarlyAccessRefreshesOneSetForAllGates(t *testing.T) {
 	for range 100 {
 		cfg := reader.get(file, true)
 		gate := cfg.Service(SidecarGateEvs)
+		if cfg.previewNetworkIds[member] {
+			t.Fatal("the membership set was copied into the file list")
+		}
 		if !cfg.PreviewNetwork(member) || cfg.PreviewNetwork(other) || !gate.Admits(member) || gate.Admits(other) || gate.Writes() || !cfg.Format2().Admits(member) ||
 			!slices.Contains(gate.NetworkIds(), member) || cfg.Service(SidecarGateGkm).Admits(member) || !cfg.Service(SidecarGateSockets).Admits(other) {
 			t.Fatal("member listing bypassed a gate or failed to reach one")

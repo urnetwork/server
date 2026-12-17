@@ -208,6 +208,8 @@ type SidecarConfig struct {
 
 	// the networks that may hold strict_exp clients before stage 2 (D-TRUST-3)
 	previewNetworkIds map[Id]bool
+	// Share the immutable member set with the service gates.
+	admittedNetworkIds map[Id]bool
 
 	// §19.11's service gates by name, a service the file holds none for absent
 	serviceGates map[string]*SidecarServiceGate
@@ -237,9 +239,9 @@ type SidecarConfig struct {
 	downgradeGraceMode SidecarDowngradeGraceMode
 }
 
-// Whether the network is listed in preview_networks.
+// Whether the network is listed for preview or admitted to the beta.
 func (self *SidecarConfig) PreviewNetwork(networkId Id) bool {
-	return self.previewNetworkIds[networkId]
+	return self.previewNetworkIds[networkId] || self.admittedNetworkIds[networkId]
 }
 
 // Whether this is the zero value of a failed read with no good read before it
