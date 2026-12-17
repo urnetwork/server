@@ -64,7 +64,7 @@ func TestSweepPaymentReadersPlanOnThePaidIndex(t *testing.T) {
 
 		conn := acquireContractLifecycleTestConnection(t, ctx)
 		defer conn.Release()
-		// Main's planner costs (by-us-fmt-5-edge-2 postgresql.conf)
+		// Main's planner costs (its postgresql.conf)
 		server.RaisePgResult(conn.Exec(ctx, `SET random_page_cost = 1.1`))
 		server.RaisePgResult(conn.Exec(ctx, `SET effective_cache_size = '768GB'`))
 
