@@ -45,7 +45,6 @@ require (
 	github.com/oschwald/maxminddb-golang/v2 v2.9.1
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/logging v0.2.4
-	github.com/pion/transport/v4 v4.1.3
 	github.com/pion/transport/v5 v5.1.6
 	github.com/pion/webrtc/v4 v4.2.29
 	github.com/pquerna/cachecontrol v0.2.0
