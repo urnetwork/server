@@ -51,6 +51,10 @@ import (
 
 // The permission each Network and AppAdmin route asks, by "METHOD pattern".
 var routePermissionByRoute = map[string]model.RolePermission{
+	// The owner changes beta access for the entire network.
+	"POST /early-access/request": model.RolePermissionOwner,
+	"POST /early-access/leave":   model.RolePermissionOwner,
+
 	// the caller's own account, every person's in a team as in a personal
 	// network (QD-1716): its sign-ins, seed phrases and codes
 	"POST /auth/add-auth":              model.RolePermissionAccount,

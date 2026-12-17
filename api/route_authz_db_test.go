@@ -153,6 +153,7 @@ func (self *routeAccessDbFixture) mintClient(t testing.TB, authorization string,
 // The tables an admin route writes, by network and by user.
 var routeAccessNetworkTables = []string{
 	"network",
+	"network_early_access",
 	"embed_request",
 	"embed_terms_acceptance",
 	"embed_request_history",
@@ -303,6 +304,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/client-data-cap":           {path: "/network/client-data-cap", body: map[string]any{"client_id": victimClientId, "monthly_byte_limit": 0}},
 		"GET /network/client-data-caps":           {path: "/network/client-data-caps?limit=100"},
 		"GET /network/embed":                      {path: "/network/embed"},
+		"POST /early-access/request":              {path: "/early-access/request", body: map[string]any{"program": "sidecar"}},
+		"POST /early-access/leave":                {path: "/early-access/leave", body: map[string]any{"program": "sidecar"}},
 		"POST /network/embed/request":             {path: "/network/embed/request", body: map[string]any{"app_name": "attacker", "website": "attacker.example", "use_case": "attacker", "expected_monthly_users": 1, "expected_monthly_bytes": 0}},
 		"POST /network/embed/accept":              {path: "/network/embed/accept", body: map[string]any{"terms_version": "v1"}},
 		"POST /network/client-acl-group":          {path: "/network/client-acl-group", body: map[string]any{"client_id": victimClientId, "acl_group": "default"}},

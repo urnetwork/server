@@ -105,7 +105,8 @@ func TestEventSchemaLists(t *testing.T) {
 	// welcome offer decision (offer.screen.eligible), the paywall impression
 	// (paywall.shown), the 3 product-updates prompt events, and the 2 data
 	// and plan alerts and 2 out-of-data upsell events
-	connect.AssertEqual(t, 34, len(clientNames))
+	// and four early access events
+	connect.AssertEqual(t, 38, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)

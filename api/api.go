@@ -312,6 +312,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// while pending), then accept the offered terms once approved, which
 		// starts the pack. The network's sign-in token only
 		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
+		// Both spend the signed-in network's action budget.
+		router.NewRoute("POST", "/early-access/request", handlers.EarlyAccessRequest),
+		router.NewRoute("POST", "/early-access/leave", handlers.EarlyAccessLeave),
+
 		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
 		// the public Services contact form (EMBED1.md)
