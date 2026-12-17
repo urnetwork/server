@@ -914,6 +914,30 @@ tables:
       settle_time: compute-1
       state: compute-1
       unit_id: compute-1
+  # The directly paid provider account and the per-call holds it serves (QD-1797).
+  compute_direct_usd_account:
+    group: MG-C2
+    columns:
+      account_id: compute-7
+      balance_nano_usd: compute-7
+      balance_read_time: compute-7
+      held_nano_usd: compute-7
+      pause_payment_id: compute-7
+      pause_time: compute-7
+      provider: compute-7
+      unreflected_nano_usd: compute-7
+  compute_direct_usd_request:
+    group: MG-C2
+    columns:
+      account_id: compute-1
+      held_nano_usd: compute-1
+      hold_time: compute-1
+      provider: compute-1
+      reflected_time: compute-1
+      request_id: compute-1
+      served_nano_usd: compute-1
+      settle_time: compute-1
+      state: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11

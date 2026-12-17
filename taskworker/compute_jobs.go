@@ -99,6 +99,7 @@ var registerComputeJobsOnce sync.Once
 func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) {
 	runtime := newComputeJobRuntime(nil)
 	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
+	installComputeDirectTopUpRun(deps)
 	if store, ok := server.LoadBlobStore(); ok && store != nil {
 		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
 	}

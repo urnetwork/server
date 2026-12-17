@@ -124,6 +124,8 @@ type HostDeps struct {
 	// Where an admission's address is (§17.2). nil: the process's GeoLite2 City reader, which refuses every admission
 	// where this process has no database (hostRegionLookup).
 	RegionLookup computeservice.ComputeRegionLookup
+	// The separately approved direct provider account and stop reader. Nil keeps it disabled.
+	DirectUsd *computeservice.ComputeDirectUsdInstallation
 
 	// RunHost's alone, each nil taking the block's own:
 	//
@@ -228,6 +230,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		GroupLinked:     groupLinked,
 		SecretFile:      secretFile,
 		RegionLookup:    regionLookup,
+		DirectUsd:       deps.DirectUsd,
 		ServiceLog:      serviceLog,
 		Log:             hostLogger{},
 	})
