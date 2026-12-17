@@ -343,3 +343,24 @@ func (self *StReservedAttemptUpload) Close() {
 		}
 	})
 }
+
+// The window of the validator's production approval this lane's admission
+// loaded from the pinned validator config, for the api's gauges: past its last
+// native block the admission refuses every validator upload and the validator
+// stops steering. False on any chain but mainnet.
+func (self *StReservedAttemptUpload) ApprovalWindow() (validator.ValidatorUploadApprovalWindow, bool) {
+	if self == nil || self.admission == nil {
+		return validator.ValidatorUploadApprovalWindow{}, false
+	}
+	return self.admission.Deployment().ApprovalWindow()
+}
+
+// What the admission's refreshes last read of the native chain, for the api's
+// gauges: the finalized head and whether its runtime is one the admission
+// admits.
+func (self *StReservedAttemptUpload) NativeStatus() validator.ValidatorUploadNativeStatus {
+	if self == nil || self.admission == nil {
+		return validator.ValidatorUploadNativeStatus{}
+	}
+	return self.admission.NativeStatus()
+}

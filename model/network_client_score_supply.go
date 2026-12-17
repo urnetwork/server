@@ -1,7 +1,8 @@
 // The admitted provider supply each score export measures per country target
-// and request IP family (SIGNALS.md §2.9a), and how many of those providers
+// and request IP family (SIGNALS.md §2.9a), how many of those providers
 // the country floor admitted to Online below the URL bar
-// (network_client_score_country_floor.go). Admission is decided here, in the
+// (network_client_score_country_floor.go), and the size of the pool the export
+// published. Admission is decided here, in the
 // export UpdateClientScores runs on the taskworker. The export runs on
 // whichever taskworker claims it, so within an hour several processes each
 // hold a measurement; only the one holding the newest publishes it, by a
@@ -130,11 +131,21 @@ type clientScoreSupplyKey struct {
 	family  string
 }
 
+// The pool of one export, each provider once whatever targets it sits in.
+type clientScorePool struct {
+	// in the online bucket, the country floor's admissions included
+	onlineCount int
+	// connected and valid, left out of every bucket for a reliability floor
+	reliabilityFailedCount int
+}
+
 // One export's measurement.
 type clientScoreSupply struct {
 	measuredAt time.Time
 	countries  map[clientScoreSupplyKey]int
 	fleet      map[string]int
+	// nil for none
+	pool *clientScorePool
 	// The country floor's admissions to Online
 	// (network_client_score_country_floor.go), which countries and fleet
 	// count with the rest: by country and decision, a country without one
@@ -220,6 +231,13 @@ var (
 		"Admitted providers of all country targets by request IP family, from the same export",
 		[]string{"ip_family"}, nil,
 	)
+	// a fall of the online pool empties provider searches; the reliability
+	// floors are the one reason that can take most of it at once
+	clientScorePoolProvidersDesc = prometheus.NewDesc(
+		"urnetwork_client_score_pool_providers",
+		"Providers of the newest score export, each once, by state: online (in the online bucket provider searches draw from) and reliability_failed (connected and left out of every bucket for a reliability floor); published for an hour after that export by the taskworker holding it",
+		[]string{"state"}, nil,
+	)
 	clientScoreSupplyMeasuredDesc = prometheus.NewDesc(
 		"urnetwork_client_score_supply_measured_timestamp_seconds",
 		"Unix time of the score export that measured the admitted-provider supply",
@@ -293,6 +311,7 @@ func (self *clientScoreSupplyCollector) publish(ctx context.Context, supply *cli
 			measuredAt:        supply.measuredAt,
 			countries:         maps.Clone(supply.countries),
 			fleet:             maps.Clone(supply.fleet),
+			pool:              supply.pool,
 			countryFloor:      maps.Clone(supply.countryFloor),
 			countryFloorFleet: maps.Clone(supply.countryFloorFleet),
 		}
@@ -386,6 +405,7 @@ func (self *clientScoreSupplyCollector) claimLease(ctx context.Context, supply *
 func (self *clientScoreSupplyCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- clientScoreAdmittedProvidersDesc
 	ch <- clientScoreAdmittedProvidersFleetDesc
+	ch <- clientScorePoolProvidersDesc
 	ch <- clientScoreSupplyMeasuredDesc
 	ch <- clientScoreCountryFloorProvidersDesc
 	ch <- clientScoreCountryFloorProvidersFleetDesc
@@ -405,6 +425,10 @@ func (self *clientScoreSupplyCollector) Collect(ch chan<- prometheus.Metric) {
 		if clientScoreSupplyFamily(family) {
 			ch <- prometheus.MustNewConstMetric(clientScoreAdmittedProvidersFleetDesc, prometheus.GaugeValue, float64(count), family)
 		}
+	}
+	if supply.pool != nil {
+		ch <- prometheus.MustNewConstMetric(clientScorePoolProvidersDesc, prometheus.GaugeValue, float64(supply.pool.onlineCount), "online")
+		ch <- prometheus.MustNewConstMetric(clientScorePoolProvidersDesc, prometheus.GaugeValue, float64(supply.pool.reliabilityFailedCount), "reliability_failed")
 	}
 	for key, count := range supply.countryFloor {
 		if clientScoreSupplyCountry(key.country) && 0 < count {

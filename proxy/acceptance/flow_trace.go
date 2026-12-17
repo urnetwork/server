@@ -110,8 +110,15 @@ type flowTraceTransport struct {
 
 type flowTraceDnsContextKey struct{}
 
+// tunnelFlowProtocol is whether the protocol is a userspace tunnel whose DNS
+// and return packets pass the hosted device's tunnel path (WireGuard, OpenVPN),
+// unlike the HTTP CONNECT and SOCKS5 relays, which the device dials for.
+func tunnelFlowProtocol(protocol string) bool {
+	return protocol == "wireguard" || protocol == "openvpn"
+}
+
 func (t flowTraceTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if t.trace.dnsEnabled && t.protocol == "wireguard" {
+	if t.trace.dnsEnabled && tunnelFlowProtocol(t.protocol) {
 		request = request.WithContext(context.WithValue(request.Context(), flowTraceDnsContextKey{}, true))
 	}
 	return t.transport.RoundTrip(request)
@@ -136,7 +143,7 @@ func (t flowTraceTransport) failure(ctx context.Context, trace *httpsRequestTrac
 	if err != nil {
 		return fmt.Errorf("%w; flow_provenance={unavailable: %s}", requestErr, err)
 	}
-	if t.trace.dnsEnabled && t.protocol == "wireguard" {
+	if t.trace.dnsEnabled && tunnelFlowProtocol(t.protocol) {
 		requestErr = withDnsFlowEvidence(requestErr, after, dnsQueries)
 	}
 	flow, returns, attributionErr := flowtrace.Attribute(after, t.protocol, origin, localPort)

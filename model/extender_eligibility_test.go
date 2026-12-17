@@ -187,9 +187,11 @@ func TestExtenderEligibilityE3ClientsAndAddresses(t *testing.T) {
 }
 
 // E4: the provider client's coldkey, and its fleet binding at either
-// boundary. E5: the gated tier, a durable network, a canary, a declared
-// network and a network that hosts a canary each make a record the operator's
-// own. Only a record with none of them, and a wallet, is eligible.
+// boundary. E5: a durable network, a canary, a declared network and a network
+// that hosts a canary each make a record the operator's own. The gated tier
+// alone does not: a volunteer's extender the share gated (connect EXTENDER.md
+// R1, owner 2026-12-12) earns as an open one does. Only a record with none of
+// them, and a wallet, is eligible.
 func TestExtenderEligibilityE4AndE5(t *testing.T) {
 	gatedTier := stCensusTestRecord(2, 2, "198.51.100.2")
 	gatedTier.DirectoryTier = connect.ExtenderDirectoryTierGated
@@ -223,7 +225,7 @@ func TestExtenderEligibilityE4AndE5(t *testing.T) {
 		payable   bool
 	}{
 		{1, 0, false, false, true},
-		{2, ledger.CensusGated, true, false, true},
+		{2, 0, false, false, true},
 		{3, ledger.CensusGated, true, false, true},
 		{4, ledger.CensusCanary, true, false, true},
 		{5, ledger.CensusDeclared, true, false, true},
@@ -235,7 +237,7 @@ func TestExtenderEligibilityE4AndE5(t *testing.T) {
 		if e.Flags != ledger.CensusActive|c.flag || e.OwnNetwork() != c.own || e.HeadBound() != c.head || e.payable() != c.payable {
 			t.Fatalf("extender %d: flags %b own %v head %v payable %v", c.extender, e.Flags, e.OwnNetwork(), e.HeadBound(), e.payable())
 		}
-		if e.Eligible() != (c.extender == 1) {
+		if e.Eligible() != (c.extender == 1 || c.extender == 2) {
 			t.Fatalf("extender %d: eligible %v", c.extender, e.Eligible())
 		}
 		if row := e.censusRow(); row.Eligible() != e.Eligible() || row.Flags != e.Flags || row.Coldkey != e.Coldkey {

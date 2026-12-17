@@ -21,6 +21,8 @@ import (
 // need; the echo and the request counter carry any; and the family filter
 // still narrows the pool.
 func TestFindProviders2SelectAnyAnswersEveryClassInOnePool(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

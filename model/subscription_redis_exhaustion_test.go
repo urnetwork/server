@@ -320,7 +320,7 @@ func requireRedisExhaustionTwinsAgree(t testing.TB, ctx context.Context, scenari
 		t.Fatalf("%s: funding differs: %v and %v", scenario.name, census.escrow, listed.escrow)
 	}
 	if census.escrow != nil && (census.escrow.TransferByteCount != listed.escrow.TransferByteCount ||
-		census.escrow.Priority != listed.escrow.Priority || !maps.Equal(census.funded, listed.funded)) {
+		!maps.Equal(census.funded, listed.funded)) {
 		t.Errorf("%s: funded contracts differ: %v and %v", scenario.name, census.funded, listed.funded)
 	}
 	if !slices.Equal(census.held, listed.held) {

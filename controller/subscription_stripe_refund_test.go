@@ -22,14 +22,22 @@ import (
 // stripeRefundTestEnv is a fake Stripe API for the refund handlers: charges,
 // refund listings, checkout-session lookups (by payment_intent AND by
 // subscription -- the latter for the invoice.paid path), and expanded
-// invoices.
+// invoices; and for a fulfilment the handlers start or hold: checkout
+// sessions by id, their line items, and dispute listings.
 type stripeRefundTestEnv struct {
 	charges                 map[string]map[string]any
 	refundsByCharge         map[string][]map[string]any
 	sessionsByPaymentIntent map[string][]map[string]any
 	sessionsBySubscription  map[string][]map[string]any
 	fullInvoices            map[string]map[string]any
-	sentMessageCount        int
+	// the sessions GET /v1/checkout/sessions/{id} serves as stored (a test
+	// stores the payment intent expanded with its charge), and their line
+	// items
+	checkoutSessions map[string]map[string]any
+	lineItems        map[string][]map[string]any
+	// the disputes GET /v1/disputes lists, of every charge
+	disputes         []map[string]any
+	sentMessageCount int
 
 	testServer *httptest.Server
 }
@@ -41,6 +49,8 @@ func newStripeRefundTestEnv(t testing.TB) *stripeRefundTestEnv {
 		sessionsByPaymentIntent: map[string][]map[string]any{},
 		sessionsBySubscription:  map[string][]map[string]any{},
 		fullInvoices:            map[string]map[string]any{},
+		checkoutSessions:        map[string]map[string]any{},
+		lineItems:               map[string][]map[string]any{},
 	}
 
 	writeJson := func(w http.ResponseWriter, object any) {
@@ -83,6 +93,28 @@ func newStripeRefundTestEnv(t testing.TB) *stripeRefundTestEnv {
 			return
 		}
 		writeJson(w, invoice)
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}", func(w http.ResponseWriter, r *http.Request) {
+		checkoutSession, ok := env.checkoutSessions[r.PathValue("sessionId")]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		writeJson(w, checkoutSession)
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}/line_items", func(w http.ResponseWriter, r *http.Request) {
+		lineItems := env.lineItems[r.PathValue("sessionId")]
+		if lineItems == nil {
+			lineItems = []map[string]any{}
+		}
+		writeJson(w, map[string]any{"data": lineItems, "has_more": false})
+	})
+	mux.HandleFunc("GET /v1/disputes", func(w http.ResponseWriter, r *http.Request) {
+		disputes := env.disputes
+		if disputes == nil {
+			disputes = []map[string]any{}
+		}
+		writeJson(w, map[string]any{"data": disputes, "has_more": false})
 	})
 	env.testServer = httptest.NewServer(mux)
 

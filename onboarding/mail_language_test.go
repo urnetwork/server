@@ -212,7 +212,8 @@ func TestCountryLanguage(t *testing.T) {
 	}
 }
 
-// The candidates decide before the country, and English is the default.
+// The candidates decide before the language a purchase's country resolved to,
+// and English is the default.
 func TestChooseTemplateLocale(t *testing.T) {
 	settings := DefaultMailLanguageSettings()
 	for _, c := range []struct {
@@ -221,11 +222,12 @@ func TestChooseTemplateLocale(t *testing.T) {
 		locale    string
 		source    string
 	}{
-		{"a reported language", MailLanguages{Candidates: candidates("client", "fr-CA"), Country: "JP", CountrySource: "country"}, "fr", "client"},
-		{"a list without a template falls to the country", MailLanguages{Candidates: candidates("client", "ca-ES"), Country: "JP", CountrySource: "country"}, "ja", "country"},
-		{"Japan by country", MailLanguages{Country: "JP", CountrySource: "country"}, "ja", "country"},
-		{"Korea by country", MailLanguages{Country: "KR", CountrySource: "country"}, "ko", "country"},
-		{"Switzerland stays English", MailLanguages{Country: "CH", CountrySource: "country"}, "en", ""},
+		{"a reported language", MailLanguages{Candidates: candidates("client", "fr-CA"), CountryLanguage: "ja", CountrySource: "country"}, "fr", "client"},
+		{"a list without a template falls to the country", MailLanguages{Candidates: candidates("client", "ca-ES"), CountryLanguage: "ja", CountrySource: "country"}, "ja", "country"},
+		{"Japan by country", MailLanguages{CountryLanguage: "ja", CountrySource: "country"}, "ja", "country"},
+		{"Korea by country", MailLanguages{CountryLanguage: "ko", CountrySource: "country"}, "ko", "country"},
+		{"Brazil by country", MailLanguages{CountryLanguage: "pt-BR", CountrySource: "country"}, "pt-BR", "country"},
+		{"Switzerland stays English", MailLanguages{CountryLanguage: "", CountrySource: "country"}, "en", ""},
 		{"nothing known", MailLanguages{}, "en", ""},
 	} {
 		locale, source := ChooseTemplateLocale(c.languages, EmailLocales, settings)
@@ -233,8 +235,13 @@ func TestChooseTemplateLocale(t *testing.T) {
 			t.Errorf("%s: %q from %q, want %q from %q", c.name, locale, source, c.locale, c.source)
 		}
 	}
-	if locale, _ := ChooseTemplateLocale(MailLanguages{Country: "JP"}, []string{"de"}, settings); locale != "" {
+	if locale, _ := ChooseTemplateLocale(MailLanguages{CountryLanguage: "ja"}, []string{"de"}, settings); locale != "" {
 		t.Errorf("no English template: %q", locale)
+	}
+	// the kept language is read against the email's own templates: Brazil's
+	// reads the Portuguese template of an email without a Brazilian one
+	if locale, source := ChooseTemplateLocale(MailLanguages{CountryLanguage: "pt-BR", CountrySource: "country"}, []string{"en", "pt"}, settings); locale != "pt" || source != "country" {
+		t.Errorf("Brazil without a pt-BR template: %q from %q", locale, source)
 	}
 }
 

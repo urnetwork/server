@@ -402,7 +402,9 @@ func TestStExtenderDbCensusRecords(t *testing.T) {
 		for _, row := range rows {
 			flags[server.Id(row.ExtenderID)] = row.Flags
 		}
-		if flags[both] != ledger.CensusActive || flags[inactiveAddress] != 0 || flags[revoked] != ledger.CensusRevoked || flags[bare] != 0 || flags[gated] != ledger.CensusActive|ledger.CensusGated|ledger.CensusCanary {
+		// the gated canary is marked a canary; the gated mark is the durable
+		// networks', and these rules name none
+		if flags[both] != ledger.CensusActive || flags[inactiveAddress] != 0 || flags[revoked] != ledger.CensusRevoked || flags[bare] != 0 || flags[gated] != ledger.CensusActive|ledger.CensusCanary {
 			t.Fatalf("flags %v", flags)
 		}
 	})

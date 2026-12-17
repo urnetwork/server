@@ -301,6 +301,8 @@ func assertZeroCarryTestAnswer(t testing.TB, where string, providers []*FindProv
 // new one, an honest one with little traffic, one with a URL success, one
 // whose empty contracts came from the prober or its own network: all stay.
 func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Almaty", "Almaty", "Kazakhstan", "kz")
@@ -351,6 +353,8 @@ func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
 
 		kept := []*egressTestProvider{working, probedEmpty, idle, fresh, honest, probeOnly, stale}
 		everyone := append(append([]*egressTestProvider{}, kept...), zombie)
+		// each has passed its reliability check, which serving needs
+		egressTestChecked(ctx, kept...)
 
 		// before the judge: the exemption keeps the zombie in every answer
 		// and the count, as on Main
@@ -393,6 +397,8 @@ func TestZeroCarryJudgeExcludesTheZombieAndKeepsTheRest(t *testing.T) {
 // An operator who updates the app gets the provider back on the judge's next
 // run, and the old build's empty contracts never count against the new one.
 func TestZeroCarryUpgradeReadmitsTheProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Kathmandu", "Bagmati", "Nepal", "np")
@@ -434,6 +440,8 @@ func TestZeroCarryUpgradeReadmitsTheProvider(t *testing.T) {
 // clears the verdict on the judge's next run. A verdict also lapses at its
 // expiry, after which only fresh contracts can make a new one.
 func TestZeroCarryUrlSuccessAndExpiryReadmitTheProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Gaborone", "South-East", "Botswana", "bw")
@@ -523,6 +531,8 @@ func zeroCarryTestHeld(ctx context.Context, provider *egressTestProvider) bool {
 // a legacy, unidentified report, which leaves no evidence either way. An idle
 // checkpoint says nothing of the session's end.
 func TestZeroCarryIdleSessionsDoNotCount(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Tbilisi", "Tbilisi", "Georgia", "ge")
@@ -571,6 +581,8 @@ func TestZeroCarryIdleSessionsDoNotCount(t *testing.T) {
 // nothing: a busy provider whose newest contracts are empty, but which
 // carried earlier that day, is kept. One that carried nothing all day is not.
 func TestZeroCarryTruncatedReadChecksTheRestOfTheDay(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Astana", "Astana", "Kazakhstan", "kz")
@@ -608,6 +620,8 @@ func TestZeroCarryTruncatedReadChecksTheRestOfTheDay(t *testing.T) {
 // nothing is left out as idle, so leaving idle sessions out never removes a
 // byte from what a provider carried.
 func TestZeroCarryCarryingContractsAreNeverIdle(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Shymkent", "Shymkent", "Kazakhstan", "kz")
@@ -655,19 +669,25 @@ func TestZeroCarryCarryingContractsAreNeverIdle(t *testing.T) {
 	})
 }
 
-// The search of the rest of the day examines a bounded number of contracts.
-// One that reaches its bound without finding a carrying contract makes no
-// verdict: a contract that carried may lie past the bound, and a provider
-// that busy is not judged on part of its day. A zombie whose day fits the
-// bound is still found. The bound is counted as the reason only when the
-// counted contracts alone would have made a verdict.
+// The search of the rest of the day examines a bounded number of contracts:
+// the confirming read's, then the whole-day check's. One that reaches the
+// whole-day bound without finding a carrying contract makes no verdict: a
+// contract that carried may lie past the bound, and a provider is not judged
+// on part of its day. A zombie whose day fits the confirming read's bound is
+// found without a whole-day check. The bound is counted as the reason only
+// when the counted contracts alone would have made a verdict. Here the
+// whole-day bound is the confirming read's, ten, so both stop where the
+// confirming read stopped.
 func TestZeroCarryCappedOlderSearchMakesNoVerdict(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Karaganda", "Karaganda", "Kazakhstan", "kz")
 		settings := zeroCarryTestSettings()
 		settings.ContractReadLimit = 25
 		settings.OlderSearchLimit = 10
+		settings.WholeDaySearchLimit = 10
 
 		// each provider: 30 empty contracts closed together half an hour ago,
 		// past the read limit; the five the read leaves at that close time
@@ -722,6 +742,16 @@ func TestZeroCarryCappedOlderSearchMakesNoVerdict(t *testing.T) {
 		connect.AssertEqual(t, judgement.IdleContractCount, 7)
 		connect.AssertEqual(t, judgement.KeptOlderCarriedCount, 0)
 		connect.AssertEqual(t, judgement.Created, 1)
+		// both capped providers were checked on their whole day, which
+		// reached its bound too
+		connect.AssertEqual(t, judgement.WholeDayCounts, map[string]int{
+			ProviderZeroCarryWholeDayVerdict:      0,
+			ProviderZeroCarryWholeDayOlderCarried: 0,
+			ProviderZeroCarryWholeDayIdle:         0,
+			ProviderZeroCarryWholeDayCapped:       2,
+			ProviderZeroCarryWholeDayTimeout:      0,
+			ProviderZeroCarryWholeDayDeferred:     0,
+		})
 	})
 }
 
@@ -729,6 +759,8 @@ func TestZeroCarryCappedOlderSearchMakesNoVerdict(t *testing.T) {
 // fewer than the evidence read's batch: every candidate is confirmed, in
 // whichever batch it falls.
 func TestZeroCarryConfirmsInSmallBatches(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Pavlodar", "Pavlodar", "Kazakhstan", "kz")
@@ -762,6 +794,8 @@ func TestZeroCarryConfirmsInSmallBatches(t *testing.T) {
 // not keep the provider in Online; an outcome on probation counts for
 // nothing; and a provider measured only on its country list is no candidate.
 func TestZeroCarryJudgesByTheGeneralCatalog(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Taraz", "Jambyl", "Kazakhstan", "kz")
@@ -827,6 +861,8 @@ func TestZeroCarryJudgesByTheGeneralCatalog(t *testing.T) {
 // many there are. A contract that carried bytes clears a provider from a
 // network of any age.
 func TestZeroCarryCountsOnlyNetworksTwoWeeksOld(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Aktobe", "Aktobe", "Kazakhstan", "kz")
@@ -888,6 +924,8 @@ func TestZeroCarryCountsOnlyNetworksTwoWeeksOld(t *testing.T) {
 // device reports a new version, even when its client's final lands after the
 // upgrade.
 func TestZeroCarryCountsOnlyContractsOfTheCurrentBuild(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Pokhara", "Gandaki", "Nepal", "np")
@@ -915,6 +953,8 @@ func TestZeroCarryCountsOnlyContractsOfTheCurrentBuild(t *testing.T) {
 // A URL success measured within the eight hours before a verdict but
 // submitted after its page was read is new evidence, and clears it.
 func TestZeroCarryLateUrlSuccessClears(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Francistown", "North-East", "Botswana", "bw")
@@ -939,6 +979,8 @@ func TestZeroCarryLateUrlSuccessClears(t *testing.T) {
 // expiry's unconfirmed snapshot, a deadline close's unverified usage with no
 // excluded reason, and a retained legacy exclusion.
 func TestZeroCarryExcludedContractsDoNotCount(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		city := egressTestCity(ctx, "Kokshetau", "Akmola", "Kazakhstan", "kz")
@@ -995,8 +1037,11 @@ type zeroCarryPlanNode struct {
 // transfer_contract_destination_id_close_time, as custom and generic plans,
 // and examine no more contracts than the candidates' read limits and, for
 // the confirming read, the search's bound past them, though each window holds
-// more: no plan scans the table or its close-time indexes. Plan rows and
-// scans, not timing, decide it.
+// more: no plan scans the table or its close-time indexes. So does the
+// whole-day check, the confirming statement for one busy candidate with a
+// bound of thousands: at its bound it stops there, and under it it examines
+// the candidate's day and nothing else. Plan rows and scans, not timing,
+// decide it.
 func TestZeroCarryEvidencePlansAreCandidateBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -1005,7 +1050,23 @@ func TestZeroCarryEvidencePlansAreCandidateBounded(t *testing.T) {
 		const perDestination = 60
 		const readLimit = 40
 		const olderSearchLimit = 10
+		// one more destination, busy: a contract every 40 seconds for the
+		// last day
+		const busyContracts = 2000
+		const wholeDayBound = 1000
 		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO transfer_contract (
+					contract_id, source_network_id, source_id, destination_network_id, destination_id,
+					transfer_byte_count, create_time, close_time, outcome, provider_usage, usage_origin_is_source
+				)
+				SELECT overlay(gen_random_uuid()::text PLACING 'f' FROM 1 FOR 1)::uuid, gen_random_uuid(), gen_random_uuid(),
+					lpad(to_hex($2::int + 1), 32, '0')::uuid, lpad(to_hex($2::int + 1), 32, '0')::uuid,
+					1048576, closed - interval '30 seconds', closed, 'settled',
+					'{"version":1,"byte_count":0,"providers":[]}'::jsonb, true
+				FROM generate_series(1, $3::int) AS n
+				CROSS JOIN LATERAL (SELECT $1::timestamp - n * interval '40 seconds' AS closed) AS times
+			`, now, destinations, busyContracts))
 			// contracts of 2,000 destinations, 60 each over the last day, and
 			// as many again a week old; the day's ids are above any window's
 			// id floor, so no filter adds rows to what the reads examine
@@ -1053,8 +1114,12 @@ func TestZeroCarryEvidencePlansAreCandidateBounded(t *testing.T) {
 		}
 		arguments := fmt.Sprintf("ARRAY[%s]::uuid[], ARRAY[%s]::timestamp[], '%s'::timestamp, '%s'::uuid, %d",
 			strings.Join(idLiterals, ","), strings.Join(fromLiterals, ","), now.Format("2006-01-02 15:04:05.999999"), floor, readLimit)
+		busy := server.RequireParseId(fmt.Sprintf("00000000-0000-0000-0000-%012x", destinations+1))
+		wholeDayArguments := fmt.Sprintf("ARRAY['%s']::uuid[], ARRAY['%s']::timestamp[], '%s'::timestamp, '%s'::uuid, %d",
+			busy, now.Add(-ProviderZeroCarryWindow).Format("2006-01-02 15:04:05.999999"), now.Format("2006-01-02 15:04:05.999999"), floor, readLimit)
 		// each candidate's read limit, and for the confirming read the
-		// search's bound past it, whatever the windows hold
+		// search's bound past it, whatever the windows hold; the whole-day
+		// check's bound, or the busy candidate's day when that is less
 		for _, statement := range []struct {
 			name       string
 			query      string
@@ -1064,6 +1129,8 @@ func TestZeroCarryEvidencePlansAreCandidateBounded(t *testing.T) {
 		}{
 			{"evidence", providerZeroCarryEvidenceSql(), "uuid[], timestamp[], timestamp, uuid, int", arguments, candidates * readLimit},
 			{"confirmation", providerZeroCarryConfirmationSql(), "uuid[], timestamp[], timestamp, uuid, int, int", fmt.Sprintf("%s, %d", arguments, olderSearchLimit), candidates * (readLimit + olderSearchLimit)},
+			{"whole day at its bound", providerZeroCarryConfirmationSql(), "uuid[], timestamp[], timestamp, uuid, int, int", fmt.Sprintf("%s, %d", wholeDayArguments, wholeDayBound), readLimit + wholeDayBound},
+			{"whole day", providerZeroCarryConfirmationSql(), "uuid[], timestamp[], timestamp, uuid, int, int", fmt.Sprintf("%s, %d", wholeDayArguments, DefaultProviderZeroCarrySettings().WholeDaySearchLimit), busyContracts},
 		} {
 			for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 				server.Tx(ctx, func(tx server.PgTx) {

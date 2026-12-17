@@ -188,7 +188,9 @@ func TestStLedgerV2BuilderBuildsTheExtenderPool(t *testing.T) {
 		for _, row := range census {
 			switch server.Id(row.ClientID) {
 			case ext:
-				if !row.Eligible() || row.Coldkey != extKey || row.Family != ledger.UnitIPv4 || row.Unit != model.VerifyEgressIpHashWithSettings(netip.MustParseAddr("198.51.100.9"), VerifySettings()) {
+				// its unit is the capture's own label, never the verify
+				// index's keyed prefix (model.CensusUnitLabel)
+				if !row.Eligible() || row.Coldkey != extKey || row.Family != ledger.UnitIPv4 || row.Unit == ([32]byte{}) || row.Unit == model.VerifyEgressIpHashWithSettings(netip.MustParseAddr("198.51.100.9"), VerifySettings()) {
 					t.Fatalf("the extender's census row %+v", row)
 				}
 			case receiver:

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -150,6 +151,7 @@ func (self *batchedAnnouncementsForTest) awaitRegistered(t testing.TB, ctx conte
 // read batch, each announcement records its own round's stats from it, and
 // the stats reach Redis.
 func TestConnectionAnnounceSyncRoundsShareOneBatch(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testCtx, testCancel := context.WithTimeout(ctx, 90*time.Second)
@@ -246,6 +248,7 @@ func TestConnectionAnnounceSyncRoundsShareOneBatch(t *testing.T) {
 // its own worker failure, keeps its transport and retries on its own backoff
 // until its lease is written; every other lease is written by the batch.
 func TestConnectionAnnounceVerifyLeaseRefreshesShareOneBatch(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testCtx, testCancel := context.WithTimeout(ctx, 90*time.Second)
@@ -394,6 +397,8 @@ func TestConnectionAnnounceMeasurementPublishersShareOneBatch(t *testing.T) {
 				settings: settings, testConfig: V0TestConfig(),
 				measurementWake:     make(chan struct{}, 1),
 				measurementSnapshot: connectionMeasurements{connectionId: connectionId},
+				// only a provider's connection is measured (owner, 2026-12-10)
+				providing: true,
 			}
 			announce.measurementPublishedForTest = func(measurements connectionMeasurements) {
 				published <- measurements

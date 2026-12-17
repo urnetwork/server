@@ -22,7 +22,7 @@ func competitionSidecarSourceArtifactQuery() string {
 	registeredGraph, _ := server.CompetitionSourceRetirementBodiesSql()
 	_, _, registeredSource := server.CompetitionTrustedInstrumentBodiesSql()
 	widenedGraph, widenedSource := server.CompetitionSidecarSourceBodiesSql()
-	query := competitionEpochThreeSourceRecoveryMigrationContract.query
+	query := competitionEpochThreeSourceRecoveryMigrationContract().query
 	for _, bodies := range [][2]string{
 		{registeredGraph, widenedGraph},
 		{registeredSource, widenedSource},

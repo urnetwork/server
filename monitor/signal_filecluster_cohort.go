@@ -1,13 +1,13 @@
 package monitor
 
-// Signal filecluster-cohort implements SIGNALS.md §29.7 (EVSB-M3-02; §19.9's cohorts, first and triggers rows,
+// Signal filecluster-cohort implements SIGNALS.md §30.7 (EVSB-M3-02; §19.9's cohorts, first and triggers rows,
 // D-OPS-17, D-OPS-22, owner decisions 136 and 145, FS-119). A metadata cluster's repos (its cohort) keep growing after
 // place_new moves on, and a placed repo never moves, so each cluster is projected from its own slopes and the estate's
 // free space moves nothing. Every 30 min, per metadata cluster:
 //
 //   - raw space and inodes now from admin info, the line evs's 507 CLUSTER_FULL reads, and their 30-day slopes from
 //     each drive's filesystem (node_filesystem_avail_bytes and node_filesystem_files_free now and 30 days back; a
-//     drive joins its cluster where its mountpoint is a drive path admin info lists, as §29.4's do);
+//     drive joins its cluster where its mountpoint is a drive path admin info lists, as §30.4's do);
 //   - the busiest drive's 7-day DWPD (urnetwork_filecluster_drive_dwpd{window="7d"}) now and 30 days back;
 //   - copy load, path-epoch copies' operations a day against half the cluster's 21.6M: no process publishes it yet,
 //     so copy is never projected and each finding says so; it is not a standing visibility finding, which would hold
@@ -26,14 +26,14 @@ package monitor
 //     inodes, a 0.75 DWPD 7-day mean) falls inside the move tool's lead time; the finding names the estate's
 //     earliest;
 //   - filecluster-cohort-trigger, a warn: D-OPS-17's marks, 50% raw or 40% inodes, reached or projected inside the
-//     next metadata cluster's lead time (the 0.5 DWPD mark reached is §29.4's filecluster-drive-dwpd-week, and only
+//     next metadata cluster's lead time (the 0.5 DWPD mark reached is §30.4's filecluster-drive-dwpd-week, and only
 //     its projection is here);
 //   - filecluster-hdd-trigger, §19.8's business-hours page: a segment cluster's projected hdd_ops crossing inside the
 //     segment placement's lead time;
 //   - filecluster-cohort-unobservable reports what could not be read.
 //
 // §19.8's business-hours pages are raised at page severity, and the pager holds each until the business calendar
-// opens, as §29.4's (QD-754; page_classes.go's business rows). No series or finding names a network or repo.
+// opens, as §30.4's (QD-754; page_classes.go's business rows). No series or finding names a network or repo.
 
 import (
 	"context"
@@ -51,14 +51,14 @@ import (
 
 func NewFileClusterCohortSignal() Signal {
 	return &signalAdapter{
-		number: "29.7", key: "filecluster-cohort", name: "File-cluster cohorts and their exhaustion",
+		number: "30.7", key: "filecluster-cohort", name: "File-cluster cohorts and their exhaustion",
 		probe: fileClusterCohortProbe{},
 	}
 }
 
 const fileClusterCohortProbeId = "filecluster/cohort"
 
-// SIGNALS.md §29.7's classes.
+// SIGNALS.md §30.7's classes.
 const (
 	fileClusterCohortClassLimit        = "filecluster-cohort-limit"
 	fileClusterCohortClassExhaustion   = "filecluster-cohort-exhaustion"
@@ -523,7 +523,7 @@ func (self fileClusterCohortProbe) cohortFinding(class string, target string, fr
 		symptom:  symptom,
 		observed: observed,
 		sustain:  1,
-		playbook: "SIGNALS.md §29.7; §19.9's cohorts row and §19.10's file cluster row (DESIGN.md)",
+		playbook: "SIGNALS.md §30.7; §19.9's cohorts row and §19.10's file cluster row (DESIGN.md)",
 	}
 	switch class {
 	case fileClusterCohortClassLimit, fileClusterCohortClassExhaustion, fileClusterCohortClassHddTrigger:

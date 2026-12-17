@@ -33,7 +33,20 @@ func egressClockSqlCheck(check *model.ProviderBlackholeCheck) string {
 		check.ConsecutiveFailures, egressClockSqlTime(check.FirstFailedAt), egressClockSqlTime(check.NextDueAt))
 }
 
+// When an eligible provider's location was observed, its last probe attempt
+// made and its health measured, as the fixture's relations hold them.
+type egressClockTimes struct {
+	observedAt time.Time
+	attemptAt  time.Time
+	measuredAt time.Time
+}
+
 func egressClockFixture(t *testing.T, clock time.Time, check *model.ProviderBlackholeCheck) (Alerts, Row) {
+	t.Helper()
+	return egressClockFixtureAt(t, clock, egressClockTimes{observedAt: clock, attemptAt: clock, measuredAt: clock}, check)
+}
+
+func egressClockFixtureAt(t *testing.T, clock time.Time, times egressClockTimes, check *model.ProviderBlackholeCheck) (Alerts, Row) {
 	t.Helper()
 	if os.Getenv("WARP_ENV") != "local" {
 		t.Fatal("coverage clock fixture requires the attested local environment")
@@ -53,7 +66,7 @@ func egressClockFixture(t *testing.T, clock time.Time, check *model.ProviderBlac
 ), provider_blackhole_check(client_id, checked_at, ok, failure, consecutive_failures, first_failed_at, next_due_at) AS (
  %s
 ), lifecycle_clock AS MATERIALIZED (SELECT %s AS now_utc)`,
-		egressClockSqlTime(&clock), egressClockSqlTime(&clock), egressClockSqlTime(&clock),
+		egressClockSqlTime(&times.observedAt), egressClockSqlTime(&times.attemptAt), egressClockSqlTime(&times.measuredAt),
 		egressClockSqlCheck(check), egressClockSqlTime(&clock))
 	clockPattern := regexp.MustCompile(`WITH lifecycle_clock AS MATERIALIZED \(\s*SELECT now\(\) AT TIME ZONE 'UTC' AS now_utc\s*\)`)
 	relationPattern := regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+([a-z_][a-z0-9_.]*)`)

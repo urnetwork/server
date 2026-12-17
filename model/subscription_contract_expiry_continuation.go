@@ -12,8 +12,11 @@ import (
 
 // A missing peer accepts the existing count for billing only. A checkpoint
 // receives a zero increment, leaving its original byte contribution unchanged.
+// Each edit names its party: a self-pair's one client id would resolve both
+// edits to the source, so its destination could never close.
 type contractExpiryReportContinuation struct {
 	clientId              server.Id
+	party                 ContractParty
 	usedTransferByteCount ByteCount
 	label                 string
 }
@@ -21,8 +24,8 @@ type contractExpiryReportContinuation struct {
 // Ordinary expiry chooses its report edits here. An accepted adjudication
 // finalizes only its selected, already present report.
 func contractExpiryReportContinuations(state *contractExpiryState, outcome ContractOutcome) ([]contractExpiryReportContinuation, error) {
-	sourceFinal := contractExpiryReportContinuation{clientId: state.sourceId, label: "finalize source checkpoint"}
-	destinationFinal := contractExpiryReportContinuation{clientId: state.destinationId, label: "finalize destination checkpoint"}
+	sourceFinal := contractExpiryReportContinuation{clientId: state.sourceId, party: ContractPartySource, label: "finalize source checkpoint"}
+	destinationFinal := contractExpiryReportContinuation{clientId: state.destinationId, party: ContractPartyDestination, label: "finalize destination checkpoint"}
 	switch outcome {
 	case ContractOutcomeDisputeResolvedToSource:
 		if state.sourceCloseTime == nil {
@@ -90,8 +93,8 @@ func continueContractExpiryReportsInTx(ctx context.Context, tx server.PgTx, stat
 		return err
 	}
 	for _, report := range reports {
-		_, _, err := applyContractCloseReportWithExpiryInTx(ctx, tx, state.contractId, report.clientId,
-			report.usedTransferByteCount, false, nil, state)
+		_, _, err := applyContractPartyCloseReportInTx(ctx, tx, state.contractId, report.clientId, report.party,
+			report.usedTransferByteCount, false, state)
 		if err != nil {
 			return err
 		}
@@ -103,7 +106,7 @@ func continueContractExpiryReportsInTx(ctx context.Context, tx server.PgTx, stat
 // Admit any no-escrow report edit under that same contract lock; the separate
 // outcome transaction keeps normal settlement and projection ownership.
 func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepairScope,
-	contractId, clientId server.Id, usedTransferByteCount ByteCount, checkpoint bool,
+	contractId, clientId server.Id, party ContractParty, usedTransferByteCount ByteCount, checkpoint bool,
 ) (returnErr error) {
 	if usedTransferByteCount < 0 {
 		return errors.New("invalid used transfer byte count")
@@ -119,7 +122,7 @@ func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepa
 				server.Raise(validateContractFreeSettlementOwnerInTx(ctx, tx, contractId))
 			}
 		}
-		_, terminalReplay, returnErr = applyContractCloseReportInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, nil)
+		_, terminalReplay, returnErr = applyContractPartyCloseReportInTx(ctx, tx, contractId, clientId, party, usedTransferByteCount, checkpoint, nil)
 		server.Raise(returnErr)
 	})
 	if terminalReplay {
@@ -239,7 +242,7 @@ func continueContractExpiry(ctx context.Context, tag string, openContract *contr
 			if report.label != "" {
 				recordForceCloseContract(report.label, tag)
 			}
-			if err := closeContractWithExpiryScope(ctx, scope, openContract.contractId, report.clientId,
+			if err := closeContractWithExpiryScope(ctx, scope, openContract.contractId, report.clientId, report.party,
 				report.usedTransferByteCount, false); err != nil {
 				return err
 			}

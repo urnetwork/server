@@ -43,13 +43,14 @@ const (
 	proxyOpenWarm   = "warm"
 )
 
-// No device of a proxy younger than the unused-device hold
-// (ProxyDeviceUnusedIdleTimeout, ten minutes) has closed idle, so a
-// construction that begins within ten minutes of the proxy's creation is the
-// proxy's first: the proxy test runner's case, which creates a proxy and
+// A construction that begins within ten minutes of the proxy's creation counts
+// as the proxy's first: the proxy test runner's case, which creates a proxy and
 // connects at once. A later construction counts as a reopen. That is what it
 // is, unless the proxy's first use came more than ten minutes after its
-// creation.
+// creation. Ten minutes was the unused-device hold (ProxyDeviceUnusedIdleTimeout)
+// until 2026-12-07; at two minutes, a proxy whose first device carried nothing,
+// idled out and was opened again within ten minutes of the proxy's creation
+// counts that reopen as cold too.
 const proxyDeviceColdOpenMaxAge = 10 * time.Minute
 
 // A proxy created by an api host whose clock runs slightly ahead of this one

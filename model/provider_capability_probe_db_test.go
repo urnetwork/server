@@ -129,8 +129,12 @@ func newCapabilityProbeOnlineTestProviders(ctx context.Context, t testing.TB) *c
 	usCity := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
 	vnCity := egressTestCity(ctx, "Hanoi", "Hanoi", "Vietnam", "vn")
 	now := server.NowUtc()
+	// each with a completed reliability check, which serving needs; the
+	// unreliable one's fails below
 	connected := func(city *Location, scores *ConnectionLocationScores) server.Id {
-		return egressTestConnect(ctx, t, city, egressTestFast, nil, scores).clientId
+		provider := egressTestConnect(ctx, t, city, egressTestFast, nil, scores)
+		egressTestChecked(ctx, provider)
+		return provider.clientId
 	}
 	providers := &capabilityProbeOnlineTestProviders{
 		usCity:     usCity,
@@ -187,6 +191,8 @@ func (self *capabilityProbeOnlineTestProviders) clientIds() []server.Id {
 // the provider without a success in exempt vn. The provider without a
 // success in us and the one in vn differ only in their published country.
 func TestCapabilityProbeEligibilityIsTheExportsOnlineMembership(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		providers := newCapabilityProbeOnlineTestProviders(ctx, t)
@@ -235,6 +241,8 @@ func TestCapabilityProbeEligibilityIsTheExportsOnlineMembership(t *testing.T) {
 // The hard exclusions stay out whatever the guard, and an empty cohort is
 // judged unguarded by nothing.
 func TestCapabilityProbeEligibilityWithoutAPublishedGuard(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		providers := newCapabilityProbeOnlineTestProviders(ctx, t)

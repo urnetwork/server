@@ -834,3 +834,22 @@ func GetStOperatorGasBudgetSnapshot(ctx context.Context, scope string) (result *
 	})
 	return result, nil
 }
+
+// StOperatorGasLifetimeUsed is what a policy's lifetime caps have charged so far
+// in its scope, summed as stGasCheckTotals sums them before it admits another
+// attempt: the liability of every nonce and the count of reserved attempts.
+// Read-only, for the close horizon report.
+func StOperatorGasLifetimeUsed(ctx context.Context, policy *server.StOperatorGasPolicy) (liability *big.Int, attempts uint64, resultErr error) {
+	defer recoverStGasError(&resultErr)
+	var total string
+	var count int64
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(SUM(charge),0)::text FROM (`+stGasNonceChargesSql+`) nonces`, policy.Scope()).Scan(&total))
+		server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM st_operator_gas_reservation WHERE scope_key=$1`, policy.Scope()).Scan(&count))
+	})
+	value, ok := new(big.Int).SetString(total, 10)
+	if !ok || value.Sign() < 0 || count < 0 {
+		return nil, 0, errors.New("operator gas lifetime totals are invalid")
+	}
+	return value, uint64(count), nil
+}

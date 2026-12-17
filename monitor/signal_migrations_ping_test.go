@@ -42,7 +42,7 @@ var migrationPingArtifacts = []migrationArtifact{
 // mid-rollout looks like.
 func syntheticMigrationPingRow(version int) Row {
 	row := syntheticMigrationArtifactRow(version)
-	for _, artifact := range migrationArtifacts {
+	for _, artifact := range migrationArtifacts() {
 		if version < artifact.requiredVersion ||
 			(artifact.removedVersion != 0 && artifact.removedVersion <= version) {
 			row[artifact.rowColumn] = "f"
@@ -58,7 +58,7 @@ func TestMigrationPingContractsAreComplete(t *testing.T) {
 	}
 	for _, want := range migrationPingArtifacts {
 		count := 0
-		for _, actual := range migrationArtifacts {
+		for _, actual := range migrationArtifacts() {
 			if actual.requiredVersion == want.requiredVersion {
 				count++
 				if actual != want {

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -343,9 +344,16 @@ const (
 // Reads anchored payload bytes as attempt-stream metadata. Served bytes must
 // be exactly the anchored length and digest; a 404 is a definitive absence
 // from that origin's store, while any other failure is only unavailability.
+// An enrolled origin is sent the operator secret, as the api answers the
+// attempt objects only to the operator's monitor and admitted validators once
+// its reads close (owner decision 51, 2026-12-12); no other origin is.
 func readSubnetEvidencePayload(ctx context.Context, client grafanaHTTPClient, origin string, anchor subnetEvidenceAnchor, settings *SubnetReplaySettings) (string, error) {
 	hash := "0x" + hex.EncodeToString(anchor.payloadHash[:])
-	response, err := readSubnetReplayApi(ctx, client, origin, "/sn/attempt-artifact", url.Values{"kind": {"metadata"}, "hash": {hash}}, settings)
+	secret := ""
+	if slices.Contains(settings.ApiOrigins, origin) {
+		secret = settings.EvidenceSecret
+	}
+	response, err := readSubnetReplayApiWithSecret(ctx, client, origin, "/sn/attempt-artifact", url.Values{"kind": {"metadata"}, "hash": {hash}}, settings, secret)
 	if err != nil {
 		if subnetReplayUnknownReason(err) != "" {
 			return subnetEvidenceObjectUnavailable, nil

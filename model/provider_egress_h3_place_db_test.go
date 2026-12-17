@@ -79,6 +79,8 @@ func testingH3JudgeAndStore(t testing.TB, health *ProviderEgressHealth) (*Provid
 // Where three other established networks in the provider's country reach the
 // same URL over QUIC, a silent leg is the provider's: its outcome fails.
 func TestH3SilentLegWhereThePlaceReachesTheUrlIsTheProviders(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "H3 City", "H3 Region", "H3 Country", "zx")
@@ -106,6 +108,8 @@ func TestH3SilentLegWhereThePlaceReachesTheUrlIsTheProviders(t *testing.T) {
 // networks did -- a silent leg is the place's, and the outcome counts as its
 // HTTPS leg, which passed.
 func TestH3SilentLegWhereThePlaceDoesNotReachTheUrlCountsItsHttpsLeg(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Blocked H3 City", "Blocked H3 Region", "Blocked H3 Country", "zw")
@@ -130,6 +134,8 @@ func TestH3SilentLegWhereThePlaceDoesNotReachTheUrlCountsItsHttpsLeg(t *testing.
 // judged provider's own network, and networks younger than two weeks, never
 // count toward it, however many of them reach the URL.
 func TestH3PlaceIsNotMadeByTheProvidersOwnNetworkOrYoungNetworks(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Farm H3 City", "Farm H3 Region", "Farm H3 Country", "zv")
@@ -160,6 +166,8 @@ func TestH3PlaceIsNotMadeByTheProvidersOwnNetworkOrYoungNetworks(t *testing.T) {
 // The place is per URL and country: other URLs reached over QUIC, and the
 // same URL reached from another country, are no evidence for this one.
 func TestH3PlaceIsPerUrlAndCountry(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		home := egressTestCity(ctx, "Home H3 City", "Home H3 Region", "Home H3 Country", "zu")
@@ -200,6 +208,8 @@ func TestH3PlaceIsPerUrlAndCountry(t *testing.T) {
 // a bounded number of writes whatever the traffic, and the oldest days are
 // removed with the tallies.
 func TestH3PlaceEvidenceIsBoundedAndExpires(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Busy H3 City", "Busy H3 Region", "Busy H3 Country", "zs")

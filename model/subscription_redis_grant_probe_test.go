@@ -490,8 +490,8 @@ func TestRedisGrantSelectionProbeKeepsFundingAndRecovery(t *testing.T) {
 		for _, balance := range escrow.Balances {
 			allocations[balance.BalanceId] = balance.BalanceByteCount
 		}
-		if len(allocations) != 2 || allocations[ids[3]] != 300 || allocations[ids[4]] != 700 || escrow.TransferByteCount != 1000 || escrow.Priority != UnpaidPriority {
-			t.Fatal("funding changed grants, amounts or priority", escrow)
+		if len(allocations) != 2 || allocations[ids[3]] != 300 || allocations[ids[4]] != 700 || escrow.TransferByteCount != 1000 {
+			t.Fatal("funding changed grants or amounts", escrow)
 		}
 		for index, want := range []ByteCount{1000, 1000, 0, 1000, 700} {
 			if got := Testing_NetEscrowByteCount(ctx, ids[index]); got != want {

@@ -65,9 +65,11 @@ func stLedgerV2CaptureExtenderCensus(ctx context.Context, cfg *StConfig, client 
 	}
 	// the census from the extender directory under the shared eligibility
 	// rules (extender_eligibility.go), the rules capture the flag's census
-	// judges extenders by
+	// judges extenders by. Its units are labeled with a key of this capture's
+	// own, never stored, so a published unit joins no other census and no
+	// verify evidence (owner decision, 2026-12-12: "Fresh key per build")
 	records := model.GetStExtenderCensusRecords(ctx, authority.StartTime, authority.EndTime)
-	rules, err := stExtenderEligibilityRules(ctx, cfg, client, authority, records)
+	rules, err := stExtenderEligibilityRules(ctx, cfg, client, authority, records, model.NewCensusUnitLabelKey())
 	if err != nil {
 		return stLedgerV2UsageRetry(fmt.Sprintf("epoch %d extender census: %s", epoch, err))
 	}

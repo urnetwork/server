@@ -86,7 +86,7 @@ func installH1MemoryPhases(sampler *h1MemorySampler) (func(), error) {
 }
 
 // This is a separate memory diagnostic. It always emits the unchanged
-// schema14 record, including headroom invalidity. No PERF gate is waived.
+// schema16 record, including headroom invalidity. No PERF gate is waived.
 func TestH1CleanHighResolutionMemoryDiagnostic(t *testing.T) {
 	mode := os.Getenv("URNETWORK_H1_MEMORY_MODE")
 	if mode == "" {

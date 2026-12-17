@@ -1,0 +1,46 @@
+// The sign-in token key panels of the signals dashboard (PQ plan G3,
+// session/TOKEN-HS512.md): who each key verifies for, by algorithm and kid,
+// and the classical tokens whose apps have not swapped them for HS512, by app,
+// which the owner counts before setting the classical stop date.
+package grafana
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestSignInTokenKeyPanelsCountByKidAndByApp(t *testing.T) {
+	dashboard := readTestDashboard(t, "signals.json")
+	for title, wantExpressions := range map[string][]string{
+		"jwt verifications by algorithm and kid / s": {
+			`sum by (algorithm, key, kid) (rate(urnetwork_auth_jwt_key_verifications_total{env="$env"}[$__rate_interval]))`,
+		},
+		"classical tokens not swapped for HS512, by app / s": {
+			`sum by (algorithm, age, version, platform) (rate(urnetwork_auth_jwt_app_verifications_total{env="$env",algorithm!="HS512",age!="fresh"}[$__rate_interval]))`,
+			`sum by (algorithm) (rate(urnetwork_auth_jwt_app_verifications_total{env="$env"}[$__rate_interval]))`,
+		},
+	} {
+		var panel *testPanel
+		for panelIndex := range dashboard.Panels {
+			if dashboard.Panels[panelIndex].Title == title {
+				panel = &dashboard.Panels[panelIndex]
+				break
+			}
+		}
+		if panel == nil {
+			t.Fatalf("signals dashboard lacks the %q panel", title)
+		}
+		expressions := []string{}
+		for _, target := range panel.Targets {
+			expressions = append(expressions, target.Expr)
+		}
+		for _, want := range wantExpressions {
+			if !slices.Contains(expressions, want) {
+				t.Errorf("%q lacks %q", title, want)
+			}
+		}
+		if panel.FieldConfig.Defaults.Unit != "ops" {
+			t.Errorf("%q has unit %q, want ops", title, panel.FieldConfig.Defaults.Unit)
+		}
+	}
+}

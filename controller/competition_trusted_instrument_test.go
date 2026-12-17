@@ -158,9 +158,8 @@ func TestTrustedInstrumentAuthorizationPreservesWinnerReview(t *testing.T) {
 	}
 }
 
-// A configured successor policy is mandatory even when a legacy carry claims
-// not to change anything. Epoch one and configurations without future approval
-// retain their historical access and source-choice semantics.
+// New production successors require approved coverage even for legacy carries.
+// Frozen epoch-one access holds under both policy configurations.
 func TestTrustedInstrumentAuthorizationRequiresConfiguredSuccessorPolicy(t *testing.T) {
 	settings, current, _ := trustedInstrumentAuthorizationFixture(t)
 	legacy := *current
@@ -177,9 +176,13 @@ func TestTrustedInstrumentAuthorizationRequiresConfiguredSuccessorPolicy(t *test
 		t.Fatal("future policy changed frozen epoch-one access", err)
 	}
 	settings.FutureEpochPolicy = nil
-	legacy.TargetEpoch = 2
 	if err := validateTrustedInstrumentSource(settings, &legacy, current); err != nil {
-		t.Fatal("legacy configuration without future approval acquired new requirements", err)
+		t.Fatal("legacy configuration lost frozen epoch-one access", err)
+	}
+	legacy.TargetEpoch = 2
+	if err := validateTrustedInstrumentSource(settings, &legacy, current); err == nil ||
+		err.Error() != "new production source activation requires its explicitly approved coverage capability" {
+		t.Fatal("legacy configuration must reject a new production successor for lack of coverage approval", err)
 	}
 }
 

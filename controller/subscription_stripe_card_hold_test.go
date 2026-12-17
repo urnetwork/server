@@ -32,10 +32,11 @@ import (
 // origin ends a retention after its last member was added. Safe for
 // concurrent use.
 type stripeCardHoldTestStore struct {
-	stateLock      sync.Mutex
-	now            time.Time
-	holdEndTimes   map[string]time.Time
-	originMembers  map[string][]string
+	stateLock     sync.Mutex
+	now           time.Time
+	holdEndTimes  map[string]time.Time
+	originMembers map[string][]string
+	// by origin key and member, NUL-separated
 	originEndTimes map[string]time.Time
 	// when set, every call fails with it
 	err error
@@ -97,15 +98,13 @@ func (self *stripeCardHoldTestStore) addOrigin(ctx context.Context, key string, 
 	if self.err != nil {
 		return self.err
 	}
-	if endTime, ok := self.originEndTimes[key]; ok && !self.now.Before(endTime) {
-		delete(self.originMembers, key)
-	}
+	// each member expires a retention after its last add, as in Redis
 	for _, member := range members {
 		if !slices.Contains(self.originMembers[key], member) {
 			self.originMembers[key] = append(self.originMembers[key], member)
 		}
+		self.originEndTimes[key+"\x00"+member] = self.now.Add(retention)
 	}
-	self.originEndTimes[key] = self.now.Add(retention)
 	return nil
 }
 
@@ -115,10 +114,16 @@ func (self *stripeCardHoldTestStore) origin(ctx context.Context, key string) ([]
 	if self.err != nil {
 		return nil, self.err
 	}
-	if endTime, ok := self.originEndTimes[key]; !ok || !self.now.Before(endTime) {
+	members := []string{}
+	for _, member := range self.originMembers[key] {
+		if endTime, ok := self.originEndTimes[key+"\x00"+member]; ok && self.now.Before(endTime) {
+			members = append(members, member)
+		}
+	}
+	if len(members) == 0 {
 		return nil, nil
 	}
-	return slices.Clone(self.originMembers[key]), nil
+	return members, nil
 }
 
 // The subjects held now, sorted.

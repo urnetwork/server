@@ -100,6 +100,10 @@ func TestProxyDeviceWireGuardDNSExchange(t *testing.T) {
 				binary.BigEndian.PutUint16(packet[38:40], natTestChecksum(packet[28:48]))
 				binary.BigEndian.PutUint16(packet[22:24], 0)
 				binary.BigEndian.PutUint16(packet[22:24], natTestChecksum(packet[20:]))
+				// the device's tunnel nat refuses this quote before the proxy
+				// sees it (connect TestTunnelNatRefusesForeignQuoteBeforeMutation);
+				// handed to the proxy, it reaches the peer's stack, which ignores it
+				wantHandoff = true
 			case "short ICMP quote":
 				packet = wgNatUDPTeardown(query)[:52]
 				binary.BigEndian.PutUint16(packet[2:4], uint16(len(packet)))
@@ -107,6 +111,9 @@ func TestProxyDeviceWireGuardDNSExchange(t *testing.T) {
 				binary.BigEndian.PutUint16(packet[10:12], natTestChecksum(packet[:20]))
 				binary.BigEndian.PutUint16(packet[22:24], 0)
 				binary.BigEndian.PutUint16(packet[22:24], natTestChecksum(packet[20:]))
+				// the device's tunnel nat restores a quote as far as it reaches
+				// (connect TestTunnelNatTruncatedQuote); the peer's stack ignores it
+				wantHandoff = true
 			case "wrong DNS transaction":
 				packet = wgNatUDPReply(query, proxyDNSAnswer(t, query, true))
 				wantHandoff = true // the DNS parser, not the proxy, rejects it
@@ -156,7 +163,7 @@ func newProxyDNSHarnessForDevice(t *testing.T, device *ProxyDevice, readOrder ..
 		t.Fatal(err)
 	}
 	if device == nil {
-		device = natTestDevice(t, true, peer)
+		device = wgTestDevice(t)
 	}
 	device.ctx = ctx
 	device.tun, err = connect.CreateTunWithDefaults(ctx)
@@ -311,8 +318,8 @@ func (h *proxyDNSHarness) send(packet []byte) []byte {
 		}
 		return true
 	}
-	if !h.device.Send(packet) || !bytes.Equal(packet, before) || packetSource(providerPacket) != h.device.natAddr {
-		h.t.Fatal("DNS query lost borrowed ownership or source NAT")
+	if !h.device.Send(packet) || !bytes.Equal(packet, before) || packetSource(providerPacket) != natPeerAddr(h.t) {
+		h.t.Fatal("DNS query lost borrowed ownership or its source")
 	}
 	if len(providerPacket) < 40 || providerPacket[9] != 17 || binary.BigEndian.Uint16(providerPacket[22:24]) != 53 {
 		h.t.Fatal("resolver did not produce a UDP53 query")

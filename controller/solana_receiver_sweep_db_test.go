@@ -91,7 +91,7 @@ func TestSolanaReconcileRecordsAReceiverPaymentNoRecordNames(t *testing.T) {
 				clientSession: session.Testing_CreateClientSession(ctx, nil),
 				runId:         server.NewId(),
 				now:           now,
-				budget:        paymentReconcileApiBudget,
+				budget:        DefaultPaymentReconcileSettings().LegApiBudget,
 				storeDetails:  map[string]map[string]any{},
 				storeResults:  map[string]*PaymentReconcileStoreResult{},
 			}

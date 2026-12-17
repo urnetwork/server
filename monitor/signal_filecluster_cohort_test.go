@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.7 on fixture admin info and Mimir answers: each cluster projected from its own slopes, the cohort
+// SIGNALS.md §30.7 on fixture admin info and Mimir answers: each cluster projected from its own slopes, the cohort
 // limit, the earliest exhaustion named, D-OPS-17's marks, the first cluster's control plane apart, the hdd trigger,
 // the gauges and the blind cases.
 

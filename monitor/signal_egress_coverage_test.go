@@ -947,7 +947,7 @@ func TestEgressCoverageActivityQueryUsesEarliestPresentLocationDeadline(t *testi
 	// fallback owns this crossed-deadline row. A missing row is a separate
 	// location-anchored lane, and no-location remains disjoint from all three.
 	for _, want := range []string{
-		"WHEN pel.client_id IS NULL THEN 'no-location'",
+		"WHEN pel.client_id IS NULL OR pel.observed_at < lifecycle_clock.now_utc - interval '7 days' THEN 'no-location'",
 		"WHEN peh.client_id IS NULL THEN 'missing-health'",
 		"pel.observed_at < lifecycle_clock.now_utc - interval '84 hours'",
 		"peh.measured_at >= lifecycle_clock.now_utc - interval '12 hours' OR",
