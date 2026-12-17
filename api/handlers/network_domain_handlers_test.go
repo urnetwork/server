@@ -13,6 +13,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -32,6 +33,11 @@ func (self *testNetworkDomainTxt) LookupTxt(ctx context.Context, name string) ([
 func TestNetworkDomainRoutesEveryPlan(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		domains := router.NewRouter(ctx, []*router.Route{
+			router.NewRoute(http.MethodPost, "/network/domain-add", AddNetworkDomain),
+			router.NewRoute(http.MethodPost, "/network/domain-verify", VerifyNetworkDomain),
+			router.NewRoute(http.MethodPost, "/network/domain-remove", RemoveNetworkDomain),
+		})
 		txt := &testNetworkDomainTxt{}
 		model.SetNetworkDomainResolver(txt)
 		defer model.SetNetworkDomainResolver(nil)
@@ -65,30 +71,30 @@ func TestNetworkDomainRoutesEveryPlan(t *testing.T) {
 				t.Fatalf("network has %s, expected %s", got, tier)
 			}
 			authorization := "Bearer " + owner.Testing_Sign()
-			call := func(path string, handler http.HandlerFunc) model.NetworkDomainResult {
+			call := func(path string) model.NetworkDomainResult {
 				t.Helper()
 				r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"domain":"`+name+`.example"}`))
 				r.RemoteAddr = "127.0.0.1:54321"
 				r.Header.Set("Authorization", authorization)
 				r.Header.Set("Content-Type", "application/json")
 				w := httptest.NewRecorder()
-				handler(w, r)
+				domains.ServeHTTP(w, r)
 				var answer model.NetworkDomainResult
 				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || answer.Error != nil {
 					t.Fatalf("%s on %s answered %d %s", path, tier, w.Code, w.Body)
 				}
 				return answer
 			}
-			add := call("/network/domain-add", AddNetworkDomain)
+			add := call("/network/domain-add")
 			if add.Domain == nil || add.Domain.Verified || add.Domain.TxtValue == "" || add.Domain.TxtName != model.NetworkDomainChallengeName(name+".example") {
 				t.Fatalf("challenge on %s: %+v", tier, add.Domain)
 			}
 			txt.record = add.Domain
-			verified := call("/network/domain-verify", VerifyNetworkDomain)
+			verified := call("/network/domain-verify")
 			if verified.Domain == nil || !verified.Domain.Verified {
 				t.Fatalf("verification on %s: %+v", tier, verified.Domain)
 			}
-			if !call("/network/domain-remove", RemoveNetworkDomain).Removed {
+			if !call("/network/domain-remove").Removed {
 				t.Fatalf("%s retained the domain", tier)
 			}
 		}
