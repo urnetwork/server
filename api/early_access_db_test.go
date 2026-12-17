@@ -127,7 +127,7 @@ func TestEarlyAccessKeyedRetriesAndConcurrentRequests(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		fixture := earlyAccessRoutes(t)
-		ctx := t.Context()
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-early-access-retry-test"))
 		body := map[string]any{"program": "sidecar"}
 		for _, name := range []string{"request", "leave"} {
 			path := "/early-access/" + name
@@ -172,13 +172,22 @@ func TestEarlyAccessInflightCopy(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		fixture := earlyAccessRoutes(t)
-		ctx := t.Context()
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-early-access-retry-test"))
 		const path = "/early-access/request"
 		entered, release := make(chan struct{}), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
 		route := router.NewRoute(http.MethodPost, path, func(w http.ResponseWriter, r *http.Request) {
-			close(entered)
+			// The retry starts only after the first copy enters. Even if
+			// replay breaks, release the first handler before failing.
+			select {
+			case <-entered:
+				unblock()
+				t.Error("retry ran the handler a second time")
+				return
+			default:
+				close(entered)
+			}
 			<-release
 			handlers.EarlyAccessRequest(w, r)
 		})
