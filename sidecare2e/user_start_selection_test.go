@@ -531,7 +531,7 @@ func verifyUserStartSelectionSignedLogout(ctx context.Context, t testing.TB, sta
 		t.Fatal("the work logout statement did not name the enrolled laptop as signer")
 	}
 	if err := bridge.VerifySigned(signed, bridge.SignedPurposeAuthority, bridge.SignedType_SIGNED_SIDECAR_REVOKE,
-		bridge.SignedKeyAlgEd25519, binding.IdentityPublicKey); err != nil {
+		bridge.SignedKeyAlgDouble, binding.IdentityPublicKey); err != nil {
 		t.Fatalf("verify the work laptop's own signature on logout: %v", err)
 	}
 	revoke := &bridge.SidecarRevoke{}

@@ -140,7 +140,7 @@ func (stock *userRec5StockRun) checkRecord(ctx context.Context, t testing.TB, wo
 		t.Fatalf("parse the selected %s signature: %v", kind, err)
 	}
 	if err := bridge.VerifySigned(header, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-		bridge.SignedKeyAlgEd25519, writer.IdentityPublicKey); err != nil {
+		bridge.SignedKeyAlgDouble, writer.IdentityPublicKey); err != nil {
 		t.Fatalf("verify the selected %s with the separately pinned writer key: %v", kind, err)
 	}
 	repo := client.Repo(logId)
@@ -280,7 +280,7 @@ func openUserRec5Review(t testing.TB, ctx context.Context, record *sidecar.Sidec
 		t.Fatal(err)
 	}
 	if err := bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-		bridge.SignedKeyAlgEd25519, writer.IdentityPublicKey); err != nil {
+		bridge.SignedKeyAlgDouble, writer.IdentityPublicKey); err != nil {
 		t.Fatalf("the auditor could not verify the pinned reviewer's signature: %v", err)
 	}
 	header := opened.Header.Header
