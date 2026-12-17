@@ -14,11 +14,43 @@ import (
 // outside that flow (a Play Store promo code redemption, a purchase from the
 // Play Store listing or subscriptions center) carries no account identifiers,
 // so nothing in it names a network. The verify endpoint binds such a purchase
-// token to the reporting network when that network holds the issued,
-// unredeemed welcome offer (controller/play_purchase_binding_controller.go).
-// Later tokens of the same subscription (Google's linkedPurchaseToken chain:
-// re-signup, upgrade/downgrade, plan conversion) resolve to the same network
-// through this table, keyed by token and carrying the chain's root token.
+// token to the network whose signed-in app reports it: through the issued,
+// unredeemed welcome offer when the purchase used it, and otherwise as a
+// signed-in report (owner 2026-12-08, "Yes, bind via signed-in app";
+// controller/play_purchase_binding_controller.go). Later tokens of the same
+// subscription (Google's linkedPurchaseToken chain: re-signup,
+// upgrade/downgrade, plan conversion) resolve to the same network through
+// this table, keyed by token and carrying the chain's root token. A binding is
+// never changed.
+
+// PlayPurchaseBindingSignedInReport is the offer of a binding made for a
+// purchase that did not use the welcome offer, from the report of the
+// network's signed-in app.
+const PlayPurchaseBindingSignedInReport = "signed_in_report"
+
+// GetPlayPurchaseCreditedNetworkIdsInTx are the networks holding a balance of
+// the purchase token: every Play credit and hold, data plans included, writes
+// its balance with the token (an index probe on transfer_balance_purchase_token).
+func GetPlayPurchaseCreditedNetworkIdsInTx(tx server.PgTx, ctx context.Context, purchaseToken string) []server.Id {
+	networkIds := []server.Id{}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT DISTINCT network_id
+			FROM transfer_balance
+			WHERE purchase_token = $1
+		`,
+		purchaseToken,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var networkId server.Id
+			server.Raise(result.Scan(&networkId))
+			networkIds = append(networkIds, networkId)
+		}
+	})
+	return networkIds
+}
 
 // GetPlayPurchaseBinding is the network a purchase token is bound to, if any,
 // and the root token of its chain.

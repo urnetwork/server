@@ -185,7 +185,9 @@ type CryptoPayAssetConfig struct {
 	Items   []string `yaml:"items"`
 	// credited at this depth (decision 5: xmr 1, zec 10)
 	CreditConfirmations int64 `yaml:"credit_confirmations"`
-	// re-checked at this depth
+	// re-checked at this depth, at which the payment is final; one whose
+	// client showed the refund code is unlinked then (the defaults are
+	// model.CryptoPaymentFinality's, the table of each chain's finality rule)
 	FinalConfirmations int64 `yaml:"final_confirmations"`
 	// each scan reaches back this many blocks behind its cursor
 	ReorgWindowBlocks int64 `yaml:"reorg_window_blocks"`
@@ -326,7 +328,7 @@ func (self *CryptoPayConfig) normalize() {
 				assetConfig.CreditConfirmations = 1
 			}
 			if assetConfig.FinalConfirmations <= 0 {
-				assetConfig.FinalConfirmations = 10
+				assetConfig.FinalConfirmations = model.CryptoPaymentFinality[model.CryptoAssetXmr].Confirmations
 			}
 			if assetConfig.ReorgWindowBlocks <= 0 {
 				assetConfig.ReorgWindowBlocks = 10
@@ -347,7 +349,7 @@ func (self *CryptoPayConfig) normalize() {
 				assetConfig.CreditConfirmations = 1
 			}
 			if assetConfig.FinalConfirmations <= 0 {
-				assetConfig.FinalConfirmations = 6
+				assetConfig.FinalConfirmations = model.CryptoPaymentFinality[model.CryptoAssetBtc].Confirmations
 			}
 			if assetConfig.ReorgWindowBlocks <= 0 {
 				assetConfig.ReorgWindowBlocks = 6
@@ -380,7 +382,7 @@ func (self *CryptoPayConfig) normalize() {
 				assetConfig.CreditConfirmations = 10
 			}
 			if assetConfig.FinalConfirmations <= 0 {
-				assetConfig.FinalConfirmations = 24
+				assetConfig.FinalConfirmations = model.CryptoPaymentFinality[model.CryptoAssetZec].Confirmations
 			}
 			if assetConfig.ReorgWindowBlocks <= 0 {
 				assetConfig.ReorgWindowBlocks = 24

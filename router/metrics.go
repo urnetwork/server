@@ -284,6 +284,14 @@ func (self *requestMetricsWriter) Unwrap() http.ResponseWriter {
 	return self.ResponseWriter
 }
 
+// Whether the answer has begun: a final status or body bytes went out, or the
+// connection was hijacked. A length declared now would not describe the whole
+// body (WriteResponse). The router's capability-preserving wrappers promote
+// this method.
+func (self *requestMetricsWriter) responseStarted() bool {
+	return self.finalHeaderSent || self.hijacked
+}
+
 // Header implements http.ResponseWriter. The map is kept so the cookie drop
 // reads the one a handler wrote to without a Header call of its own on the
 // native writer.

@@ -19,7 +19,7 @@ import (
 // its key, checks and round key, its five functions and its append-only,
 // truncate and insert guards, and the receipt and qualification guards on the
 // executor's tables are new.
-var competitionExecutorControlAmendmentMigrationContract = func() snMainnetMigrationContract {
+var competitionExecutorControlAmendmentMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionExecutorControlAmendmentBodiesSql()
 	_, _, _, equivalenceGuard, _ := server.CompetitionDistributedEvaluationBodiesSql()
 	gradingReady := ""
@@ -38,7 +38,7 @@ var competitionExecutorControlAmendmentMigrationContract = func() snMainnetMigra
 		}
 		return strings.Replace(query, old, snMainnetMigrationLiteral(next), 1)
 	}
-	inherited := competitionOfficialReviewMigrationContract.query
+	inherited := competitionOfficialReviewMigrationContract().query
 	inherited = replace(inherited, equivalenceGuard, bodies.EquivalenceGuard)
 	inherited = replace(inherited, gradingReady, bodies.IntakeGradingReady)
 	const roundKey = "FOREIGN KEY (round_id) REFERENCES competition_round(round_id)"
@@ -78,4 +78,4 @@ var competitionExecutorControlAmendmentMigrationContract = func() snMainnetMigra
 		queries = append(queries, snMainnetMigrationTrigger(trigger.table, trigger.name, trigger.function, trigger.kind))
 	}
 	return migrationCurrentSuffix(server.CompetitionExecutorControlAmendmentMigrationVersion(), "operator executor control amendment with retained official review custody", queries...)
-}()
+})

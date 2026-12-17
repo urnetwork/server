@@ -62,8 +62,7 @@ func TestTaskFinalizationBorrowedPhaseAdmissionPostAndRecovery(t *testing.T) {
 			t.Fatal("known busy observation changed custody or durable state")
 		}
 		worker.settings.FinalizeTimeout = DefaultTaskFinalizeTimeout
-		// Healthy same-session recovery requires a non-connection failure.
-		// The separate deadline control requires quarantine instead.
+		// Use a plain application failure to isolate this phase's recovery.
 		result.runPost = func(server.PgTx) ([]server.PostFunction, error) { panic(postFailure) }
 		failure := server.HandleError(func() { worker.finalizeTaskWithGuard(result, guard) })
 		if failure != postFailure || guard.completionSessionError() != nil ||

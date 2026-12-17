@@ -15,6 +15,7 @@ import (
 
 // Both Go and direct SQL require the exact graph for the explicitly configured mode.
 func TestCompetitionAutomationSourceGraphIsModeBoundInStoreAndDatabase(t *testing.T) {
+	outer := t
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		for _, staging := range []bool{true, false} {
@@ -29,6 +30,11 @@ func TestCompetitionAutomationSourceGraphIsModeBoundInStoreAndDatabase(t *testin
 				t.Fatal(err)
 			}
 			intent := competitionAutomationSourceIntent(t, fixture, sealed, 2)
+			product := intent
+			if !staging {
+				// A production successor is a trusted instrument transition (Nov 5 coverage rule).
+				intent = competitionAutomationInstrumentedSourceIntent(outer, t, fixture, product)
+			}
 			wantCount := 10
 			if len(intent.Commits) != wantCount || len(intent.GitRefs) != wantCount+1 || intent.Commits["operator-proxy"] != "" || intent.Commits["gvisor"] == "" {
 				t.Fatalf("invalid graph fixture staging=%t: %+v", staging, intent.Commits)
@@ -68,6 +74,14 @@ func TestCompetitionAutomationSourceGraphIsModeBoundInStoreAndDatabase(t *testin
 				if mutation == "cross-mode" {
 					expectedError = "source mode"
 				}
+				if !staging {
+					// The production instrument projection binds the child graph and
+					// mode before it reaches the repository-graph and source-mode guards.
+					expectedError = "trusted instrument lost its exact selected graph"
+					if mutation == "cross-mode" {
+						expectedError = "trusted instrument is not the configured prospective operator approval"
+					}
+				}
 				if databaseErr == nil || !strings.Contains(databaseErr.Error(), expectedError) {
 					t.Fatalf("SQL accepted %s staging=%t: %v", mutation, staging, databaseErr)
 				}
@@ -80,6 +94,9 @@ func TestCompetitionAutomationSourceGraphIsModeBoundInStoreAndDatabase(t *testin
 			active, err := fixture.store.ActivateSource(ctx, fixture.settings, *lease, stored.Generation, stored.ExpectedGeneration)
 			if err != nil || active == nil || len(active.Commits) != wantCount || !maps.Equal(active.Commits, intent.Commits) || active.SourceGeneration != intent.SourceGeneration {
 				t.Fatalf("mode-specific no-op carry-forward failed staging=%t: %+v %v", staging, active, err)
+			}
+			if !staging && (active.TrustedInstrument == nil || active.TrustedInstrument.SelectedProductKind != "reviewed_source_carry_forward" || !maps.Equal(active.TrustedInstrument.SelectedProductCommits, product.Commits)) {
+				t.Fatalf("production instrument carry changed its incumbent product: %+v", active.TrustedInstrument)
 			}
 		}
 	})

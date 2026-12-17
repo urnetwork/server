@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -210,10 +211,11 @@ func TestRateLimitWindowCountsNonExcludedClient(t *testing.T) {
 		context.Background(),
 		client,
 		settings,
-		func(_ context.Context, key string, duration time.Duration) (int64, error) {
+		func(_ context.Context, key string, ttl time.Duration) (int64, error) {
 			seenKey = key
-			if duration != time.Minute {
-				t.Errorf("duration = %s, want %s", duration, time.Minute)
+			// the time left in the window: the counter expires at its end
+			if ttl <= 0 || time.Minute < ttl {
+				t.Errorf("ttl = %s, want the time left in a minute's window", ttl)
 			}
 			return 2, nil
 		},
@@ -229,10 +231,10 @@ func TestRateLimitWindowCountsNonExcludedClient(t *testing.T) {
 	}
 }
 
-// Connect used to increment both Redis counters before checking its exclusion
-// flag. Running this outside a test environment is deliberate: any Redis touch
-// would require configuration and fail, while the correct early return is
-// entirely local and supplies the required no-op release callback.
+// Admission used to increment both Redis counters before checking its
+// exclusion flag. Running this outside a test environment is deliberate: any
+// Redis touch would require configuration and fail, while the correct early
+// return is entirely local and supplies the required no-op release callback.
 func TestExcludedConnectionRateLimitDoesNotTouchRedis(t *testing.T) {
 	rateLimit := newConnectionRateLimit(
 		context.Background(),
@@ -240,7 +242,7 @@ func TestExcludedConnectionRateLimitDoesNotTouchRedis(t *testing.T) {
 		NewId(),
 		DefaultConnectionRateLimitSettings(),
 	)
-	err, disconnect := rateLimit.Connect()
+	err, disconnect := rateLimit.Admit()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,4 +448,74 @@ func TestWalletChallengeIpRateLimitIgnoresSourcePort(t *testing.T) {
 			t.Fatal("an unrelated address inherited the limit")
 		}
 	})
+}
+
+// The lookup budget keeps the no-storage exclusion contract of every caller-ip
+// limit: an excluded infrastructure caller is admitted uncounted without
+// touching Redis. Running outside a test environment is deliberate, as above.
+// Settings that would count every caller in one history are refused.
+func TestExcludedIpRateLimitLookupDoesNotTouchRedis(t *testing.T) {
+	settings := IpRateLimitLookupSettings{
+		KeyPrefix:      "ip_ratelimit_test.",
+		Lookback:       time.Minute,
+		Limit:          1,
+		Ipv4PrefixBits: 32,
+		Ipv6PrefixBits: 64,
+	}
+	for i := 0; i < 3; i += 1 {
+		redisKey, allowed, err := CheckIpRateLimitLookup(
+			context.Background(),
+			&RateLimitClient{excluded: true},
+			fmt.Sprintf("identity_%d", i),
+			NowUtc(),
+			settings,
+		)
+		if err != nil || !allowed || redisKey != "" {
+			t.Fatalf("excluded lookup %d: key=%q allowed=%t err=%v, want an uncounted admission", i+1, redisKey, allowed, err)
+		}
+	}
+
+	for _, invalid := range []IpRateLimitLookupSettings{
+		{KeyPrefix: "", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: 0, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 0, Ipv4PrefixBits: 32, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 0, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 33, Ipv6PrefixBits: 64},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 0},
+		{KeyPrefix: "p.", Lookback: time.Minute, Limit: 1, Ipv4PrefixBits: 32, Ipv6PrefixBits: 129},
+	} {
+		if _, allowed, err := CheckIpRateLimitLookup(context.Background(), &RateLimitClient{excluded: true}, "identity", NowUtc(), invalid); err == nil || allowed {
+			t.Errorf("settings %+v: allowed=%t err=%v, want refused with an error", invalid, allowed, err)
+		}
+	}
+	if _, allowed, err := CheckIpRateLimitLookup(context.Background(), &RateLimitClient{excluded: true}, "", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty identity: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
+}
+
+// A lookup history under a caller's own key refuses settings that would count
+// nothing, or count everyone under no key, before it opens Redis, as the ip
+// history does. Running outside a test environment is deliberate: a check
+// that reached Redis would fail here rather than pass.
+func TestRateLimitLookupRefusesInvalidSettingsWithoutRedis(t *testing.T) {
+	settings := RateLimitLookupSettings{
+		Lookback: time.Minute,
+		Limit:    1,
+	}
+	for _, invalid := range []RateLimitLookupSettings{
+		{Lookback: 0, Limit: 1},
+		{Lookback: time.Microsecond, Limit: 1},
+		{Lookback: time.Minute, Limit: 0},
+		{Lookback: time.Minute, Limit: -1},
+	} {
+		if allowed, err := CheckRateLimitLookup(context.Background(), "ip_ratelimit_test.{lookup_owner}", "identity", NowUtc(), invalid); err == nil || allowed {
+			t.Errorf("settings %+v: allowed=%t err=%v, want refused with an error", invalid, allowed, err)
+		}
+	}
+	if allowed, err := CheckRateLimitLookup(context.Background(), "", "identity", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty key: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
+	if allowed, err := CheckRateLimitLookup(context.Background(), "ip_ratelimit_test.{lookup_owner}", "", NowUtc(), settings); err == nil || allowed {
+		t.Errorf("empty identity: allowed=%t err=%v, want refused with an error", allowed, err)
+	}
 }

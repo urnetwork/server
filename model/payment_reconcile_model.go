@@ -76,8 +76,20 @@ const (
 	// a dispute was opened -- the funds are withdrawn, treated like a refund
 	PaymentReconcileActionDisputed = "disputed"
 	// a dispute closed in our favor -- the funds are back. details say whether
-	// the window its clawback cut was restored, and if not, why
+	// the window its clawback cut was restored, and if not, why, and which
+	// path found the close (source: the webhook, or the reconcile's
+	// won-dispute pass when the webhook was missed)
 	PaymentReconcileActionDisputeWon = "dispute_won"
+	// The payment reconciliation's won-dispute pass read a clawed-back
+	// dispute's close that gives nothing back (lost, or another terminal
+	// status that is not won): the clawback stands. Evidence is the dispute;
+	// details carry its status and charge. Written once per dispute
+	// (controller payment_reconcile_stripe_dispute_won.go), so the pass reads
+	// it no more (model.ListStripeDisputeClawbacksAwaitingCloseInConn).
+	PaymentReconcileActionDisputeClosed = "dispute_closed"
+	// A dry run of the won-dispute pass read a clawed-back dispute won and
+	// would give back what its clawback took; nothing was written.
+	PaymentReconcileActionWouldRestore = "would_restore"
 	// a store revoked an entitlement (Apple REFUND/REVOKE, Play
 	// SUBSCRIPTION_REVOKED) and the entitlement was ended
 	PaymentReconcileActionRevoked = "revoked"
@@ -90,16 +102,26 @@ const (
 	// (credited, already_credited or credit_unfulfillable) with the same
 	// evidence exists.
 	PaymentReconcileActionSettledNotGranted = "settled_not_granted"
-	// the reconciler found a settled_not_granted transaction already granted
-	// (an agent retry got there first): resolved without a new credit
+	// the reconciler found a settled_not_granted or settlement_pending
+	// transaction already granted (an agent retry got there first): resolved
+	// without a new credit
 	PaymentReconcileActionAlreadyCredited = "already_credited"
 	// X402Purchase's settlement came back settlement_pending twice: the
 	// facilitator broadcast the transaction and could not confirm it, so it
 	// may still move the money (x402 v2 spec §9). Nothing was granted.
 	// Evidence is the broadcast transaction; details carry what was bought.
-	// An operator disposition: the reconciler does not grant from it, since
-	// a broadcast transaction can still fail on chain.
+	// The reconciler reads the transaction on its chain
+	// (controller/payment_reconcile_x402_pending.go) until a resolving event
+	// (credited, already_credited, credit_unfulfillable or settlement_failed)
+	// with the same evidence exists: it grants a transaction the chain
+	// confirms, through the same idempotent grant as settled_not_granted, and
+	// records one the chain never shows for support (credit_unfulfillable,
+	// reason settlement_unconfirmed).
 	PaymentReconcileActionSettlementPending = "settlement_pending"
+	// The chain finalized a settlement_pending transaction as failed: the
+	// money did not move and nothing is granted. Written by the reconciler;
+	// resolves the settlement_pending event with the same evidence.
+	PaymentReconcileActionSettlementFailed = "settlement_failed"
 	// A Stripe checkout paid with a delayed method (a bank debit or transfer)
 	// completed, and its payment failed afterwards
 	// (checkout.session.async_payment_failed). Nothing was fulfilled: a
@@ -118,6 +140,15 @@ const (
 	// transaction; details say whether the paid window the refund ended came
 	// back, and if not, why.
 	PaymentReconcileActionRefundReversed = "refund_reversed"
+	// A paid Stripe invoice was not credited because its payment went back
+	// before its credit landed: the stripe_refund ledger holds a refund that
+	// left none of the charge paid, or a dispute that withdrew the funds and
+	// was not won, recorded as refund_unmatched (invoice_not_credited) because
+	// nothing was credited yet. Evidence is the invoice; network_id is the
+	// network the credit would have gone to, and details name the refund or
+	// dispute. Written once per invoice by the credit path, for the webhook and
+	// the reconciler alike (controller stripeCreditInvoicePaidInTx), for support.
+	PaymentReconcileActionCreditWithheld = "credit_withheld"
 )
 
 // PaymentReconcileStoreAll is the store label for run-level rows (heartbeat).
@@ -253,8 +284,7 @@ func AddPaymentReconciliationEventOnceInConn(connOwner server.PgConn,
 ) (added bool, err error) {
 	server.HandleError(func() {
 		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-			added, err = AddPaymentReconciliationEventOnceInTx(tx, ctx, event)
-			server.Raise(err)
+			added = AddPaymentReconciliationEventOnceInTx(tx, ctx, event)
 		})
 	}, func(handledErr error) {
 		added = false
@@ -263,21 +293,38 @@ func AddPaymentReconciliationEventOnceInConn(connOwner server.PgConn,
 	return
 }
 
-// The caller can hold its billing lock across the decision and the operator record.
-func AddPaymentReconciliationEventOnceInTx(tx server.PgTx, ctx context.Context, event *PaymentReconciliationEvent) (bool, error) {
-	var exists bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM payment_reconciliation_event
-			WHERE store = $1 AND action = $2 AND evidence = $3 AND NOT dry_run
-		)
-	`, event.Store, event.Action, event.Evidence).Scan(&exists); err != nil || exists {
-		return false, err
+// AddPaymentReconciliationEventOnceInTx is AddPaymentReconciliationEventOnce
+// inside a caller-owned tx, so the event commits (or rolls back) with the
+// caller's writes. A failed statement raises and ends the caller's
+// transaction.
+func AddPaymentReconciliationEventOnceInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	event *PaymentReconciliationEvent,
+) (added bool) {
+	result, queryErr := tx.Query(
+		ctx,
+		`
+		SELECT 1 FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = $3
+		  AND NOT dry_run
+		LIMIT 1
+		`,
+		event.Store,
+		event.Action,
+		event.Evidence,
+	)
+	exists := false
+	server.WithPgResult(result, queryErr, func() {
+		exists = result.Next()
+	})
+	if exists {
+		return false
 	}
-	if err := AddPaymentReconciliationEventInTx(tx, ctx, event); err != nil {
-		return false, err
-	}
-	return true, nil
+	server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, event))
+	return true
 }
 
 // GetPaymentReconcileUnknownToStore reads the bounded-retry state of a store
@@ -300,6 +347,33 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 	ctx context.Context,
 	store string,
 	evidence string,
+	reason string,
+	since time.Time,
+) (recorded bool, errorRuns int) {
+	return GetPaymentReconcileRetryInConn(
+		connOwner,
+		ctx,
+		store,
+		evidence,
+		PaymentReconcileActionUnknownToStore,
+		reason,
+		since,
+	)
+}
+
+// GetPaymentReconcileRetryInConn reads the bounded-retry state of a store
+// object whose reconcile step keeps failing: whether its terminal disposition
+// (an event of action disposition, whatever its details) is recorded, and in
+// how many distinct runs since `since` it got an error event whose details
+// carry reason. Only real (non-dry-run) rows count, so a dry run never spends
+// or stands in for a real run's retry.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetPaymentReconcileRetryInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	evidence string,
+	disposition string,
 	reason string,
 	since time.Time,
 ) (recorded bool, errorRuns int) {
@@ -326,7 +400,7 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 				)
 			`,
 			store,
-			PaymentReconcileActionUnknownToStore,
+			disposition,
 			evidence,
 			PaymentReconcileActionError,
 			since,
@@ -339,6 +413,36 @@ func GetPaymentReconcileUnknownToStoreInConn(connOwner server.PgConn,
 		})
 	})
 	return
+}
+
+// The actions that resolve a settled_not_granted event with the same
+// evidence: the grant landed (credited, or already_credited when an agent
+// retry got there first), or no live network can take it
+// (credit_unfulfillable).
+var paymentReconcileSettledNotGrantedResolvingActions = []string{
+	PaymentReconcileActionCredited,
+	PaymentReconcileActionAlreadyCredited,
+	PaymentReconcileActionCreditUnfulfillable,
+}
+
+// The actions that resolve a settlement_pending event with the same
+// evidence: those of settled_not_granted (credit_unfulfillable also records
+// a transaction the chain never showed, for support), and settlement_failed.
+var paymentReconcileSettlementPendingResolvingActions = append(
+	append([]string{}, paymentReconcileSettledNotGrantedResolvingActions...),
+	PaymentReconcileActionSettlementFailed,
+)
+
+// The actions that resolve a settled_not_granted event, a new slice on every
+// call.
+func PaymentReconcileSettledNotGrantedResolvingActions() []string {
+	return append([]string(nil), paymentReconcileSettledNotGrantedResolvingActions...)
+}
+
+// The actions that resolve a settlement_pending event, a new slice on every
+// call.
+func PaymentReconcileSettlementPendingResolvingActions() []string {
+	return append([]string(nil), paymentReconcileSettlementPendingResolvingActions...)
 }
 
 // GetUnresolvedSettledNotGrantedEvents reads the store's settled_not_granted
@@ -360,6 +464,59 @@ func GetUnresolvedSettledNotGrantedEventsInConn(connOwner server.PgConn,
 	store string,
 	limit int,
 ) []*PaymentReconciliationEvent {
+	return getUnresolvedPaymentReconcileEventsInConn(
+		connOwner,
+		ctx,
+		store,
+		PaymentReconcileActionSettledNotGranted,
+		paymentReconcileSettledNotGrantedResolvingActions,
+		limit,
+	)
+}
+
+// GetUnresolvedSettlementPendingEvents reads the store's settlement_pending
+// events that no real (non-dry-run) resolving event
+// (PaymentReconcileSettlementPendingResolvingActions) with the same evidence
+// resolves yet, one per evidence (its first record, from whose time the
+// reconciler counts its delay and its max age), oldest first, bounded by
+// limit. Events without evidence (no transaction to read) are left to the
+// operator.
+func GetUnresolvedSettlementPendingEvents(
+	ctx context.Context,
+	store string,
+	limit int,
+) []*PaymentReconciliationEvent {
+	return GetUnresolvedSettlementPendingEventsInConn(nil, ctx, store, limit)
+}
+
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func GetUnresolvedSettlementPendingEventsInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	limit int,
+) []*PaymentReconciliationEvent {
+	return getUnresolvedPaymentReconcileEventsInConn(
+		connOwner,
+		ctx,
+		store,
+		PaymentReconcileActionSettlementPending,
+		paymentReconcileSettlementPendingResolvingActions,
+		limit,
+	)
+}
+
+// The store's events of action that no real (non-dry-run) event of one of
+// resolvingActions with the same evidence resolves yet, one per evidence (its
+// first record), oldest first, bounded by limit. One statement on the
+// caller's session, outside any transaction, whose reads are ranges of the
+// (store, action, event_time) index.
+func getUnresolvedPaymentReconcileEventsInConn(connOwner server.PgConn,
+	ctx context.Context,
+	store string,
+	action string,
+	resolvingActions []string,
+	limit int,
+) []*PaymentReconciliationEvent {
 	events := []*PaymentReconciliationEvent{}
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -379,26 +536,24 @@ func GetUnresolvedSettledNotGrantedEventsInConn(connOwner server.PgConn,
 					FROM payment_reconciliation_event r
 					WHERE r.store = e.store
 					  AND r.evidence = e.evidence
-					  AND r.action IN ($3, $4, $5)
+					  AND r.action = ANY($3::text[])
 					  AND NOT r.dry_run
 				  )
 				ORDER BY e.evidence, e.event_time ASC, e.event_id ASC
 			) unresolved
 			ORDER BY event_time ASC, event_id ASC
-			LIMIT $6
+			LIMIT $4
 			`,
 			store,
-			PaymentReconcileActionSettledNotGranted,
-			PaymentReconcileActionCredited,
-			PaymentReconcileActionAlreadyCredited,
-			PaymentReconcileActionCreditUnfulfillable,
+			action,
+			resolvingActions,
 			limit,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				event := &PaymentReconciliationEvent{
 					Store:  store,
-					Action: PaymentReconcileActionSettledNotGranted,
+					Action: action,
 				}
 				var detailsJson *string
 				server.Raise(result.Scan(
@@ -737,6 +892,53 @@ func GetReconcileSubscriptionRenewalsInConn(connOwner server.PgConn,
 	return renewals
 }
 
+// GetOpenReconcileSubscriptionRenewalsForNetworkInConn is the network's
+// supporter renewals of the market still open at now, latest end first: the
+// rows an end of one of its transactions' windows chooses from.
+func GetOpenReconcileSubscriptionRenewalsForNetworkInConn(connOwner server.PgConn,
+	ctx context.Context,
+	market SubscriptionMarket,
+	networkId server.Id,
+	now time.Time,
+) []*ReconcileSubscriptionRenewal {
+	renewals := []*ReconcileSubscriptionRenewal{}
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT network_id, start_time, end_time,
+			       COALESCE(purchase_token, ''), COALESCE(transaction_id, ''),
+			       paid_end_time
+			FROM subscription_renewal
+			WHERE network_id = $1
+			  AND market = $2
+			  AND subscription_type = $3
+			  AND end_time > $4
+			ORDER BY end_time DESC
+			`,
+			networkId,
+			market,
+			SubscriptionTypeSupporter,
+			now,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				renewal := &ReconcileSubscriptionRenewal{}
+				server.Raise(result.Scan(
+					&renewal.NetworkId,
+					&renewal.StartTime,
+					&renewal.EndTime,
+					&renewal.PurchaseToken,
+					&renewal.TransactionId,
+					&renewal.PaidEndTime,
+				))
+				renewals = append(renewals, renewal)
+			}
+		})
+	})
+	return renewals
+}
+
 // A Google Play data plan purchase with a data window open now.
 type ActivePlayDataPlan struct {
 	NetworkId     server.Id
@@ -840,6 +1042,44 @@ func DisputeEndedEntitlementInTx(tx server.PgTx, ctx context.Context, disputeId 
 	return
 }
 
+// The record of what a dispute's clawback of a checkout's balance codes took,
+// which its disputed event keeps (details "clawback",
+// ClawbackBalanceCodesForPurchaseEventWithRecordInTx); nil when it keeps none:
+// the dispute found no codes to claw back, or it was clawed back before the
+// record was kept.
+func GetDisputeBalanceCodeClawbackInTx(tx server.PgTx, ctx context.Context, disputeId string) (clawback *BalanceCodeClawback) {
+	result, err := tx.Query(
+		ctx,
+		`
+		SELECT details FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = $2
+		  AND evidence = $3
+		  AND NOT dry_run
+		ORDER BY event_time, event_id
+		`,
+		SubscriptionMarketStripe,
+		PaymentReconcileActionDisputed,
+		disputeId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var details *string
+			server.Raise(result.Scan(&details))
+			if details == nil || clawback != nil {
+				continue
+			}
+			var parsed struct {
+				Clawback *BalanceCodeClawback `json:"clawback"`
+			}
+			if json.Unmarshal([]byte(*details), &parsed) == nil && parsed.Clawback != nil {
+				clawback = parsed.Clawback
+			}
+		}
+	})
+	return
+}
+
 // Gives back the paid window a dispute's clawback cut: the invoice's renewal on the network, starting at startTime, and
 // the Pro balance it granted, matched by its cut window, get endTime. It returns
 // the restored renewal, or nil when the renewal is gone or isn't cut (a
@@ -850,6 +1090,14 @@ func DisputeEndedEntitlementInTx(tx server.PgTx, ctx context.Context, disputeId 
 // The outer transaction must use OptNoRetry: an ownership refusal aborts it with
 // its ledger receipt, so Stripe redelivers. ErrPaymentNetworkNotFound for a deleted
 // network, which writes nothing.
+//
+// The Pro cycle the clawback ended with the period comes back only while the
+// chain has not moved on (proCycleNotMovedOnSql): when a later cycle started
+// since, such as the first cycle of a make-good the clawback slid up to the
+// cut, that grant covers the month, and restoring this one beside it granted
+// the month twice. A make-good the restored window now overlaps moves back
+// after it (restackMakeGoodsAfterRestoreInTx): the network gets exactly the
+// paid time and the make-good.
 func RestoreDisputedStripeEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -923,7 +1171,8 @@ func RestoreDisputedStripeEntitlementInTx(
 		}
 	})
 	// the Pro cycle the clawback ended with the period
-	// (endReconciledEntitlementInTx), whose grant comes back to its cycle's end
+	// (endReconciledEntitlementInTx), whose grant comes back to its cycle's end,
+	// unless a later cycle started since
 	cycleBalanceIds := []server.Id{}
 	result, err = tx.Query(
 		ctx,
@@ -934,6 +1183,7 @@ func RestoreDisputedStripeEntitlementInTx(
 		WHERE cycle.network_id = $1
 		  AND cycle.ended_time IS NOT NULL
 		  AND balance.end_time = $2
+		  AND `+proCycleNotMovedOnSql+`
 		`,
 		networkId,
 		cutTime,
@@ -1001,6 +1251,8 @@ func RestoreDisputedStripeEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
+	// a make-good the clawback slid up to the cut overlaps the window again
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	// the window restored: a downgrade's grace ends in this transaction
 	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 	return &ReconcileSubscriptionRenewal{
@@ -1197,6 +1449,29 @@ func EndReconciledEntitlementForNetworkPurchaseTokenInConn(connOwner server.PgCo
 // every predicate requires end_time > now, so a second delivery of the same
 // refund/revocation finds nothing left to end. Returns the distinct networks
 // whose entitlement was ended.
+//
+// The renewal key is (network, type, end, start, market), so a window, the key
+// without its end, holds one row per end, and rows of one window cannot all end
+// at now. A window can have several open rows. A Play purchase starts all its
+// rows at the purchase's start: a hold is open beside the credit before it, in
+// that credit's grace day, and beside the credit after it, and before
+// playHoldEntitlementLockedInTx kept one hold, each expiry Play moved wrote
+// another. An App Store transaction's credit and its billing grace hold share
+// the purchase time. Moving them all to now failed the whole end on the key
+// (subscription_renewal_pkey), on every retry, and the purchase stayed Pro. So
+// exactly one row of each window ends at now: its latest row that records
+// revenue or a paid period, else its latest hold. The window's other holds,
+// rows with neither, are removed, and their markers end with the rest; its
+// other paid rows keep their revenue and end a microsecond apart before it.
+//
+// A transaction a goodwill marker keeps past now (payment_goodwill_model.go)
+// is taken out of the scope first, so its window runs to its own end; a scope
+// of nothing but kept transactions ends nothing. So does a Play purchase a
+// goodwill marker keeps past now: its scope is the purchase token.
+//
+// A make-good stacked after a window the end cuts short slides up to close the
+// gap the end left before it, in this transaction
+// (payment_make_good_slide_model.go).
 func endReconciledEntitlementInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1206,6 +1481,27 @@ func endReconciledEntitlementInTx(
 	purchaseToken string,
 	now time.Time,
 ) []server.Id {
+	if purchaseToken != "" && paymentGoodwillKeepsPurchaseInTx(tx, ctx, market, networkId, purchaseToken, now) {
+		return nil
+	}
+	if transactionIds != nil {
+		kept := paymentGoodwillKeptTransactionIdsInTx(tx, ctx, market, networkId, transactionIds, now)
+		if 0 < len(kept) {
+			scope := []string{}
+			for _, transactionId := range transactionIds {
+				if !kept[transactionId] {
+					scope = append(scope, transactionId)
+				}
+			}
+			if len(scope) == 0 {
+				return nil
+			}
+			transactionIds = scope
+		}
+	}
+	// read before the end cuts the windows they were stacked after
+	makeGoodStackedAfter := makeGoodStackedAfterInTx(tx, ctx, networkId, market, transactionIds, purchaseToken, now)
+
 	// The period balances the ended renewals granted, matched by window end, and
 	// the running Pro cycle grant (pro_grant_cycle_model.go) of each network the
 	// ending leaves with no supporter renewal open. A cycle's grant has its own
@@ -1289,7 +1585,15 @@ func endReconciledEntitlementInTx(
 		ctx,
 		`
 		WITH renewals AS MATERIALIZED (
-			SELECT network_id, subscription_type, start_time, end_time, market
+			-- window_rank 1 is the row of its window that ends at now: the
+			-- latest paid row, else the latest hold
+			SELECT
+				network_id, subscription_type, start_time, end_time, market,
+				net_revenue_nano_cents = 0 AND paid_end_time IS NULL AS hold,
+				row_number() OVER (
+					PARTITION BY network_id, subscription_type, start_time, market
+					ORDER BY net_revenue_nano_cents = 0 AND paid_end_time IS NULL, end_time DESC
+				) AS window_rank
 			FROM subscription_renewal
 			WHERE subscription_type = $1
 			  AND market = $2
@@ -1335,13 +1639,33 @@ func endReconciledEntitlementInTx(
 				SELECT 1 FROM cycle_grants WHERE NOT (balance_id = ANY($7::uuid[]))
 			) AS admitted
 		), ended_renewals AS (
-			UPDATE subscription_renewal AS renewal SET end_time = $3
+			-- the window's row at now, its other paid rows a microsecond apart
+			-- before it
+			UPDATE subscription_renewal AS renewal
+			SET end_time = $3 - (renewals.window_rank - 1) * interval '1 microsecond'
 			FROM renewals
 			WHERE renewal.network_id = renewals.network_id
 			  AND renewal.subscription_type = renewals.subscription_type
 			  AND renewal.start_time = renewals.start_time
 			  AND renewal.end_time = renewals.end_time
 			  AND renewal.market = renewals.market
+			  AND (renewals.window_rank = 1 OR NOT renewals.hold)
+			  AND renewal.end_time > $3
+			  AND ($5::varchar[] IS NULL OR renewal.transaction_id = ANY($5))
+			  AND ($6::varchar = '' OR renewal.purchase_token = $6)
+			  AND (SELECT admitted FROM ownership)
+			RETURNING renewal.network_id
+		), removed_holds AS (
+			-- the window's other holds
+			DELETE FROM subscription_renewal AS renewal
+			USING renewals
+			WHERE renewal.network_id = renewals.network_id
+			  AND renewal.subscription_type = renewals.subscription_type
+			  AND renewal.start_time = renewals.start_time
+			  AND renewal.end_time = renewals.end_time
+			  AND renewal.market = renewals.market
+			  AND 1 < renewals.window_rank AND renewals.hold
+			  AND renewal.net_revenue_nano_cents = 0 AND renewal.paid_end_time IS NULL
 			  AND renewal.end_time > $3
 			  AND ($5::varchar[] IS NULL OR renewal.transaction_id = ANY($5))
 			  AND ($6::varchar = '' OR renewal.purchase_token = $6)
@@ -1390,6 +1714,11 @@ func endReconciledEntitlementInTx(
 	if !admitted {
 		server.Raise(errTransferBalanceOwnershipBusy)
 	}
+	for _, endedNetworkId := range endedNetworkIds {
+		if stackedAfter, ok := makeGoodStackedAfter[endedNetworkId]; ok {
+			slideStackedMakeGoodsInTx(tx, ctx, endedNetworkId, stackedAfter, now)
+		}
+	}
 	return endedNetworkIds
 }
 
@@ -1410,20 +1739,42 @@ func GetStripeInvoiceNetworkIdInConn(connOwner server.PgConn,
 	invoiceId string,
 ) (networkId server.Id, ok bool) {
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-			SELECT network_id FROM stripe_invoice
-			WHERE invoice_id = $1
-			`,
-			invoiceId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&networkId))
-				ok = true
-			}
-		})
+		networkId, ok = getStripeInvoiceNetworkId(ctx, conn, invoiceId)
+	})
+	return
+}
+
+// GetStripeInvoiceNetworkIdInTx is GetStripeInvoiceNetworkId in the caller's
+// transaction: it reads every credit of the invoice that committed before the
+// read.
+func GetStripeInvoiceNetworkIdInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	return getStripeInvoiceNetworkId(ctx, tx, invoiceId)
+}
+
+// The stripe_invoice ledger row of the invoice, on a connection or in a
+// transaction.
+func getStripeInvoiceNetworkId(
+	ctx context.Context,
+	conn server.PgCanQuery,
+	invoiceId string,
+) (networkId server.Id, ok bool) {
+	result, err := conn.Query(
+		ctx,
+		`
+		SELECT network_id FROM stripe_invoice
+		WHERE invoice_id = $1
+		`,
+		invoiceId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&networkId))
+			ok = true
+		}
 	})
 	return
 }
@@ -1467,6 +1818,52 @@ func GetAppleTransactionNetworkIdInConn(connOwner server.PgConn,
 			if result.Next() {
 				server.Raise(result.Scan(&networkId))
 				ok = true
+			}
+		})
+	})
+	return
+}
+
+// HasAppleRenewalCoveringInConn is whether an App Store renewal of the network
+// covers the period of a transaction bought at purchaseTime and paid through
+// expiresTime, whatever wrote it: the ledger's credit, the handler before the
+// ledger (whose rows carry other ids and ends), or a hand credit. A renewal
+// covers it when it starts by startSlack after the purchase and ends no
+// earlier than endSlack before the expiry.
+//
+// Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
+func HasAppleRenewalCoveringInConn(connOwner server.PgConn,
+	ctx context.Context,
+	networkId server.Id,
+	purchaseTime time.Time,
+	expiresTime time.Time,
+	startSlack time.Duration,
+	endSlack time.Duration,
+) (covered bool) {
+	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			/* apple-renewal-covering */
+			SELECT EXISTS (
+				SELECT 1
+				FROM subscription_renewal renewal
+				WHERE renewal.network_id = $1
+				  AND renewal.subscription_type = $2
+				  AND renewal.market = $3
+				  AND renewal.start_time <= $4
+				  AND $5 <= renewal.end_time
+			)
+			`,
+			networkId,
+			SubscriptionTypeSupporter,
+			SubscriptionMarketApple,
+			purchaseTime.Add(startSlack),
+			expiresTime.Add(-endSlack),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&covered))
 			}
 		})
 	})

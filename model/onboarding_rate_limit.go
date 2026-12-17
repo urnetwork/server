@@ -41,6 +41,24 @@ type OnboardingRateLimit struct {
 	GlobalLookback  time.Duration
 }
 
+// The crash reports an app sends when its user answers Send: a few a day
+// from one address at most (the sdk keeps at most 10 reports and sends each
+// once).
+const (
+	CrashReportsAddressLimit    = 30
+	CrashReportsAddressLookback = 1 * time.Hour
+	CrashReportsGlobalLimit     = 6000
+	CrashReportsGlobalLookback  = 1 * time.Minute
+)
+
+var CrashReportsRateLimit = &OnboardingRateLimit{
+	Action:          "crash_reports",
+	AddressLimit:    CrashReportsAddressLimit,
+	AddressLookback: CrashReportsAddressLookback,
+	GlobalLimit:     CrashReportsGlobalLimit,
+	GlobalLookback:  CrashReportsGlobalLookback,
+}
+
 var ClientEventsRateLimit = &OnboardingRateLimit{
 	Action:          "client_events",
 	AddressLimit:    ClientEventsAddressLimit,

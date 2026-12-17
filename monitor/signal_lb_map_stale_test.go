@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §31.2 (OPS-M6-01) on fixture rows as the monitor's read-only session returns them: an interface
+// SIGNALS.md §32.2 (OPS-M6-01) on fixture rows as the monitor's read-only session returns them: an interface
 // not current for a version past map.stale_after_s pages, and so does a custom host's version pending past it;
 // a young version does not; a state that does not read is a visibility alert; no finding names a custom host; and
 // FS-50's map-stale case at 02:00 on the fake clock, which is FS-122's paged clause, reaches the rota's sink. Nothing

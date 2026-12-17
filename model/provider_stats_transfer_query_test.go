@@ -106,7 +106,7 @@ func TestProviderStatsTransferQueryPreservesReportSemantics(t *testing.T) {
 				}
 			}
 		})
-		result, err := statsProviders(clientSession, start, start.Add(24*time.Hour))
+		result, err := statsProviders(clientSession, start, start.Add(24*time.Hour), DefaultProviderTransferRollupSettings())
 		if err != nil || result == nil || len(result.Providers) != 4 {
 			t.Fatalf("actual provider API: result=%v err=%v", result, err)
 		}

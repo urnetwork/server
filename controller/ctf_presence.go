@@ -106,10 +106,15 @@ func stCtfTakeSample(ctx context.Context, cfg *StConfig, step *StCtfDataStep) *S
 	}
 
 	// X2: active and unrevoked, with an address whose challenge passed in the
-	// sample's quarter hour
+	// sample's quarter hour. Their units are keyed as the epoch's pins are,
+	// with the epoch window's own key from the per-epoch keys on
 	extenders := 0
+	extenderSettings, ok := model.VerifyEgressSettingsForWindow(ctx, VerifySettings(), model.CtfVerifyHeadWindow(step.Epoch), true)
+	if !ok {
+		panic(fmt.Errorf("ctf: epoch %d has no egress key", step.Epoch))
+	}
 	for _, presence := range model.GetCtfExtenderPresence(ctx, quarterStart) {
-		egress := model.CtfExtenderEgress(presence.Ipv4, presence.Ipv6, VerifySettings())
+		egress := model.CtfExtenderEgress(presence.Ipv4, presence.Ipv6, extenderSettings)
 		observations = append(observations, &model.CtfPresenceObservation{
 			Role:        model.CtfRoleExtender,
 			ClientId:    presence.ClientId,

@@ -35,7 +35,7 @@ var quicTimerCensusSites = [quic.TimerCensusSiteCount]server.TimerCensusSite{
 
 // Starts the process's census: the server's sites, and the connect library's
 // and quic-go's hooks with the same sampling. Returns the stop, which removes
-// the hooks. A non-positive SamplePeriod leaves all of it off.
+// the hooks. A non-positive SamplePeriod, the default, leaves all of it off.
 func startTimerCensus(settings *server.TimerCensusSettings) (func(), error) {
 	stopServerCensus, err := server.StartTimerCensus(settings)
 	if err != nil {

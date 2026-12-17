@@ -275,6 +275,12 @@ type contractAdmissionCountingControl struct {
 
 func (self *contractAdmissionCountingControl) ConnectControl(ctx context.Context, token string, args *connect.ConnectControlArgs) (*connect.ConnectControlResult, error) {
 	result, err := self.control.ConnectControl(ctx, token, args)
+	// Since connect 540ba533 a client whose out-of-band control is the api
+	// also sends its ClientKey registration through this control; only the
+	// contract creations are the round trips under test.
+	if !createsContractsOnly(args.Pack) {
+		return result, err
+	}
 	self.calls.Add(1)
 	self.results <- err
 	return result, err

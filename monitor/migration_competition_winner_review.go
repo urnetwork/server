@@ -7,7 +7,7 @@ import "github.com/urnetwork/server"
 // 855 replaces the 850 source authorization and 851 round insert bodies, so it
 // republishes them with the unchanged 850 graph helpers and adds its own
 // functions and insert triggers.
-var competitionMigration855ArtifactQuery = func() string {
+var competitionMigration855ArtifactQuery = migrationCatalogValue(func() string {
 	sourceAuthorized, roundInsertGuard, winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard := server.CompetitionWinnerReviewBodiesSql()
 	return "(" +
 		snMainnetMigrationFunction("competition_v2_source_graph_valid(jsonb,boolean)", "boolean", "plpgsql", "i", false, competitionMigration850CompetitionV2SourceGraphValidBody, "commits", "staging_mode") + " AND " +
@@ -19,4 +19,4 @@ var competitionMigration855ArtifactQuery = func() string {
 		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_winner_review_before_insert", "competition_v2_winner_review_guard", 7) + " AND " +
 		snMainnetMigrationFunction("competition_v2_winner_checkpoint_guard()", "trigger", "plpgsql", "v", false, winnerCheckpointGuard) + " AND " +
 		snMainnetMigrationTrigger("competition_supervisor_transition", "competition_v2_winner_checkpoint_before_insert", "competition_v2_winner_checkpoint_guard", 7) + ")"
-}()
+})

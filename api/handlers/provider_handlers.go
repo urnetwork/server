@@ -14,8 +14,9 @@ import (
 // the network-scoped cache safe. A provider list stays fresh longer when its
 // fill took longer: four times the fill, up to 5 minutes
 // (router.renewingHandlerCacheValueTtl). A provider list whose refresh is
-// slower than a miss's wait answers its last published value instead, for up
-// to router.handlerCacheLastGoodTtl; its created_time says how old it is.
+// slower than a miss's wait, or fenced after a fill that ran out its budget,
+// answers its last published value instead, for up to 6 hours
+// (router.handlerCacheLastGoodTtl); its created_time says how old it is.
 const statsCacheTtl = 30 * time.Second
 
 // A slow provider-list fill keeps its lease while queries run, and runs to

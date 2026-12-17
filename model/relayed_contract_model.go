@@ -454,12 +454,13 @@ func createRelayedContractInTx(
 					payer_network_id,
 					usage_origin_is_source,
 					create_time,
+					priority,
 					expiration_time,
 					stream_id
 				)
 				SELECT
 					$1, $2, $3, $2, $4, $5, $2, $6,
-					create_time, date_trunc('milliseconds', create_time) + $7 * INTERVAL '1 millisecond',
+					create_time, $9, date_trunc('milliseconds', create_time) + $7 * INTERVAL '1 millisecond',
 					$8
 				FROM creation_clock
 				RETURNING expiration_time
@@ -472,6 +473,8 @@ func createRelayedContractInTx(
 			usageOriginIsSource,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
+			// no paid status, as every contract (retiredContractPriority)
+			retiredContractPriority,
 		).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&expirationTime)
 		})
@@ -486,7 +489,6 @@ func createRelayedContractInTx(
 		ContractId:        admission.contractId,
 		ExpirationTime:    expirationTime,
 		TransferByteCount: granted,
-		Priority:          TrustedPriority,
 		Balances:          reservation.selected,
 	}, nil
 }

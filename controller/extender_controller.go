@@ -252,7 +252,10 @@ type ExtenderActivateSettings struct {
 	// replaces it, so an extender already counted activates that family
 	// again, and one that adds its other family takes room for one more. Past
 	// it an activation whose tcp path failed or was not offered is refused
-	// before the webrtc test runs, and its refusal names the cap. A safety
+	// before the webrtc test runs, and its refusal names the cap; one that
+	// found room is refused unstored if other activations took the room
+	// while it probed, since its store counts again under the cap's lock
+	// (model.ActivateNetworkExtenderWithinWebRtcOnlyRoom). A safety
 	// limit against runaway load, not a target (owner, 2026-11-16: as many
 	// extenders as possible; 2026-11-29: count addresses, 4,000): every such
 	// address costs each uptime pass a relayed offer and an ICE join, and a
@@ -947,12 +950,40 @@ func extenderCarrierConnectMode(carrier string) (connect.ExtenderConnectMode, bo
 // while it has one, else the one it activated from (connect/GEOMAP.md §6,
 // NetworkExtender.RecordCountryCode): the same precedence a provider's
 // connection location follows.
+//
+// The record carries the directory signer's post-quantum proof of its body
+// beside the root signature (G8, connect PLATFORM-AUTH.md §12) when the
+// process has a directory signer with a key in date.
 func SignExtenderRecord(
 	config *ExtenderConfig,
 	rootPrivateKey ed25519.PrivateKey,
 	extender *model.NetworkExtender,
 	addresses []*model.NetworkExtenderAddress,
 	issueTime time.Time,
+) (*protocol.ExtenderRecord, []byte, error) {
+	return signExtenderRecord(config, rootPrivateKey, extender, addresses, issueTime, true)
+}
+
+// SignExtenderRecord without the post-quantum proof: for the dns TXT sets and
+// the seed bundles, whose size is bounded and shared by every client, and
+// which a proof of about 4.7 KB a record would crowd out (G8).
+func SignExtenderRecordWithoutPostQuantumProof(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	addresses []*model.NetworkExtenderAddress,
+	issueTime time.Time,
+) (*protocol.ExtenderRecord, []byte, error) {
+	return signExtenderRecord(config, rootPrivateKey, extender, addresses, issueTime, false)
+}
+
+func signExtenderRecord(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	addresses []*model.NetworkExtenderAddress,
+	issueTime time.Time,
+	postQuantum bool,
 ) (*protocol.ExtenderRecord, []byte, error) {
 	recordAddresses := []*protocol.ExtenderAddress{}
 	dnsPorts := []uint32{}
@@ -1045,6 +1076,9 @@ func SignExtenderRecord(
 	if err != nil {
 		return nil, nil, err
 	}
+	if postQuantum {
+		record.PostQuantumProof = extenderDirectoryProof(protocol.ExtenderDirectoryKindRecord, record.Body)
+	}
 	message, err := proto.Marshal(&protocol.ExtenderGossipMessage{
 		Message: &protocol.ExtenderGossipMessage_Record{Record: record},
 	})
@@ -1061,11 +1095,35 @@ func SignExtenderRecord(
 // keeps the newest of each and treats the key as active only while its record
 // is at least as new as its revocation (B5), so a re-activation after this
 // must issue a strictly newer record.
+//
+// The revocation carries the directory signer's post-quantum proof as a
+// record does (SignExtenderRecord).
 func SignExtenderRevocation(
 	config *ExtenderConfig,
 	rootPrivateKey ed25519.PrivateKey,
 	extender *model.NetworkExtender,
 	issueTime time.Time,
+) (*protocol.ExtenderRevocation, []byte, error) {
+	return signExtenderRevocation(config, rootPrivateKey, extender, issueTime, true)
+}
+
+// SignExtenderRevocation without the post-quantum proof, for the seed
+// bundles (SignExtenderRecordWithoutPostQuantumProof).
+func SignExtenderRevocationWithoutPostQuantumProof(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	issueTime time.Time,
+) (*protocol.ExtenderRevocation, []byte, error) {
+	return signExtenderRevocation(config, rootPrivateKey, extender, issueTime, false)
+}
+
+func signExtenderRevocation(
+	config *ExtenderConfig,
+	rootPrivateKey ed25519.PrivateKey,
+	extender *model.NetworkExtender,
+	issueTime time.Time,
+	postQuantum bool,
 ) (*protocol.ExtenderRevocation, []byte, error) {
 	revocation, err := connect.SignExtenderRevocation(rootPrivateKey, &protocol.ExtenderRevocationBody{
 		PublicKey:   extender.PublicKey,
@@ -1074,6 +1132,9 @@ func SignExtenderRevocation(
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if postQuantum {
+		revocation.PostQuantumProof = extenderDirectoryProof(protocol.ExtenderDirectoryKindRevocation, revocation.Body)
 	}
 	message, err := proto.Marshal(&protocol.ExtenderGossipMessage{
 		Message: &protocol.ExtenderGossipMessage_Revocation{Revocation: revocation},
@@ -1470,6 +1531,13 @@ func (self *extenderActivateService) activate(
 		dnsPorts = []int{dnsPort}
 	}
 	slices.Sort(dnsPorts)
+	// the tld the extender advertises, which its record hands to clients:
+	// connect.DefaultDnsTld (connect.WhodisDnsTld) from an extender since
+	// 2026-12-16, which decodes the legacy tld too, and the legacy tld from
+	// one before, which decodes nothing else. One that names none gets the legacy tld, the one every
+	// extender decodes (connect.DefaultExtenderDnsTld, and the column's
+	// default). A stored tld is never rewritten to another: the row follows
+	// what its extender advertises at its next activation.
 	dnsTld := strings.ToLower(strings.TrimSpace(args.DnsTld))
 	if dnsTld == "" {
 		dnsTld = connect.DefaultExtenderDnsTld
@@ -1803,14 +1871,6 @@ func (self *extenderActivateService) activate(
 		glog.Infof("[extender]no location for the activating address: %s\n", err)
 	}
 
-	// the privacy-preserving address key, kept with the activation history the
-	// way a connection keeps it (M1); an address that cannot be read stores
-	// none rather than failing a probe that passed
-	var clientAddressHash []byte
-	if hash, _, err := clientSession.ClientAddressHashPort(); err == nil {
-		clientAddressHash = hash[:]
-	}
-
 	// an owner who opted out of lag.dev measurement is withdrawn now, with the
 	// key proven by the probes, and before this activation signs its record,
 	// so the record already carries no measurement id (lag.dev/PLAN.md C9).
@@ -1829,9 +1889,20 @@ func (self *extenderActivateService) activate(
 	// so a restart shows as a new run id (connect/EXTENDER.md G3)
 	runId, runStartTime, previousExit := extenderActivationRun(args, server.NowUtc())
 
+	// the operator's policy, by the activating network (R1), and whether the
+	// volunteer share selects this key for the gated tier (R1, owner
+	// 2026-12-12). The store decides with what it holds: a published extender
+	// stays open whatever the share says
+	directoryTier := config.DirectoryTierForNetwork(clientSession.ByJwt.NetworkId)
+	volunteerGated := directoryTier == connect.ExtenderDirectoryTierOpen && config.VolunteerGatedSelects(publicKey)
+
 	var record *protocol.ExtenderRecord
 	var expireTime time.Time
-	activated := model.ActivateNetworkExtender(
+	// the operator's cap on addresses accepted on webrtc without tcp, asked
+	// again where such an address is stored, under the cap's lock: another
+	// activation may have taken the cap's last place while this one probed
+	maxWebRtcOnlyAddresses := settings.MaxWebRtcOnlyAddresses
+	activated, webRtcOnlyRoomErr := model.ActivateNetworkExtenderWithinWebRtcOnlyRoom(
 		clientSession.Ctx,
 		(&model.NetworkExtenderActivation{
 			NetworkId:   clientSession.ByJwt.NetworkId,
@@ -1849,10 +1920,17 @@ func (self *extenderActivateService) activate(
 			Carriers: outcome.carriers,
 			DnsPorts: outcome.dnsPorts,
 			// the operator's policy, by the activating network (R1)
-			DirectoryTier: config.DirectoryTierForNetwork(clientSession.ByJwt.NetworkId),
+			DirectoryTier: directoryTier,
+			// the volunteer share's choice, which the store applies to a new
+			// key only on an address no open record listed, and only from a
+			// build that names its run. Every build since connect a90821a0
+			// (2026-11-02) does, and each keeps a gated record, its own
+			// included, off every open channel (connect 269c8e54, 2026-10-07);
+			// an older one would serve its own in its feed sample
+			VolunteerGated:      volunteerGated,
+			VolunteerGatedBuild: runId != nil,
 
-			ClientAddressHash: clientAddressHash,
-			AccuracyKm:        activationAccuracyKm,
+			AccuracyKm: activationAccuracyKm,
 
 			RunId:        runId,
 			RunStartTime: runStartTime,
@@ -1861,6 +1939,9 @@ func (self *extenderActivateService) activate(
 			// holds the key (phase 14b)
 			RealityPublicKey: realityPublicKey,
 		}).WithLocation(activationLocation),
+		func(count int) error {
+			return extenderWebRtcOnlyRoom(maxWebRtcOnlyAddresses, count)
+		},
 		func(
 			extender *model.NetworkExtender,
 			addresses []*model.NetworkExtenderAddress,
@@ -1881,6 +1962,17 @@ func (self *extenderActivateService) activate(
 			return message, nil
 		},
 	)
+	if webRtcOnlyRoomErr != nil {
+		// the cap's refusal, counted where the cap refuses a webrtc test
+		// untried; the test passed, and nothing was stored
+		stage = extenderActivationStageWebRtc
+		stageOutcome = extenderActivationOutcomeCap
+		return refuse(fmt.Sprintf(
+			"the %s carrier passed, and the address was not stored: %s",
+			connect.ExtenderCarrierWebRtc,
+			webRtcOnlyRoomErr,
+		))
+	}
 	if activated == nil || record == nil {
 		// the store refuses a key another network holds, which another
 		// network may have activated while this one probed
@@ -1890,6 +1982,33 @@ func (self *extenderActivateService) activate(
 		}
 		return refuse("the activation could not be stored")
 	}
+
+	// the tcp address this activation proved serves its key alone, so the
+	// network's older identities still listed there are retired now rather
+	// than failed by the probes for an hour (model.RetireDisplacedNetworkExtenders).
+	// The activation is stored whatever becomes of this: it never fails the
+	// activation, and a caller that leaves does not cut it short
+	server.HandleError(func() {
+		retirements := model.RetireDisplacedNetworkExtenders(
+			context.WithoutCancel(clientSession.Ctx),
+			activated,
+			ipVersion,
+			server.NowUtc(),
+			func(extender *model.NetworkExtender, issueTime time.Time) ([]byte, error) {
+				_, message, err := SignExtenderRevocation(config, rootPrivateKey, extender, issueTime)
+				return message, err
+			},
+		)
+		for _, retirement := range retirements {
+			glog.Infof(
+				"[extender]extender %s ipv%d retired, extender %s of its network now holds its tcp address (revoked %t)\n",
+				retirement.ExtenderId,
+				retirement.IpVersion,
+				activated.Extender.ExtenderId,
+				retirement.ExtenderRevoked,
+			)
+		}
+	})
 
 	// the lag.dev measurement certificate request rides the activation
 	// (lag.dev/PLAN.md A10); what becomes of it never changes this answer.
@@ -2350,7 +2469,15 @@ func probeExtenderActivation(
 			return probes.carrier(ctx, connect.ExtenderConnectModeTcpTls, tcpPort)
 		})
 		if tcpRun.err != nil {
-			fail(path, tcpRun, connect.ExtenderCarrierTcp, tcpPort, tcpRun.refusal(connect.ExtenderCarrierTcp+" carrier"), tcpRun.step.Outcome)
+			refusal := tcpRun.refusal(connect.ExtenderCarrierTcp + " carrier")
+			if tcpRun.step.Outcome != extenderProbeStepOutcomeCanceled {
+				// nothing of the extender's answered on its tcp port from the
+				// internet, most often a router that does not forward it: the
+				// owner's fix follows the operator's words, whose start the
+				// sdk, connect and the sn miner read the case from
+				refusal += fmt.Sprintf(". Forward TCP port %d on the router to this device and allow it through the firewall", tcpPort)
+			}
+			fail(path, tcpRun, connect.ExtenderCarrierTcp, tcpPort, refusal, tcpRun.step.Outcome)
 			return
 		}
 		var forwardClientAddress string

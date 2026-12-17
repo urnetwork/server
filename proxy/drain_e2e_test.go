@@ -37,6 +37,8 @@ func TestProxyDrainGraceful(t *testing.T) {
 		fmt.Printf("[progress]start TestProxyDrainGraceful\n")
 		h := setupProxyTargetTest(t)
 		defer h.close(t)
+		// SOCKS is a Pro feature
+		h.givePro(t)
 
 		// ---- establish a socks tunnel with a live keep-alive TLS session ----
 		dialer, err := xproxy.SOCKS5(

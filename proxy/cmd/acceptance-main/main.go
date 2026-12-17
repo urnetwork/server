@@ -1,5 +1,6 @@
-// Command acceptance-main verifies the deployed SOCKS, HTTP, and WireGuard
-// proxy paths and emits the root suite's strict result rows.
+// Command acceptance-main verifies the deployed SOCKS, HTTP, WireGuard and
+// OpenVPN (UDP and TCP) proxy paths and emits the root suite's strict result
+// rows.
 package main
 
 import (
@@ -28,9 +29,11 @@ func main() {
 	probeTimeout := flag.Duration("probe-timeout", 120*time.Second, "readiness and data-plane retry window per protocol")
 	soakDuration := flag.Duration("soak-duration", 5*time.Minute, "sustained data-plane duration per protocol")
 	soakInterval := flag.Duration("soak-interval", 5*time.Second, "delay between sustained HTTPS requests")
-	overlapProtocols := flag.Bool("overlap-protocols", true, "repeat all three sustained campaigns concurrently on one proxy device")
+	overlapProtocols := flag.Bool("overlap-protocols", true, "repeat the sustained campaigns concurrently: HTTP, SOCKS and WireGuard on one proxy device, and each OpenVPN transport in turn with its proxy's HTTP and SOCKS")
+	openVPN := flag.Bool("openvpn", true, "run the openvpn-udp and openvpn-tcp rows on a second temporary proxy (a proxy carries WireGuard or OpenVPN, not both)")
+	requireOpenVPN := flag.Bool("require-openvpn", false, "fail the OpenVPN rows when the api answers that no proxy host serves OpenVPN; without it they are SKIP rows naming the answer")
 	trackHostedDevice := flag.Bool("track-hosted-device", true, "record redacted hosted-device provider state around failures")
-	traceTLSFlows := flag.Bool("trace-tls-flows", false, "arm bounded TLS and UDP DNS egress/return metadata on this temporary proxy device (requires matching server)")
+	traceTLSFlows := flag.Bool("trace-tls-flows", false, "arm bounded TLS and UDP DNS egress/return metadata on each temporary proxy device (requires matching server)")
 	flag.Parse()
 	// The runner reports purpose-built progress and failure timelines. Silence
 	// per-RPC SDK info logs so one-second diagnostic polling stays readable.
@@ -47,6 +50,8 @@ func main() {
 		SoakDuration:      *soakDuration,
 		SoakInterval:      *soakInterval,
 		OverlapProtocols:  *overlapProtocols,
+		OpenVPN:           *openVPN,
+		RequireOpenVPN:    *requireOpenVPN,
 		TrackHostedDevice: *trackHostedDevice,
 		TraceTLSFlows:     *traceTLSFlows,
 		Progress: func(message string) {

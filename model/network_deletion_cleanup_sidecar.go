@@ -198,24 +198,6 @@ func deletedNetworkSidecarTableNames(end deletedNetworkSidecarEnd) []string {
 	return tables
 }
 
-// Every table a deleted account keeps rows in, with why: main's, and the sidecar's of the groups the binary links.
-func deletedNetworkKeptTableReasons() map[string]string {
-	reasons := map[string]string{}
-	for table, reason := range deletedNetworkKeptTables {
-		reasons[table] = reason
-	}
-	for end, reason := range map[deletedNetworkSidecarEnd]string{
-		deletedNetworkSidecarRetained:  deletedNetworkKeepRetention,
-		deletedNetworkSidecarFinancial: deletedNetworkKeepFinancial,
-		deletedNetworkSidecarOwed:      deletedNetworkKeepOwed,
-	} {
-		for _, table := range deletedNetworkSidecarTableNames(end) {
-			reasons[table] = reason
-		}
-	}
-	return reasons
-}
-
 // The tables whose few rows of a client go with it in its transaction: main's, and the client's owner row (§7.7).
 func deletedClientTableNames() []string {
 	tables := append([]string{}, deletedClientTables...)

@@ -109,7 +109,7 @@ func TestVerifyConnectionEgressExpiryAndRefresh(t *testing.T) {
 			staleExpiry, err := r.HGet(ctx, reverseKey, field).Result()
 			server.Raise(err)
 			updateVerifyEgressLease(ctx, r, reverseKey, clientId, field, verifyClientEgressValueSuffix(ip, settings), nextId.String(), now.Add(2*time.Minute), now.Add(10*time.Minute))
-			pruneVerifyExpiredEgressHashes(ctx, r, clientId, map[string]string{field: staleExpiry})
+			pruneVerifyExpiredEgressHashes(ctx, r, verifyClientEgressKey(clientId), map[string]string{field: staleExpiry})
 			owners, err := r.HGetAll(ctx, verifyClientEgressLeaseKey(reverseKey, hashHex)).Result()
 			server.Raise(err)
 			if len(owners) != 1 || owners[nextId.String()] == "" {
@@ -123,7 +123,7 @@ func TestVerifyConnectionEgressExpiryAndRefresh(t *testing.T) {
 				}
 			}
 		})
-		updateVerifyEligibleMembership(ctx, clientId)
+		updateVerifyEligibleMembership(ctx, clientId, nil)
 		requireVerifyEgressLeaseOwner(t, ctx, ip, clientId, settings)
 		ClearVerifyConnectionEgress(ctx, clientId, oldId, ip, settings)
 		requireVerifyEgressLeaseOwner(t, ctx, ip, clientId, settings)

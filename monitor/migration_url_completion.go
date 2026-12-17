@@ -37,47 +37,49 @@ const migrationUrlCompletionReadyTrigger = `EXISTS (
 
 // Positional expressions for versions 732 through 739. Catalog-only lookups
 // remain queryable before any future relation, trigger, or index exists.
-var migrationUrlCompletionArtifactQueries = []string{
-	"(" + migrationFp2Columns("provider_egress_probe_cycle",
-		migrationFp2Column{name: "claim_ordinal", kind: "bigint", notNull: true, defaultExpression: "0"},
-		migrationFp2Column{name: "completed_run_count", kind: "bigint", notNull: true, defaultExpression: "0"},
-		migrationFp2Column{name: "completed_next_expiry_at", kind: "timestamp without time zone"},
-		migrationFp2Column{name: "completed_priority_ready", kind: "boolean", notNull: true, defaultExpression: "false"}) + " AND " +
-		migrationFp2Constraint("provider_egress_probe_cycle", "c", "CHECK ((claim_ordinal >= 0))") + " AND " +
-		migrationFp2Constraint("provider_egress_probe_cycle", "c", "CHECK ((completed_run_count >= 0))") + " AND " +
-		migrationFp2Table("provider_url_probe_run") + " AND " +
-		migrationFp2Columns("provider_url_probe_run",
-			migrationFp2Column{name: "client_id", kind: "uuid", notNull: true},
-			migrationFp2Column{name: "claim_ordinal", kind: "bigint", notNull: true},
-			migrationFp2Column{name: "claimed_at", kind: "timestamp without time zone", notNull: true},
-			migrationFp2Column{name: "reported_completed_at", kind: "timestamp without time zone"},
-			migrationFp2Column{name: "completed_at", kind: "timestamp without time zone"},
-			migrationFp2Column{name: "received_at", kind: "timestamp without time zone"},
-			migrationFp2Column{name: "probe_failure", kind: "character varying(64)", notNull: true, defaultExpression: "''::character varying"},
-			migrationFp2Column{name: "counted", kind: "boolean", notNull: true, defaultExpression: "false"}) + " AND " +
-		migrationFp2Constraint("provider_url_probe_run", "p", "PRIMARY KEY (client_id, claim_ordinal)") + " AND " +
-		migrationFp2Constraint("provider_url_probe_run", "c", "CHECK ((claim_ordinal > 0))") + " AND " +
-		migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((completed_at IS NULL) = (received_at IS NULL)))") + " AND " +
-		migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((completed_at IS NULL) OR ((claimed_at <= completed_at) AND (completed_at <= received_at))))") + " AND " +
-		migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((NOT counted) OR (completed_at IS NOT NULL)))") + " AND " +
-		migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_pkey", "client_id, claim_ordinal", "", true) + " AND " +
-		migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_active", "client_id, completed_at, claim_ordinal", "counted", false) + " AND " +
-		migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_retention", "claimed_at, client_id, claim_ordinal", "(NOT counted)", false) + " AND " +
-		migrationUrlCompletionReadyTrigger + ")",
-	// Ready rows sort by exact rolling count, then due clock and stable ID.
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_ready",
-		"completed_run_count, next_attempt_at, client_id", "(eligible AND completed_priority_ready)", false),
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_ready",
-		"slot_id, completed_run_count, next_attempt_at, client_id", "(eligible AND completed_priority_ready)", false),
-	// Waiting and expiry heads are ordered independently of completed count.
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_waiting",
-		"next_attempt_at, client_id", "(eligible AND (NOT completed_priority_ready))", false),
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_waiting",
-		"slot_id, next_attempt_at, client_id", "(eligible AND (NOT completed_priority_ready))", false),
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_expiry",
-		"completed_next_expiry_at, client_id", "(completed_next_expiry_at IS NOT NULL)", false),
-	migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_expiry",
-		"slot_id, completed_next_expiry_at, client_id", "(completed_next_expiry_at IS NOT NULL)", false),
-	migrationFp2Index("transfer_balance", "transfer_balance_active_network_end_start_id",
-		"network_id, end_time, start_time, balance_id", "active", false),
-}
+var migrationUrlCompletionArtifactQueries = migrationCatalogValue(func() []string {
+	return []string{
+		"(" + migrationFp2Columns("provider_egress_probe_cycle",
+			migrationFp2Column{name: "claim_ordinal", kind: "bigint", notNull: true, defaultExpression: "0"},
+			migrationFp2Column{name: "completed_run_count", kind: "bigint", notNull: true, defaultExpression: "0"},
+			migrationFp2Column{name: "completed_next_expiry_at", kind: "timestamp without time zone"},
+			migrationFp2Column{name: "completed_priority_ready", kind: "boolean", notNull: true, defaultExpression: "false"}) + " AND " +
+			migrationFp2Constraint("provider_egress_probe_cycle", "c", "CHECK ((claim_ordinal >= 0))") + " AND " +
+			migrationFp2Constraint("provider_egress_probe_cycle", "c", "CHECK ((completed_run_count >= 0))") + " AND " +
+			migrationFp2Table("provider_url_probe_run") + " AND " +
+			migrationFp2Columns("provider_url_probe_run",
+				migrationFp2Column{name: "client_id", kind: "uuid", notNull: true},
+				migrationFp2Column{name: "claim_ordinal", kind: "bigint", notNull: true},
+				migrationFp2Column{name: "claimed_at", kind: "timestamp without time zone", notNull: true},
+				migrationFp2Column{name: "reported_completed_at", kind: "timestamp without time zone"},
+				migrationFp2Column{name: "completed_at", kind: "timestamp without time zone"},
+				migrationFp2Column{name: "received_at", kind: "timestamp without time zone"},
+				migrationFp2Column{name: "probe_failure", kind: "character varying(64)", notNull: true, defaultExpression: "''::character varying"},
+				migrationFp2Column{name: "counted", kind: "boolean", notNull: true, defaultExpression: "false"}) + " AND " +
+			migrationFp2Constraint("provider_url_probe_run", "p", "PRIMARY KEY (client_id, claim_ordinal)") + " AND " +
+			migrationFp2Constraint("provider_url_probe_run", "c", "CHECK ((claim_ordinal > 0))") + " AND " +
+			migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((completed_at IS NULL) = (received_at IS NULL)))") + " AND " +
+			migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((completed_at IS NULL) OR ((claimed_at <= completed_at) AND (completed_at <= received_at))))") + " AND " +
+			migrationFp2Constraint("provider_url_probe_run", "c", "CHECK (((NOT counted) OR (completed_at IS NOT NULL)))") + " AND " +
+			migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_pkey", "client_id, claim_ordinal", "", true) + " AND " +
+			migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_active", "client_id, completed_at, claim_ordinal", "counted", false) + " AND " +
+			migrationFp2Index("provider_url_probe_run", "provider_url_probe_run_retention", "claimed_at, client_id, claim_ordinal", "(NOT counted)", false) + " AND " +
+			migrationUrlCompletionReadyTrigger + ")",
+		// Ready rows sort by exact rolling count, then due clock and stable ID.
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_ready",
+			"completed_run_count, next_attempt_at, client_id", "(eligible AND completed_priority_ready)", false),
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_ready",
+			"slot_id, completed_run_count, next_attempt_at, client_id", "(eligible AND completed_priority_ready)", false),
+		// Waiting and expiry heads are ordered independently of completed count.
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_waiting",
+			"next_attempt_at, client_id", "(eligible AND (NOT completed_priority_ready))", false),
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_waiting",
+			"slot_id, next_attempt_at, client_id", "(eligible AND (NOT completed_priority_ready))", false),
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_completed_expiry",
+			"completed_next_expiry_at, client_id", "(completed_next_expiry_at IS NOT NULL)", false),
+		migrationFp2Index("provider_egress_probe_cycle", "provider_probe_cycle_slot_completed_expiry",
+			"slot_id, completed_next_expiry_at, client_id", "(completed_next_expiry_at IS NOT NULL)", false),
+		migrationFp2Index("transfer_balance", "transfer_balance_active_network_end_start_id",
+			"network_id, end_time, start_time, balance_id", "active", false),
+	}
+})

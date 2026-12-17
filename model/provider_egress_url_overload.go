@@ -47,10 +47,12 @@
 // fleet, from many countries and networks at once, and the failures would be
 // the group's own. The alternatives were weaker. The prober's local failures
 // (turns that measured nothing) are already never scored, and a provider that
-// refuses its tunnel makes them too. A database latency signal would be one
-// process's view of one pool, measured only where it runs, while the failures
-// it should explain show up whatever path the overload took (database, api,
-// connect servers).
+// refuses its tunnel makes them too. A stall of one prober's own process is
+// judged where it happens, per load (egresshealth.Options.LocalStall): its
+// failures are not measured, so they reach no bucket here either. A database
+// latency signal would be one process's view of one pool, measured only where
+// it runs, while the failures it should explain show up whatever path the
+// overload took (database, api, connect servers).
 //
 // # What is discounted
 //

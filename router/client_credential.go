@@ -51,13 +51,19 @@ func (self *Route) Pattern() string {
 }
 
 // Testing_WithHandler returns a copy of the route that serves handler behind
-// the route's gates, the strict_exp proof gate, the role gate, the client token
-// gate, the strict_exp gate or the forwarding client gate, the lag.dev guest
-// gate and the intended network gate, in the order api.applyRouteAccess applies
-// them, so a test can observe what reaches it.
+// the route's gates, in the order Routes() and api.applyRouteAccess apply
+// them: the record of idempotency keys (Idempotent) nearest the handler, then
+// the strict_exp proof gate, the role gate, the client token gate, the
+// strict_exp gate or the forwarding client gate, the lag.dev guest gate, the
+// intended network gate and the restore hold. So a test observes what
+// reaches the handler, and a keyed request's repeats are answered by the
+// record as the route's are.
 func Testing_WithHandler(route *Route, handler http.HandlerFunc) *Route {
 	replaced := *route
 	replaced.handler = handler
+	if route.idempotency != nil {
+		replaced.handler = idempotencyGate(route.idempotency, route.id, replaced.handler)
+	}
 	if route.strictExpProofRefusal != nil {
 		replaced.handler = strictExpProofGate(route.strictExpProofRefusal, replaced.handler)
 	}
@@ -115,7 +121,12 @@ func requestClientCredential(r *http.Request) *session.ByJwt {
 	if !session.ByJwtNamesClientUnverified(token) {
 		return nil
 	}
-	byJwt, err := session.ParseByJwtForAudience(r.Context(), token, session.ByJwtAudienceApi)
+	// the token is counted by the app its request declares
+	// (urnetwork_auth_jwt_app_verifications_total)
+	verificationCtx := session.WithVerificationClientInfo(r.Context(), func() session.ClientInfo {
+		return session.ClientInfoFromHeader(r.Header)
+	})
+	byJwt, err := session.ParseByJwtForAudience(verificationCtx, token, session.ByJwtAudienceApi)
 	if err != nil || byJwt.ClientId == nil {
 		return nil
 	}

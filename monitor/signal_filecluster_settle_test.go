@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.3 on fixture Mimir answers: a key held past a minute pages; a clock past 25 ms or unknown
+// SIGNALS.md §30.3 on fixture Mimir answers: a key held past a minute pages; a clock past 25 ms or unknown
 // warns, whichever way its exporter says unknown; a cluster with no MinIO series, no process clock, or no
 // Mimir is blind.
 

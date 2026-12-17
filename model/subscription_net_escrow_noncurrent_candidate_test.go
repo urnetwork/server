@@ -71,12 +71,13 @@ func TestNetEscrowNoncurrentCandidateClassifiesLastWitnesses(t *testing.T) {
 		})
 		got := map[server.Id]bool{}
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, netEscrowNoncurrentOpenBalancePageSQL, now, server.Id{}, 10000)
+			rows, err := conn.Query(ctx, netEscrowNoncurrentOpenBalancePageSQL, now, server.Id{}, 10000, nil)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var id, networkId server.Id
+					var endTime time.Time
 					var hasOpen bool
-					server.Raise(rows.Scan(&id, &networkId, &hasOpen))
+					server.Raise(rows.Scan(&id, &networkId, &endTime, &hasOpen))
 					if networkId != f.sourceNetworkId {
 						t.Fatal("candidate changed network ownership")
 					}

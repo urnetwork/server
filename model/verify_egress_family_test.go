@@ -57,13 +57,13 @@ func testVerifyFeedV2Address(ctx context.Context, clientId server.Id, ip netip.A
 	server.Redis(ctx, func(r server.RedisClient) {
 		updateVerifyEgressLease(ctx, r, verifyClientEgressV2Key(clientId), clientId, hex.EncodeToString(addressHash[:]), "", owner, now, expires)
 	})
-	updateVerifyEligibleMembership(ctx, clientId)
+	updateVerifyEligibleMembership(ctx, clientId, nil)
 }
 
 // The client's live egress as the resolver reads it now.
 func testVerifyLiveEgress(ctx context.Context, clientId server.Id) (live verifyLiveEgress) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		live = readVerifyLiveEgress(ctx, r, clientId, uint64(server.NowUtc().UnixMilli()))
+		live = readVerifyLiveEgress(ctx, r, clientId, uint64(server.NowUtc().UnixMilli()), nil)
 	})
 	return
 }
@@ -286,7 +286,7 @@ func TestVerifyEgressFamilyLeaseExpiresIndependently(t *testing.T) {
 				t.Fatalf("%s lost attribution when the other family lapsed: %v", kept, got)
 			}
 			server.Redis(ctx, func(r server.RedisClient) {
-				if !verifyClientHasLiveEgress(ctx, r, clientId, after) {
+				if !verifyClientHasLiveEgress(ctx, r, clientId, after, nil) {
 					t.Fatal("provider lost eligibility when one family lapsed")
 				}
 			})
@@ -487,7 +487,7 @@ func TestVerifyEgressV2EntryAttributesForOneTtl(t *testing.T) {
 			t.Fatalf("v4 address did not attribute alone after the v2 entry ended: %v", got)
 		}
 		server.Redis(ctx, func(r server.RedisClient) {
-			if !verifyClientHasLiveEgress(ctx, r, clientId, end) || verifyClientHasLiveEgress(ctx, r, legacyV6Client, end) {
+			if !verifyClientHasLiveEgress(ctx, r, clientId, end, nil) || verifyClientHasLiveEgress(ctx, r, legacyV6Client, end, nil) {
 				t.Fatal("eligibility after the v2 entries ended did not follow the v4 index alone")
 			}
 		})
@@ -695,7 +695,7 @@ func TestVerifyLiveEgressHashesScoreOneAddressPerProvider(t *testing.T) {
 		testVerifyFeedAddresses(ctx, twoV4, settings, twoV4Ips...)
 		now := server.NowUtc()
 		testVerifyFeedV2Address(ctx, legacy, legacyIp, server.NewId().String(), now, now.Add(settings.EgressTtl), settings)
-		got := GetVerifyLiveEgressHashes(ctx, []server.Id{dual, v6Only, twoV4, legacy, absent})
+		got := GetVerifyLiveEgressHashes(ctx, []server.Id{dual, v6Only, twoV4, legacy, absent}, nil)
 		_, dualField := verifyClientEgressField(dualV4, settings)
 		_, v6OnlyField := verifyClientEgressField(v6OnlyIp, settings)
 		_, firstField := verifyClientEgressField(twoV4Ips[0], settings)

@@ -1,7 +1,9 @@
 # Privacy-safe web and search analytics
 
-The public web service emits one structured `web_page_view` event for each
-successful HTML `GET` on `ur.io` or `ur.xyz`. Cloudflare converts the client
+The public web services emit one structured `web_page_view` event for each
+successful HTML `GET` on `ur.io` or `ur.xyz`: the `mmm` service for `ur.io`
+(since the October 2026 cutover) and the `web` service for `ur.xyz`. The
+`urnetwork / web analytics` dashboard reads both (`service=~"web|mmm"`). Cloudflare converts the client
 address to `CF-IPCountry`; nginx validates only the country code and never logs
 the address, forwarded-for chain, user agent, cookie, query string, fragment,
 or raw referrer. The raw referrer is reduced in request memory to a fixed
