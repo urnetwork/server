@@ -39,10 +39,12 @@ import (
 	"strings"
 
 	"github.com/urnetwork/glog"
+	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
@@ -204,6 +206,13 @@ func cryptoCreditComputeIntentInConn(
 	if !pinned {
 		// the lot first: a credit that fails after it leaves the invoice open, and the next credits nothing more
 		lot, err := cryptoCreditComputeLot(ctx, deps, intent, amount)
+		if errors.Is(err, errCryptoComputeInvoiceClosed) {
+			if current := model.GetCryptoPaymentIntent(ctx, intent.IntentId); current != nil && current.VoidedAt != nil {
+				_, err = cryptoReverseComputeLot(ctx, intent.IntentId)
+				return false, err
+			}
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -252,13 +261,29 @@ func cryptoCreditComputeIntentInConn(
 	return true, nil
 }
 
+// An obsolete reader of a now unlinked invoice cannot recreate its raw
+// lot reference. A void, refund or change of network also closes it.
+var errCryptoComputeInvoiceClosed = errors.New("compute invoice no longer open for credit")
+
 // Credits intent's lot of amount once (see the file header), refusing one an orphan already reversed.
 func cryptoCreditComputeLot(ctx context.Context, deps ComputeStoreDeps, intent *model.CryptoPaymentIntent, amount int64) (*sidecarmodel.ComputeLot, error) {
 	answer, err := sidecarcontroller.ComputeCreditLot(deps.Env(), ctx, deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
-		NetworkId:     *intent.NetworkId,
-		Kind:          sidecarmodel.ComputeLotKindPurchase,
-		Market:        sidecarmodel.ComputeMarketCrypto,
-		MarketRef:     intent.IntentId.String(),
+		NetworkId: *intent.NetworkId,
+		Kind:      sidecarmodel.ComputeLotKindPurchase,
+		Market:    sidecarmodel.ComputeMarketCrypto,
+		MarketRef: intent.IntentId.String(),
+		VerifyInTx: func(tx operator.DbTx) error {
+			owned, ok := core.ServerTxOf(tx)
+			if !ok || !model.LockCryptoPaymentIntentInTx(owned, ctx, intent.IntentId) {
+				return errCryptoComputeInvoiceClosed
+			}
+			current := model.GetCryptoPaymentIntentInTx(owned, ctx, intent.IntentId)
+			if current == nil || current.Item != CryptoItemComputeCredits || current.NetworkId == nil ||
+				*current.NetworkId != *intent.NetworkId || current.UnlinkedAt != nil || current.VoidedAt != nil || current.RefundedAt != nil {
+				return errCryptoComputeInvoiceClosed
+			}
+			return nil
+		},
 		AmountNanoUsd: amount,
 	})
 	if err != nil {

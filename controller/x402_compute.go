@@ -38,11 +38,13 @@ import (
 	"net/http"
 
 	"github.com/urnetwork/glog"
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 )
 
@@ -192,10 +194,33 @@ func x402GrantComputeCredits(ctx context.Context, networkId server.Id, sku *X402
 		return fmt.Errorf("x402 compute credits for %s: quantity %d is off the ledger's steps", networkId, sku.Quantity)
 	}
 	answer, err := sidecarcontroller.ComputeCreditLot(deps.Env(), ctx, deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
-		NetworkId:     networkId,
-		Kind:          sidecarmodel.ComputeLotKindPurchase,
-		Market:        sidecarmodel.ComputeMarketX402,
-		MarketRef:     settleResponse.Transaction,
+		NetworkId: networkId,
+		Kind:      sidecarmodel.ComputeLotKindPurchase,
+		Market:    sidecarmodel.ComputeMarketX402,
+		MarketRef: settleResponse.Transaction,
+		VerifyInTx: func(tx operator.DbTx) error {
+			owned, ok := core.ServerTxOf(tx)
+			if !ok {
+				return errComputeStoreInactive
+			}
+			if err := model.LockPaymentNetworkInTx(owned, ctx, networkId); err != nil {
+				return err
+			}
+			x402LockSettleTransactionInTx(ctx, owned, settleResponse.Transaction)
+			grant, err := x402SettleTransactionGrantableInTx(ctx, owned, networkId, settleResponse.Transaction)
+			if err != nil || grant {
+				return err
+			}
+			// Only an exact retry may reuse a payment already made here.
+			lot, err := sidecarmodel.ComputeLotByMarketRefInTx(deps.Env(), ctx, tx, sidecarmodel.ComputeMarketX402, settleResponse.Transaction, false)
+			if err != nil {
+				return err
+			}
+			if lot == nil || lot.NetworkId != networkId || lot.AmountNanoUsd != amount {
+				return errX402SettleTransactionUsed
+			}
+			return nil
+		},
 		AmountNanoUsd: amount,
 	})
 	if err != nil {

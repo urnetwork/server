@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -1707,6 +1708,18 @@ func x402SettleTransactionUseInTx(
 	}
 	grantedHere := false
 	grantedElsewhere := false
+	if server.SidecarMgC1Linked() {
+		// A settled payment buys only once across Pro, data and compute.
+		result, err := tx.Query(ctx, `SELECT network_id FROM compute_lot WHERE market = $1 AND market_ref = $2`, int16(sidecarmodel.ComputeMarketX402), transaction)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				var grantee server.Id
+				server.Raise(result.Scan(&grantee))
+				grantedHere = grantee == networkId
+				grantedElsewhere = grantee != networkId
+			}
+		})
+	}
 	result, err := tx.Query(
 		ctx,
 		`

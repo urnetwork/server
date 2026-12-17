@@ -67,6 +67,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/server/core"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -120,10 +123,11 @@ func (self CryptoRefundTarget) String() string {
 
 // What a refund buys back, by the purchase's delivery.
 const (
-	cryptoRefundKindPlan = "plan"
-	cryptoRefundKindData = "data"
-	cryptoRefundKindCode = "code"
-	cryptoRefundKindGift = "gift"
+	cryptoRefundKindCompute = "compute"
+	cryptoRefundKindPlan    = "plan"
+	cryptoRefundKindData    = "data"
+	cryptoRefundKindCode    = "code"
+	cryptoRefundKindGift    = "gift"
 )
 
 // A refund as the dry run reads it and the commit writes it. It has no email
@@ -189,6 +193,9 @@ type CryptoRefundPlan struct {
 	intent  *model.CryptoPaymentIntent
 	// a data code's purchase event, as the codes hold it now
 	codePurchaseEventId string
+	// Private reference for a statutory refund, never part of the payment receipt.
+	computeReference string
+	finishCompute    func()
 }
 
 func (self *CryptoRefundPlan) refuse(err error) {
@@ -254,6 +261,10 @@ func CryptoOperatorCommitRefund(
 	})
 	if returnErr != nil || plan == nil || plan.State != CryptoRefundStateRefunded {
 		return
+	}
+	if plan.finishCompute != nil {
+		plan.finishCompute()
+		plan.finishCompute = nil
 	}
 	for _, networkId := range plan.EndedNetworkIds {
 		model.UpdateProNetwork(ctx, networkId)
@@ -331,6 +342,22 @@ func commitCryptoRefundInTx(
 	markerTransactionIds := []string{}
 	markerBalanceIds := []server.Id{}
 	switch plan.Kind {
+	case cryptoRefundKindCompute:
+		// The inspected digest, invoice one-shot and statutory refund reverse
+		// in one transaction. No ordinary store or Pro grant is touched.
+		deps := cryptoComputeDepsFilled()
+		if !deps.Active() {
+			server.Raise(errComputeStoreInactive)
+		}
+		answer, finish, err := sidecarcontroller.ComputeReverseLotInTx(deps.Env(), ctx, core.DbTxOf(tx), deps.Ledger, &sidecarcontroller.ComputeReverseRequest{
+			Market:    sidecarmodel.ComputeMarketCrypto,
+			MarketRef: plan.computeReference,
+		}, now)
+		server.Raise(err)
+		if answer.Lot == nil || !answer.Reversed {
+			server.Raise(errCryptoRefundRefused)
+		}
+		plan.finishCompute = finish
 	case cryptoRefundKindGift:
 		// only the unredeemed codes are refunded, and paid back; a redeemed
 		// code's year never ends. The order is not named: the event keeps the
@@ -541,6 +568,23 @@ func readCryptoRefundInvoiceInTx(tx server.PgTx, ctx context.Context, plan *Cryp
 
 	linked := intent.UnlinkedAt == nil
 	switch {
+	case intent.Item == CryptoItemComputeCredits:
+		plan.Kind = cryptoRefundKindCompute
+		plan.computeReference = intentId.String()
+		if !linked {
+			plan.computeReference = keys.ComputeLotReference()
+		}
+		deps := cryptoComputeDepsFilled()
+		if !deps.Active() {
+			plan.refuse(errComputeStoreInactive)
+			return false
+		}
+		lot, err := sidecarmodel.ComputeLotByMarketRefInTx(deps.Env(), ctx, core.DbTxOf(tx), sidecarmodel.ComputeMarketCrypto, plan.computeReference, false)
+		server.Raise(err)
+		if lot == nil || lot.ReversedTime != nil || linked && (intent.NetworkId == nil || lot.NetworkId != *intent.NetworkId) {
+			plan.refuse(errCryptoRefundRefused)
+			return false
+		}
 	case cryptoGiftInvoice(intent):
 		plan.Kind = cryptoRefundKindGift
 		// a gift order's invoice refunds only its unredeemed codes

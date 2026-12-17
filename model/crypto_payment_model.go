@@ -2883,6 +2883,9 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cryptoUnlinkRow, now time.Time) {
 	credited := row.creditedAt != nil
 	keys := CryptoInvoiceUnlinkKeys(row.intentId, row.refundSecret)
+	if row.item == cryptoItemComputeCredits && server.SidecarMgC1Linked() {
+		unlinkCryptoComputeLotInTx(tx, ctx, row.intentId, keys)
+	}
 	if row.networkId != nil {
 		market, transactionId := cryptoPaymentRenewalHandle(row.asset, row.intentId, row.solanaReference)
 		// the renewal keeps no link to the invoice but its pointer, and a SOL

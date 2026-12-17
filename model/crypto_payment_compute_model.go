@@ -18,6 +18,20 @@ import (
 // The rail's item for compute credits: an identifier, as controller.CryptoItemComputeCredits.
 const cryptoItemComputeCredits = "compute_credits"
 
+// The compute purpose is distinct from the renewal, balance, code and gift
+// purposes, even for the same payment. Only the rail can derive this value.
+func (self *CryptoUnlinkKeys) ComputeLotReference() string {
+	return self.pointer("crypto-compute-lot").String()
+}
+
+// QD-1967. Replace the invoice id in the same transaction that removes
+// its network, whether or not the lot was already reversed.
+func unlinkCryptoComputeLotInTx(tx server.PgTx, ctx context.Context, id server.Id, keys *CryptoUnlinkKeys) {
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE compute_lot SET market_ref = $3 WHERE market = $1 AND market_ref = $2
+	`, int16(sidecarmodel.ComputeMarketCrypto), id.String(), keys.ComputeLotReference()))
+}
+
 // ListCryptoComputeIntentsOwingLot is up to limit credited compute credits invoices of a network with no crypto lot
 // under their id, oldest credit first.
 func ListCryptoComputeIntentsOwingLot(ctx context.Context, limit int) []*CryptoPaymentIntent {
