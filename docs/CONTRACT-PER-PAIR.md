@@ -223,7 +223,7 @@ day of archive once reaped):
   day of archive.**
 - Apps on explicit H1 add about 1% more once released.
 
-**Overlap with L1.** L1 (DBL1, 12-17) keeps a cold hosted device to one exit until it
+**Overlap with L1.** L1 (12-17) keeps a cold hosted device to one exit until it
 relays user traffic; it measures about 8% of contracts on devices that never carry traffic.
 A lane burst needs user flows, so it never happens on those devices: 87% of burst contracts
 carry bytes. The two levers remove different contracts, and L2's saving holds after L1.
