@@ -1,6 +1,6 @@
 package monitor
 
-// Signal write-budget implements SIGNALS.md §29.5 (EVSB-M3-01; §11.13's write budget and hdd rows, §19.8's page
+// Signal write-budget implements SIGNALS.md §30.5 (EVSB-M3-01; §11.13's write budget and hdd rows, §19.8's page
 // and warn rows, R-OPS-12, D-EVS-33, owner decisions 186 and 190, FS-50). Each minute one Mimir query reads the
 // series the budget loop, the hdd loop and the processes publish, per cluster and with no network or repo label:
 //
@@ -28,14 +28,14 @@ import (
 
 func NewWriteBudgetSignal() Signal {
 	return &signalAdapter{
-		number: "29.5", key: "write-budget", name: "Write budget, P0 and HDD admission",
+		number: "30.5", key: "write-budget", name: "Write budget, P0 and HDD admission",
 		probe: writeBudgetProbe{},
 	}
 }
 
 const writeBudgetProbeId = "filecluster/write-budget"
 
-// SIGNALS.md §29.5's classes.
+// SIGNALS.md §30.5's classes.
 const (
 	writeBudgetClassP0PastRefill = "write-budget-p0-past-refill"
 	writeBudgetClassP0WarnLine   = "write-budget-p0-warn-line"
@@ -200,7 +200,7 @@ func (self writeBudgetProbe) budgetFinding(settings *SidecarStorageSettings, cla
 		symptom:  symptom,
 		observed: observed,
 		sustain:  settings.WarnSustain,
-		playbook: "SIGNALS.md §29.5; §19.10's P0 and file cluster rows (DESIGN.md)",
+		playbook: "SIGNALS.md §30.5; §19.10's P0 and file cluster rows (DESIGN.md)",
 	}
 	switch class {
 	case writeBudgetClassP0PastRefill:

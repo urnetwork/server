@@ -303,7 +303,8 @@ func releaseGateReadInitdbAsNonroot(t *testing.T, directory string, body string)
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestReleaseGateServicesStagePrivatePostgresInitdb$", "--", `set -euo pipefail
 (( EUID != 0 )) || exit 90
 `+body)
-	command.Dir = "/"
+	// Start in the package directory so the race runtime can open its
+	// report. The nonroot reader enters the staged directory through fd 3.
 	command.ExtraFiles = []*os.File{file}
 	command.Env = testCommandEnvironment(map[string]string{releaseGateInitdbReaderChild: "1"})
 	var output, diagnostics bytes.Buffer

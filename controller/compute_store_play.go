@@ -150,19 +150,13 @@ type computePlaySubscription struct {
 	TestPurchase *struct{} `json:"testPurchase,omitempty"`
 }
 
-// The RTDN messages beside a subscription's (PlayRtdnMessage).
+// The RTDN message beside a subscription's and a voided purchase's
+// (PlayRtdnMessage).
 type PlayOneTimeProductNotification struct {
 	Version          string `json:"version"`
 	NotificationType int    `json:"notificationType"`
 	PurchaseToken    string `json:"purchaseToken"`
 	Sku              string `json:"sku"`
-}
-
-type PlayVoidedPurchaseNotification struct {
-	PurchaseToken string `json:"purchaseToken"`
-	OrderId       string `json:"orderId"`
-	ProductType   int    `json:"productType"`
-	RefundType    int    `json:"refundType"`
 }
 
 // The publisher url of path under the app's package.

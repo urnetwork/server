@@ -267,8 +267,9 @@ type ExtenderRunCounts struct {
 // leaves no row.
 //
 // There is no index on the time alone. At today's size, thousands of rows, this
-// is a sequential scan, which is cheap every few minutes; the table has no
-// retention, so one that grows far past that would want one.
+// is a sequential scan, which is cheap every few minutes; the table keeps an
+// activation NetworkExtenderActivationRetention, 14 days
+// (network_extender_history_retention.go), so it stays near that size.
 func CountExtenderRuns(ctx context.Context, since time.Time, minRuns int) ExtenderRunCounts {
 	var counts ExtenderRunCounts
 	server.ReplicaDb(ctx, func(conn server.PgConn) {

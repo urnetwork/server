@@ -8,9 +8,11 @@ package model
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -61,6 +63,32 @@ func captureStderr(t testing.TB, run func()) string {
 	return string(captured)
 }
 
+// captureStderr with glog's -v raised to 2 for the window: the resolver's
+// probe lines are V(2) since db35b9734, so off at the default level. The root
+// package's captureProcessStderr does the same for its own probe counts.
+func captureResolverStderr(t testing.TB, run func()) string {
+	t.Helper()
+	verbosity := flag.Lookup("v")
+	if verbosity == nil {
+		t.Fatal("glog's -v flag is not registered")
+	}
+	previous := verbosity.Value.String()
+	if level, err := strconv.Atoi(previous); err == nil && 2 <= level {
+		return captureStderr(t, run)
+	}
+	return captureStderr(t, func() {
+		if err := verbosity.Value.Set("2"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := verbosity.Value.Set(previous); err != nil {
+				t.Errorf("restore -v: %v", err)
+			}
+		}()
+		run()
+	})
+}
+
 // The probe line the resolver writes once per full resolution of a top-level
 // resource under its literal home.
 func providerWorkSessionResolverProbe(root string) string {
@@ -87,12 +115,12 @@ func TestProviderWorkSessionSourceResolvesOnceAcrossContractCreation(t *testing.
 	}
 
 	// the cold resolution is the control that the probe is observable at all
-	cold := strings.Count(captureStderr(t, func() { create(entries[0]) }), probe)
+	cold := strings.Count(captureResolverStderr(t, func() { create(entries[0]) }), probe)
 	if cold != 1 {
 		t.Fatalf("the first creation wrote %d resolver probes for provider_work_session.json; want 1 (glog must log to stderr)", cold)
 	}
 	rounds := 4
-	warm := strings.Count(captureStderr(t, func() {
+	warm := strings.Count(captureResolverStderr(t, func() {
 		for round := 0; round < rounds; round += 1 {
 			for _, entry := range entries {
 				create(entry)
@@ -120,7 +148,7 @@ func TestProviderWorkSessionSourceResolvesOnceAcrossContractClose(t *testing.T) 
 		// after the fixture's setup, so only the closes read this vault
 		root := filepath.Join(t.TempDir(), "absent", "vault")
 		t.Setenv("WARP_VAULT_HOME", root)
-		probes := strings.Count(captureStderr(t, func() {
+		probes := strings.Count(captureResolverStderr(t, func() {
 			for _, contractId := range contractIds {
 				server.Raise(CloseContract(t.Context(), contractId, f.sourceId, 121, false))
 				server.Raise(CloseContract(t.Context(), contractId, f.destinationId, 121, false))
@@ -196,7 +224,7 @@ func TestProviderWorkSessionContextOwnsEachSource(t *testing.T) {
 	defer pop()
 
 	var first, second *ProviderWorkSessionSource
-	probes := strings.Count(captureStderr(t, func() {
+	probes := strings.Count(captureResolverStderr(t, func() {
 		first = pinnedProviderWorkSessionSource(t)
 		second = pinnedProviderWorkSessionSource(t)
 	}), providerWorkSessionResolverProbe(root))

@@ -5,12 +5,16 @@ package monitor
 
 import "github.com/urnetwork/server"
 
-var auditDeviceEventUniqueRecordArtifactQuery = `(NOT EXISTS (SELECT 1 FROM constraint_artifact
+var auditDeviceEventUniqueRecordArtifactQuery = migrationCatalogValue(func() string {
+	return `(NOT EXISTS (SELECT 1 FROM constraint_artifact
 		WHERE table_name = 'audit_device_event' AND constraint_name = 'audit_device_event_event_id_key') AND ` +
-	migrationIndexRemoved("audit_device_event", "audit_device_event_event_id_key") + `)`
+		migrationIndexRemoved("audit_device_event", "audit_device_event_event_id_key") + `)`
+})
 
 // Follow the migration's position after merges instead of pinning a number.
-var auditDeviceEventUniqueRecordMigrationContract = migrationCurrentSuffix(
-	server.AuditDeviceEventUniqueRecordVersion(),
-	"redundant unique event id of the device events removed",
-	auditDeviceEventUniqueRecordArtifactQuery)
+var auditDeviceEventUniqueRecordMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.AuditDeviceEventUniqueRecordVersion(),
+		"redundant unique event id of the device events removed",
+		auditDeviceEventUniqueRecordArtifactQuery())
+})

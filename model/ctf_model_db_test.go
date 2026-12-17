@@ -196,6 +196,7 @@ func TestCtfCensusRetentionWaitsForAFinalizedLedger(t *testing.T) {
 			objects[0].Ref = census.CensusHash
 			CreateCtfCensus(ctx, census, objects, members, pots, exclusions)
 			SetCtfCensusPublished(ctx, key, 1, epoch, server.NowUtc())
+			testCtfCommitCensus(t, ctx, key, epoch, census.CensusHash, CtfCommitmentStatusCommitted)
 		}
 		CreateCtfLedger(ctx, &CtfLedger{DeploymentKey: key, NoId: 1, Epoch: 9, FirstEpoch: 8, LedgerHash: testCtfHash("ledger 9"), Root: testCtfHash("root"), Header: []byte("{}"), Status: CtfLedgerStatusBuilt})
 		if removed := RemoveCtfCensusObjectsBefore(ctx, key, 1, 11); removed != 0 {
@@ -237,6 +238,81 @@ func TestCtfCensusRetentionWaitsForAFinalizedLedger(t *testing.T) {
 		}
 		if len(GetCtfCensuses(ctx, key, 1, 7, 10)) != 4 {
 			t.Fatal("retention removed a census")
+		}
+	})
+}
+
+// Records an epoch's commitment in status, committed at a block when it is.
+func testCtfCommitCensus(t testing.TB, ctx context.Context, key StDeploymentKey, epoch uint64, censusHash [32]byte, status string) {
+	t.Helper()
+	commitment := &CtfCensusCommitment{DeploymentKey: key, NoId: 1, Epoch: epoch, CensusHash: censusHash, Status: status}
+	if status == CtfCommitmentStatusCommitted {
+		block, blockTime := uint64(9_700_000+epoch), uint64(1_765_000_000+epoch)
+		commitment.CommitBlock, commitment.CommitBlockTime = &block, &blockTime
+	}
+	if !SetCtfCensusCommitment(ctx, commitment) {
+		t.Fatalf("epoch %d's commitment was not recorded", epoch)
+	}
+}
+
+// Capture the flag collects before its launch (owner decision, 2026-12-12:
+// "Keep collecting"), when no census is committed and no root covers one, and
+// its retention waited for a finalized root: the members and objects of every
+// week were kept for good. A week never committed now counts as covered once
+// its commitment window has closed: no commitment, or one missed or refused.
+// A week committed, or whose commitment was built or sent and may be on chain,
+// still waits for its root, and so does a week that ended within the day.
+func TestCtfCensusNeverCommittedIsCoveredForRetention(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		key := testStDeploymentKey
+		const (
+			driverOff = ""
+			endedNow  = "ended within the day"
+		)
+		commitments := map[uint64]string{
+			20: driverOff,
+			21: CtfCommitmentStatusMissed,
+			22: CtfCommitmentStatusRefused,
+			23: CtfCommitmentStatusCommitted,
+			24: CtfCommitmentStatusSent,
+			25: CtfCommitmentStatusPending,
+			26: endedNow,
+			// never published, and never committed
+			27: driverOff,
+		}
+		for epoch, commitment := range commitments {
+			census, objects, members, pots, exclusions := testCtfCensus(key, epoch)
+			census.CensusHash = testCtfHash(fmt.Sprintf("never committed %d", epoch))
+			objects[0].Ref = census.CensusHash
+			if commitment == endedNow {
+				census.EndTime = server.NowUtc().Add(-time.Hour)
+			}
+			CreateCtfCensus(ctx, census, objects, members, pots, exclusions)
+			if epoch != 27 {
+				SetCtfCensusPublished(ctx, key, 1, epoch, server.NowUtc())
+			}
+			if commitment != driverOff && commitment != endedNow {
+				testCtfCommitCensus(t, ctx, key, epoch, census.CensusHash, commitment)
+			}
+		}
+		removedObjects := RemoveCtfCensusObjectsBefore(ctx, key, 1, 30)
+		removedMembers := RemoveCtfCensusMembersBefore(ctx, key, 1, 30)
+		covered := map[uint64]bool{20: true, 21: true, 22: true, 27: true}
+		for epoch := range commitments {
+			objects, members := len(GetCtfCensusObjects(ctx, key, 1, epoch)), len(GetCtfCensusMembers(ctx, key, 1, epoch))
+			if covered[epoch] && (objects != 0 || members != 0) {
+				t.Errorf("epoch %d (%q) was never committed but keeps %d objects and %d members", epoch, commitments[epoch], objects, members)
+			}
+			if !covered[epoch] && (objects != 3 || members != 3) {
+				t.Errorf("epoch %d (%q) may be committed but keeps %d objects and %d members, want 3 and 3", epoch, commitments[epoch], objects, members)
+			}
+			if GetCtfCensus(ctx, key, 1, epoch) == nil {
+				t.Errorf("retention removed epoch %d's census", epoch)
+			}
+		}
+		if removedObjects != 12 || removedMembers != 12 {
+			t.Fatalf("removed %d objects and %d members, want 12 and 12", removedObjects, removedMembers)
 		}
 	})
 }

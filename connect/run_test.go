@@ -92,10 +92,10 @@ func TestRunRejectedConnectPreservesStatusWithoutPublishingMetrics(t *testing.T)
 	}
 }
 
-// Run counts the process's timer changes from its start, before readiness,
-// with the default sample period, and stops counting as it returns
-// (timer_census.go).
-func TestRunCountsTimerChangesWhileItRuns(t *testing.T) {
+// Run starts no timer census with the default settings (CPUOPT20). The census
+// sampled every connect process's timer changes from CPUOPT7 on, 3.9M a second
+// over the fleet on 12-14, after its question was answered.
+func TestRunLeavesTheTimerCensusOff(t *testing.T) {
 	for key, value := range map[string]string{
 		"WARP_ENV": "test", "WARP_VERSION": "2026.9.4+1037600680",
 		"WARP_HOST": "synthetic-host", "WARP_SERVICE": "connect", "WARP_BLOCK": "g1",
@@ -105,6 +105,7 @@ func TestRunCountsTimerChangesWhileItRuns(t *testing.T) {
 	}
 	t.Cleanup(router.SetWarpStatusReady)
 	readinessErr := errors.New("database migration head 627 is below binary-required head 630")
+	served := false
 	running := false
 	err := runWithDependencies(context.Background(), RunOptions{Port: 8080},
 		func(context.Context) error {
@@ -115,6 +116,7 @@ func TestRunCountsTimerChangesWhileItRuns(t *testing.T) {
 			return func() {}
 		},
 		func(context.Context, string, http.Handler, bool, server.HttpServerOptions) error {
+			served = true
 			running = server.Testing_TimerCensusCounts() != nil
 			return nil
 		},
@@ -122,11 +124,11 @@ func TestRunCountsTimerChangesWhileItRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !running {
-		t.Fatal("connect served with no timer census running")
+	if !served {
+		t.Fatal("Run did not serve")
 	}
-	if counts := server.Testing_TimerCensusCounts(); counts != nil {
-		t.Fatal("the timer census outlived Run")
+	if running {
+		t.Fatal("connect served with a timer census running")
 	}
 }
 

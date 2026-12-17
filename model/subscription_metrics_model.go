@@ -10,6 +10,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,6 +79,7 @@ var subscriptionMetricsWindows = []string{
 	SubscriptionMetricsWindow30Days,
 }
 
+// The payment lifecycle actions of the reconciliation events, by tracked store.
 var subscriptionMetricsReconciliationActions = []string{
 	PaymentReconcileActionCredited,
 	PaymentReconcileActionEnded,
@@ -86,6 +88,23 @@ var subscriptionMetricsReconciliationActions = []string{
 	PaymentReconcileActionDisputed,
 	PaymentReconcileActionRevoked,
 }
+
+// The alarm actions of the reconciliation events, by alarm store: a paid
+// store object no live network could be credited for (counted once per
+// object still uncredited), and an error (counted per row).
+var subscriptionMetricsReconciliationAlarmActions = []string{
+	PaymentReconcileActionCreditUnfulfillable,
+	PaymentReconcileActionError,
+}
+
+// The closed store label set of the alarm actions and of the error runs: the
+// tracked stores, plus x402 (a reconcile leg of its own) and gift (card gift
+// orders), which record paid sales they could not fulfil and errors in the
+// same event stream.
+var subscriptionMetricsReconciliationAlarmStores = slices.Concat(
+	subscriptionMetricsStores,
+	[]string{SubscriptionMarketX402, SubscriptionMarketGift},
+)
 
 func SubscriptionMetricsStores() []string {
 	return append([]string(nil), subscriptionMetricsStores...)
@@ -97,6 +116,14 @@ func SubscriptionMetricsWindows() []string {
 
 func SubscriptionMetricsReconciliationActions() []string {
 	return append([]string(nil), subscriptionMetricsReconciliationActions...)
+}
+
+func SubscriptionMetricsReconciliationAlarmActions() []string {
+	return append([]string(nil), subscriptionMetricsReconciliationAlarmActions...)
+}
+
+func SubscriptionMetricsReconciliationAlarmStores() []string {
+	return append([]string(nil), subscriptionMetricsReconciliationAlarmStores...)
 }
 
 type SubscriptionMetricsStoreWindow struct {
@@ -161,6 +188,10 @@ type SubscriptionMetricsSnapshot struct {
 	ReconciliationWatermarks map[string]time.Time
 	DataPackFulfillments     map[SubscriptionMetricsDataPackWindow]int64
 	DataPackBytes            map[SubscriptionMetricsDataPackWindow]int64
+	// the distinct runs that recorded an error, by alarm store and window;
+	// the error rows are in ReconciliationEvents
+	// (subscriptionMetricsReconciliationQuery)
+	ReconciliationErrorRuns map[SubscriptionMetricsStoreWindow]int64
 	// payments received at least the minimum age ago that no credit
 	// consumed, by rail (SubscriptionMetricsUncreditedRails), and the age of
 	// the oldest, in seconds, for each rail that has one
@@ -190,6 +221,13 @@ type SubscriptionMetricsSnapshot struct {
 	// step (loadSubscriptionMetricsRevenue): when it fails, the fields stay
 	// empty and the rest of the snapshot is whole
 	RevenueLoaded bool
+	// App Store Family Sharing grants (apple_family_grant_model.go), apart
+	// from every sale, subscriber and revenue series above: the networks
+	// holding one now, and the grants that started inside each rolling window
+	// (one per family member's transaction: its first period and each renewal
+	// of the organizer's subscription)
+	FamilyGrantAccounts int64
+	FamilyGrantsStarted map[string]int64
 }
 
 // The subscriptions snapshot's tunables.
@@ -197,6 +235,12 @@ type SubscriptionMetricsSettings struct {
 	// How long a received payment may wait for its credit before it counts
 	// as uncredited. Zero counts every uncredited payment at once.
 	UncreditedMinAge time.Duration
+	// The USDC amount under which a recorded Solana payment is dust, not a
+	// purchase, and is not counted as uncredited: address poisoning transfers
+	// and wallet tests, under every quote the server makes (the reconcile's
+	// receiver and amount legs pass over the same dust, and support does not
+	// list it). Zero counts every recorded payment.
+	UncreditedSolanaDustUsd float64
 	// The Pro price tiers the revenue values a plan at, the first the default
 	// (for a window with no tier or one pro.yml no longer names). Nil reads
 	// pro.yml.
@@ -233,6 +277,8 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 		// the webhook, the scanner and the reconcile's legs have had their
 		// turn
 		UncreditedMinAge: 30 * time.Minute,
+		// as the reconcile's Solana legs (DustUsd): every quote is more
+		UncreditedSolanaDustUsd: 0.5,
 		// six two-week trial cohorts: enough trials per store for a steady
 		// rate, recent enough to follow the funnel's changes
 		TrialConversionPeriod: 90 * 24 * time.Hour,
@@ -251,9 +297,17 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 // The gamma rail of the uncredited payments: Pay with Gamma's charges.
 const SubscriptionMetricsRailGamma = "gamma"
 
+// The x402 rail of the uncredited payments: x402 settlements the purchase
+// could not grant (settled_not_granted, settlement_pending).
+const SubscriptionMetricsRailX402 = SubscriptionMarketX402
+
 // The closed rail label set of the uncredited payments: every crypto asset
-// (USDC on Solana is usdc_solana), and gamma.
-var subscriptionMetricsUncreditedRails = append(append([]string{}, CryptoAssets...), SubscriptionMetricsRailGamma)
+// (USDC on Solana is usdc_solana), gamma and x402.
+var subscriptionMetricsUncreditedRails = append(
+	append([]string{}, CryptoAssets...),
+	SubscriptionMetricsRailGamma,
+	SubscriptionMetricsRailX402,
+)
 
 // The rails of the uncredited payments, a new slice on every call.
 func SubscriptionMetricsUncreditedRails() []string {
@@ -265,11 +319,26 @@ func SubscriptionMetricsUncreditedRails() []string {
 //   - usdc_solana: a USDC payment into a Solana receiver that bought nothing
 //     (solana_unfulfilled_payment: no intent matched it, or it was short of
 //     its quote), recorded by the webhook, the reconcile or its receiver leg,
-//     aged from its on-chain time;
+//     aged from its on-chain time. Dust ($3, UncreditedSolanaDustUsd) is not
+//     a purchase and is not counted: on Main a dust transfer recorded months
+//     earlier kept the uncredited payments alert firing with nothing anyone
+//     could credit. A payment the owner returned by hand (the returned
+//     reason, bringyourctl crypto return) is not counted either;
 //   - each crypto rail coin: a receipt not credited (in the mempool, in a
-//     block, or held for review), aged from when the scanner first saw it;
+//     block, or held for review), aged from when the scanner first saw it. A
+//     receipt the owner returned (returned) is not held;
 //   - gamma: a charge our spend took whose intent is neither credited nor
-//     voided, aged from the spend.
+//     voided, aged from the spend;
+//   - x402: a settle transaction whose grant failed (settled_not_granted) or
+//     that the facilitator broadcast and could not confirm
+//     (settlement_pending), that no resolving event of the reconciler's
+//     (PaymentReconcileSettledNotGrantedResolvingActions,
+//     PaymentReconcileSettlementPendingResolvingActions) resolves yet, aged
+//     from its first unresolved record. A pending one may not have moved the
+//     money: the reconciler grants it once the chain confirms it, resolves it
+//     when the chain fails it, and records it for support
+//     (credit_unfulfillable) once the chain has not shown it for its max age,
+//     which moves it to the unfulfillable count.
 //
 // Only rails and counts leave PostgreSQL.
 var subscriptionMetricsUncreditedQuery = `
@@ -278,6 +347,8 @@ WITH received AS (
     SELECT 'usdc_solana'::text AS rail,
            COALESCE(unfulfilled.transaction_time, unfulfilled.record_time) AS received_at
     FROM solana_unfulfilled_payment unfulfilled
+    WHERE $3 <= unfulfilled.token_amount_usd
+      AND unfulfilled.reason <> '` + SolanaUnfulfilledReasonReturned + `'
     UNION ALL
     SELECT receipt.asset::text, receipt.first_seen_at
     FROM crypto_payment_receipt receipt
@@ -290,6 +361,27 @@ WITH received AS (
       AND charge.resolved_at IS NOT NULL
       AND intent.credited_at IS NULL
       AND intent.voided_at IS NULL
+    UNION ALL
+    SELECT ` + subscriptionMetricsSqlList([]string{SubscriptionMetricsRailX402}) + `::text, min(event.event_time)
+    FROM payment_reconciliation_event event
+    WHERE event.store = ` + subscriptionMetricsSqlList([]string{SubscriptionMarketX402}) + `
+      AND event.action IN (` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted, PaymentReconcileActionSettlementPending}) + `)
+      AND event.evidence IS NOT NULL
+      AND NOT event.dry_run
+      AND NOT EXISTS (
+          SELECT 1
+          FROM payment_reconciliation_event resolved
+          WHERE resolved.store = event.store
+            AND resolved.evidence = event.evidence
+            AND NOT resolved.dry_run
+            AND (
+                (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted}) + `
+                 AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettledNotGrantedResolvingActions) + `))
+                OR (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettlementPending}) + `
+                    AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettlementPendingResolvingActions) + `))
+            )
+      )
+    GROUP BY event.evidence
 )
 SELECT rail,
        count(*)::bigint,
@@ -599,21 +691,110 @@ FROM metric
 ORDER BY store, plan
 `
 
+// The non-dry-run payment audit events (payment_reconciliation_event) inside
+// each rolling window, by store and action, with the distinct runs of the
+// errors:
+//   - the lifecycle actions (subscriptionMetricsReconciliationActions), by
+//     tracked store: a row each;
+//   - error, by alarm store: a row each, and the distinct runs that wrote
+//     them. One run can write an error row for every store object it failed
+//     on (a store API outage partway through a leg), so the runs tell a leg
+//     that fails on every run from one bad run. A webhook's error row is a
+//     run of its own;
+//   - credit_unfulfillable, by alarm store: a paid store object no live
+//     network could be credited for, once however many times it was
+//     recorded (the Stripe leg records it on every run that lists it), in
+//     the windows of its latest record, and only while the store's own
+//     ledger has no credit for it: a Stripe invoice in stripe_invoice, an
+//     App Store transaction in apple_subscription_transaction, a Google Play
+//     purchase token in transfer_balance (every Play credit, data plans
+//     included, writes its balance with the token, and the purchase_token
+//     index makes that one probe; subscription_renewal has no index on it).
+//     A credit made by hand outside the store's path (a manual grant) leaves
+//     the object counted until its last record leaves the window. The x402
+//     settlements and gift checkout sessions have no such ledger and count
+//     while recorded. An x402 record is a settlement for a network that is
+//     gone or named nowhere, or a settlement_pending transaction the chain
+//     never showed within the reconciler's max age (reason
+//     settlement_unconfirmed), recorded once for support: it may have moved
+//     the money under another transaction.
+//
+// Every read of the event table is a range of its (store, action,
+// event_time) index inside the 30-day window, and the credit probes run once
+// per store object, on primary keys or the purchase_token index. Only
+// stores, actions and counts leave PostgreSQL.
 var subscriptionMetricsReconciliationQuery = `
 /* subscription-metrics-reconciliation */
 WITH metric_window(window_name, since_time) AS (
     VALUES ('24h', $2::timestamp), ('7d', $3::timestamp), ('30d', $4::timestamp)
+), unfulfillable_record AS MATERIALIZED (
+    SELECT event.store, event.evidence, max(event.event_time) AS latest_time
+    FROM payment_reconciliation_event event
+    WHERE event.store IN (` + subscriptionMetricsSqlList(subscriptionMetricsReconciliationAlarmStores) + `)
+      AND event.action = 'credit_unfulfillable'
+      AND NOT event.dry_run
+      AND $4 <= event.event_time
+      AND event.event_time <= $1
+    GROUP BY event.store, event.evidence
+), unfulfillable AS (
+    SELECT record.store, record.latest_time
+    FROM unfulfillable_record record
+    WHERE NOT (
+            record.store = 'stripe'
+            AND EXISTS (
+                SELECT 1 FROM stripe_invoice invoice
+                WHERE invoice.invoice_id = record.evidence
+            )
+        )
+      AND NOT (
+            record.store = 'apple'
+            AND EXISTS (
+                SELECT 1 FROM apple_subscription_transaction ledger
+                WHERE ledger.transaction_id = record.evidence
+            )
+        )
+      AND NOT (
+            record.store = 'google'
+            AND EXISTS (
+                SELECT 1 FROM transfer_balance balance
+                WHERE balance.purchase_token = record.evidence
+            )
+        )
+), metric AS (
+    SELECT event.store::text AS store, event.action::text AS action, metric_window.window_name,
+           count(*)::bigint AS value, 0::bigint AS runs
+    FROM payment_reconciliation_event event
+    CROSS JOIN metric_window
+    WHERE event.store IN (` + subscriptionMetricsStoresSql + `)
+      AND event.action IN ('credited', 'ended', 'entitlement_repaired', 'refunded', 'disputed', 'revoked')
+      AND NOT event.dry_run
+      AND $4 <= event.event_time
+      AND metric_window.since_time <= event.event_time
+      AND event.event_time <= $1
+    GROUP BY event.store, event.action, metric_window.window_name
+    UNION ALL
+    SELECT event.store::text, 'error'::text, metric_window.window_name,
+           count(*)::bigint, count(DISTINCT event.run_id)::bigint
+    FROM payment_reconciliation_event event
+    CROSS JOIN metric_window
+    WHERE event.store IN (` + subscriptionMetricsSqlList(subscriptionMetricsReconciliationAlarmStores) + `)
+      AND event.action = 'error'
+      AND NOT event.dry_run
+      AND $4 <= event.event_time
+      AND metric_window.since_time <= event.event_time
+      AND event.event_time <= $1
+    GROUP BY event.store, metric_window.window_name
+    UNION ALL
+    SELECT unfulfillable.store::text, 'credit_unfulfillable'::text, metric_window.window_name,
+           count(*)::bigint, 0::bigint
+    FROM unfulfillable
+    CROSS JOIN metric_window
+    WHERE metric_window.since_time <= unfulfillable.latest_time
+    GROUP BY unfulfillable.store, metric_window.window_name
 )
-SELECT event.store, event.action, metric_window.window_name, count(*)::bigint
-FROM payment_reconciliation_event event
-CROSS JOIN metric_window
-WHERE event.store IN (` + subscriptionMetricsStoresSql + `)
-  AND event.action IN ('credited', 'ended', 'entitlement_repaired', 'refunded', 'disputed', 'revoked')
-  AND NOT event.dry_run
-  AND metric_window.since_time <= event.event_time
-  AND event.event_time <= $1
-GROUP BY event.store, event.action, metric_window.window_name
-ORDER BY event.store, event.action, metric_window.window_name
+SELECT store, action, window_name, value, runs
+FROM metric
+ORDER BY store, action, window_name
 `
 
 // The failed renewals of Stripe subscriptions (stripe_invoice_payment_failure):
@@ -649,9 +830,53 @@ var subscriptionMetricsWatermarkQuery = `SELECT store, update_time FROM payment_
 // set includes Solana and any other architecture-consistent direct paid data
 // path. Existing schema does not retain a reliable processor/item dimension,
 // so only these bounded ledger-source labels are exported.
-const subscriptionMetricsDataPackQuery = `
+// The App Store Family Sharing grants (the apple_family market, never a
+// tracked store): the networks whose grant window covers now ($1), and the
+// grants that started inside each rolling window ($2, $3, $4). Both read the
+// supporter window index (end_time, start_time): a window that covers now
+// ends after now, and one that started inside a window ends after its start.
+// Only counts leave PostgreSQL.
+var subscriptionMetricsFamilyGrantQuery = `
+/* subscription-metrics-family-grants */
+WITH metric_window(window_name, since_time) AS (
+    VALUES ('` + SubscriptionMetricsWindow24Hours + `', $2::timestamp), ('` + SubscriptionMetricsWindow7Days + `', $3::timestamp), ('` + SubscriptionMetricsWindow30Days + `', $4::timestamp)
+)
+SELECT 'active'::text AS kind, ''::text AS window_name, count(DISTINCT renewal.network_id)::bigint AS value
+FROM subscription_renewal renewal
+WHERE renewal.subscription_type = 'supporter'
+  AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+  AND $1 < renewal.end_time
+  AND renewal.start_time <= $1
+UNION ALL
+SELECT 'started'::text, metric_window.window_name, count(renewal.start_time)::bigint
+FROM metric_window
+LEFT JOIN subscription_renewal renewal
+  ON renewal.subscription_type = 'supporter'
+ AND renewal.market = '` + SubscriptionMarketAppleFamily + `'
+ AND metric_window.since_time < renewal.end_time
+ AND metric_window.since_time <= renewal.start_time
+ AND renewal.start_time <= $1
+GROUP BY metric_window.window_name
+`
+
+// The data packs fulfilled, by when each was made ($1 now, $2-$4 the rolling
+// windows' starts, and all time): the paid data codes, and the paid data
+// balances no code made (the ledgers of the balance code note further up). A
+// refunded pack is no fulfilment: a code voided (by a refund, a dispute, or a
+// payment that left the chain: its cancel_time), and a balance a crypto
+// refund covers (its refunded_balance event, AddCryptoRefundMarkersInTx), a
+// pack's own or a redeemed code's, whether the refund ended it or it was over
+// already.
+var subscriptionMetricsDataPackQuery = `
 /* subscription-metrics-data-packs */
-WITH fulfillment AS MATERIALIZED (
+WITH refunded_balance AS MATERIALIZED (
+    SELECT DISTINCT event.evidence AS refunded_balance_id
+    FROM payment_reconciliation_event event
+    WHERE event.store IN (` + subscriptionMetricsSqlList(SubscriptionOneTimeCryptoMarkets) + `)
+      AND event.action = '` + PaymentReconcileActionRefundedBalance + `'
+      AND NOT event.dry_run
+      AND event.evidence IS NOT NULL
+), fulfillment AS MATERIALIZED (
     SELECT 'balance_code'::text AS source,
            create_time AS fulfilled_at,
            balance_byte_count::bigint AS byte_count
@@ -659,6 +884,12 @@ WITH fulfillment AS MATERIALIZED (
     WHERE 0 < net_revenue_nano_cents
       AND 0 < balance_byte_count
       AND purchase_event_id <> ''
+      AND cancel_time IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM refunded_balance
+          WHERE refunded_balance.refunded_balance_id = transfer_balance_code.redeem_balance_id::text
+      )
     UNION ALL
     SELECT 'direct_balance',
            transfer_balance.start_time,
@@ -671,6 +902,11 @@ WITH fulfillment AS MATERIALIZED (
           SELECT 1
           FROM transfer_balance_code
           WHERE transfer_balance_code.redeem_balance_id = transfer_balance.balance_id
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM refunded_balance
+          WHERE refunded_balance.refunded_balance_id = transfer_balance.balance_id::text
       )
 ), metric_window(window_name, since_time) AS (
     VALUES
@@ -707,6 +943,7 @@ func newSubscriptionMetricsSnapshot() *SubscriptionMetricsSnapshot {
 		EngagedAccounts:            map[SubscriptionMetricsStoreWindow]int64{},
 		ChurnedAccounts:            map[SubscriptionMetricsStoreWindow]int64{},
 		ReconciliationEvents:       map[SubscriptionMetricsStoreActionWindow]int64{},
+		ReconciliationErrorRuns:    map[SubscriptionMetricsStoreWindow]int64{},
 		ReconciliationWatermarks:   map[string]time.Time{},
 		DataPackFulfillments:       map[SubscriptionMetricsDataPackWindow]int64{},
 		DataPackBytes:              map[SubscriptionMetricsDataPackWindow]int64{},
@@ -718,6 +955,7 @@ func newSubscriptionMetricsSnapshot() *SubscriptionMetricsSnapshot {
 		TrialsConvertible:          map[string]int64{},
 		TrialConversionRates:       map[string]float64{},
 		TrialConversionTrials:      map[SubscriptionMetricsStoreOutcome]int64{},
+		FamilyGrantsStarted:        map[string]int64{},
 	}
 }
 
@@ -823,10 +1061,14 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 				var action string
 				var window string
 				var value int64
-				server.Raise(result.Scan(&store, &action, &window, &value))
+				var runs int64
+				server.Raise(result.Scan(&store, &action, &window, &value, &runs))
 				snapshot.ReconciliationEvents[SubscriptionMetricsStoreActionWindow{
 					Store: store, Action: action, Window: window,
 				}] = value
+				if action == PaymentReconcileActionError {
+					snapshot.ReconciliationErrorRuns[SubscriptionMetricsStoreWindow{Store: store, Window: window}] = runs
+				}
 			}
 		})
 
@@ -850,6 +1092,29 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 				var updateTime time.Time
 				server.Raise(result.Scan(&store, &updateTime))
 				snapshot.ReconciliationWatermarks[store] = updateTime.UTC()
+			}
+		})
+
+		result, err = conn.Query(
+			ctx,
+			subscriptionMetricsFamilyGrantQuery,
+			now,
+			cutoff24Hours,
+			cutoff7Days,
+			cutoff30Days,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var kind string
+				var window string
+				var value int64
+				server.Raise(result.Scan(&kind, &window, &value))
+				switch kind {
+				case "active":
+					snapshot.FamilyGrantAccounts = value
+				case "started":
+					snapshot.FamilyGrantsStarted[window] = value
+				}
 			}
 		})
 
@@ -879,6 +1144,7 @@ func LoadSubscriptionMetricsSnapshotWithSettings(ctx context.Context, now time.T
 			subscriptionMetricsUncreditedQuery,
 			now,
 			now.Add(-settings.UncreditedMinAge),
+			settings.UncreditedSolanaDustUsd,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

@@ -25,10 +25,12 @@
 // quic_* and http3_* sites (connect/timer_census.go). New timers are not
 // counted: an insert never sets off a walk.
 //
-// The cost. Off, which it is in every process but connect, an atomic load a
-// call. On, the calling thread's random number (math/rand/v2's per-M source)
-// and a mask, with no lock and no allocation; only a sampled call reads the
-// clock and adds to a counter.
+// The cost. Off, which it is by default in every process (CPUOPT20: the
+// census answered its question, and connect counted 3.9M changes a second for
+// it), an atomic load a call. On, the calling thread's random number
+// (math/rand/v2's per-M source) and a mask, with no lock and no allocation;
+// only a sampled call reads the clock and adds to a counter. A measurement
+// turns it on with a positive SamplePeriod, as the connect perf tests do.
 package server
 
 import (
@@ -215,13 +217,15 @@ func init() {
 type TimerCensusSettings struct {
 	// One call in SamplePeriod is counted, as SamplePeriod calls. A power of
 	// two: 64 keeps a counted call to a few ns, and 1 counts every call, as
-	// tests do. Non-positive leaves the census off.
+	// tests do. Non-positive leaves the census off, the default: it ran in
+	// every connect process from CPUOPT7 to CPUOPT20, whose profiles no longer
+	// need it.
 	SamplePeriod int
 }
 
 func DefaultTimerCensusSettings() *TimerCensusSettings {
 	return &TimerCensusSettings{
-		SamplePeriod: 64,
+		SamplePeriod: 0,
 	}
 }
 

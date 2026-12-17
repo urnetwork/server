@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §32.2 (CSRV-M12-06): each provider page at its line and not below it, each provider its own target.
+// SIGNALS.md §33.2 (CSRV-M12-06): each provider page at its line and not below it, each provider its own target.
 
 import (
 	"testing"

@@ -599,8 +599,10 @@ func TestExchangeRecyclesReportedProviderWithoutAControl(t *testing.T) {
 
 		// the flag expires, and the next report recycles the client again,
 		// past the retired control fields set off
+		// PTTL is 0 through the flag's last millisecond, while it still
+		// exists; a negative PTTL is a flag that is gone
 		if !waitFor(ctx, 20*time.Second, func() bool {
-			return clientRecycleTestFlagTtl(ctx, reported.clientId) <= 0
+			return clientRecycleTestFlagTtl(ctx, reported.clientId) < 0
 		}) {
 			t.Fatal("the flag did not expire")
 		}

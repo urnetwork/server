@@ -82,6 +82,9 @@ const (
 	routeHttpLocationProxy
 	// TCP 80's `return 301 https://$host$request_uri`, in the rewrite phase
 	routeHttpLocationHttpsRedirect
+	// the front's own answer with the connection's post-quantum proof, on
+	// the api's and connect's names (platform_auth.go)
+	routeHttpLocationPlatformAuth
 )
 
 // The in-process block label, for connect's own names.
@@ -385,11 +388,27 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 		pathExactRoutes[route.path] = route
 	}
 
+	// the api's key lookups, in the front's own zone (newLimitKeyLookupZone)
+	var keyLookupZone *limitRouteZone
+	if routeService.class == NameClassApi {
+		keyLookupZone = newLimitKeyLookupZone(service.Name)
+	}
+
 	for _, routePrefix := range service.RoutePrefixes {
 		if service.Status == routeServiceStatusStandard {
 			server.addExact(&routeHttpLocation{
 				kind:  routeHttpLocationDeny,
 				match: routePrefix + "/status",
+			})
+		}
+		// the post-quantum proof of an api or connect connection, which the
+		// front answers itself (platform_auth.go)
+		if routeService.class == NameClassApi || routeService.class == NameClassConnect {
+			server.addExact(&routeHttpLocation{
+				kind:           routeHttpLocationPlatformAuth,
+				match:          routePrefix + PlatformAuthPath,
+				service:        routeService,
+				serviceHeaders: true,
 			})
 		}
 		for _, route := range exactRoutes {
@@ -415,6 +434,21 @@ func newRouteHttpServiceServer(routeService *routeHttpService, inProcess bool) *
 			serviceHeaders:   true,
 			inProcess:        inProcess,
 		})
+		if keyLookupZone != nil {
+			// the prefix location above, but for its zone: the same upstream
+			// target, body and headers
+			server.addPrefix(&routeHttpLocation{
+				kind:             routeHttpLocationProxy,
+				match:            routePrefix + limitKeyLookupPrefix,
+				service:          routeService,
+				stripPrefix:      routePrefix,
+				streamed:         service.Streamable,
+				nestedStreamable: routeService.streamablePathsRegexp != nil,
+				serviceHeaders:   true,
+				routeZone:        keyLookupZone,
+				inProcess:        inProcess,
+			})
+		}
 	}
 	return server
 }
@@ -547,6 +581,18 @@ func (self *routeHttpHandler) serve(exchange *routeHttpExchange, r *http.Request
 
 	switch self.scheme {
 	case routeHttpSchemeHttps:
+		// under the carve-out (TlsSettings.Tls12Paths), a connection that
+		// negotiated a version older than the oldest, which only a TLS 1.2
+		// name takes, is answered for the TLS 1.2 paths alone, whatever name
+		// the request asks for: it doesn't match the connection context any
+		// other request needs (RFC 9110 §15.5.20). A completed handshake
+		// always has a version; a state without one is no such connection.
+		// While every api name takes TLS 1.2 (TlsSettings.ApiTakesTls12),
+		// tls12Paths is nil and nothing is held
+		if self.front.tls12Paths != nil && r.TLS != nil && 0 < r.TLS.Version && r.TLS.Version < self.front.settings.Tls.MinVersion && !self.front.tls12Paths[request.uri.path] {
+			exchange.respondError(http.StatusMisdirectedRequest)
+			return
+		}
 		host := request.host
 		server := routes.lbHttpsServer
 		if request.hostMatched {
@@ -605,12 +651,18 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 	}
 	if location != nil && location.service != nil {
 		exchange.serviceName = location.service.service.Name
+		if location.service.class == NameClassApi {
+			self.front.observeApiConnection(r, request.clientAddrPort.Addr())
+		}
 	}
 	if location != nil {
 		if location.serviceHeaders {
 			exchange.response.headers.security = true
 			exchange.response.headers.tlsGroup = responseTlsGroup(r.TLS)
 			exchange.response.headers.cors = location.service.cors
+			if location.service.class == NameClassApi {
+				exchange.response.headers.echConfigList = self.front.echConfigListHeader
+			}
 		}
 		exchange.response.headers.jsonContentType = location.jsonContentType
 	}
@@ -641,10 +693,21 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 	if !(routes.lbNames[host] && routes.limitExemptLbPaths[strings.ToLower(request.uri.path)]) {
 		var routeZone *limitRouteZone
 		if location != nil {
-			routeZone = location.routeZone
+			routeZone = self.frontInterface.limits.chargedRouteZone(location.routeZone)
 		}
 		identity := self.identify(r, location)
 		release, outcome, wait := self.front.limits.acquireRequest(self.frontInterface.limits, request.clientAddrPort.Addr(), routeZone, identity)
+		if outcome == limitOutcomeConcurrencyRefused && routeZone != nil && !routeZone.keyLookup {
+			// a route zone's request past its address's cap: one whose
+			// credential verifies is held under its identity instead, so the
+			// clients behind a shared address each keep theirs in flight. Only
+			// these are identified, so a route zone's requests cost no token
+			// check while their address has room
+			if routeIdentity := self.identifyRouteZone(r, location); !routeIdentity.none() {
+				release, outcome = self.front.limits.acquireRouteOverflow(self.frontInterface.limits, request.clientAddrPort.Addr(), routeIdentity)
+				wait = 0
+			}
+		}
 		rateClass := limitRateClassDefault
 		if identity.Validator && routeZone == nil && self.frontInterface.limits.identityEnabled() && !self.frontInterface.limits.excluded(normalizeLimitAddr(request.clientAddrPort.Addr())) {
 			rateClass = limitRateClassValidator
@@ -697,7 +760,14 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 		}
 	case routeHttpLocationLbStatus:
 		exchange.respondLbStatus()
+	case routeHttpLocationPlatformAuth:
+		exchange.respondPlatformAuth(r, location.service.class)
 	case routeHttpLocationProxy:
+		if location.service != nil && location.service.class == NameClassApi {
+			// a client with post quantum on asks; the first answer of its
+			// connection carries the proof (platform_auth.go)
+			exchange.response.headers.platformAuthProof = self.front.platformAuthApiProof(r)
+		}
 		self.serveProxy(exchange, r, request, host, location)
 	default:
 		exchange.respondError(http.StatusNotFound)
@@ -711,11 +781,34 @@ func (self *routeHttpHandler) serveLocation(exchange *routeHttpExchange, r *http
 // Every other request is charged by its address alone, as before the
 // identity limit.
 func (self *routeHttpHandler) identify(r *http.Request, location *routeHttpLocation) LimitIdentity {
+	if location == nil || location.routeZone != nil {
+		return LimitIdentity{}
+	}
+	return self.verifiedIdentity(r, location)
+}
+
+// The identity a route zone's request is held under once its address's cap
+// refused it (frontLimits.acquireRouteOverflow), or none: as identify's, for
+// a location of a route zone in place of the shared zone. The front asks
+// only for a request its address's cap refused, so a route zone's requests
+// cost no token check while their address has room.
+func (self *routeHttpHandler) identifyRouteZone(r *http.Request, location *routeHttpLocation) LimitIdentity {
+	if location == nil || location.routeZone == nil {
+		return LimitIdentity{}
+	}
+	return self.verifiedIdentity(r, location)
+}
+
+// The identity LimitSettings.IdentifyRequest verifies the request's
+// credential as, for the upstream of a location that proxies to the api or
+// the connect service, or none: also for any other location, and on an
+// interface whose rate_limit leaves the identity limit off.
+func (self *routeHttpHandler) verifiedIdentity(r *http.Request, location *routeHttpLocation) LimitIdentity {
 	identifyRequest := self.front.settings.Limit.IdentifyRequest
 	if identifyRequest == nil || !self.frontInterface.limits.identityEnabled() {
 		return LimitIdentity{}
 	}
-	if location == nil || location.routeZone != nil || location.service == nil {
+	if location.service == nil {
 		return LimitIdentity{}
 	}
 	upstream := location.service.class

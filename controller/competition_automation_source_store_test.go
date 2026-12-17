@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -88,8 +89,52 @@ func competitionAutomationPromotedSourceIntent(t testing.TB, fixture *competitio
 	return intent
 }
 
+// Since the Nov 5 coverage rule a new production successor is admitted only as
+// a trusted instrument transition under an explicit operator approval. This
+// installs the shared synthetic approval of trustedInstrumentAuthorizationFixture
+// prospectively on the production fixture and wraps the exact selected product,
+// as the intake-first fixture does: the product's carry or promotion, review
+// binding, threshold and manifest are unchanged, and Go and the database both
+// project the instrumented child back to that product for every existing guard.
+func competitionAutomationInstrumentedSourceIntent(outer *testing.T, t testing.TB, fixture *competitionRankingFixture, product model.CompetitionSourceActivation) model.CompetitionSourceActivation {
+	t.Helper()
+	if product.Staging || fixture.settings.AutomationPolicy.Staging {
+		t.Fatal("a trusted instrument transition is production-only")
+	}
+	future, _, overlay := trustedInstrumentAuthorizationFixture(outer)
+	fixture.settings.FutureEpochPolicy = future.FutureEpochPolicy
+	proof := *overlay.TrustedInstrument
+	proof.SelectedProductKind, proof.SelectedProductCommits, proof.SelectedProductSourceLockSha256 = product.Kind, maps.Clone(product.Commits), product.SourceLockSha256
+	intent := product
+	switch product.Kind {
+	case "reviewed_source_carry_forward":
+		// An instrument-only carry advances only the instrument generation.
+		intent.Kind, intent.SourceGeneration = "trusted_instrument_transition", product.SourceGeneration+1
+	case "reviewed_source_promotion":
+		proof.SelectedProductReviewId, proof.SelectedProductReviewDigest, proof.SelectedProductPatchSha256 = product.ReviewId, product.ReviewDecisionDigest, product.ApprovedPatchSha256
+	default:
+		t.Fatalf("no trusted instrument transition selects a %q product", product.Kind)
+	}
+	intent.Commits, intent.GitRefs = maps.Clone(product.Commits), maps.Clone(product.GitRefs)
+	intent.Commits["server"] = proof.InstrumentedServerCommit
+	serverRef := intent.GitRefs["server"]
+	serverRef.Commit = proof.InstrumentedServerCommit
+	intent.GitRefs["server"] = serverRef
+	var err error
+	intent.SourceLockSha256, err = model.CompetitionSourceLockDigest(intent.Commits)
+	if err != nil || intent.SourceLockSha256 != proof.BuildReceipt.SourceLockSha256 {
+		t.Fatal("instrumented child is not the synthetic receipt's isolated build", err)
+	}
+	intent.G2VolumePolicy, intent.WorkCoveragePolicy = overlay.G2VolumePolicy, overlay.WorkCoveragePolicy.Clone()
+	intent.EvaluatorImageDigest, intent.HostQualificationSha256 = overlay.EvaluatorImageDigest, overlay.HostQualificationSha256
+	intent.SimulatorSha256, intent.ScorerSha256 = overlay.SimulatorSha256, overlay.ScorerSha256
+	intent.TrustedInstrument = &proof
+	return intent
+}
+
 // Even an internal SQL writer cannot bypass readiness, pointer CAS, or the full preparation window.
 func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) {
+	outer := t
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fixture := newCompetitionAutomationFixture(t)
@@ -103,7 +148,8 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		intent, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, competitionAutomationSourceIntent(t, fixture, seal, 2))
+		// The production successor carries the unchanged product under the approved instrument.
+		intent, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, competitionAutomationInstrumentedSourceIntent(outer, t, fixture, competitionAutomationSourceIntent(t, fixture, seal, 2)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +176,8 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 			t.Fatalf("one-component readiness activated source: %v", err)
 		}
 		acknowledgeCompetitionAutomationSource(t, fixture, intent, "worker")
-		if _, err = fixture.store.ActivateSource(ctx, fixture.settings, *lease, 2, 1); err != nil {
+		active, err := fixture.store.ActivateSource(ctx, fixture.settings, *lease, 2, 1)
+		if err != nil {
 			t.Fatal(err)
 		}
 		pointerErr := captureDatabaseError(func() {
@@ -142,7 +189,12 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 		if pointerErr == nil {
 			t.Fatal("source pointer accepted a backwards activation")
 		}
-		if _, err = fixture.store.CreateAutomationRound(ctx, fixture.settings, *lease, 2, fixture.now); !errors.Is(err, ErrReviewNotReady) {
+		// The successor round freezes the activated instrument's scoring policy.
+		qualified, err := sourceSettingsFromIntent(fixture.settings, active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = fixture.store.CreateAutomationRound(ctx, qualified, *lease, 2, fixture.now); !errors.Is(err, ErrReviewNotReady) {
 			t.Fatalf("source bypassed sixteen-hour preparation: %v", err)
 		}
 		fixture.now = intent.PreparedAt.Add(16 * time.Hour)
@@ -150,7 +202,7 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		next, err := fixture.store.CreateAutomationRound(ctx, fixture.settings, *lease, 2, fixture.now)
+		next, err := fixture.store.CreateAutomationRound(ctx, qualified, *lease, 2, fixture.now)
 		if err != nil || next.RoundId != intent.TargetRoundId || next.Epoch != 2 || next.ClosesAt.Sub(next.OpensAt) != 7*24*time.Hour {
 			t.Fatalf("qualified next round = %+v, error = %v", next, err)
 		}
@@ -161,12 +213,14 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 				t.Fatal("source preparation manufactured or reused a scoring baseline")
 			}
 		})
-		replayed, err := fixture.store.CreateAutomationRound(ctx, fixture.settings, *lease, 2, fixture.now)
+		replayed, err := fixture.store.CreateAutomationRound(ctx, qualified, *lease, 2, fixture.now)
 		if err != nil || replayed.RoundId != next.RoundId {
 			t.Fatalf("round creation replay = %+v, error = %v", replayed, err)
 		}
+		// The published decision is the stored instrument transition selecting the carry-forward.
 		result, err := fixture.store.AutomationResult(ctx, fixture.settings, fixture.round.RoundId)
-		if err != nil || result.SourceDecision == nil || result.SourceDecision.Kind != "reviewed_source_carry_forward" || result.SourceDecision.State != "active" {
+		if err != nil || result.SourceDecision == nil || result.SourceDecision.Kind != "trusted_instrument_transition" || result.SourceDecision.TrustedInstrument == nil ||
+			result.SourceDecision.TrustedInstrument.SelectedProductKind != "reviewed_source_carry_forward" || result.SourceDecision.State != "active" {
 			t.Fatalf("published source choice = %+v, error = %v", result, err)
 		}
 	})
@@ -174,6 +228,7 @@ func TestCompetitionAutomationSourceDatabaseFencesAndCarryForward(t *testing.T) 
 
 // An unpublished failed promotion can be abandoned once and replaced by the unchanged incumbent.
 func TestCompetitionAutomationUnpublishedPromotionFallbackRetainsHistory(t *testing.T) {
+	outer := t
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fixture := newCompetitionAutomationFixture(t)
@@ -193,7 +248,8 @@ func TestCompetitionAutomationUnpublishedPromotionFallbackRetainsHistory(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		intent := competitionAutomationPromotedSourceIntent(t, fixture, seal, review)
+		// The production promotion selects the reviewed product under the approved instrument.
+		intent := competitionAutomationInstrumentedSourceIntent(outer, t, fixture, competitionAutomationPromotedSourceIntent(t, fixture, seal, review))
 		prepared, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, intent)
 		if err != nil {
 			t.Fatal(err)
@@ -227,8 +283,12 @@ func TestCompetitionAutomationUnpublishedPromotionFallbackRetainsHistory(t *test
 		}
 		carry := competitionAutomationSourceIntent(t, fixture, seal, generation)
 		carry.Reason = "readiness_fallback"
+		carry = competitionAutomationInstrumentedSourceIntent(outer, t, fixture, carry)
 		fallback, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, carry)
-		if err != nil || fallback.SourceGeneration != 0 || fallback.SourceLockSha256 != fixture.settings.AutomationPolicy.SourceLockSha256 {
+		// Only the instrument generation advances; the selected product is still the incumbent.
+		if err != nil || fallback.Kind != "trusted_instrument_transition" || fallback.SourceGeneration != 1 || fallback.TrustedInstrument == nil ||
+			fallback.TrustedInstrument.SelectedProductKind != "reviewed_source_carry_forward" ||
+			fallback.TrustedInstrument.SelectedProductSourceLockSha256 != fixture.settings.AutomationPolicy.SourceLockSha256 {
 			t.Fatalf("fallback changed reviewed source: %+v, %v", fallback, err)
 		}
 		acknowledgeCompetitionAutomationSource(t, fixture, fallback, "api", "worker")

@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -201,11 +202,24 @@ func deriveTestConnectionLocation(t testing.TB, ctx context.Context, connectionI
 	return cityLocationId, countryLocationId
 }
 
-// An address the GeoLite2 build the test environment deploys resolves (to
-// Canada), so a connection from it has a lookup to fall back to; the
-// egress-location tests use the same one. A documentation address would
-// resolve to nothing, and no other public address belongs in test data.
-const deriveTestClientIp = "24.48.0.1"
+// The reserved address has an independent synthetic lookup for the read
+// fallback tests.
+const deriveTestClientIp = "198.51.100.24"
+
+// Gives the provider a stable lookup distinct from the derived and probed
+// locations used by these two tests.
+func useDeriveTestLookup(t testing.TB) {
+	t.Helper()
+	server.UseIpOverrideForTest(t, netip.MustParseAddr(deriveTestClientIp), server.IpInfo{
+		City:             "Derive Lookup City",
+		Region:           "Derive Lookup Region",
+		Country:          "Canada",
+		CountryCode:      "ca",
+		Latitude:         46.25,
+		Longitude:        -73.5,
+		AccuracyRadiusKm: 25,
+	})
+}
 
 // A provider connected from deriveTestClientIp, with the lookup's location
 // created.
@@ -267,6 +281,7 @@ func assertDeriveTestReadPathFallsBack(t testing.TB, ctx context.Context, client
 // derived place. Before the run the row is what the connection reads, which is
 // what makes the after meaningful.
 func TestDeriveLocationsRemovesTheRowOfANodeWithNoPings(t *testing.T) {
+	useDeriveTestLookup(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer model.Testing_PushPlaces(deriveTestPlaces)()
@@ -447,6 +462,7 @@ func TestDeriveLocationsLeavesAStrandedNodeAtGenesis(t *testing.T) {
 // PingRetention, and the read path falls back the same way. Until the sweep
 // the row is present, and present is fresh.
 func TestRemoveExpiredPingsFallsBackTheReadPath(t *testing.T) {
+	useDeriveTestLookup(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)

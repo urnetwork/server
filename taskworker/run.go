@@ -186,6 +186,9 @@ func startTaskworkerRuntime(admission context.Context, ctx context.Context, canc
 		startEvsDropHints(ctx, &owner.lifetime)
 		// §19.4's push sender, a loop and not a job, once vault holds the vendors' keys (wake_sender.go)
 		startWakeSender(ctx, &owner.lifetime)
+		// the extender directory signer of the records and revocations the works
+		// sign (G8, connect PLATFORM-AUTH.md §12); none without WARP_HOST
+		controller.StartTaskworkerPlatformSigners(ctx)
 	}
 	statsCollected := controller.StartStatsCollector(ctx)
 	queueMetricsDone := task.StartQueueMetrics(ctx)

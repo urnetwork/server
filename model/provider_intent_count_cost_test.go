@@ -85,7 +85,7 @@ func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connecte
 	normal := &ProviderIntentState{
 		Status:      ProviderIntentStatusNormal,
 		AttemptTime: now,
-		CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+		CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 	}
 	testingSetProviderIntentState(t, ctx, networkId, failedId, normal, time.Hour, now)
 
@@ -93,7 +93,7 @@ func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connecte
 	record, _ := getProviderIntentRecord(ctx, networkId, failedId, now)
 	overLimit := *normal
 	overLimit.Status = ProviderIntentStatusOverLimit
-	decisionArgs := providerIntentApplyArgs(failedId, record, normal.record(), overLimit.record(), 1<<20, normal, now.Add(time.Hour), now)
+	decisionArgs := providerIntentApplyArgs(failedId, record, normal.record(), overLimit.record(), 1<<20, normal, now.Add(time.Hour), now, DefaultProviderIntentSettings())
 	// the decisions build the index first, a quarter of the registries or the
 	// build limit per decision; the decision that completes the build reads
 	// the index too, so the decision after it is the one measured

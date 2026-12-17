@@ -89,6 +89,8 @@ func onlineTestMetric(t testing.TB, name string, labels map[string]string) float
 // filter removes. Forced or not, under either reader, it reads no subscriber
 // fact, while Quality on the same fixture stays strict.
 func TestFindProviders2OnlineAnswersEveryOnlineProvider(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)
@@ -115,6 +117,9 @@ func TestFindProviders2OnlineAnswersEveryOnlineProvider(t *testing.T) {
 		}
 		egressTestHealth(ctx, failing.clientId, server.NowUtc(), 3, 1)
 		SetProviderEgressHealth(ctx, &ProviderEgressHealth{ClientId: intercepted.clientId, MeasuredAt: server.NowUtc(), TLSAuthenticationFailure: true})
+		// every other provider has passed its reliability check, which
+		// serving needs
+		egressTestChecked(ctx, quality, speed, failing, unprobed, risky, intercepted, private, otherTarget)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0, 0)
 		egressTestPasses(ctx, t)
 

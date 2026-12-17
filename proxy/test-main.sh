@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Production acceptance for the deployed proxy control plane and the SOCKS5,
-# HTTP CONNECT, and WireGuard data paths implemented in server/proxy.
+# HTTP CONNECT, WireGuard and OpenVPN data paths implemented in server/proxy.
+# Each repetition provisions two temporary proxies through the api: one for
+# the socks, http and wireguard rows, and one for openvpn-udp and openvpn-tcp,
+# since a proxy carries WireGuard or OpenVPN, not both. The OpenVPN proxy is
+# created with a UDP profile and given a TCP one through the profile route;
+# cleanup revokes both. Every tunnel is a userspace client with its own
+# netstack: no root, no route changes, no openvpn or wg binary.
 #
 # Usage:
 #   ./proxy/test-main.sh
@@ -10,6 +16,10 @@
 #   ./proxy/test-main.sh --trace-tls-flows=true
 #     Opt-in includes TLS and UDP DNS egress/provider-return metadata, sharing
 #     the 1024-event/45-minute cap. DNS capability must be advertised by the server.
+#   ./proxy/test-main.sh --require-openvpn=true
+#     While the api answers that no proxy host serves OpenVPN, the openvpn-udp
+#     and openvpn-tcp rows are SKIP with a detail that starts "unavailable: ".
+#     Once OpenVPN is live, this flag makes that answer a failure.
 #   ./proxy/test-main.sh --skip-build
 #
 # Environment:
@@ -22,7 +32,11 @@
 #   UR_ACCEPT_PROXY_SOAK_INTERVAL=<dur> default: 5s between sustained requests
 #   UR_ACCEPT_PROXY_OVERLAP_PROTOCOLS=<bool> default: true
 #   UR_ACCEPT_PROXY_TRACE_TLS_FLOWS=<bool> default: false; requires matching server diagnostics
-#   UR_ACCEPT_PROXY_TIMEOUT=<dur>       default: 2h for the complete runner
+#   UR_ACCEPT_PROXY_REQUIRE_OPENVPN=<bool> default: false; true once OpenVPN is live
+#   UR_ACCEPT_PROXY_TIMEOUT=<dur>       default: 15m plus 45m per repetition, at least 2h, for
+#                                       the complete runner; a repetition at the default soak
+#                                       spans seven 5m windows: five campaigns alone, then two
+#                                       of overlapping campaigns, one per OpenVPN transport
 set -Eeuo pipefail
 umask 077
 
@@ -40,7 +54,8 @@ soak_duration="${UR_ACCEPT_PROXY_SOAK_DURATION:-5m}"
 soak_interval="${UR_ACCEPT_PROXY_SOAK_INTERVAL:-5s}"
 overlap_protocols="${UR_ACCEPT_PROXY_OVERLAP_PROTOCOLS:-true}"
 trace_tls_flows="${UR_ACCEPT_PROXY_TRACE_TLS_FLOWS:-false}"
-runner_timeout="${UR_ACCEPT_PROXY_TIMEOUT:-2h}"
+require_openvpn="${UR_ACCEPT_PROXY_REQUIRE_OPENVPN:-false}"
+runner_timeout="${UR_ACCEPT_PROXY_TIMEOUT:-}"
 
 usage() {
   sed -n '2,/^set -/s/^# \{0,1\}//p' "$0"
@@ -53,6 +68,7 @@ for arg in "$@"; do
     --soak-interval=*) soak_interval="${arg#*=}" ;;
     --overlap-protocols=*) overlap_protocols="${arg#*=}" ;;
     --trace-tls-flows=*) trace_tls_flows="${arg#*=}" ;;
+    --require-openvpn=*) require_openvpn="${arg#*=}" ;;
     --skip-build) skip_build=1 ;;
     --headless|--keep-fixture) ;; # accepted for root-runner parity
     -h|--help) usage; exit 0 ;;
@@ -63,6 +79,13 @@ case "$repeat_count" in
   ''|*[!0-9]*) echo "--repeat must be a positive integer" >&2; exit 2 ;;
   0) echo "--repeat must be at least 1" >&2; exit 2 ;;
 esac
+if [ -z "$runner_timeout" ]; then
+  runner_timeout_minutes=$((15 + 45 * repeat_count))
+  if [ "$runner_timeout_minutes" -lt 120 ]; then
+    runner_timeout_minutes=120
+  fi
+  runner_timeout="${runner_timeout_minutes}m"
+fi
 case "$overlap_protocols" in
   true|false) ;;
   *) echo "--overlap-protocols must be true or false" >&2; exit 2 ;;
@@ -75,6 +98,10 @@ trace_tls_flows_arg=""
 if [ "$trace_tls_flows" = true ]; then
   trace_tls_flows_arg="--trace-tls-flows=true"
 fi
+case "$require_openvpn" in
+  true|false) ;;
+  *) echo "--require-openvpn must be true or false" >&2; exit 2 ;;
+esac
 
 network_test_gate="$root/tests/network-intensive-suite-lock.sh"
 if [[ ! -x "$network_test_gate" ]]; then
@@ -182,6 +209,7 @@ if [ -z "$result_file" ]; then
 fi
 echo "[proxy acceptance] running $repeat_count complete repetition(s) against main"
 echo "[proxy acceptance] sustained campaign: $soak_duration per protocol at $soak_interval intervals"
+echo "[proxy acceptance] OpenVPN required: $require_openvpn"
 mkfifo "$runner_output_pipe"
 set +e
 # Keep the runner in this foreground process group. The root suite applies its
@@ -206,6 +234,7 @@ timeout --foreground --signal=TERM --kill-after=60s "$runner_timeout" \
     --soak-duration="$soak_duration" \
     --soak-interval="$soak_interval" \
     --overlap-protocols="$overlap_protocols" \
+    --require-openvpn="$require_openvpn" \
     ${trace_tls_flows_arg:+"$trace_tls_flows_arg"} \
   >"$runner_output_pipe" 2>&1 &
 runner_pid=$!

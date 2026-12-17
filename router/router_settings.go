@@ -63,6 +63,13 @@ func currentRouterSettings() *RouterSettings {
 	return routerSettingsDefault
 }
 
+// The most bytes a JSON request body may hold now
+// (RouterSettings.JsonRequestMaxByteCount), for a route's own reader of the
+// body that must take what the router takes.
+func JsonRequestMaxByteCount() int64 {
+	return currentRouterSettings().JsonRequestMaxByteCount
+}
+
 // Sets Retry-After to retryAfter in whole seconds, rounded up. A non-positive
 // retryAfter sets nothing.
 func setRetryAfter(w http.ResponseWriter, retryAfter time.Duration) {

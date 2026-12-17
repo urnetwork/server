@@ -92,7 +92,10 @@ func (self *testExtenderSeedFleet) revoke(extenderId server.Id, revokeTime time.
 	self.remove(extenderId)
 }
 
-func (self *testExtenderSeedFleet) pool(context.Context) []*model.NetworkExtenderDnsAddress {
+// The open pool as model.GetActiveNetworkExtenderDnsAddresses reads it: an
+// extender created after stableBefore, or an address that failed its latest
+// probe, is unstable. A revoked extender has left the fleet.
+func (self *testExtenderSeedFleet) pool(_ context.Context, stableBefore time.Time) []*model.NetworkExtenderDnsAddress {
 	addresses := []*model.NetworkExtenderDnsAddress{}
 	for _, extenderId := range self.order {
 		extender, ok := self.extenders[extenderId]
@@ -102,12 +105,15 @@ func (self *testExtenderSeedFleet) pool(context.Context) []*model.NetworkExtende
 		for _, address := range self.addresses[extenderId] {
 			addresses = append(addresses, &model.NetworkExtenderDnsAddress{
 				ExtenderId:    extenderId,
+				NetworkId:     extender.NetworkId,
 				PublicKey:     extender.PublicKey,
 				IpVersion:     address.IpVersion,
 				Ip:            address.Ip,
 				CountryCode:   extender.CountryCode,
 				DirectoryTier: extender.DirectoryTier,
 				CanaryChannel: extender.CanaryChannel,
+				CreateTime:    extender.CreateTime,
+				Unstable:      stableBefore.Before(extender.CreateTime) || 0 < address.ConsecutiveProbeFailures,
 			})
 		}
 	}

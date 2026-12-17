@@ -51,7 +51,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"

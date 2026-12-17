@@ -193,6 +193,8 @@ func TestTlsFailureAcrossManyNetworksIsASiteFaultAndExcludesNone(t *testing.T) {
 // retired finding whose destination is served again is rechecked again, so a
 // provider that still intercepts is excluded again on its next failure.
 func TestTlsFindingForAnUnservedUrlIsRetired(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
@@ -380,6 +382,8 @@ func testingTlsPlaceTally(ctx context.Context, at time.Time, countryCode string,
 // one half, as discord's did in Turkey (REVIEW-D1 R2). The same failure from a
 // country where nobody else fails it is the provider's own.
 func TestTlsFailureAcrossTheCountrysNetworksIsAPlaceFault(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		blockedCity := egressTestCity(ctx, "Blocked City", "Blocked Region", "Blocked Country", "zz")
@@ -425,6 +429,8 @@ func TestTlsFailureAcrossTheCountrysNetworksIsAPlaceFault(t *testing.T) {
 // and none of it counts: every farm provider that fails TLS where the URL
 // verifies directly is excluded.
 func TestTlsPlaceCannotBeManufacturedOnOneNetwork(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Farm City", "Farm Region", "Farm Country", "zz")
@@ -465,6 +471,8 @@ func TestTlsPlaceCannotBeManufacturedOnOneNetwork(t *testing.T) {
 // verification outcomes count, never resets: the farm builds no place, and
 // every one of its providers is excluded.
 func TestTlsResetsBeforeAnInterceptionBuildNoPlace(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Farm City", "Farm Region", "Farm Country", "zz")
@@ -515,6 +523,8 @@ func TestTlsResetsBeforeAnInterceptionBuildNoPlace(t *testing.T) {
 // The next run, which can read the pair, judges them again and releases them
 // as a place fault.
 func TestTlsPlaceReadThatCannotCompleteExcludesUntilItIsRead(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		blockedCity := egressTestCity(ctx, "Blocked City", "Blocked Region", "Blocked Country", "zz")
@@ -626,6 +636,8 @@ func testingTlsEstablishNetworks(ctx context.Context, clientIds ...server.Id) {
 // fall short of the share, and the findings the direct check verified are the
 // providers' own.
 func TestTlsPlaceIsNotCarriedByOneLargeNetwork(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Large City", "Large Region", "Large Country", "zx")
@@ -669,6 +681,8 @@ func TestTlsPlaceIsNotCarriedByOneLargeNetwork(t *testing.T) {
 // where the URL verifies directly, makes no national block, and each of its
 // providers is excluded.
 func TestTlsYoungNetworksMakeNoPlace(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Farm City", "Farm Region", "Farm Country", "zw")

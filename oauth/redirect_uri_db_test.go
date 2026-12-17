@@ -32,7 +32,7 @@ func TestRegisterClientRefusesSchemesTheBrowserRuns(t *testing.T) {
 		} {
 			// inferred native, and declared native
 			for _, applicationType := range []string{"", ApplicationTypeNative} {
-				_, err := RegisterClient(ctx, &clientMetadataDocument{
+				_, _, err := RegisterClient(ctx, &clientMetadataDocument{
 					ClientName:      "Claude",
 					ApplicationType: applicationType,
 					RedirectUris:    []string{"https://client.example/callback", redirectUri},
@@ -50,7 +50,7 @@ func TestRegisterClientRefusesSchemesTheBrowserRuns(t *testing.T) {
 			"com.example.app:/oauth/callback",
 			"workbuddy://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
 		} {
-			client, err := RegisterClient(ctx, &clientMetadataDocument{
+			client, _, err := RegisterClient(ctx, &clientMetadataDocument{
 				RedirectUris: []string{redirectUri},
 			})
 			connect.AssertEqual(t, err, nil)

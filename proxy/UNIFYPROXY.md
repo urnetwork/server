@@ -101,8 +101,10 @@ UTC. Paths are repo-relative (`warp/…`, `server/…`, `xops/…`).
     - `http://<host>:<port>`;
     - `https://<signed id>.<host>:<port>`;
     - `https://api.<host>:<port>`;
-    - a WireGuard endpoint, `<host>:<port>`.
-  - WireGuard clients are stored by `(proxy_host, block)`.
+    - a WireGuard endpoint, `<host>:<port>`;
+    - for a proxy without WireGuard, OpenVPN profiles for `<host>` and the block's OpenVPN port,
+      UDP or TCP (OPENVPN.md).
+  - WireGuard clients and OpenVPN profiles are stored by `(proxy_host, block)`.
   - Each process reads `proxy.yml` only once (`sync.OnceValue`,
     `server/model/network_client_proxy_model.go:78`).
 - **Names and TLS.**
@@ -352,7 +354,8 @@ proxy:
   - Review the proxy signals whose comments assume 24-CPU hosts
     (`server/monitor/signal_proxy_host_cpu.go`).
 - **Acceptance.** Before adding an edge to `proxy.yml`, run the proxy acceptance runner
-  (`server/proxy/acceptance`) against its endpoints.
+  (`server/proxy/acceptance`) against its endpoints: SOCKS, HTTP CONNECT and WireGuard on one
+  temporary proxy, OpenVPN over UDP and TCP on another.
 
 ### 3.7 The proxy's flows into connect
 
@@ -360,6 +363,11 @@ proxy:
   its interface to other edges; others go locally to its own connect, which the split also handles.
 - Measure their source addresses on the first edge and add them to `lb.lb_alt_port_hash_sources`.
 - Otherwise every flow from a given address hashes to the same connect block (LBALTOPT2.md R16).
+- Measured 2026-12-02: a flow to the edge's own lb address is sourced from that address; one to
+  another edge in the same public subnet, from the edge's own public address; and any other, from
+  the LAN router's public address. Every one is in the list but the addresses of edge-0's and
+  edge-1's low-weight interfaces.
+- Since 2026-12-02 the proxy prefers its own edge (`connect/MOVE.md` §13.1).
 
 ### 3.8 Alternatives considered
 

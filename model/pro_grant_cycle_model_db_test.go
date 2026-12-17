@@ -595,6 +595,135 @@ func TestProCycleGrantNeedsReadCommittedAndAnAmount(t *testing.T) {
 	})
 }
 
+// An App Store or Play renewal row written before paid_end_time existed, with
+// revenue, pays for its period even when no Pro balance has its exact window.
+// The old yearly App Store activations credited a month's balance, not the
+// year's, so the year's row matched no balance and read as a billing grace
+// hold: from the cutover on, the sweep granted those subscribers no cycle and
+// they lost Pro when their last calendar grant ended. A hold has no revenue and
+// is still no paid period.
+func TestProCycleSweepCreditsALegacyStoreRowWithoutItsActivationBalance(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		testingSetProData(t, 10*Tib)
+		now := testingProCycleClock()
+
+		// a yearly App Store subscriber: the row has the year and its day of
+		// grace, the activation balance a month, and the last calendar grant
+		// ended five days ago
+		yearlyNetworkId := server.NewId()
+		Testing_CreateNetwork(ctx, yearlyNetworkId, "pro-cycle-legacy-yearly", server.NewId())
+		nextBoundary := now.Add(10 * 24 * time.Hour)
+		yearStart := addProCycleMonths(nextBoundary, -11)
+		yearPaidEnd := yearStart.Add(365 * 24 * time.Hour)
+		if err := AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+			NetworkId:          yearlyNetworkId,
+			SubscriptionType:   SubscriptionTypeSupporter,
+			StartTime:          yearStart,
+			EndTime:            yearPaidEnd.Add(24 * time.Hour),
+			NetRevenue:         UsdToNanoCents(31.99),
+			SubscriptionMarket: SubscriptionMarketApple,
+			TransactionId:      "legacy-yearly-" + server.NewId().String(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		AddTransferBalance(ctx, &TransferBalance{
+			NetworkId:             yearlyNetworkId,
+			StartTime:             yearStart,
+			EndTime:               addProCycleMonths(yearStart, 1).Add(24 * time.Hour),
+			StartBalanceByteCount: legacySupporterActivationByteCount,
+			BalanceByteCount:      legacySupporterActivationByteCount,
+			Pro:                   true,
+		})
+		legacyEnd := now.Add(-5 * 24 * time.Hour)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(AddGrantTransferBalanceInTx(tx, ctx, yearlyNetworkId, GrantKindPro, 10*Tib, legacyEnd.Add(-31*24*time.Hour), legacyEnd))
+		})
+		head := legacyEnd.Add(-ProGrantGrace)
+
+		// a Play subscriber in its first month: the row has revenue and no
+		// balance of its window
+		playNetworkId := server.NewId()
+		Testing_CreateNetwork(ctx, playNetworkId, "pro-cycle-legacy-play", server.NewId())
+		playStart := now.Add(-20 * 24 * time.Hour)
+		playPaidEnd := addProCycleMonths(playStart, 1)
+		if err := AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+			NetworkId:          playNetworkId,
+			SubscriptionType:   SubscriptionTypeSupporter,
+			StartTime:          playStart,
+			EndTime:            playPaidEnd.Add(24 * time.Hour),
+			NetRevenue:         UsdToNanoCents(3.5),
+			PurchaseToken:      "legacy-play-" + server.NewId().String(),
+			SubscriptionMarket: SubscriptionMarketGoogle,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// a billing grace hold: no revenue, no paid end, a zero-byte marker
+		holdNetworkId := server.NewId()
+		Testing_CreateNetwork(ctx, holdNetworkId, "pro-cycle-legacy-hold", server.NewId())
+		holdStart := now.Add(-10 * 24 * time.Hour)
+		holdEnd := now.Add(10 * 24 * time.Hour)
+		if err := AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+			NetworkId:          holdNetworkId,
+			SubscriptionType:   SubscriptionTypeSupporter,
+			StartTime:          holdStart,
+			EndTime:            holdEnd,
+			SubscriptionMarket: SubscriptionMarketApple,
+			TransactionId:      "legacy-hold-" + server.NewId().String(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		AddTransferBalance(ctx, &TransferBalance{
+			NetworkId: holdNetworkId,
+			StartTime: holdStart,
+			EndTime:   holdEnd,
+			Pro:       true,
+		})
+
+		granted, _ := grantDueProCycles(ctx, now)
+		if !containsId(granted, yearlyNetworkId) {
+			t.Fatal("the sweep granted the yearly App Store subscriber no cycle: its paid row read as a hold")
+		}
+		if !containsId(granted, playNetworkId) {
+			t.Fatal("the sweep granted the Play subscriber no cycle: its paid row read as a hold")
+		}
+		if containsId(granted, holdNetworkId) {
+			t.Fatal("the sweep granted a cycle for a billing grace hold")
+		}
+
+		// the yearly subscriber's chain continues where the calendar grant's
+		// month ended, to its own next monthly boundary
+		rows := testingProCycleGrantedRows(t, ctx, yearlyNetworkId)
+		if len(rows) != 1 {
+			t.Fatalf("%d grants for the yearly subscriber, want 1", len(rows))
+		}
+		assertProCycleGrant(t, "the yearly subscriber's cycle", rows[0], head, addProCycleMonths(yearStart, 11), 10*Tib)
+		if !IsProNetwork(ctx, yearlyNetworkId) {
+			t.Fatal("the yearly subscriber is not Pro after its grant")
+		}
+		rows = testingProCycleGrantedRows(t, ctx, playNetworkId)
+		if len(rows) != 1 {
+			t.Fatalf("%d grants for the Play subscriber, want 1", len(rows))
+		}
+		assertProCycleGrant(t, "the Play subscriber's cycle", rows[0], playStart, playPaidEnd, 10*Tib)
+		if 0 < len(testingProCycleGrants(t, ctx, holdNetworkId)) {
+			t.Fatal("a cycle was recorded for the hold")
+		}
+
+		// each cycle is granted once
+		if granted, _ := grantDueProCycles(ctx, now.Add(time.Minute)); containsId(granted, yearlyNetworkId) || containsId(granted, playNetworkId) {
+			t.Fatal("the next sweep granted the running cycle again")
+		}
+		if testingGrantProCycle(ctx, yearlyNetworkId, now.Add(2*time.Minute)) {
+			t.Fatal("a credit path granted the running cycle again")
+		}
+		if n := len(testingProCycleGrantedRows(t, ctx, yearlyNetworkId)); n != 1 {
+			t.Fatalf("%d grants for the yearly subscriber after the repeats, want 1", n)
+		}
+	})
+}
+
 func containsId(ids []server.Id, id server.Id) bool {
 	for _, candidate := range ids {
 		if candidate == id {

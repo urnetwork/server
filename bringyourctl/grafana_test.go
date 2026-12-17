@@ -43,6 +43,9 @@ func newGrafanaAlertingFake(t *testing.T) *httptest.Server {
 			response.WriteHeader(http.StatusAccepted)
 		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/test"):
 			_, _ = io.WriteString(response, `{"status":"failure","duration":"2s","error":"Post \"https://hooks.slack.example/services/T0/B0/`+grafanaTestWebhookSecret+`\": i/o timeout"}`)
+		case request.Method == http.MethodGet && request.URL.Path == "/api/admin/settings":
+			// a Grafana without an [smtp] section: Grafana's default
+			_, _ = io.WriteString(response, `{"smtp":{"enabled":"false","host":"localhost:25"}}`)
 		default:
 			response.WriteHeader(http.StatusNotFound)
 		}

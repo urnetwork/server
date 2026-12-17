@@ -2482,10 +2482,12 @@ func TestSubmissionBuilderProtectsSimulatorTree(t *testing.T) {
 	}
 	script := string(scriptBytes)
 	for _, required := range []string{
-		`protected_simulator_tree="$(git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
-		`git -C "$source_root/server" diff --quiet -- connect/sim-latency`,
+		`protected_simulator_tree="$(evaluation_git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`[[ "$protected_simulator_tree" =~ ^[0-9a-f]{40}$ ]] ||`,
+		`evaluation_git -C "$source_root/server" diff --quiet -- connect/sim-latency`,
 		`status --porcelain=v1 --untracked-files=all -- connect/sim-latency`,
-		`candidate_simulator_tree="$(git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`candidate_simulator_tree="$(evaluation_git -C "$source_root/server" rev-parse --verify HEAD:connect/sim-latency)"`,
+		`[[ "$candidate_simulator_tree" =~ ^[0-9a-f]{40}$ ]] ||`,
 		`[ "$candidate_simulator_tree" = "$protected_simulator_tree" ]`,
 	} {
 		if !strings.Contains(script, required) {
@@ -2710,7 +2712,9 @@ func TestEvaluatorUsesAttemptLocalSourceCheckouts(t *testing.T) {
 		`if [ "$staging" = true ]; then`,
 		`REPOSITORIES=(server connect sdk proxy glog goidenticons userwireguard sn warp gvisor sidecar operator-core)`,
 		`readonly REPOSITORIES`,
-		`docker cp "$source_container:/workspace/$repository" "$destination/"`,
+		`source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/subevaluation-ownership.sh"
+subevaluation_ownership_init`,
+		`evaluation_docker_copy_tree "$source_container:/workspace/$repository" "$destination/"`,
 		`checkout --quiet -B "$source_branch" "$expected_commit"`,
 		`source_branch=sim-latency`,
 		`source_branch=sim-latency-staging`,
@@ -3064,7 +3068,11 @@ func TestDockerDaemonConfigurationIsFailClosed(t *testing.T) {
 	}
 	hostCheck := string(hostCheckBytes)
 	for _, required := range []string{
-		`readonly DOCKER_DAEMON_CONFIG=/etc/docker/daemon.json`,
+		`docker_daemon_config=/etc/docker/daemon.json`,
+		`docker_daemon_config="$(jq -er '.engine_config.path' "$private_boundary")" || exit 2`,
+		`secure_host_path "$docker_daemon_config" file || exit 2`,
+		`[ "$(sha256sum "$docker_daemon_config" | awk '{print $1}')" = "$(jq -er '.engine_config.sha256' "$private_boundary")" ] || exit 2`,
+		`readonly DOCKER_DAEMON_CONFIG="$docker_daemon_config"`,
 		`[ ! -L "$DOCKER_DAEMON_CONFIG" ]`,
 		`[ "$(stat -c %u "$DOCKER_DAEMON_CONFIG"`,
 		`& 0022)) -eq 0`,
@@ -3191,11 +3199,14 @@ func TestEvaluatorRetainsOnlySanitizedFailureEvidence(t *testing.T) {
 		`"$source_dir/scorer-input"`,
 		`"$source_dir/score-runtime"`,
 		`-name 'evaluation-sources.*'`,
-		`-type d -name runtime -exec rm -rf`,
+		`failure_evidence_find -type d -name runtime -prune -exec rm -rf -- {} +`,
+		`[ -z "$(failure_evidence_find -type d -name runtime -print -quit)" ] || die 'runtime secret directory survived sanitization'`,
 		`-name '*.env' -o -name '*.env.new'`,
 		`-name containers.json -print0`,
 		`(keys | sort) == ["config","host_config","id","image_id","mounts","name","state"]`,
-		`! -type f ! -type d -delete`,
+		`failure_evidence_find -mindepth 1 ! -type f ! -type d -exec rm -f -- {} +`,
+		`[ -z "$(failure_evidence_find -mindepth 1 ! -type f ! -type d -print -quit)" ] ||
+    die 'non-regular evidence survived sanitization'`,
 		`kind:"sim-latency-evaluator-failure"`,
 		`kind:"sim-latency-failed-evidence-manifest"`,
 		`find "$destination_dir" -type d -exec chmod 0500`,
@@ -3221,7 +3232,22 @@ func TestSubmissionBuilderAuthenticatesEveryCandidateBuildInput(t *testing.T) {
 	if len(parts) != 2 {
 		t.Fatal("submission builder does not independently inspect final image labels")
 	}
-	verification := parts[1]
+	if !strings.Contains(parts[1], `validate_submission_labels "$actual_labels" || {`) ||
+		!strings.Contains(parts[1], `validate_submission_runtime_identity "$runtime_identity" || {`) {
+		t.Fatal("fresh image readback does not invoke both fail-closed identity validators")
+	}
+	_, labelAndRuntimeValidators, found := strings.Cut(parts[0], "\nvalidate_submission_labels() {\n")
+	if !found {
+		t.Fatal("submission image label validator is missing")
+	}
+	imageLabels, runtimeValidator, found := strings.Cut(labelAndRuntimeValidators, "\nvalidate_submission_runtime_identity() {\n")
+	if !found {
+		t.Fatal("submission runtime identity validator is missing")
+	}
+	runtimeIdentity, _, found := strings.Cut(runtimeValidator, "\nusage() {\n")
+	if !found {
+		t.Fatal("could not isolate the runtime identity validator")
+	}
 
 	for _, requiredCheck := range []string{
 		`."com.urnetwork.competition.base-sha" == $base_sha`,
@@ -3230,12 +3256,18 @@ func TestSubmissionBuilderAuthenticatesEveryCandidateBuildInput(t *testing.T) {
 		`."com.urnetwork.competition.policy-sha256" == $policy_sha256`,
 		`."com.urnetwork.competition.builder-sha256" == $builder_sha256`,
 		`."com.urnetwork.competition.image-key" == $image_key`,
+	} {
+		if !strings.Contains(imageLabels, requiredCheck) {
+			t.Errorf("submission image label validator is missing %q", requiredCheck)
+		}
+	}
+	for _, requiredCheck := range []string{
 		`.policy_sha256 == $policy_sha256`,
 		`.builder_sha256 == $builder_sha256`,
 		`.image_key == $image_key`,
 	} {
-		if !strings.Contains(verification, requiredCheck) {
-			t.Errorf("submission builder is missing final identity check %q", requiredCheck)
+		if !strings.Contains(runtimeIdentity, requiredCheck) {
+			t.Errorf("submission runtime identity validator is missing %q", requiredCheck)
 		}
 	}
 }
@@ -4146,12 +4178,19 @@ func TestReferenceSubmissionsAuthenticate(t *testing.T) {
 	if err := json.Unmarshal(policyBytes, &policy); err != nil {
 		t.Fatalf("decode reference patch policy: %v", err)
 	}
-	builderBytes := readReferenceFile(t, filepath.Join("../connect/sim-latency/evaluator/container", "Dockerfile.submission"))
+	if manifest.TargetPath != "connect/resident_contract_manager.go" {
+		t.Fatal("historical reference target path changed")
+	}
+
+	// The development manifest predates the live builder and target sources.
+	// Check the frozen bytes against the original manifest rather than the working tree.
+	historicalRoot := "testdata/competition-reference"
+	builderBytes := readReferenceFile(t, filepath.Join(historicalRoot, "Dockerfile.submission.txt"))
 	if digestHex(builderBytes) != manifest.BuilderSha256 {
 		t.Fatal("reference builder hash does not match the manifest")
 	}
 
-	targetBytes := readReferenceFile(t, filepath.Join("..", manifest.TargetPath))
+	targetBytes := readReferenceFile(t, filepath.Join(historicalRoot, "resident_contract_manager.go.txt"))
 	gitBlob := append([]byte(fmt.Sprintf("blob %d\x00", len(targetBytes))), targetBytes...)
 	targetDigest := sha1.Sum(gitBlob)
 	if hex.EncodeToString(targetDigest[:]) != manifest.TargetBlobSha1 {

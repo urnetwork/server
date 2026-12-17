@@ -178,16 +178,28 @@ type OnboardingResultsRollupArgs struct {
 }
 
 type OnboardingResultsRollupResult struct {
-	From             time.Time `json:"from"`
-	To               time.Time `json:"to"`
-	CohortNetworks   int       `json:"cohort_networks"`
-	Rows             int       `json:"rows"`
-	RetentionEvents  int       `json:"retention_events"`
-	TrialBackstops   int       `json:"trial_backstops"`
-	GuardrailPauses  int       `json:"guardrail_pauses"`
-	PrunedEvents     int64     `json:"pruned_events"`
-	DurationSeconds  float64   `json:"duration_seconds"`
-	ExperimentsFound int       `json:"experiments_found"`
+	From            time.Time `json:"from"`
+	To              time.Time `json:"to"`
+	CohortNetworks  int       `json:"cohort_networks"`
+	Rows            int       `json:"rows"`
+	RetentionEvents int       `json:"retention_events"`
+	TrialBackstops  int       `json:"trial_backstops"`
+	GuardrailPauses int       `json:"guardrail_pauses"`
+	PrunedEvents    int64     `json:"pruned_events"`
+	// the rows and events whose kept country or zone was replaced
+	// (server.ReplaceKeptMailCountries)
+	ReplacedMailCountries int64 `json:"replaced_mail_countries"`
+	// the purchases whose kept country was replaced
+	// (model.ReplaceKeptPurchaseCountries)
+	ReplacedPurchaseCountries int64 `json:"replaced_purchase_countries"`
+	// the purchases whose price tier evidence lost the countries it kept
+	// (model.ReplaceKeptPriceTierEvidenceCountries)
+	ReplacedPriceTierEvidence int64 `json:"replaced_price_tier_evidence"`
+	// the language lists and locales that kept more than their template
+	// locales (ReplaceKeptMailLanguages)
+	ReplacedMailLanguages int64   `json:"replaced_mail_languages"`
+	DurationSeconds       float64 `json:"duration_seconds"`
+	ExperimentsFound      int     `json:"experiments_found"`
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
@@ -256,6 +268,25 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 		return nil, fmt.Errorf("rollup window is empty: from %s after to %s", from.Format("2006-01-02"), to.Format("2006-01-02"))
 	}
 	result = &OnboardingResultsRollupResult{From: from, To: to}
+
+	// 0. the countries and zones the mail programs kept before they kept the
+	// policy's outcomes, and what a release before this one wrote since, are
+	// replaced by their outcomes and tier (owner, 2026-12-10: "Rule outcomes
+	// only"), before the cohort reads them; a no-marketing network's country
+	// goes once the release before is gone
+	result.ReplacedMailCountries = server.ReplaceKeptMailCountriesAfterTheMigration(ctx)
+	// the countries the purchases kept, alike: filled with their outcomes,
+	// and removed once the release before, which prices and mails from them,
+	// is gone
+	result.ReplacedPurchaseCountries = model.ReplaceKeptPurchaseCountriesAfterTheMigration(ctx)
+	// and the countries the purchases' price tier evidence kept, removed once
+	// the release before, which writes them, is gone; the tiers stay (owner
+	// decision 25, 2026-12-11)
+	result.ReplacedPriceTierEvidence = model.ReplaceKeptPriceTierEvidenceCountriesAfterTheMigration(ctx)
+	// and the languages the mail programs kept, each only as the template
+	// locale it resolves to (owner decision 27, 2026-12-11), before the
+	// cohort reads the rows' locales
+	result.ReplacedMailLanguages = ReplaceKeptMailLanguages(ctx)
 
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
@@ -332,10 +363,8 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 			glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
 			return
 		}
-		tier := ""
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
-		}
+		// the tier the sign-up kept, "" when its country was unknown
+		tier := row.PriceTier
 		batch = append(batch, &model.OnboardingEvent{
 			NetworkId:  row.NetworkId,
 			Name:       name,
@@ -464,7 +493,7 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 			CreatedAt:     row.CreatedAt,
 			Platform:      row.Platform,
 			Locale:        row.Locale,
-			Country:       row.Country,
+			PriceTier:     row.PriceTier,
 			RequestCohort: request,
 		}
 	}
@@ -505,8 +534,8 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 			platform = resultsUnknown
 		}
 		tier := resultsUnknown
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
+		if row.PriceTier != "" {
+			tier = row.PriceTier
 		}
 		path := row.Path
 		if path == "" {
@@ -584,6 +613,41 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 	return rows
 }
 
+// One variant a guardrail check pauses, with the decision that pauses it.
+type onboardingGuardrailBreach struct {
+	variant  string
+	decision onboarding.GuardrailDecision
+}
+
+// onboardingGuardrailBreaches decides an experiment's registry guardrails over
+// its variants' totals, in sorted variant order: the variants not already
+// paused whose rates cross a guardrail. The mail guardrails judge only the
+// arms the experiment mails (model.OnboardingExperiment.MailsVariant): an
+// email surface's holdout gets none of its mail, and pausing it on mail it
+// got elsewhere would serve it the mailed arm or, with every arm paused, stop
+// the experiment.
+func onboardingGuardrailBreaches(e *model.OnboardingExperiment, totals map[string]onboarding.GuardrailInput, paused map[string]bool) []onboardingGuardrailBreach {
+	variants := make([]string, 0, len(totals))
+	for v := range totals {
+		variants = append(variants, v)
+	}
+	sort.Strings(variants)
+	breaches := []onboardingGuardrailBreach{}
+	for _, v := range variants {
+		if paused[v] {
+			continue
+		}
+		in := totals[v]
+		in.Unmailed = !e.MailsVariant(v)
+		d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, in)
+		if !d.Breached {
+			continue
+		}
+		breaches = append(breaches, onboardingGuardrailBreach{variant: v, decision: d})
+	}
+	return breaches
+}
+
 // checkOnboardingGuardrails sums the last `results.guardrail_days` cohort days
 // per variant of every running experiment and pauses a variant whose rate
 // crosses a registry guardrail. Returns the number of variants paused now.
@@ -609,19 +673,8 @@ func checkOnboardingGuardrails(ctx context.Context, config *model.OnboardingConf
 			t.Refund60d += in.Refund60d
 			totals[r.Variant] = t
 		}
-		variants := make([]string, 0, len(totals))
-		for v := range totals {
-			variants = append(variants, v)
-		}
-		sort.Strings(variants)
-		for _, v := range variants {
-			if states[e.Id][v] {
-				continue
-			}
-			d := onboarding.DecideGuardrails(e.Guardrails, e.MinExposures, totals[v])
-			if !d.Breached {
-				continue
-			}
+		for _, breach := range onboardingGuardrailBreaches(e, totals, states[e.Id]) {
+			v, d := breach.variant, breach.decision
 			reason := fmt.Sprintf("%s %.4f over %.4f on cohorts %s..%s", d.Guardrail, d.Rate, d.Threshold, from.Format("2006-01-02"), to.Format("2006-01-02"))
 			model.SetExperimentVariantState(ctx, &model.ExperimentVariantState{
 				ExperimentId: e.Id,

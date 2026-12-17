@@ -6,12 +6,47 @@
 // Each client gets one qualification attempt per allowance. An attempt starts
 // with a grace in which the client is exempt from the limit. The grace closes
 // only once at least one egress probe has been attempted, so a broken probe
-// system extends it rather than failing providers. At the end of the grace the
-// client qualifies when it is a registered public provider with a passing
-// egress probe in the grace, and passes the 12 hour reliability floor once it
-// has that much history. A qualified client is re-checked every probe refresh.
+// system extends it rather than failing providers. A turn the probe itself
+// missed (providerUrlProbeMissClasses: its run never started, nothing could
+// be measured on the local path, its ingest failed, or a run guard held it
+// back) is no attempt, so a probe fault on one prober host neither closes a
+// grace nor fails a re-check, and never turns the limit on a provider whose
+// kicks would then cost it the serving reliability floor. At the end of the
+// grace the client qualifies when it is a registered public provider with a
+// passing egress probe in the grace, and passes the 12 hour reliability floor
+// once it has that much history. A qualified client is re-checked every probe
+// refresh.
 // A client that fails holds a normal client slot when one is free, otherwise it
 // is over the limit and the connection kicks it while enforcement is on.
+//
+// A client whose trials keep failing at the DNS step waits longer before each
+// next one (ProviderIntentSettings): every measured URL probe of the trial
+// failed resolving its URL's name through the provider (dial_dns or
+// request_dns_timeout, before any destination answered) and none passed. The
+// first such trial waits the allowance, as any failed trial does, the next 24
+// hours, and every later one 72 hours, spread so clients that failed together
+// re-trial apart. Such a client cannot resolve names through its own resolver
+// and fails every trial the same way, yet each trial claims probe turns ahead
+// of the fleet for its hour: on 2026-12-13 a fleet of about fourteen thousand
+// of them re-trialed together every eight hours, and each wave drove the
+// probes' DNS timeouts up for every network and held back a third of the
+// admitted providers for hours. A pass since the client's latest attempt, a
+// trial that failed at another step, a qualification and a connection with
+// another app version (the host changed) each end the run; a fixed client
+// passes at its next trial, at most 72 hours away. The URL common-mode guard
+// holds a DNS failure that is the platform's back as a probe miss, which is
+// no attempt, so the platform's own DNS faults never back a client off. The
+// run lives in the client's record, which is kept through its wait.
+//
+// Being turned away by the limit never counts against a client's reliability
+// floor. A kicked client holds off for its back-off and has no reliability
+// blocks meanwhile, which the 12 hour score counts as unreliable time: judged on
+// that score, a provider held off for its allowance fails its next attempt on
+// reliability, is held off again, and never qualifies while its network stays
+// at the limit. The state keeps the spans in which the limit turned the client
+// away (each turn-away holds it for its back-off), and the floor judges the
+// score over the rest of the window. Probes and the client's own time are
+// judged as before, so an untested or unreliable provider stays held.
 //
 // The state lives in redis under the network's peer hash tag, next to the
 // connected zsets it is counted against, so one script can decide a normal slot
@@ -24,9 +59,13 @@ package model
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"math"
 	mathrand "math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +73,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/qualityprobe/egresshealth"
 )
 
 // the qualification state of one intent client
@@ -56,11 +96,72 @@ func (self ProviderIntentStatus) Failed() bool {
 	return self == ProviderIntentStatusNormal || self == ProviderIntentStatusOverLimit
 }
 
+// How long a client that failed qualification waits before it may start its
+// next attempt. Every decision of one call reads one instance, which is never
+// changed once made.
+type ProviderIntentSettings struct {
+	// The wait from the start of a failed attempt, or of a failed re-check, to
+	// the client's next attempt: one qualification attempt per allowance. A
+	// record is kept at least this long past its last write. Must be positive.
+	AttemptAllowance time.Duration
+	// The waits after the second, third and later trials in a row whose every
+	// measured URL probe failed at the DNS step with none passing; the first
+	// such trial waits AttemptAllowance, as any failed trial does. The last
+	// wait repeats, so it is the cap, and it bounds how long a client whose
+	// DNS was fixed waits for the trial it then passes. 24 and 72 hours are the
+	// owner's steps (2026-12-13): eight hours, then a day, then three days, so
+	// a fleet that cannot resolve re-trials a ninth as often as every eight
+	// hours. A wait under AttemptAllowance is AttemptAllowance; empty keeps
+	// every wait at AttemptAllowance.
+	DnsFailureBackoffs []time.Duration
+	// The largest share taken off a DNS back-off wait, by a fraction hashed
+	// from the attempt's start, so clients that failed together re-trial spread
+	// over the last part of their wait instead of at once, and none waits
+	// longer than its step. A quarter spreads a fleet over the last 18 of its
+	// 72 hours: fourteen thousand trials come about eight hundred an hour, not
+	// all in one. A wait is never shortened below AttemptAllowance. Zero or
+	// less keeps every wait whole; above 1 counts as 1.
+	DnsFailureBackoffSpread float64
+}
+
+// The allowance of eight hours, then 24 and 72 hours after DNS-only trials in a
+// row, each spread over its last quarter.
+func DefaultProviderIntentSettings() *ProviderIntentSettings {
+	return &ProviderIntentSettings{
+		AttemptAllowance:        8 * time.Hour,
+		DnsFailureBackoffs:      []time.Duration{24 * time.Hour, 72 * time.Hour},
+		DnsFailureBackoffSpread: 0.25,
+	}
+}
+
+// The wait after an attempt that ended a run of `dnsFailureCount` DNS-only
+// trials in a row (zero for any other failure): AttemptAllowance, or from the
+// second such trial on its DNS back-off step less its spread, never under
+// AttemptAllowance.
+func (self *ProviderIntentSettings) retryWait(dnsFailureCount int, attemptTime time.Time) time.Duration {
+	if dnsFailureCount < 2 || len(self.DnsFailureBackoffs) == 0 {
+		return self.AttemptAllowance
+	}
+	wait := self.DnsFailureBackoffs[min(dnsFailureCount-2, len(self.DnsFailureBackoffs)-1)]
+	if spread := min(self.DnsFailureBackoffSpread, 1); 0 < spread {
+		wait -= time.Duration(float64(wait) * spread * providerIntentDnsBackoffFraction(attemptTime))
+	}
+	return max(self.AttemptAllowance, wait)
+}
+
+// A fraction in [0, 1] hashed from an attempt's start, which differs between
+// clients to the nanosecond: stable for the attempt, and spread over the
+// clients of a fleet that failed together.
+func providerIntentDnsBackoffFraction(attemptTime time.Time) float64 {
+	var startBytes [8]byte
+	binary.LittleEndian.PutUint64(startBytes[:], uint64(attemptTime.UnixNano()))
+	hash := fnv.New64a()
+	hash.Write(startBytes[:])
+	return float64(hash.Sum64()%10001) / 10000
+}
+
 // 0.25 of the probe refresh: the time a new intent provider has to qualify
 const providerIntentGraceTimeout = ProviderEgressProbeRefreshAge / 4
-
-// one qualification attempt per client per allowance
-const ProviderIntentAttemptAllowance = 8 * time.Hour
 
 // a qualified provider is re-checked at each probe refresh
 const providerIntentRecheckTimeout = ProviderEgressProbeRefreshAge
@@ -78,9 +179,20 @@ const providerIntentReliabilityHistory = 12 * time.Hour
 // the lookback index of the 12 hour reliability window in `ClientLookbacks`
 const providerIntentReliabilityLookbackIndex = 2
 
-// A record is kept this long past its last write and never less than its
-// allowance, so a failed client cannot start a new attempt early.
-const providerIntentRecordRetention = ProviderIntentAttemptAllowance
+// How long one turn-away by the limit holds a client off. The client holds off
+// 15 minutes plus up to 5 minutes of jitter (connect ClientLimitBackoffTimeout
+// and ClientLimitBackoffJitter), then dials again; 5 more minutes cover the
+// redial, so the turn-aways of a client that keeps dialing join into one hold.
+// A hold ends early when a connection of the client is admitted.
+const providerIntentLimitHoldTimeout = 25 * time.Minute
+
+// A hold is kept this long past its end: the 12 hour reliability window, and
+// margin for a score window that ends behind the check.
+const providerIntentLimitHoldRetention = providerIntentReliabilityHistory + ProviderEgressProbeRefreshAge
+
+// The most holds a state keeps; the oldest go first. Dropping a hold only
+// counts its time against the client again.
+const providerIntentLimitHoldMaxCount = 32
 
 const (
 	providerIntentMutationMaxAttempts = 8
@@ -111,6 +223,11 @@ func init() {
 		providerIntentEventRecheckPassed,
 		providerIntentEventRecheckFailed,
 		providerIntentEventStopped,
+		providerIntentEventHoldExcused,
+		providerIntentEventFailedDns,
+		providerIntentEventDnsBackedOff,
+		providerIntentEventDnsBackoffPassed,
+		providerIntentEventDnsBackoffAppVersion,
 	} {
 		providerIntentAttemptsCounter.WithLabelValues(event)
 	}
@@ -131,6 +248,19 @@ const (
 	providerIntentEventRecheckPassed = "recheck_passed"
 	providerIntentEventRecheckFailed = "recheck_failed"
 	providerIntentEventStopped       = "stopped"
+	// a judgment passed the reliability floor that the score alone would have
+	// failed, because the limit's holds were taken out of its window
+	providerIntentEventHoldExcused = "hold_excused"
+	// a failed trial whose every measured URL probe failed at the DNS step,
+	// counted as failed as well
+	providerIntentEventFailedDns = "failed_dns"
+	// a failed_dns trial after another in a row: the client's next attempt
+	// waits longer than the allowance (ProviderIntentSettings.DnsFailureBackoffs)
+	providerIntentEventDnsBackedOff = "dns_backed_off"
+	// a run of DNS-only trials ended by a pass since the client's attempt
+	providerIntentEventDnsBackoffPassed = "dns_backoff_passed"
+	// a run of DNS-only trials ended by a connection with another app version
+	providerIntentEventDnsBackoffAppVersion = "dns_backoff_app_version"
 )
 
 // While enforcement is dark a normal slot decision only feeds
@@ -164,17 +294,125 @@ func providerIntentEnforcementMode() string {
 type ProviderIntentState struct {
 	Status ProviderIntentStatus `json:"status"`
 	// the start of the latest attempt, or the latest re-check failure. A new
-	// attempt is allowed one allowance after it.
+	// attempt is allowed one allowance after it, or after a DNS back-off.
 	AttemptTime time.Time `json:"attempt_time"`
 	// the end of the latest attempt's grace
 	GraceEndTime time.Time `json:"grace_end_time"`
 	// the next time the check task evaluates the state
 	CheckTime time.Time `json:"check_time"`
+	// The spans in which the limit turned the client away, oldest first and
+	// disjoint, kept while a reliability window can reach them. Every state the
+	// client moves to carries them. A record written by a release without them
+	// reads as none, and that release drops them on its next write.
+	LimitHolds []ProviderIntentLimitHold `json:"limit_holds,omitempty"`
+	// How many of the client's latest trials in a row failed at the DNS step
+	// alone (every measured URL probe did, none passed): the run its next wait
+	// backs off on (ProviderIntentSettings). A pass, a trial that failed at
+	// another step, a qualification and a new app version end the run; a new
+	// attempt carries it. A record written by a release without it reads as
+	// none, and that release drops it on its next write.
+	DnsFailureCount int `json:"dns_failure_count,omitempty"`
+	// the app version of the client's latest intent connection that reported
+	// one, empty when none did
+	AppVersion string `json:"app_version,omitempty"`
 }
 
-// A new attempt is allowed only for a failed client whose allowance has passed.
-func (self *ProviderIntentState) attemptAllowed(now time.Time) bool {
-	return self.Status.Failed() && !now.Before(self.AttemptTime.Add(ProviderIntentAttemptAllowance))
+// A span in which connections of the client were turned away by the limit and
+// the client held off for its back-off. Times are UTC.
+type ProviderIntentLimitHold struct {
+	StartTime time.Time `json:"start_time"`
+	EndTime   time.Time `json:"end_time"`
+}
+
+// Drops the holds that ended before the retention and keeps the newest
+// providerIntentLimitHoldMaxCount. Returns nil for no holds. Never changes the
+// given slice; states share their holds.
+func pruneProviderIntentLimitHolds(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	retainTime := now.Add(-providerIntentLimitHoldRetention)
+	var retained []ProviderIntentLimitHold
+	for _, hold := range holds {
+		if retainTime.Before(hold.EndTime) {
+			retained = append(retained, hold)
+		}
+	}
+	if providerIntentLimitHoldMaxCount < len(retained) {
+		retained = slices.Clone(retained[len(retained)-providerIntentLimitHoldMaxCount:])
+	}
+	return retained
+}
+
+// The holds after the limit turns the client away at `now`: the client holds
+// off for providerIntentLimitHoldTimeout, and a turn-away that overlaps or
+// touches a hold continues it.
+func providerIntentLimitHoldsTurnedAway(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	turnedAway := ProviderIntentLimitHold{
+		StartTime: now,
+		EndTime:   now.Add(providerIntentLimitHoldTimeout),
+	}
+	var next []ProviderIntentLimitHold
+	for _, hold := range pruneProviderIntentLimitHolds(holds, now) {
+		if hold.EndTime.Before(turnedAway.StartTime) || turnedAway.EndTime.Before(hold.StartTime) {
+			next = append(next, hold)
+			continue
+		}
+		if hold.StartTime.Before(turnedAway.StartTime) {
+			turnedAway.StartTime = hold.StartTime
+		}
+		if turnedAway.EndTime.Before(hold.EndTime) {
+			turnedAway.EndTime = hold.EndTime
+		}
+	}
+	next = append(next, turnedAway)
+	slices.SortFunc(next, func(a ProviderIntentLimitHold, b ProviderIntentLimitHold) int {
+		return a.StartTime.Compare(b.StartTime)
+	})
+	return pruneProviderIntentLimitHolds(next, now)
+}
+
+// The holds once a connection of the client is admitted at `now`: no hold
+// reaches past the admission, and a hold that starts at or after it (another
+// service's clock) is dropped.
+func providerIntentLimitHoldsAdmitted(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	var admitted []ProviderIntentLimitHold
+	for _, hold := range pruneProviderIntentLimitHolds(holds, now) {
+		if !hold.StartTime.Before(now) {
+			continue
+		}
+		if now.Before(hold.EndTime) {
+			hold.EndTime = now
+		}
+		admitted = append(admitted, hold)
+	}
+	return admitted
+}
+
+// The reliability blocks in [minBlockNumber, maxBlockNumber) that a hold covers
+// whole. A block the client was partly let in for is not counted.
+func providerIntentLimitHeldBlockCount(holds []ProviderIntentLimitHold, minBlockNumber int64, maxBlockNumber int64) (heldBlockCount int64) {
+	blockMillis := int64(ReliabilityBlockDuration / time.Millisecond)
+	// holds are disjoint and in order; this also guards a double count
+	nextBlockNumber := minBlockNumber
+	for _, hold := range holds {
+		// the first block that starts in the hold, and the first that ends after it
+		startBlockNumber := max(nextBlockNumber, (hold.StartTime.UnixMilli()+blockMillis-1)/blockMillis)
+		endBlockNumber := min(maxBlockNumber, hold.EndTime.UnixMilli()/blockMillis)
+		if startBlockNumber < endBlockNumber {
+			heldBlockCount += endBlockNumber - startBlockNumber
+			nextBlockNumber = endBlockNumber
+		}
+	}
+	return
+}
+
+// When a failed client may start its next attempt: one wait after its latest
+// attempt (ProviderIntentSettings.retryWait).
+func (self *ProviderIntentState) retryTime(settings *ProviderIntentSettings) time.Time {
+	return self.AttemptTime.Add(settings.retryWait(self.DnsFailureCount, self.AttemptTime))
+}
+
+// A new attempt is allowed only for a failed client whose wait has passed.
+func (self *ProviderIntentState) attemptAllowed(now time.Time, settings *ProviderIntentSettings) bool {
+	return self.Status.Failed() && !now.Before(self.retryTime(settings))
 }
 
 // Records keep the status in front of the json so the redis scripts can read it
@@ -203,12 +441,18 @@ func parseProviderIntentRecord(record string) (*ProviderIntentState, error) {
 	return &state, nil
 }
 
-// How long the record is kept after a write: the retention, and never less
-// than the allowance of a failed attempt.
-func (self *ProviderIntentState) expireTime(now time.Time) time.Time {
-	expireTime := now.Add(providerIntentRecordRetention)
-	if allowanceTime := self.AttemptTime.Add(ProviderIntentAttemptAllowance); expireTime.Before(allowanceTime) {
-		expireTime = allowanceTime
+// How long the record is kept after a write: one allowance, and never less than
+// the allowance of an attempt or the wait of a failed one, so a failed client
+// can neither start a new attempt early nor shed a DNS back-off by staying away
+// through it.
+func (self *ProviderIntentState) expireTime(now time.Time, settings *ProviderIntentSettings) time.Time {
+	expireTime := now.Add(settings.AttemptAllowance)
+	keepTime := self.AttemptTime.Add(settings.AttemptAllowance)
+	if self.Status.Failed() {
+		keepTime = self.retryTime(settings)
+	}
+	if expireTime.Before(keepTime) {
+		expireTime = keepTime
 	}
 	return expireTime
 }
@@ -224,13 +468,49 @@ func newProviderIntentAttempt(now time.Time) *ProviderIntentState {
 	}
 }
 
+// The client's next attempt at `now`: it keeps the client's holds, its run of
+// DNS-only trials and its app version.
+func (self *ProviderIntentState) nextAttempt(now time.Time) *ProviderIntentState {
+	next := newProviderIntentAttempt(now)
+	next.LimitHolds = self.LimitHolds
+	next.DnsFailureCount = self.DnsFailureCount
+	next.AppVersion = self.AppVersion
+	return next
+}
+
 // The state an intent connection starts with: a new attempt when the client
-// has none or its allowance passed, else the existing state.
-func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next *ProviderIntentState, started bool) {
-	if state == nil || state.attemptAllowed(now) {
-		return newProviderIntentAttempt(now), true
+// has none or its wait passed, else the existing state. A new attempt keeps
+// the client's holds and its run of DNS-only trials. The connection's app
+// version, when it reports one, is recorded. A failed client in a run of
+// DNS-only trials that connects with another app version than the one
+// recorded ends its run (`versionReset`): the host changed, and may resolve
+// now, so it waits only the allowance. An unknown version on either side is no
+// change.
+func nextProviderIntentConnectState(
+	state *ProviderIntentState,
+	appVersion string,
+	now time.Time,
+	settings *ProviderIntentSettings,
+) (next *ProviderIntentState, started bool, versionReset bool) {
+	if state == nil {
+		next := newProviderIntentAttempt(now)
+		next.AppVersion = appVersion
+		return next, true, false
 	}
-	return state, false
+	next = state
+	if appVersion != "" && appVersion != state.AppVersion {
+		changed := *state
+		changed.AppVersion = appVersion
+		if state.Status.Failed() && 0 < state.DnsFailureCount && state.AppVersion != "" {
+			changed.DnsFailureCount = 0
+			versionReset = true
+		}
+		next = &changed
+	}
+	if next.attemptAllowed(now, settings) {
+		return next.nextAttempt(now), true, versionReset
+	}
+	return next, false, versionReset
 }
 
 // What the check task learned about one client. Probe and reliability evidence
@@ -238,23 +518,42 @@ func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next
 type providerIntentEvidence struct {
 	// provide mode public with provide keys registered
 	PublicProvider bool
-	// an egress probe of the client completed in the window, pass or fail
+	// an egress probe of the client completed in the window, pass or fail:
+	// a measured outcome, or a turn that ended other than as a probe miss
+	// (providerUrlProbeMissClasses)
 	ProbeAttempted bool
 	// an egress probe of the client passed in the window
 	ProbePassed bool
+	// Every measured URL probe outcome of the client in the window, and at
+	// least one, failed resolving its URL's name through the provider: its one
+	// load ended at the DNS step (egresshealth.DnsFailureStages) before any
+	// destination answered, as the URL common-mode guard's DNS failure is. A
+	// turn without a measured outcome (a probe miss, or no tunnel) neither
+	// makes nor breaks it.
+	ProbeDnsFailureOnly bool
 	// the client's creation time; zero for a missing client
 	ClientCreateTime time.Time
 	// the 12 hour reliability weight, nil when the client has no score
 	ReliabilityWeight *float64
 	// the floor the weight must reach
 	ReliabilityMinimum float64
+	// the score's valid blocks (its independent score), and its window
+	// [min, max) in reliability blocks
+	ReliabilityValidBlockCount float64
+	ReliabilityMinBlockNumber  int64
+	ReliabilityMaxBlockNumber  int64
+	// the blocks of the score's window in which the limit held the client off
+	ReliabilityHeldBlockCount int64
 	// the provider's egress URL probe cycle is admitted, so the probe system
 	// will claim it without further checks in the grace
 	ProbeCycleReady bool
 }
 
 // The reliability floor applies only with enough history: missing history is
-// neutral, like the provider selection gate.
+// neutral here, though serving holds a provider until its first completed check
+// (providerReliabilityUncheckedSql). The floor judges the weight of the blocks
+// in which the limit did not hold the client off; a client held off for the
+// whole window has no history to judge.
 func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ClientCreateTime.IsZero() || now.Sub(self.ClientCreateTime) < providerIntentReliabilityHistory {
 		return true
@@ -262,7 +561,43 @@ func (self *providerIntentEvidence) reliabilityPasses(now time.Time) bool {
 	if self.ReliabilityWeight == nil {
 		return true
 	}
-	return self.ReliabilityMinimum <= *self.ReliabilityWeight
+	weight, judged := self.unheldReliabilityWeight()
+	if !judged {
+		return true
+	}
+	return self.ReliabilityMinimum <= weight
+}
+
+// Whether the floor passes only because the limit's holds were taken out of the
+// window: the score's own weight is under the floor.
+func (self *providerIntentEvidence) reliabilityHoldExcused(now time.Time) bool {
+	return 0 < self.ReliabilityHeldBlockCount &&
+		self.ReliabilityWeight != nil &&
+		*self.ReliabilityWeight < self.ReliabilityMinimum &&
+		self.reliabilityPasses(now)
+}
+
+// The 12 hour weight over the usable blocks of the score's window in which the
+// limit did not hold the client off. Without holds it is the score's weight.
+// `judged` is false when every usable block was held.
+func (self *providerIntentEvidence) unheldReliabilityWeight() (weight float64, judged bool) {
+	if self.ReliabilityHeldBlockCount <= 0 {
+		return *self.ReliabilityWeight, true
+	}
+	// the weight is the valid blocks over the window's usable blocks (the
+	// covered blocks a platform event did not take out). A zero weight
+	// leaves the window's length as the bound.
+	usableBlockCount := self.ReliabilityMaxBlockNumber - self.ReliabilityMinBlockNumber
+	if 0 < *self.ReliabilityWeight {
+		usableBlockCount = int64(math.Round(self.ReliabilityValidBlockCount / *self.ReliabilityWeight))
+	}
+	unheldBlockCount := usableBlockCount - self.ReliabilityHeldBlockCount
+	if unheldBlockCount <= 0 {
+		return 0, false
+	}
+	// a block counted both valid and held (a hold that began while the
+	// connection was still open) cannot raise the weight past whole
+	return min(1, self.ReliabilityValidBlockCount/float64(unheldBlockCount)), true
 }
 
 // The end of the grace requires a passing probe in the grace.
@@ -276,7 +611,15 @@ func (self *providerIntentEvidence) requalifies(now time.Time) bool {
 	return self.PublicProvider && (!self.ProbeAttempted || self.ProbePassed) && self.reliabilityPasses(now)
 }
 
+// The trial failed at the DNS step alone: every measured URL probe outcome in
+// its window did, and none passed.
+func (self *providerIntentEvidence) dnsFailureOnly() bool {
+	return self.ProbeDnsFailureOnly && !self.ProbePassed
+}
+
 // The probe evidence window a check needs, and whether it needs evidence at all.
+// A failed client in a run of DNS-only trials is looked at for a pass since its
+// attempt began, which ends the run.
 func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (since time.Time, needed bool) {
 	if now.Before(state.CheckTime) {
 		return time.Time{}, false
@@ -290,16 +633,27 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 	case ProviderIntentStatusQualified:
 		return now.Add(-providerIntentRecheckTimeout), true
 	default:
+		if state.Status.Failed() && 0 < state.DnsFailureCount {
+			return state.AttemptTime, true
+		}
 		return time.Time{}, false
 	}
 }
 
 // One check of the qualification state machine. `decideSlot` means the next
 // state failed and needs a normal slot decision (normal, else over limit).
-func providerIntentCheckState(
+// Every next state keeps the client's holds and its app version. A failed
+// trial whose every measured URL probe failed at the DNS step adds one to the
+// client's run of them (ProviderIntentState.DnsFailureCount), which a new
+// attempt carries; any other judgment, and a pass seen while the client
+// waits, ends the run. The first look at a failed client comes one allowance
+// after its attempt, as before; one in a DNS back-off is then looked at once
+// per allowance until its wait ends.
+func nextProviderIntentCheckState(
 	state *ProviderIntentState,
 	evidence *providerIntentEvidence,
 	now time.Time,
+	settings *ProviderIntentSettings,
 ) (next *ProviderIntentState, event string, decideSlot bool) {
 	if now.Before(state.CheckTime) {
 		return state, "", false
@@ -331,14 +685,22 @@ func providerIntentCheckState(
 				AttemptTime:  state.AttemptTime,
 				GraceEndTime: state.GraceEndTime,
 				CheckTime:    now.Add(providerIntentRecheckTimeout),
+				LimitHolds:   state.LimitHolds,
+				AppVersion:   state.AppVersion,
 			}, providerIntentEventQualified, false
 		}
-		return &ProviderIntentState{
+		failed := &ProviderIntentState{
 			Status:       ProviderIntentStatusNormal,
 			AttemptTime:  state.AttemptTime,
 			GraceEndTime: state.GraceEndTime,
-			CheckTime:    state.AttemptTime.Add(ProviderIntentAttemptAllowance),
-		}, providerIntentEventFailed, true
+			CheckTime:    state.AttemptTime.Add(settings.AttemptAllowance),
+			LimitHolds:   state.LimitHolds,
+			AppVersion:   state.AppVersion,
+		}
+		if evidence.dnsFailureOnly() {
+			failed.DnsFailureCount = state.DnsFailureCount + 1
+		}
+		return failed, providerIntentEventFailed, true
 	case ProviderIntentStatusQualified:
 		if evidence.requalifies(now) {
 			next := *state
@@ -351,14 +713,23 @@ func providerIntentCheckState(
 			Status:       ProviderIntentStatusNormal,
 			AttemptTime:  now,
 			GraceEndTime: state.GraceEndTime,
-			CheckTime:    now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:    now.Add(settings.AttemptAllowance),
+			LimitHolds:   state.LimitHolds,
+			AppVersion:   state.AppVersion,
 		}, providerIntentEventRecheckFailed, true
 	default:
-		if state.attemptAllowed(now) {
-			return newProviderIntentAttempt(now), providerIntentEventStarted, false
-		}
 		next := *state
-		next.CheckTime = state.AttemptTime.Add(ProviderIntentAttemptAllowance)
+		if 0 < state.DnsFailureCount && evidence.ProbePassed {
+			// a pass since the attempt: the client resolves names again
+			next.DnsFailureCount = 0
+		}
+		if next.attemptAllowed(now, settings) {
+			return next.nextAttempt(now), providerIntentEventStarted, false
+		}
+		next.CheckTime = next.retryTime(settings)
+		if lookTime := now.Add(settings.AttemptAllowance); 0 < next.DnsFailureCount && lookTime.Before(next.CheckTime) {
+			next.CheckTime = lookTime
+		}
 		return &next, "", false
 	}
 }
@@ -558,8 +929,11 @@ type providerIntentApplyResult struct {
 
 // Writes `next` if the client's record is still `expectedRecord`. With
 // `decideSlot` the script decides between `next` as a normal client and the
-// same state over the limit. A replay of a write that already applied (a lost
-// response) compares equal to one of the candidates and reports applied.
+// same state over the limit; while enforcement is on, the over limit state
+// records that the limit turns the client away at `now`. A replay of a write
+// that already applied (a lost response) compares equal to one of the
+// candidates and reports applied. The record is kept as long as `settings`
+// says (ProviderIntentState.expireTime).
 func applyProviderIntentState(
 	ctx context.Context,
 	networkId server.Id,
@@ -570,12 +944,20 @@ func applyProviderIntentState(
 	normalLimit int,
 	presenceExpireTime time.Time,
 	now time.Time,
+	settings *ProviderIntentSettings,
 ) (result providerIntentApplyResult) {
-	nextRecord := next.record()
+	// every write keeps only the holds a reliability window can still reach
+	nextState := *next
+	nextState.LimitHolds = pruneProviderIntentLimitHolds(next.LimitHolds, now)
+	nextRecord := nextState.record()
 	overLimitRecord := ""
 	if decideSlot {
-		overLimitState := *next
+		overLimitState := nextState
 		overLimitState.Status = ProviderIntentStatusOverLimit
+		if Pro().EnforceConcurrentClients {
+			// the client's connections close with the client limit signal
+			overLimitState.LimitHolds = providerIntentLimitHoldsTurnedAway(next.LimitHolds, now)
+		}
 		overLimitRecord = overLimitState.record()
 	}
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -583,7 +965,7 @@ func applyProviderIntentState(
 			ctx,
 			r,
 			providerIntentKeys(networkId),
-			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, next, presenceExpireTime, now)...,
+			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, &nextState, presenceExpireTime, now, settings)...,
 		).Slice()
 		if err != nil {
 			panic(err)
@@ -626,6 +1008,7 @@ func providerIntentApplyArgs(
 	next *ProviderIntentState,
 	presenceExpireTime time.Time,
 	now time.Time,
+	settings *ProviderIntentSettings,
 ) []any {
 	presenceExpiryMs := int64(0)
 	if !presenceExpireTime.IsZero() {
@@ -640,7 +1023,7 @@ func providerIntentApplyArgs(
 		now.UnixMilli(),
 		// count only entries whose expiry is still in the future
 		now.UnixMilli() + 1,
-		next.expireTime(now).UnixMilli(),
+		next.expireTime(now, settings).UnixMilli(),
 		presenceExpiryMs,
 		int64(networkPeerKeyTtl / time.Second),
 		providerIntentPruneLimit,
@@ -714,7 +1097,7 @@ func Testing_SetProviderIntentState(
 	if 0 < presenceTimeout {
 		presenceExpireTime = now.Add(presenceTimeout)
 	}
-	result := applyProviderIntentState(ctx, networkId, clientId, record, state, false, 0, presenceExpireTime, now)
+	result := applyProviderIntentState(ctx, networkId, clientId, record, state, false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		panic(fmt.Errorf("Provider intent state not applied."))
 	}
@@ -739,24 +1122,28 @@ type ProviderIntentConnectResult struct {
 
 // Starts the provider intent of a client connection that declared intent: it
 // begins a new attempt when allowed, decides a normal slot for a client that
-// failed, and refreshes the client's presence.
-func ConnectProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) ProviderIntentConnectResult {
-	return connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, server.NowUtc())
+// failed, and refreshes the client's presence. `appVersion` is the
+// connection's app version, empty when it reported none.
+func ConnectProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) ProviderIntentConnectResult {
+	return connectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout, server.NowUtc(), DefaultProviderIntentSettings())
 }
 
-// Connects at an explicit time, for deterministic tests.
-func connectProviderIntentAt(
+// Connects at an explicit time and with explicit settings, for deterministic
+// tests.
+func connectProviderIntent(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
+	appVersion string,
 	presenceTimeout time.Duration,
 	now time.Time,
+	settings *ProviderIntentSettings,
 ) (result ProviderIntentConnectResult) {
 	normalLimit := 0
 	normalLimitLoaded := false
 	for attemptIndex := 0; attemptIndex < providerIntentMutationMaxAttempts; attemptIndex += 1 {
 		record, state := getProviderIntentRecord(ctx, networkId, clientId, now)
-		next, started := providerIntentConnectState(state, now)
+		next, started, versionReset := nextProviderIntentConnectState(state, appVersion, now, settings)
 		decideSlot := !started && next.Status.Failed() && providerIntentDecideSlotNow()
 		if decideSlot && !normalLimitLoaded {
 			normalLimit = networkNormalClientLimit(ctx, networkId)
@@ -764,12 +1151,16 @@ func connectProviderIntentAt(
 		}
 		if decideSlot {
 			// a failed client decides its slot again on each connection
-			next = &ProviderIntentState{
-				Status:       ProviderIntentStatusNormal,
-				AttemptTime:  next.AttemptTime,
-				GraceEndTime: next.GraceEndTime,
-				CheckTime:    next.CheckTime,
-			}
+			normal := *next
+			normal.Status = ProviderIntentStatusNormal
+			next = &normal
+		}
+		if next.Status != ProviderIntentStatusOverLimit || !Pro().EnforceConcurrentClients {
+			// the connection is let in (a slot decision may still turn it
+			// away): the limit holds the client off no longer
+			admitted := *next
+			admitted.LimitHolds = providerIntentLimitHoldsAdmitted(next.LimitHolds, now)
+			next = &admitted
 		}
 		applyResult := applyProviderIntentState(
 			ctx,
@@ -781,6 +1172,7 @@ func connectProviderIntentAt(
 			normalLimit,
 			now.Add(presenceTimeout),
 			now,
+			settings,
 		)
 		if !applyResult.applied {
 			if !waitProviderIntentMutationRetry(ctx) {
@@ -796,6 +1188,9 @@ func connectProviderIntentAt(
 		result.ScheduleCheck = started || !now.Before(appliedState.CheckTime)
 		if started {
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventStarted).Inc()
+		}
+		if versionReset {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffAppVersion).Inc()
 		}
 		if decideSlot {
 			countProviderIntentSlotDecision(applyResult.overLimit)
@@ -918,11 +1313,12 @@ func providerIntentCountArgs(now time.Time) []any {
 // no live intent connection. A stopped chain is started again by the client's
 // next intent connection.
 func CheckProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id) *time.Time {
-	return checkProviderIntentAt(ctx, networkId, clientId, server.NowUtc())
+	return checkProviderIntent(ctx, networkId, clientId, server.NowUtc(), DefaultProviderIntentSettings())
 }
 
-// Checks at an explicit time, for deterministic tests.
-func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time) *time.Time {
+// Checks at an explicit time and with explicit settings, for deterministic
+// tests.
+func checkProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time, settings *ProviderIntentSettings) *time.Time {
 	for attemptIndex := 0; attemptIndex < providerIntentMutationMaxAttempts; attemptIndex += 1 {
 		record, state := getProviderIntentRecord(ctx, networkId, clientId, now)
 		if state == nil {
@@ -946,15 +1342,23 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 		}
 
 		evidence := &providerIntentEvidence{}
+		holdExcused := false
 		if since, needed := providerIntentEvidenceSince(state, now); needed {
 			evidence = getProviderIntentEvidence(ctx, clientId, since, now)
+			// the score's window without the time the limit held the client off
+			evidence.ReliabilityHeldBlockCount = providerIntentLimitHeldBlockCount(
+				state.LimitHolds,
+				evidence.ReliabilityMinBlockNumber,
+				evidence.ReliabilityMaxBlockNumber,
+			)
+			holdExcused = evidence.reliabilityHoldExcused(now)
 		}
 		if state.Status == ProviderIntentStatusPending {
 			// the grace is judged on probes: get one within the hour. A new
 			// attempt of a failed client is due at once and gets it next run.
 			evidence.ProbeCycleReady = setProviderIntentProbePriority(ctx, clientId, state.AttemptTime)
 		}
-		next, event, decideSlot := providerIntentCheckState(state, evidence, now)
+		next, event, decideSlot := nextProviderIntentCheckState(state, evidence, now, settings)
 		decideSlot = decideSlot && providerIntentDecideSlotNow()
 		normalLimit := 0
 		if decideSlot {
@@ -970,6 +1374,7 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 			normalLimit,
 			time.Time{},
 			now,
+			settings,
 		)
 		if !applyResult.applied {
 			if !waitProviderIntentMutationRetry(ctx) {
@@ -979,6 +1384,18 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 		}
 		if event != "" {
 			providerIntentAttemptsCounter.WithLabelValues(event).Inc()
+		}
+		if holdExcused && (event == providerIntentEventQualified || event == providerIntentEventRecheckPassed) {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventHoldExcused).Inc()
+		}
+		if event == providerIntentEventFailed && 0 < next.DnsFailureCount {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventFailedDns).Inc()
+			if settings.AttemptAllowance < settings.retryWait(next.DnsFailureCount, next.AttemptTime) {
+				providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackedOff).Inc()
+			}
+		}
+		if state.Status.Failed() && 0 < state.DnsFailureCount && next.DnsFailureCount == 0 {
+			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffPassed).Inc()
 		}
 		if decideSlot {
 			countProviderIntentSlotDecision(applyResult.overLimit)
@@ -995,13 +1412,23 @@ func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId se
 }
 
 // Reads what qualifies a provider: a registered public provide key, egress
-// probes since `since`, its creation time and its 12 hour reliability.
+// probes since `since`, its creation time and its 12 hour reliability score
+// with the score's valid blocks and window. A completed URL turn the probe
+// missed is not read as an attempt. Whether every measured URL outcome failed
+// at the DNS step is read back from each outcome's stored URL evidence: its
+// one load's final stage is a DNS step stage and nothing answered through the
+// tunnel first, the fields egresshealth.CheckResult.NoContactFailure reads (as
+// GetProviderEgressHealthContactedTotal reads them). An outcome without URL
+// evidence is no DNS failure.
 func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since time.Time, now time.Time) *providerIntentEvidence {
 	evidence := &providerIntentEvidence{
 		ReliabilityMinimum: providerReliabilityMinimums()[providerIntentReliabilityLookbackIndex],
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		var clientCreateTime *time.Time
+		var reliabilityValidBlockCount *float64
+		var reliabilityMinBlockNumber *int64
+		var reliabilityMaxBlockNumber *int64
 		server.Raise(conn.QueryRow(
 			ctx,
 			`
@@ -1024,7 +1451,8 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 							client_id = $1 AND
 							$3 <= claimed_at AND
 							completed_at IS NOT NULL AND
-							completed_at <= $4
+							completed_at <= $4 AND
+							probe_failure <> ALL($6::text[])
 					) AS probe_attempted,
 					EXISTS (
 						SELECT 1 FROM provider_egress_health_history
@@ -1035,29 +1463,76 @@ func getProviderIntentEvidence(ctx context.Context, clientId server.Id, since ti
 							$3 <= measured_at AND
 							measured_at <= $4
 					) AS probe_passed,
+					EXISTS (
+						SELECT 1 FROM provider_egress_health_history
+						WHERE
+							client_id = $1 AND
+							url_probe AND
+							0 < total_count AND
+							$3 <= measured_at AND
+							measured_at <= $4
+					) AND NOT EXISTS (
+						SELECT 1 FROM provider_egress_health_history
+						WHERE
+							client_id = $1 AND
+							url_probe AND
+							0 < total_count AND
+							$3 <= measured_at AND
+							measured_at <= $4 AND
+							NOT COALESCE(
+								ok_count = 0 AND
+								total_count = 1 AND
+								NOT tls_authentication_failure AND
+								url_probe_evidence ->> 'failure_stage' = ANY($7::text[]) AND
+								COALESCE(url_probe_evidence ->> 'status_code', '0') = '0' AND
+								COALESCE(url_probe_evidence ->> 'redirect_count', '0') = '0' AND
+								COALESCE(url_probe_evidence ->> 'first_byte_received', 'false') = 'false' AND
+								COALESCE(url_probe_evidence -> 'security', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb),
+								false
+							)
+					) AS probe_dns_failure_only,
 					(
 						SELECT create_time FROM network_client
 						WHERE client_id = $1
 					) AS client_create_time,
-					(
-						SELECT independent_reliability_weight FROM client_connection_reliability_score
-						WHERE client_id = $1 AND lookback_index = $5
-					) AS reliability_weight
+					reliability.independent_reliability_weight AS reliability_weight,
+					reliability.independent_reliability_score AS reliability_valid_block_count,
+					reliability.min_block_number AS reliability_min_block_number,
+					reliability.max_block_number AS reliability_max_block_number
+				FROM (SELECT 1) AS evidence_row
+				LEFT JOIN client_connection_reliability_score AS reliability ON
+					reliability.client_id = $1 AND
+					reliability.lookback_index = $5
 			`,
 			clientId,
 			ProvideModePublic,
 			since.UTC(),
 			now.UTC(),
 			providerIntentReliabilityLookbackIndex,
+			providerUrlProbeMissClasses,
+			egresshealth.DnsFailureStages(),
 		).Scan(
 			&evidence.PublicProvider,
 			&evidence.ProbeAttempted,
 			&evidence.ProbePassed,
+			&evidence.ProbeDnsFailureOnly,
 			&clientCreateTime,
 			&evidence.ReliabilityWeight,
+			&reliabilityValidBlockCount,
+			&reliabilityMinBlockNumber,
+			&reliabilityMaxBlockNumber,
 		))
 		if clientCreateTime != nil {
 			evidence.ClientCreateTime = *clientCreateTime
+		}
+		if reliabilityValidBlockCount != nil {
+			evidence.ReliabilityValidBlockCount = *reliabilityValidBlockCount
+		}
+		if reliabilityMinBlockNumber != nil {
+			evidence.ReliabilityMinBlockNumber = *reliabilityMinBlockNumber
+		}
+		if reliabilityMaxBlockNumber != nil {
+			evidence.ReliabilityMaxBlockNumber = *reliabilityMaxBlockNumber
 		}
 	})
 	return evidence

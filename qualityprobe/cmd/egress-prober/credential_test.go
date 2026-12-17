@@ -2,18 +2,52 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server/qualityprobe/ingest"
 )
+
+// A visibly synthetic log id key: test data never holds a deployment's key.
+var testingLogIdKey = []byte("synthetic-log-id-key-for-tests-only-0123456789")
+
+// A vault home holding only the log id key, as a deployment's vault holds it
+// (server LogVaultResourceName).
+func testingLogVaultHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	logYml := "id_hash_key: " + base64.StdEncoding.EncodeToString(testingLogIdKey) + "\n"
+	if err := os.WriteFile(filepath.Join(home, "log.yml"), []byte(logYml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// The tokens id can have in a log written between before and after under the
+// synthetic key: one, unless the span crosses the end of a period.
+func testingLogIdTokens(t *testing.T, idText string, before time.Time, after time.Time) []string {
+	t.Helper()
+	id, err := connect.ParseId(idText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasher := connect.NewLogIdHasher(&connect.LogIdHashSettings{
+		Key:            testingLogIdKey,
+		RotationPeriod: connect.DefaultLogIdHashSettings().RotationPeriod,
+	})
+	return []string{hasher.HashId(id, before), hasher.HashId(id, after)}
+}
 
 // ---------------------------------------------------------------------------
 // fetchByJwtIfEmpty: the precedence and the wait.
@@ -284,7 +318,11 @@ func runProberWithoutJwt(t *testing.T, args ...string) (string, int) {
 		}
 		env = append(env, kv)
 	}
-	cmd.Env = append(env, "UR_OPERATOR_SECRET="+testOperatorSecret)
+	cmd.Env = append(env,
+		"UR_OPERATOR_SECRET="+testOperatorSecret,
+		// the services' log id key, so the prober's logs hash as theirs do
+		"WARP_VAULT_HOME="+testingLogVaultHome(t),
+	)
 
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
@@ -317,12 +355,14 @@ func TestProberStartsWithNoJwtAndFetchesOne(t *testing.T) {
 	srv := stub.server(t)
 	defer srv.Close()
 
+	before := time.Now()
 	out, code := runProberWithoutJwt(t,
 		"-api-url", srv.URL,
 		"-platform-url", "ws://127.0.0.1:1",
 		"-interval", "0",
 		"-skip-confinement-check",
 	)
+	after := time.Now()
 
 	if strings.Contains(out, "missing required flag") {
 		t.Fatalf("the prober still refuses to start without -by-jwt; the whole point is that an empty one is fetched.\n--- output ---\n%s", out)
@@ -334,11 +374,24 @@ func TestProberStartsWithNoJwtAndFetchesOne(t *testing.T) {
 	if pinCalls == 0 {
 		t.Errorf("startup never reached the pin fetch, so the fetched jwt was not actually carried forward.\n--- output ---\n%s", out)
 	}
-	if !strings.Contains(out, "019f8835-158d-6fd8-e9dd-fd0e4c6d6792") {
-		t.Errorf("the prober did not report which client id it got; an operator has to be able to match it against the server's record.\n--- output ---\n%s", out)
+	// The client id is reported as the services' logs report it, hashed: an
+	// operator matches it against the server's record with `bringyourctl log
+	// id-hash <client id>` (owner, 2026-12-08: "Make no logs true - logs
+	// should not include unhashed ids"). It used to be printed as written.
+	if strings.Contains(out, "019f8835-158d-6fd8-e9dd-fd0e4c6d6792") {
+		t.Errorf("the prober logged its client id unhashed.\n--- output ---\n%s", out)
 	}
-	// The jwt is a credential and this output is journald's. The client id is
-	// logged instead, on purpose.
+	reported := false
+	for _, token := range testingLogIdTokens(t, "019f8835-158d-6fd8-e9dd-fd0e4c6d6792", before, after) {
+		if strings.Contains(out, "for client "+token) {
+			reported = true
+		}
+	}
+	if !reported {
+		t.Errorf("the prober did not report which client id it got, hashed as the services hash it; an operator has to be able to match it against the server's record.\n--- output ---\n%s", out)
+	}
+	// The jwt is a credential and this output is journald's. The client id's
+	// token is logged instead, on purpose.
 	if strings.Contains(out, jwt) {
 		t.Errorf("the fetched jwt was printed verbatim.\n--- output ---\n%s", out)
 	}

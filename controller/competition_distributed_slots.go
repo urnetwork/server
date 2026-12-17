@@ -12,6 +12,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// Refusal after staged SQL writes must roll back the whole fresh claim.
+var errCompetitionFreshClaimWindowExpired = errors.New("fresh competition claim window expired before commit")
+
 // A selected host is authority only after exact frozen-round derivation.
 func competitionExecutorSlotId(settings *Settings) int {
 	if competitionDistributedEnabled(settings) {
@@ -88,6 +91,7 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 		!sameCompetitionAgentIdentity(&witness.manifest.Identity, &witness.identity) || !witness.consumed.CompareAndSwap(false, true)) {
 		return nil, ErrLeaseLost
 	}
+	freshClaim, _ := ctx.Value(competitionIdleFreshClaimKey{}).(*competitionIdleFreshClaim)
 	var stateErr error
 	resultErr = captureDatabaseError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -301,6 +305,15 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 			increment := 1
 			if reconcile {
 				increment = 0
+			} else {
+				// Availability and lock waits can consume the host window. At
+				// the first durable write, also exclude a refresh that began
+				// during those waits. Neither rule applies to existing custody.
+				cutoff := settings.executorFreshClaimBefore
+				if !self.nowUtc().Before(cutoff) || !freshClaim.beginWrite(ctx) || !self.nowUtc().Before(cutoff) {
+					job = nil
+					return
+				}
 			}
 			updated, updateErr := tx.Exec(ctx, `UPDATE competition_job SET state='running',started_at=COALESCE(started_at,$2),
 			 cycle_started_at=CASE WHEN evaluation_cycle>0 THEN COALESCE(cycle_started_at,$2) ELSE cycle_started_at END,
@@ -363,8 +376,20 @@ func (self PostgresStore) claimDistributedCompetitionJob(ctx context.Context, se
 				server.Raise(expiredWitness.requireHeldInTx(ctx, tx, settings))
 				job.State, job.LeaseOwner, job.LeaseExpiresAt = "failed", "", nil
 			}
+			if !reconcile {
+				if self.beforeDistributedClaimCommitForTest != nil {
+					self.beforeDistributedClaimCommitForTest()
+				}
+				if !self.nowUtc().Before(settings.executorFreshClaimBefore) {
+					panic(errCompetitionFreshClaimWindowExpired)
+				}
+				job.executorFreshClaimAt = now
+			}
 		})
 	})
+	if resultErr == errCompetitionFreshClaimWindowExpired {
+		return nil, nil
+	}
 	if resultErr != nil {
 		return nil, resultErr
 	}

@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"

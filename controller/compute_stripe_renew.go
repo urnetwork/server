@@ -45,7 +45,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
@@ -203,11 +203,17 @@ func (self *ComputeServerStripe) MonthlyCheckout(ctx context.Context, request *s
 			Quantity: stripe.Int64(1),
 		}},
 		PaymentMethodTypes: []*string{stripe.String(computeStripePaymentCard)},
-		SubscriptionData:   &stripe.CheckoutSessionCreateSubscriptionDataParams{Metadata: subscriptionMetadata},
-		Metadata:           metadata,
-		SuccessURL:         stripe.String(config.SuccessUrl),
-		CancelURL:          stripe.String(config.CancelUrl),
-		ExpiresAt:          stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
+		SubscriptionData: &stripe.CheckoutSessionCreateSubscriptionDataParams{
+			// as every subscription the server starts (stripeClassicBillingMode)
+			BillingMode: &stripe.CheckoutSessionCreateSubscriptionDataBillingModeParams{
+				Type: stripeClassicBillingMode().Type,
+			},
+			Metadata: subscriptionMetadata,
+		},
+		Metadata:   metadata,
+		SuccessURL: stripe.String(config.SuccessUrl),
+		CancelURL:  stripe.String(config.CancelUrl),
+		ExpiresAt:  stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
 	}
 	session, err := client.V1CheckoutSessions.Create(ctx, params)
 	if err != nil {

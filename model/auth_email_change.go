@@ -17,7 +17,10 @@ package model
 // The new address is claimed with the proof of its code (auth_user_auth_claim.go):
 // a pending hold of another account (an unverified sign-up or add) yields, and
 // a proven one refuses the change. The availability is checked when the
-// change is asked for, and again in the transaction that makes it.
+// change is asked for, and again in the transaction that makes it. The refusal
+// when it is asked for tells the caller that the address has an account, so
+// the new address is first charged to the caller's lookup budgets
+// (auth_address_lookup.go), before anything is read.
 //
 // Both steps owe the sign-in method security notice in their transactions
 // (security_notice_model.go): the request to the account's sign-in addresses,
@@ -34,6 +37,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // The purpose of the change's codes (account_code.go), and their slots.
@@ -67,6 +71,8 @@ var (
 	ErrEmailChangeEmailUnverified = errors.New("the current email sign-in is not verified")
 	ErrEmailChangeInvalidEmail    = errors.New("the new email is not an email address")
 	ErrEmailChangeSameEmail       = errors.New("the new email is the current email")
+	// codes are not sent to the new email's domain (email_domain_block.go)
+	ErrEmailChangeEmailDomainBlocked = errors.New("the new email is at a blocked domain")
 	// another account holds the new email
 	ErrEmailChangeEmailInUse = errors.New("another account signs in with the new email")
 	// no change is waiting: it expired, was cancelled, completed or never started
@@ -95,16 +101,29 @@ type EmailChangeSettings struct {
 	// fill someone else's inbox.
 	CodeSendLimit  int
 	CodeSendWindow time.Duration
+	// the hourly budget of the codes sent to the addresses of one email
+	// domain (auth_code_domain_limit.go). A change spends one code at the
+	// current address's domain and one at the new address's, both or
+	// neither, as a verification code spends one at its domain: a domain
+	// whose budget sign-ups have spent is sent no change codes either.
+	CodeDomainLimit UserAuthCodeDomainLimitSettings
+	// the budgets of distinct new addresses, the account's and the caller
+	// ip's, that a request spends before it reads whether another account
+	// holds its address (auth_address_lookup.go). Adding a sign-in spends the
+	// same ones.
+	AddressLookup AddressLookupSettings
 }
 
 func DefaultEmailChangeSettings() *EmailChangeSettings {
 	return &EmailChangeSettings{
-		CodeTtl:        30 * time.Minute,
-		TryLimit:       5,
-		RequestLimit:   3,
-		RequestWindow:  24 * time.Hour,
-		CodeSendLimit:  5,
-		CodeSendWindow: 24 * time.Hour,
+		CodeTtl:         30 * time.Minute,
+		TryLimit:        5,
+		RequestLimit:    3,
+		RequestWindow:   24 * time.Hour,
+		CodeSendLimit:   5,
+		CodeSendWindow:  24 * time.Hour,
+		CodeDomainLimit: *DefaultUserAuthCodeDomainLimitSettings(),
+		AddressLookup:   *DefaultAddressLookupSettings(),
 	}
 }
 
@@ -179,16 +198,28 @@ func normalEmailChangeAddress(newEmail string) (string, error) {
 	if userAuthType != UserAuthTypeEmail || normalUserAuth == "" {
 		return "", ErrEmailChangeInvalidEmail
 	}
+	if EmailDomainBlocked(normalUserAuth) {
+		return "", ErrEmailChangeEmailDomainBlocked
+	}
 	return normalUserAuth, nil
 }
 
-// Asks for the change of the network owner's email sign-in to newEmail: checks
-// the owner, the current sign-in and the new address, spends the budgets,
-// owes the request's security notice and stores the codes, which the caller
-// sends. A new request replaces the waiting one.
-func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId server.Id, networkId server.Id, newEmail string) (start *EmailChangeStart, returnErr error) {
+// Asks for the change of the network owner's email sign-in to newEmail, for
+// the signed-in caller clientSession: charges the new address to the lookup
+// budgets of userId and of the caller's ip, then checks the owner, the current
+// sign-in and the new address, spends the other budgets, owes the request's
+// security notice and stores the codes, which the caller sends. A new request
+// replaces the waiting one.
+func StartEmailChange(clientSession *session.ClientSession, settings *EmailChangeSettings, userId server.Id, networkId server.Id, newEmail string) (start *EmailChangeStart, returnErr error) {
+	ctx := clientSession.Ctx
 	newUserAuth, err := normalEmailChangeAddress(newEmail)
 	if err != nil {
+		return nil, err
+	}
+	// before anything is read: the refusal of an address another account
+	// holds tells the caller it has an account. On the limits' clock, which
+	// tests move (verifyCodeLimitNow).
+	if err := spendAddressLookup(clientSession, userId, newUserAuth, verifyCodeLimitNow(ctx), &settings.AddressLookup); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -201,6 +232,11 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 		}
 	}()
 	var currentUserAuth string
+	// Read committed: a request that waited for another's lock of the email
+	// sign-in reads the budgets that one spent. A repeatable read transaction
+	// reads the snapshot of its first statement, taken before the wait, so two
+	// copies of one request sent together both passed a budget with room for
+	// one.
 	server.Tx(ctx, func(tx server.PgTx) {
 		refuse := func(err error) {
 			panic(emailChangeAbort{cause: err})
@@ -238,11 +274,24 @@ func StartEmailChange(ctx context.Context, settings *EmailChangeSettings, userId
 				refuse(maxUserAuthCodeSendsError(retryAfter))
 			}
 		}
+		// the domains' budgets last, after every refusal above, so a refused
+		// request spends none of them; their refusal rolls back the budgets
+		// recorded above. Read on the verification code limits' clock, which
+		// tests move (verifyCodeLimitNow).
+		domainBudgetAddresses := []string{}
+		for _, address := range []string{currentUserAuth, newUserAuth} {
+			if !testAuthPolicyForUserAuth(&address).BypassRateLimits {
+				domainBudgetAddresses = append(domainBudgetAddresses, address)
+			}
+		}
+		if err := spendUserAuthCodeDomainBudgets(ctx, domainBudgetAddresses, verifyCodeLimitNow(ctx), &settings.CodeDomainLimit); err != nil {
+			refuse(err)
+		}
 		watch := watchSignInMethodsInTx(ctx, tx, userId)
 		change := newSecuritySignInChange(ctx, SecuritySignInChangeRequested, SecuritySignInMethodEmail, maskEmailAddress(currentUserAuth))
 		change.NewIdentity = maskEmailAddress(newUserAuth)
 		watch.noticeInTx(ctx, tx, change)
-	})
+	}, server.TxReadCommitted)
 	request := newAccountCodeRequest(accountCodePurposeEmailChange, userId, emailChangeSlots, server.NowUtc().Add(settings.CodeTtl), map[string]string{
 		emailChangeNetworkIdField:    networkId.String(),
 		emailChangeCurrentEmailField: currentUserAuth,
@@ -280,6 +329,13 @@ func CancelEmailChange(ctx context.Context, userId server.Id, networkId server.I
 	if state := GetEmailChange(ctx, userId, networkId); state != nil {
 		removeAccountCodeRequest(ctx, accountCodePurposeEmailChange, userId, state.RequestId)
 	}
+}
+
+// Ends the change that start asked for, if it is still the one waiting: a
+// request that could not send its codes ends its own change, and never a
+// later request's that replaced it.
+func CancelStartedEmailChange(ctx context.Context, userId server.Id, start *EmailChangeStart) {
+	removeAccountCodeRequest(ctx, accountCodePurposeEmailChange, userId, start.RequestId)
 }
 
 // Confirms the waiting change with the code sent to the current address, the
@@ -382,8 +438,9 @@ func completeEmailChange(ctx context.Context, userId server.Id, networkId server
 			state.NewEmail,
 			state.CurrentEmail,
 		))
-		// the codes still waiting for the old address stop working
-		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_reset SET used = true WHERE user_id = $1 AND NOT used`, userId))
+		// the codes still waiting for the old address stop working, and keep no
+		// address (auth_code_resend.go)
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_reset SET used = true, user_auth_hash = NULL WHERE user_id = $1 AND NOT used`, userId))
 		server.RaisePgResult(tx.Exec(ctx, `UPDATE user_auth_verify SET used = true WHERE user_id = $1 AND NOT used`, userId))
 		change := newSecuritySignInChange(ctx, SecuritySignInChanged, SecuritySignInMethodEmail, maskEmailAddress(state.CurrentEmail))
 		change.NewIdentity = maskEmailAddress(state.NewEmail)

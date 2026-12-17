@@ -35,7 +35,8 @@ const arinOldQualityGuardFunctionBody = `
 // The old-slot guard must be the published body on every insert and update; a
 // disabled, narrowed or replaced guard would let a writer that predates the
 // old slot keep an earlier positive old fact.
-var arinOldQualityWriteGuardArtifactQuery = `(
+var arinOldQualityWriteGuardArtifactQuery = migrationCatalogValue(func() string {
+	return `(
 	EXISTS (SELECT 1 FROM pg_proc AS actual
 		WHERE actual.oid=to_regprocedure('public.network_client_location_arin_old_quality_guard()')
 			AND actual.prorettype='trigger'::regtype AND actual.prokind='f'
@@ -50,6 +51,7 @@ var arinOldQualityWriteGuardArtifactQuery = `(
 			AND actual.tgnargs=0 AND actual.tgqual IS NULL AND actual.tgattr=''::int2vector
 			AND actual.tgoldtable IS NULL AND actual.tgnewtable IS NULL AND NOT actual.tgisinternal)
 )`
+})
 
 // The rollup migration: the rollup's old slot and both slots' epochs, with
 // their exact types, nullability and defaults.
@@ -73,6 +75,6 @@ func migrationArindbCanaryLocationArtifacts() []string {
 			snMainnetMigrationColumn{name: "arin_old_quality_verified", kind: "boolean", notNull: true, defaultExpression: "false"},
 			snMainnetMigrationColumn{name: "arin_old_database_build_epoch", kind: "bigint", notNull: true, defaultExpression: "0"},
 			snMainnetMigrationColumn{name: "arin_old_quality_write_token", kind: "uuid"}),
-		arinOldQualityWriteGuardArtifactQuery,
+		arinOldQualityWriteGuardArtifactQuery(),
 	}
 }

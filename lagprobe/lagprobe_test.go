@@ -405,6 +405,30 @@ func TestProbeClassifiesFailures(t *testing.T) {
 	}
 }
 
+// An extender that speaks nothing newer than TLS 1.2 fails at tls, as it
+// would for a page: the probe offers TLS 1.3 only. Before the change the probe
+// passed it.
+func TestProbeRefusesAnExtenderOfTls12Only(t *testing.T) {
+	ca := newTestCa(t)
+	settings := testSettings(ca)
+	addr := serveRawTest(t, 4, func(conn net.Conn) {
+		tlsConn := tls.Server(conn, &tls.Config{
+			Certificates: []tls.Certificate{ca.issue(t, testName)},
+			NextProtos:   []string{"http/1.1"},
+			MaxVersion:   tls.VersionTLS12,
+		})
+		tlsConn.Handshake()
+		tlsConn.Close()
+	})
+	outcome, err := Probe(context.Background(), Target{Name: testName, Addr: addr}, settings)
+	if outcome != OutcomeTls {
+		t.Fatalf("%s (%v), want %s", outcome, err, OutcomeTls)
+	}
+	if err == nil || !strings.Contains(err.Error(), "protocol version") {
+		t.Fatalf("%s: %v, want a protocol version refusal", outcome, err)
+	}
+}
+
 // A probe ended by its caller has no outcome: the prober went away, which
 // says nothing about the extender.
 func TestProbeCutShortHasNoOutcome(t *testing.T) {

@@ -22,7 +22,7 @@ It was built in four steps, each on its own branch cut from server main:
 | §1.7, the watch outlives the record | `fix/cpuopt7-x1-watch-until-recorded-1123` | 2a3984171 | merged; ships with the next deploy |
 | Stage 0, the edge counters | `perf/cpuopt7-x1-stage0-counters-1123` | 5c4091fe8 | merged; ships with the next deploy |
 | Build A, both paths | `perf/cpuopt7-x1-build-a-1123` | 878cf20b8 | merged; needs its own roll (§4.4) |
-| Build B, the pair channels only | `perf/cpuopt7-x1-build-b-1123` | not merged (tip 9901f03ba) | waits for its gate (below) |
+| Build B, the pair channels only | `perf/cpuopt7-x1-build-b-1123`, then `perf/x1-build-b-1204` | not merged | the gate was read on 12-04 (below) |
 
 **The owner's choices (§5), as recorded:**
 1. **E**, a channel per pair, subscribed after a miss.
@@ -106,6 +106,61 @@ TestContractOriginMixedVersions and the publisher kinds of TestContractOriginSub
 3. The deploy version guard states that once a B build runs, no pre-A build of api, proxy, connect or taskworker may
    be deployed (rollback goes to A only).
 Connect's leg of Build A is a connect roll in its own lane, and connect goes last in A's order (§4.4).
+
+### The gate, read on 12-04 at 00:30Z
+
+`perf/x1-build-b-1204` is main 2ef9a7b8e with Build B merged (no conflict), its tests completed, and one exact fix (below).
+
+1. **Build A everywhere: holds.** All 130 processes (api 25, proxy 70, connect 25, taskworker 10) run
+   2026.12.3-1115054630, whose source contains 878cf20b8.
+   - A process of Build A or newer exports `urnetwork_contract_origin_held_pairs` from its start; an older one does not.
+     In 5-minute samples over 12 days the last older process was: connect 11-24 00:34Z, taskworker 11-24 05:14Z, api
+     11-25 01:39Z, proxy 11-29 11:11Z. One sample on 12-02 23:44Z, in a network outage, misses the counter of two
+     processes that exported it 14 minutes before.
+   - The same processes publish and wait as on 11-23 (the list above). connect publishes nothing and waits for nothing.
+2. **The counters are equal: holds.** Over 24 hours `v1_for_acknowledged_pair` and `v2_received` are both 152,900 (api)
+   and both 2 (proxy). Since the processes started (12-03 18:48Z–19:00Z) both are 35,028, and no process differs.
+   `subscribe_failed` and `pair_cap` are 0.
+   **The waits are as before, as far as production can show it.** The mix of clients moves every per-request wait signal
+   two- to fourfold within hours, before and after Build A, so a day against a day proves nothing. What can be said:
+   - The api's change to Build A (11-25 01:18Z–01:39Z) shows no step. The rise of the 3 s give-ups (7 to 25 per 1,000
+     requests on 11-24) came before it.
+   - Time in the origin stage without the give-ups' 3 s follows the database. Before Build A it was 5.3–6.5 ms a request
+     (104 in an incident on the evening of 11-24). After it: 5.7–9.5 on quiet days, 14.5 on 11-26, 20–58 on 11-29 to
+     12-02, when the database was slow, 3.4 on 12-03 and 5.8 since the 12-03 18:46Z update.
+   - Per request, `event` fell from 1.5–2.5 to 1.0–1.3 per 1,000. Build A's `registration` wakes took over the edges
+     that land in a wait's first 100 ms. The read times are the same (test 3).
+3. **The version guard's rule.** From the first Build B process on, no build of these services from before its first
+   Build A build may be deployed, also not as a rollback: api 1107656070, proxy 1111314070, connect 1106737410,
+   taskworker 1106947750 (build numbers). A number alone is no proof, because a hotfix cut from an old commit gets a new
+   one: `git merge-base --is-ancestor 878cf20b8 <commit>` must hold too.
+   - **What enforces it:** the builder builds from main's head, and deploys api, taskworker and connect with
+     `--only-older`. The roll scripts' warpctl guard refuses a build older than the running one; its one exception, the
+     step's own rollback target, needs the floor above.
+   - **What finds a mistake:** this must be empty:
+     `count by (job) (urnetwork_build_info{job=~"api|proxy|connect|taskworker"} unless on (instance) urnetwork_contract_origin_held_pairs)`.
+     Such a process misses Build B's edges: each of its waits polls (up to 400 ms later), and a stored refusal can be up
+     to 60 s stale. PostgreSQL still decides, so no data is at risk.
+
+**Found while finishing it: a shared miss.** Requests of one owner for the same pair share a missing read for up to
+100 ms (contract_origin_lookup.go). Build A's bucket channel clears that hint at the origin's edge for any watched pair.
+Build B hears the edge only once the pair is subscribed. So a second request that came between the first one's miss and
+its acknowledgement could take a miss that its origin had already ended, and find the origin 100 ms later than today.
+That breaks §2 item 2. Now only fenced reads share; before the acknowledgement each request reads for itself. It is rare:
+in the 5.7 hours after the 12-03 update at most 313 of 13.8 million requests took a shared miss at their first read (exact
+process totals), so the fix costs at most that many reads. Without it, a few of those 313 would have waited 100 ms more.
+
+**Signals corrected (§4.4):**
+- `event` alone is not a stop signal. Build A also hears an edge between a wait's first read and its own subscription,
+  and counts `event`. Build B counts `registration`, and the read runs at the same time. Watch `event + registration`.
+- The shadow counters are comparable only before the first Build B process publishes.
+- **Canary:** api block g4 against g2 and g3. Over 46 two-hour windows (11-30 to 12-04) g4's per-request values were
+  within 1–2% of theirs: event + registration 0.988–1.010, fallback 0.984–1.015, give-ups 0.977–1.015, stage seconds
+  0.987–1.022, missing-origin share 0.988–1.011 (event alone 0.91–1.09). beta and g1 differ from the others by 5–60%.
+
+**Sizes on 12-03 and 12-04:** 45,550 deliveries a second in the last hour (api 40,100, proxy 5,100); pair channels carry
+1.8. Expected saving 2.3–3.9 cores: api 1.2–1.4, the Redis hosts 1.0–2.3 (11–13 µs a delivery in Redis by a fit over the
+48 nodes, 27–51 µs with CPUOPT10's prices), proxy 0.04–0.1, the second SPUBLISH about 0.1.
 
 **Expected savings, per step** (24-hour means of §1.6; warm means every proxy bucket started):
 - §1.7 and Stage 0: none; correctness and counters.

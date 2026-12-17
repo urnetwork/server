@@ -147,7 +147,7 @@ func snMainnetMigrationFaultTx(t testing.TB, callback func(context.Context, serv
 // The helper is selected by its published version rather than a guessed index.
 func snMainnetMigrationTestContract(t testing.TB, version int) snMainnetMigrationContract {
 	t.Helper()
-	for _, contract := range snMainnetMigrationContracts {
+	for _, contract := range snMainnetMigrationContracts() {
 		if contract.artifact.requiredVersion == version {
 			return contract
 		}
@@ -283,7 +283,7 @@ func TestMigrationsMainnetOriginalSignalReportsEachMissingContract(t *testing.T)
 	if head < 779 {
 		t.Fatalf("mainnet catalog requires the original JSON repair at head779, got %d", head)
 	}
-	for _, contract := range snMainnetMigrationContracts {
+	for _, contract := range snMainnetMigrationContracts() {
 		// a superseded contract pages only while it is still required
 		dbVersion := head
 		if contract.artifact.removedVersion != 0 {
@@ -323,7 +323,7 @@ func TestMigrationsMainnetOriginalCatalogAcrossPublishedPrefixes(t *testing.T) {
 			if drift != "" {
 				t.Fatalf("coherent mainnet prefix %d reports drift: %s", version, drift)
 			}
-			for _, contract := range snMainnetMigrationContracts {
+			for _, contract := range snMainnetMigrationContracts() {
 				if len(row) <= contract.artifact.rowColumn {
 					t.Fatalf("mainnet prefix %d omitted artifact column %d", version, contract.artifact.rowColumn)
 				}
@@ -373,7 +373,10 @@ func TestMigrationsMainnetOriginalSchemaFaultsReachSignal(t *testing.T) {
 			{version: 779, sql: `ALTER FUNCTION verify_original_request_index_body(bytea) CALLED ON NULL INPUT`},
 		} {
 			snMainnetMigrationFaultTx(t, func(ctx context.Context, tx server.PgTx) {
-				contract := snMainnetMigrationTestContract(t, fault.version)
+				// a superseded version's custody pages at head through the
+				// successor that keeps it (v770's and v773's through the
+				// verification originals' retention)
+				contract := snMainnetMigrationHeadTestContract(t, fault.version)
 				snMainnetMigrationAdmitted(t, ctx, tx, contract.query, true)
 				if _, err := tx.Exec(ctx, fault.sql); err != nil {
 					t.Fatalf("apply mainnet schema fault %q: %v", fault.sql, err)
@@ -383,7 +386,7 @@ func TestMigrationsMainnetOriginalSchemaFaultsReachSignal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := fmt.Sprintf("%s@v%d", contract.artifact.name, fault.version)
+				want := fmt.Sprintf("%s@v%d", contract.artifact.name, contract.artifact.requiredVersion)
 				observed = append(observed, snMainnetMigrationAlertObservation{alerts: alerts, want: want})
 			})
 		}
@@ -502,7 +505,8 @@ func TestMigrationsMainnetOriginalJsonUpgradeRejectsLegacyConsumers(t *testing.T
 				if _, err := tx.Exec(ctx, "CREATE OR REPLACE FUNCTION "+legacy.name+"() RETURNS trigger LANGUAGE plpgsql AS "+snMainnetMigrationLiteral(legacy.body)); err != nil {
 					t.Fatal(err)
 				}
-				snMainnetMigrationAdmitted(t, ctx, tx, snMainnetMigrationTestContract(t, legacy.version).query, true)
+				// v773's custody is kept at head by its successor
+				snMainnetMigrationAdmitted(t, ctx, tx, snMainnetMigrationHeadTestContract(t, legacy.version).query, true)
 				snMainnetMigrationAdmitted(t, ctx, tx, upgrade.query, false)
 				alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(&snMainnetMigrationTxSource{tx: tx}))
 				if err != nil {

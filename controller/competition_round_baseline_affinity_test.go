@@ -201,8 +201,16 @@ func TestCompetitionRoundBaselineAffinityAdjacentBuilderPreservesOwnAbi(t *testi
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	content, err := os.ReadFile(filepath.Join("..", "connect", "sim-latency", "evaluator", "container", "build-submission.sh"))
+	releaseDirectory := filepath.Join("..", "connect", "sim-latency", "evaluator", "container")
+	content, err := os.ReadFile(filepath.Join(releaseDirectory, "build-submission.sh"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	ownership, err := os.ReadFile(filepath.Join(releaseDirectory, "subevaluation-ownership.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "subevaluation-ownership.sh"), ownership, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source := string(content)

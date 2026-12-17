@@ -247,9 +247,12 @@ func CountAccountActionAttempts(
 }
 
 // CheckAccountActionRateLimit reports whether userId is still under `limit`
-// attempts of `action` in the trailing `window`. It does not record
-// anything — pair with RecordAccountActionAttempt after the action actually
-// succeeds, so failed/rejected attempts don't burn the caller's budget.
+// attempts of `action` in the trailing `window`. It records nothing and takes
+// no lock, so it can only refuse early: copies of a request sent together all
+// pass it before any of them records. A budget that must hold is read again
+// and spent in one locked transaction with what it guards, as AddAuth and
+// RemoveAuth spend theirs (lockAccountActionBudgetsInTx), so failed or refused
+// attempts still spend nothing.
 func CheckAccountActionRateLimit(
 	ctx context.Context,
 	userId server.Id,
@@ -281,19 +284,29 @@ func CheckAccountActionRateLimit(
 	return nil
 }
 
-// RecordAccountActionAttempt records one attempt of `action` by userId.
-// Call this only once the action it is guarding has actually succeeded.
+// RecordAccountActionAttempt records one attempt of `action` by userId, in a
+// transaction of its own, which is how tests spend a budget ahead of a
+// request. An action whose budget must hold records its attempt in the
+// transaction that reads the budget under the budget's lock instead
+// (lockAccountActionBudgetsInTx): a check, the action and a record here are
+// three steps that copies of a request sent together all pass.
 func RecordAccountActionAttempt(ctx context.Context, userId server.Id, action string) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-			VALUES ($1, $2, $3, $4)
-			`,
-			server.NewId(), userId, action, server.NowUtc(),
-		))
+		recordAccountActionAttemptInTx(ctx, tx, userId, action)
 	})
+}
+
+// Records one attempt of `action` by userId in tx, for an action that checks
+// its limit and records its attempt in its own transaction.
+func recordAccountActionAttemptInTx(ctx context.Context, tx server.PgTx, userId server.Id, action string) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
+		VALUES ($1, $2, $3, $4)
+		`,
+		server.NewId(), userId, action, server.NowUtc(),
+	))
 }
 
 // CheckAndRecordAccountActionRateLimit atomically checks and records an
@@ -302,6 +315,16 @@ func RecordAccountActionAttempt(ctx context.Context, userId server.Id, action st
 // should count against the budget. Call it only after cheap validation
 // (format, availability) has already passed, so malformed requests don't
 // burn budget.
+//
+// The attempts of one budget are recorded one at a time: each takes the
+// budget's lock, in this process and in the database, before it reads the
+// budget (spendAccountActionBudgets), so copies of a request sent together
+// spend it once each and never past its limit. Each used to count the
+// attempts in a snapshot of its own before the others recorded theirs, so all
+// of them passed a budget with room for one. The database lock's wait is
+// bounded by the main pool's lock bound (server.PgLockTimeout, 2 s); a wait
+// past it records nothing and raises out of this call, as a raise in the
+// caller's own transaction would, and the route answers it with a 5xx.
 func CheckAndRecordAccountActionRateLimit(
 	ctx context.Context,
 	userId server.Id,
@@ -309,35 +332,17 @@ func CheckAndRecordAccountActionRateLimit(
 	limit int,
 	window time.Duration,
 ) error {
-	return checkAndRecordAccountActionRateLimitAt(ctx, userId, action, limit, window, server.NowUtc())
-}
-
-// CheckAndRecordAccountActionRateLimit at a given now, which the window ends at
-// and the attempt is recorded at, so a test can drive the window on a fake clock.
-func checkAndRecordAccountActionRateLimitAt(
-	ctx context.Context,
-	userId server.Id,
-	action string,
-	limit int,
-	window time.Duration,
-	now time.Time,
-) error {
-	var count int
-	server.Tx(ctx, func(tx server.PgTx) {
-		count = countAccountActionAttemptsSince(ctx, tx, userId, action, now.Add(-window))
-		if limit <= count {
-			return
-		}
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO network_user_action_attempt (network_user_action_attempt_id, user_id, action, create_time)
-			VALUES ($1, $2, $3, $4)
-			`,
-			server.NewId(), userId, action, now.UTC(),
-		))
-	})
-	if limit <= count {
+	refusal, lockTimeout := spendAccountActionBudgets(ctx, []AccountActionBudget{{
+		Id:     userId,
+		Action: action,
+		Limit:  limit,
+		Window: window,
+	}})
+	if lockTimeout != nil {
+		// the wait's own raise, which no caller answers as a refusal
+		panic(lockTimeout)
+	}
+	if refusal != nil {
 		return maxAccountActionAttemptsError(action, window)
 	}
 	return nil
@@ -345,7 +350,9 @@ func checkAndRecordAccountActionRateLimitAt(
 
 // Attempts are kept twice the longest window that counts them
 // (AccountActionDailyWindow and UserAuthCodeSendWindow, 24 hours), so no
-// rate limit ever reads a deleted attempt.
+// rate limit ever reads a deleted attempt. The attempts of the budgets keyed by
+// an address hash are removed sooner, once past their own window
+// (RemoveExpiredAddressActionAttempts).
 const AccountActionAttemptRetention = 48 * time.Hour
 
 var accountActionAttemptRetention = newTimeOrderedRetention(
@@ -362,6 +369,25 @@ func RemoveExpiredAccountActionAttempts(ctx context.Context, minTime time.Time) 
 	return
 }
 
+// CheckAndRecordAccountActionRateLimit in the caller's transaction, for a
+// budget spent together with what it guards: the attempt commits or rolls back
+// with it, and a refusal records nothing. A caller that holds a lock on what
+// the budget guards spends it once per change, however many copies of a
+// request arrive together.
+func CheckAndRecordAccountActionRateLimitInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+) error {
+	if allow, _ := checkAndRecordAccountActionRateLimitInTx(ctx, tx, userId, action, limit, window); !allow {
+		return maxAccountActionAttemptsError(action, window)
+	}
+	return nil
+}
+
 // checkAndRecordAccountActionRateLimitInTx is CheckAndRecordAccountActionRateLimit
 // in the caller's transaction, for a budget that must be spent together with
 // what it guards. A refusal records nothing and returns how long until the
@@ -374,7 +400,21 @@ func checkAndRecordAccountActionRateLimitInTx(
 	limit int,
 	window time.Duration,
 ) (allow bool, retryAfter time.Duration) {
-	now := server.NowUtc()
+	return checkAndRecordAccountActionRateLimitInTxAt(ctx, tx, userId, action, limit, window, server.NowUtc())
+}
+
+// checkAndRecordAccountActionRateLimitInTx at a given now, which the window
+// ends at and the attempt is recorded at, so a test can drive the window on a
+// fake clock.
+func checkAndRecordAccountActionRateLimitInTxAt(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+	now time.Time,
+) (allow bool, retryAfter time.Duration) {
 	allow, retryAfter = readAccountActionBudgetInTx(ctx, tx, userId, action, limit, window, now)
 	if !allow {
 		return false, retryAfter
@@ -628,6 +668,30 @@ func lockAccountActionBudgetsInTx(ctx context.Context, tx server.PgTx, lockKeys 
 	}
 }
 
+// Takes the lock of userId's budget of `action` in the caller's read committed
+// transaction, the lock every spend of that budget takes
+// (accountActionBudgetLockKeys), then reads the budget: whether it has room at
+// `now` for one more attempt, which the caller records
+// (insertAccountActionAttemptInTx) in the same transaction as what the budget
+// guards. The spends of a budget then run one after another, each reading the
+// attempts the one before it recorded.
+func lockAndReadAccountActionBudgetInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	userId server.Id,
+	action string,
+	limit int,
+	window time.Duration,
+	now time.Time,
+) (allow bool) {
+	lockAccountActionBudgetsInTx(ctx, tx, accountActionBudgetLockKeys([]AccountActionBudget{{
+		Id:     userId,
+		Action: action,
+	}}))
+	allow, _ = readAccountActionBudgetInTx(ctx, tx, userId, action, limit, window, now)
+	return
+}
+
 // Reads a spend's budgets in the caller's transaction: the refusal of the
 // budget with no room that has the longest wait, nil when every one has room
 // (see CheckAndRecordAccountActionBudgets).
@@ -694,31 +758,44 @@ func readAccountActionBudgetsRefusalInTx(
 // that can refuse without doing the work has passed, and immediately before
 // the work the budgets pay for.
 func CheckAndRecordAccountActionBudgets(ctx context.Context, budgets ...AccountActionBudget) error {
-	var spentRefusal *AccountActionBudgetRefusal
+	refusal, lockTimeout := spendAccountActionBudgets(ctx, budgets)
+	if lockTimeout != nil {
+		// a busy answer for the caller rather than an error of the request
+		// (connect#230)
+		return ErrAccountActionBudgetsBusy
+	}
+	if refusal != nil {
+		return refusal
+	}
+	return nil
+}
+
+// Spends budgets as CheckAndRecordAccountActionBudgets describes: nil and nil
+// when every budget was spent, the refusal of the budget with no room, or,
+// when the wait for a budget's database lock ran past its bound, that wait's
+// raise, with nothing spent. Every other raise is the caller's.
+func spendAccountActionBudgets(
+	ctx context.Context,
+	budgets []AccountActionBudget,
+) (refusal *AccountActionBudgetRefusal, lockTimeout any) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		spentRefusal = readAccountActionBudgetsRefusalInTx(ctx, tx, budgets, server.NowUtc())
+		refusal = readAccountActionBudgetsRefusalInTx(ctx, tx, budgets, server.NowUtc())
 	}, server.TxReadCommitted)
-	if spentRefusal != nil {
-		return spentRefusal
+	if refusal != nil {
+		return refusal, nil
 	}
 
 	lockKeys := accountActionBudgetLockKeys(budgets)
 	unlockInProcess := lockAccountActionBudgetsInProcess(lockKeys)
 	defer unlockInProcess()
 
-	var refusal error
-	// a wait for a budget's database lock that ran past its bound ends the
-	// spend with nothing spent, which is a busy answer for the caller rather
-	// than an error of the request (connect#230); every other raise is the
-	// caller's as it was
-	busy := false
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
 				if !server.IsLockTimeoutRefusal(r) {
 					panic(r)
 				}
-				busy = true
+				lockTimeout = r
 			}
 		}()
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -749,8 +826,5 @@ func CheckAndRecordAccountActionBudgets(ctx context.Context, budgets ...AccountA
 			}
 		}, server.TxReadCommitted, server.TxLockTimeout(accountActionBudgetsLockTimeout))
 	}()
-	if busy {
-		return ErrAccountActionBudgetsBusy
-	}
-	return refusal
+	return
 }

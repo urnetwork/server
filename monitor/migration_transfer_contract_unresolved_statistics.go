@@ -20,7 +20,9 @@ const transferContractUnresolvedStatisticsArtifactQuery = `EXISTS (
 )`
 
 // Follow the migration's position after merges instead of pinning a number.
-var transferContractUnresolvedStatisticsMigrationContract = migrationCurrentSuffix(
-	server.TransferContractUnresolvedPredicateStatisticsVersion(),
-	"transfer_contract unresolved predicate expression statistics",
-	transferContractUnresolvedStatisticsArtifactQuery)
+var transferContractUnresolvedStatisticsMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.TransferContractUnresolvedPredicateStatisticsVersion(),
+		"transfer_contract unresolved predicate expression statistics",
+		transferContractUnresolvedStatisticsArtifactQuery)
+})

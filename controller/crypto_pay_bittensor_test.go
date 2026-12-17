@@ -688,6 +688,29 @@ func TestCryptoTaoQuantumResistantSigners(t *testing.T) {
 	connect.AssertEqual(t, receipts[2].ReviewReason, "")
 }
 
+// Runtime 500 (subtensor v500; the metadata of its release Wasm) makes the
+// extrinsic signature a SubtensorSignature, whose Ed25519, Sr25519 and Ecdsa
+// variants keep indices 0 to 2, and adds the zero-size CheckPqBinding
+// extension. Its decoders build, and a recorded plain transfer keeps its bytes
+// and decodes under them to the same call and signer, so nothing pauses at
+// the upgrade.
+func TestCryptoTaoReadsRuntime500(t *testing.T) {
+	cryptoTaoTestReset(t)
+	meta := &types.Metadata{}
+	if err := codec.DecodeFromHex(gammaTestMetadataHex(t, 500), meta); err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := cryptoTaoNewRuntime(meta, 500)
+	connect.AssertEqual(t, err, nil)
+	plain := cryptoTaoTestPlainTransfer(t)
+	signer, _ := cryptoTaoTestSigner(t, plain)
+	call, err := cryptoTaoDecodeCall(runtime, plain)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, call.name, "Balances.transfer_keep_alive")
+	connect.AssertEqual(t, call.signed, true)
+	connect.AssertEqual(t, call.signer != nil && *call.signer == signer, true)
+}
+
 // A block of a runtime the reader cannot read pauses it: an error, the pause
 // gauge at 1 and nothing credited. A scan that reads again clears the gauge.
 func TestCryptoTaoPausesOnAnUnknownRuntime(t *testing.T) {
