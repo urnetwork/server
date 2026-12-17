@@ -25,6 +25,7 @@ type EarlyAccessRun struct {
 	Members  int    `json:"members"`
 	Fifo     int    `json:"daily_fifo"`
 	Random   int    `json:"daily_random"`
+	Manual   int    `json:"manual"`
 	Finished bool   `json:"already_finished"`
 	Digest   string `json:"digest,omitempty"`
 }
@@ -99,12 +100,12 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 		if scheduled {
 			insertRun()
 		}
-		readRun := `SELECT finish_time IS NOT NULL,admitted_fifo_count,admitted_random_count
+		readRun := `SELECT finish_time IS NOT NULL,admitted_fifo_count,admitted_random_count,admitted_manual_count
             FROM early_access_run WHERE program=$1 AND run_date=$2::text::date`
 		if !preview {
 			readRun += " FOR UPDATE"
 		}
-		err := tx.QueryRow(ctx, readRun, program, date).Scan(&result.Finished, &result.Fifo, &result.Random)
+		err := tx.QueryRow(ctx, readRun, program, date).Scan(&result.Finished, &result.Fifo, &result.Random, &result.Manual)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			server.Raise(err)
 		}
