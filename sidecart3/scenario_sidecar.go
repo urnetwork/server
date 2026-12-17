@@ -25,9 +25,9 @@ package sidecart3
 // A T3 sidecar uses real time by default. Server's api and exchange still judge DPoP proofs and refreshes on real
 // time if a scenario supplies a device clock.
 //
-// Not here: a T3 Net's AddSidecar, whose Net helpers are sidecartest's and stand on its fake api, which a T3 test
-// replaces with a T3World's networks (world_networks.go); and a sidecar's control over api's /connect/control route,
-// which server's controller answers in process here, as exchange.go's clients' does.
+// A T3 Net's own AddSidecar runs its sidecars here too, through the Net's sidecar tier (sidecar_tier.go), which fills a
+// sidecartest sidecar's settings as StartT3Sidecar does and keeps the Net's clock. Not here: a sidecar's control over
+// api's /connect/control route, which server's controller answers in process here, as exchange.go's clients' does.
 
 import (
 	"bytes"
@@ -545,10 +545,16 @@ func NewT3SidecarExchange(ctx context.Context, t testing.TB, settings *ExchangeS
 // Server's exchange as T3 sidecars dial it.
 type T3SidecarExchange struct {
 	platform *exchangePlatform
+	// a Net's own platform, which the Net closes (NewT3WorldOn)
+	shared bool
 }
 
-// Closes the exchange, its handler and its http server. Every sidecar on it is closed first.
+// Closes the exchange, its handler and its http server, unless it is a Net's own platform, which the Net closes. Every
+// sidecar on it is closed first.
 func (self *T3SidecarExchange) Close() {
+	if self.shared {
+		return
+	}
 	self.platform.Close()
 }
 
