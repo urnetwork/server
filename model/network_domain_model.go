@@ -735,6 +735,7 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 		))
 		answer = &NetworkDomainResult{Removed: tag.RowsAffected() != 0}
 		if answer.Removed {
+			departMailDomainInTx(ctx, tx, networkId, domain, now)
 			// no delegated _domainkey zone outlives its domain (§14.6; SMTP-M9-34), written ahead of the custom
 			// hosts' map, as a zone write takes its zone's lock before dns_root's
 			SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, networkId)
@@ -914,6 +915,7 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				current.Domain,
 			))
 			if current.VerifyTime != nil {
+				departMailDomainInTx(ctx, tx, current.NetworkId, current.Domain, now)
 				// no delegated _domainkey zone outlives its domain (§14.6; SMTP-M9-34), ahead of the custom hosts'
 				// map, as a zone write takes its zone's lock before dns_root's
 				SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, current.NetworkId)

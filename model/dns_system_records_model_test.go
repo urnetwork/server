@@ -36,7 +36,8 @@ func testDnsSystemRecords(t testing.TB, state *DnsZoneState, ttl *dnsservice.Dns
 // §12.7's <net>.<root> with mail off, as M5 has it, for the apex abcdefghij.zone.example.
 var dnsTestMailOffLines = []string{
 	"*.abcdefghij.zone.example. MX system 0 .",
-	"_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s\"",
+	"*.abcdefghij.zone.example. TXT system \"v=spf1 -all\"",
+	"_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; psd=n; adkim=s; aspf=s\"",
 	"abcdefghij.zone.example. MX system 0 .",
 	"abcdefghij.zone.example. TXT system \"v=spf1 -all\"",
 }
@@ -44,13 +45,15 @@ var dnsTestMailOffLines = []string{
 // The same with mail on (M7): MX 10 mx at @ and *, mx's router rows, and b's MX and SPF.
 var dnsTestMailOnLines = []string{
 	"*.abcdefghij.zone.example. MX system 10 mx.abcdefghij.zone.example.",
-	"_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s\"",
+	"*.abcdefghij.zone.example. TXT system \"v=spf1 -all\"",
+	"_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; psd=n; adkim=s; aspf=s\"",
 	"abcdefghij.zone.example. MX system 10 mx.abcdefghij.zone.example.",
 	"abcdefghij.zone.example. TXT system \"v=spf1 -all\"",
 	"b.abcdefghij.zone.example. MX system 10 mx.abcdefghij.zone.example.",
-	"b.abcdefghij.zone.example. TXT system \"v=spf1 include:_spf.zone.example -all\"",
+	"b.abcdefghij.zone.example. TXT system \"v=spf1 include:_spf.zone.example ~all\"",
 	"mx.abcdefghij.zone.example. A router ",
 	"mx.abcdefghij.zone.example. AAAA router ",
+	"mx.abcdefghij.zone.example. TXT system \"v=spf1 -all\"",
 }
 
 // The golden sets of §12.7's <net>.<root>: mail off (M5) and on (M7), each with and without the edge
@@ -118,6 +121,8 @@ func TestDnsSystemMailRecordsTakeTheirTtls(t *testing.T) {
 		{Owner: "mx.abcdefghij.zone.example.", Type: dns.TypeA}:    302,
 		{Owner: "mx.abcdefghij.zone.example.", Type: dns.TypeAAAA}: 302,
 		{Owner: "b.abcdefghij.zone.example.", Type: dns.TypeTXT}:   3601,
+		{Owner: "*.abcdefghij.zone.example.", Type: dns.TypeTXT}:   3601,
+		{Owner: "mx.abcdefghij.zone.example.", Type: dns.TypeTXT}:  3601,
 	}
 	for _, set := range sets {
 		if ttl, ok := want[set.Key()]; ok && set.Ttl != ttl {
@@ -297,7 +302,7 @@ func TestDnsSystemRecordsMailPolicyGoldenSets(t *testing.T) {
 	apex := "abcdefghij.zone.example."
 	id := sidecar.MtaStsPolicyId(sidecar.MtaStsPolicy("mx."+apex, nil), nil)
 	rua := "mailto:" + dnsTestReportToken + "@" + dnsTestReportHost
-	dmarc := "_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s; rua=" + rua + "\""
+	dmarc := "_dmarc.abcdefghij.zone.example. TXT system \"v=DMARC1; p=reject; sp=reject; np=reject; psd=n; adkim=s; aspf=s; rua=" + rua + "\""
 	replaceDmarc := func(lines []string) []string {
 		replaced := []string{}
 		for _, line := range lines {

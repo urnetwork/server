@@ -221,6 +221,10 @@ tables:
   network_dns_zone:
     group: MG5
     columns:
+      mail_policy_change: dns-1
+      mail_records_backfilled: dns-1
+      mail_records_due: dns-1
+      mail_records_request: dns-1
       create_time: dns-1
       edge_apex: dns-1
       edge_wildcard: dns-1
@@ -473,6 +477,42 @@ tables:
       reporter: smtp-5
       sealed_report: smtp-5
       x_ur_ref: smtp-5
+  mail_dns_check:
+    group: MG5
+    columns:
+      cache_seconds: dns-1
+      depart_time: dns-1
+      domain: dns-1
+      fail_count: dns-1
+      first_fail_time: dns-1
+      fixed_by: dns-1
+      fixed_time: dns-1
+      grace_until: dns-1
+      have: dns-1
+      kind: dns-1
+      last_check_time: dns-1
+      last_pass_time: dns-1
+      network_id: dns-1
+      owner: dns-1
+      reason: dns-1
+      repair_kind: dns-1
+      repair_pass: dns-1
+      rrtype: dns-1
+      state: dns-1
+      want: dns-1
+  smtp_dmarc_source:
+    group: MG5
+    columns:
+      day: smtp-5
+      dkim_pass: smtp-5
+      dmarc_pass: smtp-5
+      domain: smtp-5
+      message_count: smtp-5
+      network_id: smtp-5
+      override_reason: smtp-5
+      reporter: smtp-5
+      source_prefix: smtp-5
+      spf_pass: smtp-5
   smtp_dmarc_daily:
     group: MG5
     columns:
@@ -638,6 +678,15 @@ tables:
   network_domain:
     group: MG6
     columns:
+      dmarc_floor: api-3
+      dmarc_hold: api-3
+      dmarc_management: api-3
+      dmarc_since: api-3
+      dmarc_step: api-3
+      dns_provider_id: api-3
+      mail_delegation: api-3
+      mail_delegation_time: api-3
+      mail_poll_until: api-3
       acme_token: api-3
       challenge: api-3
       check_time: api-3

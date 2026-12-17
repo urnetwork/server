@@ -146,6 +146,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/unblock-location": model.RolePermissionPolicy,
 	"POST /network/client-acl-group": model.RolePermissionPolicy,
 	// §7.5's DNS permission (§12.8)
+	"POST /network/dns/connect":            model.RolePermissionPolicy,
+	"POST /network/dns/dmarc-manage":       model.RolePermissionPolicy,
 	"POST /network/dns/records":            model.RolePermissionPolicy,
 	"POST /network/dns/label-reclaim":      model.RolePermissionPolicy,
 	"POST /network/dns/alias-claim":        model.RolePermissionPolicy,

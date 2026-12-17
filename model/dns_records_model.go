@@ -968,7 +968,7 @@ func GetNetworkDns(ctx context.Context, root string, networkId server.Id) (*side
 			// M6's custom hosts and the verified domains' challenge targets (DNS-M6-02)
 			networkDns.CustomHosts, networkDns.CustomDomains = getNetworkDnsCustomInTx(ctx, tx, root, networkId)
 			// their selectors, looked up once the transaction has ended (QD-1130)
-			selectors = getNetworkDnsDkimSelectorsInTx(ctx, tx, networkId, networkDns.CustomDomains)
+			selectors = getNetworkDnsDkimSelectorsInTx(ctx, tx, root, networkId, networkDns.CustomDomains)
 			if limit, enforced := limits.LimitInTx(ctx, tx, networkId, DnsEntriesLimitKey); enforced {
 				networkDns.EntryLimit = limit
 			}
@@ -986,18 +986,20 @@ func GetNetworkDns(ctx context.Context, root string, networkId server.Id) (*side
 // A sending sidecar's selector under a custom domain, as GET /network/dns checks it: published, so its key record is
 // at <sel>._domainkey.<label>.<root>.
 type dnsDkimSelectorRow struct {
-	selector  string
-	domain    string
-	publicKey []byte
+	customSelector string
+	selector       string
+	domain         string
+	publicKey      []byte
 }
 
 // The published selectors of domains, the network's verified domains as the read lists them, in domain then selector
 // order, read in the caller's transaction. None in a binary that does not link MG9, whose smtp_dkim_key holds them.
-func getNetworkDnsDkimSelectorsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, domains []sidecar.DnsCustomDomain) []*dnsDkimSelectorRow {
+func getNetworkDnsDkimSelectorsInTx(ctx context.Context, query server.PgCanQuery, root string, networkId server.Id, domains []sidecar.DnsCustomDomain) []*dnsDkimSelectorRow {
 	rows := []*dnsDkimSelectorRow{}
 	if len(domains) == 0 || !server.SidecarMg9Linked() {
 		return rows
 	}
+	apexes := dnsDelegatedApexes(ctx, query, root, networkId)
 	listed := map[string]bool{}
 	for _, domain := range domains {
 		listed[domain.Domain] = true
@@ -1017,6 +1019,10 @@ func getNetworkDnsDkimSelectorsInTx(ctx context.Context, query server.PgCanQuery
 			row := &dnsDkimSelectorRow{}
 			server.Raise(result.Scan(&row.selector, &row.domain, &row.publicKey))
 			if listed[row.domain] {
+				row.customSelector = row.selector
+				if !slices.Contains(apexes, "_domainkey."+row.domain+".") {
+					row.customSelector += ".ur"
+				}
 				rows = append(rows, row)
 			}
 		}
@@ -1047,7 +1053,7 @@ func fillNetworkDnsDkimCnames(ctx context.Context, networkDns *sidecar.NetworkDn
 			defer func() { <-lookupSlots }()
 			lookupCtx, cancel := context.WithTimeout(ctx, settings.DkimCnameLookupTimeout)
 			defer cancel()
-			values, err := resolver.LookupTxt(lookupCtx, sidecar.SmtpDkimKeyName(row.selector, row.domain))
+			values, err := resolver.LookupTxt(lookupCtx, sidecar.SmtpDkimKeyName(row.customSelector, row.domain))
 			if err != nil {
 				return
 			}
@@ -1067,7 +1073,7 @@ func fillNetworkDnsDkimCnames(ctx context.Context, networkDns *sidecar.NetworkDn
 			domain := &networkDns.CustomDomains[domainIndex]
 			if domain.Domain == row.domain {
 				domain.DkimCnames = append(domain.DkimCnames, sidecar.DnsDkimCname{
-					Name:   sidecar.SmtpDkimKeyName(row.selector, row.domain),
+					Name:   sidecar.SmtpDkimKeyName(row.customSelector, row.domain),
 					Target: sidecar.SmtpDkimKeyName(row.selector, apex),
 				})
 			}

@@ -1,0 +1,34 @@
+package monitor
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/server"
+)
+
+func TestMailDnsMigrationContractFollowsTheMarker(t *testing.T) {
+	version := server.SidecarMailDnsMigrationVersion()
+	contracts := mailDnsMigrationContracts()
+	if !server.SidecarMailDnsLinked() {
+		if version != 0 || len(contracts) != 0 {
+			t.Fatal("release pinned pending mail tables")
+		}
+		return
+	}
+	if version == 0 || len(contracts) != 1 {
+		t.Fatal("missing mail contract")
+	}
+	contract := migrationCurrentSuffixTestContract(t, version)
+	for _, name := range []string{"mail_dns_check", "smtp_dmarc_source", "mail_records_due", "network_dns_zone_records_backfill", "mail_delegation", "cache_seconds"} {
+		if !strings.Contains(contract.query, name) {
+			t.Fatalf("contract left out %s", name)
+		}
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		row, drift := migrationPingDatabaseCheck(t, t.Context())
+		if row[contract.artifact.rowColumn] != "t" || drift != "" {
+			t.Fatalf("mail schema at %d returned %q, drift %s", version, row[contract.artifact.rowColumn], drift)
+		}
+	})
+}

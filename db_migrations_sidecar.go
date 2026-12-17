@@ -47,6 +47,7 @@ const (
 	sidecarMgC1MigrationId                    = "sidecar_mg_c1"
 	sidecarMgC2MigrationId                    = "sidecar_mg_c2"
 	sidecarMgC3MigrationId                    = "sidecar_mg_c3"
+	sidecarMailDnsMigrationId                 = "sidecar_mail_dns"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 )
 
@@ -71,6 +72,7 @@ var (
 	sidecarMgC1Linked                    = sidecarGroupLinked(sidecarMgC1MigrationId)
 	sidecarMgC2Linked                    = sidecarGroupLinked(sidecarMgC2MigrationId)
 	sidecarMgC3Linked                    = sidecarGroupLinked(sidecarMgC3MigrationId)
+	sidecarMailDnsLinked                 = sidecarGroupLinked(sidecarMailDnsMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 )
 
@@ -103,6 +105,17 @@ func SidecarMg2Linked() bool {
 // seven abuse tables.
 func SidecarMg5Linked() bool {
 	return sidecarMg5Linked()
+}
+
+// Whether mail DNS status, delegated domains and managed report sources are available together.
+func SidecarMailDnsLinked() bool {
+	return sidecarMailDnsLinked()
+}
+
+// The marker follows every mail DNS table, index and scheduling column.
+// Its position changes when a pending group grows. A release links none.
+func SidecarMailDnsMigrationVersion() int {
+	return CodeMigrationVersion(sidecarMailDnsMigrationId)
 }
 
 // Whether this binary links the action-level trusted flagger attribution and its count index.

@@ -379,6 +379,8 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /abuse/appeal": {path: "/abuse/appeal", body: map[string]any{"case_id": server.NewId(), "reason": "attacker"}},
 		// the network's zone routes (§12.8): each write would change what the network's names answer
 		"GET /network/dns":                     {path: "/network/dns"},
+		"POST /network/dns/connect":            {path: "/network/dns/connect", body: map[string]any{"domain": "other.example"}},
+		"POST /network/dns/dmarc-manage":       {path: "/network/dns/dmarc-manage", body: map[string]any{"domain": "other.example"}},
 		"POST /network/dns/records":            {path: "/network/dns/records", body: map[string]any{"upserts": []any{map[string]any{"name": "attacker", "type": "TXT", "values": []string{"attacker"}}}}},
 		"POST /network/dns/label-reclaim":      {path: "/network/dns/label-reclaim", body: map[string]any{"name": "attacker", "network_id": self.networkId, "incident_id": server.NewId()}},
 		"POST /network/dns/alias-claim":        {path: "/network/dns/alias-claim", body: map[string]any{"name": self.networkName}},

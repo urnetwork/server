@@ -152,6 +152,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
 		"removeExpiredLagGuest": {count: 1, class: adminUserIdOwner, why: "a guest network's removal"},
 	},
+	"model/mail_dns_store_model.go": {
+		"mailDnsAdmin": {count: 1, class: adminUserIdMember, why: "only a personal network's owner may request repair without a live Owner or Admin membership. A converted team excludes its former personal owner"},
+	},
 	"model/network_client_owner_model.go": {
 		"readNetworkEnrollKey": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
 	},

@@ -13,7 +13,6 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
@@ -180,8 +179,8 @@ func testDnsMailOnServedGolden(root string, apex string) []string {
 // mail on's golden set as the model writes it in a test process, which holds no dns.yml: M7's rows and M8's
 // _mta-sts for the zone's own mail host, with no report host and so no rua or _smtp._tls (DNS-M8-01), and the
 // copy rows a zone serves beside them, _mta-sts's among them.
-func testDnsMailOnGolden(root string, apex string) []string {
-	id := sidecar.MtaStsPolicyId(sidecar.MtaStsPolicy("mx."+apex, nil), nil)
+func testDnsMailOnGolden(t testing.TB, ctx context.Context, root string, apex string) []string {
+	id := testMailDnsPolicyId(t, ctx, root, apex)
 	lines := append(slices.Clone(dnsTestMailOnLines), "_mta-sts.abcdefghij.zone.example. TXT system \"v=STSv1; id="+id+"\"")
 	copyOwners := append(slices.Clone(dnsTestMailOnCopyOwners), "_mta-sts.abcdefghij.zone.example.")
 	return testDnsGoldenLines(testDnsWithCopyLines(lines, copyOwners...), root, apex)
@@ -223,7 +222,7 @@ func TestDnsSetMailRecordsTransitions(t *testing.T) {
 			t.Fatal(err)
 		}
 		apex := label + "." + root
-		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(root, apex); !slices.Equal(got, want) {
+		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(t, ctx, root, apex); !slices.Equal(got, want) {
 			t.Fatalf("mail on serves\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		if !testDnsZoneMail(t, ctx, root, networkId) {
@@ -261,7 +260,7 @@ func TestDnsSetMailRecordsTransitions(t *testing.T) {
 		wantDeleted := []string{
 			"_mta-sts." + apex + " None", "_mta-sts." + apex + " TXT",
 			"b." + apex + " MX", "b." + apex + " None", "b." + apex + " TXT",
-			"mx." + apex + " A", "mx." + apex + " AAAA",
+			"mx." + apex + " A", "mx." + apex + " AAAA", "mx." + apex + " TXT",
 		}
 		if !slices.Equal(deleted, wantDeleted) {
 			t.Errorf("mail off deleted %v, want %v", deleted, wantDeleted)
@@ -347,8 +346,10 @@ func TestDnsMailRecordsAnswerWhatReceivingMailNeeds(t *testing.T) {
 			{name: "swift-1234." + apex, rrType: dns.TypeA, want: []string{"192.0.2.1", "192.0.2.2"}},
 			{name: apex, rrType: dns.TypeA, want: []string{"192.0.2.1", "192.0.2.2"}},
 			{name: "b." + apex, rrType: dns.TypeMX, want: []string{"10 " + mailHost}},
-			{name: "b." + apex, rrType: dns.TypeTXT, want: []string{`"v=spf1 include:_spf.` + trimmedRoot + ` -all"`}},
+			{name: "b." + apex, rrType: dns.TypeTXT, want: []string{`"v=spf1 include:_spf.` + trimmedRoot + ` ~all"`}},
 			{name: apex, rrType: dns.TypeTXT, want: []string{`"v=spf1 -all"`}},
+			{name: mailHost, rrType: dns.TypeTXT, want: []string{`"v=spf1 -all"`}},
+			{name: "swift-1234." + apex, rrType: dns.TypeTXT, want: []string{`"v=spf1 -all"`}},
 			{name: "_dmarc." + apex, rrType: dns.TypeTXT, want: []string{`"` + dnsDmarcPolicy + `"`}},
 			{name: "_spf." + root, rrType: dns.TypeTXT, want: []string{`"v=spf1 -all"`}},
 			{name: root, rrType: dns.TypeMX, want: []string{"10 rpt.report.example."}},
@@ -395,7 +396,7 @@ func TestDnsSetMailRecordsWaitsOutASuspension(t *testing.T) {
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(root, apex); !slices.Equal(got, want) {
+		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(t, ctx, root, apex); !slices.Equal(got, want) {
 			t.Fatalf("mail on after the lift\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
@@ -470,5 +471,22 @@ func TestDnsZoneStateWritersTakeTheLabelLockFirst(t *testing.T) {
 				t.Errorf("%s held the zone's lock as it took the label's", writer.name)
 			}
 		}
+	})
+}
+
+// MAILDNS-1. A draw alone creates the complete mail-off zone in its own serial.
+func TestMailDnsLabelDraw(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		requireDnsSerial(t, ctx, root, 1)
+		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOffServedGolden(root, apex); !slices.Equal(got, want) {
+			t.Fatalf("draw wrote %v, want %v", got, want)
+		}
+		if again, err := EnsureNetworkLabel(ctx, networkId, root); err != nil || again+"."+root != apex {
+			t.Fatalf("second draw %s %v", again, err)
+		}
+		requireDnsSerial(t, ctx, root, 1)
 	})
 }

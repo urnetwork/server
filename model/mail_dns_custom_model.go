@@ -1,0 +1,546 @@
+package model
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
+)
+
+type MailDnsConnectArgs struct {
+	Domain string   `json:"domain"`
+	Groups []string `json:"groups"`
+}
+
+type MailDnsManageArgs struct {
+	Domain string `json:"domain"`
+	Manage bool   `json:"manage"`
+}
+
+type MailDnsChange struct {
+	Domain   string        `json:"domain"`
+	ApplyUrl string        `json:"apply_url,omitempty"`
+	Records  []*MailRecord `json:"records"`
+}
+
+// Discovery runs outside a transaction. Only a provisioned DNS host and
+// signing key can enable the synchronous apply flow (K-113 and K-114).
+type MailDnsProvider struct {
+	Id         string
+	ApplyBase  string
+	SupportsNs bool
+}
+
+type MailDnsConnectHost struct {
+	Discover   func(ctx context.Context, name string) (*MailDnsProvider, error)
+	SigningKey *rsa.PrivateKey
+}
+
+type mailDnsCustom struct {
+	networkId  server.Id
+	domain     string
+	token      string
+	apex       string
+	root       string
+	management string
+	floor      string
+	step       string
+	since      *time.Time
+	hold       string
+	policy     *DnsZoneMailPolicy
+	dmarc      *mailDnsCheck
+	mx         *mailDnsCheck
+}
+
+func mailDnsCustomInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root, domain string) *mailDnsCustom {
+	custom := &mailDnsCustom{networkId: networkId, domain: domain, root: root}
+	result, err := tx.Query(ctx, `
+		SELECT acme_token, coalesce(dmarc_management,'off'), coalesce(dmarc_floor,''), coalesce(dmarc_step,''), dmarc_since, coalesce(dmarc_hold,'')
+		FROM network_domain WHERE network_id = $1 AND domain = $2 AND verify_time IS NOT NULL AND acme_token IS NOT NULL FOR UPDATE
+	`, networkId, domain)
+	found := false
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&custom.token, &custom.management, &custom.floor, &custom.step, &custom.since, &custom.hold))
+			found = true
+		}
+	})
+	if !found || custom.token == "" {
+		return nil
+	}
+	label := getNetworkLabelInTx(ctx, tx, networkId, root)
+	if label == "" {
+		return nil
+	}
+	custom.apex = label + "." + root
+	lockDnsZoneInTx(ctx, tx, root, networkId)
+	custom.policy = getDnsZoneMailPolicyInTx(ctx, tx, root, networkId)
+	for _, row := range mailDnsRows(ctx, tx, networkId) {
+		if row.kind != "custom" || row.domain != domain || row.departTime != nil {
+			continue
+		}
+		if row.Owner == "_dmarc."+dns.Fqdn(domain) && row.Type == "TXT" {
+			custom.dmarc = row
+		}
+		if row.Owner == dns.Fqdn(domain) && row.Type == "MX" {
+			custom.mx = row
+		}
+	}
+	return custom
+}
+
+func (self *mailDnsCustom) managedOwner() string {
+	return self.token + "._dmarc." + self.apex
+}
+
+func (self *mailDnsCustom) writePolicy(ctx context.Context, tx server.PgTx, served string) error {
+	key := dnsservice.DnsRecordKey{Owner: self.managedOwner(), Type: dns.TypeTXT}
+	var sets []dnsservice.DnsRecordSet
+	if served != "" {
+		sets = append(sets, dnsSystemTxt(key.Owner, served, dnsZoneTtl().MailPolicy))
+	}
+	_, err := reconcileDnsSystemRowsInTx(ctx, tx, self.root, self.networkId, []dnsservice.DnsRecordKey{key}, sets)
+	return err
+}
+
+func (self *mailDnsCustom) poll(ctx context.Context, tx server.PgTx, now time.Time) {
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_domain SET mail_poll_until = $3 WHERE network_id = $1 AND domain = $2
+	`, self.networkId, self.domain, now.Add(DefaultMailDnsSettings().PollDuration)))
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_dns_zone SET mail_records_due = $3 WHERE network_id = $1 AND root = $2
+	`, self.networkId, self.root, now))
+}
+
+func mailDnsAuthorizesChange(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
+	return teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionAdmin) &&
+		teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionPolicy)
+}
+
+// Replay is a read of the same durable choice. Switching to managed publishes
+// the new answer before returning its CNAME, even on the copy-only path.
+func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSession, root string) (*MailDnsChange, error) {
+	if args == nil || !server.SidecarMailDnsLinked() {
+		return nil, ErrMailDnsRefused
+	}
+	domain, err := NormalizeNetworkDomain(args.Domain)
+	if err != nil {
+		return nil, ErrMailDnsRefused
+	}
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	now := server.NowUtc()
+	var answer *MailDnsChange
+	err = dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if !mailDnsAuthorizesChange(ctx, tx, clientSession) {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			custom := mailDnsCustomInTx(ctx, tx, networkId, dnsLabelRoot(root), domain)
+			if custom == nil {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			record := &MailRecord{Owner: "_dmarc." + domain + ".", State: "propagating", Reason: "waiting_for_dns"}
+			answer = &MailDnsChange{Domain: domain, Records: []*MailRecord{record}}
+			if args.Manage {
+				record.Type, record.Want = "CNAME", custom.managedOwner()
+				if custom.management == "managed" {
+					return
+				}
+				if custom.dmarc == nil || now.Sub(custom.dmarc.lastCheck) > DefaultMailDnsSettings().StaleAfter ||
+					!slices.Contains([]string{"missing", "wrong", "ok", "note"}, custom.dmarc.State) || custom.dmarc.Have == "" && custom.dmarc.State != "missing" {
+					panic(dnsWriteRefusal{err: ErrMailDnsPending})
+				}
+				record.Have = custom.dmarc.Have
+				step, served, err := managedMailDmarcPolicy(custom.dmarc.Have, custom.floor, custom.policy.rua())
+				if err != nil {
+					panic(dnsWriteRefusal{err: err})
+				}
+				if err = custom.writePolicy(ctx, tx, served); err != nil {
+					panic(dnsWriteRefusal{err: err})
+				}
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_domain SET dmarc_management = 'managed', dmarc_floor = $3, dmarc_step = $3,
+						dmarc_since = $4, dmarc_hold = NULL WHERE network_id = $1 AND domain = $2
+				`, networkId, domain, step, now))
+				mailDnsEvent(ctx, tx, networkId, "manage", clientSession)
+			} else {
+				if custom.management == "off" {
+					panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+				}
+				record.Type, record.Want, record.Have = "TXT", custom.step, custom.managedOwner()
+				if custom.management == "leaving" {
+					return
+				}
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_domain SET dmarc_management = 'leaving', dmarc_since = $3, dmarc_hold = NULL
+					WHERE network_id = $1 AND domain = $2
+				`, networkId, domain, now))
+				mailDnsEvent(ctx, tx, networkId, "leave", clientSession)
+			}
+			change := &mailDnsCheck{MailRecord: *record, domain: domain, kind: "custom", lastCheck: now, fixedTime: &now}
+			if custom.dmarc != nil {
+				change.cacheSeconds = custom.dmarc.cacheSeconds
+				change.grace(DefaultMailDnsSettings(), now, MailDnsObservation{ReplacedTtl: time.Duration(change.cacheSeconds) * time.Second})
+			}
+			change.FixedBy = "person"
+			change.store(ctx, tx, networkId)
+			custom.poll(ctx, tx, now)
+		}, server.TxReadCommitted)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+func (self *MailDnsConnectHost) signedUrl(provider *MailDnsProvider, custom *mailDnsCustom, groups []string) (string, error) {
+	base, err := url.Parse(provider.ApplyBase)
+	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || provider.Id == "" {
+		return "", ErrMailDnsRefused
+	}
+	values := url.Values{}
+	values.Set("domain", custom.domain)
+	values.Set("groupId", strings.Join(groups, ","))
+	values.Set("net", strings.TrimSuffix(custom.apex, "."+custom.root))
+	values.Set("acme", custom.token)
+	values.Set("tok", custom.policy.ReportToken)
+	values.Set("key", "_dck1")
+	parameters := values.Encode()
+	hash := sha256.Sum256([]byte(parameters))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, self.SigningKey, crypto.SHA256, hash[:])
+	if err != nil {
+		return "", err
+	}
+	base.Path = strings.TrimSuffix(base.Path, "/") + "/v2/domainTemplates/providers/bringyour.com/services/mail/apply"
+	base.RawQuery = parameters + "&sig=" + url.QueryEscape(base64.StdEncoding.EncodeToString(signature))
+	return base.String(), nil
+}
+
+// The host never receives a proposed change to the domain's SPF.
+func (self *mailDnsCheck) applyGroup() string {
+	switch self.Owner {
+	case dns.Fqdn(self.domain):
+		if self.Type == "MX" {
+			return "mx"
+		}
+		return ""
+	case "_dmarc." + dns.Fqdn(self.domain):
+		if self.Type == "CNAME" {
+			return "managed"
+		}
+		return "dmarc"
+	}
+	return "delegate"
+}
+
+// A domain and a closed set of groups are the entire caller input. A URL
+// opens consent. Only an authoritative observation can complete the change.
+func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession *session.ClientSession, root string) (*MailDnsChange, error) {
+	if args == nil || len(args.Groups) == 0 || len(args.Groups) > 4 || !server.SidecarMailDnsLinked() {
+		return nil, ErrMailDnsRefused
+	}
+	domain, err := NormalizeNetworkDomain(args.Domain)
+	if err != nil {
+		return nil, ErrMailDnsRefused
+	}
+	groups := slices.Clone(args.Groups)
+	slices.Sort(groups)
+	if len(slices.Compact(slices.Clone(groups))) != len(groups) || slices.Contains(groups, "managed") && slices.Contains(groups, "dmarc") {
+		return nil, ErrMailDnsRefused
+	}
+	for _, group := range groups {
+		if !slices.Contains([]string{"delegate", "mx", "dmarc", "managed"}, group) {
+			return nil, ErrMailDnsRefused
+		}
+	}
+	ctx := clientSession.Ctx
+	networkId := clientSession.ByJwt.NetworkId
+	root = dnsLabelRoot(root)
+	authorized := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		current := getNetworkDomainWithQuery(ctx, tx, networkId, domain, false)
+		authorized = current != nil && current.VerifyTime != nil && mailDnsAuthorizesChange(ctx, tx, clientSession)
+	})
+	if !authorized {
+		return nil, ErrMailDnsRefused
+	}
+	answer := &MailDnsChange{Domain: domain, Records: []*MailRecord{}}
+	var provider *MailDnsProvider
+	if self != nil && self.Discover != nil && self.SigningKey != nil {
+		if discovered, err := self.Discover(ctx, "_domainconnect."+domain); err == nil {
+			provider = discovered
+		}
+	}
+	strict := slices.Contains(GetSmtpStrictCustomDomains(ctx, networkId, DefaultSmtpCustomDomainSettings()), domain)
+	if strict && slices.Contains(groups, "mx") {
+		return nil, ErrMailDnsRefused
+	}
+	now := server.NowUtc()
+	err = dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			if !mailDnsAuthorizesChange(ctx, tx, clientSession) {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			custom := mailDnsCustomInTx(ctx, tx, networkId, root, domain)
+			if custom == nil {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			if provider != nil && slices.Contains(groups, "dmarc") && (custom.management != "off" || custom.dmarc == nil ||
+				custom.dmarc.State != "missing" || custom.dmarc.Have != "" || now.Sub(custom.dmarc.lastCheck) > DefaultMailDnsSettings().StaleAfter) {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			if slices.Contains(groups, "managed") && custom.management != "managed" {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			if slices.Contains(groups, "mx") && (custom.mx == nil || now.Sub(custom.mx.lastCheck) > DefaultMailDnsSettings().StaleAfter || !slices.Contains([]string{"ok", "missing"}, custom.mx.State)) {
+				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			}
+			answer.Records = nil
+			rows := mailDnsRows(ctx, tx, networkId)
+			for _, row := range rows {
+				if row.domain != domain || row.kind != "custom" || row.departTime != nil || row.Want == "" || !slices.Contains(groups, row.applyGroup()) {
+					continue
+				}
+				if row.Type == "NS" && provider != nil && !provider.SupportsNs {
+					continue
+				}
+				answer.Records = append(answer.Records, &row.MailRecord)
+			}
+			if provider == nil {
+				return
+			}
+			if slices.Contains(groups, "delegate") {
+				mode := "ns"
+				if !provider.SupportsNs {
+					mode = "cname"
+					domains := []sidecar.DnsCustomDomain{{Domain: domain}}
+					for _, selector := range getNetworkDnsDkimSelectorsInTx(ctx, tx, root, networkId, domains) {
+						answer.Records = append(answer.Records, &MailRecord{
+							Owner: dns.Fqdn(sidecar.SmtpDkimKeyName(selector.customSelector, domain)), Type: "CNAME",
+							Want: dns.Fqdn(sidecar.SmtpDkimKeyName(selector.selector, custom.apex)), State: "propagating", Reason: "waiting_for_dns",
+						})
+					}
+				}
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_domain SET mail_delegation=$3,mail_delegation_time=NULL
+					WHERE network_id=$1 AND domain=$2
+				`, networkId, domain, mode))
+			}
+			apply, err := self.signedUrl(provider, custom, groups)
+			if err != nil {
+				panic(dnsWriteRefusal{err: err})
+			}
+			answer.ApplyUrl = apply
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_domain SET dns_provider_id = $3 WHERE network_id = $1 AND domain = $2
+			`, networkId, domain, provider.Id))
+			custom.poll(ctx, tx, now)
+			mailDnsEvent(ctx, tx, networkId, "connect."+strings.Join(groups, "."), clientSession)
+		}, server.TxReadCommitted)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+// A managed CNAME is authoritative only at its own DNS host. A different
+// CNAME or an independent TXT starts a one-day cache drain. An empty owner
+// keeps the last policy available for a 90-day recovery.
+func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed *mailDnsCheck, now time.Time) error {
+	if self.management == "off" {
+		if observed.Type == "TXT" && observed.Have != "" {
+			current, err := parseMailDmarcPolicy(observed.Have)
+			floor, floorErr := parseMailDmarcPolicy(self.floor)
+			if err == nil && floorErr == nil {
+				current.raiseFloor(floor)
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_domain SET dmarc_floor = $3 WHERE network_id = $1 AND domain = $2
+				`, self.networkId, self.domain, current.String()))
+			}
+		}
+		return nil
+	}
+	if self.since == nil {
+		return ErrMailDnsPending
+	}
+	if self.management == "leaving" {
+		if self.hold != "cache" {
+			if observed.Type == "TXT" && observed.Have == self.step && observed.State == "ok" {
+				self.beginDrain(ctx, tx, now)
+			}
+			return nil
+		}
+		if now.Before(self.since.Add(24 * time.Hour)) {
+			return nil
+		}
+		return self.endManagement(ctx, tx)
+	}
+	if observed.Type != "CNAME" {
+		return nil
+	}
+	if observed.State != "ok" || observed.Have != self.managedOwner() {
+		if !observed.persistent(DefaultMailDnsSettings()) || observed.State != "wrong" && observed.State != "missing" {
+			return nil
+		}
+		if observed.Have != "" {
+			self.beginDrain(ctx, tx, now)
+			mailDnsEvent(ctx, tx, self.networkId, "cname.changed", nil)
+			return nil
+		}
+		if observed.firstFail != nil && !now.Before(observed.firstFail.AddDate(0, 0, 90)) {
+			return self.endManagement(ctx, tx)
+		}
+		if self.hold != "removed" {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_domain SET dmarc_hold = 'removed' WHERE network_id = $1 AND domain = $2
+			`, self.networkId, self.domain))
+			mailDnsEvent(ctx, tx, self.networkId, "cname.removed", nil)
+		}
+		return nil
+	}
+	if now.Before(self.since.AddDate(0, 0, 30)) && self.hold != "removed" {
+		return nil
+	}
+	window := mailDmarcWindowInTx(ctx, tx, self.networkId, self.domain, now)
+	next, hold, err := window.next(self.step, *self.since, now)
+	if err != nil {
+		return err
+	}
+	if next == self.step {
+		if hold != self.hold {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_domain SET dmarc_hold = NULLIF($3,'') WHERE network_id = $1 AND domain = $2
+			`, self.networkId, self.domain, hold))
+			if hold != "" {
+				mailDnsEvent(ctx, tx, self.networkId, "hold", nil)
+			} else {
+				mailDnsEvent(ctx, tx, self.networkId, "resume", nil)
+			}
+		}
+		return nil
+	}
+	step, served, err := managedMailDmarcPolicy(next, self.floor, self.policy.rua())
+	if err != nil {
+		return err
+	}
+	if err = self.writePolicy(ctx, tx, served); err != nil {
+		return err
+	}
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_domain SET dmarc_floor = $3, dmarc_step = $3, dmarc_since = $4, dmarc_hold = NULL
+		WHERE network_id = $1 AND domain = $2
+	`, self.networkId, self.domain, step, now))
+	mailDnsEvent(ctx, tx, self.networkId, "step", nil)
+	return nil
+}
+
+func (self *mailDnsCustom) beginDrain(ctx context.Context, tx server.PgTx, now time.Time) {
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_domain SET dmarc_management = 'leaving', dmarc_hold = 'cache', dmarc_since = $3
+		WHERE network_id = $1 AND domain = $2
+	`, self.networkId, self.domain, now))
+}
+
+func (self *mailDnsCustom) endManagement(ctx context.Context, tx server.PgTx) error {
+	if err := self.writePolicy(ctx, tx, ""); err != nil {
+		return err
+	}
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_domain SET dmarc_management = 'off', dmarc_hold = NULL, dmarc_since = NULL
+		WHERE network_id = $1 AND domain = $2
+	`, self.networkId, self.domain))
+	mailDnsEvent(ctx, tx, self.networkId, "stop", nil)
+	return nil
+}
+
+func settleMailDmarc(ctx context.Context, networkId server.Id, root string, row *mailDnsCheck, now time.Time) error {
+	return dnsCatchRefusal(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			custom := mailDnsCustomInTx(ctx, tx, networkId, root, row.domain)
+			if custom == nil {
+				return
+			}
+			if err := custom.settle(ctx, tx, row, now); err != nil {
+				panic(dnsWriteRefusal{err: err})
+			}
+		}, server.TxReadCommitted)
+	})
+}
+
+// The domain row can be gone for 90 days before the last managed target
+// expires. Only the network's own token owner can be removed, through the
+// normal journal, and a reverified domain is rechecked under the zone lock.
+func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, limit int) error {
+	type departed struct {
+		networkId server.Id
+		domain    string
+	}
+	var page []departed
+	cutoff := now.AddDate(0, 0, -90)
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(ctx, `
+			SELECT DISTINCT c.network_id, c.domain FROM mail_dns_check c
+			WHERE c.depart_time <= $1 AND `+smtpRetentionNotHeld("c")+`
+			ORDER BY c.network_id, c.domain LIMIT $3
+		`, cutoff, now, limit)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var entry departed
+				server.Raise(result.Scan(&entry.networkId, &entry.domain))
+				page = append(page, entry)
+			}
+		})
+	})
+	return dnsCatchRefusal(func() {
+		for _, entry := range page {
+			server.Tx(ctx, func(tx server.PgTx) {
+				lockNetworkDomainInTx(ctx, tx, entry.domain)
+				if row := getNetworkDomainWithQuery(ctx, tx, entry.networkId, entry.domain, true); row != nil && row.VerifyTime != nil {
+					server.RaisePgResult(tx.Exec(ctx, `
+						UPDATE mail_dns_check SET depart_time=NULL WHERE network_id=$1 AND domain=$2
+					`, entry.networkId, entry.domain))
+					return
+				}
+				label := getNetworkLabelInTx(ctx, tx, entry.networkId, root)
+				if label == "" {
+					return
+				}
+				lockDnsZoneInTx(ctx, tx, root, entry.networkId)
+				for _, row := range mailDnsRows(ctx, tx, entry.networkId) {
+					if row.domain != entry.domain || row.departTime == nil || row.departTime.After(cutoff) ||
+						row.Owner != "_dmarc."+dns.Fqdn(entry.domain) || row.Type != "CNAME" {
+						continue
+					}
+					token, ok := strings.CutSuffix(row.Want, "._dmarc."+label+"."+root)
+					if !ok || len(token) != 26 || strings.Contains(token, ".") {
+						continue
+					}
+					key := dnsservice.DnsRecordKey{Owner: row.Want, Type: dns.TypeTXT}
+					if _, err := reconcileDnsSystemRowsInTx(ctx, tx, root, entry.networkId, []dnsservice.DnsRecordKey{key}, nil); err != nil {
+						panic(dnsWriteRefusal{err: err})
+					}
+				}
+				tag := server.RaisePgResult(tx.Exec(ctx, `
+					DELETE FROM mail_dns_check WHERE network_id=$1 AND domain=$2 AND depart_time <= $3
+				`, entry.networkId, entry.domain, cutoff))
+				countRetentionDeletedRows(RetentionTableMailDnsCheck, tag.RowsAffected())
+			}, server.TxReadCommitted)
+		}
+	})
+}

@@ -1,0 +1,260 @@
+package model
+
+import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/urnetwork/server"
+)
+
+// MAILDNS-6, 7 and 18. Neither a single recursive failure nor cache
+// convergence starts a prompt. Transport failures have their own window.
+func TestMailDnsPersistence(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	row := &mailDnsCheck{domain: "shop.example", kind: "custom"}
+	row.grace(settings, now, MailDnsObservation{ReplacedTtl: 30 * time.Minute, SoaTtl: time.Hour, SoaMinimum: 2 * time.Hour})
+	good := MailDnsObservation{State: "ok", Have: "10 mx.example."}
+	bad := MailDnsObservation{State: "missing", Reason: "no_record"}
+	evidence := MailDnsEvidence{Authorities: []MailDnsObservation{good, bad}, Validators: [2]MailDnsObservation{good, bad}}
+	row.observe(settings, now, row.finding(now, evidence))
+	if row.State != "propagating" || row.failCount != 0 || !row.nextCheck(settings).Equal(now.Add(time.Hour)) {
+		t.Fatalf("grace %+v", row)
+	}
+	now = now.Add(time.Hour)
+	evidence.Authorities = []MailDnsObservation{good, good}
+	if result := row.finding(now, evidence); result.State != "ok" {
+		t.Fatalf("one resolver failed %+v", result)
+	}
+	evidence.Authorities = []MailDnsObservation{bad, bad}
+	row.observe(settings, now, row.finding(now, evidence))
+	row.observe(settings, now.Add(59*time.Minute), bad)
+	if row.prompt(settings, true) != "hidden" {
+		t.Fatal("prompt before an hour")
+	}
+	row.observe(settings, now.Add(time.Hour), bad)
+	if row.prompt(settings, true) != "fix" || row.prompt(settings, false) != "ask_admin" {
+		t.Fatal("permission or persistence")
+	}
+	row.observe(settings, now.Add(time.Hour+time.Minute), good)
+	if row.prompt(settings, true) != "hidden" || row.firstFail != nil || row.lastPass == nil {
+		t.Fatal("one pass must clear")
+	}
+	now = now.Add(2 * time.Hour)
+	unreachable := MailDnsObservation{State: "unreachable"}
+	row.observe(settings, now, unreachable)
+	row.observe(settings, now.Add(5*time.Hour), unreachable)
+	if row.prompt(settings, true) != "hidden" {
+		t.Fatal("early timeout prompt")
+	}
+	row.observe(settings, now.Add(6*time.Hour), unreachable)
+	if row.prompt(settings, true) != "fix" {
+		t.Fatal("transport failed for six hours")
+	}
+	row.kind = "label"
+	row.observe(settings, now.Add(7*time.Hour), MailDnsObservation{State: "bogus"})
+	if row.prompt(settings, true) != "ours" {
+		t.Fatal("hosted DNSSEC must page the operator")
+	}
+	row.grace(settings, now, MailDnsObservation{ReplacedTtl: 365 * 24 * time.Hour})
+	if !row.graceUntil.Equal(now.Add(24 * time.Hour)) {
+		t.Fatal("grace cap")
+	}
+}
+
+func TestMailDnsRepairBreaker(t *testing.T) {
+	for _, test := range []struct {
+		affected int
+		networks int
+		block    bool
+	}{{50, 51, false}, {51, 51, true}, {51, 10000, false}, {100, 10000, false}, {101, 10000, true}} {
+		if got := mailDnsRepairBlocked(DefaultMailDnsSettings(), test.affected, test.networks); got != test.block {
+			t.Errorf("breaker %+v returned %t", test, got)
+		}
+	}
+}
+
+// MAILDNS-19 to 22. Floor inheritance, report destinations, message and
+// reporter thresholds and the fractional cutoff are independent.
+func TestMailDnsManagedSteps(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	take := "v=DMARC1; p=none; sp=reject; pct=30; rua=mailto:a@shop.example; ruf=mailto:b@shop.example; fo=1"
+	step, served, err := managedMailDmarcPolicy(take, "", "mailto:token@rpt.example")
+	if err != nil || strings.Contains(step, "token@") || !strings.Contains(served, "rua=mailto:a@shop.example,mailto:token@rpt.example") ||
+		!strings.Contains(step, "ruf=mailto:b@shop.example") || !strings.Contains(step, "t=y") || !strings.Contains(step, "adkim=s") || strings.Contains(step, "pct=") {
+		t.Fatalf("take %q %q %v", step, served, err)
+	}
+	window := mailDmarcWindow{days: 14, reporters: 2, messages: 2000, failingCount: 10, failingPrefix: "203.0.113.0/24"}
+	month := now.AddDate(0, 0, -30)
+	if got, hold, err := window.next(step, month, now); err != nil || got != step || !strings.Contains(hold, "203.0.113.0/24") {
+		t.Fatalf("hold %q %q %v", got, hold, err)
+	}
+	window.messages++
+	if got, _, err := window.next(step, month.Add(time.Minute), now); err != nil || got != step {
+		t.Fatal("early step")
+	}
+	for _, expected := range []string{"none", "quarantine", "reject", "reject"} {
+		got, hold, err := window.next(step, month, now)
+		if err != nil || hold != "" || !strings.Contains(got, "; p="+expected) || !strings.Contains(got, "sp=reject") || strings.Contains(got, "t=y") {
+			t.Fatalf("step %s %q %v", got, hold, err)
+		}
+		step = got
+	}
+	for _, sparse := range []mailDmarcWindow{{days: 13, reporters: 2, messages: 100}, {days: 14, reporters: 1, messages: 100}, {days: 14, reporters: 2, messages: 99}} {
+		if got, hold, _ := sparse.next(step, month, now); step != got || hold != "waiting_for_reports" {
+			t.Fatalf("sparse sample %+v", sparse)
+		}
+	}
+	stronger, _, err := managedMailDmarcPolicy("v=DMARC1; p=none; np=none", "v=DMARC1; p=quarantine; sp=reject", "mailto:t@rpt.example")
+	if err != nil || !strings.Contains(stronger, "p=quarantine") || !strings.Contains(stronger, "np=reject") {
+		t.Fatalf("floor %q %v", stronger, err)
+	}
+	for _, value := range []string{"v=DMARC1; p=none; p=reject", "v=DMARC1; p=reject\nother", "v=DMARC1; pct=80", "v=DMARC1; p=x"} {
+		if _, _, err := managedMailDmarcPolicy(value, "", "mailto:t@rpt.example"); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}
+
+// MAILDNS-12. Verify the actual bytes the fake browser gives the host.
+// Redirects convey no authority and no application secret is in the URL.
+func TestMailDnsSignedTemplate(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &MailDnsConnectHost{SigningKey: key}
+	provider := &MailDnsProvider{Id: "zone.example", ApplyBase: "https://consent.zone.example"}
+	custom := &mailDnsCustom{domain: "shop.example", token: "synthetic", root: "zone.example.", apex: "label.zone.example.", policy: &DnsZoneMailPolicy{ReportToken: "reports"}}
+	apply, err := host.signedUrl(provider, custom, []string{"delegate", "managed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(apply)
+	if err != nil || u.Host != "consent.zone.example" || !strings.HasSuffix(u.Path, "/providers/bringyour.com/services/mail/apply") {
+		t.Fatalf("apply %q %v", apply, err)
+	}
+	query := u.Query()
+	sig, err := base64.StdEncoding.DecodeString(query.Get("sig"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.Del("sig")
+	hash := sha256.Sum256([]byte(query.Encode()))
+	if err = rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, hash[:], sig); err != nil || query.Get("net") != "label" || query.Get("domain") != "shop.example" ||
+		query.Get("acme") != "synthetic" || query.Get("tok") != "reports" || strings.Contains(strings.ToLower(apply), "spf=") {
+		t.Fatalf("signed template %v %v", query, err)
+	}
+	query.Set("domain", "other.example")
+	hash = sha256.Sum256([]byte(query.Encode()))
+	if rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, hash[:], sig) == nil {
+		t.Fatal("tampered domain accepted")
+	}
+	provider.ApplyBase = "http://insecure.example"
+	if _, err := host.signedUrl(provider, custom, nil); err == nil {
+		t.Fatal("insecure template")
+	}
+}
+
+func TestMailDnsPrivateAnswers(t *testing.T) {
+	reader := &mailDnsReader{authorities: []string{"ns1", "ns2"}, validators: [2]string{"inside", "outside"}}
+	var calls []string
+	reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
+		calls = append(calls, endpoint+"/"+transport)
+		reply := new(dns.Msg)
+		reply.SetReply(query)
+		reply.Authoritative = !query.RecursionDesired
+		if endpoint == "ns1" && transport == "udp" {
+			reply.Truncated = true
+		} else {
+			reply.Answer = []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 3600}, Txt: []string{"v=spf1 -all"}}}
+		}
+		return reply, nil
+	}
+	q := MailDnsQuestion{Owner: "private.label.zone.example.", Domain: "label.zone.example", Kind: "label", Type: "TXT", Want: "v=spf1 -all", Private: true}
+	evidence := reader.ReadMailRecord(context.Background(), q)
+	if !slices.Equal(calls, []string{"ns1/udp", "ns1/tcp", "ns2/udp", "inside/udp", "outside/udp"}) || evidence.Authorities[0].State != "ok" {
+		t.Fatalf("private reads %v %+v", calls, evidence)
+	}
+	q.Kind = "custom"
+	reader.ReadMailRecord(context.Background(), q)
+	if len(calls) != 5 {
+		t.Fatal("private name reached another authority")
+	}
+}
+
+func TestMailDnsCustomSelectorFallback(t *testing.T) {
+	for _, tc := range []struct {
+		mode      string
+		legacy    bool
+		wantOwner string
+		wantType  string
+	}{
+		{"", false, "ur._domainkey.shop.example.", "NS"},
+		{"", true, "_domainkey.shop.example.", "NS"},
+		{"cname", false, "key.ur._domainkey.shop.example.", "CNAME"},
+		{"cname", true, "key._domainkey.shop.example.", "CNAME"},
+	} {
+		zone := &mailDnsSnapshot{
+			root: "zone.example.", apex: "net.zone.example.",
+			selectors: map[string][]string{"shop.example": {"key"}, "other.example": {"other"}},
+		}
+		if tc.legacy {
+			zone.delegations = []string{"_domainkey.shop.example."}
+		}
+		zone.addCustomDomain("shop.example", "token", "off", "", tc.mode, nil)
+		count := 0
+		for _, target := range zone.targets {
+			if strings.Contains(target.Owner, "_domainkey.") {
+				count++
+				if target.Owner != tc.wantOwner || target.Type != tc.wantType || target.Type == "CNAME" && target.Want != "key._domainkey.net.zone.example." {
+					t.Fatalf("selector scope %+v for %+v", target, tc)
+				}
+			}
+			row := mailDnsCheck{domain: target.Domain, MailRecord: MailRecord{Owner: target.Owner, Type: target.Type}}
+			if target.Owner == "shop.example." && target.Type == "TXT" && row.applyGroup() != "" {
+				t.Fatal("customer SPF in consent")
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%d selector changes", count)
+		}
+	}
+}
+
+func TestMailDnsRepairWarnsOncePerNetwork(t *testing.T) {
+	pass := MailDnsPass{}
+	first, other := server.NewId(), server.NewId()
+	if pass.failedRepair(first) || !pass.failedRepair(first) || pass.failedRepair(first) || pass.failedRepair(other) || !pass.failedRepair(other) {
+		t.Fatalf("repair warnings %+v", pass)
+	}
+}
+
+func TestMailDnsCustomChangeUsesReplacedTtl(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	settings := DefaultMailDnsSettings()
+	check := &mailDnsCheck{kind: "custom"}
+	stale := MailDnsObservation{State: "wrong", Have: "old", ReplacedTtl: time.Hour}
+	current := MailDnsObservation{State: "ok", Have: "new", ReplacedTtl: time.Minute}
+	evidence := MailDnsEvidence{Authorities: []MailDnsObservation{stale, stale}, Validators: [2]MailDnsObservation{stale, stale}}
+	check.cacheGrace(settings, now, evidence)
+	check.observe(settings, now, check.finding(now, evidence))
+	now = now.Add(time.Hour)
+	evidence.Authorities = []MailDnsObservation{current, current}
+	check.cacheGrace(settings, now, evidence)
+	check.observe(settings, now, check.finding(now, evidence))
+	if !check.nextCheck(settings).Equal(now.Add(time.Hour)) || check.State != "propagating" || check.failCount != 0 {
+		t.Fatalf("new authoritative answer %+v", check)
+	}
+}

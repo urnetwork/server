@@ -1,0 +1,245 @@
+package model
+
+import (
+	"context"
+	"hash/fnv"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Public DNS facts only. The session's network selects the rows.
+type MailRecords struct {
+	Domains []*MailDomain `json:"domains"`
+	Fixes   []string      `json:"fixes"`
+}
+
+type MailDomain struct {
+	Domain  string        `json:"domain"`
+	Kind    string        `json:"kind"`
+	Prompt  string        `json:"prompt"`
+	Device  string        `json:"device"`
+	Checked int64         `json:"checked"`
+	Records []*MailRecord `json:"records"`
+}
+
+type MailRecord struct {
+	Owner   string `json:"owner"`
+	Type    string `json:"type"`
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	Want    string `json:"want"`
+	Have    string `json:"have"`
+	FixedBy string `json:"fixed_by,omitempty"`
+	Fixed   int64  `json:"fixed,omitempty"`
+}
+
+type MailDnsSettings struct {
+	BatchSize     int
+	CheckTimeout  time.Duration
+	StaleAfter    time.Duration
+	NowInterval   time.Duration
+	PollInterval  time.Duration
+	PollDuration  time.Duration
+	GraceLimit    time.Duration
+	FirstRetry    time.Duration
+	SecondRetry   time.Duration
+	Daily         time.Duration
+	RepairMinimum int
+}
+
+func DefaultMailDnsSettings() *MailDnsSettings {
+	return &MailDnsSettings{
+		BatchSize: 64, CheckTimeout: 10 * time.Second, StaleAfter: 10 * time.Minute,
+		NowInterval: time.Minute, PollInterval: 30 * time.Second, PollDuration: 10 * time.Minute,
+		GraceLimit: 24 * time.Hour, FirstRetry: time.Hour, SecondRetry: 6 * time.Hour,
+		Daily: 24 * time.Hour, RepairMinimum: 50,
+	}
+}
+
+// The authority and the two reserved validators are independent observations.
+// No public recursive service participates, even for a receive-only burner.
+type MailDnsQuestion struct {
+	MxHosts []string
+	Domain  string
+	Owner   string
+	Type    string
+	Want    string
+	Kind    string
+	Private bool
+}
+
+type MailDnsObservation struct {
+	Have        string
+	State       string
+	Reason      string
+	ReplacedTtl time.Duration
+	SoaMinimum  time.Duration
+	SoaTtl      time.Duration
+}
+
+type MailDnsEvidence struct {
+	Authorities []MailDnsObservation
+	Validators  [2]MailDnsObservation
+}
+
+type MailDnsReader interface {
+	ReadMailRecord(ctx context.Context, question MailDnsQuestion) MailDnsEvidence
+}
+
+type mailDnsCheck struct {
+	MailRecord
+	domain       string
+	kind         string
+	firstFail    *time.Time
+	lastCheck    time.Time
+	lastPass     *time.Time
+	failCount    int
+	fixedTime    *time.Time
+	graceUntil   *time.Time
+	cacheSeconds int
+	departTime   *time.Time
+	repairKind   string
+	repairPass   *time.Time
+}
+
+func (self *mailDnsCheck) grace(settings *MailDnsSettings, written time.Time, previous MailDnsObservation) {
+	window := max(previous.ReplacedTtl, min(previous.SoaMinimum, previous.SoaTtl))
+	until := written.Add(min(window, settings.GraceLimit))
+	if self.graceUntil == nil || self.graceUntil.Before(until) {
+		self.graceUntil = &until
+	}
+}
+
+// A change at a customer host first becomes visible to us through the
+// authorities. The old answer and the old negative cache bound the wait.
+func (self *mailDnsCheck) cacheGrace(settings *MailDnsSettings, now time.Time, evidence MailDnsEvidence) {
+	if self.kind != "custom" || len(evidence.Authorities) == 0 {
+		return
+	}
+	first := evidence.Authorities[0]
+	var cache time.Duration
+	for _, answer := range evidence.Authorities {
+		if answer.State == "unreachable" || answer.State == "bogus" || answer.Have != first.Have {
+			return
+		}
+		cache = max(cache, answer.ReplacedTtl, min(answer.SoaTtl, answer.SoaMinimum))
+	}
+	if !self.lastCheck.IsZero() && self.Have != first.Have && self.cacheSeconds > 0 {
+		self.grace(settings, now, MailDnsObservation{ReplacedTtl: time.Duration(self.cacheSeconds) * time.Second})
+	}
+	self.cacheSeconds = int(min(cache, settings.GraceLimit) / time.Second)
+}
+
+func (self *mailDnsCheck) pending(now time.Time) bool {
+	return self.graceUntil != nil && now.Before(*self.graceUntil)
+}
+
+func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
+	if self.firstFail == nil || self.failCount < 2 {
+		return false
+	}
+	minimum := settings.FirstRetry
+	if self.State == "unreachable" {
+		minimum = settings.SecondRetry
+	}
+	return self.lastCheck.Sub(*self.firstFail) >= minimum
+}
+
+func (self *mailDnsCheck) key() bool {
+	return self.Type == "TLSA" || self.Type == "TXT" && strings.Contains(self.Owner, "._domainkey.")
+}
+
+func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
+	if self.State == "bogus" && self.kind != "custom" {
+		return "ours"
+	}
+	if self.State == "propagating" && self.FixedBy != "" {
+		return "checking"
+	}
+	if !self.persistent(settings) {
+		return "hidden"
+	}
+	if self.kind != "custom" && !self.key() {
+		return "ours"
+	}
+	if !admin {
+		return "ask_admin"
+	}
+	return "fix"
+}
+
+func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, finding MailDnsObservation) {
+	previous := self.State
+	self.State, self.Reason, self.Have = finding.State, finding.Reason, finding.Have
+	self.lastCheck = now
+	switch self.State {
+	case "ok", "by_design", "note":
+		self.lastPass = &now
+		self.firstFail, self.failCount = nil, 0
+	case "propagating":
+		self.firstFail, self.failCount = nil, 0
+	default:
+		if self.firstFail == nil || (previous == "unreachable") != (self.State == "unreachable") {
+			self.firstFail, self.failCount = &now, 0
+		}
+		self.failCount++
+	}
+}
+
+func (self *mailDnsCheck) nextCheck(settings *MailDnsSettings) time.Time {
+	if self.pending(self.lastCheck) {
+		return *self.graceUntil
+	}
+	delay := settings.Daily
+	if self.failCount == 1 {
+		delay = settings.FirstRetry
+	} else if self.failCount == 2 {
+		delay = settings.SecondRetry
+	}
+	hash := fnv.New32a()
+	hash.Write([]byte(self.domain))
+	jitter := time.Duration(hash.Sum32()%1000) * (delay / 20000)
+	return self.lastCheck.Add(delay + jitter)
+}
+
+// A single validator never establishes a fault. A signed denial is a
+// finding, a transport error is not a denial. Hosted bogus chains page at once.
+func (self *mailDnsCheck) finding(now time.Time, evidence MailDnsEvidence) MailDnsObservation {
+	if len(evidence.Authorities) == 0 {
+		return MailDnsObservation{State: "unreachable", Reason: "no_authority"}
+	}
+	result := evidence.Authorities[0]
+	disagree := false
+	for _, answer := range evidence.Authorities {
+		if answer.State == "bogus" && self.kind != "custom" {
+			return answer
+		}
+		if answer.State != result.State || answer.Have != result.Have {
+			disagree = true
+			if result.State == "ok" || answer.State == "unreachable" {
+				result = answer
+			}
+		}
+	}
+	first, second := evidence.Validators[0], evidence.Validators[1]
+	if result.State == "ok" && first.State != "" && first.State != "ok" && first.State == second.State {
+		result = first
+	}
+	if self.pending(now) && (disagree || result.State != "ok" || first.State != "ok" || second.State != "ok") {
+		if result.State != "bogus" || self.kind == "custom" {
+			result.State, result.Reason = "propagating", "waiting_for_dns"
+		}
+	}
+	return result
+}
+
+func mailDnsCanonicalValues(values []string) string {
+	ordered := slices.Clone(values)
+	slices.Sort(ordered)
+	return strings.Join(slices.Compact(ordered), "\n")
+}
+
+func mailDnsRepairBlocked(settings *MailDnsSettings, count int, networks int) bool {
+	return count > max(settings.RepairMinimum, networks/100)
+}

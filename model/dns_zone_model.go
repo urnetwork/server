@@ -228,6 +228,29 @@ func getDnsZoneMailPolicyVerifiedInTx(ctx context.Context, tx server.PgTx, root 
 	policy := &DnsZoneMailPolicy{}
 	if verified {
 		policy.MtaSts = sidecar.DefaultMtaStsSettings()
+		if server.SidecarMailDnsLinked() {
+			var changed *time.Time
+			result, err := tx.Query(ctx, `
+				SELECT mail_policy_change FROM network_dns_zone WHERE root=$1 AND network_id=$2 AND mail
+			`, root, networkId)
+			enabled := false
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					enabled = true
+					server.Raise(result.Scan(&changed))
+				}
+			})
+			if enabled {
+				if changed == nil {
+					now := server.NowUtc()
+					changed = &now
+					server.RaisePgResult(tx.Exec(ctx, `
+						UPDATE network_dns_zone SET mail_policy_change=$3 WHERE root=$1 AND network_id=$2
+					`, root, networkId, now))
+				}
+				policy.MtaStsId = changed.UTC().Format("20060102150405")
+			}
+		}
 	}
 	if records := dnsZoneSettings().RootRecords[root]; records != nil && records.ReportMx != "" {
 		policy.ReportHost = strings.TrimSuffix(dns.CanonicalName(records.ReportMx), ".")

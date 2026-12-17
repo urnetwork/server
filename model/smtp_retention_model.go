@@ -128,6 +128,16 @@ var removeExpiredSmtpDmarcDaysSql = `
 	)
 `
 
+// Only masked managed sources have the shorter retention. The global
+// aggregate row remains available for report deduplication.
+var removeExpiredDmarcSourcesSql = `
+	DELETE FROM smtp_dmarc_source WHERE ctid IN (
+		SELECT source.ctid FROM smtp_dmarc_source source
+		WHERE source.day < $1 AND ` + smtpRetentionNotHeld("source") + `
+		ORDER BY source.day LIMIT $3 FOR UPDATE SKIP LOCKED
+	)
+`
+
 // smtp_halt's rows past 13 months from their start.
 var removeExpiredSmtpHaltsSql = `
 	DELETE FROM smtp_halt
@@ -205,6 +215,7 @@ func RemoveExpiredSmtpRows(ctx context.Context, now time.Time, settings *SmtpRet
 	}
 	sweeps := []sweep{
 		{table: RetentionTableSmtpComplaint, sql: removeExpiredSmtpComplaintsSql, cutoff: smtpRetentionTimeCutoff(now, settings), linked: server.SidecarMg5Linked},
+		{table: RetentionTableSmtpDmarcSource, sql: removeExpiredDmarcSourcesSql, cutoff: smtpUtcDay(now).AddDate(0, 0, -60), linked: server.SidecarMailDnsLinked},
 		{table: RetentionTableSmtpDmarcDaily, sql: removeExpiredSmtpDmarcDaysSql, cutoff: smtpRetentionDayCutoff(now, settings), linked: server.SidecarMg5Linked},
 		{table: RetentionTableSmtpHalt, sql: removeExpiredSmtpHaltsSql, cutoff: smtpRetentionTimeCutoff(now, settings), linked: server.SidecarMg9Linked},
 	}
