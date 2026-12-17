@@ -379,9 +379,11 @@ func TestT3HttpPlansReachTheApi(t *testing.T) {
 	})
 }
 
-// What T3 cannot do is refused, not faked: a Delay at the schedule's Add; a sidecar, whose clients would
-// run on the fake contract issuer and ControlId sink until server's api carries its enrollment; and a
-// link's conditions, which server's exchange takes none of.
+// What T3 cannot do is refused, not faked: a Delay at the schedule's Add; an instance's sidecars
+// (sidecartest's TestInstance, several networks on one instance as ur daemon hosts them), which the sidecar
+// tier does not carry, so they still enroll through the FakeApi and run their clients on the fake contract
+// issuer and ControlId sink; and a link's conditions, which server's exchange takes none of. A Net's own
+// sidecars run on its sidecar tier instead (sidecar_tier_test.go).
 func TestT3RefusesWhatItsStoresCannotDo(t *testing.T) {
 	testEnv().Run(t, func(tb testing.TB) {
 		func() {
@@ -391,21 +393,27 @@ func TestT3RefusesWhatItsStoresCannotDo(t *testing.T) {
 				t.Errorf("a Delay was armed on T3: %v", err)
 			}
 		}()
-		withSidecar := func(net *sidecartest.Net) *fault.Schedule {
+		withInstance := func(net *sidecartest.Net) *fault.Schedule {
 			return &fault.Schedule{
-				Id:    "sidecar",
+				Id:    "instance",
 				Tiers: []fault.Tier{fault.TierT2, fault.TierT3},
 				Steps: []*fault.Step{
 					{Actor: "daemonM", Action: func(ctx context.Context, net *sidecartest.Net) error {
-						_, err := net.AddSidecar("m", nil)
+						instance, err := net.StartInstance("m", nil)
+						if err != nil {
+							return err
+						}
+						// the Net does not close an instance
+						defer instance.Close()
+						_, err = instance.AddSidecarIn(net.DefaultNetworkId(), nil)
 						return err
 					}},
 				},
 			}
 		}
-		result := runOn(t, withSidecar, NetSettings(t, nil))
+		result := runOn(t, withInstance, NetSettings(t, nil))
 		if result.Err == nil || !strings.Contains(result.Err.Error(), refusePlatformFakes) {
-			t.Errorf("a row with a sidecar ran on T3: %s", result)
+			t.Errorf("a row with an instance's sidecar ran on T3: %s", result)
 		}
 		withPartition := func(net *sidecartest.Net) *fault.Schedule {
 			return &fault.Schedule{

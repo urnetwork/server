@@ -156,6 +156,11 @@ type HostDeps struct {
 	// Whether the clusters are ready, beside the engine's own probe of the first. nil: the engine's probe alone,
 	// as for a store that keeps no sentinel. RunHost gives HostClusters.Ready.
 	ClustersReady func() bool
+	// What the versionless purge runs on (purge_wiring.go). nil: the context NewHost takes, as RunHost leaves it. A
+	// test's evs world gives one marking the purge as its instance's own work, apart from the instance's answers
+	// (sidecartest/fault's EvsTierDeps.PurgeContext, QD-1889); it ends no later than NewHost's, since Close ends the
+	// purge either way.
+	PurgeContext context.Context
 
 	// RunHost's alone, each nil taking the block's own:
 	//
@@ -346,7 +351,11 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		return fail(err)
 	}
 	self.engine = engine
-	self.startPurger(ctx, host, purgerSettings, holds, purgeSink)
+	purgeCtx := ctx
+	if deps.PurgeContext != nil {
+		purgeCtx = deps.PurgeContext
+	}
+	self.startPurger(purgeCtx, host, purgerSettings, holds, purgeSink)
 	if 0 < len(self.missing) {
 		glog.Errorf("[evs]not ready without %s\n", strings.Join(self.missing, "; "))
 	}

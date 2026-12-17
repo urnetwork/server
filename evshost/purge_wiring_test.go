@@ -5,13 +5,17 @@ package evshost
 // through NewHost's engine and each commit the engine finds certain reaches the host's Purger. The Net's clock moves
 // only when a test moves it, so the readers' 60 s allowance is the test's to pass, and the purge's DELETEs go unpaced.
 // A test waits for the purge through Host.Drain, the block's own drain, which has the purge delete what has fallen
-// due and the usage producer send what it freed, never on the purge's timer.
+// due and the usage producer send what it freed, never on the purge's timer. The block runs its purge on the context
+// the world gives it for that (fault.EvsTierDeps.PurgeContext, as sidecart3's T3 tier hands it on), so FI-2 reads its
+// DELETEs as the instance's own work and not as an answer's (QD-1889); a twin on the instance's own context shows
+// the T3 failure that answer fixed.
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +52,13 @@ type purgeWiringWorld struct {
 
 func newPurgeWiringWorld(t testing.TB, purgeMode string) *purgeWiringWorld {
 	t.Helper()
+	return newPurgeWiringWorldOn(t, purgeMode, true)
+}
+
+// newPurgeWiringWorld's world, with the block's purge on the context the world gives it for that when markPurge
+// says, as sidecart3's tier runs it, and on the instance's own otherwise, as the tier ran it before QD-1889.
+func newPurgeWiringWorldOn(t testing.TB, purgeMode string, markPurge bool) *purgeWiringWorld {
+	t.Helper()
 	net := sidecartest.NewNet(t.Context(), nil)
 	t.Cleanup(net.Close)
 	fault.SetEvsTier(net, &fault.EvsTier{
@@ -59,14 +70,18 @@ func newPurgeWiringWorld(t testing.TB, purgeMode string) *purgeWiringWorld {
 			hostSettings.Evs = &blockSettings
 			hostSettings.Hdd = deps.Hdd
 			hostSettings.Purger = purgeWiringPurgerSettings()
+			hostDeps := &HostDeps{
+				AuthState:   deps.AuthState,
+				GateViews:   deps.GateViews,
+				ReceiptKeys: deps.ReceiptKeys,
+			}
+			if markPurge {
+				hostDeps.PurgeContext = deps.PurgeContext
+			}
 			var evsHost *Host
 			var err error
 			Testing_WithBlockConfig(fmt.Sprintf("instance_format: %d\n", evsSettings.InstanceFormat), func() {
-				evsHost, err = NewHost(ctx, host, hostSettings, &HostDeps{
-					AuthState:   deps.AuthState,
-					GateViews:   deps.GateViews,
-					ReceiptKeys: deps.ReceiptKeys,
-				})
+				evsHost, err = NewHost(ctx, host, hostSettings, hostDeps)
 			})
 			if err != nil {
 				return nil, err
@@ -87,14 +102,21 @@ func newPurgeWiringWorld(t testing.TB, purgeMode string) *purgeWiringWorld {
 // Runs the world's Setup and then steps, failing the test with the run's trace when one fails.
 func (self *purgeWiringWorld) run(id string, steps ...*fault.Step) {
 	self.t.Helper()
+	if result := self.runChecked(id, nil, steps...); result.Err != nil {
+		self.t.Fatalf("%s", result)
+	}
+}
+
+// Runs the world's Setup and then steps, checks read after every step, and returns how the run ended.
+func (self *purgeWiringWorld) runChecked(id string, checks []fault.Invariant, steps ...*fault.Step) *fault.Result {
+	self.t.Helper()
 	schedule := &fault.Schedule{
 		Id:    id,
 		Steps: append([]*fault.Step{{Actor: "admin", Action: self.world.Setup}}, steps...),
+		Check: checks,
 		Tiers: []fault.Tier{fault.TierT2},
 	}
-	if result := fault.Run(self.t.Context(), schedule, self.net); result.Err != nil {
-		self.t.Fatalf("%s", result)
-	}
+	return fault.Run(self.t.Context(), schedule, self.net)
 }
 
 // A step: admin writes the ordinal-th content of p.bin, 20 KiB, so a versionless version's is a kind-5 segment
@@ -286,6 +308,73 @@ func TestPurgeWiringDeletesTheReplacedContentAfterTheAllowance(t *testing.T) {
 			return nil
 		}),
 	)
+}
+
+// p.bin replaced, the readers' allowance passed, and the block drained: by the last step the purge has deleted the
+// replaced version's segment.
+func (self *purgeWiringWorld) purgeSteps() []*fault.Step {
+	return []*fault.Step{
+		self.write(1, sidecar.EvsVersioningOff),
+		self.write(2, ""),
+		{Advance: evsservice.DefaultPurgerSettings().Allowance},
+		self.check(func(ctx context.Context) error {
+			evsHost, purger, err := self.host()
+			if err != nil {
+				return err
+			}
+			evsHost.Drain()
+			if stats := purger.Stats(); stats.DeletedCount == 0 {
+				return fmt.Errorf("the purge deleted nothing: %+v", stats)
+			}
+			return nil
+		}),
+	}
+}
+
+// Every DELETE of a segment the Net's store history holds.
+func purgeWiringSegmentDeletes(net *sidecartest.Net) []*sidecartest.BlobHistoryEntry {
+	deletes := []*sidecartest.BlobHistoryEntry{}
+	for _, entry := range net.BlobHistory() {
+		if entry.Op == sidecartest.BlobHistoryDelete && strings.HasPrefix(entry.Key, "seg/") {
+			deletes = append(deletes, entry)
+		}
+	}
+	return deletes
+}
+
+// The block's purge, on the context the world gives it, deletes the replaced version's segment as evs1's own work:
+// the store history names the DELETE evs1/purge, and FI-2 and the world's outcomes read every step clean (QD-1889).
+func TestPurgeWiringPurgesAsTheInstancesWork(t *testing.T) {
+	world := newPurgeWiringWorld(t, "on")
+	result := world.runChecked("purge wiring: the instance's work", []fault.Invariant{fault.FI(2), world.world.Outcomes()}, world.purgeSteps()...)
+	if result.Err != nil {
+		t.Fatalf("%s", result)
+	}
+	deletes := purgeWiringSegmentDeletes(world.net)
+	if len(deletes) == 0 {
+		t.Fatal("the store history holds no DELETE of a segment")
+	}
+	for _, entry := range deletes {
+		if entry.Actor != "evs1" || entry.Work != fault.EvsInstanceWorkPurge || entry.Who() != "evs1/purge" {
+			t.Fatalf("the purge's DELETE was made as %q: %s", entry.Who(), entry)
+		}
+	}
+}
+
+// The twin on the instance's own context, as server's T3 tier ran the purge before QD-1889: FI-2 reads the purge's
+// DELETE as an answer of evs1's, the failure FS-69's T3 run met in the seeds where the purge deleted before a check.
+func TestPurgeWiringUnmarkedPurgeReadsAsAnAnswer(t *testing.T) {
+	world := newPurgeWiringWorldOn(t, "on", false)
+	result := world.runChecked("purge wiring: unmarked", []fault.Invariant{fault.FI(2)}, world.purgeSteps()...)
+	if result.Err == nil {
+		t.Fatal("FI-2 read the unmarked purge's DELETE clean")
+	}
+	for _, violation := range result.Violations {
+		if violation.Invariant == "FI-2" && strings.Contains(violation.Err.Error(), "evs instance evs1, which answered operations, deleted seg/") {
+			return
+		}
+	}
+	t.Fatalf("FI-2's answer clause did not name the purge's DELETE: %s", result)
 }
 
 // With format2.purge at observe, the purge deletes nothing once the allowance has passed: it counts the candidate's

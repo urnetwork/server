@@ -3,7 +3,8 @@ package sidecart3
 // A T3 world of networks (the end-to-end tests' clients; §22.4's T3, §3.7's F1): many full sidecars in each of several
 // networks, each a T3Sidecar enrolled through T3Api from an auth key its network's owner made, Online on server's
 // exchange, and the services a test serves reached at their origins (T3Api.ServeService), so a test drives what
-// production gives a device end to end. A T3 Net's AddSidecar still refuses: its helpers stand on T2's fake api.
+// production gives a device end to end. A world may also stand on a T3 Net its maker closes (NewT3WorldOn): the
+// sidecar tier's world under a T3 Net's own AddSidecar (sidecar_tier.go).
 //
 //	stores    one T3 Net (NewNet): its buckets on the local stack's MinIO, server's Redis, its capture and its fakes;
 //	          the world's hosts run on a copy of its ServiceHost on real time (Host), since server's api, exchange and
@@ -377,7 +378,25 @@ type T3World struct {
 
 // A world on the private stores and the local stack's MinIO, inside a TestEnv that applies the migrations: see the
 // file's header. Closed at t's end, or by Close. settings nil takes the defaults.
-func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, returnErr error) {
+func NewT3World(t testing.TB, settings *T3WorldSettings) (*T3World, error) {
+	return newT3World(t, settings, nil)
+}
+
+// A world on net, a T3 Net its maker closes (NetSettings; the fault runner's, sidecar_tier.go): NewT3World with the
+// Net's stores, capture, fakes and clock in place of a Net of the world's own, settings.Net unread. Its sidecars
+// connect on the Net's own platform, server's exchange its clients run on (NetSettings.Platform), so the world's
+// devices and the Net's clients reach each other; a Net with no such platform gives the world an exchange of its own.
+// The world's Close leaves the Net and its platform open, and its maker closes the world before the Net (TEST-M1-08).
+// Closed at t's end too, or by Close. settings nil takes the defaults.
+func NewT3WorldOn(t testing.TB, net *sidecartest.Net, settings *T3WorldSettings) (*T3World, error) {
+	if net == nil {
+		return nil, errors.New("a world on an existing Net needs the Net")
+	}
+	return newT3World(t, settings, net)
+}
+
+// NewT3World on net, or on a Net of the world's own when net is nil, which the world's Close closes.
+func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (world *T3World, returnErr error) {
 	if settings == nil {
 		settings = DefaultT3WorldSettings()
 	}
@@ -422,12 +441,16 @@ func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, return
 		}
 	})
 
-	netSettings := settings.Net
-	if netSettings == nil {
-		netSettings = DefaultSettings()
+	if net != nil {
+		self.net = net
+	} else {
+		netSettings := settings.Net
+		if netSettings == nil {
+			netSettings = DefaultSettings()
+		}
+		self.net = sidecartest.NewNet(ctx, NetSettings(t, netSettings))
+		self.closes = append(self.closes, self.net.Close)
 	}
-	self.net = sidecartest.NewNet(ctx, NetSettings(t, netSettings))
-	self.closes = append(self.closes, self.net.Close)
 	serviceTokens, pops, err := installT3WorldOauth(sidecarSettings.authOrigin())
 	if err != nil {
 		return nil, err
@@ -480,7 +503,7 @@ func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, return
 	self.apiRun = apiRun
 	self.closes = append(self.closes, self.stopApi)
 
-	exchange, err := NewT3SidecarExchange(ctx, t, settings.Exchange)
+	exchange, err := self.netExchange(ctx, t, net != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +511,21 @@ func NewT3World(t testing.TB, settings *T3WorldSettings) (world *T3World, return
 	self.closes = append(self.closes, exchange.Close)
 	self.gkm = sidecartest.NewFakeGkm(host.Clock, host.Blobs, nil)
 	return self, nil
+}
+
+// The exchange the world's sidecars connect on: on a Net its maker gave (onNet), the Net's own platform when it is
+// server's exchange, which the Net closes; otherwise one of the world's own on settings.Exchange, which Close closes.
+func (self *T3World) netExchange(ctx context.Context, t testing.TB, onNet bool) (*T3SidecarExchange, error) {
+	if onNet {
+		platform, err := self.net.Platform()
+		if err != nil {
+			return nil, err
+		}
+		if exchange, ok := platform.(*exchangePlatform); ok {
+			return &T3SidecarExchange{platform: exchange, shared: true}, nil
+		}
+	}
+	return NewT3SidecarExchange(ctx, t, self.settings.Exchange)
 }
 
 // What api's process installs over its gate cache beside the sequencer and the exchange's scopes
@@ -805,14 +843,28 @@ func (self *T3World) gateNetworksWithLock() {
 // Net's quota, with no sidecar yet. Refused, with nothing made, until a _test.go file installs the owner's signer
 // (Testing_SetT3WorldOwnerSigner).
 func (self *T3World) AddNetwork(ctx context.Context, name string) (*T3Network, error) {
+	return self.AddNetworkWithId(ctx, server.NewId(), name)
+}
+
+// AddNetwork under networkId, a network a schedule named before the world made it (a sidecar tier's, sidecar_tier.go).
+// An id the world already holds is refused, with nothing made.
+func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, name string) (*T3Network, error) {
 	sign := t3WorldOwnerSigner.Load()
 	if sign == nil {
 		return nil, errors.New("no signer of the owner's credential: a _test.go file installs one with Testing_SetT3WorldOwnerSigner")
 	}
+	if networkId == (server.Id{}) {
+		return nil, errors.New("a network needs an id")
+	}
+	for _, network := range self.Networks() {
+		if network.NetworkId == networkId {
+			return nil, fmt.Errorf("the world holds network %s already", networkId)
+		}
+	}
 	network := &T3Network{
 		world:        self,
 		Name:         name,
-		NetworkId:    server.NewId(),
+		NetworkId:    networkId,
 		OwnerUserId:  server.NewId(),
 		configRepoId: sidecar.NewEvsRepoId(),
 	}
@@ -921,11 +973,23 @@ func (self *T3Network) authKey(ctx context.Context) (string, error) {
 }
 
 // A one-use auth key made through POST /network/auth-keys with root, a person's network credential, carrying tags (tag
-// ids, 32 lowercase hex each; none for an untagged key).
+// ids, 32 lowercase hex each; none for an untagged key), living AuthKeyDuration.
 func (self *T3Network) authKeyAs(ctx context.Context, root string, tags []string) (string, error) {
+	return self.authKeyWith(ctx, root, tags, self.world.settings.AuthKeyDuration, 1)
+}
+
+// The owner's auth key through POST /network/auth-keys, as `ur network auth-key` makes one, living lifetime, in whole
+// seconds, and enrolling at most uses devices: what a sidecar tier mints for its Net's schedule (sidecar_tier.go).
+// api refuses a lifetime or a count outside its bounds (§7.8).
+func (self *T3Network) OwnerAuthKey(ctx context.Context, lifetime time.Duration, uses int) (string, error) {
+	return self.authKeyWith(ctx, self.root, nil, lifetime, uses)
+}
+
+// authKeyAs living lifetime and enrolling at most uses devices.
+func (self *T3Network) authKeyWith(ctx context.Context, root string, tags []string, lifetime time.Duration, uses int) (string, error) {
 	status, answer, err := self.world.api.Call(ctx, http.MethodPost, "/network/auth-keys", root, &model.CreateAuthKeyArgs{
-		DurationSeconds: int64(self.world.settings.AuthKeyDuration / time.Second),
-		MaxUses:         1,
+		DurationSeconds: int64(lifetime / time.Second),
+		MaxUses:         uses,
 		Tags:            tags,
 	})
 	if err != nil {
