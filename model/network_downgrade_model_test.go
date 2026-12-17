@@ -221,6 +221,9 @@ func TestApplyNetworkDowngradesTeamLapse(t *testing.T) {
 		systemLines := world.systemLines(ctx)
 		copyLines := world.copyLines(ctx)
 		customHostMap := world.customHostMap(t, ctx)
+		// All five user RRsets and three custom hosts count against dns_entries.
+		entries := DnsEntryCount(ctx, world.networkId)
+		connect.AssertEqual(t, entries, int64(8))
 
 		// at once, with no clock: storage, and nothing else
 		result := testDowngradePass(t, ctx, lapse.Add(time.Hour))
@@ -259,7 +262,7 @@ func TestApplyNetworkDowngradesTeamLapse(t *testing.T) {
 			t.Fatalf("withheld %v served %v", withheld, served)
 		}
 		// nothing deleted, and growth still counted
-		connect.AssertEqual(t, DnsEntryCount(ctx, world.networkId), int64(5))
+		connect.AssertEqual(t, DnsEntryCount(ctx, world.networkId), entries)
 		// no inbound address broken: mail's records, the TLSA and the strict-mode MX host as they were
 		connect.AssertEqual(t, world.systemLines(ctx), systemLines)
 		// each withheld host's only record takes its copy with it (QD-1190)

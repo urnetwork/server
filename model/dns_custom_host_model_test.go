@@ -175,13 +175,20 @@ func TestDnsCustomHostPersonalLimitsAndReplay(t *testing.T) {
 				t.Fatalf("pending host after add: %+v, %v", answer, err)
 			}
 		}
-		for _, key := range []string{DnsEntriesLimitKey, sidecar.AclTlsEndpointsLimitKey} {
+		// The test plan can buy more DNS entries. Its endpoint limit has no upgrade.
+		for _, want := range []struct {
+			status  int
+			refusal sidecar.QuotaRefusal
+		}{
+			{http.StatusPaymentRequired, sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}},
+			{http.StatusTooManyRequests, sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, Used: 1}},
+		} {
 			_, err := world.add(ctx, second)
 			e := testDnsApiError(t, err)
-			if e.Status != http.StatusPaymentRequired || e.Refusal == nil || e.Refusal.LimitKey != key || e.Refusal.Used != 1 || e.Refusal.Limit != 1 || world.row(ctx, second.Host) != nil {
-				t.Fatalf("expected a %s refusal, got %+v", key, e)
+			if e.Status != want.status || e.Refusal == nil || *e.Refusal != want.refusal || world.row(ctx, second.Host) != nil {
+				t.Fatalf("want %d %+v, got %d %+v", want.status, want.refusal, e.Status, e.Refusal)
 			}
-			world.limits.set(key, 2)
+			world.limits.set(want.refusal.LimitKey, 2)
 		}
 		if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
 			t.Fatalf("second host with room in both limits: %v", err)
