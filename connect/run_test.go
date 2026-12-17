@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	connectlib "github.com/urnetwork/connect"
 	"github.com/urnetwork/quic-go"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/router"
@@ -339,7 +340,7 @@ func TestRunRefusesTheStartOfABlockWhoseDnsedgeCannotStart(t *testing.T) {
 		},
 		func(_ context.Context, handlerSettings *ConnectHandlerSettings) (*connectDnsEdge, error) {
 			asked++
-			if handlerSettings == nil || !slices.Equal(handlerSettings.ListenDnsTlds, DefaultConnectHandlerSettings().ListenDnsTlds) || handlerSettings.DnsOtherHandler != nil {
+			if handlerSettings == nil || !slices.Equal(h3DnsListenerTlds(handlerSettings), h3DnsListenerTlds(DefaultConnectHandlerSettings())) || handlerSettings.DnsOtherHandler != nil {
 				t.Errorf("dnsedge was asked with %+v", handlerSettings)
 			}
 			return nil, refused
@@ -382,8 +383,9 @@ func TestRunBuildsNoDnsedgeWithTheSwitchOff(t *testing.T) {
 	if settings.ConnectHandlerSettings.DnsOtherHandler != nil || DefaultConnectHandlerSettings().DnsOtherHandler != nil {
 		t.Error("a dns handler with the switch off")
 	}
-	if !slices.Equal(settings.ConnectHandlerSettings.ListenDnsTlds, []string{"ur.xyz."}) {
-		t.Errorf("WhoDis's tlds %v", settings.ConnectHandlerSettings.ListenDnsTlds)
+	// main's listener tlds (connectlib.DefaultDnsListenerTlds): the legacy tld and whodis's
+	if tlds := h3DnsListenerTlds(&settings.ConnectHandlerSettings); !slices.Equal(tlds, []string{connectlib.LegacyDnsTld, connectlib.WhodisDnsTld}) {
+		t.Errorf("WhoDis's tlds %v", tlds)
 	}
 }
 

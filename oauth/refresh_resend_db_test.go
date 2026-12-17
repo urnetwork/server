@@ -8,9 +8,6 @@ package oauth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,30 +20,13 @@ import (
 )
 
 // The oauth issuer and signer key of vault auth.yml, which the test vault does
-// not hold: a synthetic issuer and a P-256 key of the test's own, for the
-// tests that mint tokens. Restored when the test ends.
+// not hold: a synthetic issuer and an mcp pair of the test's own (every set's
+// keys are pairs, keys.go), for the tests that mint tokens. Restored when the
+// test ends.
 func installTestOauthSigner(t testing.TB) {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kid, err := SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := &oauthConfig{
-		Issuer:                "https://oauth.example",
-		AuthorizationEndpoint: "https://oauth.example/authorize",
-		SignerKeys:            []*signerKeyConfig{{Kid: kid, Alg: signerAlgEs256}},
-	}
-	keys := []*SignerKey{{Kid: kid, Alg: signerAlgEs256, PrivateKey: privateKey}}
-	previousConfig, previousSignerKeys := Config, signerKeys
-	Config = func() *oauthConfig { return config }
-	signerKeys = func() []*SignerKey { return keys }
-	t.Cleanup(func() {
-		Config, signerKeys = previousConfig, previousSignerKeys
-	})
+	t.Cleanup(Testing_SetIssuer("https://oauth.example"))
+	t.Cleanup(Testing_SetSignerKeys(Testing_NewSignerKeyPair(SignerKeySetMcp)))
 }
 
 // A client approved for offline access, and the refresh token its code was

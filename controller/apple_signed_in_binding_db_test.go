@@ -415,10 +415,10 @@ func TestAppleSignedInBindingOfDeletedAccountMovesOnRestoreDb(t *testing.T) {
 		)
 		connect.AssertEqual(t, signedInBindingTestReport(t, first, deletedSession), VerifyPurchaseStatusCredited)
 
-		outcome, _ := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
+		removal := model.RemoveNetworkWithStoreSnapshot(ctx, deletedNetworkId, nil, &model.RemoveNetworkStoreSnapshot{
 			AppleTransactionIds: []string{firstTransactionId},
 		})
-		connect.AssertEqual(t, outcome, model.RemoveNetworkRemoved)
+		connect.AssertEqual(t, removal.Outcome, model.RemoveNetworkRemoved)
 		connect.AssertEqual(t, model.IsNetworkDeleted(ctx, deletedNetworkId), true)
 
 		clientSession, networkId := verifyTestSession(ctx, t, "signedinrestore")

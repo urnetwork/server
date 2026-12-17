@@ -74,11 +74,12 @@ func byJwtAge(byJwt *ByJwt, now time.Time) AuthTokenAge {
 	if byJwt.ExpiresAt == nil {
 		return AuthTokenAgeNoExpiry
 	}
+	settings := DefaultByJwtSettings()
 	expireTime := byJwt.ExpiresAt.Time
-	if now.After(expireTime.Add(clockLeeway)) {
+	if now.After(expireTime.Add(settings.ClockLeeway)) {
 		return AuthTokenAgeExpired
 	}
-	issueTime := expireTime.Add(-expiryDuration)
+	issueTime := expireTime.Add(-settings.Expiry)
 	if byJwt.IssuedAt != nil {
 		issueTime = byJwt.IssuedAt.Time
 	}

@@ -10,9 +10,6 @@ package oauth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -123,25 +120,16 @@ func testCodeReplayFor(ctx context.Context, form url.Values, remoteAddr string) 
 	})
 }
 
-// A signer whose key is not the P-256 key ES256 signs with, so every token
-// fails to sign. Restored when the test ends.
+// A signer whose pair holds neither key, so every token fails to sign
+// (signingMethodPair.Sign refuses it). Installed past Testing_SetSignerKeys,
+// which refuses such a key. Restored when the test ends.
 func installTestUnusableOauthSigner(t testing.TB) {
 	t.Helper()
-	privateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config := &oauthConfig{
-		Issuer:                "https://oauth.example",
-		AuthorizationEndpoint: "https://oauth.example/authorize",
-		SignerKeys:            []*signerKeyConfig{{Kid: "unusable", Alg: signerAlgEs256}},
-	}
-	keys := []*SignerKey{{Kid: "unusable", Alg: signerAlgEs256, PrivateKey: privateKey}}
-	previousConfig, previousSignerKeys := Config, signerKeys
-	Config = func() *oauthConfig { return config }
-	signerKeys = func() []*SignerKey { return keys }
+	t.Cleanup(Testing_SetIssuer("https://oauth.example"))
+	keys := []*SignerKey{{Kid: "unusable", Alg: SignerAlgPair, Set: SignerKeySetMcp}}
+	previous := signerKeysOverride.Swap(&keys)
 	t.Cleanup(func() {
-		Config, signerKeys = previousConfig, previousSignerKeys
+		signerKeysOverride.Store(previous)
 	})
 }
 

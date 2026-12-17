@@ -178,7 +178,7 @@ func RegenerateSeedphrase(ctx context.Context, userId server.Id, limit int, wind
 		if !found {
 			return
 		}
-		if limit <= countRecentAccountActionAttempts(ctx, tx, userId, AccountActionRegenerateSeedphrase, window) {
+		if limit <= countAccountActionAttemptsSince(ctx, tx, userId, AccountActionRegenerateSeedphrase, server.NowUtc().Add(-window)) {
 			limited = true
 			return
 		}

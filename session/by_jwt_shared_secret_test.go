@@ -62,9 +62,9 @@ func byJwtTestSecretSource(secret []byte, signFrom time.Time) byJwtSecretKeySour
 // secrets hold at each read, and counts its reads in vault.readCount.
 func newByJwtTestSecretKeyring(vault *byJwtTestVault, clock *byJwtTestClock, keyPaths *[]string, secrets *[]byJwtSecretKeySource) *byJwtKeyring {
 	return newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
+		keyPaths: func() ([]byJwtKeyPath, error) {
 			vault.readCount += 1
-			return *keyPaths, nil
+			return byJwtTestSingleKeyPaths(*keyPaths), nil
 		},
 		secretKeys: func() ([]byJwtSecretKeySource, error) {
 			return *secrets, nil
@@ -889,8 +889,8 @@ func TestByJwtAge(t *testing.T) {
 		want      AuthTokenAge
 	}{
 		{"no expiration", date(now.Add(-time.Hour)), nil, AuthTokenAgeNoExpiry},
-		{"within the leeway", date(now.Add(-30 * 24 * time.Hour)), date(now.Add(-clockLeeway)), AuthTokenAgePastHalf},
-		{"past the leeway", date(now.Add(-30 * 24 * time.Hour)), date(now.Add(-clockLeeway - time.Second)), AuthTokenAgeExpired},
+		{"within the leeway", date(now.Add(-30 * 24 * time.Hour)), date(now.Add(-DefaultByJwtSettings().ClockLeeway)), AuthTokenAgePastHalf},
+		{"past the leeway", date(now.Add(-30 * 24 * time.Hour)), date(now.Add(-DefaultByJwtSettings().ClockLeeway - time.Second)), AuthTokenAgeExpired},
 		{"a second before half", date(now.Add(-15*24*time.Hour + time.Second)), date(now.Add(15*24*time.Hour + time.Second)), AuthTokenAgeFresh},
 		{"at half", date(now.Add(-15 * 24 * time.Hour)), date(now.Add(15 * 24 * time.Hour)), AuthTokenAgePastHalf},
 		{"a 7 day token past half", date(now.Add(-4 * 24 * time.Hour)), date(now.Add(3 * 24 * time.Hour)), AuthTokenAgePastHalf},

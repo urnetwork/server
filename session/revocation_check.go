@@ -18,7 +18,7 @@
 //   - every check that needs no Redis: the signature and claims, the session
 //     horizon, and this process's remembered refusals;
 //   - a credential that a check of this process was answered a refusal for
-//     within RevocationRefusalMemoryTtl, ten minutes: the record's or the
+//     within RevocationRefusalMemorySettings.Ttl, ten minutes: the record's or the
 //     session marker's, or the SQL fallback's (revocation_refusal_memory.go).
 //     A credential that keeps retrying after its refusal is not accepted at
 //     the checks Redis leaves unanswered;
@@ -231,7 +231,7 @@ var checkSessionMarker = CheckSession
 // one (SessionMintRedisBudgetFor). unchecked is true, and err nil, when Redis
 // did not answer while the caller still waits: the marker is skipped and the
 // caller's other checks decide, unless a marker read of this process found
-// the session revoked within RevocationRefusalMemoryTtl, which refuses it
+// the session revoked within RevocationRefusalMemorySettings.Ttl, which refuses it
 // again (revocation_refusal_memory.go), or the session's marker reads have
 // gone unanswered for RevocationUncheckedCap, which answers 503
 // (revocation_unchecked_cap.go).

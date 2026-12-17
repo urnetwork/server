@@ -244,7 +244,7 @@ func TestMintProjectsNoClientWithoutAResolvedRoot(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			projectMintedRevocationRecordInTx(ctx, tx, credential)
 		})
-		if _, ok, err := Testing_RevocationRecordField(ctx, revocationRecordKey(network.networkId, claimed), revocationClientField(*credential.ClientId)); err != nil || ok {
+		if _, ok, err := Testing_RevocationRecordField(ctx, revocationRecordKey(DefaultRevocationRecordSettings(), network.networkId, claimed), revocationClientField(*credential.ClientId)); err != nil || ok {
 			t.Fatalf("a client under an unresolved root claim was projected (%t, %v)", ok, err)
 		}
 	})
@@ -262,8 +262,8 @@ func TestMintProjectionKeepsTombstones(t *testing.T) {
 		credential := network.client(ctx, nil, true)
 		sessionId := server.NewId()
 		credential.SessionId = &sessionId
-		key := revocationRecordKey(network.networkId, *credential.ClientId)
-		if err := writeRevocationTombstones(ctx, map[string][]string{key: {revocationClientField(*credential.ClientId), revocationSessionField(sessionId)}}); err != nil {
+		key := revocationRecordKey(DefaultRevocationRecordSettings(), network.networkId, *credential.ClientId)
+		if err := writeRevocationTombstones(ctx, DefaultRevocationRecordSettings(), map[string][]string{key: {revocationClientField(*credential.ClientId), revocationSessionField(sessionId)}}); err != nil {
 			t.Fatal(err)
 		}
 		server.Tx(ctx, func(tx server.PgTx) {

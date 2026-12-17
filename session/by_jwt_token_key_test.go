@@ -29,11 +29,20 @@ func byJwtTestTokenKeyFile(vaultRoot string) string {
 	return filepath.Join(vaultRoot, "all", "jwt", "2026.12.5", "by_jwt.key")
 }
 
+// paths as the keyring's single-key paths (byJwtKeyPath), none a pair.
+func byJwtTestSingleKeyPaths(paths []string) []byJwtKeyPath {
+	keyPaths := make([]byJwtKeyPath, 0, len(paths))
+	for _, path := range paths {
+		keyPaths = append(keyPaths, byJwtKeyPath{name: path})
+	}
+	return keyPaths
+}
+
 // A keyring over vault that reads the paths keyPaths holds at each read.
 func newByJwtTestKeyringWithPaths(vault *byJwtTestVault, clock *byJwtTestClock, keyPaths *[]string) *byJwtKeyring {
 	return newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
-			return *keyPaths, nil
+		keyPaths: func() ([]byJwtKeyPath, error) {
+			return byJwtTestSingleKeyPaths(*keyPaths), nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			return server.ResolveResourcePaths(vault.root, byJwtRotationEnv, keyPath)
@@ -277,8 +286,8 @@ func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	clock := newByJwtTestClock()
 	key := writeByJwtTestKey(t, vault, "1.0.0", clock.time.Add(-3*time.Hour))
 	keyring := newByJwtKeyring(&byJwtKeyringSettings{
-		keyPaths: func() ([]string, error) {
-			return []string{byJwtRotationKeyPath}, nil
+		keyPaths: func() ([]byJwtKeyPath, error) {
+			return []byJwtKeyPath{{name: byJwtRotationKeyPath}}, nil
 		},
 		resourcePaths: func(keyPath string) ([]string, error) {
 			return server.ResolveResourcePaths(vault.root, byJwtRotationEnv, keyPath)

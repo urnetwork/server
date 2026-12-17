@@ -224,7 +224,7 @@ func CountAccountActionAttempts(
 	}
 	count := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		// a utc cutoff from the caller, as in countRecentAccountActionAttempts,
+		// a utc cutoff from the caller, as in countAccountActionAttemptsSince,
 		// and the range of the (user_id, action, create_time) index, cut at
 		// maxCount
 		server.Raise(conn.QueryRow(

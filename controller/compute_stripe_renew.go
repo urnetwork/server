@@ -520,7 +520,7 @@ func (self *ComputeServerStripe) monthlySubscribed(ctx context.Context, raw json
 // The PaymentIntent that paid invoiceId: its paid payment's, "" where none is listed yet.
 func (self *ComputeServerStripe) invoiceIntent(ctx context.Context, client *stripe.Client, invoiceId string) (string, error) {
 	params := &stripe.InvoicePaymentListParams{Invoice: stripe.String(invoiceId)}
-	for payment, err := range client.V1InvoicePayments.List(ctx, params) {
+	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
 		if err != nil {
 			return "", fmt.Errorf("compute stripe: the payments of %s: %w", invoiceId, err)
 		}

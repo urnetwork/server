@@ -42,15 +42,25 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// How long a refusal a check answered is served to the checks Redis leaves
-// unanswered: revocationRecordTombstoneTtl, the lifetime of the record's own
-// tombstones, so the memory never refuses longer than the record would. Each
-// answered refusal of the same credential starts it again.
-const RevocationRefusalMemoryTtl = revocationRecordTombstoneTtl
+// The refusal memory's bounds (QD-702).
+type RevocationRefusalMemorySettings struct {
+	// How long a refusal a check answered is served to the checks Redis
+	// leaves unanswered: the lifetime of the record's own tombstones
+	// (RevocationRecordSettings.TombstoneTtl), so the memory never refuses
+	// longer than the record would. Each answered refusal of the same
+	// credential starts it again.
+	Ttl time.Duration
+	// the bound of each of the two generations, so at most twice this many
+	// refusals are held
+	GenerationCount int
+}
 
-// the bound of each of the two generations, so at most twice this many
-// refusals are held
-const revocationRefusalGenerationCount = 32 * 1024
+func DefaultRevocationRefusalMemorySettings() *RevocationRefusalMemorySettings {
+	return &RevocationRefusalMemorySettings{
+		Ttl:             DefaultRevocationRecordSettings().TombstoneTtl,
+		GenerationCount: 32 * 1024,
+	}
+}
 
 const (
 	revocationRefusalClientPresent uint8 = 1 << iota
@@ -203,7 +213,7 @@ func (self *revocationRefusalMemory) forget() {
 	self.previousRefusals = map[revocationRefusalKey]revocationRefusal{}
 }
 
-var revocationRefusals = newRevocationRefusalMemory(revocationRefusalGenerationCount, RevocationRefusalMemoryTtl)
+var revocationRefusals = newRevocationRefusalMemory(DefaultRevocationRefusalMemorySettings().GenerationCount, DefaultRevocationRefusalMemorySettings().Ttl)
 
 // The service label comes from the stats push grouping, as for
 // urnetwork_session_check_unavailable_total.

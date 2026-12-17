@@ -904,7 +904,7 @@ func TestSessionClassIsTheMintScriptsClass(t *testing.T) {
 		}
 		for _, kind := range kinds {
 			for _, claims := range []*ByJwt{sessionFixtureCredential(network, now), sessionClientFixtureCredential(network, now)} {
-				registered, err := registerNetworkSession(ctx, claims, kind, nil, false, now, sessionExemptNo)
+				registered, err := registerNetworkSession(ctx, claims, kind, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, claims.NetworkId))
 				if err != nil {
 					t.Fatal(kind, err)
 				}
@@ -935,7 +935,7 @@ func TestSessionCapCountsAnEnrollmentWhileItsClientLives(t *testing.T) {
 		actor := recoverySessionActor(t)
 		network := actor.ByJwt.NetworkId
 		enrollment := sessionClientFixtureCredential(network, now)
-		registered, err := registerNetworkSession(ctx, enrollment, MintKindAuthKeyClient, nil, false, now, sessionExemptNo)
+		registered, err := registerNetworkSession(ctx, enrollment, MintKindAuthKeyClient, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, enrollment.NetworkId))
 		if err != nil || registered.Class != ClientKindApiKey {
 			t.Fatal("the enrollment's mint", registered, err)
 		}
@@ -996,7 +996,7 @@ func TestSessionCapRecordsALifeExemptionUntilTheSessionsHorizon(t *testing.T) {
 		}
 		forLife := sessionExemptArg(ClientCapExemptForLife())
 		sidecar := sessionClientFixtureCredential(network, now)
-		if _, err := registerNetworkSession(ctx, sidecar, MintKindAuthKeyClient, nil, false, now, forLife); err != nil {
+		if _, err := registerNetworkSession(ctx, sidecar, MintKindAuthKeyClient, nil, false, now, forLife, networkSessionCapPolicy(ctx, nil, sidecar.NetworkId)); err != nil {
 			t.Fatal("a client exempt for its life was refused at the cap", err)
 		}
 		exemptEnd := func() int64 {
@@ -1015,7 +1015,7 @@ func TestSessionCapRecordsALifeExemptionUntilTheSessionsHorizon(t *testing.T) {
 		// the client's next mint of its own session records the new horizon
 		renewed := sidecar.Renew()
 		renewed.ExpiresAt = gojwt.NewNumericDate(sidecar.ExpiresAt.Time.Add(time.Hour))
-		registered, err := registerNetworkSession(ctx, renewed, MintKindLegacy, nil, false, now, forLife)
+		registered, err := registerNetworkSession(ctx, renewed, MintKindLegacy, nil, false, now, forLife, networkSessionCapPolicy(ctx, nil, renewed.NetworkId))
 		if err != nil || registered.Class != ClientKindApiKey {
 			t.Fatal("the renewal", registered, err)
 		}

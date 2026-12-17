@@ -1487,7 +1487,7 @@ func (self *Exchange) nominateLocalResident(
 				clientId,
 			)
 		}
-		return false, true
+		return false, true, false
 	}
 
 	if admissionCtx.Err() != nil {

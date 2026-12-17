@@ -7,7 +7,7 @@ package session
 // and a transport admitted before its session was revoked was held while its
 // own rechecks went unanswered, though another check had already found the
 // session revoked. An unanswered check now refuses a credential the process
-// was answered a refusal for within RevocationRefusalMemoryTtl.
+// was answered a refusal for within RevocationRefusalMemorySettings.Ttl.
 //
 // These tests need neither PostgreSQL nor Redis: the record and session marker
 // reads are stand-ins whose answer each test sets, and an unanswered read
@@ -243,7 +243,7 @@ func TestUnansweredSessionMarkerRefusesASessionItFoundRevoked(t *testing.T) {
 
 // Decision 3 still holds for what was never refused: a credential the process
 // was not answered a refusal for, another credential of a removed client's
-// network, and a refusal answered longer ago than RevocationRefusalMemoryTtl
+// network, and a refusal answered longer ago than RevocationRefusalMemorySettings.Ttl
 // are accepted unchecked.
 func TestUnansweredRecordStillAcceptsWhatWasNeverRefused(t *testing.T) {
 	defer Testing_SetRevocationRecordEnabled(true)()
@@ -266,26 +266,26 @@ func TestUnansweredRecordStillAcceptsWhatWasNeverRefused(t *testing.T) {
 	}
 }
 
-// A refusal is served for RevocationRefusalMemoryTtl after the check that
+// A refusal is served for RevocationRefusalMemorySettings.Ttl after the check that
 // answered it and no longer; serving it does not extend it, and only an
 // answered refusal starts it again. Only definitive refusals are remembered.
 func TestAnsweredRefusalIsServedNoLongerThanItsTtl(t *testing.T) {
-	memory := newRevocationRefusalMemory(4, RevocationRefusalMemoryTtl)
+	memory := newRevocationRefusalMemory(4, DefaultRevocationRefusalMemorySettings().Ttl)
 	key := newRevocationRefusalKey(testingTaggedClientCredential(), nil)
 	answered := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	memory.remember(key, ErrByJwtInactive, answered)
 
-	for _, at := range []time.Duration{0, RevocationRefusalMemoryTtl / 2, RevocationRefusalMemoryTtl - time.Nanosecond} {
+	for _, at := range []time.Duration{0, DefaultRevocationRefusalMemorySettings().Ttl / 2, DefaultRevocationRefusalMemorySettings().Ttl - time.Nanosecond} {
 		if err := memory.refusal(key, answered.Add(at)); !errors.Is(err, ErrByJwtInactive) {
 			t.Errorf("%s after the answer the refusal was %v", at, err)
 		}
 	}
-	if err := memory.refusal(key, answered.Add(RevocationRefusalMemoryTtl)); err != nil {
-		t.Errorf("the refusal was served %s after its answer: %v", RevocationRefusalMemoryTtl, err)
+	if err := memory.refusal(key, answered.Add(DefaultRevocationRefusalMemorySettings().Ttl)); err != nil {
+		t.Errorf("the refusal was served %s after its answer: %v", DefaultRevocationRefusalMemorySettings().Ttl, err)
 	}
 
 	memory.remember(key, ErrSessionRevoked, answered.Add(time.Hour))
-	if err := memory.refusal(key, answered.Add(time.Hour+RevocationRefusalMemoryTtl-time.Nanosecond)); !errors.Is(err, ErrSessionRevoked) {
+	if err := memory.refusal(key, answered.Add(time.Hour+DefaultRevocationRefusalMemorySettings().Ttl-time.Nanosecond)); !errors.Is(err, ErrSessionRevoked) {
 		t.Errorf("a refusal answered again was not served: %v", err)
 	}
 

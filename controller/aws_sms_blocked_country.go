@@ -157,7 +157,7 @@ func awsSmsBlockedCountryReason(err error) string {
 }
 
 // The default-level report of cap slots that could not be given back.
-var smsSendCapGiveBackFailures = newBoundedReport(accountMessageSendReportInterval)
+var smsSendCapGiveBackFailures = newBoundedReport(defaultAccountMessageSendSettings().failureReportInterval)
 
 // Answers a text AWS refused as sent to a blocked country that the list does
 // not name: its cap slot is given back, within the send timeout, since the
