@@ -106,6 +106,7 @@ func initTaskSchedule(ctx context.Context) {
 		controller.ScheduleOnboardingCampaignSweep(clientSession, tx, server.NowUtc())
 		// the re-engagement scan (02:30 UTC; inert until reengagement.yml enables it)
 		controller.ScheduleReengagementScan(clientSession, tx, controller.NextReengagementScanAt(server.NowUtc()))
+		controller.ScheduleEarlyAccessAdmit(clientSession, tx, server.NowUtc())
 		// the re-engagement results rollup (02:45 UTC, after the scan)
 		controller.ScheduleReengagementResultsRollup(clientSession, tx, controller.NextReengagementResultsRollupAt(server.NowUtc()))
 		// the service reminders (03:00 UTC; each kind off until reengagement.yml turns it on)
@@ -1201,6 +1202,7 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		),
 		// the re-engagement program: the daily scan that opens episodes, and
 		// one task per network, episode and step
+		task.NewTaskTargetWithPost(controller.EarlyAccessAdmit, controller.EarlyAccessAdmitPost),
 		task.NewTaskTargetWithPost(
 			controller.ReengagementScan,
 			controller.ReengagementScanPost,
