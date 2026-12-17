@@ -136,7 +136,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := strings.Index(string(catalog), "## 32. ")
+	start := strings.Index(string(catalog), "## 33. Compute ")
 	if start < 0 {
 		t.Fatal("SIGNALS.md has no §33")
 	}
