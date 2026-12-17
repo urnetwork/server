@@ -152,6 +152,10 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
+	// the enclave's life and 90 days (compute-4): the orchestrator's sweep (computeservice's SweepRemoved, not yet
+	// scheduled) deletes an incarnation 90 days after its removal, and its events with it. The deletion does not yet
+	// retire a deleted network's enclaves (ENC-M14-24), so until it does their rows wait for that removal
+	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build

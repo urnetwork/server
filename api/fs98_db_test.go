@@ -7,10 +7,10 @@ package api_test
 // devices methods do, server's check judges it at the tip, and the suite's reference, new devices, gates and writer
 // follower apply what server sequenced, compared after every entry.
 //
-// This is the log's half of T3, which needs no private store: the Sidecars enroll through sidecartest's fake api and
-// their clients ride its platform, since sidecart3 does not host server's enrollment yet (TEST-M1-08). The whole T3
-// run, on sidecart3's Nets over the local stack, is sidecart3's TestT3Rows and fs98_test.go, which fail on those
-// platform fakes until it does.
+// This is the log's half of T3, which needs no private store: these Nets name no sidecar tier, so the Sidecars enroll
+// through sidecartest's fake api and their clients ride its platform. The whole T3 run, on sidecart3's Nets over the
+// local stack, is sidecart3's TestT3Rows and fs98_test.go, whose Sidecars enroll through server's api and run on its
+// exchange by the Net's sidecar tier (sidecart3/sidecar_tier.go, TEST-M1-08).
 
 import (
 	"testing"
