@@ -485,8 +485,8 @@ func requireMountedPlayView(ctx context.Context, t testing.TB, handler http.Hand
 			t.Fatalf("decode %s: %v", path, err)
 		}
 	}
-	packValue := int64(playTierCredits) * computemodel.ComputeCreditNanoUsd
-	want := int64(wantCount) * packValue
+	periodValue := int64(playTierCredits) * computemodel.ComputeCreditNanoUsd
+	want := int64(wantCount) * periodValue
 	var balance computehandler.ComputeBalanceAnswer
 	get("/compute/balance", &balance)
 	if balance.Version != int64(wantCount) || balance.BalanceNanoUsd != want || balance.AvailableNanoUsd != want || balance.HeldNanoUsd != 0 {
@@ -502,8 +502,8 @@ func requireMountedPlayView(ctx context.Context, t testing.TB, handler http.Hand
 	lots := map[operator.Id]bool{}
 	for _, lot := range statement.Lots {
 		if lot == nil || lot.LotId == (operator.Id{}) || lots[lot.LotId] ||
-			lot.Kind != int16(computemodel.ComputeLotKindPurchase) || lot.Market != int16(computemodel.ComputeMarketGooglePlay) ||
-			lot.AmountNanoUsd != packValue || lot.RemainingNanoUsd != packValue {
+			lot.Kind != int16(computemodel.ComputeLotKindSubscription) || lot.Market != int16(computemodel.ComputeMarketGooglePlay) ||
+			lot.AmountNanoUsd != periodValue || lot.RemainingNanoUsd != periodValue {
 			t.Errorf("mounted statement has an unexpected Play lot: %+v", lot)
 			continue
 		}
