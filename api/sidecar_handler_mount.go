@@ -58,6 +58,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -85,6 +86,8 @@ const (
 type ComputeApiMountSettings struct {
 	// Only the signed-in setup page may open a metered subscription.
 	PaygoOrigin string
+	// Maximum age of the anonymous price list.
+	PriceMaxAge time.Duration
 	// The frame's settings, the body's bound among them.
 	Frame *handler.ComputeApiSettings
 	// When a caller asks again after a 503 for a network whose verified state is not loaded, or a credential whose
@@ -99,6 +102,7 @@ type ComputeApiMountSettings struct {
 func DefaultComputeApiMountSettings() *ComputeApiMountSettings {
 	return &ComputeApiMountSettings{
 		PaygoOrigin:           "https://ur.io",
+		PriceMaxAge:           5 * time.Minute,
 		Frame:                 handler.DefaultComputeApiSettings(),
 		UnavailableRetryAfter: 1 * time.Second,
 		UnlinkedRetryAfter:    60 * time.Second,
@@ -107,6 +111,9 @@ func DefaultComputeApiMountSettings() *ComputeApiMountSettings {
 
 // Whether this binary links MG-C1, the compute ledger's tables. Tests replace it.
 var computeApiLedgerLinked = server.SidecarMgC1Linked
+
+// The catalog-only branch never resolves a network.
+var computeApiPublicTiers = handler.ServeComputePublicTiers
 
 // The sidecar a client of networkId is the current client of (§5.15): its binding's, the binding its sidecar's newest
 // generation, the identity active and of networkId, so an older generation's token, or a client a share binds to
@@ -181,11 +188,15 @@ func computeApiRoutes() []*router.Route {
 	controller.InstallComputeStripe()
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeNotices()
+	installComputeTierPrices()
 	controller.InstallComputeRefunds()
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	return []*router.Route{
 		router.NewRoute("GET", "/compute/balance", mount.handler(http.MethodGet, "/compute/balance")),
 		router.NewRoute("POST", "/compute/checkout", mount.handler(http.MethodPost, "/compute/checkout")),
+		router.NewRoute("POST", "/compute/credits/crypto", mount.handler(http.MethodPost, "/compute/credits/crypto")),
+		router.NewRoute("GET", "/compute/tiers", mount.handler(http.MethodGet, "/compute/tiers")),
+		router.NewRoute("POST", "/compute/request", mount.handler(http.MethodPost, "/compute/request")),
 		router.NewRoute("GET", "/compute/paygo", mount.handler(http.MethodGet, "/compute/paygo")),
 		router.NewRoute("POST", "/compute/paygo", mount.handler(http.MethodPost, "/compute/paygo")),
 		router.NewRoute("GET", "/compute/charges", mount.handler(http.MethodGet, "/compute/charges")),
@@ -225,9 +236,38 @@ func computeApiWithLedger(next http.HandlerFunc) http.HandlerFunc {
 func (self *computeApiMount) handler(method string, path string) http.HandlerFunc {
 	route := self.route(method, path)
 	return func(w http.ResponseWriter, r *http.Request) {
+		if path == "/compute/tiers" && w.Header().Get("Cache-Control") == "" {
+			w.Header().Add("Vary", "Authorization")
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
 		if !computeApiLedgerLinked() {
 			self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnlinkedRetryAfter})
 			return
+		}
+		if path == "/compute/tiers" {
+			credential := false
+			for key, values := range r.Header {
+				if strings.EqualFold(key, "Authorization") {
+					if credential || len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+						self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusUnauthorized, code: computeApiRefusalUnauthenticated})
+						return
+					}
+					credential = true
+				}
+			}
+			if !credential {
+				body, err := io.ReadAll(io.LimitReader(r.Body, 1))
+				if r.URL.RawQuery != "" || err != nil || len(body) != 0 {
+					self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusBadRequest, code: handler.ComputeApiRefusalBadRequest})
+					return
+				}
+				answer := computeApiPublicTiers(r.Context())
+				if answer.Status == http.StatusOK {
+					w.Header().Set("Cache-Control", "public, max-age="+strconv.Itoa(int(self.settings.PriceMaxAge/time.Second)))
+				}
+				self.writeAnswer(w, answer)
+				return
+			}
 		}
 		clientSession, err := session.NewClientSessionFromRequest(r)
 		if err != nil {
@@ -247,6 +287,13 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		if refusal != nil {
 			self.writeRefusal(w, refusal)
 			return
+		}
+		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
+			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
+			caller.Team = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId).Team
+		}
+		if path == "/compute/credits/crypto" {
+			computeApiBindInvoice(clientSession, caller)
 		}
 		if path == "/compute/paygo" && method == http.MethodPost {
 			self.paygoWebCaller(clientSession, caller, r.Header)
@@ -359,7 +406,9 @@ func (self *computeApiMount) writeAnswer(w http.ResponseWriter, answer *handler.
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(answer.Status)
 	w.Write(answer.Body)
 }

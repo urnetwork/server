@@ -274,6 +274,16 @@ signed-in invoice, and the reverse.
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.
 
+### Device invoices for compute credits (`POST /compute/credits/crypto`)
+
+A signed member device with current billing rights can request an invoice for its own verified network
+(QD-1957). Send exactly `{"asset":"btc","quantity":2}` for $10 in Bitcoin, or another supported asset
+and 1 through 20 steps of $5. The route fixes the item to `compute_credits`. No payer, network, item,
+duplicate field or general payment instruction is accepted. The response contains the payment instructions
+and invoice id. The status token remains private. No wallet spends money when creating this invoice.
+The device still cannot use the general purchase route, and a broker purchase still requires its
+matching one-use approval.
+
 ### Compute credits over x402 (`POST /x402/purchase`, sku `compute_credits`)
 
 An agent can buy credits for its own network from its wallet in $5 steps (QD-1892, QD-1904, QD-1940).

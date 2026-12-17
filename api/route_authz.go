@@ -554,18 +554,21 @@ var routeAccessByRoute = map[string]routeAccess{
 	// allowlist, so a sidecar reaches them, and off the forwarding one, so a forwarding client's token is refused. On
 	// Community (D-CACL-9), where api holds no projection, the purchases, the charges and the spend view take the
 	// network credential, the owner's sign-in, counting to the owner, and a sidecar's token reads the balance alone
-	"GET /compute/balance":       routeAccessClient,
-	"POST /compute/checkout":     routeAccessClient,
-	"POST /compute/credits/x402": routeAccessClient,
-	"GET /compute/paygo":         routeAccessClient,
-	"POST /compute/paygo":        routeAccessNetwork,
-	"GET /compute/charges":       routeAccessClient,
-	"GET /compute/statement":     routeAccessClient,
-	"GET /compute/spend":         routeAccessClient,
-	"POST /compute/refund":       routeAccessClient,
-	"POST /compute/promo/redeem": routeAccessClient,
-	"GET /compute/terms":         routeAccessClient,
-	"POST /compute/terms":        routeAccessClient,
+	"GET /compute/balance":         routeAccessClient,
+	"POST /compute/checkout":       routeAccessClient,
+	"POST /compute/credits/x402":   routeAccessClient,
+	"POST /compute/credits/crypto": routeAccessClient,
+	"GET /compute/tiers":           routeAccessClient,
+	"POST /compute/request":        routeAccessClient,
+	"GET /compute/paygo":           routeAccessClient,
+	"POST /compute/paygo":          routeAccessNetwork,
+	"GET /compute/charges":         routeAccessClient,
+	"GET /compute/statement":       routeAccessClient,
+	"GET /compute/spend":           routeAccessClient,
+	"POST /compute/refund":         routeAccessClient,
+	"POST /compute/promo/redeem":   routeAccessClient,
+	"GET /compute/terms":           routeAccessClient,
+	"POST /compute/terms":          routeAccessClient,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
@@ -685,17 +688,20 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/config/adopt": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
-	"GET /compute/balance":       true,
-	"POST /compute/checkout":     true,
-	"POST /compute/credits/x402": true,
-	"GET /compute/paygo":         true,
-	"GET /compute/charges":       true,
-	"GET /compute/statement":     true,
-	"GET /compute/spend":         true,
-	"POST /compute/refund":       true,
-	"POST /compute/promo/redeem": true,
-	"GET /compute/terms":         true,
-	"POST /compute/terms":        true,
+	"GET /compute/balance":         true,
+	"POST /compute/checkout":       true,
+	"POST /compute/credits/x402":   true,
+	"POST /compute/credits/crypto": true,
+	"GET /compute/tiers":           true,
+	"POST /compute/request":        true,
+	"GET /compute/paygo":           true,
+	"GET /compute/charges":         true,
+	"GET /compute/statement":       true,
+	"GET /compute/spend":           true,
+	"POST /compute/refund":         true,
+	"POST /compute/promo/redeem":   true,
+	"GET /compute/terms":           true,
+	"POST /compute/terms":          true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner
@@ -926,6 +932,9 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		// outermost, so a held route reads no credential and no row
 		if !restoreHoldOpenRoutes[routeKey] {
 			route = router.RefuseWhileRestoreHeld(route, restoreHeld, DefaultRestoreHoldSettings().RetryAfter)
+		}
+		if routeKey == "GET /compute/tiers" {
+			route = router.VaryAuthorization(route)
 		}
 		applied = append(applied, route)
 	}
