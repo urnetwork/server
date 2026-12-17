@@ -170,6 +170,13 @@ const (
 	frontTlsAlpnOther = "other"
 )
 
+// The transports of the nginx front's ECH handshake counter
+// (urnetwork_front_ech_handshakes_total).
+const (
+	frontEchTransportTcp  = "tcp"
+	frontEchTransportQuic = "quic"
+)
+
 var frontTlsHandshakesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
@@ -276,7 +283,7 @@ var frontQuicRetriesCounter = prometheus.NewCounterVec(
 
 // DNS responses each whodis socket group wrote: every QUIC packet the front
 // sends on whodis is one or more of them, each carrying up to 326 bytes of
-// the packet under the tld ur.xyz.
+// the packet under a 7-byte tld (ur.xyz. or ww.dev., front.whodis_tlds).
 var frontWhodisResponsesCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",

@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §30.2 on fixture Mimir answers: past 1% of a service's requests answered 5xx warns once the
+// SIGNALS.md §31.2 on fixture Mimir answers: past 1% of a service's requests answered 5xx warns once the
 // window holds 100 requests; a service with no current series, or whose failures are not published as
 // http requests, reads unobservable.
 

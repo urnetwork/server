@@ -4,7 +4,10 @@ package controller
 // 33 and 6446):
 //
 //   - POST /auth/email-change starts a change: a code to the current email
-//     sign-in and another to the new address;
+//     sign-in and another to the new address. The new address spends the
+//     account's and the caller ip's lookup budgets first
+//     (model/auth_address_lookup.go), and over either is refused rate_limited
+//     before it is read;
 //   - GET /auth/email-change reads the waiting change;
 //   - POST /auth/email-change/confirm takes one or both codes, and completes
 //     the change once both are confirmed, then signs out the account's other
@@ -34,12 +37,14 @@ const (
 	AuthEmailChangeErrorCodeEmailUnverified = "email_unverified"
 	AuthEmailChangeErrorCodeInvalidEmail    = "invalid_email"
 	AuthEmailChangeErrorCodeSameEmail       = "same_email"
-	AuthEmailChangeErrorCodeEmailInUse      = "email_in_use"
-	AuthEmailChangeErrorCodeRateLimited     = "rate_limited"
-	AuthEmailChangeErrorCodeSendFailed      = "send_failed"
-	AuthEmailChangeErrorCodeNoChange        = "no_change"
-	AuthEmailChangeErrorCodeCodeInvalid     = "code_invalid"
-	AuthEmailChangeErrorCodeTooManyTries    = "too_many_tries"
+	// codes are not sent to the new email's domain
+	AuthEmailChangeErrorCodeEmailDomainBlocked = "email_domain_blocked"
+	AuthEmailChangeErrorCodeEmailInUse         = "email_in_use"
+	AuthEmailChangeErrorCodeRateLimited        = "rate_limited"
+	AuthEmailChangeErrorCodeSendFailed         = "send_failed"
+	AuthEmailChangeErrorCodeNoChange           = "no_change"
+	AuthEmailChangeErrorCodeCodeInvalid        = "code_invalid"
+	AuthEmailChangeErrorCodeTooManyTries       = "too_many_tries"
 )
 
 type AuthEmailChangeError struct {
@@ -125,6 +130,8 @@ func authEmailChangeRefusal(err error) (*AuthEmailChangeError, error) {
 		return refusal(AuthEmailChangeErrorCodeInvalidEmail, authEmailChangeInvalidEmailMessage)
 	case errors.Is(err, model.ErrEmailChangeSameEmail):
 		return refusal(AuthEmailChangeErrorCodeSameEmail, authEmailChangeSameEmailMessage)
+	case errors.Is(err, model.ErrEmailChangeEmailDomainBlocked):
+		return refusal(AuthEmailChangeErrorCodeEmailDomainBlocked, model.EmailDomainBlockedCodeMessage(nil))
 	case errors.Is(err, model.ErrEmailChangeEmailInUse):
 		return refusal(AuthEmailChangeErrorCodeEmailInUse, authEmailChangeEmailInUseMessage)
 	case errors.Is(err, model.ErrEmailChangeNoChange):
@@ -177,7 +184,7 @@ func authEmailChange(args *AuthEmailChangeArgs, clientSession *session.ClientSes
 	if args != nil {
 		newEmail = args.NewEmail
 	}
-	start, err := model.StartEmailChange(clientSession.Ctx, settings, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, newEmail)
+	start, err := model.StartEmailChange(clientSession, settings, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId, newEmail)
 	if err != nil {
 		refusal, err := authEmailChangeRefusal(err)
 		if err != nil {
@@ -200,8 +207,10 @@ func authEmailChange(args *AuthEmailChangeArgs, clientSession *session.ClientSes
 			if glog.V(1) {
 				glog.Infof("[auth]email change code send failed: %s\n", err)
 			}
-			// both codes are needed: without one the change cannot complete
-			model.CancelEmailChange(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId)
+			// both codes are needed: without one the change cannot complete.
+			// Only this request's change ends: a later request may have
+			// replaced it while this one sent.
+			model.CancelStartedEmailChange(clientSession.Ctx, clientSession.ByJwt.UserId, start)
 			return &AuthEmailChangeResult{Error: &AuthEmailChangeError{Code: AuthEmailChangeErrorCodeSendFailed, Message: authEmailChangeSendFailedMessage}}, nil
 		}
 	}

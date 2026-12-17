@@ -297,6 +297,35 @@ func TestSubnetValidationSourceLossIsUnknown(t *testing.T) {
 	requireSubnetAlert(t, alerts, subnetMeasurementBiasClass, "subnet-validation/bias", "unobserved", SeverityWarn)
 }
 
+// The verification evidence indexes name providers, so the api serves them
+// only to the operator's monitor, with the operator secret, and to admitted
+// validators (owner decision, 2026-12-12: "Sign-in only"). The monitor reads
+// both with the secret its vault holds, which no alert renders. Without one,
+// or with one the api refuses, the evidence is unobserved with its reason,
+// never a proved violation.
+func TestSubnetValidationReadsTheEvidenceWithTheOperatorSecret(t *testing.T) {
+	world := newSubnetWorld(t)
+	alerts := runSubnetWorld(t, NewSubnetValidationSignal(), world.signalSettings())
+	requireOnlySubnetValidationStandingUnknowns(t, alerts)
+	world.requirePrivate(t, alerts)
+
+	for secret, reason := range map[string]string{"": "evidence-credential-missing", "synthetic-wrong-secret": "evidence-credential-refused"} {
+		world := newSubnetWorld(t)
+		world.settings.EvidenceSecret = secret
+		alerts := runSubnetWorld(t, NewSubnetValidationSignal(), world.signalSettings())
+		alert := requireSubnetAlert(t, alerts, subnetPathProofInvalidClass, "subnet-validation/proofs", "unobserved", SeverityWarn)
+		if !strings.Contains(alert.Observed, reason) {
+			t.Fatalf("evidence read with secret %q is unobserved as %q, want %s", secret, alert.Observed, reason)
+		}
+		for _, alert := range alerts {
+			if alert.Severity == SeverityPage {
+				t.Fatalf("a credential failure produced a proved violation: %+v", alert)
+			}
+		}
+		world.requirePrivate(t, alerts)
+	}
+}
+
 func TestSubnetValidationPolicyGates(t *testing.T) {
 	world := newSubnetWorld(t)
 	world.settings.PolicyDocument = ""

@@ -15,8 +15,13 @@
 //     reaper's mode is on; otherwise at ContractRetention (91 days). With the
 //     mode off the reaper deletes nothing, so an expired day stays.
 //   - An expired day whose six leaves hold no tuple at all, live or dead, in a
-//     heap or its TOAST, is detached and dropped in one transaction. Nothing a
-//     snapshot could see goes with it.
+//     heap or its TOAST, is dropped leaf by leaf (dropContractDayLeaves): each
+//     leaf is detached with DETACH PARTITION ... CONCURRENTLY, which never
+//     locks a parent in a mode a contract statement waits for, and the
+//     detached table is then dropped under its own lock once it is read empty
+//     again. Nothing a snapshot could see goes with it. A drop that fails
+//     backs off, from 30 minutes doubling to 6 hours (DropRetryBase), instead
+//     of trying again every run.
 //   - An expired day that still holds rows has each leaf rewritten by CLUSTER
 //     once the reaper has emptied it down to the rows it keeps. CLUSTER copies
 //     every live and recently dead row version with its transaction ids (it is
@@ -44,6 +49,15 @@
 // the work done under the lock is cut off by its own statement timeout. The
 // work under a lock is bounded by the rows the reaper keeps (MaxCompactRows),
 // or is catalog work only.
+//
+// Until 2026-12-14 the drop took ACCESS EXCLUSIVE on all six parents in one
+// LOCK TABLE, waiting up to 1 s. The horizon reaper's batches (2.4 to 2.7 s on
+// Main, 2026-12-13) hold the parents almost all the time: younger than the
+// admission's 5 s, longer than the 1 s wait. Every try from 12-13 06:08Z timed
+// out, every 15 minutes, and queued every contract statement behind it for up
+// to a second (about 600 backends at 23:14:41Z). A concurrent detach waits for
+// those holders without holding or queueing for any lock a statement needs
+// (owner decision 2026-12-14: "Detach concurrently + back-off").
 package server
 
 import (
@@ -105,6 +119,20 @@ type ContractDayRetirementSettings struct {
 	CompactAboveBytes int64
 	// Bounds the drop's catalog work once it holds its locks.
 	DropTimeout time.Duration
+	// Bounds each lock wait of a leaf's DETACH PARTITION ... CONCURRENTLY or
+	// FINALIZE, and above all its wait for the transactions that hold a lock on
+	// the parent. None of those waits holds or queues for a lock that a contract
+	// statement takes (the parent's lock is SHARE UPDATE EXCLUSIVE, and a leaf
+	// pending detach is read by no new statement), so they may outlast Main's
+	// longest readers of the parents (26 to 45 s, 2026-11-23).
+	DetachLockTimeout time.Duration
+	// Bounds a leaf's detach statement as a whole: both of its transactions and
+	// the wait between them. Never past the run's budget.
+	DetachTimeout time.Duration
+	// A day's drop that failed waits before its next try: DropRetryBase times
+	// two to the count of its consecutive failures, at most DropRetryMax.
+	DropRetryBase time.Duration
+	DropRetryMax  time.Duration
 }
 
 func DefaultContractDayRetirementSettings() *ContractDayRetirementSettings {
@@ -126,7 +154,27 @@ func DefaultContractDayRetirementSettings() *ContractDayRetirementSettings {
 		CompactTimeout:    500 * time.Millisecond,
 		CompactAboveBytes: 256 * 1024 * 1024,
 		DropTimeout:       500 * time.Millisecond,
+		// past the longest readers of the parents with room to spare; a wait
+		// that runs out leaves the leaf pending detach, which the next try
+		// finalizes
+		DetachLockTimeout: 2 * time.Minute,
+		DetachTimeout:     5 * time.Minute,
+		// 30 min, 1 h, 2 h, 4 h, then every 6 h: a cause that passes (a long
+		// transaction, a vacuum, a deploy) is retried within the hour, and one
+		// that stays costs at most 4 tries a day instead of 96, while a day of
+		// 140 to 180 GiB waits at most 6 hours past its cause
+		DropRetryBase: 15 * time.Minute,
+		DropRetryMax:  6 * time.Hour,
 	}
+}
+
+// How long a day's drop waits after its failures-th consecutive failure.
+func contractDayDropBackoff(failures int, settings *ContractDayRetirementSettings) time.Duration {
+	wait := settings.DropRetryBase
+	for i := 0; i < failures && wait < settings.DropRetryMax; i += 1 {
+		wait *= 2
+	}
+	return min(wait, settings.DropRetryMax)
 }
 
 // How long past its upper bound a contract day is kept: the contract horizon
@@ -194,6 +242,13 @@ type contractDayLeaf struct {
 	// the live rows the statistics count; -1 without statistics
 	liveRows   int64
 	primaryKey string
+	// attached to parent; false once detached (by an earlier run that did not
+	// drop it)
+	partition bool
+	parent    string
+	// a concurrent detach of it was interrupted: no new statement reads it,
+	// and only FINALIZE completes its detach
+	detachPending bool
 }
 
 // Bytes of tuples, live or dead, in the heap and its TOAST. Zero means the leaf
@@ -203,7 +258,8 @@ func (self contractDayLeaf) bytes() int64 {
 }
 
 // The six leaves of a day ($1, leaf names in table order), each with its
-// storage, live row count and primary key.
+// storage, live row count, primary key and parent (the parent's name without
+// its schema).
 const contractDayLeavesSql = `
 	SELECT
 		leaf.name,
@@ -217,20 +273,29 @@ const contractDayLeavesSql = `
 			FROM pg_index AS index
 			JOIN pg_class AS index_class ON index_class.oid = index.indexrelid
 			WHERE index.indrelid = relation.oid AND index.indisprimary
-		), '')
+		), ''),
+		coalesce(relation.relispartition, false),
+		coalesce(parent.relname::text, ''),
+		coalesce(inheritance.inhdetachpending, false)
 	FROM unnest($1::text[]) WITH ORDINALITY AS leaf (name, position)
 	LEFT JOIN pg_class AS relation ON relation.oid = to_regclass('public.' || quote_ident(leaf.name))
 	LEFT JOIN pg_class AS toast ON toast.oid = relation.reltoastrelid AND relation.reltoastrelid <> 0
 	LEFT JOIN pg_stat_user_tables AS activity ON activity.relid = relation.oid
+	LEFT JOIN pg_inherits AS inheritance ON inheritance.inhrelid = relation.oid
+	LEFT JOIN pg_class AS parent ON parent.oid = inheritance.inhparent
 	ORDER BY leaf.position
 `
 
 func readContractDayLeavesInConn(ctx context.Context, conn PgQuerier, r PartitionRange) (leaves []contractDayLeaf) {
-	names := contractPartitionFamily.LeafNames(r)
+	return readContractLeavesInConn(ctx, conn, ContractPartitionTables, contractPartitionFamily.LeafNames(r))
+}
+
+// The leaves names, of tables in the same order, as the catalog has them now.
+func readContractLeavesInConn(ctx context.Context, conn PgQuerier, tables []string, names []string) (leaves []contractDayLeaf) {
 	result, err := conn.Query(ctx, contractDayLeavesSql, names)
 	WithPgResult(result, err, func() {
 		for i := 0; result.Next(); i += 1 {
-			leaf := contractDayLeaf{table: ContractPartitionTables[i]}
+			leaf := contractDayLeaf{table: tables[i]}
 			Raise(result.Scan(
 				&leaf.name,
 				&leaf.exists,
@@ -239,6 +304,9 @@ func readContractDayLeavesInConn(ctx context.Context, conn PgQuerier, r Partitio
 				&leaf.toastBytes,
 				&leaf.liveRows,
 				&leaf.primaryKey,
+				&leaf.partition,
+				&leaf.parent,
+				&leaf.detachPending,
 			))
 			leaves = append(leaves, leaf)
 		}
@@ -367,16 +435,24 @@ func compactContractDayLeaf(ctx context.Context, leaf contractDayLeaf, settings 
 	return contractPartitionExec(ctx, contractCompactLeafSql(leaf, settings))
 }
 
-// The admission of a day's drop: the six parents alone, whose DETACH takes
-// ACCESS EXCLUSIVE on each, and the day's leaves and their TOAST, which the
-// DROP locks.
-func contractDropDayScope(leaves []contractDayLeaf, settings *ContractDayRetirementSettings) *contractLockScope {
-	scope := &contractLockScope{toast: true, request: contractLockAccessExclusive, settings: settings.LockSettings}
-	for _, table := range ContractPartitionTables {
+// The admission of a day's drop, and of each leaf's detach: the parents alone
+// and the leaves with their TOAST, judged as a SHARE UPDATE EXCLUSIVE request.
+// The detach takes that lock on the parent and the leaf, and ACCESS EXCLUSIVE
+// on the leaf only once its own wait has outlasted every transaction that
+// holds a lock on the parent, when no new statement reads the leaf. So an
+// autovacuum, a prepared transaction or a long transaction holding a lock that
+// conflicts with SHARE UPDATE EXCLUSIVE defers it, and the application's
+// reads and writes never do: the detach waits for them instead, without
+// holding a lock they need.
+func contractDropDayScope(parents []string, leaves []contractDayLeaf, settings *ContractDayRetirementSettings) *contractLockScope {
+	scope := &contractLockScope{toast: true, request: contractLockShareUpdateExclusive, settings: settings.LockSettings}
+	for _, table := range parents {
 		scope.only = append(scope.only, "public."+table)
 	}
 	for _, leaf := range leaves {
-		scope.relations = append(scope.relations, "public."+leaf.name)
+		if leaf.exists {
+			scope.relations = append(scope.relations, "public."+leaf.name)
+		}
 	}
 	return scope
 }
@@ -384,58 +460,308 @@ func contractDropDayScope(leaves []contractDayLeaf, settings *ContractDayRetirem
 // The drop refused because a leaf holds a tuple once its locks were held.
 var errContractDayNotEmpty = errors.New("the day holds rows")
 
-// Detaches and drops a day's six physically empty leaves in one transaction,
-// children first. The locks are taken in one statement, parents first, as
-// application statements take them, with every wait at most LockTimeout and
-// the statement at most that long; under them the leaves are read again and
-// the drop refuses unless each is still empty, so no row can be lost to a
-// write that landed after the run's first read. Files are unlinked after the
-// commit releases the locks.
-func dropContractDayLeaves(ctx context.Context, r PartitionRange, leaves []contractDayLeaf, settings *ContractDayRetirementSettings) (dropped []string, err error) {
-	blockers, err := contractLockAdmission(ctx, contractDropDayScope(leaves, settings))
+// The run's budget ran out before the drop's next step: the next run resumes.
+var errContractDayDropDeadline = errors.New("the run's budget ran out")
+
+// A day's bound in its tables, as the cutover and the days' creation attach it
+// (contractDayPartitionSql): from the floor id of its start, or MINVALUE for
+// the legacy partition, to the floor id of its end.
+func contractDayBoundSql(r PartitionRange) string {
+	lower := "MINVALUE"
+	if !r.Lower.IsZero() {
+		lower = contractIdLiteral(ContractIdFloor(r.Lower))
+	}
+	return fmt.Sprintf("FOR VALUES FROM (%s) TO (%s)", lower, contractIdLiteral(ContractIdFloor(r.Upper)))
+}
+
+// The statement that detaches leaf from table without an ACCESS EXCLUSIVE lock
+// on table: DETACH PARTITION ... CONCURRENTLY, or FINALIZE for a detach an
+// earlier try left pending (PostgreSQL refuses a new one while any partition
+// of the table is pending detach).
+func contractDetachLeafSql(table string, leaf string, pending bool) string {
+	mode := "CONCURRENTLY"
+	if pending {
+		mode = "FINALIZE"
+	}
+	return fmt.Sprintf("ALTER TABLE public.%s DETACH PARTITION public.%s %s", quoteIdentifier(table), quoteIdentifier(leaf), mode)
+}
+
+// Runs one detach statement on a direct session of its own, outside any
+// transaction block (PostgreSQL runs DETACH ... CONCURRENTLY as two
+// transactions of its own), with its lock waits bounded by lockTimeout and the
+// statement as a whole by timeout. The session is discarded after, so neither
+// setting returns to the pool. A statement cut off in its wait leaves the leaf
+// pending detach: no new statement reads it, and FINALIZE completes it.
+func contractDetachExec(ctx context.Context, statement string, lockTimeout time.Duration, timeout time.Duration) (err error) {
+	conn, err := AcquireMaintenanceDbConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer discardPgConnection(ctx, conn)
+	for _, setting := range []string{
+		fmt.Sprintf("SET lock_timeout = '%dms'", max(int64(1), lockTimeout.Milliseconds())),
+		fmt.Sprintf("SET statement_timeout = '%dms'", max(int64(1), timeout.Milliseconds())),
+	} {
+		if _, err = conn.Exec(ctx, setting); err != nil {
+			return err
+		}
+	}
+	_, err = conn.Exec(ctx, statement)
+	return err
+}
+
+// Sees each detach statement before it runs. Nil in production; a test adds a
+// row to the leaf there, as a write between the run's read and its detach
+// would.
+var contractDayDetachObserved func(table string, leaf string, statement string)
+
+// Completes the pending detach of another leaf of table, if one is pending:
+// PostgreSQL allows one per table, and refuses a new one until it is
+// finalized. That leaf's day was dropping (retirement detaches only expired,
+// empty days); its next try drops the detached table.
+func finalizeOtherPendingContractDetach(ctx context.Context, table string, leaf string, settings *ContractDayRetirementSettings, bound time.Duration) error {
+	var pending []string
+	err := partitionRegistryRun(func() {
+		MaintenanceDb(ctx, func(conn PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`SELECT child.relname::text
+				FROM pg_inherits AS inheritance
+				JOIN pg_class AS child ON child.oid = inheritance.inhrelid
+				WHERE inheritance.inhparent = to_regclass('public.' || quote_ident($1)) AND inheritance.inhdetachpending
+				ORDER BY 1`,
+				table,
+			)
+			WithPgResult(result, err, func() {
+				for result.Next() {
+					var name string
+					Raise(result.Scan(&name))
+					pending = append(pending, name)
+				}
+			})
+		})
+	})
+	if err != nil {
+		return err
+	}
+	for _, name := range pending {
+		if name == leaf {
+			continue
+		}
+		statement := contractDetachLeafSql(table, name, true)
+		contractPartitionGlogf("%s: finalizing the pending detach of %s first", table, name)
+		if err := contractDetachExec(ctx, statement, min(settings.DetachLockTimeout, bound), min(settings.DetachTimeout, bound)); err != nil {
+			return fmt.Errorf("finalize the pending detach of %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Drops a detached leaf of table in its own transaction: its lock, waited for
+// at most LockTimeout, then the leaf read again under it, which must be no
+// partition (so no parent is locked) and hold no tuple. A leaf that holds one
+// is attached to table again with the day's bound, so its rows read through
+// the parent as before, and errContractDayNotEmpty is returned.
+func dropDetachedContractDayLeaf(ctx context.Context, table string, name string, r PartitionRange, settings *ContractDayRetirementSettings) error {
+	err := contractPartitionTx(ctx, func(tx PgTx) {
+		RaisePgResult(tx.Exec(ctx, contractLockTimeoutSql(settings.LockTimeout)))
+		RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.LockTimeout)))
+		RaisePgResult(tx.Exec(ctx, fmt.Sprintf("LOCK TABLE public.%s IN ACCESS EXCLUSIVE MODE", quoteIdentifier(name))))
+		RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.DropTimeout)))
+		leaf := readContractLeavesInConn(ctx, tx, []string{table}, []string{name})[0]
+		if !leaf.exists || leaf.partition {
+			panic(fmt.Errorf("%s is not a detached table", name))
+		}
+		if 0 < leaf.bytes() {
+			panic(fmt.Errorf("%w: %s holds %d bytes", errContractDayNotEmpty, name, leaf.bytes()))
+		}
+		RaisePgResult(tx.Exec(ctx, fmt.Sprintf("DROP TABLE public.%s", quoteIdentifier(name))))
+	})
+	if errors.Is(err, errContractDayNotEmpty) && !r.Upper.IsZero() {
+		// ATTACH takes SHARE UPDATE EXCLUSIVE on the parent, and skips its scan:
+		// the detach left a check of the same bound on the leaf
+		attachErr := contractPartitionExec(ctx, []string{
+			contractLockTimeoutSql(settings.DetachLockTimeout),
+			contractStatementTimeoutSql(settings.DetachTimeout),
+			fmt.Sprintf("ALTER TABLE public.%s ATTACH PARTITION public.%s %s", quoteIdentifier(table), quoteIdentifier(name), contractDayBoundSql(r)),
+		})
+		if attachErr != nil {
+			glog.Errorf("[cp]%s holds rows once detached and could not be attached to %s again (the next run tries again): %s\n", name, table, attachErr)
+			return fmt.Errorf("%w; attaching it again failed: %s", err, attachErr)
+		}
+		contractPartitionGlogf("%s held rows once detached; attached to %s again", name, table)
+	}
+	return err
+}
+
+// Drops a day's leaves one at a time, children first and transfer_contract's
+// last, so the day stays listed until its last leaf goes. No step locks a
+// parent in a mode a contract statement waits for:
+//   - DETACH PARTITION ... CONCURRENTLY, after its own admission, on a direct
+//     session (contractDetachExec). Its first transaction takes SHARE UPDATE
+//     EXCLUSIVE on the parent and the leaf and marks the leaf pending detach,
+//     so no new statement reads it; it then waits for every transaction that
+//     holds a lock on the parent, holding none itself; its second transaction
+//     takes SHARE UPDATE EXCLUSIVE on the parent and ACCESS EXCLUSIVE on the
+//     leaf. A detach an earlier try left pending is finalized instead (FINALIZE
+//     waits for the snapshots older than its own).
+//   - The detached table's drop (dropDetachedContractDayLeaf), which reads it
+//     again under its own lock: no row can be lost to a write that landed
+//     after the run's first read.
+//
+// The day is read again first, and each leaf once more just before its detach:
+// a day or leaf that holds a tuple is refused (errContractDayNotEmpty) with
+// nothing detached. A leaf an earlier try detached but did not drop goes by
+// the second step alone, and one it dropped is passed over. dropped names the
+// leaves this call dropped, also when it stops at a failure; the next try
+// resumes from what remains. No parent has a DEFAULT partition, with which
+// PostgreSQL refuses a concurrent detach.
+func dropContractDayLeaves(ctx context.Context, r PartitionRange, leaves []contractDayLeaf, settings *ContractDayRetirementSettings, deadline time.Time) (dropped []string, err error) {
+	if leaves, err = readContractDayLeaves(ctx, r); err != nil {
+		return nil, err
+	}
+	for _, leaf := range leaves {
+		// a leaf already pending detach, or detached, holds what it holds:
+		// its drop reads it, and attaches it again if it holds a tuple
+		if leaf.partition && !leaf.detachPending && 0 < leaf.bytes() {
+			return nil, fmt.Errorf("%w: %s holds %d bytes", errContractDayNotEmpty, leaf.name, leaf.bytes())
+		}
+	}
+	blockers, err := contractLockAdmission(ctx, contractDropDayScope(ContractPartitionTables, leaves, settings))
 	if err != nil {
 		return nil, err
 	}
 	if 0 < len(blockers) {
 		return nil, &ContractPartitionBusyError{Blockers: blockers}
 	}
+	byTable := map[string]contractDayLeaf{}
+	for _, leaf := range leaves {
+		byTable[leaf.table] = leaf
+	}
 	tables := slices.Clone(ContractPartitionTables)
 	slices.Reverse(tables)
-	locked := []string{}
 	for _, table := range tables {
-		locked = append(locked, "ONLY public."+quoteIdentifier(table))
-	}
-	for _, table := range tables {
-		locked = append(locked, "public."+quoteIdentifier(contractPartitionFamily.LeafName(table, r)))
-	}
-	err = contractPartitionTx(ctx, func(tx PgTx) {
-		RaisePgResult(tx.Exec(ctx, contractLockTimeoutSql(settings.LockTimeout)))
-		RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.LockTimeout)))
-		RaisePgResult(tx.Exec(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", strings.Join(locked, ", "))))
-		RaisePgResult(tx.Exec(ctx, contractStatementTimeoutSql(settings.DropTimeout)))
-		for _, leaf := range readContractDayLeavesInConn(ctx, tx, r) {
-			if !leaf.exists || 0 < leaf.bytes() {
-				panic(fmt.Errorf("%w: %s holds %d bytes", errContractDayNotEmpty, leaf.name, leaf.bytes()))
+		leaf, ok := byTable[table]
+		if !ok || !leaf.exists {
+			// dropped by an earlier try
+			continue
+		}
+		bound := time.Until(deadline)
+		if bound < settings.LockTimeout {
+			return dropped, errContractDayDropDeadline
+		}
+		if leaf.partition {
+			if leaf.parent != table {
+				return dropped, fmt.Errorf("%s is a partition of %s, not of %s", leaf.name, leaf.parent, table)
+			}
+			// the leaf as it is now: the earlier leaves' detaches may have
+			// waited minutes
+			if err := partitionRegistryRun(func() {
+				MaintenanceDb(ctx, func(conn PgConn) {
+					leaf = readContractLeavesInConn(ctx, conn, []string{table}, []string{leaf.name})[0]
+				})
+			}); err != nil {
+				return dropped, err
+			}
+			if !leaf.exists || !leaf.partition || leaf.parent != table {
+				return dropped, fmt.Errorf("%s changed while the day dropped", leaf.name)
+			}
+			if !leaf.detachPending && 0 < leaf.bytes() {
+				return dropped, fmt.Errorf("%w: %s holds %d bytes", errContractDayNotEmpty, leaf.name, leaf.bytes())
+			}
+			blockers, err := contractLockAdmission(ctx, contractDropDayScope([]string{table}, []contractDayLeaf{leaf}, settings))
+			if err != nil {
+				return dropped, err
+			}
+			if 0 < len(blockers) {
+				return dropped, &ContractPartitionBusyError{Blockers: blockers}
+			}
+			if !leaf.detachPending {
+				if err := finalizeOtherPendingContractDetach(ctx, table, leaf.name, settings, bound); err != nil {
+					return dropped, err
+				}
+				if bound = time.Until(deadline); bound < settings.LockTimeout {
+					return dropped, errContractDayDropDeadline
+				}
+			}
+			statement := contractDetachLeafSql(table, leaf.name, leaf.detachPending)
+			if contractDayDetachObserved != nil {
+				contractDayDetachObserved(table, leaf.name, statement)
+			}
+			if err := contractDetachExec(ctx, statement, min(settings.DetachLockTimeout, bound), min(settings.DetachTimeout, bound)); err != nil {
+				return dropped, fmt.Errorf("detach %s: %w", leaf.name, err)
 			}
 		}
-		for _, table := range tables {
-			RaisePgResult(tx.Exec(ctx, fmt.Sprintf(
-				"ALTER TABLE public.%s DETACH PARTITION public.%s",
-				quoteIdentifier(table),
-				quoteIdentifier(contractPartitionFamily.LeafName(table, r)),
-			)))
+		if err := dropDetachedContractDayLeaf(ctx, table, leaf.name, r, settings); err != nil {
+			return dropped, err
 		}
-		for _, table := range tables {
-			RaisePgResult(tx.Exec(ctx, fmt.Sprintf("DROP TABLE public.%s", quoteIdentifier(contractPartitionFamily.LeafName(table, r)))))
-		}
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, table := range tables {
-		dropped = append(dropped, contractPartitionFamily.LeafName(table, r))
+		dropped = append(dropped, leaf.name)
 	}
 	return
+}
+
+// Drops the detached tables of days that are no longer listed: once
+// transfer_contract's leaf is detached its day leaves the catalog's list, and
+// it is the last leaf of its day to go, so only it can be left behind (a try
+// that ended between its detach and its drop). Only an expired day's table, or
+// the legacy partition's, and only while it holds no tuple: one that holds
+// rows is reported and left alone.
+func dropDetachedContractAnchors(ctx context.Context, now time.Time, listed []PartitionRange, settings *ContractDayRetirementSettings, deadline time.Time, report *ContractPartitionReport) {
+	table := ContractPartitionTables[0]
+	var names []string
+	err := partitionRegistryRun(func() {
+		MaintenanceDb(ctx, func(conn PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`SELECT relation.relname::text
+				FROM pg_class AS relation
+				WHERE relation.relnamespace = 'public'::regnamespace
+					AND relation.relkind = 'r'
+					AND NOT relation.relispartition
+					AND starts_with(relation.relname::text, $1)
+				ORDER BY 1`,
+				table+"_",
+			)
+			WithPgResult(result, err, func() {
+				for result.Next() {
+					var name string
+					Raise(result.Scan(&name))
+					names = append(names, name)
+				}
+			})
+		})
+	})
+	if err != nil {
+		glog.Errorf("[cp]could not list detached contract leaves: %s\n", err)
+		return
+	}
+	for _, name := range names {
+		r, ok := contractPartitionFamily.ParseLeafName(table, name)
+		if !ok || r.Default {
+			continue
+		}
+		if !r.Legacy && !contractDayExpired(ctx, now, r, settings) {
+			continue
+		}
+		if slices.ContainsFunc(listed, func(other PartitionRange) bool {
+			return contractPartitionFamily.LeafName(table, other) == name
+		}) {
+			continue
+		}
+		if !time.Now().Before(deadline) {
+			report.More = true
+			return
+		}
+		if r.Legacy {
+			// its bound is no longer in the catalog: never attached again
+			r = PartitionRange{Legacy: true}
+		}
+		if err := dropDetachedContractDayLeaf(ctx, table, name, r, settings); err != nil {
+			report.Blocked[name] = contractRetirementFailure("drop the detached table", err)
+			continue
+		}
+		report.Dropped = append(report.Dropped, name)
+	}
 }
 
 // Why a step did not run: a busy admission, a lock or statement timeout, or
@@ -455,40 +781,54 @@ func contractRetirementFailure(step string, err error) string {
 	}
 }
 
+// A day whose drop failed, as the task's cursor carries it from run to run.
+type ContractDayDropRetry struct {
+	// consecutive failed tries
+	Failures int `json:"failures"`
+	// the next try comes no sooner
+	NotBefore time.Time `json:"not_before"`
+	// the last failure
+	Reason string `json:"reason,omitempty"`
+}
+
 // Retires each expired day, oldest first, until deadline (see the file
-// comment).
-func retireExpiredContractDays(ctx context.Context, now time.Time, settings *ContractDayRetirementSettings, deadline time.Time, report *ContractPartitionReport) {
+// comment). retries holds the days whose drop failed, by their
+// transfer_contract leaf; the returned map is the next run's, with only the
+// days still expired.
+func retireExpiredContractDays(ctx context.Context, now time.Time, settings *ContractDayRetirementSettings, deadline time.Time, report *ContractPartitionReport, retries map[string]ContractDayDropRetry) (nextRetries map[string]ContractDayDropRetry) {
 	expired, err := contractExpiredDays(ctx, now, settings)
 	if err != nil {
 		glog.Errorf("[cp]%s\n", err)
-		return
+		return retries
+	}
+	nextRetries = map[string]ContractDayDropRetry{}
+	for _, r := range expired {
+		day := contractPartitionFamily.LeafName(ContractPartitionTables[0], r)
+		if retry, ok := retries[day]; ok {
+			nextRetries[day] = retry
+		}
 	}
 	for _, r := range expired {
 		if !time.Now().Before(deadline) {
 			report.More = true
 			return
 		}
-		retireContractDay(ctx, r, settings, deadline, report)
+		retireContractDay(ctx, now, r, settings, deadline, report, nextRetries)
 	}
+	dropDetachedContractAnchors(ctx, now, expired, settings, deadline, report)
+	return
 }
 
 // One expired day: compacts each leaf the reaper has emptied down to the rows
-// it keeps, and drops the day once its leaves hold no tuple.
-func retireContractDay(ctx context.Context, r PartitionRange, settings *ContractDayRetirementSettings, deadline time.Time, report *ContractPartitionReport) {
+// it keeps, and drops the day once its leaves hold no tuple, unless an earlier
+// try failed within its back-off. A leaf that no longer exists was dropped by
+// an earlier try: the day's other leaves hold no row (a drop starts only once
+// all six are empty), and go next.
+func retireContractDay(ctx context.Context, now time.Time, r PartitionRange, settings *ContractDayRetirementSettings, deadline time.Time, report *ContractPartitionReport, retries map[string]ContractDayDropRetry) {
 	day := contractPartitionFamily.LeafName(ContractPartitionTables[0], r)
 	leaves, err := readContractDayLeaves(ctx, r)
 	if err != nil {
 		report.Blocked[day] = fmt.Sprintf("read its leaves: %s", err)
-		return
-	}
-	missing := []string{}
-	for _, leaf := range leaves {
-		if !leaf.exists {
-			missing = append(missing, leaf.name)
-		}
-	}
-	if 0 < len(missing) {
-		report.Blocked[day] = fmt.Sprintf("leaves missing: %s", strings.Join(missing, ", "))
 		return
 	}
 	empty := func(leaves []contractDayLeaf) bool {
@@ -571,16 +911,43 @@ func retireContractDay(ctx context.Context, r PartitionRange, settings *Contract
 		report.More = true
 		return
 	}
-	dropped, err := dropContractDayLeaves(ctx, r, leaves, settings)
-	if err != nil {
-		if errors.Is(err, errContractDayNotEmpty) {
-			report.Blocked[day] = "a row landed in the day before its drop; retried next run"
-		} else {
-			report.Blocked[day] = contractRetirementFailure("drop", err)
-		}
+	if retry, ok := retries[day]; ok && now.Before(retry.NotBefore) {
+		report.Blocked[day] = fmt.Sprintf(
+			"its drop failed %d time(s), last: %s; the next try waits until %s",
+			retry.Failures,
+			retry.Reason,
+			retry.NotBefore.UTC().Format(time.RFC3339),
+		)
 		return
 	}
+	dropped, err := dropContractDayLeaves(ctx, r, leaves, settings, deadline)
 	report.Dropped = append(report.Dropped, dropped...)
+	var busy *ContractPartitionBusyError
+	switch {
+	case err == nil:
+		delete(retries, day)
+		if 0 < len(dropped) {
+			contractPartitionGlogf("dropped %s", strings.Join(dropped, ", "))
+		}
+	case errors.Is(err, errContractDayDropDeadline):
+		// not a try: the next run goes on
+		report.More = true
+	case errors.As(err, &busy):
+		// nothing was locked; the next run reads again
+		report.Blocked[day] = contractRetirementFailure("drop", err)
+	case errors.Is(err, errContractDayNotEmpty):
+		// the day is read again next run, and compacted or dropped by its rows
+		report.Blocked[day] = fmt.Sprintf("a row landed in the day before its drop; the leaf stays attached: %s", err)
+	default:
+		retry := retries[day]
+		retry.Failures += 1
+		wait := contractDayDropBackoff(retry.Failures, settings)
+		retry.NotBefore = now.Add(wait)
+		retry.Reason = err.Error()
+		retries[day] = retry
+		report.Blocked[day] = fmt.Sprintf("drop failed (try %d): %s; the next try waits %s", retry.Failures, err, wait)
+		glog.Errorf("[cp]the drop of %s failed (try %d, the next in %s): %s\n", day, retry.Failures, wait, err)
+	}
 }
 
 // Waits until every row deleted before the call is dead to every snapshot, so

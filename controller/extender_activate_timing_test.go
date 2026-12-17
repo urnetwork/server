@@ -74,7 +74,8 @@ func TestExtenderActivationRefusalOfAStepThatFailsFastMakesNoBudgetClaim(t *test
 	}
 }
 
-// A tcp carrier that never answers had the whole budget, and says so.
+// A tcp carrier that never answers had the whole budget, and says so, and
+// then the owner's fix.
 func TestExtenderActivationRefusalOfASilentTcpCarrierNamesTheWholeBudget(t *testing.T) {
 	probes := newTestActivationProbes()
 	probes.answer = func(ctx context.Context, probe string) error {
@@ -87,7 +88,7 @@ func TestExtenderActivationRefusalOfASilentTcpCarrierNamesTheWholeBudget(t *test
 	connect.AssertEqual(
 		t,
 		outcome.refusal,
-		"the tcp carrier did not answer within the 10 s probe budget: context deadline exceeded",
+		"the tcp carrier did not answer within the 10 s probe budget: context deadline exceeded. Forward TCP port 8443 on the router to this device and allow it through the firewall",
 	)
 }
 

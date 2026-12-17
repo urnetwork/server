@@ -61,7 +61,12 @@ type SubnetCorrectnessSettings struct {
 	Limits                SubnetCorrectnessLimits     `yaml:"limits"`
 	// Public deployment identity loaded from config sn.yml.
 	Deployment SubnetDeploymentIdentity `yaml:"-"`
-	invalid    bool
+	// The operator secret the verification evidence indexes are read with
+	// (vault provider_egress.yml ingest_secret, the prober routes' secret),
+	// sent only to the two enrolled api origins and never rendered. Empty
+	// when the vault has none: the evidence reads are then unknown.
+	EvidenceSecret string `yaml:"-"`
+	invalid        bool
 }
 
 // A reviewed runtime successor beyond the code-owned sn catalog. Every field

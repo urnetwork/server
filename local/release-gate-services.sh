@@ -137,7 +137,11 @@ release_gate_service_resources() (
     --postgres-authority "$release_gate_postgres_endpoint" --redis-authority "$release_gate_redis_endpoint" --path-only)" || return $?
   [[ "$root" == "$release_gate_service_root"/server-fixture-* && -d "$root" && ! -L "$root" ]] || return 1
   [[ "$(cd "$root" && pwd -P)" == "$root" && "$(stat -c '%a' "$root")" == 700 ]] || return 1
+  printf '%s\t%s\t%s\n' "$release_gate_service_owner" "$(< "$release_gate_service_root/postgres.cid")" \
+    "$release_gate_postgres_endpoint" > "$release_gate_service_root/stmonitor-fixture.tsv" || return 1
   {
+    printf 'unset STMONITOR_TEST_ADMIN_URL\n'
+    printf 'export WARP_TEST_ENV_STMONITOR_FIXTURE=%q\n' "$release_gate_service_root/stmonitor-fixture.tsv"
     printf 'export WARP_TEST_ENV_USE_PORTABLE_RESOURCES=1\nexport WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES=1\n'
     printf 'export WARP_TEST_ENV_PORTABLE_ROOT=%q\n' "$root"
     printf 'export WARP_TEST_ENV_PORTABLE_POSTGRES_AUTHORITY=%q\n' "$release_gate_postgres_endpoint"
@@ -146,6 +150,27 @@ release_gate_service_resources() (
     printf 'export WARP_SITE_HOME=%q\n' "$root/site"
     printf 'unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_TCP_PROBE WARP_TEST_ENV_TEST_HOSTS_FILE WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR\n'
   } > "$release_gate_service_root/environment.sh" || return 1
+)
+
+# Give the operator snapshot tests the private service owner whose endpoint
+# test-env.sh attested. The administration URL exists only in this command.
+release_gate_stmonitor_command() (
+  local portable="${WARP_TEST_ENV_PORTABLE_ROOT:-}" authority="${WARP_TEST_ENV_PORTABLE_POSTGRES_AUTHORITY:-}"
+  local receipt="${WARP_TEST_ENV_STMONITOR_FIXTURE:-}" services="${portable%/*}" owner cid file
+  [[ "${WARP_ENV:-}" == local && "${WARP_TEST_ENV_USE_PORTABLE_RESOURCES:-}" == 1 &&
+     "${WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES:-}" == 1 &&
+     "$portable" == "$services"/server-fixture-* && -d "$portable" && "$(realpath -e -- "$portable")" == "$portable" &&
+     "$receipt" == "$services/stmonitor-fixture.tsv" && "$authority" =~ ^127\.0\.0\.1:[0-9]+$ &&
+     "${WARP_TEST_ENV_ATTESTED_ADDRS:-}" == "$authority,${WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY:-}" ]] || return 65
+  for file in "$receipt" "$services/owner" "$services/postgres.cid"; do
+    [[ -f "$file" && ! -L "$file" && "$(stat -c '%u:%a' -- "$file")" == "$(id -u):600" ]] || return 65
+  done
+  owner=$(< "$services/owner")
+  cid=$(< "$services/postgres.cid")
+  [[ "$owner" =~ ^[0-9a-f]{32}$ && "$cid" =~ ^[0-9a-f]{64}$ ]] || return 65
+  cmp -s -- "$receipt" <(printf '%s\t%s\t%s\n' "$owner" "$cid" "$authority") || return 65
+  export STMONITOR_TEST_ADMIN_URL="postgres://postgres:urnetwork-local-test@$WARP_TEST_ENV_PORTABLE_POSTGRES_AUTHORITY/postgres?sslmode=disable"
+  exec "$@"
 )
 
 # A private checkout is not readable after the image drops to its postgres

@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §32.1 (CSRV-M12-06): each ledger page at its line and not below it, on recorded series.
+// SIGNALS.md §33.1 (CSRV-M12-06): each ledger page at its line and not below it, on recorded series.
 
 import (
 	"testing"

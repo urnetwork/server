@@ -735,12 +735,15 @@ func TestTeamConvertedOwnerKeepsItsAccount(t *testing.T) {
 		}
 
 		// the person's own email changes, as it did in its personal network
-		if _, err := StartEmailChange(ctx, DefaultEmailChangeSettings(), network.userId, network.networkId, "converted-owner-new@example.com"); errors.Is(err, ErrEmailChangeOwnerOnly) {
+		ownerSession := session.Testing_CreateClientSession(ctx, ownerByJwt)
+		defer ownerSession.Cancel()
+		if _, err := StartEmailChange(ownerSession, DefaultEmailChangeSettings(), network.userId, network.networkId, "converted-owner-new@example.com"); errors.Is(err, ErrEmailChangeOwnerOnly) {
 			t.Fatalf("the person's email change was refused as no owner's: %v", err)
 		}
 		// a stranger's credential in the team changes no email there
-		_, strangerUserId, _, _ := testTeamPersonalNetwork(t, ctx, "convert-account-stranger")
-		if _, err := StartEmailChange(ctx, DefaultEmailChangeSettings(), strangerUserId, network.networkId, "convert-stranger-new@example.com"); !errors.Is(err, ErrEmailChangeOwnerOnly) {
+		_, strangerUserId, _, strangerSession := testTeamPersonalNetwork(t, ctx, "convert-account-stranger")
+		defer strangerSession.Cancel()
+		if _, err := StartEmailChange(strangerSession, DefaultEmailChangeSettings(), strangerUserId, network.networkId, "convert-stranger-new@example.com"); !errors.Is(err, ErrEmailChangeOwnerOnly) {
 			t.Fatalf("a stranger's email change answered %v", err)
 		}
 

@@ -39,13 +39,15 @@ type StExtenderCensusRecord struct {
 }
 
 // The records known in an epoch: created before its end, and not revoked
-// before its start, with their addresses.
+// before its start, with their addresses. A deleted account's extenders are
+// left out: their rows are key-only stubs that name no network
+// (NetworkExtenderRetiredId, network_extender_account_deletion.go).
 const stExtenderCensusRecordsSql = `
 	SELECT e.extender_id, e.network_id, e.client_id, e.active, e.revoke_time IS NOT NULL,
 		e.directory_tier, e.canary_channel IS NOT NULL, a.ip, a.active
 	FROM network_extender AS e
 	LEFT JOIN network_extender_address AS a ON a.extender_id = e.extender_id
-	WHERE e.create_time < $2 AND (e.revoke_time IS NULL OR $1 <= e.revoke_time)
+	WHERE e.create_time < $2 AND (e.revoke_time IS NULL OR $1 <= e.revoke_time) AND e.network_id <> $3
 	ORDER BY e.extender_id, a.ip_version
 `
 
@@ -54,7 +56,7 @@ const stExtenderCensusRecordsSql = `
 func GetStExtenderCensusRecords(ctx context.Context, start time.Time, end time.Time) []*StExtenderCensusRecord {
 	records := []*StExtenderCensusRecord{}
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, stExtenderCensusRecordsSql, start.UTC(), end.UTC())
+		result, err := conn.Query(ctx, stExtenderCensusRecordsSql, start.UTC(), end.UTC(), NetworkExtenderRetiredId)
 		server.WithPgResult(result, err, func() {
 			var current *StExtenderCensusRecord
 			for result.Next() {
@@ -86,6 +88,13 @@ func BuildStExtenderCensus(records []*StExtenderCensusRecord, rules *ExtenderEli
 		return nil, fmt.Errorf("extender census: %w", err)
 	}
 	rows := eligibilities.censusRows()
+	if rules.ZeroIneligibleColdkeys {
+		for i := range rows {
+			if !rows[i].Eligible() {
+				rows[i].Coldkey = [32]byte{}
+			}
+		}
+	}
 	if err := ledger.CheckCensusRows(rows); err != nil {
 		return nil, fmt.Errorf("extender census: %w", err)
 	}

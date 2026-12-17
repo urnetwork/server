@@ -270,7 +270,7 @@ active missing capability and must not be read as green.
 <!-- numbered-coverage-start -->
 | Section | Kind | Executable boundary |
 |---|---|---|
-| 2.2b | Conditional reader | `pg-freeze` reduces qualified native PG18 JSON duration records; existing JSON/verbose source prerequisites and full-window coverage are required. Missing prerequisites or partial coverage remain unknown. |
+| 2.4e | Coverage gap | Disabled: PostgreSQL writes no jsonlog destination, so the cancellation-record source is missing. `pg-autovacuum-discard` sees passes that ended without completing, not why they ended. |
 | 2.5b | Runbook | `migrations` pins the retired queue: its guards and contract key dropped, its empty table kept until a later release drops it. The legacy settlement probe retired with the queue on 2026-10-24 (PARTITION-MAINTENANCE-PLAN.md, Part B). |
 | 2.5c | Runbook | `contract-rate`, `transfer-debits`, `open-contracts`, `task-health`, `migrations`, `pg-cpu`, `active-queries`, `wait-events`; exact target visitation and complete post-commit projection remain separately qualified evidence, not automatic probe coverage. |
 | 2.10 | Runbook | Retired 2026-11-13 with USDC provider payouts: no payment completion stamps contract retention. `retention-liveness` and `contract-horizon-reaper` watch contract retention. |
@@ -287,7 +287,7 @@ active missing capability and must not be read as green.
 | 5.8 | Runbook | `active-queries`, `planner-flips`, `wait-events` |
 | 5.9 | Runbook | `selection-freshness`, `selection-population`, `egress-coverage`, `egress-outcomes`, `key-publication` |
 | 5.10 | Runbook | `rollout-guard`, `provenance`, `log-errors`, `contract-rate`, `connection-rate` |
-| 5.12 | Runbook | `pgbouncer-pool-starvation`, `provider-connections`, `pgbouncer-stalls`, `pg-capacity`, `wait-events`, `host-load`, `connection-rate`, `log-errors`; freeze clusters use the conditional observed-log authority of §2.2b |
+| 5.12 | Runbook | `pgbouncer-pool-starvation`, `provider-connections`, `pgbouncer-stalls`, `pg-capacity`, `wait-events`, `host-load`, `connection-rate`, `log-errors`, `pg-freeze` |
 | 5.13 | Runbook | `connection-orphans`, `pgbouncer-stalls`, `rollout-guard`, `task-convergence`; the handler-age read and the pool drain are direct operator checks |
 | 5.14 | Runbook | `storage-runway`, `retention-liveness`, `contract-partition-retention-blocked`, `pg-disk-space`, `pg-disk-runway`, `pgbouncer-pool-starvation`; relation-size attribution and guarded partition drops are direct operator steps |
 | 8.1 | Runbook | `provenance`, `rollout-guard` |
@@ -2609,9 +2609,9 @@ read is unavailable. Do not export production identifiers, SQL text, or query ID
   independently proved zero-row warning/page alongside the coverage warning.
 - MECHANISM: PostgreSQL's generated active flag can remain true when Redis
   reservations leave a grant with zero available bytes. Adding that grant to
-  each positive-byte allocation writes an empty escrow row, refreshes its
-  Redis mirror, and contaminates the paid/unpaid priority blend. Numerous
-  exhausted grants turn each new contract into many useless index/WAL writes.
+  each positive-byte allocation writes an empty escrow row and refreshes its
+  Redis mirror. Numerous exhausted grants turn each new contract into many
+  useless index/WAL writes.
 - FALSE-POSITIVE QUALIFIERS: zero-byte anchors preserve valid legacy semantics
   and are explicitly excluded; legitimate splitting among positive grants
   does not trigger the signal. CPU usage is not a prerequisite or attribution.
@@ -2622,7 +2622,7 @@ read is unavailable. Do not export production identifiers, SQL text, or query ID
 - ACTION: inspect grant selection after reservation subtraction in
   `createTransferEscrowInTx`, including origin and companion creation. Skip
   exhausted grants for positive-byte requests and retain zero-byte anchors,
-  exact funding, paid priority, and mirror semantics. Use bounded statement
+  exact funding and mirror semantics. Use bounded statement
   call deltas and direct WAL/buffer waits as discriminators. Do not delete
   ledger rows, grant new balance, or restart the database to hide repeated work.
 - VERIFY: two complete fresh samples have zero empty rows on positive-byte
@@ -6452,8 +6452,8 @@ checkpoint pressure: on 2026-10-12 checkpoint syncs took 0.12–1.03 s while the
 WAL fdatasync queued behind dm-crypt writeback bursts. False-negative
 qualifier: five-minute snapshots with a five-backend count guard and a
 one-minute age guard cannot see a 2–7 s freeze, so the absence of
-`wait-event-cluster` is no evidence against one; use §2.2b's duration-log
-clusters.
+`wait-event-cluster` is no evidence against one; §2.2b's write heartbeat
+(`pg-freeze`) measures freezes of 1 s or more directly.
 
 For `IPC:MessageQueueReceive`, this probe counts only client backends;
 parallel-worker rows are excluded by its `backend_type='client backend'`
@@ -7113,38 +7113,54 @@ maintenance alert may classify the structural blocker phase, but it must use
 the sibling target/marker diagnostic to explain why a full anchor exists and
 must never infer the predecessor's phase from a cleanup error.
 
-### 2.2b Whole-database freezes — release clusters in the duration log
+### 2.2b Whole-database freezes — the monitor's write heartbeat
 Probe: `pg-freeze`
 
 A whole-database freeze can stall unrelated writers for seconds and release
-many at once. With `log_min_duration_statement` at 1 s, native duration records
-can reveal slow operations whose end times fall within milliseconds. The
-historical incident analysis used `/var/log/postgresql/postgresql-18-main.log`
-and a private reducer (`freeze_report.py`); Mimir's 15-second samples did not
-capture these short bursts.
+many at once. Mimir's 15-second samples do not capture these short bursts. The
+incident analysis below used PostgreSQL's duration log
+(`log_min_duration_statement` at 1 s) and a private reducer
+(`freeze_report.py`) that chained slow statements' end times within 100 ms
+into release clusters. Text logging is now pinned to terse so that no log line
+holds an unhashed identifier, so no duration record exists in any log format,
+and the duration-log reader was retired (2026-12-09). The continuous watcher
+measures freezes directly instead.
 
-That historical plaintext reduction is not native-event authority for this
-monitor. PostgreSQL message/SQL continuation escaping does not protect raw
-startup identity fields in `log_line_prefix`: physical timestamp-looking rows
-can be produced by prefix text. `pg-freeze` therefore admits only primary PG18
-JSON records from the existing JSON destination, with the source-location and
-writer checks below. No plaintext fallback is allowed.
+**Source.** The continuous watcher runs a write heartbeat (monitor
+`pg_freeze_heartbeat.go`). On its own PostgreSQL session to the inventory's
+single pg-primary, reached over the monitor's ssh to that host and an
+`ssh -W` forward to PostgreSQL's own port there, never through PgBouncer, and
+with the monitor's `pg.yml` role, it rewrites one row of `monitor_heartbeat`
+every 100 ms. Each write is one simple-protocol message: begin, upsert slot 0,
+commit, and the server's own time from the start of the transaction to the end
+of the commit. The row has no other writer, so a write that takes 1 s or more
+waited on what every writer shares (the commit, the WAL and the storage under
+them), not on one relation's lock queue. The row holds a slot number, the time
+of the last write and a count of writes: no id.
 
-The cluster rule remains: sort qualified native duration records by end time,
-chain gaps at most 100 ms, and report each chain's first end time, size and
-median duration. Native extended-protocol Parse, Bind and Execute operations
-can have separate duration records; a record is not necessarily one distinct
-SQL statement or transaction.
+**Load.** One session (application name `urnetwork-monitor-heartbeat`) with one
+write in flight: about 10 commits and 2 KB of WAL a second. The session's
+`statement_timeout` and `idle_in_transaction_session_timeout` are the write
+timeout (10 s), so a frozen database holds at most one of its writes. A commit
+already waiting on its WAL flush cannot be canceled: the sampler waits up to
+the response timeout (60 s) for it, so that the write measures the freeze, and
+later writes queue behind its row lock, which the write timeout does cancel. A
+failed session is closed and a new one opened at most once per reconnect
+interval (5 s), each attempt bounded by the connect timeout (10 s). When the
+watcher stops, the sampler starts no new write, abandons the one in flight and
+closes its session before the watcher returns. A one-shot run has no
+heartbeat.
 
-- MEASURES: a freeze cluster is N or more native duration records of 1 s or
-  more whose end times are chained within 100 ms; its length is their median duration.
-  N = 250 qualifies the proposed cluster rule; N = 100 and N = 50 count smaller events.
-- ALERT (`pg-freeze-clusters`; proposed monitor policy, now implemented by
-  `pg-freeze`): WARN,
-  sustain 1, at the normal 15-minute cadence for any witnessed cluster with
-  median at least 3 s, or two with medians at least 2 s within 15 minutes.
-  There is no independent PAGE policy for this observed-log symptom.
-- REFERENCE: on 10-12 there were 12–38 freezes an hour, with 3 s or more at
+- MEASURES: a freeze is one heartbeat write of 1 s or more, dated by its end on
+  the monitor's clock. An answered write's length is the server's measure. A
+  write the server canceled at the write timeout, or one with no answer by the
+  response timeout, is unfinished and counts as a freeze of at least the
+  monitor's measure of it.
+- ALERT (`pg-freeze-clusters`): WARN, sustain 1, at the 15-minute cadence, for
+  a window with one freeze of at least 3 s, or two of at least 2 s. There is no
+  independent PAGE policy for this symptom.
+- REFERENCE (duration-log release clusters of N = 250): on 10-12 there were
+  12–38 freezes an hour, with 3 s or more at
   13:24, 16:18, 16:34 (7.2 s), 17:40, 19:06, 19:11, 19:28, 19:36 and 21:10Z;
   the 19:36Z and 21:10Z freezes started the PgBouncer livelocks (§2.11a). With
   the pools' 10/5/1 timeouts in place but before any storage fix, 21:30Z–00:10Z
@@ -7153,115 +7169,58 @@ SQL statement or transaction.
   two fixes below, freezes of 3 s or more returned on 10-13 at 05:12–05:57Z,
   including the 05:22Z one below, while four unthrottled vacuums ran and the
   2 MB vacuum ring forced WAL flushes; the two vacuum settings below followed.
-- HEALTHY: no cluster meets the alert rule. Smaller clusters still occur under
-  heavy vacuum load (10-13 01:28–02:10Z: up to 20 clusters of 100 or more per
-  15 minutes, the longest 1.9 s, no pool collapse) and are not alerts by
-  themselves.
+- HEALTHY: no window meets the alert rule. Shorter freezes still occur under
+  heavy vacuum load (duration log, 10-13 01:28–02:10Z: up to 20 clusters of 100
+  or more per 15 minutes, the longest 1.9 s, no pool collapse) and are not
+  alerts by themselves.
 
-**Bounded structured-log authority.** Before operational use, the intended
-PG18 cluster must already have `logging_collector = on`, `log_destination`
-including `jsonlog`, `log_error_verbosity = verbose`, UTC log timestamps,
-English messages, UTF-8 JSON, and unsampled native duration logging for all
-operations of at least 1 s (`log_min_duration_statement` from 0 through 1000 ms).
-These are source prerequisites, not changes performed by this probe. Existing
-owned configuration does not establish that Main has this JSON/verbose source;
-no configuration, restart or route change is included in this implementation.
+The window rules are the duration-log reader's: a freeze is dated by its
+release, the 15-minute cutoff is inclusive, a freeze still holding a write when
+a check runs is unknown and counts in the window where it ends, and recovery
+takes two complete quiet windows. The 250-member qualifier is gone: it told a
+freeze from one relation's lock queue among many writers, and the heartbeat's
+row has no other writer. A sequential writer's slow writes end at least 1 s
+apart, so the 100 ms chain never joins two: each slow write is one freeze, and
+its length takes the place of the cluster's median.
 
-The reader authenticates the selected `pg-primary` inventory host before
-opening `/var/lib/postgresql/18/main/current_logfiles`. It reads at most 8192
-metadata bytes, accepts one unambiguous `jsonlog` entry, preserves spaces in
-its filename, and resolves relative paths under that fixed PGDATA. It does not
-scan directories or guess a log filename. Missing, malformed, duplicate,
-unreadable or unsupported discovery returns a fixed unknown. The fixed cluster
-path and administrator-controlled path ancestry are trusted source premises;
-metadata and selected log must be regular nonsymlink leaves, owned by that
-cluster directory's owner and not writable by group or others. Metadata bytes,
-file identity and destination changes are checked around the observation.
+`pg-freeze-unobservable` (WARN, sustain 2) holds recovery while answered writes
+do not cover the window: the heartbeat stopped (`heartbeat-stopped`), its run
+of answered writes began after the window did (`window-start-uncovered`), a
+write is waiting past 1 s (`unclosed-window-freeze`), nothing was answered for
+longer than one interval and the threshold (`heartbeat-stalled`), or the run
+broke in the window: no session (`heartbeat-session-unavailable`), a failed,
+canceled or unanswered write (`heartbeat-write-failed`,
+`heartbeat-write-canceled`, `heartbeat-write-lost`), or a sampler that did not
+write for longer than a freeze (`heartbeat-paused`). A one-shot run reports
+`heartbeat-runs-only-in-the-continuous-watcher`, and an absent or ambiguous
+primary `primary-inventory-unavailable-or-ambiguous`. Sustain 2 keeps a
+watcher's first window, which its start leaves partly uncovered, from raising
+this alone. Freezes in the covered part of a window still warn beside it.
 
-The fixed Python program reads at most 40,000,000 bytes from one selected file,
-under a 20-second native timeout (two-second kill grace), a 25-second transport
-timeout and a 30-second signal budget. It decodes complete LF-terminated JSON
-objects once, rejecting duplicate keys before dictionary collapse, noninteger
-numeric values, malformed primary fields and duplicated/reordered writer line
-identities. Each complete physical record is limited to 1 MiB and each JSON
-object to 64 fields; an oversized record is unknown membership, never skipped
-to obtain a median or recovery. These parser resource limits leave the 40 MB
-file cap and numerical incident thresholds unchanged. Every admitted record has UTC millisecond time, a positive integer
-PID and line number, a consistent session ID/start time, primary severity,
-message/backend type and existing verbose source location. PG18 serializes all
-debug levels as the canonical `DEBUG` severity; `DEBUG1` through `DEBUG5` are
-not writer values. Native duration members require `LOG`, `client backend`, omitted ordinary-success `state_code`,
-`file_name = postgres.c`, a positive integer source line, and one of
-`exec_simple_query`, `exec_parse_message`, `exec_bind_message` or
-`exec_execute_message`. Exact source-line equality across patch builds is not
-required. This contract assumes the qualified PG18 writer/server build and
-trusted file ownership; it does not authenticate privileged server extensions
-or operating-system modifications.
+The watcher's stderr gets fixed lines only: `[monitor]pg-freeze <reason>`, with
+a failed write's SQLSTATE, once per fault, and `[monitor]pg-freeze
+heartbeat-writing` when writes resume. No error text, SQL, address or id is
+logged; alerts carry fixed reasons and counts.
 
-Only the primary `message` is inspected for the duration prefix. User/database,
-SQL, detail, context and JSON-looking message substrings are never reparsed as
-records. An identified `pl_exec.c` / `exec_stmt_raise` application `RAISE LOG`
-is excluded from native duration membership. Unknown duration-shaped emitters,
-missing verbose metadata, malformed records or wrong writer identity leave
-membership unknown and cannot be discarded to raise or lower a median. JSON
-framing alone is insufficient native-emitter evidence.
+Settings: monitor `PostgreSQLSettings.FreezeHeartbeat`, defaults in
+`DefaultPgFreezeHeartbeatSettings`: write interval 100 ms, freeze threshold
+1 s, write timeout 10 s, response timeout 60 s, reconnect interval 5 s,
+connect timeout 10 s, close timeout 5 s, ssh keepalive 5 s × 3, window 15
+minutes, retention 30 minutes, alert length 3 s, repeat length 2 s, repeat
+count 2. The session uses the monitor's ssh user, keys and address mode and
+`pg.yml`'s user, password, database and port; it needs no other host, port or
+vault value. Prerequisites: the `monitor_heartbeat` migration (server
+`monitor_heartbeat_schema.go`) applied before the watcher starts, and TCP
+forwarding to `localhost:<port>` allowed for the monitor's ssh user on the
+pg-primary (sshd's default).
 
-The wire uses a distinct structured-source version and exports only UTC end
-timestamps, integer durations, unique byte positions and fixed framing. SQL,
-user/database names, process/session identity, source paths, log lines and raw
-errors remain private. The projection is capped at 100,000 duration rows and
-8 MiB. These caps are visibility boundaries, not alert thresholds or permission
-to enlarge the budget.
-
-The reducer preserves the exact 100 ms chain, N=250 and median thresholds.
-Identical timestamp/duration observations count separately when their writer
-identities and byte positions are distinct. A positive cluster requires real
-native duration records more than 100 ms before and after it in the observed
-snapshot; EOF or source time is not a following-operation boundary. The first
-end timestamp dates the cluster and the 15-minute cutoff is inclusive. A
-partial cluster's median is not a lower bound. An unparsed record, row cap,
-partial final line or changed captured snapshot cannot manufacture a median.
-A stable closed interior cluster may still WARN beside a chronological capped
-tail or a subsequently changed destination/index. Full captured rows with
-nonchronological timestamps may be sorted for positives but cannot establish
-chronological window coverage; a nonchronological capped tail cannot establish
-complete membership.
-
-`pg-freeze-unobservable` (WARN, sustain 1) holds recovery for missing or ambiguous
-inventory, wrong host, unavailable JSON/verbose source, failed source, malformed
-or duplicated framing/identity/positions, changed boot/file/index, short read,
-rotation, byte/row/output caps, incomplete records, invalid/future clocks,
-nonchronological records, or an uncovered window. Source clocks must be within
-30 seconds of the monitor and agree with bounded monotonic elapsed time. Every
-unresolved first or last native-duration chain intersecting the window stays
-unknown, even when its observed count or median is small: missing members can
-change either value. Parent cancellation observed after the source read or
-completion-clock parsing returns cancellation with no verdict. Unknown may
-accompany independently complete positives and cannot resolve a prior incident.
-
-A quiet observed window requires the whole selected file to fit the unchanged
-40 MB budget, stable complete file/index reads, complete qualified chronological
-records beginning at or before the cutoff, matching boot and fresh source
-clocks, no other uncertainty, and no unresolved edge intersecting the window.
-With real following-record boundaries, any recent final native duration leaves
-such an edge; complete quiet/recovery is available only when no native duration
-of at least 1 s lies in the current window. Older rows may remain. Empty or
-unframed files cannot prove the span. A capped tail always leaves absence
-unknown even when its oldest returned line predates the cutoff. If 40 MB cannot
-span the normal 15-minute workload, that limitation remains visible.
-
-This is authority over an observed append-only structured log snapshot. It does
-not prove every backend event was flushed, continuously enabled logging,
-current logger liveness, or the deployed source/configuration. Runtime source
-qualification and collector resource measurements require separate authorized
-work. A release cluster can also follow heavy work or a relation-lock queue;
-it does not establish a whole-database freeze, unrelated-query impact or a
-storage cause. Native operations below one second, delayed logs, unavailable
-JSON/verbose metadata, unsupported locale/build, rotation and caps can hide
-clusters. These false-positive/false-negative limits remain explicit. Public
-signal, parser, origin, threshold, membership, privacy, cancellation and
-cadence/notifier controls are required; authored controls are not execution or
-Main qualification.
+False-positive qualifiers: a lock on `monitor_heartbeat` itself (DDL,
+`VACUUM FULL`, a second watcher's stuck write) or a stalled primary CPU looks
+the same, and a freeze does not name its cause. False-negative qualifiers: a
+freeze shorter than the write interval can fall between writes, and one that
+also stalls the primary's sshd past the keepalive (15 s) ends the session as a
+failed write, which is unobservable, not a freeze. The heartbeat measures its
+own commits; it does not prove unrelated-query impact or a storage cause.
 
 Mechanism, observed live on 10-12:
 
@@ -7864,10 +7823,11 @@ table looks like ordinary progress unless `heap_blks_scanned` is compared
 across samples, and `last_autovacuum` moves only on completion. The log line is
 the authority; an unreadable or rotated log leaves cancellations unknown.
 
-Observed cancellation has the narrower `pg-autovacuum-cancel` reader
-(§2.4e): WARN on exact structured PG18 cancellation records from a qualified
-JSON source, without attributing a maintenance fault or discarded work. Its
-quiet verdict covers only the bounded observed file.
+Observed cancellation had the narrower `pg-autovacuum-cancel` reader
+(§2.4e), now disabled because no JSON log source exists: it warned on exact
+structured PG18 cancellation records, without attributing a maintenance fault
+or discarded work, and its quiet verdict covered only the bounded observed
+file.
 
 **Discarded passes (`pg-autovacuum-discard`, 2026-10-22).** Every five
 minutes one bounded read-only statement on the single enabled `pg-primary`,
@@ -7921,9 +7881,10 @@ seen only by an earlier watcher is unclassified. Every tunable is a field of
 `PgAutovacuumDiscardSettings`.
 
 False-positive qualifiers: the discard cause is not this reader's to name;
-correlate §2.4e records in the same window (a qualified cancellation record
-means a lock-conflict cancel; none with complete log coverage points to a
-termination, an error or a crash). False-negative qualifiers: a pass that
+correlate §2.4e records in the same window when that reader runs (a
+qualified cancellation record means a lock-conflict cancel; none with complete
+log coverage points to a termination, an error or a crash); while it is
+disabled the cause stays unnamed. False-negative qualifiers: a pass that
 starts and ends between observations is never seen; the true phase at the
 end can be later than the last observation; operator-run maintenance is not
 recorded in the task tables and shows as `none-observed`; the canceling
@@ -8071,7 +8032,7 @@ favor of §2.4f remains an owner decision.
 Probe: `pg-freeze-age`
 
 This is the bounded age-risk portion of §2.4a. Observed cancellation records
-use the separate conditional reader in §2.4e; relation/pass correlation,
+use the separate conditional reader in §2.4e, now disabled; relation/pass correlation,
 big-table and late-phase discards, lost work and maintenance overlap are
 `pg-autovacuum-discard` (§2.4a).
 `vacuum-health` (§2.4) keeps its existing debt-only trigger, five-minute cadence,
@@ -8158,7 +8119,14 @@ complete below-limit age or positively observed same-pass advancement, and
 use §2.4a's discard findings for passes that ended without completing.
 
 ### 2.4e Observed autovacuum cancellation records
-Probe: `pg-autovacuum-cancel`
+Disabled: `pg-autovacuum-cancel` (2026-12-09). It reads the cluster's `jsonlog`
+destination, which the database play refuses so that no log line holds an
+unhashed identifier, and which no earlier configuration wrote either, so the
+reader has no data: it could only report itself unobservable. It is not
+registered (monitor registry.go `disabledSignals`); a focused run that names it
+fails with that reason. Its code is kept. `pg-autovacuum-discard` (§2.4a) still
+finds passes that ended without completing, without naming why they ended. The
+rest of this section describes the reader as it was.
 
 This is the observation-only part of §2.4a. Every fifteen minutes, one bounded
 read of the single enabled inventory `pg-primary` host observes structured
@@ -13072,6 +13040,18 @@ for a one-to-two-entry response, in priority order:
 - `returned_small_sample`: the response exhausted the distinct eligible sampled
   union without an observed filter contribution or missing-cache boundary.
 
+A positive response the online fallback drew (owner decision 2026-12-06: a
+force_minimum request whose forced pool answered nothing, so its discovered
+providers are the target's online members drawn uniformly in the Online
+band) uses `online_fallback` whatever its size, in the same schema. A
+request without force_minimum whose buckets answered nothing is answered by
+the Online union and keeps its `returned_*` reason. It describes the
+answer's source, not supply: `cache_empty` and the other zero reasons are
+unchanged for a target whose online members are empty too. The monitor
+accepts it as a positive reason; ship that monitor change before an api that
+emits it, since an older monitor refuses an unknown reason as
+`outcome-reason`.
+
 For zeroes, schema 2 splits `filtered_explicit` into `filtered_client_ids`,
 `filtered_destinations`, and `filtered_explicit_mixed` when actual removals
 establish the source. An ID excluded by both fields stays mixed; a field that
@@ -15419,7 +15399,7 @@ and a completed `UpdateClientScores` can then refresh a catastrophically narrow
 but nonempty market. Check all four durable boundaries:
 
 1. `client_reliability_running_window.degraded_classification_version` is 1
-   and its current-writer token is nonempty for every lookback;
+   or later and its current-writer token is nonempty for every lookback;
 2. the database classification guard trigger is present and enabled, so a
    legacy writer atomically revokes version-1 trust;
 3. the running numerator and score denominator use the same immutable
@@ -15463,6 +15443,14 @@ Version 1 classifies each block against its own 60-block trailing neighborhood,
 including itself. Because the reliability rollup records blocks sequentially,
 that answer is immutable. Full recompute, entering-block addition,
 leaving-block subtraction, and score normalization therefore use the same set.
+
+Version 2 (the build of 2026-12-03) also excuses the fleet's return after a gap
+in the drain: the first counted block after a missing one opens it, the first block
+back at 95% of the median of the 60 counts before the gap closes it, and it is
+at most 20 blocks. Each block's answer still reads only blocks at or before it.
+The probe's `immutable_local_degraded` count is the local rule alone, so in a
+window that holds a gap's return it is lower than what the writer excused. A
+writer of either version re-anchors the other's sums.
 
 Migration 602 adds a durable version column with default 0. That column alone
 is not a safe mixed-rollout boundary: after a current writer sets version 1, a
@@ -15604,7 +15592,14 @@ still alert alongside a partial-source qualifier.
 
 False-positive qualifiers: a zero usable covered/nondegraded denominator
 deliberately retains previous scores; establish that condition before blaming
-the writer. An active checkpoint can be slow, and the 120-minute task ceiling
+the writer. Since the build of 2026-12-03 so does a denominator too small to
+judge a provider: under 4 blocks of the five minutes, 40 of the hour or 40 of
+the 12 hours. After a gap in the drain of an hour or more the hour's scores are the
+ones from before the gap for 40 to 60 minutes more, and
+`urnetwork_client_reliability_window_held{lookback="1h"}` is 1 on the process
+with the newest `urnetwork_client_reliability_pass_timestamp_seconds`. Runs then
+come within minutes of each other and leave the network stage for later. An
+active checkpoint can be slow, and the 120-minute task ceiling
 does not make an old one-hour admission window current. The diagnostic does
 not attribute elapsed time to a particular SQL stage or establish provider
 misclassification. Use bounded task/progress and physical score reads; do not
@@ -18192,6 +18187,12 @@ The category-local fairness check is narrower. For stale-location,
 stale-health, and missing-health separately, export due count, count past the
 category's absolute deadline, oldest deadline-anchor age, and minimum
 deadline-prefix slack in each shard.
+Since 2026-12-12 a probed location is kept 7 days, its absolute deadline, and
+the hourly egress sweep deletes it then (owner: probed egresses 7 days). The
+coverage counts a location past its 7 days as none, so the provider is in the
+no-location lane as it is once the sweep has run, and the stale-location count
+past its deadline is zero by construction; the category still pages on a
+negative deadline-prefix slack.
 When both existing location and health are due, classify the provider under
 the earlier absolute deadline rather than hiding an earlier health miss behind
 location priority. Missing health uses the accepted location as its anchor and
@@ -20270,6 +20271,56 @@ controller regressions distinguish missing mode, missing secret, missing
 companion origin, healthy signed allocation and insufficient credit while
 checking unchanged wire results and reservations.
 
+`urnetwork_connect_contract_create_requests_total{result}` counts the
+CreateContract requests that carry a request id (`CreateContract.request_id`,
+controller/connect_contract_create_request.go) by what the id's Redis record
+did. A client keeps one id per contract need, for the transport's resends and
+its retries after no answer, and the platform creates once per id. Its ten
+initialized cells are:
+
+- `claimed`: the request held the id and created under it.
+- `repeat`: answered with the contract the id created, signed again; nothing
+  was escrowed or written. It completes as `contract_reply` in
+  `urnetwork_contract_creation_completed_total`, though it created nothing. A
+  repeat whose destination no longer provides the contract's mode is refused
+  `NoPermission`, as a new request would be, and is also counted as that
+  rejection.
+- `in_progress`: another copy still held the id when the 2-second wait ended,
+  or the record became unavailable during the wait. It was answered with a
+  result that has neither contract nor error, which asks again with the same
+  id, and created nothing. A claim that failed during the wait may still have
+  landed, so it is given back first.
+- `conflict`: the id named other request content and was refused `Invalid`.
+- `unrecorded`: the record was off, unreadable or unavailable at the claim,
+  so the request created without holding the id, as before the id. A claim
+  that failed may still have landed: the request's contract is then recorded
+  under it, or where nothing holds the id (`recorded`, `record_failed`), and a
+  request that created nothing gives it back (`released`, `release_failed`).
+- `malformed`: an id that is not 16 bytes; created without a record.
+- `recorded` and `record_failed`: the write of a created contract's record.
+- `released` and `release_failed`: a claim given back without a contract.
+
+`in_progress` and `conflict` answers are not rejections:
+`urnetwork_connect_contract_rejections_total` counts neither under any cause.
+Their calls still complete as `protocol_reject` in
+`urnetwork_contract_creation_completed_total`, the outcome of an answer
+without a contract, so that outcome includes these two cells and the
+rejection total does not.
+
+Read it against its own cells. `repeat` against `claimed` is the share of
+contract requests that would have escrowed a second contract before the id.
+`unrecorded` and `record_failed` should stay near zero: each can let a later
+copy of its id create a second contract, as before the id, because the record
+fails open (a failed claim's contract is still recorded when its record write
+succeeds). `release_failed` should too: it holds an id that created nothing
+until its 20-second claim ends, and its repeats are answered in progress until
+then. A sustained rise in any of them points at the Redis record rather than
+at contract creation. `in_progress` rises when resends arrive while creations
+run past the wait; it creates nothing. `conflict` above zero is a client that
+reused an id for other content. Clients from before the id send none and are
+not counted. No id enters a label. An executable without the collector is
+unavailable, not zero.
+
 A data-only URL probe also exposes an owner-local write-admission witness.
 `local_transport_admission` means a real writer is pending or refused its local
 route handoff and no application frame has ever been admitted by that tunnel.
@@ -20292,6 +20343,23 @@ clients do not opt into the added write accounting. The finite failure-stage
 summary accepts this cause; older sources without it are unqualified for its
 absence. The local regression establishes a measurement defect, not its Main
 frequency or the causes of previously accepted outcomes.
+
+A URL turn also watches its own process (qualityprobe/local_stall.go). On
+2026-12-06 a taskworker's client-score export saturated the process's cores for
+seconds at a time; turns already open got their contracts late inside the
+five-second DNS phase and were stored as measured `dial_dns` failures, many
+times more than the turns that ended `local_contract_acquisition`. Each URL pass
+now runs a timer every 100 ms; a wait that comes back at least 100 ms late is a
+stall over its late part. A load whose last attempt failed while the stalls
+inside its own fetch span add up to a second is `NotMeasured`, stage
+`local_stall`, out of measured total and quota, and its claim completes as
+`run_not_measured`. A provider cannot make the prober's timers late. A pass
+stands, and so does a failure that came back whatever the prober's timing: TLS
+authentication, the address policy, a judged response or redirect. A stall that
+lasts a whole pass leaves that pass's failures unmeasured while its passes
+count, so a persistently starved prober would read its providers by what passed
+alone; `failure_stages=local_stall` in the egress-health records and the
+`run_not_measured` attempt rate show how much it holds back.
 
 URL Due admission has a separate storage-maintenance boundary. The 2026-10-04
 13:12–13:14 paired four-API sample observed 56 returned calls with 3.175 seconds
@@ -22146,8 +22214,8 @@ every card gift order still pending that was made from 15 minutes to 21 days
 ago, at most 100 per run: the newest first, so a recent payment is reached at
 the next run even in a burst of open sessions, and 20 of the 100 for the oldest
 when more are pending. When Stripe reports a session paid and its charge kept
-whole (neither refunded nor disputed), the leg fulfils it through the
-webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
+whole (not refunded, and any dispute of it an inquiry or won), the leg
+fulfils it through the webhook's own idempotent path (`stripeFulfillGiftCheckoutInConn`), so the
 order, its codes, its delivery and its sales notice are made once, whichever of
 the two reports the session first. Its `credited` row has evidence the session
 and details `leg=gift_checkout` with the gift order. Either kind of repair
@@ -22155,13 +22223,17 @@ means a Stripe webhook delivery was lost, failed or rejected, or the endpoint
 is disabled: check the endpoint's deliveries for the same window. The gift
 leg's other records are not alarms. An expired session is a `checkout_expired`
 row, written once, after which the order is not read again; no probe reads
-those rows. A paid session whose charge was refunded or disputed before the
-order was fulfilled is a stripe `refunded` or `disputed` row (evidence the
-session, `leg=gift_checkout`, the charge), written once and never fulfilled:
-a dispute voids nothing of an order with no codes, so a fulfilment would make
-its codes live mid-dispute, and a refund the webhook missed would be given
-away. The order stays pending; a lost dispute still refunds it through its
-webhook, and an operator settles a won one. These rows also count on the
+those rows. A paid session whose charge was refunded, or whose dispute was
+lost, before the order was fulfilled is a stripe `refunded` row (evidence the
+session, `leg=gift_checkout`, the charge), written once and never fulfilled: a
+refund the webhook missed would be given away. The order stays pending; a lost
+dispute still refunds it through its webhook. A dispute that withdrew the
+funds and has not closed writes no row: a dispute voids nothing of an order
+with no codes, so a fulfilment would make its codes live mid-dispute, and the
+order is read again every run until the dispute closes. Its won close
+fulfils the order through the webhook (`stripeFulfillWonDisputeGiftCheckout`),
+past the 21-day window too. A `disputed` row an earlier server wrote for a
+session no longer settles it. These rows also count on the
 subscriptions dashboard's provider-confirmed terminal events. A session paid in
 another amount or currency goes through the webhook's mismatch record (store
 `gift`, §2.22 `payment-gift-mismatch`, with `leg=gift_checkout`), and the order
@@ -22207,9 +22279,20 @@ conditions write `credit_unfulfillable`, not `error`: each consumes no
 `stripe_invoice` row, renewal, or balance and does not pin the Stripe watermark
 or suppress genuine provider, schema, transport, or database failures. Missing
 or malformed authority data is not proof of an unresolved destination.
+`credit_error` is the third `leg=credit` reason: a paid invoice whose credit
+failed on every pass of its bounded retry (24 runs within 7 days, about a day
+of hourly runs; `PaymentReconcileSettings.StripeCreditErrorRetryRuns` and
+`StripeCreditErrorRetryLookback`), such as one whose subscription names a
+malformed `network_id` or whose checkout sessions name two networks. Each
+failing pass is an `error` row with reason `credit_error` that pins the
+watermark; the pass that spends the last retry writes `credit_unfulfillable`
+with the last error, and the watermark moves past the invoice. Each reason is
+written once per invoice: the listing's overlap lists the invoice again and
+adds no row, so `observations_24h` no longer grows with every hourly pass.
 `payment-reconciliation-credit-unfulfillable-invalid` is a separate PAGE when
 the bounded aggregate finds a record without provider evidence, an audited
-`destination_deleted`/`destination_unresolved` reason, or the `credit` leg.
+`destination_deleted`/`destination_unresolved`/`credit_error` reason, or the
+`credit` leg.
 There is one separate valid writer contract: nonblank evidence with
 `reason=destination_unresolved` and `leg=webhook`. The API intentionally writes
 this tuple after complete destination reads, durably preserves the payment,
@@ -22505,8 +22588,10 @@ establish:
   The customer-email fallback is removed (UPGRADE.md S11). With complete
   reads but neither destination, the webhook records `destination_unresolved`
   with `leg=webhook` before acknowledging delivery. Reconciliation uses
-  `leg=credit` for unresolved destinations and for a named network absent
-  under the credit lifecycle lock (`destination_deleted`). The aggregate
+  `leg=credit` for unresolved destinations, for a named network absent
+  under the credit lifecycle lock (`destination_deleted`), and for an invoice
+  whose credit failed on every pass of its bounded retry (`credit_error`,
+  about a day of hourly runs, with the last error). The aggregate
   does not distinguish those reasons or establish deletion or provider failure.
   Each `credit_unfulfillable` `payment_reconciliation_event` retains invoice
   evidence; unresolved-webhook details also carry the subscription, customer,
@@ -22588,7 +22673,10 @@ not credit is counted per rail by the subscriptions snapshot as
 (a `solana_unfulfilled_payment` row, written by the Helius webhook, the
 reconcile or its receiver leg), each crypto coin (a `crypto_payment_receipt`
 in `seen`, `confirmed` or `review`), and `gamma` (a spent `gamma_charge` whose
-intent is neither credited nor voided). The panel is "received payments not
+intent is neither credited nor voided). A payment whose coins the owner sent
+back on the customer's request is recorded with `bringyourctl crypto return`
+(owner decision 3, 2026-12-10): its receipt moves to `returned`, its USDC row
+to the `returned` reason, and neither the panel nor any alert counts it. The panel is "received payments not
 credited" on the subscriptions dashboard. The alerts read the same rows
 directly: a Solana row pages as `payment-solana-unfulfilled` above, a gamma
 charge as §2.22a, and the crypto receipts no class above names page or warn
@@ -22611,12 +22699,17 @@ here, per coin, with first-seen ages:
   Since 2026-11-13 the BTC, ETH, SOL and TAO scanners record a payment to any
   address an invoice was ever given, however old, so a payment to a long
   closed invoice lands here when the late-payment rules do not credit it;
-  `unlinked` is one the rules would credit, to an invoice past the 30-day
-  retention unlink, whose network (or gift order) the unlink forgot. Match it to
-  its support thread; credit one that covers what was bought with
-  `bringyourctl crypto credit` after review, or keep it for the customer's
-  request with a documented disposition. Crypto returns wait for the
-  customer's request (owner, 2026-11-11): never return or offer one
+  `unlinked` is one the rules would credit, to an invoice never credited and
+  made over 30 days ago, whose network (or gift order) the unlink forgot. A
+  credited invoice is unlinked once its payment is final when its client
+  showed the refund code (owner, 2026-12-10, and decisions 30 and 31,
+  2026-12-11; the invoice keeps only a refund hash), else 30 days after its
+  credit; either way a later payment to it reads `extra`, never `unlinked`,
+  and a credit never goes to an invoice the unlink forgot. Match it to its
+  support thread; credit one that covers what was
+  bought with `bringyourctl crypto credit` after review, or keep it for the
+  customer's request with a documented disposition. Crypto returns wait for
+  the customer's request (owner, 2026-11-11): never return or offer one
   unprompted, and never credit on an address or amount match alone.
   A gift order's invoice is not unlinked while a payment it received is
   unresolved (owner, 2026-11-16): a receipt not yet credited (`seen`,
@@ -22625,13 +22718,16 @@ here, per coin, with first-seen ages:
   its order, so the scan or `bringyourctl crypto credit` (`credit-usdc` for
   USDC) credits it at any age and delivers the order's cards; past 30 days
   the order has lost its note, signature and friends' addresses to the gift
-  retention, so the buyer gets every card. Once it is credited, the usual
-  unlink follows 30 days after the credit; void it (`bringyourctl crypto
-  void`) once its coins are returned or the payment is given up, and the next
-  daily unlink forgets the order. A gift invoice therefore reads `unlinked`
-  only for a payment first seen after its unlink, which no tool credits.
-  Network invoices are unlinked at 30 days paid or not: one with a held
-  payment then reads `unlinked`, and is granted by hand.
+  retention, so the buyer gets every card, and keeps the buyer's address
+  until the print owes the buyer's cards email. Once it is credited, it is
+  unlinked from the order as a network invoice is: once final with the
+  refund code shown, else 30 days after the credit; once its coins are
+  returned instead, record it with `bringyourctl crypto return` (void the
+  invoice with `bringyourctl crypto void` when the payment is given up),
+  and the next hourly unlink forgets the order. A gift invoice therefore
+  reads `unlinked` only for a payment first seen after its unlink, which no
+  tool credits. Network invoices never credited are unlinked at 30 days: one
+  with a held payment then reads `unlinked`, and is granted by hand.
 
 Findings are aggregated to kind, store/reason, count, and oldest/newest age;
 the orphan-renewal count is distinct deleted owners and its ages are renewal
@@ -28075,8 +28171,10 @@ Decision tree:
     frozen on its log writes by a storage stall (§2.2b); re-read before
     acting.
   - Yes → livelock: steps 1–5 below.
-- Then find the trigger: is there a freeze cluster in the duration log at the
-  onset (§2.2b)?
+- Then find the trigger: did `pg-freeze` record a freeze, a heartbeat write
+  of 1 s or more, at the onset (§2.2b)? Where its windows were unobservable,
+  look for `LWLock:WALWrite`/`WALInsert` pile-ups released together (§2.2)
+  and the writeback signs below.
   - Yes → the writeback/WAL path: Dirty, dm-0 in-flight and write latency,
     `wal_buffers_full`, D-state stacks.
   - No → a lock pile-up or CPU wall (§2.2, §5.8, §1.3c).
@@ -28439,6 +28537,7 @@ Tier-1 (warn):
 | arindb-decision-reads-not-ok | Grafana rule on every process's decision reads; monitor §2.9d | `sum(rate(urnetwork_arindb_decision_reads_total{outcome!="ok"}[10m])) / sum(rate(urnetwork_arindb_decision_reads_total[10m]))` | > 0.05 for 15m |
 | arindb-supply-gain / arindb-supply-churn | Grafana rules on the published canary decision; monitor §2.9d | `max by (bucket)` of `urnetwork_stats_arindb_gain_ratio` and `urnetwork_stats_arindb_churn_ratio`, with at least 20 paired providers of old supply | > 0.10 gain or > 0.20 churn for 30m |
 | arindb-warming-serves-latest | Grafana rule on the published canary decision; monitor §2.9d | `max(urnetwork_stats_arindb_decision_flags{flag="warming_serves_latest"})` | > 0 for 30m |
+| http-idempotency-store-failing / http-idempotency-store-unavailable / http-idempotency-in-progress-high / http-idempotency-key-misuse / http-idempotency-answer-not-retained / http-idempotency-outcome-unknown / http-idempotency-unobservable | Mimir router counter | §25.6 `urnetwork_http_idempotency_requests_total` by route, store and result over every exported route, implemented by `http-idempotency`; lines proposed 2026-12-10 for the owner | store failures ≥ 1% of a route's requests that ran and ≥ 5 in 15 min, 2 probes; any 503 unavailable in 15 min, immediate; in_progress ≥ 2% of claims and ≥ 10 in 15 min, 2 probes; key_reused + invalid_key ≥ 10 in 1 h, 2 probes; any not_retained in 1 h, immediate; any outcome_unknown in 1 h, immediate; missing, partial, stale or unknown counts, 2 probes; one alert per class, naming the worst routes |
 
 ### Fixed emitted-class crosswalk
 
@@ -47178,9 +47277,13 @@ an HTTP 200 or a server-reported count does not establish correctness.
 | `subnet-measurement-bias` | Independent-validator coverage and outcome distributions are visible by provider/NO/time cohort; adversarial abandonment, too-perfect single-validator clusters and selective `/verify` service are investigated. | Warn on statistically supported outliers with sample sizes and controls. Do not label collusion/slashing proved from correlation or promise proof-of-routing: the stronger `VALIDATOR.md` §10 defenses remain outside v1. |
 
 Implementation (2026-10-23, `signal_subnet_validation.go`). This reader decides
-from the public `/verify/keys`, `/verify/proofs` with `originals=true` and
-`/verify/stats` at both enrolled origins through the server's own response
-types, under the §22.1 enrollment and the reviewed policy document. It also
+from the public `/verify/keys`, and from `/verify/proofs` with `originals=true`
+and `/verify/stats`, which the api serves only to the operator's monitor and to
+admitted validators (2026-12-12), read with the operator secret of the
+monitor's vault (`provider_egress.yml`, `subnet_evidence_credential.go`;
+without it the reads are unknown as `evidence-credential-missing`, refused as
+`evidence-credential-refused`), at both enrolled origins through the server's
+own response types, under the §22.1 enrollment and the reviewed policy document. It also
 reads the agreed finalized checkpoint, but only to date the published evidence
 in its §22.10 frame: the evidence is off chain, so an unavailable checkpoint
 leaves `checkpoint=unavailable` in the frame and decides everything else.
@@ -47731,8 +47834,17 @@ derived with `protocol.ValidatorEvidenceHeader.SlotKey`, so absence is decided
 without trusting any listing. A missing anchor warns inside
 `AnchorAtRiskBlocks` of the enrolled `anchor_deadline_blocks` and pages after
 it; an enrolled validator without an activation warns. Anchored payloads are
-read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins and
-must be exactly the anchored length and sha256.
+read as `GET /sn/attempt-artifact?kind=metadata&hash=0x…` at both origins, with
+the operator secret (`X-UR-Operator-Secret`, vault `provider_egress.yml`
+`ingest_secret`), and must be exactly the anchored length and sha256. The api
+answers the attempt objects only to the operator's monitor and admitted
+validators once st.yml `attempt_artifact_reads` is `sign-in` (owner decision 51,
+2026-12-12); the secret goes to the two enrolled origins and nowhere else. Once
+st.yml `attempt_object_expiry` is `on`, the operator deletes attempt objects 72
+days after their upload, once their epoch's 63-day claim window has closed (owner
+decision 55), at least 65 days after an anchor of their epoch. So a payload is
+retired `PayloadRetiredBlocks` (60 days of 12-second blocks) after its anchor: it
+is not read, and its absence is neither `payload-lost` nor an audit gap.
 
 A 404 at every enrolled origin is definitive loss: PAGE for a finalized
 entitlement's artifact or any anchored payload, WARN for an artifact no claim
@@ -49288,6 +49400,177 @@ a second independent external observer remain the open §25.5 work in
 Factury #170. A ready trace proves receipt of that response on a sampled
 hosted path. A missing publication reports a coverage problem.
 
+### 25.6 API idempotency keys — resent posts that run twice, wait, are refused or lose their outcome
+
+Probe: `http-idempotency`
+
+The owner's direction (2026-12-10): "If our posts are not idempotent, the fix
+should be to make them idempotent on the server side." A POST route that opts
+in (`router.Idempotent`, listed in the table of idempotent routes,
+`routeidempotency/routes.go`) runs a keyed request at most once per caller and
+key while its record lives, and answers every repeat of the key with the
+first answer. A client sends the key in `Idempotency-Key` or
+`X-UR-Idempotency-Key`; a request without a key runs as before. The record
+lives in the route's store: Redis for a message, a code or a mint (a request
+runs without its record when Redis is unavailable), Postgres for money (a
+request is refused 503 then). Before the key, a resend of
+`/network/auth-client` minted a second client, a resend of `/auth/verify-send`
+mailed a second code that voided the first, and a resend of
+`/subscription/redeem-balance-code` answered that the code it had just
+redeemed was unknown. Those three routes opt in first; each group of the
+rollout adds more, so nothing here names a route set. The design every keyed
+route follows is connect/CODESTYLE.md, "Idempotent API requests".
+
+The router counts each keyed request by what its record did:
+`urnetwork_http_idempotency_requests_total{store,route,result}`. `route` is
+the Route id, the same value as the `route` label of
+`urnetwork_http_requests_total` (§25.3), and `store` is `redis` or `pg`, one
+per route. Each keyed request counts one of:
+
+| result | the client gets | meaning |
+|---|---|---|
+| `claimed` | the handler's answer | ran under the key |
+| `replayed` | the key's recorded answer, with `Idempotent-Replayed: true` | a repeat after the first copy answered |
+| `in_progress` | 409 `idempotency_in_progress` with Retry-After | another copy held the key past PendingWaitTimeout (2 s), or its record is one this release cannot read |
+| `key_reused` | 422 `idempotency_key_reused` | the key named another request |
+| `unrecorded` | the handler's answer | Redis unavailable at the claim, or the server pepper or an API key's lookup unavailable: ran without a working record |
+| `unavailable` | 503 `idempotency_unavailable` | the same on Postgres: ran nothing |
+| `invalid_key` | 400 `idempotency_key_invalid` | a key too short, too long, or two different keys |
+| `uncredentialed` | the handler's refusal | a credential that did not verify, left to the handler |
+| `outcome_unknown` | 409 `idempotency_outcome_unknown`, no Retry-After | Postgres only: the key's claim ended past ClaimTimeout without an answer, so its holder may have committed; ran nothing, and never runs under the key |
+
+A request that holds a claim then counts exactly one of four ends:
+`recorded` or `record_failed` (the write of its final answer), or `released` or
+`release_failed` (its claim given back without a final answer: a 5xx, 401, 429
+or panic); a process that dies counts none. Every `claimed` request holds one,
+and so does a request whose claim write failed, since the write may have
+landed: an `unrecorded` one runs and records under it, and an `unavailable` or
+`in_progress` one gives it back. `not_retained` counts beside
+`recorded` when the answer was kept without its body (over
+MaxAnswerBodyByteCount, 64 KiB). Every process that serves an opted-in route
+creates each result's series at zero when the route opts in, so a rate over
+any window is defined from the start. The api service exports it, and so may
+the proxy for a hosted device's in-process calls, on the same route label; the
+pusher adds job, env, service, block, host and instance. Requests without a
+key are not counted.
+
+Every 5 minutes one instant Mimir read through a services host's loopback
+Mimir evaluates, across all processes, each route's counts by store and
+result over the last 15 minutes and the last hour, and the time of each
+route's newest raw sample. The read names no route: the routes are whatever
+the processes export, so a route that opts in is watched from its first push.
+
+Proposed alerts, all WARN. Every line is a proposal for the owner and a field
+of `HttpIdempotencySignalSettings`. Each class raises at most one alert for
+the environment, however many routes cross its line: the alert counts the
+routes over the line and names the three worst with their numbers, so one
+store outage is one alert, not one per route.
+
+| Class | Window | Line, on any route | Sustain | Why |
+|---|---|---|---|---|
+| `http-idempotency-store-failing` | 15 min | `unrecorded` + `record_failed` + `release_failed` ≥ 1% of `claimed` + `unrecorded`, and ≥ 5 | 2 | A request ran without a working record. Its resend runs again (a second client, a second code), or its key stays held until ClaimTimeout and resends get 409; past it a Redis key runs again and a Postgres key answers `outcome_unknown`. `record_failed` also counts a handler that outlived ClaimTimeout and lost its claim to another copy, and `release_failed` a Postgres claim write given back while Postgres is down. Healthy is near zero: each store call is bounded by StoreTimeout (1 s Redis, 5 s Postgres). |
+| `http-idempotency-store-unavailable` | 15 min | `unavailable` ≥ 1 | 1 | Each one is a customer's money request refused 503 because Postgres was unavailable to the record. Healthy is zero. |
+| `http-idempotency-in-progress-high` | 15 min | `in_progress` ≥ 2% of `claimed`, and ≥ 10 | 2 | Resends find their first copy still running after the 2 s wait: handlers that outlive PendingWaitTimeout, or claims held by a process that died (until ClaimTimeout: 1 min Redis, 2 min Postgres) or whose release failed. Healthy is a small share. |
+| `http-idempotency-key-misuse` | 1 h | `key_reused` + `invalid_key` ≥ 10 | 2 | A client reuses one key for two operations, changes a request it retries, or sends a malformed key. It is a client bug, and the request ran nothing. Healthy is zero. |
+| `http-idempotency-answer-not-retained` | 1 h | `not_retained` ≥ 1 | 1 | A route's final answer outgrew MaxAnswerBodyByteCount: its resends get 409 `idempotency_answer_not_retained` and never the answer. Healthy is zero. |
+| `http-idempotency-outcome-unknown` | 1 h | `outcome_unknown` ≥ 1 | 1 | A money request's claim outlived ClaimTimeout (2 min) without an answer: its process died or was killed while the handler ran, its record write failed, or the handler ran longer. Its holder may have committed, so until the record ends (24 h) every repeat of the key is answered 409 `idempotency_outcome_unknown` and runs nothing; the clients end the operation as failed with its outcome unknown. A route that records in its transaction (RecordsInTransaction) takes such a claim over, and answers this only when its own COMMIT result was lost and its record could not be read (POST /pay/gamma/intent, POST /pay/gift/gamma-intent). Healthy is zero. |
+| `http-idempotency-unobservable` | — | no series; a route without one valid count per result in either window; a route whose newest sample is over 2 minutes old; a duplicate, unknown, unlabeled or invalid series; over 256 routes | 2 | Missing evidence is not a measured zero. A positive that a route's own complete counts prove still raises beside it, and nothing clears while it lasts. A result the router counts and the probe does not know (`unknown_result`) reads every route so: the probe ships with, or before, the router that counts it. |
+
+Not alerted: `replayed` is the record answering resends as designed; its
+share of `claimed` (healthy: small) shows answers lost on the way back.
+`uncredentialed` is the handler's own refusal. Claims with none of their four
+ends in a window, beyond those in flight, are holders whose process died
+(approximate while a store fails: a failed claim write counts an end too).
+
+Every tunable is a field of `HttpIdempotencySignalSettings`: the windows, the
+lines, the three named routes, the 256-route bound, the 2-minute freshness and
+the query's bounds. Synthetic controls cover a healthy fleet with a route no
+set names, each line's edges on Redis and Postgres routes, one alert naming
+the worst of several routes, thresholds read from the settings, a partial
+read that clears nothing, each unobservable reason, and a route that exports
+the router's own results, which the probe must read whole (its results are
+the router's, read from the router's registry).
+
+PromQL to run by hand (Grafana Explore on Mimir). Each line's query is also
+the Grafana rule form of that line; no Grafana rule is provisioned (§25's
+delivery note).
+
+```promql
+# every route's counts by result over 15 minutes
+sum by (route, store, result) (increase(urnetwork_http_idempotency_requests_total{env="main"}[15m]))
+
+# store failures, as a share of the requests that ran (line 0.01, at least 5)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"unrecorded|record_failed|release_failed"}[15m]))
+  / sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"claimed|unrecorded"}[15m]))
+
+# 503s because the store was unavailable (line: any)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result="unavailable"}[15m])) > 0
+
+# repeats answered in progress, as a share of claims (line 0.02, at least 10)
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="in_progress"}[15m]))
+  / sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="claimed"}[15m]))
+
+# misused keys over the hour (line 10)
+sum by (route, result) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"key_reused|invalid_key"}[1h]))
+
+# answers recorded without their body (line: any)
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="not_retained"}[1h])) > 0
+
+# repeats answered that their outcome is unknown (line: any)
+sum by (route, store) (increase(urnetwork_http_idempotency_requests_total{env="main",result="outcome_unknown"}[1h])) > 0
+
+# seconds since each route's newest sample (line 120)
+time() - max by (route, store) (timestamp(urnetwork_http_idempotency_requests_total{env="main"}))
+
+# claims with no end, beyond those in flight: holders whose process died
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result="claimed"}[15m]))
+  - sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"recorded|record_failed|released|release_failed"}[15m]))
+
+# the keyed share of each route's requests: the client rollout's progress
+sum by (route) (increase(urnetwork_http_idempotency_requests_total{env="main",result=~"claimed|replayed|in_progress|key_reused|unrecorded|unavailable|invalid_key|uncredentialed|outcome_unknown"}[1h]))
+  / sum by (route) (increase(urnetwork_http_requests_total{env="main"}[1h]))
+
+# which processes: the pusher's labels
+sum by (service, host, block, route, result) (increase(urnetwork_http_idempotency_requests_total{env="main",result!~"claimed|recorded"}[15m])) > 0
+```
+
+False-positive qualifiers: a store-failing burst during a Redis failover is
+real (keyed requests ran without their record) and clears one window after
+the store answers. A deploy that stops processes without drain leaves their
+claims for one ClaimTimeout, so resends see 409s; the in-progress line needs
+a share, not a burst. One third-party client can hold `key_reused` over its
+floor alone; the alert names the routes, not the client, and one that repeats
+a key whose outcome is unknown counts each repeat. A route taken out of the
+table (`routeidempotency/routes.go`) or renamed reads stale until its old
+series leave the 15-minute window, so one unobservable WARN can follow such a
+deploy.
+
+False-negative qualifiers: requests without a key are not counted, so a
+client that drops its key runs every resend again unseen here (the keyed
+share above shows it). A keyed request refused before the claim (413, an
+unreadable body) or whose caller left during the claim counts nothing. A
+handler that commits and then answers a server error gives its claim back
+(`released`), so a retry runs again and nothing here tells it from an
+ordinary 5xx; connect/CODESTYLE.md forbids that answer, and a money handler's
+own deduplication guards the window. `increase` extrapolates from the
+samples, so counts near a line are approximate.
+
+ACTION: the class names the boundary. Store failures and refusals: the store
+of the named routes (Redis §1.4, §3.5b, §26.7; Postgres §2.11a, §26.1,
+§26.3); the API logs each store error as `[h][idempotency]` at glog -v 1, the
+record recovers when the store answers, and nothing is replayed by hand. In
+progress: the named routes' handler duration (§25.3) and API restarts (§8.2,
+§13). Key misuse: the client release or third-party client that changed its
+keys. Not retained: raise the route's MaxAnswerBodyByteCount in
+`routeidempotency/routes.go`, or take the route out. Outcome unknown: what ended
+the holders (API restarts or kills shortly before, `record_failed` on the same
+routes, a handler slower than ClaimTimeout), and the callers' effects in the
+window (their redeemed codes and balance) before support tells a customer to
+try again. Land the probe with the API build that exports the counter: before
+it the read is `no_series`; and with, or before, a router that counts a result
+it does not know: until then the read is `unknown_result`.
+VERIFY: a complete read inside every line for two cadences.
+
 ## 26. Backlog and storm signals — from the 2026-10-26 incidents
 
 Two incidents on 2026-10-26 ran for hours before anyone looked. Mimir showed
@@ -50456,6 +50739,272 @@ a signature error at the dns block's credentials, `Throttling` or
 `PriorRequestNotComplete` at another writer of the hosted zone. The extenders
 dashboard (`urnetwork-extenders`) shows what Route 53 accepted and each
 outcome's rate.
+
+## Shared provider-egress dashboard refresh
+
+Every Taskworker process starts its own stats collector. The provider-egress
+dashboard aggregate now shares one completed, policy-keyed Redis snapshot for
+300 seconds after the original source completion. Its elected refresher still
+runs the full `CountProviderEgress` path: ARIN and reliability evidence for its
+captured provider cohort, all bucket/index labels and exclusion reasons retain
+their existing meaning. Location/score refresh tasks, provider selection and admission do not
+use this dashboard cache. This removes duplicate stats work; it does not prove
+which caller produced a sampled query or what fraction of Main CPU it used.
+
+The winner has a 120-second source deadline and a 180-second token lease. Redis
+operations use the non-retrying deadline pool with a two-second operation
+budget. Publication atomically checks the lease token, installs the complete
+aggregate and releases that token. A failed source leaves the lease as a retry
+fence; it cannot publish partial counts. Losing collectors keep their prior
+gauges and retry the cache on later minute ticks, without moving other DB stats
+off their five-tick cadence. These intervals are nominal: earlier synchronous
+collector work can delay them. A successful fresh snapshot suppresses new fills
+for 300 seconds; failed fills can retry after the 180-second fence expires.
+
+`urnetwork_stats_provider_egress_refresh_available` is one only when the last
+attempt obtained a complete fresh snapshot. Missing Redis, a cold owner still
+working, malformed data or a failed source yields zero, not healthy zero
+providers. The count gauges and their last source times remain unchanged on
+failure. Legitimate complete all-zero counts remain valid. Compare
+`urnetwork_stats_provider_egress_source_started_seconds` and
+`urnetwork_stats_provider_egress_source_completed_seconds` with scrape time;
+cache hits never advance these times or renew the cache TTL. An old exported
+gauge or a missing availability series is not a current population proof.
+
+The cache key separates resolved count policy, including accepted probe-policy
+version and the conservative configuration-error selection. It is not a data
+generation marker: provider and evidence changes can appear on the next source
+refresh. Different worker policies can each refresh their own key during a
+mixed rollout. Verify actual worker adoption and later source completions before
+claiming runtime scan reduction; a deployment result alone is insufficient.
+
+
+## Queue ownership for settlement publication
+
+The prospective close-path protocol uses the complete stored `run_once_key`
+for pending ownership, or the exact task id for a non-deduplicated task. Required
+financial publications declare their queue keys with their financial keys before
+shared mutations. A refused attempt retains its durable input; publication is
+never silently omitted after money changes. Target completion declarations add
+all post-publication keys before the finishing transaction starts. Existing
+RunOnce generation/claim fences and the minimum of explicit requests after the
+active claim remain unchanged, including explicit transactional Post requests.
+
+Claims discover a bounded candidate prefix without row locks, then probe its
+canonical queue key on the same direct read-committed transaction before an
+exact `FOR UPDATE SKIP LOCKED` eligibility/identity recheck. Startup resource and
+backend-PID checks precede session execution locks. Administrative exact-id
+removal/release and exact-key kicks use the same queue owner. Removed-function
+startup cleanup is confined to deliberately absent targets; it does not cover
+live settlement functions. Finished retention admits at most 64 exact finished
+keys before its row locks, rechecks the existing age predicate, and skips busy
+groups or rows for a later sweep. Age alone does not exclude a live Post retry.
+Each cleanup run seeks from a keyset position carried in its arguments, stops
+starting groups after a 30 s budget inside its 2 min max time, and re-arms at
+once from that position; a completed sweep starts again at the oldest row after
+10 minutes, and a failed or timed-out run retries within one minute.
+
+The 2026-10-08 bounded private R44 readiness capture reported taskworker
+initialization failure `invalid database ownership maintenance resource`.
+The final accounting-task initializer enters the explicit session owner before
+runtime construction. Its original validator read raw YAML fields, whereas the
+maintenance pool resolves `SimpleResource.String` values, including singleton
+lists and `{{ env:... }}` templates. Source controls reproduce rejection of both
+supported forms. The corrected validator uses the same string normalization,
+requires one value per field, and preserves the explicit resource, checked-out
+host/port/database/user equality, backend identity and sanitized failure gates.
+
+A protected local Main deployment-resource observation found a scalar
+`authority` containing an environment template; `db` and `user` were scalars
+without templates. That shape supplies the source discriminator without
+recording credentials or resolved values. Equivalence to the running host's
+mounted resource remains unproved until a separate deployment-provenance join.
+The generic refusal alone does not identify which field or parsing check failed.
+The earlier `startup dependency checks pending` body is the initial readiness
+latch and cannot establish a database lock wait. Parser controls and the real
+both-profile startup regression retain one immediately due expiry sweep plus
+both accounting shard families after repeated initialization. The existing
+60-minute immutable deadline and NULL-deadline quiet-period policy are unchanged.
+
+Ready completion batches must have one ownership mode. A mixed owned/generic
+group falls back before opening a transaction, preserving each target's original
+backend and isolation policy. Homogeneous owned groups retain their batched move.
+
+`urnetwork_task_timestamp_lease_refresh_skipped_total` counts hints not refreshed
+because queue ownership or a row was busy, or the exact claim epoch no longer
+matched. A skip alone is not a lost task: the separately pinged session execution
+guard remains authoritative. Combine it with guard/session failures, pending
+age, and later successful handbacks. Heartbeats use nonblocking admission and
+exact-epoch row skipping; they must not wait behind their own task's financial
+marker transaction. Uncertain transaction replies retain existing no-replay and
+join/guard handback rules.
+
+This catalog entry is a source contract, not an observed zero-contention claim.
+Release requires every supported producer, target registration, account/grant
+writer, and worker generation to use the same keys and actual backend route.
+Old writers and unopted generic targets retain their former behavior. Verify
+complete financial/output custody, joined Run shutdown, wire SQL errors, actual
+transaction reruns/fallbacks, and full-work performance on the composed workload;
+lock-wait sampling or a quiet admission counter alone cannot certify exclusion.
+The direct maintenance pool must retain capacity beyond live execution guards
+for same-backend business owners; no pool or execution limit is raised here.
+
+
+### Legacy settlement execution without runtime index checks
+
+Payer execution, shard dispatch, missing-payer registration and the financial
+shard entry use their existing bounded ordinary SQL directly. Completed indexes
+are a deployment prerequisite. These entries no longer read the PostgreSQL
+catalog or a resource identity to decide index status, keep an index cache,
+refuse payer work after a 250ms check, or select a chronological fallback from
+that check. The ordinary 15-second financial budget, 5-second dispatcher budget
+with 2 seconds reserved for registration, SQL limits, ownership and settlement
+transactions remain in place. Initial payer tasks retain their 30-second
+collection window and earliest scheduling deadline.
+
+The retired `urnetwork_legacy_payer_index_readiness_total` counter is no longer
+emitted. Its absence in a new process is not a zero-error observation. Old
+serialized task results may contain `index_readiness`; the decoder ignores that
+field. A retained result with no `dispatch` still uses its original financial
+continuation in Post. New dispatcher results contain the normal dispatch result
+without manufactured readiness metadata.
+
+A deterministic catalog-query tripwire covers the actual payer entry, ordinary
+registration and discovery, the financial shard entry, and an empty payer.
+The real-payer and retained no-payer fixtures must complete through their normal
+financial owners, retain provider custody, and leave NULL financial payer
+metadata unchanged. Index schema qualification remains part of deployment and
+monitoring rather than a repeated settlement admission step.
+
+### Terminal execution error counters
+
+`urnetwork_taskworker_execution_errors_total` uses the existing execution
+terminal site and the same finite registered-task/attribution labels as
+`executions_total`. It counts each nonnil execution error once, including
+`drained` and `target_not_found`, before the result reaches the collector. Its
+sum therefore corresponds to all errored terminal outcomes, not only `failed`.
+No task id, arguments, raw error, SQLSTATE value or other dynamic cause becomes
+a label. Typed causes distinguish cancellation/deadline, the retained database
+context marker, fixed PostgreSQL lock/cancellation/serialization/deadlock/
+capacity/connection classes and other PostgreSQL errors. Differing typed leaves
+are `mixed`; malformed or incomplete bounded cause graphs are `unknown`.
+Other ordinary errors are `other`, including errors whose original cause was
+already converted to diagnostic text. Matching error text alone never supplies
+a typed cause, and a cancellation label does not identify its resource or stage.
+
+These counters are process-local execution observations. A business rollback
+still leaves its returned function error counted; an acknowledged financial
+commit followed by a later function error can also be counted. Task claim,
+completion transactions, Post retries and downstream accounting remain separate.
+The existing Info execution-error log is unconditional, while successful result
+logs require verbosity one. Collector delivery or a capped log tail can conceal
+those lines despite a terminal counter. The execution counter alone does not attribute
+an earlier failure rate or certify recovered payer throughput.
+
+
+### Finalization failure attempt counters
+
+`urnetwork_taskworker_finalization_errors_total{task,cause}` counts each distinct
+participating task once when its finalization invocation returns an error or
+panics. Single, batch, and cohort boundaries own the observation for both Run
+and finite EvalTasks. A cohort delegated to the batch owner is counted once.
+A failed shared transaction counts every participating member; if a known
+pre-commit rollback permits individual fallback, each individual call is a new
+attempt. Expected mixed-backend compatibility fallback occurs before a
+transaction and is excluded. Internal transaction retries that ultimately
+succeed emit no terminal finalization failure. A returned Post error that is
+successfully persisted as a durable retry also emits no finalization failure.
+
+Labels resolve only registered targets and aliases, with `unregistered` for
+unknown stored names. Causes reuse the bounded typed execution classifier;
+non-error panics use `non_error_panic`. No task ID, queue key, payer, argument,
+raw error or raw SQLSTATE is exported. A finalization deadline is not authority
+to label owner contention or a particular SQL phase.
+
+This is an attempt diagnostic, not a rollback or financial-failure counter.
+Unknown commit replies count as observed handback failures while their database
+outcomes remain unknown to the caller; metric instrumentation never replays
+work. Business success may precede a failed handback. Acknowledged lifecycle
+counters keep their existing transaction-bound rules and are not decremented.
+Function and finalization error populations overlap and must not be summed.
+The dashboard shows both separately at the top, by task and typed finalization
+cause. `finalizations_total` contains only acknowledged succeeded, rescheduled,
+and post_rescheduled outcomes, not failed handbacks or external Post errors.
+
+False-positive qualifier: a failed batch followed by successful individual
+fallback still records the failed attempt, and a lost reply can follow a real
+commit. Neither proves a failed settlement. False-negative qualifiers: old
+builds, missing scrapes, process exit before scrape, incomplete fleet coverage,
+and a stuck finalization that has not returned can conceal failure observations.
+Zero or absent counter rates and a ready worker are not proof of closure progress.
+
+### Finalization admission boundary counter
+
+`urnetwork_taskworker_finalization_admission_errors_total{task,stage,cause}`
+is the admission-only subset of failed finalization member attempts. It keeps
+registered target names and the existing bounded typed cause classifier. Stages
+are `precheck`, `probe`, `cleanup`, `acknowledged_busy_wait`, or `unknown`.
+`probe` includes the ownership Query, row decoding and final reply validation.
+`cleanup` means releasing acknowledged partial references before waiting.
+`acknowledged_busy_wait` is entered only after a complete known-busy reply and
+successful cleanup; it does not prove one key was continuously held. No key,
+backend identity or SQL text is exported, and known-busy TryOwnedTx false results
+are ordinary returns, not failed finalization attempts.
+
+A failed probe or cleanup can latch its original error on the retained session.
+A later finalization then fails during `preparation`, before another probe, and
+is excluded from this admission-only counter. A latched raw deadline can retain
+cause `deadline`; a generic uncertain-session marker has cause `other`. Existing
+phase/cause rates cannot join those separate attempts or identify their original
+owner. Use rate before summing across processes; absent or mixed-version series
+do not prove zero contention. Observation adds no SQL or change to ownership,
+transaction retry, admission timeout, minRunAt, or financial commit authority.
+
+### Task submission, completion and RunOnce conflict counters
+
+The Taskworker dashboard starts with `urnetwork_task_submitted_total`,
+`urnetwork_task_finished_total`, and `urnetwork_task_balked_total` time series.
+These three process-local, label-free counters use acknowledged transaction
+commit replies, not queue aggregate queries. Rate each process before summing
+all scraped producer services in the selected environment; dashboard worker
+host/block filters do not restrict this lifecycle row. Missing publishers remain
+no-data, and observed series do not prove complete fleet coverage.
+
+Submitted counts newly inserted pending rows, including continuations, durable
+post-retry tasks and materialized RunOnce successors. Finished counts the first
+pending-to-finished move, including completions whose optional post is retried.
+Function errors that merely reschedule the same row are neither event. Balked
+counts a submission that conflicts with an existing RunOnce key, including
+accepted metadata/wake coalescing and committed IfAbsent refusals. A conflict
+during active execution can still cause a later successor, counted as submitted
+when inserted. An internal wake that merges into a post-created successor is
+another coalesced submission. This is not an execution failure or lost-work rate.
+
+Single and batched producers/finalizers register events with their exact outer
+transaction. Failed required batches, body rollback and retried attempts do not
+publish; an unknown commit reply remains an observation gap. Optional posts run
+after publication. Counters reset with process lifetime and are not crash-durable
+history; no IDs, task names, args or private result text become labels.
+
+
+### 26 Current Proxy OTHER-stage occupancy
+
+Probe: `contract-stage-inflight`
+
+Source: `urnetwork_contract_creation_stage_inflight{job="proxy",stage="other",ingress="internal"|"http"}` and `urnetwork_contract_creation_stage_timing_enabled=1`, joined to the same current process start and original scrape timestamps. This is current synchronous exclusive stage occupancy, including unfinished calls; it does not depend on completed-call counters. Begin enters OTHER, nested stage entry moves one owner, and completion/cancellation/panic finalization releases it. Async work without the timing owner is outside this signal. §2.30 remains returned-stage means and §25.1 returned outcomes; neither replaces this current gauge.
+
+Policy: WARN `contract-stage-inflight-high` when internal+HTTP OTHER owners are strictly greater than **1000 calls per qualified Proxy process**, at **two consecutive fresh, distinct source-clock observations of that same process generation**. No PAGE band or escalation. This is Root's operational monitor-policy selection from the postmortem's authored 1000/process benchmark and rollout reference, not a claim of an already user-approved alert threshold. Calibration remains pending. `ContractStageInflightSettings.WarnCalls` is a whole positive call count; zero selects 1000, not disabled. `Sustain` is a source-observation count; zero selects 2 and values below 2 are invalid. Custom bands retain all source/coverage/recovery requirements.
+
+The nominal signal cadence is one minute; the production global minimum of **15 minutes** still applies. Two observations are not two minutes or continuous persistence, and cannot promise detection within the reported 300-second cancellation lag. Source-clock maturity is enforced by the owning reducer; a mature alert has generic gate Sustain=1 so the generic tick gate does not add a second two-run hold. A fresh new generation starts over. Missing/partial/stale/duplicate/reset/repeated clocks and ambiguous generation selection are UNKNOWN; they cannot mature or clear an incident. Repeated clocks break the high streak.
+
+The bounded one-vector query returns start, capability, both exact ingress cells and their original sample timestamps without aggregation across processes. All four timestamps must agree, be fresh within 90 seconds (future skew at most 30 seconds), and follow the process start; both counts must be exact finite nonnegative integers. Both ingress cells are exported even at zero. Expected active host/block slots come from the configured Proxy inventory; absent or mismatched scope is UNKNOWN. Every observed candidate is considered before newest-generation selection; equal newest starts or missing starts are UNKNOWN. Freshness does not independently prove that a process is still alive or inventory is complete.
+
+The query uses the existing byte-bounded Mimir gateway adapter: one vector, maximum 4 MiB, at most 4096 series, curl max-time 20 seconds and the existing signal/global owner budgets. No pool, producer, storage, application timeout, production probe floor or concurrency limit changes. Arbitrary response errors/labels and private process nonces are not rendered. Targets use inventory-owned slots. `contract-stage-inflight-unobservable` is visibility and prevents absence credit; positive complete sibling processes remain visible beside a gap. A first high sample silently holds the original class rather than granting absence. Fresh below-band complete scope permits the normal notifier complete-run recovery hold; replacement or unknown evidence cannot certify recovery.
+
+False positives: legitimate high turnover, uninstrumented synchronous work or a transient occupancy burst can exceed the band; two sampled observations do not establish an individual hung call. False negatives: per-process counts below the band can sum to a large fleet population; work in other instrumented stages, deferred async compensation or missing publishers is not measured as OTHER. Low OTHER does not prove compensation queues drained, healthy Redis/PG, low CPU or customer recovery. Correlate the same process generation and bounded owner/stage evidence before any repair. Do not raise pools or restart based on this gauge.
+
+Synthetic controls cover public constructor → bounded vector → source-clock reducer → actual cadence gate/in-memory notifier; strict count threshold and ingress sum; no completed calls; repeated/stale/missing/invalid source cells; equal/newer generation ambiguity; cancellation with no baseline commit; independent positive siblings; default/custom/invalid policy; fixed private-label omission; and unknown/replacement versus complete below-band recovery. No Main or network execution is required for those controls.
+
 ## 28. Extender health — release to clients, supply and the gossip mesh
 
 On 2026-11-11 the owner asked for extender health signals: "We especially
@@ -50578,7 +51127,7 @@ Source:
 max(urnetwork_stats_extender_gossip_extenders_24h{env="main",kind="record"}) / max(urnetwork_stats_online_extenders{env="main"})
 sum(increase(urnetwork_extender_activations_total{env="main",stage="store",outcome="activated"}[1h]))
 sum(increase(urnetwork_extender_releases_total{env="main",outcome="ok"}[1h]))
-  / sum(increase(urnetwork_extender_releases_total{env="main",outcome!~"rate_limited|epoch_spent|probation"}[1h]))
+  / sum(increase(urnetwork_extender_releases_total{env="main",outcome!~"rate_limited|epoch_spent|probation|update_required"}[1h]))
 ```
 
 Healthy:
@@ -51334,11 +51883,128 @@ sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env=
   / sum by (host, block) (increase(urnetwork_extender_webrtc_relay_offers_total{env="main"}[1h]))
 ```
 
-## 29. Sidecar storage — §19.6's file clusters, §11.13's write budget, D-OPS-18's dump
+## 29. Email authentication
+
+Owner, 2026-12-08: "Please add the email security checks to our
+server/monitor probes", after a report that our mail could be spoofed. That
+night DMARC went to p=reject on ur.io and ur.xyz (bringyour.com already had
+it), and ur.io got a 2048-bit Google DKIM key (selector google2048). ur.xyz's
+SPF went to "v=spf1 -all" and, hours later, to Google Workspace's
+"v=spf1 include:_spf.google.com ~all" with an MX at smtp.google.com and a
+Google key at selector `google`, so ur.xyz is judged as a sending domain;
+the owner kept its Google mail the same day, so that selector is expected.
+These signals hold that state. The judgment lives in
+the `emailauth` package (server/emailauth), with deterministic tests over a
+table of answers; these files only ask the resolvers and raise the
+incidents. The domains and their expected selectors are in code
+(`emailauth.DefaultDomains`), default on:
+
+| Domain | SPF | DKIM selectors expected |
+|---|---|---|
+| ur.io | one record, ends in -all or ~all, at most 10 lookups | google2048, brevo1, brevo2, w4g7i33vibzg67arjy7ydpmh3pvovx5q (Amazon SES) |
+| ur.xyz | one record, ends in -all or ~all, at most 10 lookups | google |
+| bringyour.com | one record, ends in -all or ~all, at most 10 lookups | google2048 |
+
+Every domain needs exactly one DMARC record with p=reject, and sp absent
+or reject. The 1024-bit `google` selectors of ur.io and bringyour.com are
+being retired for google2048 (ur.io's about a week from 12-08) and are not
+expected, so their removal raises nothing. The SES
+selector gspi5d42v3dgu44z3hxw3oxbrpthkf7n is dead (an empty key) and is not
+expected either. Intercom is not used: ur.io's intercom selector was deleted
+on 12-08 and is not expected; bringyour.com's intercom record is not
+expected either. A selector added to `DefaultDomains` is validated from its
+first run.
+
+### 29.1 Email authentication records
+
+Probe: `email-auth`
+
+Status: added 2026-12-08. On 12-08 every domain passed at 1.1.1.1 and
+8.8.8.8.
+
+Source: the TXT records of each domain's DMARC name (`_dmarc.<domain>`), the
+domain itself (SPF), every name its SPF record includes or redirects to, and
+`<selector>._domainkey.<domain>` for each expected selector, CNAMEs followed.
+Every 30 minutes the probe asks two public resolvers, 1.1.1.1 and 8.8.8.8,
+over the DNS wire protocol with recursion desired (Go's resolver, UDP then
+TCP when truncated). It judges each resolver's answers on its own, so a
+change one resolver's cache still hides is found from the other. Codes,
+policy values, lookup counts and key sizes reach the alert; no record text
+or key does.
+
+Classes, each WARN after 2 consecutive runs:
+
+- `email-dmarc-regressed`, per domain: no DMARC record (`dmarc_missing`),
+  more than one (`dmarc_multiple`), p not reject (`dmarc_policy_not_reject`),
+  sp present and not reject (`dmarc_subdomain_policy_not_reject`), or a
+  record that does not parse (`dmarc_unparseable`: no p, an unknown policy,
+  a tag without a value or given twice). A value that does not start with
+  exactly `v=DMARC1` is not a DMARC record, as RFC 7489 §6.3 says.
+- `email-spf-regressed`, per domain:
+  - no SPF record (`spf_missing`), or more than one (`spf_multiple`);
+  - a record that ends permissively (`spf_permissive_all`): +all, ?all, a
+    bare all, or no all and no redirect, which is neutral; also an include
+    whose record passes every sender;
+  - more than 10 DNS-querying terms across includes and redirects
+    (`spf_too_many_lookups`, RFC 7208 §4.6.4);
+  - an include or redirect target without exactly one valid SPF record
+    (`spf_target_invalid`);
+  - a record that does not parse (`spf_unparseable`);
+  - for a domain `emailauth.DefaultDomains` holds to an exact record (one
+    that sends no mail, `v=spf1 -all`), anything but that record
+    (`spf_not_exact`). No domain is held to one since ur.xyz began sending
+    through Google on 12-08.
+- `email-dkim-regressed`, per domain and selector: no key record
+  (`dkim_missing`), more than one (`dkim_multiple`), an empty key, which is
+  revoked (`dkim_empty_key`), or a key that does not parse
+  (`dkim_invalid_key`). A short key is §29.2's.
+- `email-auth-unobservable` (visibility), per domain: no resolver answered
+  every question of the domain, or the policy is invalid. The domain's
+  incidents hold while it lasts.
+
+A domain one resolver answered for is judged from that resolver alone.
+
+ACTION: read the record at the authoritative nameservers and at each
+resolver (`dig +short TXT _dmarc.ur.io @1.1.1.1`; ur.io and ur.xyz are on
+Cloudflare, bringyour.com on Route 53), restore it, and rerun the signal. A
+selector retired on purpose comes out of `emailauth.DefaultDomains` in the
+same change that retires it.
+
+### 29.2 Email DKIM key strength
+
+Probe: `email-dkim-keys`
+
+Status: added 2026-12-08.
+
+Source: the DKIM keys of §29.1's selectors, read the same way. An RSA key
+shorter than 2048 bits (`emailauth.Settings.MinRsaKeyBits`) raises
+`email-dkim-weak-key`, per domain and selector, after 2 runs. It is a
+visibility class: a weakness, never an incident.
+
+Since 12-08 no warning is expected: every expected selector publishes a
+2048-bit key. ur.io's 1024-bit intercom selector was deleted (Intercom is not
+used), and bringyour.com moved to google2048 the same day.
+
+It is a signal of its own because a visibility alert holds every clear of
+its signal. Inside §29.1 a short key would keep a fixed DMARC or SPF
+regression open for as long as the key is published. Here it holds only
+these warnings: a rotated key's warning clears once no expected selector is
+short. A selector no resolver answered for holds its warning; §29.1 reports
+the failed lookups.
+
+ACTION: rotate the key at the sending service to 2048 bits or more.
+- Google Workspace: generate a new selector, publish it, then start
+  authentication.
+- Brevo, SES and Intercom generate their own keys.
+
+Then update `emailauth.DefaultDomains` with the new selector, and remove the
+old one once the service signs with the new one.
+
+## 30. Sidecar storage — §19.6's file clusters, §11.13's write budget, D-OPS-18's dump
 
 EVSB-M3-01 (R-OPS-11, R-OPS-12, D-OPS-8, D-OPS-9, D-OPS-14, D-OPS-18, D-OPS-19,
 D-TRUST-7, FS-50, X13). monitor.yml's `file_clusters: {enabled: true}` block
-turns on §29.1-§29.5 and §29.7, and `sidecar_dump: {enabled: true}` turns on §29.6;
+turns on §30.1-§30.5 and §30.7, and `sidecar_dump: {enabled: true}` turns on §30.6;
 without its block a signal reports itself configured off, which raises no
 incident (today's production has no file cluster). The clusters come from
 vault's `file-clusters-monitor.yml`, whose MinIO user holds admin reads alone
@@ -51353,22 +52019,22 @@ and the pager holds one until the business calendar opens, abuse.yml's
 the rota; one whose incident clears first is dropped and pages nobody.
 
 This monitor publishes these series, pushed with the process's registry under
-warp: `urnetwork_filecluster_set_state{cluster,set,state}` (§29.1), state one
+warp: `urnetwork_filecluster_set_state{cluster,set,state}` (§30.1), state one
 of `protected`, `degraded`, `at_risk` or `unknown`, 1 under the set's state and
 0 under the others; `urnetwork_filecluster_mrf_depth{cluster,set}`,
 `urnetwork_filecluster_mrf_dropped_total{cluster,set}` and
-`urnetwork_filecluster_unclean_starts_total{cluster,set}` (§29.1), each set's
+`urnetwork_filecluster_unclean_starts_total{cluster,set}` (§30.1), each set's
 partial-write queue summed over its cluster's hosts;
-`urnetwork_filecluster_drive_rating_days{cluster}` (§29.4); and
-`urnetwork_filecluster_exhaustion_days{cluster,resource}` (§29.7).
+`urnetwork_filecluster_drive_rating_days{cluster}` (§30.4); and
+`urnetwork_filecluster_exhaustion_days{cluster,resource}` (§30.7).
 
 The minio fork's own series reach Mimir through a scrape of each cluster's
 node metrics on every storage host (xops's playbook-file-clusters.yml), which
 labels them `job="file_cluster_minio"` and `cluster="<cluster id>"`; MinIO
 labels each with its host, `server="<host:port>"`, the name the cluster's admin
-info lists the host under. §29.1 and §29.3 read them there.
+info lists the host under. §30.1 and §30.3 read them there.
 
-### 29.1 File-cluster protection states
+### 30.1 File-cluster protection states
 
 Probe: `filecluster-state`
 
@@ -51420,7 +52086,7 @@ Classes:
   a set's heal debt is unknown: Mimir did not read, a host shows no queue, or
   no host shows the cluster's full heal.
 
-### 29.2 File-cluster write quorum and pools
+### 30.2 File-cluster write quorum and pools
 
 Probe: `filecluster-writes`
 
@@ -51437,7 +52103,7 @@ Classes:
   FS-63).
 - `filecluster-writes-unobservable` (visibility): admin info did not read.
 
-### 29.3 File-cluster held keys and clocks
+### 30.3 File-cluster held keys and clocks
 
 Probe: `filecluster-settle`
 
@@ -51461,7 +52127,7 @@ Classes:
 - `filecluster-settle-unobservable` (visibility): Mimir did not read, a
   cluster has no MinIO settle series, or no process exports its clock.
 
-### 29.4 File-cluster drive writes and wear
+### 30.4 File-cluster drive writes and wear
 
 Probe: `filecluster-wear`
 
@@ -51503,7 +52169,7 @@ Classes:
   errors. A drive whose SMART log cannot be found reads as missing, never as
   healthy (§19.6's wear row), so its open alerts stay open.
 
-### 29.5 Write budget, P0 and HDD admission
+### 30.5 Write budget, P0 and HDD admission
 
 Probe: `write-budget`
 
@@ -51530,7 +52196,7 @@ Classes:
 - `write-budget-unobservable` (visibility): Mimir did not read, or a metadata
   cluster's loop publishes no bucket or ratio.
 
-### 29.6 Sidecar table dump and its off-site copy
+### 30.6 Sidecar table dump and its off-site copy
 
 Probe: `sidecar-dump`
 
@@ -51550,7 +52216,7 @@ Classes:
 - `sidecar-dump-unobservable` (visibility): Mimir did not read, or either
   side publishes nothing.
 
-### 29.7 File-cluster cohorts and their exhaustion
+### 30.7 File-cluster cohorts and their exhaustion
 
 Probe: `filecluster-cohort`
 
@@ -51587,7 +52253,7 @@ Classes:
   earliest.
 - `filecluster-cohort-trigger` **WARN**: D-OPS-17's 50% raw or 40% inodes
   reached, or any of its marks projected inside the next metadata cluster's
-  lead time (the 0.5 DWPD mark reached is §29.4's `filecluster-drive-dwpd-week`).
+  lead time (the 0.5 DWPD mark reached is §30.4's `filecluster-drive-dwpd-week`).
 - `filecluster-hdd-trigger` **PAGE** in business hours (§19.8's business
   row): a segment cluster's projected drive operations reach half its measured
   capacity inside the segment placement's lead time.
@@ -51596,7 +52262,7 @@ Classes:
   budget loop publishes no drive writes.
 
 
-### 29.8 evs format 2's purge and drop jobs
+### 30.8 evs format 2's purge and drop jobs
 
 Probe: `evs-format2`
 
@@ -51634,7 +52300,7 @@ and a turn-on pass short enough for one 15 s push to carry whole is one, so it
 would read as never run.
 
 A series no process has counted reads as zero, which is every series before
-format 2 runs. It runs under monitor.yml's `file_clusters` block, as §29.1 does.
+format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does.
 
 The turn-on row also reads `config/<env>/sidecar.yml` through server's loader,
 as every service and `sidecarctl evs purge-turn-on` read it: purge counts as on
@@ -51673,12 +52339,12 @@ Classes:
 - `evs-format2-unobservable` (visibility): Mimir did not read, or the env's
   sidecar.yml did not.
 
-## 30. Sidecar services — §19.8's SLOs, failures and the primary
+## 31. Sidecar services — §19.8's SLOs, failures and the primary
 
 OPS-M3-02 (R-OPS-7, D-OPS-8, D-OPS-9, FS-50, owner decision 143). monitor.yml's
 `sidecar_services: {services: [evs, gkm]}` block names the services whose
 §19.8 SLO rows (`slo_table.go`) and failure warns this monitor reads, each row
-joining as its service does; without the block §30.1 and §30.2 report
+joining as its service does; without the block §31.1 and §31.2 report
 themselves configured off, which raises no incident, and with a service the
 table has no row for they report themselves blind. Their inputs are one
 bounded loopback Mimir query per run through a services host, every query
@@ -51686,13 +52352,13 @@ summing its labels away, so no series, finding or page names a network, repo,
 client or route (D-OPS-8). The page classes reach §19.8's rota at any hour from
 M3 through the pager (alert_pager.go).
 
-`monitor check-burn --service=<svc>` reads §30.1's state for one service now
+`monitor check-burn --service=<svc>` reads §31.1's state for one service now
 and exits 0 clear, 1 burning (either line crossed) or unknown (an objective
 unobservable, a service not joined, or no settings); build/all's
 `warp_rollout_gate` runs it before every rollout wave, and an operator
 overrides a stop by naming the service in `ROLLOUT_STOP_OVERRIDE`
 (plan-OPS-small-readings #11). For `dns`, and for `connect`, whose blocks run
-dnsedge (owner decision 808), it also runs §33.1's canary once; connect has no
+dnsedge (owner decision 808), it also runs §34.1's canary once; connect has no
 row here, so the canary is its whole check. An unreachable authority, invalid
 signature or divergent serial stops the rollout (Q-OPS-5). While a release
 holds the zone (`DNSEDGE_ROLLOUT=1`), every connect wave after the first and
@@ -51712,7 +52378,7 @@ then does it print `connect serving <version> tcp+udp dns-canary clear`. A block
 not listed, one not ready, a previous monitor without this receipt, or any
 missing proof holds the step.
 
-### 30.1 Sidecar SLO budget burn
+### 31.1 Sidecar SLO budget burn
 
 Probe: `slo-burn`
 
@@ -51758,7 +52424,7 @@ Classes:
   younger than that has no denominator, and stops its rollout steps until an
   operator names it.
 
-### 30.2 Sidecar service failures
+### 31.2 Sidecar service failures
 
 Probe: `sidecar-service-failures`
 
@@ -51774,7 +52440,7 @@ Classes:
   failures not published as http requests yet (the push sender, the edges,
   dns and certs, until their owners publish theirs).
 
-### 30.3 PostgreSQL primary serving
+### 31.3 PostgreSQL primary serving
 
 Probe: `postgres-primary`
 
@@ -51792,12 +52458,12 @@ Classes:
   inventory's primary, or a malformed answer is a `cannot-observe` visibility
   alert: neither reads as healthy.
 
-## 31. Sidecar edge ingress — W1's SNI split
+## 32. Sidecar edge ingress — W1's SNI split
 
 OPS-M5-05 (§13.4's probes, W1, D-OPS-9, R-OPS-11, FS-50, owner decision 143).
 §19.8's M5 rows reach the rota at any hour through the pager (alert_pager.go):
-an interface's split probe failing (§31.1), both dns edges failing and the
-canary signature (§33.1), and §21.8's registrar, registry and law-enforcement
+an interface's split probe failing (§32.1), both dns edges failing and the
+canary signature (§34.1), and §21.8's registrar, registry and law-enforcement
 notices. A notice is no signal: taskworker's abuse worker files it as a case
 and pages both rota members at once through `pager.PageNotice` under class
 `abuse-notice`, the page holding the notice's kind, the time and the case id
@@ -51805,7 +52471,7 @@ alone. Monitor's page table carries the notice row too, so §19.8's table is
 whole in one place, and a row marked to page both at once does so from either
 path.
 
-### 31.1 lb interfaces' SNI split
+### 32.1 lb interfaces' SNI split
 
 Probe: `lb-split-probe`
 
@@ -51846,7 +52512,7 @@ Classes:
   inventory lacks). While it lasts no lb-split-probe incident clears. With no
   `lb_split_probe` block the probe reports itself configured off.
 
-### 31.2 lb interfaces' custom-host map
+### 32.2 lb interfaces' custom-host map
 
 Probe: `lb-map-stale`
 
@@ -51879,272 +52545,7 @@ Classes:
   read. While it lasts no lb-map incident clears. With no dns.yml in config the
   signal reports itself configured off.
 
-## Shared provider-egress dashboard refresh
-
-Every Taskworker process starts its own stats collector. The provider-egress
-dashboard aggregate now shares one completed, policy-keyed Redis snapshot for
-300 seconds after the original source completion. Its elected refresher still
-runs the full `CountProviderEgress` path: ARIN and reliability evidence for its
-captured provider cohort, all bucket/index labels and exclusion reasons retain
-their existing meaning. Location/score refresh tasks, provider selection and admission do not
-use this dashboard cache. This removes duplicate stats work; it does not prove
-which caller produced a sampled query or what fraction of Main CPU it used.
-
-The winner has a 120-second source deadline and a 180-second token lease. Redis
-operations use the non-retrying deadline pool with a two-second operation
-budget. Publication atomically checks the lease token, installs the complete
-aggregate and releases that token. A failed source leaves the lease as a retry
-fence; it cannot publish partial counts. Losing collectors keep their prior
-gauges and retry the cache on later minute ticks, without moving other DB stats
-off their five-tick cadence. These intervals are nominal: earlier synchronous
-collector work can delay them. A successful fresh snapshot suppresses new fills
-for 300 seconds; failed fills can retry after the 180-second fence expires.
-
-`urnetwork_stats_provider_egress_refresh_available` is one only when the last
-attempt obtained a complete fresh snapshot. Missing Redis, a cold owner still
-working, malformed data or a failed source yields zero, not healthy zero
-providers. The count gauges and their last source times remain unchanged on
-failure. Legitimate complete all-zero counts remain valid. Compare
-`urnetwork_stats_provider_egress_source_started_seconds` and
-`urnetwork_stats_provider_egress_source_completed_seconds` with scrape time;
-cache hits never advance these times or renew the cache TTL. An old exported
-gauge or a missing availability series is not a current population proof.
-
-The cache key separates resolved count policy, including accepted probe-policy
-version and the conservative configuration-error selection. It is not a data
-generation marker: provider and evidence changes can appear on the next source
-refresh. Different worker policies can each refresh their own key during a
-mixed rollout. Verify actual worker adoption and later source completions before
-claiming runtime scan reduction; a deployment result alone is insufficient.
-
-
-## Queue ownership for settlement publication
-
-The prospective close-path protocol uses the complete stored `run_once_key`
-for pending ownership, or the exact task id for a non-deduplicated task. Required
-financial publications declare their queue keys with their financial keys before
-shared mutations. A refused attempt retains its durable input; publication is
-never silently omitted after money changes. Target completion declarations add
-all post-publication keys before the finishing transaction starts. Existing
-RunOnce generation/claim fences and the minimum of explicit requests after the
-active claim remain unchanged, including explicit transactional Post requests.
-
-Claims discover a bounded candidate prefix without row locks, then probe its
-canonical queue key on the same direct read-committed transaction before an
-exact `FOR UPDATE SKIP LOCKED` eligibility/identity recheck. Startup resource and
-backend-PID checks precede session execution locks. Administrative exact-id
-removal/release and exact-key kicks use the same queue owner. Removed-function
-startup cleanup is confined to deliberately absent targets; it does not cover
-live settlement functions. Finished retention admits at most 64 exact finished
-keys before its row locks, rechecks the existing age predicate, and skips busy
-groups or rows for a later sweep. Age alone does not exclude a live Post retry.
-Each cleanup run seeks from a keyset position carried in its arguments, stops
-starting groups after a 30 s budget inside its 2 min max time, and re-arms at
-once from that position; a completed sweep starts again at the oldest row after
-10 minutes, and a failed or timed-out run retries within one minute.
-
-The 2026-10-08 bounded private R44 readiness capture reported taskworker
-initialization failure `invalid database ownership maintenance resource`.
-The final accounting-task initializer enters the explicit session owner before
-runtime construction. Its original validator read raw YAML fields, whereas the
-maintenance pool resolves `SimpleResource.String` values, including singleton
-lists and `{{ env:... }}` templates. Source controls reproduce rejection of both
-supported forms. The corrected validator uses the same string normalization,
-requires one value per field, and preserves the explicit resource, checked-out
-host/port/database/user equality, backend identity and sanitized failure gates.
-
-A protected local Main deployment-resource observation found a scalar
-`authority` containing an environment template; `db` and `user` were scalars
-without templates. That shape supplies the source discriminator without
-recording credentials or resolved values. Equivalence to the running host's
-mounted resource remains unproved until a separate deployment-provenance join.
-The generic refusal alone does not identify which field or parsing check failed.
-The earlier `startup dependency checks pending` body is the initial readiness
-latch and cannot establish a database lock wait. Parser controls and the real
-both-profile startup regression retain one immediately due expiry sweep plus
-both accounting shard families after repeated initialization. The existing
-60-minute immutable deadline and NULL-deadline quiet-period policy are unchanged.
-
-Ready completion batches must have one ownership mode. A mixed owned/generic
-group falls back before opening a transaction, preserving each target's original
-backend and isolation policy. Homogeneous owned groups retain their batched move.
-
-`urnetwork_task_timestamp_lease_refresh_skipped_total` counts hints not refreshed
-because queue ownership or a row was busy, or the exact claim epoch no longer
-matched. A skip alone is not a lost task: the separately pinged session execution
-guard remains authoritative. Combine it with guard/session failures, pending
-age, and later successful handbacks. Heartbeats use nonblocking admission and
-exact-epoch row skipping; they must not wait behind their own task's financial
-marker transaction. Uncertain transaction replies retain existing no-replay and
-join/guard handback rules.
-
-This catalog entry is a source contract, not an observed zero-contention claim.
-Release requires every supported producer, target registration, account/grant
-writer, and worker generation to use the same keys and actual backend route.
-Old writers and unopted generic targets retain their former behavior. Verify
-complete financial/output custody, joined Run shutdown, wire SQL errors, actual
-transaction reruns/fallbacks, and full-work performance on the composed workload;
-lock-wait sampling or a quiet admission counter alone cannot certify exclusion.
-The direct maintenance pool must retain capacity beyond live execution guards
-for same-backend business owners; no pool or execution limit is raised here.
-
-
-### Legacy settlement execution without runtime index checks
-
-Payer execution, shard dispatch, missing-payer registration and the financial
-shard entry use their existing bounded ordinary SQL directly. Completed indexes
-are a deployment prerequisite. These entries no longer read the PostgreSQL
-catalog or a resource identity to decide index status, keep an index cache,
-refuse payer work after a 250ms check, or select a chronological fallback from
-that check. The ordinary 15-second financial budget, 5-second dispatcher budget
-with 2 seconds reserved for registration, SQL limits, ownership and settlement
-transactions remain in place. Initial payer tasks retain their 30-second
-collection window and earliest scheduling deadline.
-
-The retired `urnetwork_legacy_payer_index_readiness_total` counter is no longer
-emitted. Its absence in a new process is not a zero-error observation. Old
-serialized task results may contain `index_readiness`; the decoder ignores that
-field. A retained result with no `dispatch` still uses its original financial
-continuation in Post. New dispatcher results contain the normal dispatch result
-without manufactured readiness metadata.
-
-A deterministic catalog-query tripwire covers the actual payer entry, ordinary
-registration and discovery, the financial shard entry, and an empty payer.
-The real-payer and retained no-payer fixtures must complete through their normal
-financial owners, retain provider custody, and leave NULL financial payer
-metadata unchanged. Index schema qualification remains part of deployment and
-monitoring rather than a repeated settlement admission step.
-
-### Terminal execution error counters
-
-`urnetwork_taskworker_execution_errors_total` uses the existing execution
-terminal site and the same finite registered-task/attribution labels as
-`executions_total`. It counts each nonnil execution error once, including
-`drained` and `target_not_found`, before the result reaches the collector. Its
-sum therefore corresponds to all errored terminal outcomes, not only `failed`.
-No task id, arguments, raw error, SQLSTATE value or other dynamic cause becomes
-a label. Typed causes distinguish cancellation/deadline, the retained database
-context marker, fixed PostgreSQL lock/cancellation/serialization/deadlock/
-capacity/connection classes and other PostgreSQL errors. Differing typed leaves
-are `mixed`; malformed or incomplete bounded cause graphs are `unknown`.
-Other ordinary errors are `other`, including errors whose original cause was
-already converted to diagnostic text. Matching error text alone never supplies
-a typed cause, and a cancellation label does not identify its resource or stage.
-
-These counters are process-local execution observations. A business rollback
-still leaves its returned function error counted; an acknowledged financial
-commit followed by a later function error can also be counted. Task claim,
-completion transactions, Post retries and downstream accounting remain separate.
-The existing Info execution-error log is unconditional, while successful result
-logs require verbosity one. Collector delivery or a capped log tail can conceal
-those lines despite a terminal counter. The execution counter alone does not attribute
-an earlier failure rate or certify recovered payer throughput.
-
-
-### Finalization failure attempt counters
-
-`urnetwork_taskworker_finalization_errors_total{task,cause}` counts each distinct
-participating task once when its finalization invocation returns an error or
-panics. Single, batch, and cohort boundaries own the observation for both Run
-and finite EvalTasks. A cohort delegated to the batch owner is counted once.
-A failed shared transaction counts every participating member; if a known
-pre-commit rollback permits individual fallback, each individual call is a new
-attempt. Expected mixed-backend compatibility fallback occurs before a
-transaction and is excluded. Internal transaction retries that ultimately
-succeed emit no terminal finalization failure. A returned Post error that is
-successfully persisted as a durable retry also emits no finalization failure.
-
-Labels resolve only registered targets and aliases, with `unregistered` for
-unknown stored names. Causes reuse the bounded typed execution classifier;
-non-error panics use `non_error_panic`. No task ID, queue key, payer, argument,
-raw error or raw SQLSTATE is exported. A finalization deadline is not authority
-to label owner contention or a particular SQL phase.
-
-This is an attempt diagnostic, not a rollback or financial-failure counter.
-Unknown commit replies count as observed handback failures while their database
-outcomes remain unknown to the caller; metric instrumentation never replays
-work. Business success may precede a failed handback. Acknowledged lifecycle
-counters keep their existing transaction-bound rules and are not decremented.
-Function and finalization error populations overlap and must not be summed.
-The dashboard shows both separately at the top, by task and typed finalization
-cause. `finalizations_total` contains only acknowledged succeeded, rescheduled,
-and post_rescheduled outcomes, not failed handbacks or external Post errors.
-
-False-positive qualifier: a failed batch followed by successful individual
-fallback still records the failed attempt, and a lost reply can follow a real
-commit. Neither proves a failed settlement. False-negative qualifiers: old
-builds, missing scrapes, process exit before scrape, incomplete fleet coverage,
-and a stuck finalization that has not returned can conceal failure observations.
-Zero or absent counter rates and a ready worker are not proof of closure progress.
-
-### Finalization admission boundary counter
-
-`urnetwork_taskworker_finalization_admission_errors_total{task,stage,cause}`
-is the admission-only subset of failed finalization member attempts. It keeps
-registered target names and the existing bounded typed cause classifier. Stages
-are `precheck`, `probe`, `cleanup`, `acknowledged_busy_wait`, or `unknown`.
-`probe` includes the ownership Query, row decoding and final reply validation.
-`cleanup` means releasing acknowledged partial references before waiting.
-`acknowledged_busy_wait` is entered only after a complete known-busy reply and
-successful cleanup; it does not prove one key was continuously held. No key,
-backend identity or SQL text is exported, and known-busy TryOwnedTx false results
-are ordinary returns, not failed finalization attempts.
-
-A failed probe or cleanup can latch its original error on the retained session.
-A later finalization then fails during `preparation`, before another probe, and
-is excluded from this admission-only counter. A latched raw deadline can retain
-cause `deadline`; a generic uncertain-session marker has cause `other`. Existing
-phase/cause rates cannot join those separate attempts or identify their original
-owner. Use rate before summing across processes; absent or mixed-version series
-do not prove zero contention. Observation adds no SQL or change to ownership,
-transaction retry, admission timeout, minRunAt, or financial commit authority.
-
-### Task submission, completion and RunOnce conflict counters
-
-The Taskworker dashboard starts with `urnetwork_task_submitted_total`,
-`urnetwork_task_finished_total`, and `urnetwork_task_balked_total` time series.
-These three process-local, label-free counters use acknowledged transaction
-commit replies, not queue aggregate queries. Rate each process before summing
-all scraped producer services in the selected environment; dashboard worker
-host/block filters do not restrict this lifecycle row. Missing publishers remain
-no-data, and observed series do not prove complete fleet coverage.
-
-Submitted counts newly inserted pending rows, including continuations, durable
-post-retry tasks and materialized RunOnce successors. Finished counts the first
-pending-to-finished move, including completions whose optional post is retried.
-Function errors that merely reschedule the same row are neither event. Balked
-counts a submission that conflicts with an existing RunOnce key, including
-accepted metadata/wake coalescing and committed IfAbsent refusals. A conflict
-during active execution can still cause a later successor, counted as submitted
-when inserted. An internal wake that merges into a post-created successor is
-another coalesced submission. This is not an execution failure or lost-work rate.
-
-Single and batched producers/finalizers register events with their exact outer
-transaction. Failed required batches, body rollback and retried attempts do not
-publish; an unknown commit reply remains an observation gap. Optional posts run
-after publication. Counters reset with process lifetime and are not crash-durable
-history; no IDs, task names, args or private result text become labels.
-
-
-### 26 Current Proxy OTHER-stage occupancy
-
-Probe: `contract-stage-inflight`
-
-Source: `urnetwork_contract_creation_stage_inflight{job="proxy",stage="other",ingress="internal"|"http"}` and `urnetwork_contract_creation_stage_timing_enabled=1`, joined to the same current process start and original scrape timestamps. This is current synchronous exclusive stage occupancy, including unfinished calls; it does not depend on completed-call counters. Begin enters OTHER, nested stage entry moves one owner, and completion/cancellation/panic finalization releases it. Async work without the timing owner is outside this signal. §2.30 remains returned-stage means and §25.1 returned outcomes; neither replaces this current gauge.
-
-Policy: WARN `contract-stage-inflight-high` when internal+HTTP OTHER owners are strictly greater than **1000 calls per qualified Proxy process**, at **two consecutive fresh, distinct source-clock observations of that same process generation**. No PAGE band or escalation. This is Root's operational monitor-policy selection from the postmortem's authored 1000/process benchmark and rollout reference, not a claim of an already user-approved alert threshold. Calibration remains pending. `ContractStageInflightSettings.WarnCalls` is a whole positive call count; zero selects 1000, not disabled. `Sustain` is a source-observation count; zero selects 2 and values below 2 are invalid. Custom bands retain all source/coverage/recovery requirements.
-
-The nominal signal cadence is one minute; the production global minimum of **15 minutes** still applies. Two observations are not two minutes or continuous persistence, and cannot promise detection within the reported 300-second cancellation lag. Source-clock maturity is enforced by the owning reducer; a mature alert has generic gate Sustain=1 so the generic tick gate does not add a second two-run hold. A fresh new generation starts over. Missing/partial/stale/duplicate/reset/repeated clocks and ambiguous generation selection are UNKNOWN; they cannot mature or clear an incident. Repeated clocks break the high streak.
-
-The bounded one-vector query returns start, capability, both exact ingress cells and their original sample timestamps without aggregation across processes. All four timestamps must agree, be fresh within 90 seconds (future skew at most 30 seconds), and follow the process start; both counts must be exact finite nonnegative integers. Both ingress cells are exported even at zero. Expected active host/block slots come from the configured Proxy inventory; absent or mismatched scope is UNKNOWN. Every observed candidate is considered before newest-generation selection; equal newest starts or missing starts are UNKNOWN. Freshness does not independently prove that a process is still alive or inventory is complete.
-
-The query uses the existing byte-bounded Mimir gateway adapter: one vector, maximum 4 MiB, at most 4096 series, curl max-time 20 seconds and the existing signal/global owner budgets. No pool, producer, storage, application timeout, production probe floor or concurrency limit changes. Arbitrary response errors/labels and private process nonces are not rendered. Targets use inventory-owned slots. `contract-stage-inflight-unobservable` is visibility and prevents absence credit; positive complete sibling processes remain visible beside a gap. A first high sample silently holds the original class rather than granting absence. Fresh below-band complete scope permits the normal notifier complete-run recovery hold; replacement or unknown evidence cannot certify recovery.
-
-False positives: legitimate high turnover, uninstrumented synchronous work or a transient occupancy burst can exceed the band; two sampled observations do not establish an individual hung call. False negatives: per-process counts below the band can sum to a large fleet population; work in other instrumented stages, deferred async compensation or missing publishers is not measured as OTHER. Low OTHER does not prove compensation queues drained, healthy Redis/PG, low CPU or customer recovery. Correlate the same process generation and bounded owner/stage evidence before any repair. Do not raise pools or restart based on this gauge.
-
-Synthetic controls cover public constructor → bounded vector → source-clock reducer → actual cadence gate/in-memory notifier; strict count threshold and ingress sum; no completed calls; repeated/stale/missing/invalid source cells; equal/newer generation ambiguity; cancellation with no baseline commit; independent positive siblings; default/custom/invalid policy; fixed private-label omission; and unknown/replacement versus complete below-band recovery. No Main or network execution is required for those controls.
-
-## 32. Compute — DESIGN-COMPUTE §14.7's metrics and pages
+## 33. Compute — DESIGN-COMPUTE §14.7's metrics and pages
 
 CSRV-M12-06 (DESIGN-COMPUTE §14.7, §14.10; owner decision 143). The compute
 broker (`computeservice` in `server/cli/compute`), taskworker's compute jobs
@@ -52161,7 +52562,7 @@ compute:
 
 Without the block every family reports itself configured off, which raises no
 incident, so nothing pages before its service ships; a block naming a family
-twice or one §32 does not know reports each blind. Each family is one bounded
+twice or one §33 does not know reports each blind. Each family is one bounded
 loopback Mimir query a minute through a services host. An enabled family whose
 liveness series is not current reads its `compute-<family>-unobservable`
 visibility class, which holds its pages open, and a rule whose own series is
@@ -52224,11 +52625,11 @@ The metrics:
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
 `urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
-its block's `urnetwork_compute_http_requests_total` feed §30's SLO and failure
+its block's `urnetwork_compute_http_requests_total` feed §31's SLO and failure
 signals once monitor.yml's sidecar_services names `compute`; `searchsigner`'s
 row waits for its route metrics.
 
-### 32.1 Compute ledger
+### 33.1 Compute ledger
 
 Probe: `compute-ledger`
 
@@ -52246,7 +52647,7 @@ Classes:
   $50 in a day across networks.
 - `compute-ledger-unobservable` (visibility).
 
-### 32.2 Compute providers
+### 33.2 Compute providers
 
 Probe: `compute-providers`
 
@@ -52276,7 +52677,7 @@ Classes:
   worst case above its value an hour before.
 - `compute-providers-unobservable` (visibility).
 
-### 32.3 Compute policy
+### 33.3 Compute policy
 
 Probe: `compute-policy`
 
@@ -52289,7 +52690,7 @@ Classes:
   its horizon.
 - `compute-policy-unobservable` (visibility).
 
-### 32.4 Compute web search
+### 33.4 Compute web search
 
 Probe: `compute-search`
 
@@ -52315,7 +52716,7 @@ Classes:
   past 80% of `max_unsettled`.
 - `compute-search-unobservable` (visibility).
 
-### 32.5 Compute enclaves
+### 33.5 Compute enclaves
 
 Probe: `compute-enclaves`
 
@@ -52326,9 +52727,9 @@ Classes:
 
 - `compute-enclaves-unobservable` (visibility).
 
-## 33. Sidecar DNS — §12.6's monitor
+## 34. Sidecar DNS — §12.6's monitor
 
-### 33.1 DNS canary, nameservers and the DNSKEY window
+### 34.1 DNS canary, nameservers and the DNSKEY window
 
 Probe: `dns-canary`
 
@@ -52403,9 +52804,9 @@ Classes:
   block refused; while it lasts no other dns-canary incident clears. With no `dns_canary` block the
   canary reports itself configured off.
 
-## 34. Storage — the downgrade grace
+## 35. Storage — the downgrade grace
 
-### 34.1 The downgrade grace pass's deletions, warnings and kinds
+### 35.1 The downgrade grace pass's deletions, warnings and kinds
 
 Probe: `downgrade-grace`
 

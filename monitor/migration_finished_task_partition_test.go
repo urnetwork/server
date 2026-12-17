@@ -34,7 +34,7 @@ func TestMigrationsFinishedTaskPartitionContracts(t *testing.T) {
 	if len(contracts) != len(versions) {
 		t.Fatalf("%d contracts for %d migrations", len(contracts), len(versions))
 	}
-	queries := []string{finishedTaskIdentityIndexArtifactQuery, finishedTaskPrimaryKeyArtifactQuery, finishedTaskPostRetryIndexArtifactQuery}
+	queries := []string{finishedTaskIdentityIndexArtifactQuery, finishedTaskPrimaryKeyArtifactQuery(), finishedTaskPostRetryIndexArtifactQuery}
 	for index, contract := range contracts {
 		version := versions[index]
 		if version <= 0 || (0 < index && version != versions[index-1]+1) {
@@ -56,7 +56,7 @@ func TestMigrationsFinishedTaskPartitionContracts(t *testing.T) {
 		text  string
 	}{
 		{finishedTaskIdentityIndexArtifactQuery, "'CREATE UNIQUE INDEX finished_task_task_id_run_end_time ON public.finished_task USING btree (task_id, run_end_time)'"},
-		{finishedTaskPrimaryKeyArtifactQuery, "'PRIMARY KEY (task_id, run_end_time)'"},
+		{finishedTaskPrimaryKeyArtifactQuery(), "'PRIMARY KEY (task_id, run_end_time)'"},
 		{finishedTaskPostRetryIndexArtifactQuery, `'^(CREATE INDEX \S+ ON )ONLY '`},
 		{finishedTaskPostRetryIndexArtifactQuery, "'CREATE INDEX finished_task_post_retry ON public.finished_task USING btree (task_id) WHERE ((post_error IS NOT NULL) AND (NOT post_completed))'"},
 	} {
@@ -64,10 +64,10 @@ func TestMigrationsFinishedTaskPartitionContracts(t *testing.T) {
 			t.Fatalf("a contract lacks %s", want.text)
 		}
 	}
-	if strings.Contains(finishedTaskPrimaryKeyArtifactQuery, "finished_task_pkey") {
+	if strings.Contains(finishedTaskPrimaryKeyArtifactQuery(), "finished_task_pkey") {
 		t.Fatal("the primary key's contract pins its index's name")
 	}
-	if last := migrationCurrentSuffixContracts[len(migrationCurrentSuffixContracts)-1]; versions[len(versions)-1] <= last.artifact.requiredVersion {
+	if last := migrationCurrentSuffixContracts()[len(migrationCurrentSuffixContracts())-1]; versions[len(versions)-1] <= last.artifact.requiredVersion {
 		for index, version := range versions {
 			wired := migrationCurrentSuffixTestContract(t, version)
 			if wired.artifact != contracts[index].artifact || wired.query != contracts[index].query {
@@ -129,7 +129,7 @@ func finishedTaskPartitionArtifactNames() (names []string) {
 // Whether the coherence query carries the finished_task contracts yet.
 func finishedTaskPartitionContractsWired() bool {
 	versions := finishedTaskPartitionVersions()
-	last := migrationCurrentSuffixContracts[len(migrationCurrentSuffixContracts)-1]
+	last := migrationCurrentSuffixContracts()[len(migrationCurrentSuffixContracts())-1]
 	return versions[len(versions)-1] <= last.artifact.requiredVersion
 }
 

@@ -23,6 +23,16 @@ package controller
 //  6. the receipts that made up the payment move to credited
 //  7. after commit, the Pro cache is refreshed
 //
+// The invoice stays linked until its payment is final (owner decision 31,
+// 2026-12-11: credit as fast as now, keep the link until the chain is final,
+// then unlink), so a payment that leaves the chain before then still loses
+// what it bought. Once final, an invoice whose client showed the refund code
+// is unlinked (model.UnlinkFinalCryptoPaymentIntents, run by the scanner and
+// the unlink job): it forgets the network, the gift order and the email it
+// was for, what it bought takes ids only its refund code derives, and it
+// keeps the code's keyed hash in place of its secret. Any other is unlinked
+// 30 days after its credit, as before refund codes.
+//
 // A scanner run racing a reconcile credit of the same invoice credits once:
 // the one-shot is the gate, exactly as for the Solana intents.
 
@@ -110,6 +120,11 @@ func cryptoCreditIntentInConn(
 		return false, fmt.Errorf("invoice %s has an unknown asset", intent.IntentId)
 	}
 	if intent.Delivery != model.CryptoDeliveryCode && intent.NetworkId == nil {
+		if intent.CreditedAt != nil {
+			// credited, and unlinked since (once final, or 30 days on): a
+			// credit after the fact makes nothing, as its one-shot would
+			return false, nil
+		}
 		return false, fmt.Errorf("invoice %s has no network to deliver to", intent.IntentId)
 	}
 	if intent.Asset == model.CryptoAssetUsdcSolana && (intent.SolanaReference == nil || credit.solanaSignature == "") {
@@ -246,10 +261,11 @@ func cryptoCreditIntentInTx(
 			// sends it after
 			normalEmail, userAuthType := model.NormalUserAuth(intent.Email)
 			if userAuthType == model.UserAuthTypeEmail {
-				// keyed by the code too: a code granted again after its
-				// payment left the chain and came back is a new email
+				// keyed by the code, never by the invoice: a code granted
+				// again after its payment left the chain and came back is a
+				// new code, and a new email
 				addAccountMessageInTx(ctx, tx, &accountMessage{
-					key:      fmt.Sprintf("crypto_code/%s/%s", intent.IntentId, balanceCode.BalanceCodeId),
+					key:      model.CryptoCodeEmailKey(balanceCode.BalanceCodeId),
 					userAuth: normalEmail,
 					template: &SubscriptionTransferBalanceCodeTemplate{
 						Secret:           balanceCode.Secret,
@@ -273,15 +289,21 @@ func cryptoCreditIntentInTx(
 		}
 		model.AddTransferBalanceInTx(ctx, tx, transferBalance)
 		balanceId = &transferBalance.BalanceId
-		addDataAppliedNoteInTx(ctx, tx, networkId, byteCount, fmt.Sprintf("crypto_data_pack/%s", intent.IntentId))
+		// keyed by the balance the network holds, never by the invoice
+		addDataAppliedNoteInTx(ctx, tx, networkId, byteCount, model.CryptoDataAppliedNoteKey(transferBalance.BalanceId))
 	}
 
 	model.SetCryptoPaymentIntentGrantInTx(tx, ctx, intent.IntentId, balanceId, balanceCodeId)
 	cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
+	// the invoice stays linked until its payment is final, so one that leaves
+	// the chain before then still loses what it bought (owner decision 31,
+	// 2026-12-11); then the scanner or the unlink job unlinks it when its
+	// client showed the refund code (model.UnlinkFinalCryptoPaymentIntents),
+	// else 30 days on, as before refund codes.
 	// this call won the invoice one-shot: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return cryptoSalesNotice(intent, credit, plan, byteCount)
+		return cryptoSalesNotice(intent, credit, plan, byteCount, intent.RefundSecret != nil)
 	})
 	return true, nil
 }

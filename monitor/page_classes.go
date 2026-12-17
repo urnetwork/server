@@ -24,7 +24,7 @@ import (
 // M10, is evs-format2's (EVS2-M10-34).
 //
 // DESIGN-COMPUTE §14.7's pages are the compute rows (CSRV-M12-06): each reported by its family's signal (SIGNALS.md
-// §32) once monitor.yml's compute block enables it, on the two-person out-of-hours rota (owner decision 143), the
+// §33) once monitor.yml's compute block enables it, on the two-person out-of-hours rota (owner decision 143), the
 // realized margin's in business hours, as the compute runbook has it; a job's alarm reaches its row as a counter the
 // signal reads.
 //
@@ -189,7 +189,7 @@ var pageClasses = []pageClass{
 		action:         "§12.6's runbook",
 		hours:          pageHoursBusiness,
 	},
-	// DESIGN-COMPUTE §14.7's pages (SIGNALS.md §32), each first action the compute runbook's (xops' COMPUTE-OPERATIONS.md)
+	// DESIGN-COMPUTE §14.7's pages (SIGNALS.md §33), each first action the compute runbook's (xops' COMPUTE-OPERATIONS.md)
 	{
 		class:          "compute-provider-failing",
 		row:            "a compute provider failing every call for 5 minutes",

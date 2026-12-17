@@ -1,5 +1,7 @@
 // The missing-reader control compiles on the frozen parent with only this
-// file overlaid; registration and the actual public signal are the boundary.
+// file overlaid. It reached the actual public registry until §2.4e was
+// disabled (registry.go disabledSignals); the reader's controls now run the
+// signal its constructor makes.
 package monitor
 
 import (
@@ -43,16 +45,10 @@ func pgAutovacuumCancelPayload(t testing.TB, now time.Time, events []time.Time, 
 	return string(encoded) + "\n"
 }
 
-// A real registry lookup reaches the missing pre-fix reader without a shim.
+// The reader as its constructor makes it: disabled, it is not in the registry.
 func pgAutovacuumCancelRegistered(t testing.TB) Signal {
 	t.Helper()
-	for _, signal := range NewSignals() {
-		if signal.Key() == "pg-autovacuum-cancel" {
-			return signal
-		}
-	}
-	t.Fatal("no registered signal observes bounded structured autovacuum cancellations")
-	return nil
+	return NewPgAutovacuumCancelSignal()
 }
 
 // One timed primary read, including the real command guard, owns the public run.

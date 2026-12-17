@@ -49,6 +49,7 @@ func startReservedUploadLane(
 ) *reservedUploadLane {
 	laneCtx, cancel := context.WithCancel(ctx)
 	self := &reservedUploadLane{cancel: cancel, done: make(chan struct{})}
+	reservedUploadAuthorityMetrics.watch(self)
 	if self.attempt(laneCtx, start) {
 		close(self.done)
 		return self
@@ -124,6 +125,7 @@ func (self *reservedUploadLane) Close() {
 	}
 	self.cancel()
 	<-self.done
+	reservedUploadAuthorityMetrics.forget(self)
 	self.running.Load().Close()
 }
 

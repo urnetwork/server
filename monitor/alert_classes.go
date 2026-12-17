@@ -33,28 +33,28 @@ var alertClassKinds = map[string]alertClassKind{
 	"postgres-primary-down":       pageAlertClass,
 	"slo-burn-page":               pageAlertClass,
 	"write-budget-p0-past-refill": pageAlertClass,
-	// §19.8's M10 drop row (SIGNALS.md §29.8)
+	// §19.8's M10 drop row (SIGNALS.md §30.8)
 	"evs-drop-refused": pageAlertClass,
-	// §19.8's M5 dns rows (SIGNALS.md §33.1)
+	// §19.8's M5 dns rows (SIGNALS.md §34.1)
 	"dns-canary-signature": pageAlertClass,
 	"dns-ns-down":          pageAlertClass,
-	// §19.8's M5 split row (SIGNALS.md §31.1); a probe that could not run holds the page open
+	// §19.8's M5 split row (SIGNALS.md §32.1); a probe that could not run holds the page open
 	"lb-split-probe-failing":      pageAlertClass,
 	"lb-split-probe-unobservable": visibilityAlertClass,
-	// §19.8's M6 map row (SIGNALS.md §31.2); a state that does not read holds the page open
+	// §19.8's M6 map row (SIGNALS.md §32.2); a state that does not read holds the page open
 	"lb-map-stale":        pageAlertClass,
 	"lb-map-host-pending": pageAlertClass,
 	"lb-map-unobservable": visibilityAlertClass,
 	// §19.8's notice row, paged by taskworker's abuse worker through pager.PageNotice, never a signal
 	"abuse-notice": pageAlertClass,
-	// §19.8's business row, paged once the business calendar opens (QD-754; SIGNALS.md §33.1, §29.4, §29.7)
+	// §19.8's business row, paged once the business calendar opens (QD-754; SIGNALS.md §34.1, §30.4, §30.7)
 	"dns-ns-failing":                  pageAlertClass,
 	"filecluster-cohort-exhaustion":   pageAlertClass,
 	"filecluster-cohort-limit":        pageAlertClass,
 	"filecluster-drive-dwpd-business": pageAlertClass,
 	"filecluster-drive-rating-short":  pageAlertClass,
 	"filecluster-hdd-trigger":         pageAlertClass,
-	// DESIGN-COMPUTE §14.7's pages (SIGNALS.md §32), each family's blindness holding its pages open
+	// DESIGN-COMPUTE §14.7's pages (SIGNALS.md §33), each family's blindness holding its pages open
 	"compute-settlement-lag":          pageAlertClass,
 	"compute-op-stale":                pageAlertClass,
 	"compute-cache-day":               pageAlertClass,
@@ -89,12 +89,12 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-enclaves-unobservable":   visibilityAlertClass,
 	// the pager's own warn, which reaches Slack only
 	"pager-sink-failing": incidentAlertClass,
-	// SIGNALS.md §30's other sidecar service findings; a blind signal holds the rest open
+	// SIGNALS.md §31's other sidecar service findings; a blind signal holds the rest open
 	"slo-burn-warn":                        incidentAlertClass,
 	"slo-unobservable":                     visibilityAlertClass,
 	"sidecar-service-failure":              incidentAlertClass,
 	"sidecar-service-failure-unobservable": visibilityAlertClass,
-	// SIGNALS.md §29's other storage findings; a blind signal holds the rest open
+	// SIGNALS.md §30's other storage findings; a blind signal holds the rest open
 	"filecluster-set-degraded":        incidentAlertClass,
 	"filecluster-heal-debt-lost":      incidentAlertClass,
 	"filecluster-state-unobservable":  visibilityAlertClass,
@@ -122,12 +122,12 @@ var alertClassKinds = map[string]alertClassKind{
 	"sidecar-dump-run-failed":         incidentAlertClass,
 	"sidecar-dump-offsite-stale":      incidentAlertClass,
 	"sidecar-dump-unobservable":       visibilityAlertClass,
-	// SIGNALS.md §34.1's downgrade grace findings (storage-grace-monitor); a blind read holds the rest open
+	// SIGNALS.md §35.1's downgrade grace findings (storage-grace-monitor); a blind read holds the rest open
 	"downgrade-grace-deletion-late": incidentAlertClass,
 	"downgrade-grace-warning-late":  incidentAlertClass,
 	"downgrade-grace-kind-unknown":  incidentAlertClass,
 	"downgrade-grace-unobservable":  visibilityAlertClass,
-	// SIGNALS.md §33.1's other dns findings; a blind check holds the rest open
+	// SIGNALS.md §34.1's other dns findings; a blind check holds the rest open
 	"dns-ns-serial-divergence": incidentAlertClass,
 	"dns-key-window":           incidentAlertClass,
 	"dns-canary-propagation":   incidentAlertClass,
@@ -146,6 +146,14 @@ var alertClassKinds = map[string]alertClassKind{
 	"contract-failure-share-unobservable":  visibilityAlertClass,
 	"contract-stage-inflight-high":         incidentAlertClass,
 	"contract-stage-inflight-unobservable": visibilityAlertClass,
+	// SIGNALS.md §25.6 API idempotency keys
+	"http-idempotency-store-failing":       incidentAlertClass,
+	"http-idempotency-store-unavailable":   incidentAlertClass,
+	"http-idempotency-in-progress-high":    incidentAlertClass,
+	"http-idempotency-key-misuse":          incidentAlertClass,
+	"http-idempotency-answer-not-retained": incidentAlertClass,
+	"http-idempotency-outcome-unknown":     incidentAlertClass,
+	"http-idempotency-unobservable":        visibilityAlertClass,
 	// SIGNALS.md §28 extender health
 	"extender-activations-stopped":          incidentAlertClass,
 	"extender-churn-high":                   incidentAlertClass,
@@ -926,6 +934,14 @@ var alertClassKinds = map[string]alertClassKind{
 	"worker-memory-skew":                                  incidentAlertClass,
 	"worker-scheduler-capacity":                           incidentAlertClass,
 	"zombie-tx":                                           incidentAlertClass,
+
+	// SIGNALS.md §29 email authentication; a weak DKIM key is a weakness,
+	// never an incident (§29.2)
+	emailDmarcRegressedClass:   incidentAlertClass,
+	emailSpfRegressedClass:     incidentAlertClass,
+	emailDkimRegressedClass:    incidentAlertClass,
+	emailAuthUnobservableClass: visibilityAlertClass,
+	emailDkimWeakKeyClass:      visibilityAlertClass,
 }
 
 // A class missing from alertClassKinds counts as visibility, so a class

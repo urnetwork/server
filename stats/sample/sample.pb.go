@@ -33,8 +33,10 @@ const (
 type FindProviders2Sample struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TimeUnixMilli uint64                 `protobuf:"varint,1,opt,name=time_unix_milli,json=timeUnixMilli,proto3" json:"time_unix_milli,omitempty"`
-	// caller country code (lowercase), resolved from the caller ip. The
-	// caller itself is not identified.
+	// not written: a sample keeps no place of the caller (owner, 2026-12-10:
+	// a client that does not provide keeps no location). A sample written
+	// before holds the caller country code (lowercase), resolved from the
+	// caller ip.
 	CallerCountryCode string `protobuf:"bytes,2,opt,name=caller_country_code,json=callerCountryCode,proto3" json:"caller_country_code,omitempty"`
 	RankMode          string `protobuf:"bytes,3,opt,name=rank_mode,json=rankMode,proto3" json:"rank_mode,omitempty"`
 	ForceMinimum      bool   `protobuf:"varint,4,opt,name=force_minimum,json=forceMinimum,proto3" json:"force_minimum,omitempty"`

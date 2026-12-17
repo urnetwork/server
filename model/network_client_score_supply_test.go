@@ -79,7 +79,7 @@ func TestClientScoreSupplyCountsAdmittedProvidersPerCountryAndFamily(t *testing.
 }
 
 // The scrape interval: the stats pusher gathers every 15 seconds
-// (server.statsPushInterval).
+// (server.StatsPushSettings.PushInterval).
 const supplyTestScrapeInterval = 15 * time.Second
 
 // The clock the simulated taskworkers share.

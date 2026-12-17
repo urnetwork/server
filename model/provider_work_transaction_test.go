@@ -503,12 +503,14 @@ func TestProviderWorkSessionEvidenceRefusalKeepsConnectionOwner(t *testing.T) {
 			// either refused event from the preceding owner's transaction.
 			server.Raise(DisconnectNetworkClient(f.ctx, connectionId))
 			server.Db(f.ctx, func(conn server.PgConn) {
+				// the disconnect deletes the row (owner, 2026-12-10): a row
+				// left connected would be a lifecycle change
 				var connected bool
 				var events, receipts int
-				server.Raise(conn.QueryRow(f.ctx, `SELECT connected,
+				server.Raise(conn.QueryRow(f.ctx, `SELECT
+ EXISTS(SELECT 1 FROM network_client_connection WHERE connection_id=$1),
  (SELECT count(*) FROM provider_work_session_event WHERE client_id=$2),
- (SELECT count(*) FROM provider_work_session_receipt WHERE client_id=$2)
- FROM network_client_connection WHERE connection_id=$1`, connectionId, clientId).Scan(&connected, &events, &receipts))
+ (SELECT count(*) FROM provider_work_session_receipt WHERE client_id=$2)`, connectionId, clientId).Scan(&connected, &events, &receipts))
 				wantReceipts := 1
 				if expired {
 					wantReceipts = 0

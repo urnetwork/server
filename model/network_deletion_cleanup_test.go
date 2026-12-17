@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -131,6 +133,158 @@ func TestDeletedNetworkCleanupRemovesEverythingButFinancialRows(t *testing.T) {
 		if !result.Complete || 0 < len(result.RowCounts) {
 			t.Fatalf("a rerun = %+v, want complete with nothing deleted", result)
 		}
+	})
+}
+
+// The existence check of a network set, one statement, finds gone exactly the
+// networks that the check of each network finds gone: deleted networks and
+// ids that no network ever had, in the order given, never a network that
+// exists. An empty set finds none.
+func TestGoneDeletedNetworkIdsMatchTheCheckOfEachNetwork(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		deleted := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		removeDeletedNetworkFixture(t, deleted)
+		neverA, neverB := server.NewId(), server.NewId()
+		networkIds := []server.Id{neverA, live.NetworkId, deleted.NetworkId, neverB}
+
+		var gone, eachGone, emptyGone []server.Id
+		server.Tx(ctx, func(tx server.PgTx) {
+			gone = goneDeletedNetworkIdsInTx(ctx, tx, networkIds)
+			eachGone = []server.Id{}
+			for _, networkId := range networkIds {
+				if !deletedNetworkExistsInTx(ctx, tx, networkId) {
+					eachGone = append(eachGone, networkId)
+				}
+			}
+			emptyGone = goneDeletedNetworkIdsInTx(ctx, tx, []server.Id{})
+		})
+		connect.AssertEqual(t, gone, eachGone)
+		connect.AssertEqual(t, gone, []server.Id{neverA, deleted.NetworkId, neverB})
+		connect.AssertEqual(t, emptyGone, []server.Id{})
+	})
+}
+
+// The dry run's counts take their client, extender and device sets as arrays
+// (deletedNetworkKeyArray), which the planner reads through the key's index.
+// On fixture data, with and without the count timeout, every count and the
+// clients and devices come out exactly as with the IN (subquery) form they
+// replaced, the counts of a network that exists included in neither.
+func TestCountDeletedNetworkDataKeyArraysCountAsKeyIn(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		deletedA := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-a-"+server.NewId().String()[24:])
+		deletedB := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-b-"+server.NewId().String()[24:])
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		// an extender, with an address, an activation and a queued revocation,
+		// of a deleted network and of the live one
+		for i, fixture := range []*Testing_DeletedNetworkFixture{deletedA, live} {
+			extenderId := server.NewId()
+			createTime := server.NowUtc().Add(-time.Hour)
+			Testing_CreateNetworkExtender(ctx, &NetworkExtender{
+				ExtenderId: extenderId, NetworkId: fixture.NetworkId, ClientId: fixture.ClientIds[0], PublicKey: extenderId.Bytes(), CreateTime: createTime,
+				TcpPort: 443, UdpPort: 443, DnsPort: 53, DnsTld: connect.DefaultExtenderDnsTld, CountryCode: "au", Active: true, RecordIssueTime: &createTime,
+			}, []*NetworkExtenderAddress{{ExtenderId: extenderId, IpVersion: 4, Ip: netip.AddrFrom4([4]byte{192, 0, 2, byte(110 + i)}), Carriers: []string{connect.ExtenderCarrierTcp}, ActivateTime: createTime, Active: true}})
+			Testing_AddNetworkExtenderActivation(ctx, extenderId, 4, createTime)
+			Testing_AddNetworkExtenderRevocation(ctx, extenderId, createTime)
+		}
+		removeDeletedNetworkFixture(t, deletedA)
+		removeDeletedNetworkFixture(t, deletedB)
+		networkIds := []server.Id{deletedA.NetworkId, deletedB.NetworkId, live.NetworkId}
+		now := server.NowUtc()
+		keyIn := func(column string, keySql string) string {
+			return fmt.Sprintf("%s IN (%s)", column, keySql)
+		}
+
+		bounded := DefaultDeletedNetworkCleanupSettings()
+		bounded.CountStatementTimeout = 10 * time.Second
+		for _, settings := range []*DeletedNetworkCleanupSettings{DefaultDeletedNetworkCleanupSettings(), bounded} {
+			arrays := countDeletedNetworkData(ctx, networkIds, nil, now, settings, deletedNetworkKeyArray)
+			in := countDeletedNetworkData(ctx, networkIds, nil, now, settings, keyIn)
+			connect.AssertEqual(t, arrays, in)
+			connect.AssertEqual(t, arrays, CountDeletedNetworkData(ctx, networkIds, nil, now, settings))
+		}
+
+		// the fixture gives the keyed counts rows to compare: two clients and
+		// a device for each deleted network, and an extender for one
+		counts := CountDeletedNetworkData(ctx, networkIds, nil, now, DefaultDeletedNetworkCleanupSettings())
+		for table, want := range map[string]int64{
+			"provide_key":                         4,
+			"client_tls_certificate":              4,
+			"network_client_connection":           4,
+			"network_client_location":             4,
+			"network_client_location_reliability": 4,
+			"search_provider_stats":               4,
+			"audit_device_event":                  2,
+			"audit_device_state":                  2,
+			"audit_provider_state":                2,
+			"network_extender":                    1,
+			"network_extender_address":            1,
+			"network_extender_activation":         1,
+			"network_extender_publish":            1,
+		} {
+			connect.AssertEqual(t, counts.RowCounts[table], want)
+		}
+		connect.AssertEqual(t, counts.ActiveClientCount, int64(4))
+		connect.AssertEqual(t, counts.DeviceCount, int64(2))
+		// the live network counts nothing
+		deletedOnly := CountDeletedNetworkData(ctx, []server.Id{deletedA.NetworkId, deletedB.NetworkId}, nil, now, DefaultDeletedNetworkCleanupSettings())
+		connect.AssertEqual(t, counts, deletedOnly)
+	})
+}
+
+// CountDeletedNetworkData leaves out the counts that CountSkipTables names, and
+// only those. Every count it runs has a label in DeletedNetworkCountLabels (it
+// refuses one that has not), so the dry run's --skip_counts can name any of
+// them: with all of them skipped, nothing is counted.
+func TestCountDeletedNetworkDataSkipsTheNamedCounts(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		fixture := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		removeDeletedNetworkFixture(t, fixture)
+		networkIds := []server.Id{fixture.NetworkId}
+		now := server.NowUtc()
+
+		baseline := CountDeletedNetworkData(ctx, networkIds, nil, now, DefaultDeletedNetworkCleanupSettings())
+		if baseline.RowCounts["provide_key"] == 0 || baseline.RowCounts["account_preferences"] == 0 || baseline.DeviceCount == 0 {
+			t.Fatalf("baseline = %+v, want provide_key and account_preferences rows and a device", baseline)
+		}
+		for _, bound := range []time.Duration{0, 10 * time.Second} {
+			settings := DefaultDeletedNetworkCleanupSettings()
+			settings.CountStatementTimeout = bound
+			settings.CountSkipTables = map[string]bool{"provide_key": true, "account_preferences": true, "device": true}
+			skipped := CountDeletedNetworkData(ctx, networkIds, nil, now, settings)
+			wantRows := maps.Clone(baseline.RowCounts)
+			delete(wantRows, "provide_key")
+			delete(wantRows, "account_preferences")
+			connect.AssertEqual(t, skipped.RowCounts, wantRows)
+			connect.AssertEqual(t, skipped.DeviceCount, int64(0))
+			connect.AssertEqual(t, skipped.ActiveClientCount, baseline.ActiveClientCount)
+			connect.AssertEqual(t, skipped.TimedOutCounts, map[string]int{})
+		}
+
+		labels := DeletedNetworkCountLabels()
+		if !slices.IsSorted(labels) || len(slices.Compact(slices.Clone(labels))) != len(labels) {
+			t.Fatalf("the labels are not sorted and unique: %v", labels)
+		}
+		for _, label := range []string{"provide_key", "network_client", "device", "auth_code", DeletedNetworkCleanupUnlinkedCtfAwards, "network_extender_publish", "audit_device_event", "user_auth_reset"} {
+			if !slices.Contains(labels, label) {
+				t.Fatalf("the labels miss %s", label)
+			}
+		}
+		all := DefaultDeletedNetworkCleanupSettings()
+		all.CountSkipTables = map[string]bool{}
+		for _, label := range labels {
+			all.CountSkipTables[label] = true
+		}
+		connect.AssertEqual(t, CountDeletedNetworkData(ctx, networkIds, nil, now, all), &DeletedNetworkData{RowCounts: map[string]int64{}, TimedOutCounts: map[string]int{}})
 	})
 }
 
@@ -419,10 +573,207 @@ func TestLagGuestExpiryHandsTheGuestToTheCleanup(t *testing.T) {
 	})
 }
 
-// Every table that names a network, user, client or device is either deleted
-// from when its account is deleted or kept for a stated reason, so a table
-// added later cannot keep a deleted account's rows unnoticed. Every table the
-// classification names exists.
+// The kinds of rows a deleted account keeps.
+const (
+	// payments, purchases, balances, payouts and the records that tie them
+	// to the account: kept for legal, tax and dispute reasons (owner decides
+	// any retention limit)
+	deletedNetworkKeepFinancial = "financial"
+	// contracts, close reports, signed keys, consents and bindings, the
+	// provider work journal and the epoch and SN25 records: kept as
+	// settlement evidence, each under its own retention
+	deletedNetworkKeepSettlement = "settlement evidence"
+	// rows another retention already ends, or aggregates and statistics
+	// that hold no more than an id
+	deletedNetworkKeepRetention = "own retention or aggregate"
+	// the prober's own system accounts, removed by the prober shard reap
+	deletedNetworkKeepSystem = "system account"
+	// the record that the account was deleted (deleted_network_model.go),
+	// which a store purchase's move to its owner's new account reads
+	deletedNetworkKeepDeletionRecord = "deletion record"
+	// a deleted account's extender's directory row, a key-only stub naming no
+	// network, so no network can claim the key its software still presents
+	// (network_extender_account_deletion.go)
+	deletedNetworkKeepExtenderStub = "retired extender stub"
+	// a deleted account's extender's measurement request and certificates,
+	// withdrawn at the deletion: the issuance chain revokes the certificates
+	// at the CA, which needs their serials
+	deletedNetworkKeepWithdrawnMeasurement = "withdrawn measurement certificates"
+)
+
+// Every table that names a network, user, client or device and keeps its rows
+// when the account is deleted, with why, the sidecar's beside them
+// (deletedNetworkKeptTableReasons). Every other such table is deleted
+// from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
+// checks the schema against both, so a new table must be classified.
+var deletedNetworkKeptTables = map[string]string{
+	"account_balance":                  deletedNetworkKeepFinancial,
+	"account_payment":                  deletedNetworkKeepFinancial,
+	"account_payment_bonus":            deletedNetworkKeepFinancial,
+	"account_point":                    deletedNetworkKeepFinancial,
+	"account_wallet":                   deletedNetworkKeepFinancial,
+	"apple_offer_code_binding":         deletedNetworkKeepFinancial,
+	"apple_subscription_move":          deletedNetworkKeepFinancial,
+	"apple_subscription_transaction":   deletedNetworkKeepFinancial,
+	"circle_transfer_observation":      deletedNetworkKeepFinancial,
+	"circle_transfer_request":          deletedNetworkKeepFinancial,
+	"circle_uc":                        deletedNetworkKeepFinancial,
+	"crypto_payment_intent":            deletedNetworkKeepFinancial,
+	"gamma_account":                    deletedNetworkKeepFinancial,
+	"gamma_deposit_hotkey":             deletedNetworkKeepFinancial,
+	"gamma_payment_intent":             deletedNetworkKeepFinancial,
+	"gift_order":                       deletedNetworkKeepFinancial,
+	"legacy_settlement_intent":         deletedNetworkKeepFinancial,
+	"operator_block_network_traffic":   deletedNetworkKeepFinancial,
+	"payment_plan_assignment":          deletedNetworkKeepFinancial,
+	"payment_plan_reliability_partial": deletedNetworkKeepFinancial,
+	"payment_plan_sweep":               deletedNetworkKeepFinancial,
+	"payment_reconciliation_event":     deletedNetworkKeepFinancial,
+	"payout_wallet":                    deletedNetworkKeepFinancial,
+	"play_purchase_binding":            deletedNetworkKeepFinancial,
+	"pro_grant_cycle":                  deletedNetworkKeepFinancial,
+	"solana_payment_intent":            deletedNetworkKeepFinancial,
+	"solana_unfulfilled_payment":       deletedNetworkKeepFinancial,
+	"stripe_customer":                  deletedNetworkKeepFinancial,
+	"stripe_invoice":                   deletedNetworkKeepFinancial,
+	"stripe_invoice_payment_failure":   deletedNetworkKeepFinancial,
+	"stripe_refund":                    deletedNetworkKeepFinancial,
+	"subscription_payment":             deletedNetworkKeepFinancial,
+	"subscription_renewal":             deletedNetworkKeepFinancial,
+	"test_balance_drain":               deletedNetworkKeepFinancial,
+	"transfer_balance":                 deletedNetworkKeepFinancial,
+	"transfer_balance_code":            deletedNetworkKeepFinancial,
+	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
+
+	"audit_contract_event":           deletedNetworkKeepSettlement,
+	"audit_extender_event":           deletedNetworkKeepSettlement,
+	"client_reliability":             deletedNetworkKeepSettlement,
+	"contract_close_report_evidence": deletedNetworkKeepSettlement,
+	"contract_extender":              deletedNetworkKeepSettlement,
+	"contract_participant":           deletedNetworkKeepSettlement,
+	// a capture the flag award, the payout's record, without its link to
+	// the account, which the cleanup clears (deletedNetworkCtfAwardSql)
+	"ctf_award":                           deletedNetworkKeepSettlement,
+	"hotkey_network_delegation":           deletedNetworkKeepSettlement,
+	"hotkey_network_delegation_challenge": deletedNetworkKeepSettlement,
+	"hotkey_wallet_mapping_submitter":     deletedNetworkKeepSettlement,
+	"network_wallet_mapping_challenge":    deletedNetworkKeepSettlement,
+	"network_wallet_mapping_consent":      deletedNetworkKeepSettlement,
+	"provider_client_verdict":             deletedNetworkKeepSettlement,
+	"provider_work_owner":                 deletedNetworkKeepSettlement,
+	"provider_work_request":               deletedNetworkKeepSettlement,
+	"provider_work_session_event":         deletedNetworkKeepSettlement,
+	"provider_work_session_head":          deletedNetworkKeepSettlement,
+	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
+	"sn_fleet_binding":                    deletedNetworkKeepSettlement,
+	"sn_top_fleet":                        deletedNetworkKeepSettlement,
+	"sn_top_network":                      deletedNetworkKeepSettlement,
+	"sn_top_network_daily":                deletedNetworkKeepSettlement,
+	"sn_trail_hop":                        deletedNetworkKeepSettlement,
+	// the client's delete starts their 7-day retention
+	// (st_client_key_history_retention.go)
+	"st_client_key_gone":         deletedNetworkKeepSettlement,
+	"st_client_key_head":         deletedNetworkKeepSettlement,
+	"st_client_key_history":      deletedNetworkKeepSettlement,
+	"st_fleet_binding_original":  deletedNetworkKeepSettlement,
+	"st_fleet_binding_signature": deletedNetworkKeepSettlement,
+	// the epoch's extender census as captured and published (sn
+	// WHITEPAPER.md §8.6.2), each row's client and coldkey in its blob
+	"st_ledger_v2_extender_census": deletedNetworkKeepSettlement,
+	// a payout hold's network's extender ids, which hold its census rows once
+	// the deletion stubs the extenders, until 30 days after no hold names the
+	// network (st_payout_hold_extender.go)
+	"st_payout_hold_extender":        deletedNetworkKeepSettlement,
+	"st_payout_leaf":                 deletedNetworkKeepSettlement,
+	"st_payout_wallet_resolution":    deletedNetworkKeepSettlement,
+	"st_platform_endpoint":           deletedNetworkKeepSettlement,
+	"st_provider_wallet_history":     deletedNetworkKeepSettlement,
+	"st_verified_wallet_consent":     deletedNetworkKeepSettlement,
+	"st_wallet":                      deletedNetworkKeepSettlement,
+	"transfer_contract":              deletedNetworkKeepSettlement,
+	"verify_cohort_census":           deletedNetworkKeepSettlement,
+	"verify_original_request_closed": deletedNetworkKeepSettlement,
+	"wallet_mapping_challenge":       deletedNetworkKeepSettlement,
+	"wallet_mapping_consent":         deletedNetworkKeepSettlement,
+
+	// the network created and deleted events the network statistics replay
+	"audit_network_event": deletedNetworkKeepRetention,
+	// 180 days (AuditEventExpiration); no index leads with its device
+	"audit_provider_event": deletedNetworkKeepRetention,
+	// 24 hours after it completes (session.ExpireSessionReceipts)
+	"network_session_operation":          deletedNetworkKeepRetention,
+	"network_session_index_outbox":       deletedNetworkKeepRetention,
+	"network_extender_block_report":      deletedNetworkKeepRetention,
+	"network_extender_latency":           deletedNetworkKeepRetention,
+	"provider_bandwidth_quota":           deletedNetworkKeepRetention,
+	"provider_egress_country_site_tally": deletedNetworkKeepRetention,
+	"provider_egress_h3_place":           deletedNetworkKeepRetention,
+	"provider_egress_ipv6_place":         deletedNetworkKeepRetention,
+	// the provider list's hourly transfer sums and the disputed contracts
+	// they counted, the current UTC day and the two before it
+	// (provider_transfer_rollup.go)
+	"provider_transfer_day":        deletedNetworkKeepRetention,
+	"provider_transfer_unresolved": deletedNetworkKeepRetention,
+	// the OAuth applications: its client_id names an application, not ours
+	"oauth_client": deletedNetworkKeepRetention,
+	// 30 days with its transition (VerifyOriginalRetention), deleted by the
+	// retention alone
+	"verify_original_request_lookup": deletedNetworkKeepRetention,
+	// the gated tier's releases of a record to other clients, kept their
+	// window, and the per-country counts, which name no client
+	"network_extender_release":         deletedNetworkKeepRetention,
+	"network_extender_release_country": deletedNetworkKeepRetention,
+	"network_extender_block_country":   deletedNetworkKeepRetention,
+	// the pings extenders took, partitioned by day and dropped with their days
+	"network_ping":                   deletedNetworkKeepRetention,
+	"network_ping_target_day":        deletedNetworkKeepRetention,
+	"network_ping_target_hour_tally": deletedNetworkKeepRetention,
+	// a census's objects, kept until well past publication and a finalized
+	// root's coverage (ctf_model.go RemoveCtfCensusObjectsBefore)
+	"ctf_census_object": deletedNetworkKeepRetention,
+
+	"network_extender":                  deletedNetworkKeepExtenderStub,
+	"network_extender_measurement":      deletedNetworkKeepWithdrawnMeasurement,
+	"network_extender_measurement_cert": deletedNetworkKeepWithdrawnMeasurement,
+
+	"prober_identity":  deletedNetworkKeepSystem,
+	"prober_shard_run": deletedNetworkKeepSystem,
+
+	"deleted_network": deletedNetworkKeepDeletionRecord,
+}
+
+// Every table a deleted account keeps rows in, with why: main's, and the sidecar's of the groups the binary links.
+func deletedNetworkKeptTableReasons() map[string]string {
+	reasons := map[string]string{}
+	for table, reason := range deletedNetworkKeptTables {
+		reasons[table] = reason
+	}
+	for end, reason := range map[deletedNetworkSidecarEnd]string{
+		deletedNetworkSidecarRetained:  deletedNetworkKeepRetention,
+		deletedNetworkSidecarFinancial: deletedNetworkKeepFinancial,
+		deletedNetworkSidecarOwed:      deletedNetworkKeepOwed,
+	} {
+		for _, table := range deletedNetworkSidecarTableNames(end) {
+			reasons[table] = reason
+		}
+	}
+	return reasons
+}
+
+// The tables whose rows hold a network's or a client's id inside a blob, which
+// no column name shows, with the blob's column. Each is classified as the
+// tables named by column are: the census blobs hold a row per miner, with its
+// client id and its coldkey (st_extender_census.go, ctf_census.go).
+var deletedNetworkBlobTables = map[string]string{
+	"st_ledger_v2_extender_census": "census",
+	"ctf_census_object":            "data",
+}
+
+// Every table that names a network, user, client, device or extender, by a
+// column or inside a census blob, is either deleted from when its account is
+// deleted or kept for a stated reason, so a table added later cannot keep a
+// deleted account's rows unnoticed. Every table the classification names
+// exists.
 func TestEveryAccountTableIsClassified(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -436,7 +787,7 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 				`
 					SELECT
 						c.relname,
-						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id)s?$')
+						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$')
 					FROM pg_class c
 					JOIN pg_namespace n ON n.oid = c.relnamespace
 					JOIN pg_attribute a ON a.attrelid = c.oid AND 0 < a.attnum AND NOT a.attisdropped
@@ -461,6 +812,26 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 		})
 		if len(accountTables) < 100 {
 			t.Fatalf("found only %d account tables", len(accountTables))
+		}
+		for table, column := range deletedNetworkBlobTables {
+			var exists bool
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(
+					ctx,
+					`
+						SELECT EXISTS (
+							SELECT 1 FROM pg_attribute
+							WHERE attrelid = to_regclass('public.' || $1) AND attname = $2 AND 0 < attnum AND NOT attisdropped
+						)
+					`,
+					table,
+					column,
+				).Scan(&exists))
+			})
+			if !exists {
+				t.Errorf("the census blob %s.%s does not exist", table, column)
+			}
+			accountTables[table] = true
 		}
 		deletedTables := deletedNetworkDeletedTableNames()
 		keptTables := deletedNetworkKeptTableReasons()

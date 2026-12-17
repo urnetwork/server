@@ -11,6 +11,10 @@ package work
 //   - RefreshVerifyProxyEgress: periodically re-feeds proxy-allocated
 //     egresses into the bijection-gated egress index so entries stay live
 //     while allocated and age out after release (§8.2).
+//   - RemoveOldVerifyProviderStats: the retention of the verification
+//     evidence: the rolled-up stats and, past their 30 days, the trails and
+//     the original transitions with their request index rows
+//     (model.RemoveExpiredVerifyOriginals), which nothing else may delete.
 
 import (
 	"context"
@@ -142,11 +146,16 @@ func SweepVerifyTrails(
 			HandedBack: sweepVerifyTrails != nil && verifyChainHandsBack(sweepVerifyTrails.ConfigStamp, "verify_sweep_trails"),
 		}, nil
 	}
+	now := server.NowUtc()
 	model.SweepExpiredVerifyTrails(
 		clientSession.Ctx,
-		server.NowUtc(),
+		now,
 		controller.VerifySettings(),
 	)
+	// the egress keys of windows past their grace (provider sweep Q5):
+	// once a key's row is gone, no hash of its window can be traced to an
+	// address
+	model.SweepVerifyEgressEpochKeys(clientSession.Ctx, now)
 	return &SweepVerifyTrailsResult{}, nil
 }
 
@@ -433,8 +442,26 @@ func RemoveOldVerifyProviderStats(
 	}
 	limit := 50000
 	model.RemoveOldVerifyProviderStats(clientSession.Ctx, server.NowUtc(), limit)
+	// the trails and original transitions past their 30 days, in batches:
+	// the chain repeats a minute after each run, so a backlog drains at a
+	// batch a minute
+	removed := model.RemoveExpiredVerifyOriginals(clientSession.Ctx, verifyOriginalRetentionBatchSize)
+	if 0 < removed.Requests+removed.Lookups+removed.Transitions+removed.Trails {
+		glog.Infof(
+			"[verify]retention: removed %d requests, %d lookups, %d transitions and %d trails past %s\n",
+			removed.Requests,
+			removed.Lookups,
+			removed.Transitions,
+			removed.Trails,
+			model.VerifyOriginalRetention,
+		)
+	}
 	return &RemoveOldVerifyProviderStatsResult{}, nil
 }
+
+// The most transitions, and the most trails, one run of the retention
+// deletes (model.RemoveExpiredVerifyOriginals).
+const verifyOriginalRetentionBatchSize = 5000
 
 func RemoveOldVerifyProviderStatsPost(
 	removeOldVerifyProviderStats *RemoveOldVerifyProviderStatsArgs,

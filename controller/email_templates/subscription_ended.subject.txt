@@ -1,1 +1,1 @@
-{{if .DataOnly}}Your URnetwork data subscription ended{{else}}Your UR Pro subscription ended{{end}}
+{{if .DataOnly}}Your URnetwork data subscription ended{{else}}Your {{.PlanName}} subscription ended{{end}}

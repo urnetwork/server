@@ -56,6 +56,13 @@ type StLedgerV2UsageStepSettings struct {
 	// an epoch only until the next one ends, starts no other: an epoch of 7
 	// days, and a day more.
 	ShadowGiveUpHold time.Duration
+	// Bound of one scheduled shadow close (controller
+	// st_ledger_v2_shadow_schedule.go), which builds the running epoch's root
+	// as the epoch step would.
+	ShadowCloseMaxTime time.Duration
+	// Bound of one scheduled shadow close's own work, inside
+	// ShadowCloseMaxTime, so the run records its row before the task's bound.
+	ShadowCloseAttemptTime time.Duration
 	// Bound of one usage precompute step, past its own reads' bound
 	// (controller.StLedgerV2EpochReadSettings.PrecomputeRunTime) and the save
 	// of what it read, and past the 80 minutes a recovery source epoch's rows
@@ -81,6 +88,10 @@ func DefaultStLedgerV2UsageStepSettings() *StLedgerV2UsageStepSettings {
 		ShadowMaxTimeouts: 2,
 		ShadowGiveUpHold:  8 * 24 * time.Hour,
 		PrecomputeMaxTime: 90 * time.Minute,
+		// A scheduled shadow close's build fails past 60 minutes; its run is
+		// cut at 110, inside the epoch step's two hours.
+		ShadowCloseMaxTime:     2 * time.Hour,
+		ShadowCloseAttemptTime: 110 * time.Minute,
 	}
 }
 
@@ -97,7 +108,21 @@ func (self *StLedgerV2UsageStepSettings) maxTimeOf(kind string) time.Duration {
 	case controller.StLedgerV2UsageStepPrecompute:
 		return self.PrecomputeMaxTime
 	}
+	if controller.StLedgerV2ShadowCloseKind(kind) {
+		return self.ShadowCloseMaxTime
+	}
 	return self.MaxTime
+}
+
+// The bound of one attempt's own work by kind, or zero for the task's bound.
+func (self *StLedgerV2UsageStepSettings) attemptTimeOf(kind string) time.Duration {
+	switch {
+	case kind == controller.StLedgerV2UsageStepExtenderShadow:
+		return self.ShadowAttemptTime
+	case controller.StLedgerV2ShadowCloseKind(kind):
+		return self.ShadowCloseAttemptTime
+	}
+	return 0
 }
 
 // scheduleStLedgerV2UsageSteps starts a task chain for each due usage step that has
@@ -112,6 +137,24 @@ func scheduleStLedgerV2UsageSteps(clientSession *session.ClientSession, deployme
 	steps, err := controller.StLedgerV2UsageSync(clientSession.Ctx, state)
 	if err != nil {
 		glog.Infof("[st]v2 usage sync failed: %s\n", err)
+		return
+	}
+	scheduleStLedgerV2UsageStepList(clientSession, deploymentKey, steps)
+}
+
+// scheduleStLedgerV2ShadowCloseSteps starts the running epoch's scheduled
+// shadow close when one of its offsets before the boundary is due
+// (controller/st_ledger_v2_shadow_schedule.go). It is planned on its own, so
+// nothing it does can stop the usage steps, the precompute or the sync turn.
+func scheduleStLedgerV2ShadowCloseSteps(clientSession *session.ClientSession, deploymentKey model.StDeploymentKey, state *controller.StEpochState) {
+	defer func() {
+		if r := recover(); r != nil {
+			glog.Errorf("[st]v2 shadow close sync failed: %v\n", r)
+		}
+	}()
+	steps, err := controller.StLedgerV2ShadowCloseSync(clientSession.Ctx, state)
+	if err != nil {
+		glog.Infof("[st]v2 shadow close sync failed: %s\n", err)
 		return
 	}
 	scheduleStLedgerV2UsageStepList(clientSession, deploymentKey, steps)
@@ -201,15 +244,16 @@ func runStLedgerV2UsageStep(
 		return &StLedgerV2UsageStepResult{}, nil
 	}
 	ctx := clientSession.Ctx
-	bounded := args.Kind == controller.StLedgerV2UsageStepExtenderShadow && 0 < settings.ShadowAttemptTime
+	attemptTime := settings.attemptTimeOf(args.Kind)
+	bounded := 0 < attemptTime
 	if bounded {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, settings.ShadowAttemptTime)
+		ctx, cancel = context.WithTimeout(ctx, attemptTime)
 		defer cancel()
 	}
 	outcome, err := run(ctx, &controller.StLedgerV2UsageStep{Kind: args.Kind, Epoch: args.Epoch})
 	if bounded && (err != nil || outcome.Retry) && errors.Is(ctx.Err(), context.DeadlineExceeded) && clientSession.Ctx.Err() == nil {
-		glog.Infof("[st]v2 %s step epoch %d ran past %s (attempt %d), timed out %d of %d\n", args.Kind, args.Epoch, settings.ShadowAttemptTime, args.Attempt, args.Timeouts+1, settings.ShadowMaxTimeouts)
+		glog.Infof("[st]v2 %s step epoch %d ran past %s (attempt %d), timed out %d of %d\n", args.Kind, args.Epoch, attemptTime, args.Attempt, args.Timeouts+1, settings.ShadowMaxTimeouts)
 		return &StLedgerV2UsageStepResult{Retry: true, TimedOut: true}, nil
 	}
 	if err != nil {

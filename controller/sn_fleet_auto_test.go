@@ -219,19 +219,24 @@ func TestSnFleetParseFeeQuote(t *testing.T) {
 // A key counts as funded only if it holds enough and gas isn't over the ceiling, and a
 // read that failed is not funded.
 func TestSnFleetRelayKeyUsable(t *testing.T) {
-	balance := testingBigInt(snFleetRelayMinBalanceWei)
-	price := testingBigInt(snFleetRelayMaxGasPriceWei)
-	if !snFleetRelayKeyUsable(balance, price) {
+	settings := defaultSnFleetRelaySettings()
+	balance := new(big.Int).Set(settings.MinBalanceWei)
+	price := new(big.Int).Set(settings.MaxGasPriceWei)
+	if !settings.keyUsable(balance, price) {
 		t.Fatal("at the limits")
 	}
-	if snFleetRelayKeyUsable(testingBigInt(snFleetRelayMinBalanceWei-1), price) {
+	if settings.keyUsable(new(big.Int).Sub(balance, big.NewInt(1)), price) {
 		t.Fatal("an unfunded key")
 	}
-	if snFleetRelayKeyUsable(balance, testingBigInt(snFleetRelayMaxGasPriceWei+1)) {
+	if settings.keyUsable(balance, new(big.Int).Add(price, big.NewInt(1))) {
 		t.Fatal("gas over the ceiling")
 	}
-	if snFleetRelayKeyUsable(nil, price) || snFleetRelayKeyUsable(balance, nil) {
+	if settings.keyUsable(nil, price) || settings.keyUsable(balance, nil) {
 		t.Fatal("a failed read")
+	}
+	// the defaults the constants had: 0.016 TAO and 20 gwei
+	if settings.MinBalanceWei.Cmp(testingBigInt(16_000_000_000_000_000)) != 0 || settings.MaxGasPriceWei.Cmp(testingBigInt(20_000_000_000)) != 0 {
+		t.Fatalf("defaults %v wei, %v wei", settings.MinBalanceWei, settings.MaxGasPriceWei)
 	}
 }
 

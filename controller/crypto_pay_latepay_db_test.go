@@ -123,8 +123,8 @@ func runCryptoOldInvoiceFlow(t *testing.T, flow *cryptoOldInvoiceFlow) {
 	})
 }
 
-// ETH: the two recorded transfers to 0xd8dA…6045, read by the scan although
-// their invoice closed three days ago.
+// ETH: the two recorded transfers to 0xd8dA…6045, mined now, read by the
+// scan although their invoice closed three days ago.
 func TestCryptoPaymentToAnOldEthereumInvoiceIsRecorded(t *testing.T) {
 	var endpoint string
 	runCryptoOldInvoiceFlow(t, &cryptoOldInvoiceFlow{
@@ -139,6 +139,8 @@ func TestCryptoPaymentToAnOldEthereumInvoiceIsRecorded(t *testing.T) {
 		},
 		start: func(t testing.TB) {
 			fake, _ := cryptoTestEthereum(t)
+			// mined now, after the invoice closed
+			fake.transferTime = time.Now
 			testServer := httptest.NewServer(fake)
 			t.Cleanup(testServer.Close)
 			endpoint = testServer.URL + "/v2/synthetic-key"
@@ -148,8 +150,8 @@ func TestCryptoPaymentToAnOldEthereumInvoiceIsRecorded(t *testing.T) {
 	})
 }
 
-// SOL: the recorded native transfer of 108,600 lamports to 5tzFki…uAi9, read
-// by the scan although its invoice closed three days ago.
+// SOL: the recorded native transfer of 108,600 lamports to 5tzFki…uAi9, made
+// now, read by the scan although its invoice closed three days ago.
 func TestCryptoPaymentToAnOldSolanaInvoiceIsRecorded(t *testing.T) {
 	var rpc *fakeSolanaRpc
 	runCryptoOldInvoiceFlow(t, &cryptoOldInvoiceFlow{
@@ -177,6 +179,8 @@ func TestCryptoPaymentToAnOldSolanaInvoiceIsRecorded(t *testing.T) {
 			rpc.finalized = 467670518 + 10
 			rpc.confirmed = 467670518 + 42
 			rpc.blockTime = time.Now().Add(-10 * time.Second).Unix()
+			// made now, after the invoice closed
+			rpc.transactionTime = time.Now
 			solanaParsedTransactions.reset()
 			t.Cleanup(solanaParsedTransactions.reset)
 		},

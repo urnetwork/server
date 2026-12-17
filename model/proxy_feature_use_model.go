@@ -66,7 +66,7 @@ const ProxyFeatureUseMarkInterval = time.Hour
 const proxyFeatureUseTtl = ProxyFeatureUseWindow + 24*time.Hour
 
 // The proxy features a mark records, the hash fields of the proxy's key.
-var proxyFeatureUseFeatures = []string{FeatureSocksProxy, FeatureWireguardProxy}
+var proxyFeatureUseFeatures = []string{FeatureSocksProxy, FeatureWireguardProxy, FeatureOpenVpnProxy}
 
 // One proxy's marks. The hash tag is the proxy id, so a proxy is one cluster
 // slot and the family spreads with the fleet.

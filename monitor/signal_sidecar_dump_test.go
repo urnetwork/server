@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.6 on fixture Mimir answers: a run that did not complete or a night with no run warns, an
+// SIGNALS.md §30.6 on fixture Mimir answers: a run that did not complete or a night with no run warns, an
 // off-site copy whose newest verified generation is past 26 h warns, and either side publishing nothing is
 // blind.
 

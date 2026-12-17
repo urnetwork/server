@@ -11,6 +11,7 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -43,6 +44,8 @@ func TestConnectionAnnounceMeasurementPublisherSurvivesFailedWrite(t *testing.T)
 			settings: settings, testConfig: V0TestConfig(),
 			measurementWake:     make(chan struct{}, 1),
 			measurementSnapshot: connectionMeasurements{connectionId: connectionId},
+			// only a provider's connection is measured (owner, 2026-12-10)
+			providing: true,
 		}
 		var writes atomic.Int32
 		announce.beforeMeasurementWriteForTest = func() {
@@ -114,6 +117,9 @@ func TestConnectionAnnounceKeepsTransportThroughFailedVerifyLeaseWrite(t *testin
 		networkId := server.NewId()
 		clientId := server.NewId()
 		model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "", "")
+		// only a provider's connection holds a verify egress lease (owner,
+		// 2026-12-10)
+		model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{model.ProvideModePublic: bytes.Repeat([]byte{1}, 32)})
 
 		// the client's reverse lease index holds the wrong kind of value, so
 		// every lease write raises WRONGTYPE until the key is removed

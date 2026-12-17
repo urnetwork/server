@@ -470,17 +470,20 @@ func alertClassAcknowledgmentIssues(computedValues map[string][]string, acknowle
 func TestEveryAlertClassIsClassified(t *testing.T) {
 	// "file function" -> every class its computed class values can take
 	siteComputedClasses := map[string][]string{
-		"pg_query_sample_continuous.go pgSampleFindings":            {"pg-query-repeated-work", "pg-query-slow"},
-		"registry.go legacyVisibilityAlert":                         {"provider-api", "provider-authentication", "provider-data-invalid"},
-		"signal_credentials.go Run":                                 {"credential-fields-missing", "credential-resource-malformed", "credential-resource-missing"},
-		"signal_edge_ipv6.go edgeIPv6Findings":                      {"edge-ipv6-http", "edge-ipv6-policy-route", "edge-ipv6-reset", "edge-ipv6-timeout", "edge-ipv6-upstream-drop", "edge-lb-config-rejected"},
-		"signal_egress_coverage.go egressCoverageStallFinding":      {"egress-blackhole-stalled", "egress-full-stalled"},
+		"pg_query_sample_continuous.go pgSampleFindings":       {"pg-query-repeated-work", "pg-query-slow"},
+		"registry.go legacyVisibilityAlert":                    {"provider-api", "provider-authentication", "provider-data-invalid"},
+		"signal_credentials.go Run":                            {"credential-fields-missing", "credential-resource-malformed", "credential-resource-missing"},
+		"signal_edge_ipv6.go edgeIPv6Findings":                 {"edge-ipv6-http", "edge-ipv6-policy-route", "edge-ipv6-reset", "edge-ipv6-timeout", "edge-ipv6-upstream-drop", "edge-lb-config-rejected"},
+		"signal_egress_coverage.go egressCoverageStallFinding": {"egress-blackhole-stalled", "egress-full-stalled"},
+		// one incident class per check: the DMARC, SPF and each expected DKIM selector
+		"signal_email_auth.go domainFindings":                       {"email-dkim-regressed", "email-dmarc-regressed", "email-spf-regressed"},
+		"signal_email_auth.go emailAuthRegression":                  {"email-dkim-regressed", "email-dmarc-regressed", "email-spf-regressed"},
 		"signal_mimir_continuity.go mimirContinuityHealthyFindings": {"mimir-continuity-gap-unclassified", "mimir-ingestion-gap", "mimir-query-store-visibility-gap"},
 		"signal_provider_count.go assess":                           {"provider-count-effective-empty", "provider-count-small-list"},
 		"signal_provider_count.go providerCountFinding":             {"provider-count-effective-empty", "provider-count-small-list", "provider-count-small-list-unclassified"},
 		// the classes of its positional partition table, which no class site names
 		"signal_minio_storage.go evaluateMinioRequestErrors": {"minio-read-errors", "minio-write-errors", "minio-write-rejected"},
-		// §32's families: each family's visibility class and its rules' page classes, from its table
+		// §33's families: each family's visibility class and its rules' page classes, from its table
 		"compute_signals.go computeFamilyFindings": {"compute-ledger-unobservable", "compute-providers-unobservable", "compute-policy-unobservable", "compute-search-unobservable", "compute-enclaves-unobservable"},
 		"compute_signals.go computeFamilyJudge":    {"compute-ledger-unobservable", "compute-providers-unobservable", "compute-policy-unobservable", "compute-search-unobservable", "compute-enclaves-unobservable", "compute-settlement-lag", "compute-op-stale", "compute-rollup-mismatch", "compute-cache-day", "compute-direct-absorbed-high", "compute-provider-failing", "compute-attestation-failures", "compute-provider-balance-low", "compute-gamma-unknown-spend", "compute-reconcile-gap", "compute-dispute-rate", "compute-canary-gap", "compute-margin-low", "compute-direct-worst-case-rise", "compute-policy-expiring", "compute-ticket-horizon", "compute-search-lapses", "compute-search-float-low", "compute-search-failure-rate", "compute-search-payer-transfer", "compute-search-nonce-unknown", "compute-search-sanctions-record", "compute-search-screen-stale", "compute-search-base-disagree", "compute-search-row-retained", "compute-search-unattributed", "compute-search-unsettled-high"},
 		// literals elsewhere name these: the finding's own class, the

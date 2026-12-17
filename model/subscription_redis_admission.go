@@ -464,6 +464,10 @@ if carved then return carved end
 return amount
 `
 
+// Sent by its digest (server.RedisScript): the text is 5.8 KB. A node
+// without it gets the text.
+var redisContractReservationRedisScript = server.NewRedisScript("contract_reservation", redisContractReservationScript)
+
 // A call outside a PostgreSQL transaction passes
 // server.OptRedisKeepLateReplies, so that a reply after its deadline does not
 // cost the connection; one inside a transaction keeps its deadline on the
@@ -478,7 +482,7 @@ func redisContractReservation(ctx context.Context, operation string, balanceId, 
 	// each reservation, release and recovery a round trip and a pool turn on
 	// that node, and a slow node failed the call there.
 	err := server.RedisWithDeadline(bounded, func(r server.RedisClient) error {
-		value, err := r.Eval(bounded, redisContractReservationScript, redisContractReservationKeys(balanceId),
+		value, err := redisContractReservationRedisScript.Run(bounded, r, redisContractReservationKeys(balanceId),
 			operation, contractId.String(), strconv.FormatInt(credit, 10), strconv.FormatInt(requested, 10), lease.Milliseconds()).Text()
 		var reply redis.Error
 		if errors.As(err, &reply) && reply.Error() == "reservation is not pending" {
@@ -519,7 +523,6 @@ type redisPendingReservation struct {
 	payerNetworkId server.Id
 	requested      ByteCount
 	selected       []*TransferEscrowBalance
-	priority       Priority
 	// taken immediately before the attempt's first reservation request
 	startTime time.Time
 	epoch     uint64
@@ -641,11 +644,11 @@ func reserveRedisTransferEscrowBeforeTx(ctx context.Context, sourceNetworkId, so
 			finish()
 		}
 	}()
-	selected, priority, err := selectRedisTransferBalances(ctx, admission, reservation, payerNetworkId, payerClientId, requested)
+	selected, err := selectRedisTransferBalances(ctx, admission, reservation, payerNetworkId, payerClientId, requested)
 	if err != nil {
 		return ctx, func() {}, err
 	}
-	reservation.selected, reservation.priority = selected, priority
+	reservation.selected = selected
 	handedOff = true
 	return context.WithValue(ctx, redisPendingReservationContextKey{}, reservation), finish, nil
 }
@@ -680,7 +683,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	if err != nil {
 		return nil, nil, err
 	}
-	selected, priority := slices.Clone(reservation.selected), reservation.priority
+	selected := slices.Clone(reservation.selected)
 	if err := lockActiveContractClientsInTx(ctx, tx, sourceNetworkId, sourceId, destinationNetworkId, destinationId); err != nil {
 		return nil, nil, err
 	}
@@ -734,7 +737,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
             INSERT INTO transfer_contract(contract_id,source_network_id,source_id,destination_network_id,destination_id,transfer_byte_count,companion_contract_id,payer_network_id,usage_origin_is_source,create_time,priority,expiration_time,stream_id)
             SELECT $1,$2,$3,$4,$5,$6,$7,$8,COALESCE($12::boolean,$7::uuid IS NULL),create_time,$9,date_trunc('milliseconds', create_time) + $10 * INTERVAL '1 millisecond',$11
             FROM creation_clock RETURNING expiration_time`,
-			admission.contractId, sourceNetworkId, sourceId, destinationNetworkId, destinationId, granted, companionId, payerNetworkId, priority,
+			admission.contractId, sourceNetworkId, sourceId, destinationNetworkId, destinationId, granted, companionId, payerNetworkId, retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(), streamId,
 			// a normalized same-network companion keeps its destination as its
 			// usage origin (subscription_network_escrow.go)
@@ -746,7 +749,7 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, admission.contractId)
 	contractHoleEventInTx(ctx, tx, admission.contractId, sourceId, destinationId, "create", expirationTime)
-	return &TransferEscrow{ContractId: admission.contractId, CompanionContractId: companionId, ExpirationTime: expirationTime, TransferByteCount: granted, Priority: priority, Balances: selected}, nil, nil
+	return &TransferEscrow{ContractId: admission.contractId, CompanionContractId: companionId, ExpirationTime: expirationTime, TransferByteCount: granted, Balances: selected}, nil, nil
 }
 
 // reserveRedisTransferEscrowBalances reserves up to `requested` bytes from
@@ -765,7 +768,7 @@ func reserveRedisTransferEscrowBalances(
 	requested ByteCount,
 	reserve func(balance *escrowTransferBalance, remaining ByteCount) (ByteCount, error),
 	release func(balanceId server.Id),
-) (selected []*TransferEscrowBalance, granted ByteCount, priority Priority, err error) {
+) (selected []*TransferEscrowBalance, granted ByteCount, err error) {
 	selected = []*TransferEscrowBalance{}
 	remaining := requested
 	for _, balance := range balances {
@@ -774,15 +777,12 @@ func reserveRedisTransferEscrowBalances(
 		}
 		amount, err := reserve(balance, remaining)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, err
 		}
 		if amount == 0 {
 			continue
 		}
 		selected = append(selected, &TransferEscrowBalance{BalanceId: balance.balanceId, BalanceByteCount: amount})
-		if balance.paid {
-			priority += PaidPriority
-		}
 		remaining -= amount
 		if remaining == 0 {
 			break
@@ -796,10 +796,9 @@ func reserveRedisTransferEscrowBalances(
 		for _, b := range selected {
 			release(b.BalanceId)
 		}
-		return nil, 0, 0, fmt.Errorf("Insufficient balance (%d).", reserved)
+		return nil, 0, fmt.Errorf("Insufficient balance (%d).", reserved)
 	}
-	priority /= Priority(len(selected))
-	return selected, granted, priority, nil
+	return selected, granted, nil
 }
 
 // ReconcileRedisContractReservation repairs one known contract, without shared

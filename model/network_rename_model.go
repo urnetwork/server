@@ -15,7 +15,9 @@ package model
 //     network name search), no reclaim tombstone holds it, and dns_label holds
 //     it as no label or alias, live, retiring or tombstoned;
 //   - two renames a day, a claim and a change each on its own budget, spent only
-//     once the name is available, so a taken name costs no attempt;
+//     once the name is available, so a taken name costs no attempt, and in the
+//     write's transaction under the network's row lock, so copies of one rename
+//     take turns there and the later finds the name set, spending nothing;
 //   - the released name gets a network_name_reclaim tombstone held 24 hours
 //     (Q-TEAM-9), and the rename an admin event (§7.11), both in the rename's
 //     transaction.
@@ -266,33 +268,48 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 		action = AccountActionClaimNetworkName
 		limit = self.settings.ClaimLimit
 	}
-	if err := checkAndRecordAccountActionRateLimitAt(ctx, userId, action, limit, self.settings.LimitWindow, self.now()); err != nil {
-		return refuse(RenameNetworkRefusalRateLimited, err.Error())
-	}
 
 	var posts []server.PostFunction
+	// the network has the name already: set by an earlier copy of this
+	// request, or an earlier rename
+	unchanged := false
+	// the budget's refusal
+	var refused error
 	taken := NetworkNameTx(ctx, func(tx server.PgTx) {
 		// a rerun starts over
 		posts = nil
+		unchanged = false
+		refused = nil
 		available = self.availableInTx(ctx, tx, networkId, name)
 		if !available {
 			return
 		}
+		// the network's row, locked: copies of one rename take turns here, and
+		// the later reads the name the earlier set
 		var oldName string
 		server.Raise(tx.QueryRow(
 			ctx,
 			`SELECT network_name FROM network WHERE network_id = $1 FOR UPDATE`,
 			networkId,
 		).Scan(&oldName))
+		if oldName == name {
+			unchanged = true
+			return
+		}
+
+		now := self.now()
+		// spent with the rename and under its lock: once per rename, and given
+		// back when the write is refused
+		if allow, _ := checkAndRecordAccountActionRateLimitInTxAt(ctx, tx, userId, action, limit, self.settings.LimitWindow, now); !allow {
+			refused = maxAccountActionAttemptsError(action, self.settings.LimitWindow)
+			return
+		}
 
 		if args.BeforeWrite != nil {
 			args.BeforeWrite()
 		}
 
-		now := self.now()
-		if oldName != name {
-			releaseNetworkNameInTx(ctx, tx, oldName, now.Add(self.settings.ReclaimCooldown))
-		}
+		releaseNetworkNameInTx(ctx, tx, oldName, now.Add(self.settings.ReclaimCooldown))
 		tag := RaiseNetworkNameWrite(tx.Exec(
 			ctx,
 			`UPDATE network SET network_name = $2 WHERE network_id = $1`,
@@ -311,6 +328,15 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 	})
 	if !available || taken {
 		return refuse(RenameNetworkRefusalNotAvailable, renameNetworkNotAvailableMessage)
+	}
+	if refused != nil {
+		return refuse(RenameNetworkRefusalRateLimited, refused.Error())
+	}
+	if unchanged {
+		return &RenameNetworkResult{
+			NetworkName: name,
+			Unchanged:   true,
+		}
 	}
 	// the rename committed
 	server.RunPosts(ctx, posts...)
@@ -380,17 +406,4 @@ func releaseNetworkNameInTx(ctx context.Context, tx server.PgTx, name string, co
 		name,
 		coolDownUntil.UTC(),
 	))
-}
-
-// Whether a network create may not take the name, as of the transaction's
-// snapshot: a network holds it (networkNameHeldInTx), a reclaim tombstone holds
-// it now, or dns_label holds it.
-func networkNameTakenForCreateInTx(ctx context.Context, tx server.PgTx, name string) bool {
-	if networkNameHeldInTx(ctx, tx, name) {
-		return true
-	}
-	if networkNameReclaimHeldInTx(ctx, tx, name, server.NowUtc()) {
-		return true
-	}
-	return defaultNetworkLabelHolder().HoldsNameInTx(ctx, tx, name)
 }

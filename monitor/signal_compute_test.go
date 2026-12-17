@@ -1,8 +1,8 @@
 package monitor
 
-// §32's compute families together (CSRV-M12-06; DESIGN-COMPUTE §14.7): off without monitor.yml's compute block or
+// §33's compute families together (CSRV-M12-06; DESIGN-COMPUTE §14.7): off without monitor.yml's compute block or
 // with a family it does not enable, blind with a block that does not read or with no current series, every metric a
-// family reads documented in SIGNALS.md §32, and no query keeping a label that could name a network. Pure: the query
+// family reads documented in SIGNALS.md §33, and no query keeping a label that could name a network. Pure: the query
 // is the test's.
 
 import (
@@ -65,7 +65,7 @@ func TestComputeSignalsAreOffWithoutTheirBlock(t *testing.T) {
 		return nil, nil
 	}
 	broken := DefaultComputeMonitorSettings()
-	broken.ConfigError = "compute names \"x\", which is no family of §32"
+	broken.ConfigError = "compute names \"x\", which is no family of §33"
 	for _, family := range computeTestFamilies() {
 		for label, settings := range map[string]*ComputeMonitorSettings{
 			"no block":              nil,
@@ -130,7 +130,7 @@ func TestComputeSignalReadsUnobservableWithoutSeries(t *testing.T) {
 	}
 }
 
-// Every metric a family's query reads, and every one §32's list holds, is documented in SIGNALS.md §32.
+// Every metric a family's query reads, and every one §33's list holds, is documented in SIGNALS.md §33.
 func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	catalog, err := os.ReadFile("SIGNALS.md")
 	if err != nil {
@@ -138,7 +138,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	}
 	start := strings.Index(string(catalog), "## 32. ")
 	if start < 0 {
-		t.Fatal("SIGNALS.md has no §32")
+		t.Fatal("SIGNALS.md has no §33")
 	}
 	section := string(catalog[start:])
 	if next := strings.Index(section[1:], "\n## "); 0 <= next {
@@ -161,7 +161,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	}
 	for _, name := range computeMetricNames {
 		if !strings.Contains(section, "`"+name) {
-			t.Errorf("%s is not documented in SIGNALS.md §32", name)
+			t.Errorf("%s is not documented in SIGNALS.md §33", name)
 		}
 	}
 }

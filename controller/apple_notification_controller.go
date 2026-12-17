@@ -34,6 +34,10 @@ const appleMaximumSubscriptionDuration = 2 * 366 * 24 * time.Hour
 const appleGracePeriodSubtype = "GRACE_PERIOD"
 const appleStatusBillingGrace = 4
 
+// The subscription status of a transaction the App Store refunded or revoked
+// from Family Sharing.
+const appleStatusRevoked = 5
+
 // How far a transaction's purchaseDate may lie after the moment its claims are
 // judged (the notification's signedDate, or now for the verify endpoint and
 // the reconciler). A purchase the customer made is dated when it was made, so
@@ -132,12 +136,17 @@ type validatedAppleTransaction struct {
 	// environments, the reconciler as an authenticated pull from Apple.
 	environment string
 	// unboundAccountToken is set when the claims carry no appAccountToken at
-	// all (an offer-code redemption through the App Store redeem sheet or
-	// link). networkId is then zero until the binding resolves it.
+	// all (bought in Apple's sheets or the App Store: an offer-code redemption
+	// through the redeem sheet or link, or a subscription bought there).
+	// networkId is then zero until the binding resolves it.
 	unboundAccountToken bool
 	// revoked is set when the claims carry a revocationDate: Apple refunded
 	// the transaction or revoked its family sharing
 	revoked bool
+	// upgraded is set when the claims carry isUpgraded: the customer upgraded,
+	// the subscription went on as another transaction from that moment, and
+	// Apple refunded the rest of this one
+	upgraded bool
 	// familyShared is set when the transaction is a family member's access to
 	// the purchaser's subscription (inAppOwnershipType FAMILY_SHARED), not a
 	// purchase of the account's own
@@ -229,12 +238,15 @@ func ProcessAppleNotification(
 	var revokedNetworkIds []server.Id
 	graceHeld := false
 	var restored *model.ReconcileSubscriptionRenewal
+	family := transaction != nil && transaction.familyShared
+	var familyEndedNetworkIds []server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		processed = false
 		returnErr = nil
 		revokedNetworkIds = nil
 		graceHeld = false
 		restored = nil
+		familyEndedNetworkIds = nil
 
 		if transaction != nil {
 			if !appleNetworkExistsInTx(tx, ctx, transaction.networkId) {
@@ -260,7 +272,20 @@ func ProcessAppleNotification(
 			notification.Subtype,
 			time.UnixMilli(notification.SignedDate).UTC(),
 		))
-		if notificationTag.RowsAffected() == 0 || !(actionable || revocation || reversal || graceTransaction != nil) {
+		if notificationTag.RowsAffected() == 0 {
+			return
+		}
+		if family {
+			// a family member's copy: a family grant, never a sale
+			// (apple_family_grant_controller.go)
+			var familyErr error
+			processed, familyEndedNetworkIds, familyErr = appleFamilyNotificationInTx(tx, ctx, notification, transaction, server.NowUtc())
+			// the grant or end commits with the notification's ledger row or
+			// neither does; Apple retries the notification
+			server.Raise(familyErr)
+			return
+		}
+		if !(actionable || revocation || reversal || graceTransaction != nil) {
 			return
 		}
 
@@ -328,6 +353,9 @@ func ProcessAppleNotification(
 		// immediately rather than after ProCacheTtl
 		model.UpdateProNetwork(ctx, networkId)
 	}
+	for _, networkId := range familyEndedNetworkIds {
+		model.UpdateProNetwork(ctx, networkId)
+	}
 	if restored != nil {
 		// a marker retention removed has no row to reopen; the repair's own
 		// checks make this a no-op when the marker came back with the window
@@ -340,15 +368,17 @@ func ProcessAppleNotification(
 	if actionable && errors.Is(returnErr, errAppleAccountNetworkMissing) {
 		appleRecordUnownedTransaction(ctx, notification, "destination_deleted", &transaction.networkId)
 	}
-	if returnErr == nil && transaction != nil {
+	if returnErr == nil && transaction != nil && !family {
+		// a family member is no customer of the onboarding funnel: no trial
+		// outcome and no refund of its own
 		appleRecordOnboardingOutcome(ctx, notification.NotificationType, transaction, processed, revokedNetworkIds)
 	}
 	return processed, returnErr
 }
 
 // The verified transaction names no network this server can credit: no
-// appAccountToken and no offer-code binding, or a token that is not a network
-// id. The message is the one these refusals always logged.
+// appAccountToken and no binding, or a token that is not a network id. The
+// message is the one these refusals always logged.
 var errAppleAccountTokenInvalid = errors.New("invalid App Store account token")
 
 // The verified transaction's appAccountToken names a network that does not
@@ -362,15 +392,15 @@ var appleRecordUnownedTransactionFunc = model.AddPaymentReconciliationEventOnce
 
 // appleRecordUnownedTransaction records, once per transaction, a verified paid
 // App Store transaction (SUBSCRIBED / DID_RENEW) that no live network can be
-// credited for: no appAccountToken and no offer-code binding
-// (destination_unresolved), or a token naming a deleted network
-// (destination_deleted). The App Store keeps charging that subscriber, so the
-// payment must stay visible to the owner even though the notification is
-// refused; nothing here picks an owner. Apple redelivers a refused
-// notification, and each delivery finds the one row. An offer-code purchase
-// the app binds later is credited through the ledger, which resolves the row
-// for the monitor. A family-shared transaction is not the customer's own
-// purchase and is not recorded. Never fails the caller.
+// credited for: no appAccountToken and no binding (destination_unresolved), or
+// a token naming a deleted network (destination_deleted). The App Store keeps
+// charging that subscriber, so the payment must stay visible to the owner even
+// though the notification is refused; nothing here picks an owner. Apple
+// redelivers a refused notification, and each delivery finds the one row. A
+// purchase the signed-in app reports later is bound and credited through the
+// ledger, which resolves the row for the monitor. A family-shared transaction
+// is not the customer's own purchase and is not recorded. Never fails the
+// caller.
 func appleRecordUnownedTransaction(
 	ctx context.Context,
 	notification AppleNotificationDecodedPayload,
@@ -496,8 +526,8 @@ func appleNetworkExistsInTx(tx server.PgTx, ctx context.Context, networkId serve
 // tester's sandbox purchase is credited like any other, through the same
 // ledger gate. It records no revenue on the renewal or the balance, and posts
 // no sales notice. The balance's paid column is generated from its revenue,
-// so the sandbox balance is unpaid: its contracts carry unpaid priority and
-// payout planning counts its traffic as unpaid.
+// so the sandbox balance is unpaid: payout planning counts its traffic as
+// unpaid.
 func appleCreditSubscriptionTransactionInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -506,6 +536,23 @@ func appleCreditSubscriptionTransactionInTx(
 ) bool {
 	if appleSandboxCreditRefused(transaction, transaction.networkId) {
 		// a free purchase for a network that is not an internal tester
+		return false
+	}
+	if transaction.revoked {
+		// Apple refunded or revoked it: a credit now would give Pro for money
+		// returned, and the refund's end has already run
+		return false
+	}
+	if transaction.upgraded {
+		// the subscription went on as another transaction, which pays for the
+		// period from the upgrade: a credit of this one would give Pro to its
+		// old expiry a second time, and count a sale Apple refunded the rest of
+		return false
+	}
+	if transaction.familyShared {
+		// a family member's copy is not a purchase: its Pro is a family grant
+		// (apple_family_grant_controller.go), never a second sale of the
+		// organizer's price
 		return false
 	}
 	if appleTransactionCreditedBeforeLedgerInTx(tx, ctx, transaction) {
@@ -683,11 +730,11 @@ func validateAppleTransaction(
 
 // validateAppleTransactionAccount is validateAppleTransaction that, with
 // allowUnboundAccountToken, accepts claims carrying no appAccountToken at all
-// (an offer-code redemption) as long as they name an originalTransactionId.
-// The result is then marked unboundAccountToken with a zero networkId; the
-// caller must resolve the network through the offer-code binding
-// (resolveAppleTransactionNetwork) or the binding rules
-// (appleBindOfferCodeTransaction) before crediting anything. A token that is
+// (bought in Apple's sheets or the App Store) as long as they name an
+// originalTransactionId. The result is then marked unboundAccountToken with a
+// zero networkId; the caller must resolve the network through the binding
+// (validateAppleTransactionBound) or the binding rules
+// (appleBindUnboundTransaction) before crediting anything. A token that is
 // present but malformed is still invalid.
 func validateAppleTransactionAccount(
 	notification AppleNotificationDecodedPayload,
@@ -709,10 +756,17 @@ func validateAppleTransactionAccount(
 	if len(originalTransactionId) > 128 {
 		return nil, errors.New("invalid App Store original transaction ID")
 	}
+	// a family member's copy (inAppOwnershipType FAMILY_SHARED) is never the
+	// account's own purchase: whatever token it carries would name the
+	// organizer, so only the copy's own binding names its network
+	// (apple_family_grant_controller.go)
+	ownership, _ := appleControllerStringClaim(transactionClaims, "inAppOwnershipType")
+	familyShared := ownership == "FAMILY_SHARED"
 	var networkId server.Id
 	unboundAccountToken := false
-	if accountToken == "" && allowUnboundAccountToken && originalTransactionId != "" {
-		// no token at all: only a binding can name the network
+	if (accountToken == "" || familyShared) && allowUnboundAccountToken && originalTransactionId != "" {
+		// no token at all, or a family member's copy: only a binding can name
+		// the network
 		unboundAccountToken = true
 	} else {
 		var err error
@@ -757,9 +811,10 @@ func validateAppleTransactionAccount(
 	if revocationMillis, ok := appleControllerInt64Claim(transactionClaims, "revocationDate"); ok && 0 < revocationMillis {
 		validated.revoked = true
 	}
-	if ownership, _ := appleControllerStringClaim(transactionClaims, "inAppOwnershipType"); ownership == "FAMILY_SHARED" {
-		validated.familyShared = true
+	if upgraded, _ := transactionClaims["isUpgraded"].(bool); upgraded {
+		validated.upgraded = true
 	}
+	validated.familyShared = familyShared
 	if !requireEntitlementFields {
 		return validated, nil
 	}

@@ -191,7 +191,9 @@ func Probe(ctx context.Context, target Target, settings Settings) (Outcome, erro
 		ServerName: target.Name,
 		NextProtos: []string{"http/1.1"},
 		RootCAs:    settings.RootCAs,
-		MinVersion: tls.VersionTLS12,
+		// every extender build's measurement api speaks TLS 1.3, as every
+		// browser lag.dev serves does
+		MinVersion: tls.VersionTLS13,
 	})
 	if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
 		if ctx.Err() != nil {

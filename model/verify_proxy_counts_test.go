@@ -154,7 +154,7 @@ func TestVerifyLeftoverProxiedEgressMarksKeepBoardCtfAndFallbackUnits(t *testing
 			}
 		}
 
-		live := GetVerifyLiveEgressHashes(ctx, all)
+		live := GetVerifyLiveEgressHashes(ctx, all, nil)
 		for _, clientId := range all {
 			if len(live[clientId]) != 1 {
 				t.Fatalf("the /sn/head fallback's hashes %v, want one for each provider", live)

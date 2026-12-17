@@ -7,7 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -163,13 +164,14 @@ func observeRedisPublication(t testing.TB, ctx context.Context) (*redisPublicati
 // The hook records finite ownership counts and can change exactly one reply.
 // Optional barriers are joined by the test's independent resource owner.
 type redisPublicationReplyHook struct {
-	stateLock sync.Mutex
-	observer  *redisPublicationObserver
-	key       string
-	mode      string
-	owners    []int
-	started   chan server.Id
-	release   chan struct{}
+	stateLock            sync.Mutex
+	observer             *redisPublicationObserver
+	key                  string
+	mode                 string
+	owners               []int
+	evalFallbackFirstKVs map[context.Context]bool
+	started              chan server.Id
+	release              chan struct{}
 }
 
 func (self *redisPublicationReplyHook) DialHook(next redis.DialHook) redis.DialHook { return next }
@@ -180,19 +182,39 @@ func (self *redisPublicationReplyHook) ProcessPipelineHook(next redis.ProcessPip
 func (self *redisPublicationReplyHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		args := command.Args()
-		if ctx.Value(self.observer) != true || command.Name() != "eval" || len(args) < 4 || args[3] != self.key {
+		if ctx.Value(self.observer) != true || len(args) < 4 || args[3] != self.key {
 			return next(ctx, command)
 		}
-		keys, err := strconv.Atoi(fmt.Sprint(args[2]))
+		name := command.Name()
+		switch name {
+		case "evalsha":
+			if args[1] != redisContractReservationRedisScript.Hash() {
+				return next(ctx, command)
+			}
+		case "eval":
+			if args[1] != redisContractReservationScript {
+				return next(ctx, command)
+			}
+		default:
+			return next(ctx, command)
+		}
+		keys, ok := args[2].(int)
+		if !ok || keys < 1 || keys >= len(args)-4 || args[3+keys] != "published" {
+			return next(ctx, command)
+		}
 		operation := 3 + keys
-		if err != nil || keys < 1 || len(args) <= operation+1 || args[operation] != "published" {
-			return next(ctx, command)
-		}
 		self.stateLock.Lock()
-		self.owners = append(self.owners, self.observer.activeCount())
-		first := len(self.owners) == 1
+		var first, fallback bool
+		if name == "eval" {
+			first, fallback = self.evalFallbackFirstKVs[ctx]
+			delete(self.evalFallbackFirstKVs, ctx)
+		}
+		if !fallback {
+			self.owners = append(self.owners, self.observer.activeCount())
+			first = len(self.owners) == 1
+		}
 		self.stateLock.Unlock()
-		if first && self.started != nil {
+		if first && !fallback && self.started != nil {
 			id, err := server.ParseId(fmt.Sprint(args[operation+1]))
 			if err != nil {
 				return err
@@ -207,7 +229,17 @@ func (self *redisPublicationReplyHook) ProcessHook(next redis.ProcessHook) redis
 		if first && self.mode == "before" {
 			return io.ErrUnexpectedEOF
 		}
-		err = next(ctx, command)
+		err := next(ctx, command)
+		if name == "evalsha" && redis.HasErrorPrefix(err, "NOSCRIPT") {
+			// Run sends the text with the same per-call context after a cache
+			// miss. Preserve reply injection without repeating the barrier or count.
+			self.stateLock.Lock()
+			if self.evalFallbackFirstKVs == nil {
+				self.evalFallbackFirstKVs = map[context.Context]bool{}
+			}
+			self.evalFallbackFirstKVs[ctx] = first
+			self.stateLock.Unlock()
+		}
 		if first && self.mode == "after" && err == nil {
 			return io.ErrUnexpectedEOF
 		}
@@ -227,6 +259,84 @@ func (self *redisPublicationReplyHook) require(t testing.TB, owners ...int) {
 			t.Fatalf("publication attempt %d retained %d PG owners; want %d", index, self.owners[index], owner)
 		}
 	}
+}
+
+// The terminal test hook supplies script replies without opening a connection.
+type redisPublicationTestProcessHook redis.ProcessHook
+
+func (self redisPublicationTestProcessHook) DialHook(next redis.DialHook) redis.DialHook {
+	return next
+}
+
+func (self redisPublicationTestProcessHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (self redisPublicationTestProcessHook) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
+	return redis.ProcessHook(self)
+}
+
+// Exercise the real script wrapper and command builder with an inert backend.
+func checkRedisPublicationHook(t *testing.T, mode string, cold, text bool, wantErr error, wantCommands []string) {
+	t.Helper()
+	balanceId := server.RequireParseId("00000000-0000-0000-0000-000000000002")
+	keys := redisContractReservationKeys(balanceId)
+	observer := &redisPublicationObserver{}
+	hook := &redisPublicationReplyHook{observer: observer, key: keys[0], mode: mode}
+	client := redis.NewClient(&redis.Options{Addr: "redis.fixture.example:6379", Dialer: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("publication hook test attempted a Redis dial")
+		return nil, errors.New("unexpected dial")
+	}})
+	defer client.Close()
+	client.AddHook(hook)
+	var commands []string
+	client.AddHook(redisPublicationTestProcessHook(func(_ context.Context, command redis.Cmder) error {
+		commands = append(commands, command.Name())
+		if cold && command.Name() == "evalsha" {
+			return redis.ErrNoScript
+		}
+		command.(*redis.Cmd).SetVal("23")
+		return nil
+	}))
+	ctx := context.WithValue(t.Context(), observer, true)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	args := []any{"published", "00000000-0000-0000-0000-000000000001", "0", "23", int64(1000)}
+	var reply *redis.Cmd
+	if text {
+		reply = client.Eval(ctx, redisContractReservationScript, keys, args...)
+	} else {
+		reply = redisContractReservationRedisScript.Run(ctx, client, keys, args...)
+	}
+	if !slices.Equal(commands, wantCommands) {
+		t.Errorf("script commands = %v, want %v", commands, wantCommands)
+	}
+	if err := reply.Err(); !errors.Is(err, wantErr) {
+		t.Errorf("script reply error = %v, want %v", err, wantErr)
+	} else if err == nil && reply.Val() != "23" {
+		t.Errorf("script reply = %v, want 23", reply.Val())
+	}
+	hook.require(t, 0)
+}
+
+// A warm cache executes by digest. A before fault stops it at the original boundary.
+func TestRedisPublicationReplyHookObservesDigest(t *testing.T) {
+	checkRedisPublicationHook(t, "", false, false, nil, []string{"evalsha"})
+	checkRedisPublicationHook(t, "before", false, false, io.ErrUnexpectedEOF, nil)
+	checkRedisPublicationHook(t, "after", false, false, io.ErrUnexpectedEOF, []string{"evalsha"})
+}
+
+// A cache miss never executes the script. Fault delivery belongs to the text reply.
+func TestRedisPublicationReplyHookJoinsNoScriptFallback(t *testing.T) {
+	checkRedisPublicationHook(t, "", true, false, nil, []string{"evalsha", "eval"})
+	checkRedisPublicationHook(t, "after", true, false, io.ErrUnexpectedEOF, []string{"evalsha", "eval"})
+}
+
+// Text execution still crosses the same observer when no digest was sent.
+func TestRedisPublicationReplyHookKeepsTextCommand(t *testing.T) {
+	checkRedisPublicationHook(t, "", false, true, nil, []string{"eval"})
+	checkRedisPublicationHook(t, "before", false, true, io.ErrUnexpectedEOF, nil)
+	checkRedisPublicationHook(t, "after", false, true, io.ErrUnexpectedEOF, []string{"eval"})
 }
 
 // The page acknowledges its own publication on the late-reply pool; recovery

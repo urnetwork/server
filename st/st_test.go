@@ -2,6 +2,7 @@ package st
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,5 +247,37 @@ func TestActiveProfileIsExplicit(t *testing.T) {
 	_ = os.Setenv(ProfileEnvironment, "staging")
 	if _, err := ActiveProfile(); err == nil {
 		t.Fatal("unknown profile accepted")
+	}
+}
+
+// The client-key endpoints are their own list: they never become endpoints of
+// other reads, and each profile reads its own key.
+func TestConnectionClientKeyRpcUrls(t *testing.T) {
+	res := &fakeResource{
+		strings: map[string]string{"authority": "10.1.2.3:9944", "testnet-authority": "10.1.2.4:9944"},
+		lists: map[string][]string{
+			"client_key_rpc_urls":         {" https://two.example ", "", "https://three.example"},
+			"testnet-client_key_rpc_urls": {"https://test.example"},
+		},
+	}
+	for _, c := range []struct {
+		profile string
+		rpcUrl  string
+		want    []string
+	}{
+		{ProfileMainnet, "http://10.1.2.3:9944", []string{"https://two.example", "https://three.example"}},
+		{ProfileTestnet, "http://10.1.2.4:9944", []string{"https://test.example"}},
+	} {
+		conn, err := connectionFromResourceProfile(res, c.profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(conn.ClientKeyRpcUrls, c.want) || !slices.Equal(conn.RpcUrls, []string{c.rpcUrl}) {
+			t.Errorf("%s: client-key urls %v and rpc urls %v", c.profile, conn.ClientKeyRpcUrls, conn.RpcUrls)
+		}
+	}
+	conn, err := connectionFromResource(&fakeResource{strings: map[string]string{"authority": "10.1.2.3:9944"}})
+	if err != nil || len(conn.ClientKeyRpcUrls) != 0 {
+		t.Fatalf("no client_key_rpc_urls: %v, %v", conn, err)
 	}
 }
