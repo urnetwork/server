@@ -591,7 +591,7 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 		!bytes.Equal(decision.Decision.GetRequesterSidecarId(), requesterId.Bytes()) ||
 		decision.Decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) ||
 		decision.Decision.GetDecision() != uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE) ||
-		bridge.VerifySigned(decision.Signed, sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, bridge.SignedKeyAlgEd25519, signerKey) != nil {
+		bridge.VerifySigned(decision.Signed, sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, bridge.SignedKeyAlgDouble, signerKey) != nil {
 		t.Fatalf("the sender did not verify the independent signed response to its exact request: %v", err)
 	}
 	for {

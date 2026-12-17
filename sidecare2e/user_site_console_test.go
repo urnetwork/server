@@ -429,7 +429,7 @@ func writeUserSite5Archive(ctx context.Context, t testing.TB, cleo *sidecart3.T3
 	stored := &protocol.RecordEntry{}
 	if proto.Unmarshal(encoded, stored) != nil ||
 		bridge.VerifySigned(stored.GetHeader(), sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-			bridge.SignedKeyAlgEd25519, cleo.Follower().VerifiedState().IdentityKey(cleoId)) != nil ||
+			bridge.SignedKeyAlgDouble, cleo.Follower().VerifiedState().IdentityKey(cleoId)) != nil ||
 		sidecar.RecordLeafHash(stored.GetHeader().GetBody()) != ref.Leaf {
 		t.Fatal("the signed EVS placement did not contain Cleo's exact original record")
 	}
@@ -504,7 +504,7 @@ func verifyUserSite5Receipts(ctx context.Context, t testing.TB, config *sidecar.
 		defer clear(entry.Salt)
 		signed := &bridge.Signed{}
 		if proto.Unmarshal(entry.Signed, signed) != nil || !bytes.Equal(signed.GetSignerId(), pageId.Bytes()) ||
-			bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgEd25519, key) != nil {
+			bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgDouble, key) != nil {
 			return errors.New("receipt record did not carry the page's authentic signature")
 		}
 		header, err := sidecar.ParseStoredRecordHeader(signed.GetBody())

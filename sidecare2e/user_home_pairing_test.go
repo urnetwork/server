@@ -398,7 +398,7 @@ func home2PairReadIdentity(ctx context.Context, t testing.TB, world *World, netw
 		t.Fatalf("decode the daemon's binding history: %v", err)
 	}
 	if identity.SidecarId != server.Id(sidecarId) || identity.Status != model.SidecarIdentityStatusActive ||
-		identity.IdentityAlg != model.SidecarIdentityAlgEd25519 ||
+		identity.IdentityAlg != model.SidecarIdentityAlgDouble ||
 		!bytes.Equal(identity.IdentityPublicKey, admission.GetIdentityPublicKey()) ||
 		len(identity.Bindings) == 0 || len(identity.Bindings) != len(clientIds) || !bytes.Equal(identity.Binding, identity.Bindings[0]) {
 		t.Fatal("the stored active identity or its current binding disagrees with the signed admission")
