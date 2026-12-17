@@ -290,7 +290,7 @@ func userTeam8WriteSession(ctx context.Context, t testing.TB, writer *sidecart3.
 				objects = witness.headers
 				witness.signedHeader, err = proto.Marshal(entry.GetHeader())
 				if err != nil || bridge.VerifySigned(entry.GetHeader(), sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER,
-					bridge.SignedKeyAlgEd25519, writer.Follower().Client().State().IdentityKey(writerId)) != nil ||
+					bridge.SignedKeyAlgDouble, writer.Follower().Client().State().IdentityKey(writerId)) != nil ||
 					sidecar.RecordLeafHash(entry.GetHeader().GetBody()) != node.Entry.Leaf || !entry.GetBodyApart() {
 					t.Fatal("the stream did not contain the exact signed session header with a deferred body")
 				}
@@ -372,7 +372,7 @@ func userTeam8ReadSessionReceipts(ctx context.Context, t testing.TB, config *sid
 		defer clear(entry.Salt)
 		var signed bridge.Signed
 		if proto.Unmarshal(entry.Signed, &signed) != nil || !bytes.Equal(signed.GetSignerId(), gilId.Bytes()) ||
-			bridge.VerifySigned(&signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgEd25519, publicKey) != nil {
+			bridge.VerifySigned(&signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgDouble, publicKey) != nil {
 			return errors.New("the receipt lacked Gil's valid enrolled-device signature")
 		}
 		header, err := sidecar.ParseStoredRecordHeader(signed.GetBody())

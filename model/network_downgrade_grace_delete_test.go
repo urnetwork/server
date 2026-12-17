@@ -81,14 +81,17 @@ func TestDowngradeGraceDeleteDueOnlyAtItsEnd(t *testing.T) {
 		id := DowngradeGraceDeletionId(networkId, downgradeTime)
 		connect.AssertEqual(t, id[:], hash[:16])
 
-		// paid again: not due
+		// paid again: not due, the payment's commit cleared the grace though its deletion was due, and the end
+		// changes nothing of the row it left
 		testingAddProSubscriptionBalance(ctx, networkId, now.Add(-time.Minute), now.AddDate(0, 1, 0))
 		due, _ = CheckDowngradeGraceDeleteDue(ctx, networkId, time.Time{}, now, nil)
 		connect.AssertEqual(t, due == nil, true)
+		paid := testingGraceRow(t, ctx, networkId)
+		connect.AssertEqual(t, paid.endTime == nil, true)
 		finished, err := FinishDowngradeGraceDelete(ctx, networkId, downgradeTime, 0, now, nil)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, finished, false)
-		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime != nil, true)
+		connect.AssertEqual(t, testingGraceRowText(testingGraceRow(t, ctx, networkId)), testingGraceRowText(paid))
 		// nor is its hosted log removed, with no head row or with one
 		ended, err := DowngradeGraceDeleteEnded(ctx, networkId, downgradeTime)
 		connect.AssertEqual(t, err, nil)

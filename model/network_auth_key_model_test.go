@@ -235,6 +235,67 @@ func TestAuthKeyLifetimeBounds(t *testing.T) {
 	})
 }
 
+// With a clock installed (Testing_SetAuthKeyClock) a key's lifetime runs on it:
+// CreateAuthKey stamps the key at the clock's now, PeekAuthKey and
+// ConsumeAuthKeyInTx take it a moment before its expiry on that clock and
+// refuse it at its expiry, whatever server's own time is, and the pop puts
+// server's time back, by which a key stamped on a clock a year behind it has
+// long expired.
+func TestAuthKeyLifetimeRunsOnTheInstalledClock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, _, clientSession := authParityAccount(t, ctx, "authkey-clock")
+		clockNow := server.NowUtc().Add(-365 * 24 * time.Hour)
+		var clockLock sync.Mutex
+		pop := Testing_SetAuthKeyClock(func() time.Time {
+			clockLock.Lock()
+			defer clockLock.Unlock()
+			return clockNow
+		})
+		defer pop()
+		setClock := func(now time.Time) {
+			clockLock.Lock()
+			defer clockLock.Unlock()
+			clockNow = now
+		}
+		start := clockNow
+		result, err := CreateAuthKey(&CreateAuthKeyArgs{DurationSeconds: 600, MaxUses: 2}, clientSession)
+		if err != nil || result.Error != nil || result.AuthKey == "" {
+			t.Fatalf("create auth key: %v %+v", err, result)
+		}
+		expireTime := start.Add(600 * time.Second)
+		if result.ExpireTime == nil || !result.ExpireTime.Equal(expireTime) {
+			t.Fatalf("expires %v, want %s on the installed clock", result.ExpireTime, expireTime)
+		}
+		setClock(expireTime.Add(-time.Microsecond))
+		if _, err := PeekAuthKey(ctx, result.AuthKey); err != nil {
+			t.Fatalf("a peek a moment before expiry on the installed clock: %v", err)
+		}
+		var consumeErr error
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, consumeErr = ConsumeAuthKeyInTx(ctx, tx, result.AuthKey)
+		})
+		if consumeErr != nil {
+			t.Fatalf("a use a moment before expiry on the installed clock: %v", consumeErr)
+		}
+		setClock(expireTime)
+		if _, err := PeekAuthKey(ctx, result.AuthKey); !errors.Is(err, ErrAuthKeyExpired) {
+			t.Fatalf("a peek at expiry on the installed clock: %v", err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, consumeErr = ConsumeAuthKeyInTx(ctx, tx, result.AuthKey)
+		})
+		if !errors.Is(consumeErr, ErrAuthKeyExpired) {
+			t.Fatalf("a use at expiry on the installed clock: %v", consumeErr)
+		}
+		setClock(start)
+		pop()
+		if _, err := PeekAuthKey(ctx, result.AuthKey); !errors.Is(err, ErrAuthKeyExpired) {
+			t.Fatalf("on server's time after the pop, a key stamped a year back: %v", err)
+		}
+	})
+}
+
 // A bearer holding a bundle, an API key, a wrong secret, a malformed string and
 // an unknown key are each refused, and no refusal holds the bearer's text.
 func TestAuthKeyRefusals(t *testing.T) {

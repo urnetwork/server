@@ -17,9 +17,10 @@ package controller
 // One template family, compute_notice, whose body follows the notice's kind: a top-up's failure and its retry, threshold
 // turned off by the third, the bank's ask for authentication, a card detached, a monthly plan's unpaid invoice, a move
 // into low, grace or suspended (from low on naming how many enclaves a suspension would stop and the indexer enclave's
-// days left), and a deleted network's closure with what went back to the card and what was forfeited. It names amounts
-// to the cent and counts, never a charge, a model or a person's content, and names the network as it stands at
-// delivery (nameAccountMessageNetwork). Email only.
+// days left), a deleted network's closure with what went back to the card and what was forfeited, and the free
+// balance's expiry 30 and 7 days ahead with what lapses and on which day (DESIGN-SECOND-PASS.md §48.7, D-TIER-39). It
+// names amounts to the cent, counts and dates, never a charge, a model or a person's content, and names the network
+// as it stands at delivery (nameAccountMessageNetwork). Email only.
 //
 // InstallComputeNotices registers the process's notifier with sidecar/controller once, for the api's compute routes and
 // taskworker's compute jobs.
@@ -117,6 +118,10 @@ func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl s
 	if notice.RetryTime != nil {
 		retry := notice.RetryTime.UTC()
 		template.RetryTime = &retry
+	}
+	if notice.ExpireTime != nil {
+		expire := notice.ExpireTime.UTC()
+		template.ExpireTime = &expire
 	}
 	return template
 }
@@ -280,6 +285,8 @@ type ComputeNoticeTemplate struct {
 	// A closure's: what went back to the card, and what was forfeited.
 	RefundedNanoUsd  int64
 	ForfeitedNanoUsd int64
+	// A credit expiry's: the day the free balance lapses, BalanceNanoUsd being what lapses then.
+	ExpireTime *time.Time
 	// Where the person adds credit or saves a card again; "" for none.
 	RenewUrl string
 	BaseTemplate
@@ -328,6 +335,14 @@ func (self *ComputeNoticeTemplate) RetryText() string {
 		return ""
 	}
 	return self.RetryTime.UTC().Format("January 2, 2006, 15:04 UTC")
+}
+
+// The day the free balance expires, in UTC: "December 16, 2027"; "" for none.
+func (self *ComputeNoticeTemplate) ExpireText() string {
+	if self.ExpireTime == nil {
+		return ""
+	}
+	return self.ExpireTime.UTC().Format("January 2, 2006")
 }
 
 // The indexer enclave's days left in words; "" where the network has none.
@@ -387,6 +402,10 @@ func (self *ComputeNoticeTemplate) IsClosed() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeClosed)
 }
 
+func (self *ComputeNoticeTemplate) IsCreditExpiring() bool {
+	return self.Kind == string(sidecarcontroller.ComputeNoticeCreditExpiring)
+}
+
 // The subject: what happened, and in which network.
 func (self *ComputeNoticeTemplate) Subject() string {
 	network := self.Network()
@@ -409,6 +428,8 @@ func (self *ComputeNoticeTemplate) Subject() string {
 		return "Compute is suspended on " + network
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "The compute balance of " + network + " is closed"
+	case sidecarcontroller.ComputeNoticeCreditExpiring:
+		return "Compute credit on " + network + " expires on " + self.ExpireText()
 	}
 	return "About the compute balance of " + network
 }
@@ -434,6 +455,8 @@ func (self *ComputeNoticeTemplate) Headline() string {
 		return "Compute suspended"
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "Compute balance closed"
+	case sidecarcontroller.ComputeNoticeCreditExpiring:
+		return "Credits expiring"
 	}
 	return "Compute balance"
 }

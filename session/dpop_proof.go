@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	gojwt "github.com/golang-jwt/jwt/v5"
@@ -278,6 +279,35 @@ func spendDpopJti(ctx context.Context, replayId server.Id, jti string, settings 
 	return nil
 }
 
+// The clock a proof's iat is judged on: server.NowUtc, unless a test puts its
+// own in place (Testing_SetDpopClock).
+var dpopClock atomic.Pointer[func() time.Time]
+
+// Now on the clock a proof's iat is judged on.
+func dpopNow() time.Time {
+	if clock := dpopClock.Load(); clock != nil {
+		return (*clock)().UTC()
+	}
+	return server.NowUtc()
+}
+
+// Judges every proof's iat on clock until the returned pop: what a T3 run
+// whose devices sign on its schedule's fake clock installs, so a proof they
+// date on that clock is held to its window there, as T2's fake api holds it
+// (sidecart3's sidecar tier). Its replay ttl stays the store's. nil puts
+// server.NowUtc back. One clock at a time: a pop restores the clock before
+// it.
+func Testing_SetDpopClock(clock func() time.Time) func() {
+	var installed *func() time.Time
+	if clock != nil {
+		installed = &clock
+	}
+	previous := dpopClock.Swap(installed)
+	return func() {
+		dpopClock.Store(previous)
+	}
+}
+
 // Verifies the proof and spends its jti, or returns an error wrapping
 // ErrDpopProofRefused. A check that names no key, as for a client with none
 // bound, is refused.
@@ -286,7 +316,7 @@ func VerifyDpopProof(ctx context.Context, dpopRequest *DpopRequest) error {
 		return dpopRefused("no proof")
 	}
 	settings := DefaultDpopProofSettings()
-	jti, err := verifyDpopProof(dpopRequest, server.NowUtc(), settings)
+	jti, err := verifyDpopProof(dpopRequest, dpopNow(), settings)
 	if err != nil {
 		return err
 	}

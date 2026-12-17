@@ -384,6 +384,33 @@ func TestVerifyDpopProofRefusesAReplay(t *testing.T) {
 	})
 }
 
+// With a clock installed (Testing_SetDpopClock) a proof's iat is judged on it: a
+// proof dated on a clock a year behind server's verifies while that clock is in
+// place and is refused for its iat once the pop puts server's time back, and a
+// proof dated on server's time is refused under the installed clock.
+func TestVerifyDpopProofJudgesIatOnTheInstalledClock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		publicKey, privateKey := newDpopTestKey(t)
+		behind := server.NowUtc().Add(-365 * 24 * time.Hour).Truncate(time.Second)
+		pop := Testing_SetDpopClock(func() time.Time { return behind })
+		defer pop()
+
+		dated := Testing_SignDpopProof(privateKey, http.MethodGet, dpopTestUrl, dpopTestToken, "jti-behind", behind)
+		connect.AssertEqual(t, VerifyDpopProof(ctx, newDpopTestCheck(dated, publicKey)), nil)
+		onServersTime := Testing_SignDpopProof(privateKey, http.MethodGet, dpopTestUrl, dpopTestToken, "jti-server", server.NowUtc())
+		requireDpopRefused(t, "server's time under the installed clock", VerifyDpopProof(ctx, newDpopTestCheck(onServersTime, publicKey)))
+
+		pop()
+		again := Testing_SignDpopProof(privateKey, http.MethodGet, dpopTestUrl, dpopTestToken, "jti-behind-2", behind)
+		err := VerifyDpopProof(ctx, newDpopTestCheck(again, publicKey))
+		requireDpopRefused(t, "a year behind on server's time", err)
+		if !strings.Contains(err.Error(), "iat") {
+			t.Fatalf("refused for %v, not its iat", err)
+		}
+	})
+}
+
 // An unavailable store refuses: a proof that cannot be spent is not good.
 func TestDpopJtiStoreFailureRefuses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

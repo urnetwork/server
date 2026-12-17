@@ -633,7 +633,10 @@ func EnableMail(ctx context.Context, networkId server.Id, root string) (*MailNet
 type MailStatus struct {
 	// The network has a mail_network row.
 	Enabled bool `json:"enabled"`
-	// The network is at or past its storage limit (§20.7).
+	// The network is at or past its storage limit (§20.7), or in a downgrade's grace its hosted mail repos take no
+	// deposit: a chosen downgrade's at all, a lapse's past the storage limit the network had while paying (D-MAIL-20,
+	// D-MAIL-21), so a receiver that still serves them answers RCPT 452 4.2.2. A Community receiver whose mail repos
+	// are in its own store reads that store's cap instead (the sidecar's mail_grace.go).
 	StorageFull bool `json:"storage_full"`
 	// The network is spent (§20.6).
 	Spent bool `json:"spent"`
@@ -695,8 +698,21 @@ func GetMailReceiverStatus(ctx context.Context, networkId server.Id, receiverId 
 			status.StorageFull = state.StorageOver
 			status.Spent = state.SpentTime != nil
 		}
+		status.StorageFull = status.StorageFull || mailGraceRefusesDeposits(ctx, networkId)
 	}
 	return status, nil
+}
+
+// Whether the network's downgrade grace refuses its hosted mail repos' deposits now (D-MAIL-20, D-MAIL-21), as evs's
+// over-limit list does (networkDowngradeGraceOverLimit's MailRefusal): a chosen downgrade's always, a lapse's once
+// the hosted count reaches the storage limit it fell from. False outside a grace. Read from the process's snapshot,
+// with no Postgres read while it is warm (R-QUOTA-5).
+func mailGraceRefusesDeposits(ctx context.Context, networkId server.Id) bool {
+	grace := NetworkDowngradeGraceOf(ctx, networkId)
+	if grace == nil {
+		return false
+	}
+	return networkDowngradeGraceOverLimit(grace, networkHostedStoredByteCountOf(ctx, networkId)).MailRefusal != nil
 }
 
 // The name the mail host key effect registers under.

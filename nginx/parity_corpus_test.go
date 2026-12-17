@@ -166,6 +166,15 @@ func parityOverH2(request *parityRequest) *parityRequest {
 	return &changed
 }
 
+// A request whose TLS offers only the given key exchange groups, in order, up
+// to maxTlsVersion (zero for Go's default).
+func parityWithGroups(request *parityRequest, maxTlsVersion uint16, curvePreferences ...tls.CurveID) *parityRequest {
+	changed := *request
+	changed.maxTlsVersion = maxTlsVersion
+	changed.curvePreferences = curvePreferences
+	return &changed
+}
+
 // A request from another client address.
 func parityFrom(request *parityRequest, clientAddr netip.Addr) *parityRequest {
 	changed := *request
@@ -618,8 +627,19 @@ func parityCorpus() []*parityCase {
 		{name: "tls/alpn-without-overlap", request: &parityRequest{scheme: "https", sni: parityApiName, alpn: []string{"spdy/3"}, method: http.MethodGet, target: "/hello", host: parityApiName}},
 		{name: "tls/alpn-none", request: &parityRequest{scheme: "https", sni: parityApiName, alpn: []string{}, method: http.MethodGet, target: "/hello", host: parityApiName}},
 		{name: "tls/tls13-suite", request: &parityRequest{scheme: "https", sni: parityApiName, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites"}},
-		{name: "tls/tls12-suite", request: &parityRequest{scheme: "https", sni: parityApiName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites"}},
-		{name: "tls/tls12-suite-connect-name", request: &parityRequest{scheme: "https", sni: parityConnectName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityConnectName}, tags: []string{"tls-suites"}},
+		{name: "tls/tls12-suite", request: &parityRequest{scheme: "https", sni: parityApiName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityApiName}, tags: []string{"tls-suites", "tls12-group"}},
+		{name: "tls/tls12-suite-connect-name", request: &parityRequest{scheme: "https", sni: parityConnectName, maxTlsVersion: tls.VersionTLS12, recordCipher: true, method: http.MethodGet, target: "/hello", host: parityConnectName}, tags: []string{"tls-suites", "tls12-group"}},
+		// Sidecar-Tls-Group names the group each side's TLS chose (sidecar
+		// DESIGN §19, owner decision 821's answer 4), as nginx's $ssl_curve
+		// does: every other https case offers Go's defaults, X25519MLKEM768
+		// first; these offer each classical group alone, on TLS 1.3 and 1.2,
+		// and a classical key share ahead of a group both sides prefer
+		{name: "tls/group-x25519", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.X25519)},
+		{name: "tls/group-p256", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP256)},
+		{name: "tls/group-p384", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP384)},
+		{name: "tls/group-x25519-tls12", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519), tags: []string{"tls12-certificate-curve"}},
+		{name: "tls/group-p256-tls12", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.CurveP256), tags: []string{"tls12-group"}},
+		{name: "tls/group-p384-share-then-x25519", request: parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.CurveP384, tls.X25519)},
 		{
 			name: "tls/h2-two-authorities-on-one-connection",
 			// one after another on one h2 connection, each response read

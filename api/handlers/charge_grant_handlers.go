@@ -20,3 +20,9 @@ func GetChargeGrants(w http.ResponseWriter, r *http.Request) {
 func RevokeChargeGrant(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(oauth.RevokeChargeGrant, w, r)
 }
+
+// POST /oauth/endpoint-charges-end: the endpoint's own network ends every visitor's charge grant at one of its
+// endpoints, at a BR5 visitors-pay Off cutover (QD-1868).
+func EndEndpointCharges(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(oauth.EndEndpointCharges, w, r)
+}
