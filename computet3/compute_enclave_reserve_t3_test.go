@@ -343,3 +343,68 @@ func TestComputeEnclaveMonthRenewalRollsBackAndRetries(t *testing.T) {
 		}
 	})
 }
+
+// An unaffordable next month leaves the balance available. A later purchase can fund
+// the new price once, unless the sponsor switched renewal off during the gap.
+func TestComputeEnclaveMonthTopUpAfterUnfundedRenewal(t *testing.T) {
+	for _, action := range []string{"renew", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			runComputeT3(t, func(t3 *computeT3) {
+				month := 720 * computeT3EnclavePricePerHourNanoUsd
+				fixture := newComputeT3Enclave(t3, 2*month)
+				request := fixture.launch()
+				request.Kept = true
+				if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
+					t3.t.Fatal(err)
+				}
+				enclaveId := request.Spec.EnclaveId
+				first, err := controller.ComputeEnclaveReserveOpen(t3.env, t3.ctx, fixture.networkId, enclaveId)
+				if err != nil || first == nil || first.PeriodEnd == nil {
+					t3.t.Fatalf("missing initial month: %+v, %v", first, err)
+				}
+				t3.mustExec(`UPDATE compute_enclave SET price_per_hour_nano_usd = $3
+					WHERE network_id = $1 AND enclave_id = $2`, fixture.networkId, enclaveId, 3*computeT3EnclavePricePerHourNanoUsd)
+				clocked := newComputeT3Clocked(t3, *first.PeriodEnd)
+				run := func() *controller.ComputeEnclaveReserveRenewResult {
+					t3.t.Helper()
+					result, err := controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, clocked.settings)
+					if err != nil {
+						t3.t.Fatal(err)
+					}
+					return result
+				}
+				if result := run(); result.UnfundedCount != 1 || result.RenewedCount != 0 || result.EndedCount != 1 {
+					t3.t.Fatalf("unfunded: %+v", result)
+				}
+				if result := run(); result.UnfundedCount != 0 || result.RenewedCount != 0 || result.EndedCount != 0 {
+					t3.t.Fatalf("retry without new credit: %+v", result)
+				}
+				clocked.clock.Advance(time.Hour)
+				if action == "cancel" {
+					cancelled, err := controller.ComputeEnclaveReserveEnd(clocked.env, t3.ctx, clocked.settings, fixture.networkId, enclaveId)
+					if err != nil || cancelled.ReturnedNanoUsd != 0 {
+						t3.t.Fatalf("cancel: %+v, %v", cancelled, err)
+					}
+				}
+				clocked.purchase(fixture.networkId, computeT3Usd(10), nil)
+				result := run()
+				next, err := controller.ComputeEnclaveReserveOpen(clocked.env, t3.ctx, fixture.networkId, enclaveId)
+				if err != nil || result.EndedCount != 0 || result.UnfundedCount != 0 {
+					t3.t.Fatalf("after purchase: %+v, %v", result, err)
+				}
+				if action == "cancel" {
+					if next != nil || result.RenewedCount != 0 {
+						t3.t.Fatalf("cancelled renewal was funded: %+v, %+v", next, result)
+					}
+					return
+				}
+				if result.RenewedCount != 1 || next == nil || next.AmountNanoUsd != 3*month || !next.PeriodStart.Equal(clocked.clock.Now()) {
+					t3.t.Fatalf("renewal at the new price: %+v, %+v", next, result)
+				}
+				if replay := run(); replay.RenewedCount != 0 || replay.EndedCount != 0 {
+					t3.t.Fatalf("top-up replay: %+v", replay)
+				}
+			})
+		})
+	}
+}
