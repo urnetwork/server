@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -565,5 +567,30 @@ func TestDeletedNetworkCleanupRemovesTheEarlyAccessRows(t *testing.T) {
 		if GetNetworkEarlyAccess(ctx, live.NetworkId, program) == nil {
 			t.Fatal("the cleanup deleted a live network's row")
 		}
+	})
+}
+
+// A null key must fail the check just like an unrecognized key. In Postgres
+// a check that evaluates to null passes, so an enum comparison alone is unsafe.
+func TestEarlyAccessRequiresAdmissionPathAndPauseReason(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		server.Db(ctx, func(conn server.PgConn) {
+			for _, statement := range []string{
+				`INSERT INTO network_early_access(network_id,program,state,admit_time)
+				 VALUES (gen_random_uuid(),'test','admitted',now())`,
+				`INSERT INTO network_early_access(network_id,program,state,request_time,admit_time,admit_run_date)
+				 VALUES (gen_random_uuid(),'test','admitted',now(),now(),current_date)`,
+				`INSERT INTO early_access_state(program,paused,update_time) VALUES ('test',true,now())`,
+			} {
+				_, err := conn.Exec(ctx, statement)
+				var pgError *pgconn.PgError
+				if !errors.As(err, &pgError) || pgError.Code != "23514" {
+					t.Errorf("expected check violation for %s, got %v", statement, err)
+				}
+			}
+		})
 	})
 }
