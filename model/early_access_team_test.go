@@ -19,8 +19,8 @@ func TestEarlyAccessTeamDrawUsesLiveOwners(t *testing.T) {
 		ctx := t.Context()
 		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
-		_, _, _, client := testTeamPersonalNetwork(t, ctx, "beta-member")
-		team := createTestTeam(t, testNetworkTeams(server.NowUtc), client, testTeamName("beta-team"))
+		_, _, _, client := testTeamPersonalNetwork(t, ctx, "team-one-owner")
+		team := createTestTeam(t, testNetworkTeams(server.NowUtc), client, testTeamName("team-one"))
 		program, now, _ := earlyAccessDrawFixture(t, EarlyAccessModeOn, 1, 0, 2, 0)
 		earlyAccessTestRequest(t, *team.NetworkId, program, now.Add(-time.Hour))
 		check := func(role NetworkMemberRole, pending bool, deadline *time.Time, want int) {
