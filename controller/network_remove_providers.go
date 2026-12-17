@@ -91,20 +91,73 @@ func RemoveNetworkAndContacts(
 		adminUserId,
 		storeSnapshot,
 		func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
-			for userAuth, _ := range userAuths {
-				ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
-			}
-			// the product-updates addresses of a network with no email login,
-			// with their consent records: deleted with the network, and their
-			// Brevo contacts with them
-			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, networkId) {
-				if !userAuths[email] {
-					ScheduleRemoveProductUpdates(clientSession, email, tx)
-				}
-			}
-			ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
+			scheduleNetworkRemovalsInTx(clientSession, tx, networkId, deletedNetwork, userAuths)
 		},
 	)
+}
+
+// What RemoveNetworkAndContacts queues in the removal's transaction.
+func scheduleNetworkRemovalsInTx(
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+	networkId server.Id,
+	deletedNetwork *model.DeletedNetwork,
+	userAuths map[string]bool,
+) {
+	for userAuth, _ := range userAuths {
+		ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
+	}
+	// the product-updates addresses of a network with no email login,
+	// with their consent records: deleted with the network, and their
+	// Brevo contacts with them
+	for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, networkId) {
+		if !userAuths[email] {
+			ScheduleRemoveProductUpdates(clientSession, email, tx)
+		}
+	}
+	ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
+}
+
+// A check that refused a checked removal, raised in the removal's transaction
+// so that it rolls back, and recovered as the refusal.
+type networkRemoveCheckAbort struct {
+	cause error
+}
+
+// RemoveNetworkAndContacts with a check in the removal's own transaction: it
+// runs once the network is locked and the removal's refusals passed, before
+// anything is queued or deleted, and an error from it rolls the removal back
+// and is returned as checkErr, with no outcome (bringyourctl network remove
+// --expect: the network is still the one its dry run printed).
+func RemoveNetworkAndContactsChecked(
+	clientSession *session.ClientSession,
+	networkId server.Id,
+	adminUserId *server.Id,
+	storeSnapshot *model.RemoveNetworkStoreSnapshot,
+	check func(tx server.PgTx) error,
+) (outcome model.RemoveNetworkOutcome, userAuths map[string]bool, checkErr error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if abort, ok := recovered.(networkRemoveCheckAbort); ok {
+				outcome, userAuths, checkErr = "", nil, abort.cause
+			} else {
+				panic(recovered)
+			}
+		}
+	}()
+	outcome, userAuths = model.RemoveNetworkWithRemovals(
+		clientSession.Ctx,
+		networkId,
+		adminUserId,
+		storeSnapshot,
+		func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
+			if err := check(tx); err != nil {
+				panic(networkRemoveCheckAbort{cause: err})
+			}
+			scheduleNetworkRemovalsInTx(clientSession, tx, networkId, deletedNetwork, userAuths)
+		},
+	)
+	return
 }
 
 func networkRemoveError(message string) *NetworkRemoveResult {
