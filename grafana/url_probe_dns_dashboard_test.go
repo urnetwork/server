@@ -36,7 +36,7 @@ func TestEgressProbeDashboardChartsUrlDnsByResolver(t *testing.T) {
 			"sum by (resolver, outcome) (rate(" + metric + "{" + selector + "}[$__rate_interval])) * 60",
 			[]string{"answer", "beaten", "timeout", "reset", "unsent", "error", "empty", "plain", "other", "none", "url_probe_evidence.dns"}},
 		{"resolver failure share by country (1h, top 15)", "percentunit",
-			"topk(15, (" + failed + " / clamp_min(" + tried + ", 1)) and " + tried + " >= 100)",
+			"topk(15, " + failed + " / (" + tried + " >= 100))",
 			[]string{"timeout, reset or error", "beaten", "unsent", "under 100 attempts"}},
 	} {
 		panels := []testPanel{}

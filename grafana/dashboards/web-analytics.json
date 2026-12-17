@@ -68,13 +68,13 @@
       "id": 2,
       "type": "stat",
       "title": "views",
-      "description": "Requests for rendered pages only. Paths are normalized and query strings are discarded before export.",
+      "description": "Requests for rendered pages only, from both sites' servers: the mmm service (ur.io) and the web service (ur.xyz). Paths are normalized and query strings are discarded before export.",
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 1},
       "datasource": {"type": "loki", "uid": "warp-loki"},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -87,7 +87,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"search\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"search\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -100,7 +100,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "auto", "textMode": "auto", "colorMode": "value", "graphMode": "area", "justifyMode": "auto"},
       "targets": [
-        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"ai\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "sum(count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | source=\"ai\" [$__range]))", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -119,26 +119,28 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "views per hour by path and region",
-      "description": "Top 30 normalized path/region pairs. Region is a coarse code resolved before the client address is discarded.",
+      "title": "views per hour by site section",
+      "description": "Page views in each clock hour by site section: the first path segment, with a language prefix (/ar, /de, /es, /ru, /zh) folded into the page it translates, and home for /. Top 20 sections. Sections, not full paths: the two sites show more distinct paths in a day, and more path and region pairs in a week, than the 500 series Loki answers in one query, which broke this panel; the region split is in views by region.",
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 5},
+      "interval": "1h",
       "datasource": {"type": "loki", "uid": "warp-loki"},
       "fieldConfig": {"defaults": {"unit": "short", "custom": {"drawStyle": "line", "lineInterpolation": "linear", "lineWidth": 1, "fillOpacity": 12, "showPoints": "never", "stacking": {"mode": "none", "group": "A"}}}, "overrides": []},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "max"]}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"refId": "A", "expr": "topk(30, sum by (path, region) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [1h])))", "legendFormat": "{{path}} · {{region}}", "range": true, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(20, sum by (section) (count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | label_format page=`{{ regexReplaceAll \"^/(ar|de|es|ru|zh)(/|$)\" .path \"/\" }}` | label_format section=`{{ or (regexReplaceAll \"/.*\" (trimPrefix \"/\" .page) \"\") \"home\" }}` [1h])))", "legendFormat": "{{section}}", "range": true, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
       "id": 7,
       "type": "bargauge",
-      "title": "top paths",
+      "title": "top sections",
+      "description": "The 25 most viewed site sections over the range: the first path segment, with a language prefix (/ar, /de, /es, /ru, /zh) folded into the page it translates, and home for /. Pages are not ranked here: the two sites show more distinct pages in a day (ur.io over 400 in one hour) than the 500 series Loki answers in one query, so a ranking by path failed on every load. Loki's approx_topk could rank them, but it is off in our Loki (limits.shard_aggregations).",
       "gridPos": {"h": 8, "w": 8, "x": 0, "y": 13},
       "datasource": {"type": "loki", "uid": "warp-loki"},
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (path) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{path}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (section) (count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" | label_format page=`{{ regexReplaceAll \"^/(ar|de|es|ru|zh)(/|$)\" .path \"/\" }}` | label_format section=`{{ or (regexReplaceAll \"/.*\" (trimPrefix \"/\" .page) \"\") \"home\" }}` [$__range])))", "legendFormat": "{{section}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -150,7 +152,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (region) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{region}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (region) (count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{region}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -163,7 +165,7 @@
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0}, "overrides": []},
       "options": {"orientation": "horizontal", "displayMode": "gradient", "showUnfilled": true, "minVizWidth": 0, "minVizHeight": 10, "reduceOptions": {"values": false, "calcs": ["lastNotNull"], "fields": ""}},
       "targets": [
-        {"refId": "A", "expr": "topk(25, sum by (source, engine) (count_over_time({env=\"$env\",service=\"web\"} | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{source}} · {{engine}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "topk(25, sum by (source, engine) (count_over_time({env=\"$env\",service=~\"web|mmm\"} |= \"web_page_view\" | json | event=\"web_page_view\" | privacy_safe=\"true\" | site=~\"$site\" | path=~\"$path\" | region=~\"$region\" [$__range])))", "legendFormat": "{{source}} · {{engine}}", "instant": true, "range": false, "editorMode": "code", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     },
     {
@@ -241,12 +243,13 @@
       "id": 15,
       "type": "logs",
       "title": "privacy-filtered search terms",
-      "description": "Structured taskworker rows only. The importer must redact likely email/phone identifiers, cap length, apply the minimum-impressions floor, and set privacy_safe=true. Query text is never a Prometheus label.",
+      "description": "Structured taskworker rows only, from the last 24 hours: the importer logs the rows of each import, a few times a day. The rows share the taskworker's log stream, so a week of it takes Loki over 20 seconds to read; a day is under 10. The importer must redact likely email/phone identifiers, cap length, apply the minimum-impressions floor, and set privacy_safe=true. Query text is never a Prometheus label.",
       "gridPos": {"h": 12, "w": 24, "x": 0, "y": 47},
+      "timeFrom": "24h",
       "datasource": {"type": "loki", "uid": "warp-loki"},
       "options": {"showTime": true, "showLabels": false, "wrapLogMessage": true, "sortOrder": "Descending", "dedupStrategy": "none", "enableLogDetails": true},
       "targets": [
-        {"refId": "A", "expr": "{env=\"$env\",service=\"taskworker\"} | json | event=\"web_search_query\" | site=~\"$site\" | engine=~\"$engine\" | privacy_safe=\"true\" | line_format `{{.engine}} · {{.query}} · clicks={{.clicks}} · impressions={{.impressions}} · position={{.position}} · {{.path}}`", "queryType": "range", "datasource": {"type": "loki", "uid": "warp-loki"}}
+        {"refId": "A", "expr": "{env=\"$env\",service=\"taskworker\"} |= \"web_search_query\" | json | event=\"web_search_query\" | site=~\"$site\" | engine=~\"$engine\" | privacy_safe=\"true\" | line_format `{{.engine}} · {{.query}} · clicks={{.clicks}} · impressions={{.impressions}} · position={{.position}} · {{.path}}`", "queryType": "range", "datasource": {"type": "loki", "uid": "warp-loki"}}
       ]
     }
   ]
