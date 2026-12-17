@@ -37,7 +37,9 @@ var providersCapabilityRequestMetrics = []string{
 // row, and nothing of it is public.
 func TestProvidersDashboardShowsTheCapabilityAwareSelection(t *testing.T) {
 	dashboard := readTestDashboard(t, "providers.json")
-	expressions := dashboardExpressions(dashboard)
+	// a recorded read stands for the raw query it records
+	// (TestRecordedPanelsReturnTheirRawQueriesValues)
+	expressions := dashboardRawExpressions(dashboard)
 	joined := strings.Join(expressions, "\n")
 
 	for question, read := range map[string]string{
