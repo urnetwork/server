@@ -22,11 +22,9 @@ package controller
 //	                             refund reverses one, what it paid for staying charged (§9.12). It runs after each scan
 //	                             and after each payment reconciliation run releases its lock
 //
-// A credit made on a caller's pinned PostgreSQL session (a payment reconciliation run keeps one session, and its run
-// lock, for its whole run, and may acquire no other) cannot write the ledger, which takes connections of its own: it
-// marks the invoice credited alone, and the next sweep credits the lot. So does the orphan leg: it takes the invoice's
-// credit back on the run's session, and the sweep after the run reverses the lot. Every step is idempotent, so a crash
-// between them leaves only what the next sweep finishes.
+// A pinned reconciliation run credits the lot on the invoice's connection. The versioned projection updates
+// after commit and takes no other database session. A legacy credited invoice with no lot is recovered by the
+// sweep or, if it wins their invoice lock, by the unlink transaction before it removes the network.
 //
 // Crypto buys credits only (Q-TIER-4): a compute tier renews by itself, which an invoice can't, so a plan or item naming
 // one is refused "credits only". Refunds are credits, never coins, but where the law requires one (Terms §16), which an
@@ -200,9 +198,10 @@ func cryptoCreditComputeIntentInConn(
 	if !deps.Active() {
 		return false, errComputeStoreInactive
 	}
-	// on a pinned session the ledger can't be written: the invoice alone, and the sweep owes the lot
+	// The pinned path must commit the lot with the invoice on its one session.
 	pinned := connOwner != nil
-	lotId := "owed to the sweep"
+	var publish func()
+	var lotId string
 	if !pinned {
 		// the lot first: a credit that fails after it leaves the invoice open, and the next credits nothing more
 		lot, err := cryptoCreditComputeLot(ctx, deps, intent, amount)
@@ -223,15 +222,35 @@ func cryptoCreditComputeIntentInConn(
 	server.HandleError(func() {
 		server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 			credited = false
+			publish = nil
 			if err := model.LockPaymentNetworkInTx(tx, ctx, *intent.NetworkId); err != nil {
 				server.Raise(err)
 			}
 			if !cryptoClaimIntentInTx(tx, clientSession, intent, credit, now) {
 				return
 			}
+			if pinned {
+				// The claim locks the same row as the unlink. Use its committed
+				// destination and value, never stale fields of the scanner.
+				current := model.GetCryptoPaymentIntentInTx(tx, ctx, intent.IntentId)
+				if current == nil || current.Item != CryptoItemComputeCredits || current.NetworkId == nil ||
+					*current.NetworkId != *intent.NetworkId || current.UnlinkedAt != nil || current.RefundedAt != nil ||
+					current.CreditedUsdNanoCents == nil || cryptoComputeCreditNanoUsd(*current.CreditedUsdNanoCents) != amount {
+					server.Raise(errCryptoComputeInvoiceClosed)
+				}
+				answer, finish, err := sidecarcontroller.ComputeCreditCryptoInTx(
+					deps.Env(), ctx, core.DbTxOf(tx), deps.Ledger, *current.NetworkId, intent.IntentId.String(), amount, now,
+				)
+				server.Raise(err)
+				if answer.Lot == nil || answer.Lot.ReversedTime != nil {
+					server.Raise(errCryptoComputeLotReversed)
+				}
+				publish = finish
+				lotId = answer.Lot.LotId.String()
+			}
 			cryptoCreditReceiptsInTx(tx, ctx, intent, credit)
 			addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-				notice := cryptoSalesNotice(intent, credit, false, 0)
+				notice := cryptoSalesNotice(intent, credit, false, 0, intent.RefundSecret != nil)
 				notice.Item = fmt.Sprintf("Compute credits, $%d", amount/sidecarmodel.ComputeCreditNanoUsd)
 				return notice
 			})
@@ -255,6 +274,9 @@ func cryptoCreditComputeIntentInConn(
 			}
 		}
 		return false, nil
+	}
+	if publish != nil {
+		publish()
 	}
 	cryptoPayCredits.WithLabelValues(intent.Asset, intent.Delivery, cryptoCreditTiming(credit.late)).Inc()
 	glog.Infof("[cryptopay]credited compute invoice %s (%s, lot %s)\n", intent.IntentId, intent.Asset, lotId)

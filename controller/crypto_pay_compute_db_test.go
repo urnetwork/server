@@ -176,9 +176,9 @@ func TestCryptoComputeLimitsAreTheDailyLoadAndTheCap(t *testing.T) {
 	})
 }
 
-// A credit on a pinned session, as a payment reconciliation run makes one, marks the invoice credited and writes no
-// lot, since the ledger takes connections of its own; the next sweep credits the lot at the value credited, once.
-func TestCryptoComputeCreditOnAPinnedSessionOwesItsLot(t *testing.T) {
+// The payment reconciliation session now commits the invoice and lot
+// together. Neither a second session nor a later sweep is required.
+func TestCryptoComputeCreditOnAPinnedSessionIncludesItsLot(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		store := testCryptoComputeLedger(t)
@@ -193,13 +193,9 @@ func TestCryptoComputeCreditOnAPinnedSessionOwesItsLot(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, credited, true)
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).CreditedAt != nil, true)
-		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, intent.IntentId.String()), (*sidecarmodel.ComputeLot)(nil))
-
-		swept := CryptoComputeLotSweep(ctx)
-		connect.AssertEqual(t, *swept, CryptoComputeLotSweepResult{Credited: 1})
 		lot := store.lot(sidecarmodel.ComputeMarketCrypto, intent.IntentId.String())
 		if lot == nil || lot.AmountNanoUsd != 15*sidecarmodel.ComputeCreditNanoUsd {
-			t.Fatalf("the swept lot: %+v", lot)
+			t.Fatalf("the pinned lot: %+v", lot)
 		}
 		connect.AssertEqual(t, *CryptoComputeLotSweep(ctx), CryptoComputeLotSweepResult{})
 		connect.AssertEqual(t, store.credited(networkId), float64(15))
@@ -323,6 +319,8 @@ func TestCryptoComputeUnlinkAndOperatorReversal(t *testing.T) {
 		if err := <-credit; err != nil && !errors.Is(err, errCryptoComputeInvoiceClosed) {
 			t.Fatal(err)
 		}
+		// FOR UPDATE SKIP LOCKED may have skipped the competing delivery.
+		model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
 		_, err = cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), after, 25*sidecarmodel.ComputeCreditNanoUsd)
 		connect.AssertEqual(t, errors.Is(err, errCryptoComputeInvoiceClosed), true)
 		for _, intent := range []*model.CryptoPaymentIntent{before, after} {
@@ -346,5 +344,102 @@ func TestCryptoComputeUnlinkAndOperatorReversal(t *testing.T) {
 		reference := model.CryptoInvoiceUnlinkKeys(after.IntentId, nil).ComputeLotReference()
 		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, reference).ReversedTime != nil, true)
 		connect.AssertEqual(t, store.count(`SELECT count(*) FROM compute_lot WHERE network_id = $1`, networkId), int64(2))
+	})
+}
+
+// QD-1967. Simulate a legacy reconciliation commit before its lot sweep.
+// The payment value may be smaller than the invoice's original price.
+func testCryptoComputeOwed(t testing.TB, ctx context.Context, networkId server.Id, slot int64) *model.CryptoPaymentIntent {
+	t.Helper()
+	intent := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, CryptoItemComputeCredits, 25, slot)
+	server.Tx(ctx, func(tx server.PgTx) {
+		if !model.MarkCryptoPaymentIntentCreditedInTx(tx, ctx, intent.IntentId, server.NowUtc(), 17_000_000_000) {
+			t.Fatal("legacy credit failed")
+		}
+	})
+	return intent
+}
+
+// A failed rekey rolls back the credit and leaves the invoice recoverable.
+// The retry then unlinks once. Two sweeps and a stale scanner add nothing.
+func TestCryptoComputeUnlinkRecoversAnOwedLot(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		store := testCryptoComputeLedger(t)
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
+		networkId, _, _ := cryptoDbTestNetwork(t, ctx, "cryptocomputeowed")
+		intent := testCryptoComputeOwed(t, ctx, networkId, 609)
+		now := server.NowUtc()
+		reference := model.CryptoInvoiceUnlinkKeys(intent.IntentId, nil).ComputeLotReference()
+		// Fail the invoice update after the credit and rekey in the isolated test database.
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `ALTER TABLE crypto_payment_intent ADD CONSTRAINT test_compute_unlink CHECK (unlinked_at IS NULL) NOT VALID`))
+		})
+		var failure error
+		server.HandleError(func() {
+			model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
+		}, func(err error) {
+			failure = err
+		})
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `ALTER TABLE crypto_payment_intent DROP CONSTRAINT test_compute_unlink`))
+		})
+		if failure == nil || !strings.Contains(failure.Error(), "test_compute_unlink") {
+			t.Fatalf("expected the test transaction failure, got %v", failure)
+		}
+		linked := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
+		if linked.NetworkId == nil || *linked.NetworkId != networkId || linked.UnlinkedAt != nil || linked.CreditedAt == nil {
+			t.Fatal("failed unlink removed the sweep's source")
+		}
+		connect.AssertEqual(t, store.credited(networkId), float64(0))
+		model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
+		again := model.GetCryptoPaymentIntent(ctx, intent.IntentId)
+		if again.NetworkId != nil || again.UnlinkedAt == nil {
+			t.Fatal("successful unlink retained the network")
+		}
+		lot := store.lot(sidecarmodel.ComputeMarketCrypto, reference)
+		if lot == nil || lot.NetworkId != networkId || lot.AmountNanoUsd != 17_000_000_000 || lot.ReversedTime != nil {
+			t.Fatalf("the recovered lot: %+v", lot)
+		}
+		_, err := cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), intent, 17_000_000_000)
+		connect.AssertEqual(t, errors.Is(err, errCryptoComputeInvoiceClosed), true)
+		for range 2 {
+			connect.AssertEqual(t, *CryptoComputeLotSweep(ctx), CryptoComputeLotSweepResult{})
+		}
+		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, intent.IntentId.String()), (*sidecarmodel.ComputeLot)(nil))
+		connect.AssertEqual(t, store.credited(networkId), float64(17))
+	})
+}
+
+// A first delivery on a previously credited invoice races the unlink.
+// Either may get the invoice lock. Only one grant and its keyed reference survive.
+func TestCryptoComputeUnlinkRacesTheFirstGrant(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		store := testCryptoComputeLedger(t)
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
+		networkId, _, _ := cryptoDbTestNetwork(t, ctx, "cryptocomputegrant")
+		intent := testCryptoComputeOwed(t, ctx, networkId, 610)
+		now := server.NowUtc()
+		start := make(chan struct{})
+		grant := make(chan error, 1)
+		go func() {
+			<-start
+			_, err := cryptoCreditComputeLot(ctx, cryptoComputeDepsFilled(), intent, 17_000_000_000)
+			grant <- err
+		}()
+		close(start)
+		model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
+		if err := <-grant; err != nil && !errors.Is(err, errCryptoComputeInvoiceClosed) {
+			t.Fatal(err)
+		}
+		// A locked invoice is skipped by the batch, then selected on its next pass.
+		model.UnlinkCryptoPaymentIntents(ctx, now.Add(time.Hour), 100, now)
+		reference := model.CryptoInvoiceUnlinkKeys(intent.IntentId, nil).ComputeLotReference()
+		if lot := store.lot(sidecarmodel.ComputeMarketCrypto, reference); lot == nil || lot.AmountNanoUsd != 17_000_000_000 {
+			t.Fatal("lost the first grant")
+		}
+		connect.AssertEqual(t, store.lot(sidecarmodel.ComputeMarketCrypto, intent.IntentId.String()), (*sidecarmodel.ComputeLot)(nil))
+		connect.AssertEqual(t, store.credited(networkId), float64(17))
 	})
 }
