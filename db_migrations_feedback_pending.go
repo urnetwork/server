@@ -170,5 +170,31 @@ func sidecarMgF1FeedbackMigrations() []any {
 		newSqlMigration(`
 			CREATE INDEX feedback_attachment_bundle_time ON feedback_attachment (attachment_kind, create_time) WHERE removed_time IS NULL
 		`),
+		// QD-1970. An auto report coalesces without a new event. Retain its sender's replay key for the same
+		// seven days as the first report so an outbox retry does not add another occurrence.
+		newSqlMigration(`
+			CREATE TABLE feedback_coalesced_ref (
+				sender_sidecar_id uuid NOT NULL,
+				client_ref varchar(32) NOT NULL,
+				entry_id bigint NOT NULL,
+				seq integer NOT NULL,
+				create_time timestamp NOT NULL,
+				PRIMARY KEY (sender_sidecar_id, client_ref)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX feedback_coalesced_ref_time ON feedback_coalesced_ref (create_time)
+		`),
+		// QD-1968. Keep the key until attachment commit or confirmed deletion, with no customer content.
+		newSqlMigration(`
+			CREATE TABLE feedback_blob_cleanup (
+				blob_key varchar(128) PRIMARY KEY,
+				due_time timestamp NOT NULL,
+				uploading boolean NOT NULL
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX feedback_blob_cleanup_due ON feedback_blob_cleanup (due_time, blob_key)
+		`),
 	}
 }

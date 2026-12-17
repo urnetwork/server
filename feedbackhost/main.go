@@ -5,9 +5,9 @@
 // stream lease, and the support topic's hint writer, which wakes the apps as mail's does (§28.9). Its feedback tokens
 // verify under the mounted svc- set (oauth-jwks-svc.json), as every block's do.
 //
-// Not built here, each the owner's (item 16): the block's warp file, its host, DNS and image, the bucket ops names for
-// attachments (until then every attachment answers 503, the messages kept), and the process's grants in
-// core.ProcessGrants, which this main sets no Env from since nothing it runs reads one.
+// Operations supplies the deployment, host, DNS and dedicated attachment bucket (item 16).
+// The service refuses uploads until that bucket is configured. A missing bucket never redirects
+// customer content to another service's storage.
 package main
 
 import (
@@ -39,7 +39,15 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 
-	if err := runHost(ctx, feedback.DefaultFeedbackSettings(), &hostDeps{}, *port); err != nil {
+	deps := &hostDeps{}
+	if server.SidecarMgF1Linked() {
+		bucket, closeBucket := openHostBucket(ctx)
+		if closeBucket != nil {
+			defer closeBucket()
+		}
+		deps.Blobs = bucket
+	}
+	if err := runHost(ctx, feedback.DefaultFeedbackSettings(), deps, *port); err != nil {
 		panic(err)
 	}
 }

@@ -11,8 +11,8 @@ const sidecarMgF1MigrationId = "sidecar_mg_f1"
 
 var sidecarMgF1Linked = sidecarGroupLinked(sidecarMgF1MigrationId)
 
-// Whether this binary links MG-F1, the feedback service's feedback_entry, feedback_event, feedback_thread and
-// feedback_attachment, and feedback_entry_id_seq. Nothing may read or write them while it is false.
+// Whether this binary links MG-F1, the feedback service's feedback_entry, feedback_event, feedback_thread,
+// feedback_attachment, feedback_coalesced_ref, feedback_blob_cleanup and feedback_entry_id_seq. Nothing may read or write them while it is false.
 func SidecarMgF1Linked() bool {
 	return sidecarMgF1Linked()
 }

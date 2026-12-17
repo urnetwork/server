@@ -1356,3 +1356,17 @@ tables:
       removed_time: support-1
       seq: support-1
       sha256: support-1
+  feedback_coalesced_ref:
+    group: MG-F1
+    columns:
+      client_ref: support-1
+      create_time: support-1
+      entry_id: support-1
+      sender_sidecar_id: support-1
+      seq: support-1
+  feedback_blob_cleanup:
+    group: MG-F1
+    columns:
+      blob_key: support-1
+      due_time: support-1
+      uploading: support-1

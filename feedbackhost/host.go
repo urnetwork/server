@@ -95,7 +95,7 @@ func runSweeps(ctx context.Context, service *feedback.FeedbackService, settings 
 		}
 		sweep, err := service.Sweep(ctx)
 		if err != nil {
-			glog.Infof("[feedback]retention pass failed: %s\n", err)
+			glog.Infof("[feedback]retention pass failed\n")
 			continue
 		}
 		if 0 < sweep.BodyCount+sweep.BundleCount+sweep.ClientRefCount {

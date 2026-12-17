@@ -205,3 +205,20 @@ func TestFeedbackRoutesRefuseWithoutAToken(t *testing.T) {
 		}
 	}
 }
+
+// Provider and store diagnostics can contain request content. Logs receive only fixed classes.
+func TestFeedbackErrorsNeverExposeProviderDetails(t *testing.T) {
+	detail := errors.New("CANARY provider response with a body and credentials")
+	for _, row := range []struct {
+		err   error
+		class string
+	}{
+		{err: detail, class: "unavailable"},
+		{err: errors.Join(detail, context.Canceled), class: "canceled"},
+		{err: errors.Join(detail, context.DeadlineExceeded), class: "timeout"},
+	} {
+		if got := feedbackErrorClass(row.err); got != row.class {
+			t.Fatal("unexpected error class")
+		}
+	}
+}

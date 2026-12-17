@@ -77,8 +77,9 @@ func (self *testFeedbackPush) taken() []*testFeedbackHint {
 
 // Attachments' bytes in memory.
 type testFeedbackBlobs struct {
-	stateLock sync.Mutex
-	objects   map[string][]byte
+	stateLock          sync.Mutex
+	objects            map[string][]byte
+	removalUnavailable bool
 }
 
 func (self *testFeedbackBlobs) Put(ctx context.Context, key string, data []byte, contentType string) error {
@@ -88,9 +89,20 @@ func (self *testFeedbackBlobs) Put(ctx context.Context, key string, data []byte,
 	return nil
 }
 
+// Model a bucket that remains readable but cannot remove objects.
+func (self *testFeedbackBlobs) refuseRemovals(refuse bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.removalUnavailable = refuse
+}
+
+// Remove an object unless the test has taken deletes offline.
 func (self *testFeedbackBlobs) Delete(ctx context.Context, key string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if self.removalUnavailable {
+		return fmt.Errorf("test bucket unavailable")
+	}
 	delete(self.objects, key)
 	return nil
 }

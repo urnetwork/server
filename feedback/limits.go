@@ -60,7 +60,6 @@ var errFeedbackLimitUnknown = errors.New("feedback: a limit's count is unavailab
 // The limits over the store and Redis. Safe for concurrent use.
 type feedbackLimits struct {
 	settings *FeedbackSettings
-	store    *FeedbackStore
 	redis    sidecar.Redis
 }
 
@@ -78,72 +77,57 @@ func feedbackWindowRefusal(count *feedbackCount, maxCount int, window time.Durat
 }
 
 // A message's limits: a person's in its member's thread, an agent's by name and its network's agents' together.
-func (self *feedbackLimits) checkMessage(ctx context.Context, caller *FeedbackCaller, person bool, agent string, now time.Time) error {
+func (self *feedbackLimits) checkMessageInTx(ctx context.Context, tx server.PgTx, caller *FeedbackCaller, person bool, agent string, now time.Time) error {
 	type window struct {
 		length   time.Duration
 		maxCount int
 	}
 	if person {
-		for _, window := range []window{{self.settings.HourWindow, self.settings.PersonHourMaxCount}, {self.settings.DayWindow, self.settings.PersonDayMaxCount}} {
-			count, err := self.store.CountMessages(ctx, caller.NetworkId, caller.MemberId, true, "", now.Add(-window.length))
-			if err != nil {
-				return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-			}
+		for _, window := range []window{{length: self.settings.HourWindow, maxCount: self.settings.PersonHourMaxCount}, {length: self.settings.DayWindow, maxCount: self.settings.PersonDayMaxCount}} {
+			count := feedbackCountMessagesInTx(ctx, tx, caller.NetworkId, caller.MemberId, true, "", now.Add(-window.length))
 			if refusal := feedbackWindowRefusal(count, window.maxCount, window.length, now); refusal != nil {
 				return refusal
 			}
 		}
 		return nil
 	}
-	for _, window := range []window{{self.settings.HourWindow, self.settings.AgentHourMaxCount}, {self.settings.DayWindow, self.settings.AgentDayMaxCount}} {
-		count, err := self.store.CountMessages(ctx, caller.NetworkId, nil, false, agent, now.Add(-window.length))
-		if err != nil {
-			return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-		}
+	for _, window := range []window{{length: self.settings.HourWindow, maxCount: self.settings.AgentHourMaxCount}, {length: self.settings.DayWindow, maxCount: self.settings.AgentDayMaxCount}} {
+		count := feedbackCountMessagesInTx(ctx, tx, caller.NetworkId, nil, false, agent, now.Add(-window.length))
 		if refusal := feedbackWindowRefusal(count, window.maxCount, window.length, now); refusal != nil {
 			return refusal
 		}
 	}
-	count, err := self.store.CountMessages(ctx, caller.NetworkId, nil, false, "", now.Add(-self.settings.DayWindow))
-	if err != nil {
-		return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-	}
+	count := feedbackCountMessagesInTx(ctx, tx, caller.NetworkId, nil, false, "", now.Add(-self.settings.DayWindow))
 	return feedbackWindowRefusal(count, self.settings.NetworkAgentDayMaxCount, self.settings.DayWindow, now)
 }
 
-// An enumerated report's limits: a fingerprint the network reported coalesces and counts nothing; a new one counts
-// against the agent's and the network's day.
-func (self *feedbackLimits) checkReport(ctx context.Context, caller *FeedbackCaller, agent string, fingerprint string, now time.Time) error {
-	known, err := self.store.FingerprintKnown(ctx, caller.NetworkId, fingerprint)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-	}
-	if known {
-		return nil
-	}
+// Only a new fingerprint counts. The caller has already checked for a coalesced report.
+func (self *feedbackLimits) checkNewReportInTx(ctx context.Context, tx server.PgTx, caller *FeedbackCaller, agent string, now time.Time) error {
 	since := now.Add(-self.settings.DayWindow)
 	if agent != "" {
-		count, err := self.store.CountFingerprints(ctx, caller.NetworkId, agent, since)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-		}
+		count := feedbackCountFingerprintsInTx(ctx, tx, caller.NetworkId, agent, since)
 		if refusal := feedbackWindowRefusal(count, self.settings.AutoAgentDayMaxFingerprintCount, self.settings.DayWindow, now); refusal != nil {
 			return refusal
 		}
 	}
-	count, err := self.store.CountFingerprints(ctx, caller.NetworkId, "", since)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
-	}
+	count := feedbackCountFingerprintsInTx(ctx, tx, caller.NetworkId, "", since)
 	return feedbackWindowRefusal(count, self.settings.AutoNetworkDayMaxFingerprintCount, self.settings.DayWindow, now)
 }
 
 // A bundle's limit: one a network every BundleNetworkInterval.
 func (self *feedbackLimits) checkBundle(ctx context.Context, networkId server.Id, now time.Time) error {
-	last, err := self.store.BundleSince(ctx, networkId, now.Add(-self.settings.BundleNetworkInterval))
-	if err != nil {
+	var refusal error
+	if err := feedbackTx(ctx, func(tx server.PgTx) {
+		refusal = self.checkBundleInTx(ctx, tx, networkId, now)
+	}); err != nil {
 		return fmt.Errorf("%w: %w", errFeedbackLimitUnknown, err)
 	}
+	return refusal
+}
+
+// Recheck the allowance at commit since two uploads can pass the preflight together.
+func (self *feedbackLimits) checkBundleInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) error {
+	last := feedbackBundleSinceInTx(ctx, tx, networkId, now.Add(-self.settings.BundleNetworkInterval))
 	if last == nil {
 		return nil
 	}

@@ -107,7 +107,7 @@ var (
 
 // Where attachments' bytes are kept: the bucket ops names (QD-1690), or a test's. Safe for concurrent use.
 type FeedbackBlobs interface {
-	// Writes key, replacing what it held.
+	// Write a new object under a key unique to this attempt.
 	Put(ctx context.Context, key string, data []byte, contentType string) error
 	// Removes key; an absent key is no error.
 	Delete(ctx context.Context, key string) error
@@ -173,7 +173,7 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 		settings: settings,
 		deps:     deps,
 		store:    store,
-		limits:   &feedbackLimits{settings: settings, store: store, redis: deps.Redis},
+		limits:   &feedbackLimits{settings: settings, redis: deps.Redis},
 		ctx:      serviceCtx,
 		cancel:   cancel,
 	}
@@ -298,9 +298,12 @@ func (self *FeedbackService) writeLimitError(writer http.ResponseWriter, err err
 	feedbackWriteError(writer, http.StatusServiceUnavailable, "unavailable", nil)
 }
 
-// A store's error: 404 for not found, 503 otherwise, logged by class.
+// Store refusals and unavailable operations. Only closed error classes reach the logs.
 func (self *FeedbackService) writeStoreError(writer http.ResponseWriter, err error) {
+	var limited *feedbackRateLimited
 	switch {
+	case errors.As(err, &limited):
+		self.writeLimitError(writer, err)
 	case errors.Is(err, errFeedbackNotFound):
 		feedbackWriteError(writer, http.StatusNotFound, "not_found", nil)
 	case errors.Is(err, errFeedbackAttachment):
@@ -311,12 +314,18 @@ func (self *FeedbackService) writeStoreError(writer http.ResponseWriter, err err
 	}
 }
 
-// An error's words for a log line, which carry ids and classes and never a body: the store's and Redis's own.
+// Provider errors can include credentials and request bytes. Only fixed classes reach a log.
 func feedbackErrorClass(err error) string {
-	if err == nil {
+	switch {
+	case err == nil:
 		return ""
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "unavailable"
 	}
-	return err.Error()
 }
 
 // A refusal of what a body says: 422 with its code and, where one field is at fault, its name.
@@ -644,8 +653,8 @@ func feedbackWriteAnswer(writer http.ResponseWriter, answer *FeedbackAnswer) {
 }
 
 // A message's checks before the store files it: the replay first, so a repeat of a message already filed answers
-// it whatever the limits say now; then the sender's limits and the source's.
-func (self *FeedbackService) admitMessage(writer http.ResponseWriter, request *http.Request, message *feedbackMessage) bool {
+// it whatever the limits say now. Check the source here and the sender in the writing transaction.
+func (self *FeedbackService) admitMessage(writer http.ResponseWriter, request *http.Request, message *feedbackMessage, entryId int64) bool {
 	ctx := request.Context()
 	answers, err := self.store.LookupClientRef(ctx, message.Caller, message.ClientRef)
 	if err != nil {
@@ -653,13 +662,12 @@ func (self *FeedbackService) admitMessage(writer http.ResponseWriter, request *h
 		return false
 	}
 	if 0 < len(answers) {
+		if entryId != 0 && answers[0].Id != feedbackEntryText(entryId) {
+			self.writeStoreError(writer, errFeedbackNotFound)
+			return false
+		}
 		answers[0].Replayed = true
 		feedbackWriteAnswer(writer, answers[0])
-		return false
-	}
-	now := self.now()
-	if err := self.limits.checkMessage(ctx, message.Caller, message.Person, message.Agent, now); err != nil {
-		self.writeLimitError(writer, err)
 		return false
 	}
 	address, ok := self.sourceAddress(request)
@@ -694,10 +702,10 @@ func (self *FeedbackService) servePost(writer http.ResponseWriter, request *http
 		feedbackWriteInvalid(writer, invalid)
 		return
 	}
-	if !self.admitMessage(writer, request, message) {
+	if !self.admitMessage(writer, request, message, 0) {
 		return
 	}
-	answer, target, err := self.store.CreateMessage(request.Context(), message, self.now())
+	answer, target, err := self.store.CreateMessage(request.Context(), self.limits, message, self.now())
 	if err != nil {
 		self.writeStoreError(writer, err)
 		return
@@ -735,16 +743,12 @@ func (self *FeedbackService) serveReport(writer http.ResponseWriter, request *ht
 		return
 	}
 	now := self.now()
-	if err := self.limits.checkReport(ctx, caller, report.Agent, report.Fingerprint, now); err != nil {
-		self.writeLimitError(writer, err)
-		return
-	}
 	address, ok := self.sourceAddress(request)
 	if err := self.limits.checkSource(ctx, address, ok); err != nil {
 		self.writeLimitError(writer, err)
 		return
 	}
-	answer, target, err := self.store.CreateReport(ctx, report, now)
+	answer, target, err := self.store.CreateReport(ctx, self.limits, report, now)
 	if err != nil {
 		self.writeStoreError(writer, err)
 		return
@@ -779,10 +783,10 @@ func (self *FeedbackService) serveFollowup(writer http.ResponseWriter, request *
 		feedbackWriteInvalid(writer, invalid)
 		return
 	}
-	if !self.admitMessage(writer, request, message) {
+	if !self.admitMessage(writer, request, message, entryId) {
 		return
 	}
-	answer, target, err := self.store.Followup(request.Context(), entryId, message, self.now())
+	answer, target, err := self.store.Followup(request.Context(), self.limits, entryId, message, self.now())
 	if err != nil {
 		self.writeStoreError(writer, err)
 		return
@@ -868,13 +872,18 @@ func (self *FeedbackService) serveAttachment(writer http.ResponseWriter, request
 			return
 		}
 	}
-	blobKey := fmt.Sprintf("feedback/%d/%s", entryId, key)
+	// Each attempt owns a unique object. Only a committed attachment cancels its cleanup reservation.
+	blobKey := fmt.Sprintf("feedback/%d/%s", entryId, server.NewId())
+	if err := self.store.reserveUpload(ctx, blobKey, now.Add(self.settings.RequestTimeout)); err != nil {
+		self.writeStoreError(writer, err)
+		return
+	}
 	if err := self.deps.Blobs.Put(ctx, blobKey, data, contentType); err != nil {
 		glog.Infof("[feedback]attachment store unavailable: %s\n", feedbackErrorClass(err))
 		feedbackWriteError(writer, http.StatusServiceUnavailable, "unavailable", nil)
 		return
 	}
-	answer, target, err := self.store.AddAttachment(ctx, post, declared.Kind, blobKey, now)
+	answer, target, err := self.store.AddAttachment(ctx, self.limits, post, declared.Kind, blobKey, now)
 	if err != nil {
 		self.writeStoreError(writer, err)
 		return
@@ -964,19 +973,26 @@ func (self *FeedbackService) serveDelete(writer http.ResponseWriter, request *ht
 	feedbackWriteJson(writer, http.StatusOK, answer)
 }
 
-// Removes attachments' bytes the rows no longer hold. A key whose removal fails is logged by count, its row already
-// removed (incomplete: no later pass retries it).
+// Remove bytes only after the owning transaction commits. Interrupted or failed removals stay due for a sweep.
 func (self *FeedbackService) removeBlobs(ctx context.Context, blobKeys []string) {
 	if self.deps.Blobs == nil || len(blobKeys) == 0 {
 		return
 	}
-	failed := 0
+	cleanupCtx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	removed := []string{}
 	for _, blobKey := range blobKeys {
-		if err := self.deps.Blobs.Delete(context.WithoutCancel(ctx), blobKey); err != nil {
-			failed += 1
+		if cleanupCtx.Err() != nil {
+			break
+		}
+		if err := self.deps.Blobs.Delete(cleanupCtx, blobKey); err == nil {
+			removed = append(removed, blobKey)
 		}
 	}
-	if 0 < failed {
+	if err := self.store.confirmRemovals(cleanupCtx, removed); err != nil {
+		glog.Errorf("[feedback]attachment cleanup confirmation failed\n")
+	}
+	if failed := len(blobKeys) - len(removed); 0 < failed {
 		glog.Errorf("[feedback]%d of %d attachments' bytes could not be removed\n", failed, len(blobKeys))
 	}
 }

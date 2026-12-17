@@ -14,6 +14,8 @@ package feedback
 //	                     so a reader past a cursor never misses one committed later at a lower place
 //	feedback_attachment  a message's bundle and files: their sizes, SHA-256 and where the bytes are, in the bucket ops
 //	                     names (FeedbackBlobs)
+//	feedback_coalesced_ref the sender's retry key for an auto report folded into an existing item
+//	feedback_blob_cleanup attachment keys awaiting adoption or confirmed removal (attachment_cleanup.go)
 //
 // Events carry no signature: QD-1485 (§28.16, the owner's own answer) took FB section 4's sig away, the conversation
 // being read in full by the platform and its replies information, never an instruction (§28.10). An entry's text is
@@ -200,14 +202,29 @@ func NewFeedbackStore() *FeedbackStore {
 
 // Runs do in a transaction, answering what it raised as an error. do may run again on a transient error, so it sets
 // its results from nothing each time.
-func feedbackTx(ctx context.Context, do func(tx server.PgTx)) (returnErr error) {
+func feedbackTx(ctx context.Context, do func(tx server.PgTx), options ...any) (returnErr error) {
 	server.HandleError(func() {
-		server.Tx(ctx, do)
+		server.Tx(ctx, do, options...)
 	}, func(err error) {
 		// the store's words, which carry ids and never a body
 		returnErr = fmt.Errorf("feedback store: %w", err)
 	})
 	return
+}
+
+// Network limits, a retry and the write that consumes the allowance share one transaction across hosts.
+// Read committed lets a waiter see its predecessor after taking the network lock. The callback returns
+// a refusal only before changing rows. Any database error aborts the transaction through feedbackTx.
+func feedbackSubmissionTx(ctx context.Context, networkId server.Id, submit func(tx server.PgTx) error) error {
+	var refusal error
+	err := feedbackTx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "feedback/"+networkId.String()))
+		refusal = submit(tx)
+	}, server.TxReadCommitted)
+	if err != nil {
+		return err
+	}
+	return refusal
 }
 
 // Runs do on a connection, answering what it raised as an error.
@@ -342,6 +359,11 @@ func feedbackReplay(ctx context.Context, tx server.PgTx, senderSidecarId server.
 			FROM feedback_event
 			INNER JOIN feedback_entry ON feedback_entry.entry_id = feedback_event.entry_id
 			WHERE feedback_event.sender_sidecar_id = $1 AND feedback_event.client_ref = $2 AND feedback_event.event_type = $3
+			UNION ALL
+			SELECT replay.entry_id, replay.seq, entry.status, entry.fixed_in, entry.final_time
+			FROM feedback_coalesced_ref AS replay
+			INNER JOIN feedback_entry AS entry ON entry.entry_id = replay.entry_id
+			WHERE replay.sender_sidecar_id = $1 AND replay.client_ref = $2
 			LIMIT 1
 		`,
 		senderSidecarId,
@@ -369,14 +391,18 @@ func feedbackReplay(ctx context.Context, tx server.PgTx, senderSidecarId server.
 
 // Files a new item of the conversation: tiers human, released and agent, in the caller's thread. A client_ref the
 // sender posted before answers that message, replayed. target is nil for a replay, which hints nothing.
-func (self *FeedbackStore) CreateMessage(ctx context.Context, message *feedbackMessage, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
+func (self *FeedbackStore) CreateMessage(ctx context.Context, limits *feedbackLimits, message *feedbackMessage, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
 	caller := message.Caller
-	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
+	returnErr = feedbackSubmissionTx(ctx, caller.NetworkId, func(tx server.PgTx) error {
 		answer, target = nil, nil
 		if replayed, ok := feedbackReplay(ctx, tx, caller.SidecarId, message.ClientRef); ok {
 			answer = replayed
-			return
+			return nil
 		}
+		if err := limits.checkMessageInTx(ctx, tx, caller, message.Person, message.Agent, now); err != nil {
+			return err
+		}
+
 		var entryId int64
 		server.Raise(tx.QueryRow(ctx, `SELECT nextval('feedback_entry_id_seq')`).Scan(&entryId))
 		server.RaisePgResult(tx.Exec(
@@ -453,6 +479,7 @@ func (self *FeedbackStore) CreateMessage(ctx context.Context, message *feedbackM
 			EntryId:         entryId,
 			Seq:             1,
 		}
+		return nil
 	})
 	return
 }
@@ -460,13 +487,13 @@ func (self *FeedbackStore) CreateMessage(ctx context.Context, message *feedbackM
 // Files an enumerated report (FB section 10.3): a client_ref the sender posted before answers that report, replayed;
 // a fingerprint the network reported before coalesces into its item, its occurrences counted (FB section 8); else a
 // new item, in the caller's thread, or in none for the indexer's.
-func (self *FeedbackStore) CreateReport(ctx context.Context, report *feedbackReport, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
+func (self *FeedbackStore) CreateReport(ctx context.Context, limits *feedbackLimits, report *feedbackReport, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
 	caller := report.Caller
-	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
+	returnErr = feedbackSubmissionTx(ctx, caller.NetworkId, func(tx server.PgTx) error {
 		answer, target = nil, nil
 		if replayed, ok := feedbackReplay(ctx, tx, caller.SidecarId, report.ClientRef); ok {
 			answer = replayed
-			return
+			return nil
 		}
 		var entryId int64
 		var seq int
@@ -494,6 +521,10 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, report *feedbackRep
 			}
 		})
 		if coalesced {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO feedback_coalesced_ref (sender_sidecar_id, client_ref, entry_id, seq, create_time)
+				VALUES ($1, $2, $3, $4, $5)
+			`, caller.SidecarId, report.ClientRef, entryId, seq, now.UTC()))
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
@@ -512,7 +543,10 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, report *feedbackRep
 				FixedIn:   fixedIn,
 				Final:     finalTime != nil,
 			}
-			return
+			return nil
+		}
+		if err := limits.checkNewReportInTx(ctx, tx, caller, report.Agent, now); err != nil {
+			return err
 		}
 		server.Raise(tx.QueryRow(ctx, `SELECT nextval('feedback_entry_id_seq')`).Scan(&entryId))
 		server.RaisePgResult(tx.Exec(
@@ -595,6 +629,7 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, report *feedbackRep
 			EntryId:         entryId,
 			Seq:             1,
 		}
+		return nil
 	})
 	return
 }
@@ -723,23 +758,23 @@ func feedbackTargetOf(head *feedbackEntryHead, seq int) *feedbackHintTarget {
 // Appends a message continuing an item, open or final, as a followup event that leaves its status (FB section 6):
 // its member's devices continue any item of the thread, a tagged sidecar its own. A client_ref the sender posted
 // before answers that message, replayed.
-func (self *FeedbackStore) Followup(ctx context.Context, entryId int64, message *feedbackMessage, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
+func (self *FeedbackStore) Followup(ctx context.Context, limits *feedbackLimits, entryId int64, message *feedbackMessage, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
 	caller := message.Caller
-	missing := false
-	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
-		answer, target, missing = nil, nil, false
+	returnErr = feedbackSubmissionTx(ctx, caller.NetworkId, func(tx server.PgTx) error {
+		answer, target = nil, nil
 		if replayed, ok := feedbackReplay(ctx, tx, caller.SidecarId, message.ClientRef); ok {
 			if replayed.Id != feedbackEntryText(entryId) {
-				missing = true
-				return
+				return errFeedbackNotFound
 			}
 			answer = replayed
-			return
+			return nil
 		}
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, true)
-		if !ok || !feedbackCallerWrites(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
-			missing = true
-			return
+		if !ok || head.BodyRemoved || !feedbackCallerWrites(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
+			return errFeedbackNotFound
+		}
+		if err := limits.checkMessageInTx(ctx, tx, caller, message.Person, message.Agent, now); err != nil {
+			return err
 		}
 		by := feedbackByAgent
 		if message.Person {
@@ -767,10 +802,8 @@ func (self *FeedbackStore) Followup(ctx context.Context, entryId int64, message 
 			Final:   head.FinalTime != nil,
 		}
 		target = feedbackTargetOf(head, seq)
+		return nil
 	})
-	if returnErr == nil && missing {
-		returnErr = errFeedbackNotFound
-	}
 	return
 }
 
@@ -885,41 +918,31 @@ func (self *FeedbackStore) AttachmentDeclared(ctx context.Context, post *feedbac
 var errFeedbackAttachment = errors.New("feedback: attachment not as declared")
 
 // The newest bundle the network sent after since, nil for none (FB section 9: one a network every 5 minutes).
-func (self *FeedbackStore) BundleSince(ctx context.Context, networkId server.Id, since time.Time) (last *time.Time, returnErr error) {
-	returnErr = feedbackDb(ctx, func(conn server.PgConn) {
-		last = nil
-		result, err := conn.Query(
-			ctx,
-			`
+func feedbackBundleSinceInTx(ctx context.Context, tx server.PgTx, networkId server.Id, since time.Time) *time.Time {
+	var last *time.Time
+	server.Raise(tx.QueryRow(ctx,
+		`
 				SELECT max(feedback_attachment.create_time)
 				FROM feedback_attachment
 				INNER JOIN feedback_entry ON feedback_entry.entry_id = feedback_attachment.entry_id
 				WHERE feedback_entry.network_id = $1 AND feedback_attachment.attachment_kind = $2 AND
 					$3 < feedback_attachment.create_time
 			`,
-			networkId,
-			feedbackAttachmentBundle,
-			since.UTC(),
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&last))
-			}
-		})
-	})
-	return
+		networkId,
+		feedbackAttachmentBundle,
+		since.UTC(),
+	).Scan(&last))
+	return last
 }
 
 // Records an attachment whose bytes are at blobKey, with its attachment event. A key the item holds already answers
 // its first event, replayed.
-func (self *FeedbackStore) AddAttachment(ctx context.Context, post *feedbackAttachmentPost, kind string, blobKey string, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
-	missing := false
-	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
-		answer, target, missing = nil, nil, false
+func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLimits, post *feedbackAttachmentPost, kind string, blobKey string, now time.Time) (answer *FeedbackAnswer, target *feedbackHintTarget, returnErr error) {
+	returnErr = feedbackSubmissionTx(ctx, post.Caller.NetworkId, func(tx server.PgTx) error {
+		answer, target = nil, nil
 		head, ok := feedbackEntryHeadOf(ctx, tx, post.EntryId, true)
 		if !ok || !feedbackCallerReads(post.Caller, head) {
-			missing = true
-			return
+			return errFeedbackNotFound
 		}
 		var seq int
 		found := false
@@ -937,7 +960,19 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, post *feedbackAtta
 		})
 		if found {
 			answer = &FeedbackAnswer{Id: feedbackEntryText(post.EntryId), Status: head.Status, Seq: seq, Replayed: true, FixedIn: head.FixedIn, Final: head.FinalTime != nil}
-			return
+			return nil
+		}
+		// The sender may have deleted the item while the bucket write ran.
+		if head.BodyRemoved {
+			return errFeedbackNotFound
+		}
+		if kind == feedbackAttachmentBundle {
+			if err := limits.checkBundleInTx(ctx, tx, post.Caller.NetworkId, now); err != nil {
+				return err
+			}
+		}
+		if !feedbackAdoptUploadInTx(ctx, tx, blobKey) {
+			return errFeedbackNotFound
 		}
 		sidecarId := post.Caller.SidecarId
 		seq = feedbackAppend(ctx, tx, head, &feedbackEventRow{
@@ -978,10 +1013,8 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, post *feedbackAtta
 		))
 		answer = &FeedbackAnswer{Id: feedbackEntryText(post.EntryId), Status: head.Status, Seq: seq, FixedIn: head.FixedIn, Final: head.FinalTime != nil}
 		target = feedbackTargetOf(head, seq)
+		return nil
 	})
-	if returnErr == nil && missing {
-		returnErr = errFeedbackNotFound
-	}
 	return
 }
 
@@ -1033,6 +1066,7 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 			return
 		}
 		blobKeys = feedbackRemoveBodies(ctx, tx, entryId, feedbackRemovedBySender, true, now)
+		feedbackQueueRemovalInTx(ctx, tx, blobKeys, now)
 		sidecarId := caller.SidecarId
 		seq := feedbackAppend(ctx, tx, head, &feedbackEventRow{
 			Type:            FeedbackEventDeleted,
@@ -1052,7 +1086,7 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 	return
 }
 
-// Clears an item's bodies, its follow-ups' and, with files, its attachments' rows, answering their blob keys.
+// Clear the item's messages and support replies. When requested, revoke access to its attachments and return their keys.
 func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by string, files bool, now time.Time) []string {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -1067,7 +1101,7 @@ func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE feedback_event SET body = NULL WHERE entry_id = $1 AND body IS NOT NULL`,
+		`UPDATE feedback_event SET body = NULL, note = NULL WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL)`,
 		entryId,
 	))
 	blobKeys := []string{}
@@ -1217,12 +1251,10 @@ type feedbackCount struct {
 
 // Messages, new items and follow-ups, after since, so one sent exactly a window ago has left it: a person's in the member's thread, an agent's by name in the
 // network, or every agent's in the network.
-func (self *FeedbackStore) CountMessages(ctx context.Context, networkId server.Id, memberId *server.Id, person bool, agent string, since time.Time) (count *feedbackCount, returnErr error) {
-	returnErr = feedbackDb(ctx, func(conn server.PgConn) {
-		count = &feedbackCount{}
-		result, err := conn.Query(
-			ctx,
-			`
+func feedbackCountMessagesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId *server.Id, person bool, agent string, since time.Time) *feedbackCount {
+	count := &feedbackCount{}
+	server.Raise(tx.QueryRow(ctx,
+		`
 				SELECT count(*), min(feedback_event.create_time)
 				FROM feedback_event
 				INNER JOIN feedback_entry ON feedback_entry.entry_id = feedback_event.entry_id
@@ -1236,33 +1268,25 @@ func (self *FeedbackStore) CountMessages(ctx context.Context, networkId server.I
 						(NOT $6 AND feedback_event.by_role = $9 AND ($10 = '' OR feedback_event.agent = $10))
 					)
 			`,
-			networkId,
-			FeedbackEventSubmitted,
-			FeedbackEventFollowup,
-			string(sidecar.SupportTierAuto),
-			since.UTC(),
-			person,
-			feedbackByPerson,
-			memberId,
-			feedbackByAgent,
-			agent,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&count.Count, &count.Oldest))
-			}
-		})
-	})
-	return
+		networkId,
+		FeedbackEventSubmitted,
+		FeedbackEventFollowup,
+		string(sidecar.SupportTierAuto),
+		since.UTC(),
+		person,
+		feedbackByPerson,
+		memberId,
+		feedbackByAgent,
+		agent,
+	).Scan(&count.Count, &count.Oldest))
+	return count
 }
 
 // New enumerated reports' fingerprints after since: an agent's by name, or the network's with agent "".
-func (self *FeedbackStore) CountFingerprints(ctx context.Context, networkId server.Id, agent string, since time.Time) (count *feedbackCount, returnErr error) {
-	returnErr = feedbackDb(ctx, func(conn server.PgConn) {
-		count = &feedbackCount{}
-		result, err := conn.Query(
-			ctx,
-			`
+func feedbackCountFingerprintsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, agent string, since time.Time) *feedbackCount {
+	count := &feedbackCount{}
+	server.Raise(tx.QueryRow(ctx,
+		`
 				SELECT count(DISTINCT fingerprint), min(create_time)
 				FROM feedback_entry
 				WHERE
@@ -1271,35 +1295,12 @@ func (self *FeedbackStore) CountFingerprints(ctx context.Context, networkId serv
 					$3 < create_time AND
 					($4 = '' OR agent = $4)
 			`,
-			networkId,
-			string(sidecar.SupportTierAuto),
-			since.UTC(),
-			agent,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&count.Count, &count.Oldest))
-			}
-		})
-	})
-	return
-}
-
-// Whether the network reported fingerprint before, which coalesces and counts against no limit.
-func (self *FeedbackStore) FingerprintKnown(ctx context.Context, networkId server.Id, fingerprint string) (known bool, returnErr error) {
-	returnErr = feedbackDb(ctx, func(conn server.PgConn) {
-		known = false
-		result, err := conn.Query(
-			ctx,
-			`SELECT 1 FROM feedback_entry WHERE network_id = $1 AND fingerprint = $2 AND body_removed_time IS NULL LIMIT 1`,
-			networkId,
-			fingerprint,
-		)
-		server.WithPgResult(result, err, func() {
-			known = result.Next()
-		})
-	})
-	return
+		networkId,
+		string(sidecar.SupportTierAuto),
+		since.UTC(),
+		agent,
+	).Scan(&count.Count, &count.Oldest))
+	return count
 }
 
 // What one retention pass removed.
@@ -1320,6 +1321,7 @@ type FeedbackSweepResult struct {
 func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings, now time.Time) (sweep *FeedbackSweepResult, returnErr error) {
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		sweep = &FeedbackSweepResult{BlobKeys: []string{}}
+		pending := feedbackClaimRemovalsInTx(ctx, tx, settings, now)
 		entryIds := []int64{}
 		result, err := tx.Query(
 			ctx,
@@ -1372,6 +1374,8 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			}
 		})
 
+		feedbackQueueRemovalInTx(ctx, tx, sweep.BlobKeys, now)
+		sweep.BlobKeys = append(sweep.BlobKeys, pending...)
 		refBefore := now.Add(-settings.ClientRefRetention).UTC()
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
@@ -1404,6 +1408,15 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			refBefore,
 			settings.SweepBatchMaxCount,
 		))
+		sweep.ClientRefCount += int(tag.RowsAffected())
+		tag = server.RaisePgResult(tx.Exec(ctx, `
+			DELETE FROM feedback_coalesced_ref
+			WHERE (sender_sidecar_id, client_ref) IN (
+				SELECT sender_sidecar_id, client_ref FROM feedback_coalesced_ref
+				WHERE create_time < $1
+				LIMIT $2 FOR UPDATE SKIP LOCKED
+			)
+		`, refBefore, settings.SweepBatchMaxCount))
 		sweep.ClientRefCount += int(tag.RowsAffected())
 	})
 	return

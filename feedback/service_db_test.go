@@ -177,6 +177,7 @@ func TestFeedbackFollowupAppends(t *testing.T) {
 	})
 }
 
+// Closed reports coalesce by network and fingerprint. A repeated client reference consumes no occurrence.
 func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		world := newTestFeedbackWorld(t, nil, true)
@@ -211,6 +212,11 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 		coalesced := world.postReport(device, second.ClientRef, second)
 		if coalesced.Status != http.StatusOK || coalesced.entry(t).Id != entry || coalesced.fields(t)["coalesced"] != true {
 			t.Fatalf("a repeat answered %d: %s", coalesced.Status, coalesced.Body)
+		}
+		// A retry of that same coalesced report must not count a third occurrence.
+		retried := world.postReport(device, second.ClientRef, second)
+		if retried.Status != http.StatusOK || retried.entry(t).Id != entry || !retried.entry(t).Replayed {
+			t.Fatalf("coalesced retry answered %d", retried.Status)
 		}
 		if count := testFeedbackColumn(t, world.ctx, entry, "occurrence_count"); count != "2" {
 			t.Fatalf("the item counts %s occurrences", count)
