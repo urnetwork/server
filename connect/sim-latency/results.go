@@ -408,7 +408,9 @@ func blockBootstrapSe(
 
 // ---- artifact io ----
 
-// readResultsCsv parses a run's results CSV (header + one row per request).
+// Parses per-request rows for local run analysis. Metadata columns are
+// optional, and an unparseable depth remains zero. The scorer reads evidence
+// through readScoreCSV.
 func readResultsCsv(path string) ([]resultRow, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -451,8 +453,8 @@ func readResultsCsv(path string) ([]resultRow, error) {
 			continue
 		}
 		field := func(name string) string {
-			index := column[name]
-			if len(record) <= index {
+			index, ok := column[name]
+			if !ok || len(record) <= index {
 				return ""
 			}
 			return record[index]
@@ -462,12 +464,19 @@ func readResultsCsv(path string) ([]resultRow, error) {
 			skipped += 1
 			continue
 		}
+		depth, err := strconv.Atoi(field("depth"))
+		if err != nil {
+			depth = 0
+		}
 		status, _ := strconv.Atoi(field("status"))
 		bytes, _ := strconv.ParseInt(field("bytes"), 10, 64)
 		ttfbMs, _ := strconv.ParseFloat(field("ttfb_ms"), 64)
 		totalMs, _ := strconv.ParseFloat(field("total_ms"), 64)
 		rows = append(rows, resultRow{
 			tStartMs: tStartMs,
+			client:   field("client"),
+			path:     field("path"),
+			depth:    depth,
 			status:   status,
 			bytes:    bytes,
 			ttfbMs:   ttfbMs,

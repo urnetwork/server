@@ -66,7 +66,6 @@ func TestFindProviders2SampleExport(t *testing.T) {
 		},
 		rankMode,
 		2,
-		"zz",
 		12.5,
 		clientScores,
 		chosen,
@@ -100,7 +99,8 @@ func TestFindProviders2SampleExport(t *testing.T) {
 	connect.AssertEqual(t, len(samples), 1)
 
 	fp := samples[0]
-	connect.AssertEqual(t, fp.CallerCountryCode, "zz")
+	// a sample keeps no place of the caller
+	connect.AssertEqual(t, fp.CallerCountryCode, "")
 	connect.AssertEqual(t, fp.RankMode, rankMode)
 	connect.AssertEqual(t, int(fp.PoolCount), 4)
 	connect.AssertEqual(t, int(fp.EffectiveCount), 2)

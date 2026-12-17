@@ -40,8 +40,8 @@ func TestFindProvidersProviderOmitsReservedIntermediaryIds(t *testing.T) {
 // The resident (exchange host, service, block and internal ports) is
 // platform-internal routing state and is not part of the client list view.
 func TestNetworkClientInfoDoesNotExposeResident(t *testing.T) {
-	b, err := json.Marshal(newNetworkClientsResult(map[server.Id]*NetworkClientInfo{
-		server.NewId(): {NetworkClient: NetworkClient{ClientId: server.NewId()}},
+	b, err := json.Marshal(newNetworkClientsResult([]*NetworkClientInfo{
+		{NetworkClient: NetworkClient{ClientId: server.NewId()}},
 	}))
 	if err != nil {
 		t.Fatal(err)

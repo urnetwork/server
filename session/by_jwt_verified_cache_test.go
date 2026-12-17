@@ -9,7 +9,6 @@ package session
 
 import (
 	"context"
-	"crypto"
 	"errors"
 	"fmt"
 	"os"
@@ -379,7 +378,8 @@ func TestByJwtVerifiedCacheKeepsEntriesAcrossRotation(t *testing.T) {
 // install them.
 func byJwtTestKeysWithout(keys *byJwtKeys, kid string) *byJwtKeys {
 	dropped := &byJwtKeys{
-		kidPublicKeys:         map[string]crypto.PublicKey{},
+		kidKeys:               map[string]*byJwtKey{},
+		algorithmKeys:         map[string][]*byJwtKey{},
 		pathKeys:              map[byJwtKeyPath]*byJwtKey{},
 		pathFailedModifyTimes: map[byJwtKeyPath]time.Time{},
 	}
@@ -388,9 +388,9 @@ func byJwtTestKeysWithout(keys *byJwtKeys, kid string) *byJwtKeys {
 			continue
 		}
 		dropped.keys = append(dropped.keys, key)
-		dropped.kidPublicKeys[key.kid] = key.publicKey
+		dropped.kidKeys[key.kid] = key
 		dropped.pathKeys[byJwtKeyPath{name: key.path}] = key
-		dropped.verificationKeys = append(dropped.verificationKeys, key.publicKey)
+		dropped.algorithmKeys[key.algorithm] = append(dropped.algorithmKeys[key.algorithm], key)
 	}
 	return dropped
 }

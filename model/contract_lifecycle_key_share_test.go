@@ -117,10 +117,12 @@ func TestNetworkClientLifecycleWritesFollowExplicitRowLocks(t *testing.T) {
 	// default batch bounds since they moved into settings (QD-702, 1d689d6ea).
 	reviewed := []string{
 		"model/network_client_model.go: RemoveDisconnectedNetworkClientsWithSettings",
-		// the write of deactivateLockedNetworkClientsInTx, which only calls it
-		// since da2872676; every caller of either holds FOR UPDATE on its
-		// clients, and the writer locks their active descendants
-		"model/network_client_model.go: deactivateLockedNetworkClientsCountedInTx",
+		// the write of deactivateLockedNetworkClientsInTx and
+		// deactivateLockedNetworkClientsCountedInTx, which only call it since
+		// 832b313f5 (the latter with no prewalk); every caller of any of the
+		// three holds FOR UPDATE on its clients, and the writer locks their
+		// active descendants before the write
+		"model/network_client_model.go: deactivatePrewalkedNetworkClientsCountedInTx",
 	}
 	if !slices.Equal(writers, reviewed) {
 		t.Fatalf("network_client lifecycle writers = %v, want exactly the reviewed writers %v", writers, reviewed)

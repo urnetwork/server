@@ -4,7 +4,6 @@ package controller
 
 import (
 	"context"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"testing"
@@ -34,12 +33,12 @@ func Testing_UseComputePlayFixture(t testing.TB, publisherUrl string, tokenInfoU
 	parseLoopback(publisherUrl)
 	tokenInfo := parseLoopback(tokenInfoUrl)
 	previousBaseUrl, previousPackageName := playPublisherApiBaseUrl, playPackageNameFunc
-	previousAuth, previousClaims := playAuthHeaderFunc, playIdTokenClaims
+	previousAuth, previousClaims := playAuthorizationFunc, playIdTokenClaims
 	previousStore := computePlayStoreProcess
 	playPublisherApiBaseUrl = publisherUrl
 	playPackageNameFunc = func() string { return packageName }
-	playAuthHeaderFunc = func(_ context.Context, header http.Header) {
-		header.Set("Authorization", "Bearer "+token)
+	playAuthorizationFunc = func(_ context.Context) (string, error) {
+		return "Bearer " + token, nil
 	}
 	playIdTokenClaims = func(ctx context.Context, idToken string) (map[string]any, error) {
 		target := *tokenInfo
@@ -53,7 +52,7 @@ func Testing_UseComputePlayFixture(t testing.TB, publisherUrl string, tokenInfoU
 	return func() {
 		computePlayStoreProcess = previousStore
 		playIdTokenClaims = previousClaims
-		playAuthHeaderFunc = previousAuth
+		playAuthorizationFunc = previousAuth
 		playPackageNameFunc = previousPackageName
 		playPublisherApiBaseUrl = previousBaseUrl
 	}

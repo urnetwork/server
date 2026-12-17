@@ -94,6 +94,10 @@ type ContractRetentionCursor struct {
 	// build carries analyzed_week instead, which is ignored: the parents are
 	// analyzed once more.
 	AnalyzedDay string `json:"analyzed_day,omitempty"`
+	// the expired days whose drop failed, by their transfer_contract leaf, each
+	// with its back-off (db_contract_day_retirement.go). A build from before
+	// 2026-12-14 ignores it, and a chain scheduled fresh starts without it.
+	DropRetries map[string]ContractDayDropRetry `json:"drop_retries,omitempty"`
 }
 
 type ContractPartitionReport struct {
@@ -160,7 +164,10 @@ func maintainContractPartitions(ctx context.Context, now time.Time, cursor Contr
 		cleared, locked, errs := contractPartitionFamily.ClearEmptyLeafStatistics(ctx, now)
 		logPartitionClearedLeafStatistics(contractPartitionFamily.Name, cleared, locked, errs)
 		report.OpenLeafAnalyzeAt = contractPartitionFamily.NextOpenLeafAnalyzeTime(now)
-		retireExpiredContractDays(ctx, now, settings, deadline, report)
+		next.DropRetries = retireExpiredContractDays(ctx, now, settings, deadline, report, cursor.DropRetries)
+		if len(next.DropRetries) == 0 {
+			next.DropRetries = nil
+		}
 	} else if cutoverDay, prepared := preparedContractCutoverDay(ctx); prepared && !cutoverDay.IsZero() && !now.Before(cutoverDay.Add(-contractCutoverAbandonMargin)) {
 		report.AbandonedCutover = abandonStaleContractCutover(ctx, cutoverDay, deadline, DefaultContractPartitionCutoverSettings(), contractPartitionGlogf)
 	}

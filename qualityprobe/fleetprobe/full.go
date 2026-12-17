@@ -109,6 +109,10 @@ type FullOptions struct {
 	// session when no contract carried one, as the platform's own store
 	// answers it. Nil leaves a contract-carried key the only source.
 	NewPeerClientPublicKeyFetcher func(peerId connect.Id) func(context.Context) ([]byte, error)
+	// Passed through to egresshealth.Options.LocalStall: whether the probing
+	// process stalled across a URL attempt, which then is not measured. Nil
+	// judges no stall.
+	LocalStall func(from time.Time, to time.Time) bool
 }
 
 // Returns PostQuantum, or the default settings when unset.
@@ -306,6 +310,7 @@ func NewFullProber(options FullOptions) *prober.Prober {
 func fullHealthOptions(options FullOptions, state *probeState, place egresshealth.Place) (egresshealth.Options, error) {
 	opts := EgressHealthOptions(options.ProbeTimeout, options.AllDestinations)
 	opts.UrlProbe = options.UrlProbe
+	opts.LocalStall = options.LocalStall
 	opts.LoadAttempts = options.LoadAttempts
 	opts.LoadRetryMeanInterval = options.LoadRetryMeanInterval
 	opts.TunnelRecreateAttempts = options.TunnelRecreateAttempts

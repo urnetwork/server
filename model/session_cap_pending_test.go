@@ -334,7 +334,7 @@ func TestIntentStateKeepsANoEgressClientExempt(t *testing.T) {
 			testingSetProviderIntentState(t, ctx, network.networkId, clientId, &ProviderIntentState{
 				Status:      ProviderIntentStatusNormal,
 				AttemptTime: now,
-				CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+				CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 			}, presence, now)
 		}
 		if _, plainExempt := sessionCapScores(t, ctx, network.networkId, *plainClaims.SessionId); plainExempt != 0 {

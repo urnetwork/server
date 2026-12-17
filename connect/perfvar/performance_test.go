@@ -878,11 +878,15 @@ func subtractDirectionalLinkSnapshot(
 	delta.ProfileUpdateCount -= start.ProfileUpdateCount
 	delta.MaximumQueuedPackets = 0
 	delta.MaximumQueuedBytes = 0
+	delta.MaximumBufferedPackets = 0
+	delta.MaximumBufferedBytes = 0
 	delta.MaximumSubmittedPacketBytes = 0
 	if start.measurementMaximumEpoch != nil &&
 		start.measurementMaximumEpoch == end.measurementMaximumEpoch {
 		delta.MaximumQueuedPackets = end.measurementMaximumPackets
 		delta.MaximumQueuedBytes = end.measurementMaximumBytes
+		delta.MaximumBufferedPackets = end.measurementMaximumBufferedPackets
+		delta.MaximumBufferedBytes = end.measurementMaximumBufferedBytes
 		delta.MaximumSubmittedPacketBytes = end.measurementMaximumPacketBytes
 	}
 	if 0 < duration {
@@ -2305,6 +2309,8 @@ func perfvarCarrierBaselinePassStable(
 		snapshot.measurementMaximumEpoch = nil
 		snapshot.measurementMaximumPackets = 0
 		snapshot.measurementMaximumBytes = 0
+		snapshot.measurementMaximumBufferedPackets = 0
+		snapshot.measurementMaximumBufferedBytes = 0
 		snapshot.measurementMaximumPacketBytes = 0
 		return snapshot
 	}
@@ -2384,13 +2390,19 @@ func TestPerfvarCarrierBaselinePassStableCoversEveryRouteCarrier(t *testing.T) {
 	deviceReceiveClient := new(clientconnect.Client)
 	providerReceiveClient := new(clientconnect.Client)
 	streamReceiveClient := new(clientconnect.Client)
+	// The pre-reset view still carries the previous interval's maxima.
 	link := directionalLinkSnapshot{
-		AdmittedPacketCount:         1,
-		WireByteCount:               100,
-		measurementMaximumEpoch:     linkEpoch,
-		submittedPacketCount:        1,
-		activeSubmissionCount:       0,
-		MaximumSubmittedPacketBytes: 100,
+		AdmittedPacketCount:               1,
+		WireByteCount:                     100,
+		measurementMaximumEpoch:           linkEpoch,
+		measurementMaximumPackets:         1,
+		measurementMaximumBytes:           100,
+		measurementMaximumBufferedPackets: 1,
+		measurementMaximumBufferedBytes:   100,
+		measurementMaximumPacketBytes:     100,
+		submittedPacketCount:              1,
+		activeSubmissionCount:             0,
+		MaximumSubmittedPacketBytes:       100,
 	}
 	credits := p2pReceiveCreditSnapshot{
 		AdmittedPacketCount:     1,
@@ -2489,12 +2501,20 @@ func TestPerfvarCarrierBaselinePassStableCoversEveryRouteCarrier(t *testing.T) {
 	after := clone(before)
 	replacementLinkEpoch := &directionalLinkMaximumEpoch{}
 	replacementCreditEpoch := &p2pReceiveCreditMaximumEpoch{}
-	replaceEpochs := func(link *directionalLinkSnapshot, credits *p2pReceiveCreditSnapshot) {
+	replaceLinkEpoch := func(link *directionalLinkSnapshot) {
 		link.measurementMaximumEpoch = replacementLinkEpoch
+		link.measurementMaximumPackets = 0
+		link.measurementMaximumBytes = 0
+		link.measurementMaximumBufferedPackets = 0
+		link.measurementMaximumBufferedBytes = 0
+		link.measurementMaximumPacketBytes = 0
+	}
+	replaceEpochs := func(link *directionalLinkSnapshot, credits *p2pReceiveCreditSnapshot) {
+		replaceLinkEpoch(link)
 		credits.measurementMaximumEpoch = replacementCreditEpoch
 	}
 	access := after.links["access"]
-	access.measurementMaximumEpoch = replacementLinkEpoch
+	replaceLinkEpoch(&access)
 	after.links["access"] = access
 	replaceEpochs(&after.p2pNetwork.Forward, &after.p2pNetwork.ForwardReceiveCredits)
 	replaceEpochs(&after.p2pNetwork.Reverse, &after.p2pNetwork.ReverseReceiveCredits)

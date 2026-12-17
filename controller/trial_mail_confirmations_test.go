@@ -184,15 +184,16 @@ func TestTrialPaymentFailedTemplateVariants(t *testing.T) {
 	}
 }
 
-// The crypto line goes only where the mail policy lets an offer go: not to a
-// sanctioned or an unknown country.
+// The crypto line goes only where the mail policy lets an offer go under the
+// outcomes the network kept: not to a sanctioned country's, nor where none
+// are known.
 func TestTrialMailCryptoAllowed(t *testing.T) {
 	defer model.Testing_SetOnboardingConfig(&model.OnboardingConfig{})()
-	if !trialMailCryptoAllowed("US") {
+	if outcomes, _ := model.MailOutcomesForCountry("US"); !trialMailCryptoAllowed(outcomes) {
 		t.Fatal("the US may get the crypto line")
 	}
 	for _, country := range []string{"IR", "KP", ""} {
-		if trialMailCryptoAllowed(country) {
+		if outcomes, _ := model.MailOutcomesForCountry(country); trialMailCryptoAllowed(outcomes) {
 			t.Fatalf("%q may not get the crypto line", country)
 		}
 	}

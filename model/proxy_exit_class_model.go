@@ -25,6 +25,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -128,11 +129,9 @@ func Testing_SetResidentialExitSettings(settings *ResidentialExitSettings) func(
 	}
 }
 
-// SetProviderEgressKeyAndClass stores the keyed egress of a probe the location
-// ingest just placed, and the class its address was given, in one write: the
-// class always describes the key beside it. The address is hashed here and
-// dropped. A probe that sees the same key again counts it stable; a new key
-// restarts the count. Older probes never overwrite newer ones.
+// SetProviderEgressKeyAndClass stores the keyed egress of a probe and the
+// class its address was given, with no carrier facts
+// (SetProviderEgressKeyClassAndCarrier).
 func SetProviderEgressKeyAndClass(
 	ctx context.Context,
 	clientId server.Id,
@@ -141,7 +140,44 @@ func SetProviderEgressKeyAndClass(
 	classDatabaseBuildEpoch int64,
 	observedAt time.Time,
 ) {
-	key := UniqueExitEgressKey(exitIp)
+	SetProviderEgressKeyClassAndCarrier(ctx, clientId, exitIp, egressClass, classDatabaseBuildEpoch, nil, observedAt)
+}
+
+// SetProviderEgressKeyClassAndCarrier stores the keyed egress of a probe the
+// location ingest just placed, the class its address was given, and its
+// carrier facts (provider_carrier_model.go), in one write: the class and the
+// carrier always describe the key beside them, and a key stored without
+// carrier facts (nil) clears the previous key's. The address is hashed here
+// and dropped. A probe that sees the same key again counts it stable; a new
+// key restarts the count. Older probes never overwrite newer ones.
+//
+// During a key cutover (provider sweep Q5) the address is also keyed
+// under the second secret, kept as egress_key_alt, so the allocator and the
+// sweeper know a stored key of either secret as this address; and a key the
+// last probe stored under either secret is the same address, so the count
+// goes on.
+func SetProviderEgressKeyClassAndCarrier(
+	ctx context.Context,
+	clientId server.Id,
+	exitIp netip.Addr,
+	egressClass string,
+	classDatabaseBuildEpoch int64,
+	carrier *ProviderEgressCarrier,
+	observedAt time.Time,
+) {
+	keys := UniqueExitEgressKeys(exitIp)
+	key := keys[0]
+	var altKey []byte
+	if 1 < len(keys) {
+		altKey = keys[1]
+	}
+	if carrier == nil {
+		carrier = &ProviderEgressCarrier{}
+	}
+	asnOrg := strings.ToValidUTF8(strings.TrimSpace(carrier.AsnOrg), "")
+	if runes := []rune(asnOrg); providerEgressAsnOrgMaxLength < len(runes) {
+		asnOrg = string(runes[:providerEgressAsnOrgMaxLength])
+	}
 	server.Db(ctx, func(conn server.PgConn) {
 		server.RaisePgResult(conn.Exec(
 			ctx,
@@ -149,14 +185,18 @@ func SetProviderEgressKeyAndClass(
 				UPDATE provider_egress_location
 				SET
 					egress_key_stable_count = CASE
-						WHEN egress_key = $2 THEN egress_key_stable_count + 1
+						WHEN egress_key = ANY($9) OR egress_key_alt = ANY($9) THEN egress_key_stable_count + 1
 						ELSE 1
 					END,
 					egress_key = $2,
+					egress_key_alt = $10,
 					egress_key_observed_at = $3,
 					egress_class = $4,
 					egress_class_epoch = $5,
-					egress_class_observed_at = $3
+					egress_class_observed_at = $3,
+					egress_asn = $6,
+					egress_asn_org = $7,
+					egress_mobile = $8
 				WHERE
 					client_id = $1 AND
 					(egress_key_observed_at IS NULL OR egress_key_observed_at < $3)
@@ -166,6 +206,11 @@ func SetProviderEgressKeyAndClass(
 			observedAt.UTC(),
 			egressClass,
 			classDatabaseBuildEpoch,
+			int64(carrier.Asn),
+			asnOrg,
+			carrier.Mobile,
+			keys,
+			altKey,
 		))
 	})
 }
@@ -307,15 +352,17 @@ func findProvidersExitClassSupply(clientSession *session.ClientSession, specs []
 		usLocationId = &locationId
 	}
 	// one provider, drawn as the proxy's device draws: a hosted device
-	// discovers without an address, so best available is the US
+	// discovers without an address, so best available is the US, with the
+	// Quality pool only for a network on UR Pro or an Embed plan, and from
+	// modern providers only (FindProviders2ForLookup)
 	result, err := FindProviders2(
-		&FindProviders2Args{
+		FindProviders2ForLookup(&FindProviders2Args{
 			Specs:      uniqueExitDrawSpecs(specs, usLocationId),
 			Count:      1,
 			ForceCount: true,
 			RankMode:   RankModeQuality,
 			ExitClass:  exitClass,
-		},
+		}, clientSession, FindProviders2LookupHosted),
 		clientSession,
 	)
 	if err != nil {

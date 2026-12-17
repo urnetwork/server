@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/http"
@@ -44,7 +45,14 @@ func TestIpFamilyIntentParsing(t *testing.T) {
 // An h1 connection records the family it arrived on and the intent it
 // declared, on both loopback families (connect/IPV6.md A3). The proof rule
 // itself is judged at aggregation time; see the model tests.
+// A connection records its proven version and the family its client declared
+// with its address facts, which it keeps only while its client provides
+// (02a12749d). So the clients here provide as a providing app does: each
+// registers its provide keys and declares provide intent on its connection.
+// They connect from loopback, placed as the address tests place theirs. A
+// client that does not provide keeps neither.
 func TestConnectRecordsIpFamilyIntent(t *testing.T) {
+	addressAnnounceTestPlaces(t, map[string]server.IpInfo{"127.0.0.1": addressTestUs, "::1": addressTestUs})
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -115,11 +123,16 @@ func TestConnectRecordsIpFamilyIntent(t *testing.T) {
 			return
 		}
 
-		connectAndRead := func(address string, intentHeader string) (ipVersion int, ipFamilyIntent int) {
+		connectAndRead := func(address string, intentHeader string, provides bool) (ipVersion int, ipFamilyIntent int) {
 			t.Helper()
 			clientId := server.NewId()
 			deviceId := server.NewId()
 			model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "d", "d")
+			if provides {
+				model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{
+					model.ProvideModePublic: bytes.Repeat([]byte{1}, 32),
+				})
+			}
 			byJwt := session.NewByJwt(networkId, userId, networkName, false, false).Client(deviceId, clientId)
 
 			header := http.Header{}
@@ -127,6 +140,9 @@ func TestConnectRecordsIpFamilyIntent(t *testing.T) {
 			header.Set("X-UR-AppVersion", "0.0.0")
 			header.Set("X-UR-InstanceId", server.NewId().String())
 			header.Set("X-UR-TransportVersion", "2")
+			if provides {
+				header.Set(connect.HeaderProvideIntent, connect.ProvideIntentDeclared)
+			}
 			if intentHeader != "" {
 				header.Set(connect.HeaderIpFamily, intentHeader)
 			}
@@ -153,27 +169,36 @@ func TestConnectRecordsIpFamilyIntent(t *testing.T) {
 			}
 		}
 
-		ipVersion, ipFamilyIntent := connectAndRead(v6Address, "6")
+		ipVersion, ipFamilyIntent := connectAndRead(v6Address, "6", true)
 		connect.AssertEqual(t, ipVersion, 6)
 		connect.AssertEqual(t, ipFamilyIntent, 6)
 
-		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "4")
+		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "4", true)
 		connect.AssertEqual(t, ipVersion, 4)
 		connect.AssertEqual(t, ipFamilyIntent, 4)
 
 		// a mismatch is stored as declared; the aggregation judges it
-		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "6")
+		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "6", true)
 		connect.AssertEqual(t, ipVersion, 4)
 		connect.AssertEqual(t, ipFamilyIntent, 6)
 
 		// no header is legacy
-		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "")
+		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "", true)
 		connect.AssertEqual(t, ipVersion, 4)
 		connect.AssertEqual(t, ipFamilyIntent, 0)
 
 		// an unparseable header is legacy too
-		ipVersion, ipFamilyIntent = connectAndRead(v6Address, "both")
+		ipVersion, ipFamilyIntent = connectAndRead(v6Address, "both", true)
 		connect.AssertEqual(t, ipVersion, 6)
+		connect.AssertEqual(t, ipFamilyIntent, 0)
+
+		// a client that does not provide keeps no address facts: neither its
+		// proven version nor the family it declared (02a12749d)
+		ipVersion, ipFamilyIntent = connectAndRead(v6Address, "6", false)
+		connect.AssertEqual(t, ipVersion, 0)
+		connect.AssertEqual(t, ipFamilyIntent, 0)
+		ipVersion, ipFamilyIntent = connectAndRead(v4Address, "4", false)
+		connect.AssertEqual(t, ipVersion, 0)
 		connect.AssertEqual(t, ipFamilyIntent, 0)
 	})
 }

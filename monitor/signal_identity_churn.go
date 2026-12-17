@@ -189,7 +189,11 @@ WITH bounds AS (
   SELECT
     n.active,
     n.deactivate_time - n.create_time AS life,
-    NOT EXISTS (SELECT 1 FROM network_client_connection cc WHERE cc.client_id = n.client_id) AS never_connected
+    -- a connection's row is deleted as it closes: the client's row keeps
+    -- whether it ever connected, and a closed row a release before that left
+    -- counts too
+    n.has_connected IS NOT TRUE AND
+      NOT EXISTS (SELECT 1 FROM network_client_connection cc WHERE cc.client_id = n.client_id) AS never_connected
   FROM network_client n, bounds
   WHERE n.client_id >= bounds.lo AND n.client_id < bounds.hi
     AND n.source_client_id IS NOT NULL

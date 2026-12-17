@@ -63,6 +63,7 @@ func TestOnlineUrlSuccessRuleLeavesEveryBucketAndCount(t *testing.T) {
 		warming := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
 		egressTestHealth(ctx, warming.clientId, server.NowUtc(), 1, 1)
 		unprobed := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+		egressTestChecked(ctx, healthy, healthy2, warming, unprobed)
 		egressTestPasses(ctx, t)
 
 		kept := []*egressTestProvider{healthy, healthy2, warming, unprobed}

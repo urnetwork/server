@@ -6,10 +6,13 @@ package nginx
 // zone and the class of the name, the earliest expiry of the certificates it
 // serves, a counter of the
 // QUIC ClientHellos its QUIC TLS config reads, by interface, port kind, the
-// class of the name and whether h3 was offered, gauges of how its connect connections
+// class of the name and whether h3 was offered, its ECH keys, their age, the
+// expiry of their public names' certificates and its ECH handshakes by
+// result (ech.go), gauges of how its connect connections
 // concentrate on source addresses (concentration.go), by family and bound,
-// and an optional access log at V(1), sampled, that honors no_access_log and
-// no_success_access_log.
+// a counter of the requests over TLS by service, counted path and negotiated
+// version (route_http_tls_metrics.go), and an optional access log at V(1),
+// sampled, that honors no_access_log and no_success_access_log.
 //
 // The service and block labels are upstream_service and upstream_block: the
 // process's stats push adds its own service and block to every series, and
@@ -56,10 +59,23 @@ type frontMetrics struct {
 	certificateExpiry *prometheus.GaugeVec
 	// every ClientHello the QUIC TLS config reads (newTlsConfigs)
 	quicClientHellos *prometheus.CounterVec
+	// the ECH keys the front loaded, by whether each is advertised, the
+	// newest key's created time and the earliest NotAfter of the public
+	// names' certificates (ech.go), set when NewFront builds it. The time
+	// gauges have no value without keys or certificates
+	echKeys              *prometheus.GaugeVec
+	echNewestKeyTime     *prometheus.GaugeVec
+	echCertificateExpiry *prometheus.GaugeVec
+	// completed handshakes by transport and what they did with ECH
+	// (Front.ObserveEchHandshake)
+	echHandshakes *prometheus.CounterVec
 	// the source addresses holding connect connections, and the connections
 	// they hold, by family and bound (frontConcentration)
 	connectAddresses          *prometheus.GaugeVec
 	connectAddressConnections *prometheus.GaugeVec
+	// the requests over TLS, by service, counted path and the negotiated
+	// version (frontTlsRequestMetricsTable)
+	tlsRequests *prometheus.CounterVec
 }
 
 // Builds and registers one independent set of the front's metric families.
@@ -84,7 +100,7 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 			Namespace: "urnetwork",
 			Subsystem: "front",
 			Name:      "limit_refusals_total",
-			Help:      "Requests and QUIC connections the lb_alt front refused under its D8 limits, by limit (request, route, concurrency, quic, state; identity, identity_concurrency, ceiling and ceiling_concurrency for the identity limit; interface for a QUIC connection on an interface the route table doesn't list, class for one of a class the front doesn't serve on QUIC), zone: the request zone the request was charged to, whichever limit refused it, nginx's route_<service>_<path> for a route zone from the route file, identity for a request charged to its verified identity, or default for the interface's shared zone, which a refused QUIC connection is counted in too, - for interface and class; and name_class, the class of the name the request or connection named (connect, api, lb, forwarded, redirect, unknown): a QUIC connection's is api or connect, each class with a cap of its own; and rate_class, validator for a request charged to the SN25 validator rate class, else default",
+			Help:      "Requests and QUIC connections the lb_alt front refused under its D8 limits, by limit (request, route, concurrency, quic, state; identity, identity_concurrency, ceiling and ceiling_concurrency for the identity limit; interface for a QUIC connection on an interface the route table doesn't list, class for one of a class the front doesn't serve on QUIC), zone: the request zone the request was charged to, whichever limit refused it, nginx's route_<service>_<path> for a route zone from the route file, route_<service>_key for the api's key lookups (the front's own zone, where the identity limit is on), identity for a request charged to its verified identity, or default for the interface's shared zone, which a refused QUIC connection is counted in too, - for interface and class; and name_class, the class of the name the request or connection named (connect, api, lb, forwarded, redirect, unknown): a QUIC connection's is api or connect, each class with a cap of its own; and rate_class, validator for a request charged to the SN25 validator rate class, else default",
 		}, []string{"limit", "zone", "name_class", "rate_class"}),
 		validatorClassRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "urnetwork",
@@ -104,6 +120,30 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 			Name:      "quic_client_hellos_total",
 			Help:      "QUIC ClientHellos the lb_alt front read, by interface (the route table interface whose address the ClientHello arrived at; other for none), port kind (quic, whodis, other), the class of the server name (connect, api, lb, forwarded, redirect for a served name; alt for alt, alt-v4 or alt-v6 on any domain, unknown for another name and none for a missing or invalid one, which the front doesn't serve on QUIC, so their handshakes fail) and whether the client offered h3 (true, false). Neither the name nor an address is ever a label",
 		}, []string{"interface", "port", "name_class", "h3_offered"}),
+		echKeys: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_keys",
+			Help:      "The ECH keys the lb_alt front loaded from the vault's ech/ech.yml, by retry: true for the keys it advertises (the retry configs of a rejection and the config list header of the api names), false for the keys it only accepts, as during a rotation's overlap. 0 for both without the file (connect/ECH.md)",
+		}, []string{"retry"}),
+		echNewestKeyTime: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_newest_key_timestamp_seconds",
+			Help:      "The created time of the newest ECH key the lb_alt front loaded, as a Unix time; the age the rotation is judged by. Absent without keys (connect/ECH.md)",
+		}, nil),
+		echCertificateExpiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_certificate_expiry_timestamp_seconds",
+			Help:      "The earliest NotAfter of the ECH public names' certificates the lb_alt front serves, as a Unix time: a client checks a rejection against them, so a lapsed one fails the ECH dials of every client holding a config. Absent without ech/ech.yml (connect/ECH.md)",
+		}, nil),
+		echHandshakes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "ech_handshakes_total",
+			Help:      "Completed handshakes on the public lb_alt sockets that used ECH, by transport (tcp, quic) and result: accepted, the front opened the client's config and served the name inside; rejected, the client offered a config the front could not open and completed the handshake under a public name to read the retry configs. Handshakes without ECH, a browser's GREASE included, are not counted (connect/ECH.md)",
+		}, []string{"transport", "result"}),
 		connectAddresses: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Namespace: "urnetwork",
 			Subsystem: "front",
@@ -116,6 +156,12 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 			Name:      "connect_address_connections",
 			Help:      "Active connect connections through the lb_alt front held by the source addresses urnetwork_front_connect_addresses counts, by family (ipv4, ipv6) and over (0, 10, 100, 1000): over 0 is every connection, so over N divided by over 0 is the share of a block's connections that its addresses with more than N hold (LBALTOPT2 R16)",
 		}, []string{"family", "over"}),
+		tlsRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "urnetwork",
+			Subsystem: "front",
+			Name:      "tls_requests_total",
+			Help:      "Requests the lb_alt front answered over TLS, on TCP 443 and h3, by the service they are for (- for the lb's own routes and unknown names), the path when it is one of the front's counted paths (TlsSettings.VersionCountPaths; other for any other path, - for a request refused before its path was read) and the TLS version its connection negotiated (tls1.2, tls1.3, other). It shows which services, and which partners' notification paths, still negotiate TLS 1.2. Plain http on TCP 80 is not counted",
+		}, []string{"upstream_service", "path", "version"}),
 	}
 	registerer.MustRegister(
 		metrics.requests,
@@ -124,10 +170,33 @@ func newFrontMetrics(registerer prometheus.Registerer) *frontMetrics {
 		metrics.validatorClassRequests,
 		metrics.certificateExpiry,
 		metrics.quicClientHellos,
+		metrics.echKeys,
+		metrics.echNewestKeyTime,
+		metrics.echCertificateExpiry,
+		metrics.echHandshakes,
 		metrics.connectAddresses,
 		metrics.connectAddressConnections,
+		metrics.tlsRequests,
 	)
 	return metrics
+}
+
+// Sets the ECH gauges from the front's key set, nil for none.
+func (self *frontMetrics) setEch(keySet *EchKeySet) {
+	if keySet == nil {
+		self.echKeys.WithLabelValues("true").Set(0)
+		self.echKeys.WithLabelValues("false").Set(0)
+		return
+	}
+	keyCount, retryKeyCount := keySet.KeyCounts()
+	self.echKeys.WithLabelValues("true").Set(float64(retryKeyCount))
+	self.echKeys.WithLabelValues("false").Set(float64(keyCount - retryKeyCount))
+	if newestKeyTime := keySet.NewestKeyTime(); !newestKeyTime.IsZero() {
+		self.echNewestKeyTime.WithLabelValues().Set(float64(newestKeyTime.Unix()))
+	}
+	if certificateExpiry := keySet.EarliestCertificateExpiry(); !certificateExpiry.IsZero() {
+		self.echCertificateExpiry.WithLabelValues().Set(float64(certificateExpiry.Unix()))
+	}
 }
 
 // The process's front metrics, registered once, as the router's are.
@@ -294,6 +363,14 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 	if !response.headerTime.IsZero() {
 		series.responseHeaderSeconds.Observe(response.headerTime.Sub(exchange.startTime).Seconds())
 	}
+	// TCP 443 and h3 set the connection's state; TCP 80 has none
+	if tlsState := exchange.r.TLS; tlsState != nil {
+		path := ""
+		if exchange.request != nil {
+			path = exchange.request.uri.path
+		}
+		self.tlsRequestMetrics.count(requestMetrics.service, path, exchange.request != nil, tlsState.Version)
+	}
 
 	if !self.accessLog.enabled() {
 		return
@@ -327,17 +404,30 @@ func (self *Front) observe(exchange *routeHttpExchange) {
 		return
 	}
 	seconds := self.now().Sub(exchange.startTime).Seconds()
+	// The line names the served name the host matched, as the route table
+	// writes it (the name, or the wildcard that covers it), and "-" for a host
+	// that matched none: the host itself is the client's, as the SNI is, on a
+	// refused request and under a wildcard. No User-Agent either: it describes
+	// the client's device and software. Service output holds no client details
+	// (owner 2026-12-01: no logs, full stop).
+	loggedHost := "-"
+	if request != nil {
+		if request.hostMatched {
+			loggedHost = request.hostMatch.name
+		}
+	} else if match, ok := self.names.match(host); ok {
+		loggedHost = match.name
+	}
 	self.accessLog.write(fmt.Sprintf(
-		"access %s %q %q %d %d %.3f %s %s %q",
+		"access %s %q %q %d %d %.3f %s %s",
 		exchange.frontInterface.limits.name,
-		self.redact(host),
+		self.redact(loggedHost),
 		self.redact(exchange.r.Method+" "+path+" "+exchange.r.Proto),
 		response.statusCode,
 		response.bodyBytes,
 		seconds,
 		service,
 		block,
-		self.redact(exchange.r.Header.Get("User-Agent")),
 	))
 }
 

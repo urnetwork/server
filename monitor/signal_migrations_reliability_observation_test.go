@@ -22,10 +22,10 @@ func TestMigrationReliabilityObservationCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix, _, ok := strings.Cut(query, "SELECT version.value,")
-	if !ok || !strings.Contains(query, migrationReliabilityObservationArtifactQuery) {
+	if !ok || !strings.Contains(query, migrationReliabilityObservationArtifactQuery()) {
 		t.Fatal("missing observation contract from the actual migration query")
 	}
-	query = prefix + "SELECT " + migrationReliabilityObservationArtifactQuery
+	query = prefix + "SELECT " + migrationReliabilityObservationArtifactQuery()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		server.Tx(ctx, func(tx server.PgTx) {

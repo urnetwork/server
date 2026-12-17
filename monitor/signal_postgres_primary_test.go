@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §30.3 on fixture answers: the primary refusing on its host, or answering in recovery, pages
+// SIGNALS.md §31.3 on fixture answers: the primary refusing on its host, or answering in recovery, pages
 // §19.8's rota, joining FS-50's page classes; an answer from the primary out of recovery is healthy; a host
 // the monitor cannot reach, or another host answering, is a visibility error and never healthy.
 

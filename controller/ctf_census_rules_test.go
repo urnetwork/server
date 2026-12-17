@@ -456,7 +456,7 @@ func TestEncodeCtfCensusRoundTrip(t *testing.T) {
 	f.extender(ids[0], "is", "x0", "e0")
 	f.present(model.CtfRoleExtender, ids[0], "is", 0, 672)
 	decision := decideCtfCensus(f.facts)
-	encoded, err := encodeCtfCensus(1, 8, &f.facts.Excused, decision)
+	encoded, err := encodeCtfCensus(1, 8, &f.facts.Excused, decision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +534,7 @@ func TestEncodeCtfCensusEmpty(t *testing.T) {
 	if len(decision.Members) != 0 || len(decision.Pots) != 2*ctf.NumCountries {
 		t.Fatalf("empty decision %d members %d pots", len(decision.Members), len(decision.Pots))
 	}
-	encoded, err := encodeCtfCensus(1, 8, &model.CtfSampleSet{}, decision)
+	encoded, err := encodeCtfCensus(1, 8, &model.CtfSampleSet{}, decision, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

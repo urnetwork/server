@@ -13,12 +13,12 @@ import (
 // Every intermediate prefix is coherent; v729 retires only v726's old index
 // contract, while its replacement keeps the marker and ordinal columns checked.
 func TestMigrationFp2ArtifactLifetimes(t *testing.T) {
-	if len(migrationFp2ArtifactQueries) != 9 {
+	if len(migrationFp2ArtifactQueries()) != 9 {
 		t.Fatal("the nine appended versions do not have nine query contracts")
 	}
 	for version := 721; version <= 730; version++ {
 		row := syntheticMigrationArtifactRow(version)
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if artifact.requiredVersion >= 722 && (version < artifact.requiredVersion ||
 				(artifact.removedVersion > 0 && artifact.removedVersion <= version)) {
 				row[artifact.rowColumn] = "f"
@@ -61,12 +61,12 @@ func migrationFp2TestQuery(t testing.TB) string {
 		t.Fatal(err)
 	}
 	prefix, _, ok := strings.Cut(query, "SELECT version.value,")
-	if !ok || !strings.Contains(query, strings.Join(migrationFp2ArtifactQueries, ",\n")) ||
-		!strings.Contains(query, migrationFp2DurableQueueWithoutFullDeadlineIndexQuery) {
+	if !ok || !strings.Contains(query, strings.Join(migrationFp2ArtifactQueries(), ",\n")) ||
+		!strings.Contains(query, migrationFp2DurableQueueWithoutFullDeadlineIndexQuery()) {
 		t.Fatal("the real migration signal did not emit the FP2 contracts")
 	}
-	return prefix + "SELECT ARRAY[" + strings.Join(migrationFp2ArtifactQueries, ",") + "], " +
-		migrationFp2DurableQueueWithoutFullDeadlineIndexQuery
+	return prefix + "SELECT ARRAY[" + strings.Join(migrationFp2ArtifactQueries(), ",") + "], " +
+		migrationFp2DurableQueueWithoutFullDeadlineIndexQuery()
 }
 
 // Missing objects, look-alike defaults/keys/predicates, wrong generation and

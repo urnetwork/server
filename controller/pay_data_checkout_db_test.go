@@ -68,12 +68,17 @@ func TestFindNetworkByName(t *testing.T) {
 }
 
 // stripeBuyDataTestEnv is a fake Stripe api that serves the line items of a
-// checkout session, which is the one call checkout.session.completed makes.
+// checkout session, and the session paid with its charge kept whole, which are
+// the calls checkout.session.completed makes for a data pack.
 func stripeBuyDataTestEnv(t testing.TB, lineItems map[string][]*StripeLineItem) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}/line_items", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"data": lineItems[r.PathValue("sessionId")]})
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(stripeCheckoutPaymentTestPaidSession(r.PathValue("sessionId")))
 	})
 	testServer := httptest.NewServer(mux)
 

@@ -81,6 +81,9 @@ local last = redis.call('ZREVRANGE', KEYS[2], 0, 0, 'WITHSCORES')
 return {count, ttl, last[2]}
 `
 
+// Sent by its digest (server.RedisScript); a node without it gets the text.
+var contractHoleReadRedisScript = server.NewRedisScript("contract_hole_read", contractHoleReadScript)
+
 // Unknown carries no authorization evidence. A valid expiring zero is an
 // explicit negative; lifecycle removal currently deletes zero rather than
 // publishing such a marker, so a missing key remains ambiguous during rollout.
@@ -110,7 +113,7 @@ func ReadContractHoleLease(ctx context.Context, sourceClientId, destinationClien
 	var values []any
 	err := server.RedisWithDeadline(ctx, func(client server.RedisClient) error {
 		var err error
-		values, err = client.Eval(ctx, contractHoleReadScript,
+		values, err = contractHoleReadRedisScript.Run(ctx, client,
 			contractHoleKeys(sourceClientId, destinationClientId)[:2], contractHoleMemberLimit, contractHoleMaximumTtl.Milliseconds()).Slice()
 		return err
 	})
@@ -244,6 +247,9 @@ end
 return count
 `
 
+// Sent by its digest (server.RedisScript); a node without it gets the text.
+var contractHoleEventRedisScript = server.NewRedisScript("contract_hole_event", contractHoleEventScript)
+
 // Registers while the existing transaction owns the contract. Publication's
 // fixed lifetime starts at confirmed commit and includes later post queueing.
 // An expired callback stays discarded rather than reviving an old permission.
@@ -276,7 +282,7 @@ func applyContractHoleEvent(ctx context.Context, contractId, sourceClientId, des
 	ctx, cancel := context.WithTimeout(ctx, contractHoleRedisTimeout)
 	defer cancel()
 	return server.RedisWithDeadline(ctx, func(client server.RedisClient) error {
-		return client.Eval(ctx, contractHoleEventScript, contractHoleKeys(sourceClientId, destinationClientId),
+		return contractHoleEventRedisScript.Run(ctx, client, contractHoleKeys(sourceClientId, destinationClientId),
 			operation, contractId.String(), ContractHoleTtl.Milliseconds(), contractHoleMemberLimit, contractHoleExpirationScore(expirationTime...), contractHoleReplayTtl.Milliseconds()).Err()
 	})
 }

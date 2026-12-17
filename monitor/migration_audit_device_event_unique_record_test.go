@@ -16,18 +16,18 @@ func TestAuditDeviceEventUniqueRecordContractFollowsItsMigration(t *testing.T) {
 	if version <= 0 || server.MigrationCount() < version {
 		t.Fatalf("the record migration is at %d of %d", version, server.MigrationCount())
 	}
-	artifact := auditDeviceEventUniqueRecordMigrationContract.artifact
+	artifact := auditDeviceEventUniqueRecordMigrationContract().artifact
 	if artifact.requiredVersion != version || artifact.rowColumn != version-589 {
 		t.Fatalf("%s at version %d column %d, want version %d", artifact.name, artifact.requiredVersion, artifact.rowColumn, version)
 	}
-	if migrationCurrentSuffixTestContract(t, version).query != auditDeviceEventUniqueRecordMigrationContract.query {
+	if migrationCurrentSuffixTestContract(t, version).query != auditDeviceEventUniqueRecordMigrationContract().query {
 		t.Fatal("the record's contract is not the suffix contract of its version")
 	}
 	for _, pin := range []string{
 		"constraint_name = 'audit_device_event_event_id_key'",
 		"index_name = 'audit_device_event_event_id_key'",
 	} {
-		if !strings.Contains(auditDeviceEventUniqueRecordMigrationContract.query, pin) {
+		if !strings.Contains(auditDeviceEventUniqueRecordMigrationContract().query, pin) {
 			t.Fatalf("the record's contract does not pin %s", pin)
 		}
 	}

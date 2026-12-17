@@ -3,6 +3,7 @@ package controller
 import (
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +15,9 @@ import (
 // Every template renders through the shared layout with sample data. This pins the
 // invariants the deliverability plan relies on (EMAIL1.md §5): a one-line subject,
 // no unresolved template actions, only the two wordmark images from the sending
-// domain, every link on ur.io, a plain-text part without markup, escaped sample
-// values, and an SMS body short enough to be one or two messages.
+// domain, every link on ur.io (but the footer ask's GitHub and store links), a
+// plain-text part without markup, escaped sample values, and an SMS body short
+// enough to be one or two messages.
 func TestEmailTemplatesRender(t *testing.T) {
 	// the one link that legitimately leaves ur.io is the UR protocol site the
 	// epoch earnings email points at
@@ -40,6 +42,18 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&SubscriptionEndedTemplate{}, true},
 		{&SubscriptionEndedTemplate{DataOnly: true}, true},
 		{&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"}, false},
+		// support's notification of an Embed request, email only
+		{&EmbedRequestTemplate{EmbedRequestNotice: model.EmbedRequestNotice{
+			NetworkId:            server.NewId(),
+			NetworkName:          "synthetic-network",
+			AccountUserAuth:      "partner@synthetic.example",
+			AppName:              "Synthetic App",
+			Website:              "https://app.synthetic.example",
+			UseCase:              "Private browsing for the app's users.\nAbout 40,000 installations.",
+			ExpectedMonthlyUsers: 40_000,
+			ExpectedMonthlyBytes: 2_000_000_000_000,
+			RequestTime:          server.NowUtc(),
+		}}, false},
 		{&EpochEarningsTemplate{
 			Epoch:          42,
 			Points:         1234.5,
@@ -200,8 +214,12 @@ func TestEmailTemplatesRender(t *testing.T) {
 		"https://ur.io/images/emails/ur-wordmark-black-bg-320.png": true,
 		"https://ur.io/images/emails/ur-wordmark-white-320.png":    true,
 	}
-	allowedLink := func(href string) bool {
+	allowedLink := func(name string, href string) bool {
 		if href == "https://ur.io" || strings.HasPrefix(href, "https://ur.io/") {
+			return true
+		}
+		// the footer's ask to star the builds and rate the app
+		if starAndRatingAskTemplateNames[name] && isStarAndRatingAskLink(href) {
 			return true
 		}
 		if href == protocolSite || strings.HasPrefix(href, protocolSite+"/") {
@@ -237,7 +255,7 @@ func TestEmailTemplatesRender(t *testing.T) {
 			if prefix, ok := templateLinkPrefixes[name]; ok && strings.HasPrefix(match[1], prefix) {
 				continue
 			}
-			if !allowedLink(match[1]) {
+			if !allowedLink(name, match[1]) {
 				t.Errorf("%s: link %q leaves ur.io", name, match[1])
 			}
 		}
@@ -369,5 +387,75 @@ func TestEmailTemplatesDeepLinks(t *testing.T) {
 	codeLink := "https://ur.io/app/balance-codes#code=K7QX3M2PNB4DLZ8R9YWC5AGHT6"
 	if !strings.Contains(bodyHtml, `href="`+codeLink+`"`) || !strings.Contains(bodyText, codeLink) {
 		t.Errorf("balance code deep link missing: want %s", codeLink)
+	}
+}
+
+// isStarAndRatingAskLink is whether href is one of the footer ask's links
+// (starAndRatingAskLinks): the builds' repository and the store listings.
+func isStarAndRatingAskLink(href string) bool {
+	return slices.Contains(starAndRatingAskLinks, href)
+}
+
+// The payment and product emails ask readers to star the product builds and
+// rate the app, in their footer, in both parts and in English only; the
+// sign-in, security and code emails and the failed-payment and ending emails
+// never do.
+func TestStarAndRatingAskFooter(t *testing.T) {
+	paymentFailedNextAttempt := server.NowUtc().Add(3 * 24 * time.Hour)
+	asks := []Template{
+		&NetworkWelcomeTemplate{},
+		&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"},
+		&EpochEarningsTemplate{Epoch: 42, Points: 12.5, Rank: 3, Total: 100, EpochEnd: server.NowUtc()},
+		&SubscriptionTransferBalanceCodeTemplate{Secret: "K7QX3M2PNB4DLZ8R9YWC5AGHT6", BalanceByteCount: 10 * model.Tib},
+		&SubscriptionDataAppliedTemplate{Secret: "K7QX3M2PNB4DLZ8R9YWC5AGHT6", BalanceByteCount: 1 * model.Tib, NetworkName: "synthetic"},
+		&X402ReceiptTemplate{Description: "1 TiB data pack", PriceUsd: 5, Asset: "USDC", Network: "base", Transaction: "0xdeadbeef", BalanceByteCount: model.Tib},
+		&TrialConvertedTemplate{Lang: "en", Store: model.OnboardingStoreStripe, TrialEndTime: server.NowUtc(), Amount: 2999, Currency: "usd"},
+		func() Template {
+			order, codes := giftEmailTestOrder("en", model.GiftDeliveryMe, 1, "", false)
+			return giftBuyerTestTemplate(order, codes)
+		}(),
+	}
+	never := []Template{
+		&AuthVerifyTemplate{VerifyCode: "482917"},
+		&AuthPasswordResetTemplate{ResetCode: strings.Repeat("ab", 64)},
+		&WalletDisconnectCodeTemplate{Code: "482917", Minutes: 15},
+		securityWalletNoticeSample(),
+		&SubscriptionEndedTemplate{},
+		&SubscriptionPaymentFailedTemplate{AmountDue: 1999, Currency: "eur"},
+		&TrialPaymentFailedTemplate{Lang: "en", TrialEndTime: server.NowUtc(), AmountDue: 2999, Currency: "usd", NextAttemptTime: &paymentFailedNextAttempt},
+		&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero},
+		// localized: no English line in another language
+		&TrialConvertedTemplate{Lang: "de", Store: model.OnboardingStoreStripe, TrialEndTime: server.NowUtc(), Amount: 2999, Currency: "eur"},
+		func() Template {
+			order, codes := giftEmailTestOrder("es", model.GiftDeliveryMe, 1, "", false)
+			return giftBuyerTestTemplate(order, codes)
+		}(),
+	}
+	for _, template := range asks {
+		_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+		if err != nil {
+			t.Fatalf("%s: %v", template.Name(), err)
+		}
+		for _, link := range starAndRatingAskLinks {
+			if !strings.Contains(bodyHtml, `href="`+link+`"`) || !strings.Contains(bodyText, link) {
+				t.Errorf("%s: footer ask lacks %s", template.Name(), link)
+			}
+		}
+		if !strings.Contains(bodyText, "star our builds on GitHub and rate the app") {
+			t.Errorf("%s: text part lacks the ask", template.Name())
+		}
+		// in the footer: after the body's reason line, before the copyright
+		if ask, copyright := strings.Index(bodyText, "If URnetwork works for you"), strings.Index(bodyText, "© "); ask < 0 || copyright < ask {
+			t.Errorf("%s: the ask must sit in the footer above the copyright", template.Name())
+		}
+	}
+	for _, template := range never {
+		_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+		if err != nil {
+			t.Fatalf("%s: %v", template.Name(), err)
+		}
+		if strings.Contains(bodyHtml, "github.com/urnetwork") || strings.Contains(bodyText, "github.com/urnetwork") || strings.Contains(bodyText, "If URnetwork works for you") {
+			t.Errorf("%s: must not carry the footer ask", template.Name())
+		}
 	}
 }

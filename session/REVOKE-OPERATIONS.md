@@ -15,10 +15,11 @@ Session/root-tagged credentials require `exp`. Normal expiry is 30 days; the fle
 **The session limit (decisions 6 and 7).**
 - A network holds at most 5,000 live sessions, set in config `all/pro.yml` next to `enforce_concurrent_clients`.
 - A top-level client's own session does not count while the concurrent-client limit exempts the client: it declared provide intent, its qualification (a registered Public provide key, a passing egress probe and the 12-hour reliability floor) is pending or qualified, and its intent connection is live; a provider install also counts out for its first six minutes. Both limits use one rule (`intent_exempt_until`). An app with only a Stream key, a hosted proxy, and a network-only or friends-and-family provider count.
-- `enforce_session_cap` in the same file ships false. While it is false, no mint is refused for the live limit or the retained-identity limit. Each would-be refusal counts in `urnetwork_session_cap_would_refuse_total{kind,cap}`, by session kind (`signin`, `code`, `client`) and cap (`live`, `retained`).
-- Turning enforcement on is that one config change.
-- Once enforced, a new session over the limit gets 409 `session_limit_reached`, pointing to Account → Sessions, and counts in `urnetwork_session_cap_refused_total{kind,cap}`. At the retained-identity limit the code is `session_retention_limit_reached`.
-- Nothing is evicted and no marker is shortened. Refreshing a tagged session remains possible. A legacy token's first renewal starts its session, so at an enforced limit it is refused; the owner decides that case before the switch flips.
+- `enforce_session_cap` in the same file was true from 2026-12-03 (config 66239cd) to 2026-12-08; it shipped false, and config main sets it false again from 2026-12-08, so the limit only counts while sessions start (a process keeps the value it read until its next restart after a config release). While it is false, no mint is refused for the live limit or the retained-identity limit. Each would-be refusal counts in `urnetwork_session_cap_would_refuse_total{kind,cap}`, by session kind (`signin`, `code`, `client`) and cap (`live`, `retained`).
+- Turning enforcement on or off is that one config change.
+- While enforced, a new session over the limit gets 409 `session_limit_reached`, pointing to Account → Sessions, and counts in `urnetwork_session_cap_refused_total{kind,cap}`. At the retained-identity limit the code is `session_retention_limit_reached`.
+- Nothing is evicted and no marker is shortened. Refreshing a tagged session remains possible.
+- A legacy token's first renewal is never refused and never counted (Flag 4, owner 2026-11-20: "Renew it uncounted"). That is the renewal of a top-level token (a network token or a top-level client's) that carries no session, which starts the session its lineage derives. It is admitted at any count, live or retained. The session is listed, but the limit does not count it while it is live; the sessions list's `capped` count and the live-per-network sample leave it out too. A child client's legacy token carries its root's lineage and is counted.
 - The retained-identity limit stays at 10,000 per network and counts retained markers only (held minus live). It too refuses only while `enforce_session_cap` is true. Frees write no marker, so only revocations add to it.
 
 **Removal frees (decision 6).**
@@ -54,6 +55,17 @@ The authentication Redis client has a normal pool, no preflight PING and no hidd
 - A check that cannot reach its Redis keys, or gets no answer within its short check budget, accepts the credential. It never answers 503 or a credential rejection for that reason, and it does not ask SQL instead.
   - Each such acceptance counts in `urnetwork_session_check_unavailable_total{path,credential}`. A caller that cancelled is not counted.
   - A credential revoked meanwhile keeps working until Redis answers again.
+  - **Except a refusal the process was already answered.** An unanswered check of a credential that a check of the same process was answered a refusal for within the last ten minutes refuses it again with the same error (`session/revocation_refusal_memory.go`). The refusal is its record's, its session marker's, or the SQL fallback's. A revoked session counts for every credential of that session.
+    - Only an unanswered check reads this memory, so an answered check decides as before.
+    - Serving a refusal does not extend it. Ten minutes is the record's own tombstone lifetime.
+    - Each such refusal counts in `urnetwork_session_check_unavailable_refused_total{path,credential}`.
+    - So a refused credential that keeps retrying is not accepted at the checks Redis leaves unanswered. A held lease is retired once another check of the same process has found its credential refused.
+  - **Capped at fifteen minutes (`RevocationUncheckedCap`, `session/revocation_unchecked_cap.go`).** A credential's run of unanswered checks in a process starts at its first unanswered check after its last answered one. Once the run is fifteen minutes old, each further unanswered check answers 503 (`ErrRevocationCheckStale` with `ErrAuthUnavailable`), never a credential rejection.
+    - A lease recheck that gets it closes the transport with 4002, the unavailable cause. Clients take that as a failed check and redial, possibly to a host whose Redis answers.
+    - Any answered check of the credential ends the run. A gap of fifteen minutes or more between two unanswered checks starts a new run.
+    - Each such 503 counts in `urnetwork_session_check_unavailable_capped_total{path,credential}`. Lease closes count in `urnetwork_session_lease_retirements_total{cause="unavailable"}`.
+    - **The cost:** while one Redis master does not answer for longer than the cap, the credentials whose keys it holds, about one in 48, get 503 and lose their transports until it answers. A host holding 16 or 32 masters takes a third or two thirds of them.
+    - Only revocation checks Redis leaves unanswered count. A lease recheck unanswered for another reason, such as an unavailable SQL state query, still holds its transport (owner decision 2026-10-11).
 - A mint that cannot register its session in Redis within its budget issues an untagged credential, as before sessions.
   - So no tagged session exists that nobody can list or revoke.
   - It counts in `urnetwork_session_mint_untagged_total{kind}`.
@@ -79,7 +91,7 @@ Protocol allocations are frame types 33 (session revision hint) and 34 (stream a
 - Even with creation disabled, tagged credentials continue mandatory registration/check-and-extend and revocation enforcement.
 - Enable new mints only after all producer and admission paths, including the oldest supported rollback binary, implement the full invariant.
 - Turning it on starts sessions, the Sessions list and revocation for everyone at once (decision 5). There are no cohorts and no separate management switch, and the flip needs the owner's go.
-- The order: migrations, if any; then api, alt, connect, proxy and taskworker; then the config release with `enforce_session_cap: false`; then the flip.
+- The order: migrations, if any; then api, alt, connect, proxy and taskworker; then the flip, with `enforce_session_cap: false` so the limit only counts. Enforcement comes after the would-refuse counts have been reviewed and Flag 4 is deployed.
 - A pre-session binary is not a valid rollback once tagged credentials exist. Neither is one older than the 2026-10-27 record writers, while `revocation_record_enabled` is on.
 
 Redis stays as deployed (owner, 2026-11-18): no replicas and no persistence work.
@@ -103,11 +115,13 @@ Monitor bounded-label metrics:
 | `urnetwork_session_authority_loss_total` | Any increase requires authority-state incident investigation. SessionAuthorityLoss pages on it. |
 | `urnetwork_session_revocation_record_writes_total{kind,outcome}` | SessionRevocationWritesFailing warns when more than 1% of a service's revocation writes fail for 5 minutes (projections left out). Those changes commit only when a retry reaches Redis. |
 | `urnetwork_taskworker_executions_total{task="work.MaintainNetworkSessions"}` | About 62 successful runs a minute. SessionMaintenanceStalled warns under 32 for 10 minutes; SessionMaintenanceFailing warns over 1 failure a minute for 10 minutes. One lost shard is below what the rate shows; the monitor's task checks see it. |
-| `urnetwork_session_check_unavailable_total{path,credential}` | Credentials accepted unchecked (decision 3). SessionChecksUnchecked warns above 5% of a service's record checks held for 10 minutes; SessionChecksUncheckedSevere pages above 25% held for 5 minutes. Find the unreachable node: Redis pool timeouts, the logged pool dial failures, RedisNodeDown. |
+| `urnetwork_session_check_unavailable_total{path,credential}` | Credentials accepted unchecked (decision 3). SessionChecksUnchecked warns above 5% of a service's record checks held for 10 minutes; SessionChecksUncheckedSevere pages above 25% held for 5 minutes. Find the unreachable node: Redis pool timeouts, the logged pool dial failures, RedisNodeDown. SessionChecksUncheckedRising warns on the absolute rise the shares miss: a service's unchecked acceptances in the last hour above 3 times the same hour a week before, and above 10,000 an hour on connect or 2,000 on any other service, held for 90 minutes. Find what multiplies the unanswered checks (Redis pool timeouts, CPU stalls, a recent roll), then audit the window (below). |
+| `urnetwork_session_check_unavailable_refused_total{path,credential}` | Unanswered checks refused anyway: a check of the same process was answered a refusal for the credential within the last ten minutes (`session/revocation_refusal_memory.go`). Without the memory, each would have been an unchecked acceptance. |
+| `urnetwork_session_check_unavailable_capped_total{path,credential}` | Unanswered checks answered 503: the credential's checks in the process had gone unanswered for fifteen minutes with none answered (`session/revocation_unchecked_cap.go`). A sustained rise names a Redis master or a host's pool that has not answered for that long: find it with RedisNodeDown and the pool timeouts. |
 | `urnetwork_session_mint_untagged_total{kind}` | Mints issued untagged (decision 3). SessionMintsUntagged warns above 1% of a service's mints held for 10 minutes. The credentials heal at their next refresh; fix Redis. |
 | `urnetwork_session_mint_unextended_total{kind}` | Mints of an existing session signed unextended (decision 9). They rise with the untagged mints in an outage; the next refresh extends. |
 | `urnetwork_session_operation_recovery_failures_total` | Pending session operations a recovery pass could not advance. Each is retried in its turn, behind the others; a steady rise is one operation failing every pass. |
-| `urnetwork_session_cap_would_refuse_total{kind,cap}` | Would-be refusals while `enforce_session_cap` is off. Review the daily count by kind before flipping the switch. |
+| `urnetwork_session_cap_would_refuse_total{kind,cap}` | Would-be refusals while `enforce_session_cap` is off. It was on from 2026-12-03 to 2026-12-08, when this stayed flat, and config main turns it off again from 2026-12-08; review the daily count by kind before turning it on again. |
 | `urnetwork_session_cap_refused_total{kind,cap}` | Refusals at the enforced limit. A rise after the flip is networks at 5,000; a refusal is never an eviction. |
 | `urnetwork_session_freed_on_removal_total{path}` | Client sessions freed by removal. A removal path that frees nothing while it removes session-owning clients leaves sessions counted toward the limit until their horizon. |
 | `urnetwork_session_live_per_network`, `urnetwork_session_live_sample_passes_total{outcome}` | Live sessions per network, sampled about every 15 minutes, and the passes. Networks near 5,000 are the ones the enforced limit would refuse. Partial passes undercount; a stream of them means the pass needs a larger budget. |
@@ -117,6 +131,25 @@ Existing auth rejection, compatibility and state-query metrics continue to repor
 These are charted on the server signals dashboard, in the "sessions and credential state" row and the session rollout row after it. The alert rules are in warp `grafana/alerting/session-auth.yml` (unchecked acceptances and untagged mints) and `grafana/alerting/session-authority.yml` (the rest); §15's metrics table gives each metric's meaning.
 
 Legacy network JWTs remain a deliberate coverage limit. Upgrade derives a documented lineage ID, not a historical sign-in identity; old auth-code lineages may group. Original untagged tokens remain valid under their original compatibility rules and may derive the lineage again after its finite marker lifetime. Responses therefore say `legacy_coverage: partial`. Account credential rotation remains the account-wide fallback.
+
+### Auditing a window of unchecked acceptances
+
+The counter says how many credentials were accepted unchecked, not which. Since the owner's decision of 2026-12-14 ("Alert + sampled log"), each process also samples them into its log by credential (`session/unchecked_acceptance_log.go`):
+- **What is sampled:** a credential's first unchecked acceptance in each ten-minute window, and one unchecked acceptance in 100 besides.
+- **The bound:** per process, at most 10 firsts a second with a burst of 500, and 1 repeat a second with a burst of 50. A first over the bound is dropped, and the credential's next unchecked acceptance is a first again. The 30-second summary line counts what was sampled and dropped.
+- **The line:** `[session]unchecked acceptance sample at=<time> path=<path> credential=<client|session> reason=<first|sampled> client=<id> root=<id> session=<id> network=<id> issued=<time>`. `issued` is the credential's issue time, which decides whether a network-wide revocation covers it.
+- **Privacy:** the log scrubber writes every id as its keyed hash, `h:` and 12 hex digits, under the deployment's weekly period key, as on every log line. A line carries no token, address, place or traffic. Lines exist only while Redis fails to answer revocation checks, and Loki keeps them 7 days.
+
+To check the credentials revoked in a window against it, within those 7 days:
+1. Export the samples of each service in the window, for example `warpctl logs main connect --query='unchecked acceptance sample' --since=<start> --until=<end> --limit=20000 --utc > samples.log`. A query returns at most 20,000 lines, so page a busy window by time. Do the same for api, proxy and taskworker.
+2. List the revoked ids, one a line, each followed by its revocation time (RFC 3339): removed clients, root clients, revoked sessions, and networks signed out everywhere, reset or deleted.
+3. Where the services' vault is mounted, run `bringyourctl log unchecked-audit --revoked=revoked.txt --samples=samples.log`. It prints each sample that names a revoked id, as client, root, session or network, with a verdict:
+   - `after`: accepted at or after the revocation. A network's revocation counts only for a credential issued before it.
+   - `before`: accepted before the revocation.
+   - `issued-after`: a credential issued after its network's revocation.
+   - `unknown`: no revocation time was given.
+
+The samples are bounded, so a revoked id with no sample may still have been accepted.
 
 ## Executed verification
 
@@ -145,6 +178,14 @@ Local fixture environment: Go 1.27.2, PostgreSQL and Redis 8 containers, 2026-10
 
 The maximum-state profile includes 1,000 live sessions and 10,000 retained IDs, including 9,000 real markers. Redis keys used 2,717,332 bytes; complete list was 26.884ms and atomic bulk revoke 20.790ms. A sequential 1,000-client common SQL/Redis validation pass took 1.082s (p50 1.017ms, p99 2.064ms). A 1,000-stream two-endpoint grant renewal pass took 1.577s (p50 1.292ms, p99 3.941ms). Local figures do not establish fleet capacity. The owner replaced the production load gates with local performance tests at production-like rates (2026-11-18, REVOKE-FINAL.md §15).
 
+**Switch-on burst (2026-12-14).** Before the second switch-on, `SESSION_PERF_PHASES=burst` (perf/README.md) ran at the build then running (c5cc04a75) for 60 s at that day's production shape: hosted window clients 270/s, auth-client 171/s, refreshes 33/s, hosted device opens 5/s and sign-ins 8/s, every load at its target.
+- 23,313 mints.
+- 0.090 client row binding updates per mint (2,096): one for each refresh of an untagged client token and for each hosted proxy's first device open. On 2026-12-08 every mint did one.
+- Every first check was answered by the revocation record (23,313), with 0 SQL fallbacks. On 2026-12-08 the first checks of new sessions missed the record.
+- 16.1 SQL statements per mint for the whole process, including the untagged parents' SQL state checks (1.25 per mint).
+- p99: 38 ms for a hosted child, 95 ms for auth-client, 29 ms for a refresh, 44 ms for a device open, 16 ms for a sign-in.
+- The fixture's 64 networks refused 5,902 auth-client attempts at their client limit, before any mint.
+
 The unrestricted full session suite encounters the pre-existing live Apple JWK fetch wait in `TestAppleJwk` and timed out; affected offline/local tests pass. Root server-package tests on this macOS host have pre-existing Linux-only ARIN helper references. No production rollout, external SSO verification or whole-repository integration-suite success is claimed.
 
 ## Redis revocation authority (2026-10-26)
@@ -158,6 +199,7 @@ The owner decided on 2026-10-26 that Redis becomes the authority (REVOKE-FINAL.m
   - `record_valid` and `record_refused` are answered by Redis, and `record_miss` went to the SQL fallback.
   - `record_unavailable` could not reach Redis. Until 2026-11-18 it was refused with 503. Since decision 3 the credential is accepted unchecked and counted in `urnetwork_session_check_unavailable_total`.
   - Expect misses at about one per active credential per hour once projections are warm. `urnetwork_jwt_state_queries_total` should fall by the same amount.
+  - A mint projects the credential it signs, after its transaction commits, so a new credential's first check reads the record instead of missing it (2026-12-08: on the switch-on every credential minted on a new session missed its first check, and connect's misses went from about 250 to 1,440 a second).
 - `urnetwork_session_revocation_record_writes_total{kind,outcome}`: a `failure` is a revocation that did not commit. A `stale` projection is harmless; it only leaves the next check to SQL.
 
 **Failure modes.**

@@ -149,7 +149,8 @@ func RemoveOldNetworkExtenderLatencies(ctx context.Context, minCreateTime time.T
 // extender by this key and then checks the reporting client owns it; the ping
 // report resolves both its pinger extender and its target this way, and
 // verifies each signature under the key stored here rather than one the
-// report brings.
+// report brings. A block report reads its directory tier: a report against a
+// gated record needs the device's receipt for it.
 func GetNetworkExtenderByPublicKey(ctx context.Context, publicKey []byte) *NetworkExtender {
 	var extender *NetworkExtender
 	server.Db(ctx, func(conn server.PgConn) {
@@ -172,7 +173,8 @@ func GetNetworkExtenderByPublicKey(ctx context.Context, publicKey []byte) *Netwo
 				location_id,
 				city_location_id,
 				region_location_id,
-				country_location_id
+				country_location_id,
+				directory_tier
 			FROM network_extender
 			WHERE public_key = $1
 			`,
@@ -199,6 +201,7 @@ func GetNetworkExtenderByPublicKey(ctx context.Context, publicKey []byte) *Netwo
 					&e.CityLocationId,
 					&e.RegionLocationId,
 					&e.CountryLocationId,
+					&e.DirectoryTier,
 				))
 				extender = e
 			}
