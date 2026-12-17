@@ -299,7 +299,7 @@ func TestStatsProvidersPayoutReadOverlapsProviderReads(t *testing.T) {
 				answer.raised = recover()
 				answered <- answer
 			}()
-			answer.result, answer.err = statsProviders(clientSession, now.Add(-24*time.Hour), now)
+			answer.result, answer.err = statsProviders(clientSession, now.Add(-24*time.Hour), now, DefaultProviderTransferRollupSettings())
 		}()
 		// The list and the lock are joined on every exit, a failure included.
 		var answer listResult

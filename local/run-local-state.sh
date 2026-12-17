@@ -42,6 +42,63 @@ local_hosts_strip_managed_blocks() {
   ' "$source_path"
 }
 
+# Prints a hosts file without a stale managed block, only when that block is
+# exactly the one this launcher installs for the same address and names: both
+# mappings, in order, tab-separated, and nothing else. Any other content inside
+# the markers, more than one block, or an incomplete block fails closed. Used
+# only by the explicit reclaim (run-local.sh -f), after the caller holds the
+# launcher lock and has shown that no interface holds the dedicated address.
+local_hosts_strip_stale_managed_block() {
+  local source_path="$1"
+  local hosts_ip="$2"
+  local postgres_host="$3"
+  local redis_host="$4"
+  local marker_begin="$5"
+  local marker_end="$6"
+  awk -v hosts_ip="$hosts_ip" \
+      -v postgres_host="$postgres_host" \
+      -v redis_host="$redis_host" \
+      -v marker_begin="$marker_begin" \
+      -v marker_end="$marker_end" '
+    $0 == marker_begin {
+      begin_count++
+      if (in_block == 1 || begin_count != 1) {
+        malformed = 1
+        exit 2
+      }
+      in_block = 1
+      block_lines = 0
+      next
+    }
+    $0 == marker_end {
+      end_count++
+      if (in_block != 1 || end_count != 1 || block_lines != 2) {
+        malformed = 1
+        exit 2
+      }
+      in_block = 0
+      next
+    }
+    in_block == 1 {
+      block_lines++
+      if (block_lines == 1 && $0 == hosts_ip "\t" postgres_host) {
+        next
+      }
+      if (block_lines == 2 && $0 == hosts_ip "\t" redis_host) {
+        next
+      }
+      malformed = 1
+      exit 2
+    }
+    { print }
+    END {
+      if (malformed == 1 || in_block == 1 || begin_count != 1 || end_count != 1) {
+        exit 2
+      }
+    }
+  ' "$source_path"
+}
+
 # Refuses every active unmanaged spelling of the two service aliases. Changing
 # an operator-owned mapping implicitly could hide a production tunnel; the
 # launcher instead stops before mutation and leaves remediation explicit.
@@ -192,6 +249,10 @@ local_hosts_replace_file() {
 
 # Snapshots the unowned original, generates the unique managed state, and
 # refuses to overwrite an input changed while the transaction was prepared.
+# With reclaim_stale=1 (run-local.sh -f) a stale block in this launcher's exact
+# form is first removed from the snapshot, so the backup, and with it the
+# restore on exit, is the file without it. Every other ownership check is
+# unchanged: an unmanaged alias or any other managed content still refuses.
 local_hosts_install() {
   local hosts_file="$1"
   local backup_path="$2"
@@ -201,17 +262,41 @@ local_hosts_install() {
   local redis_host="$6"
   local marker_begin="$7"
   local marker_end="$8"
+  local reclaim_stale="${9:-0}"
   local observed_path
+  local unowned_path
+  local reclaimed_path=""
 
   LOCAL_HOSTS_FILE_MUTATED=0
+  LOCAL_HOSTS_RECLAIMED=0
   observed_path="$(mktemp -t urnetwork-hosts-observed.XXXXXX)" || return $?
   cp "$hosts_file" "$observed_path" || { rm -f "$observed_path"; return 1; }
+  unowned_path="$observed_path"
+  # with nothing marked there is nothing to reclaim: -f installs as usual
+  if [[ "$reclaim_stale" == 1 ]] &&
+      { grep -qxF -- "$marker_begin" "$observed_path" ||
+        grep -qxF -- "$marker_end" "$observed_path"; }; then
+    reclaimed_path="$(mktemp -t urnetwork-hosts-reclaimed.XXXXXX)" || {
+      rm -f "$observed_path"
+      return 1
+    }
+    if ! local_hosts_strip_stale_managed_block \
+        "$observed_path" "$hosts_ip" "$postgres_host" "$redis_host" "$marker_begin" "$marker_end" \
+        > "$reclaimed_path"; then
+      local_state_error "refusing to reclaim: hosts file does not hold exactly one managed block in this launcher's exact form"
+      rm -f "$observed_path" ${reclaimed_path:+"$reclaimed_path"}
+      return 1
+    fi
+    unowned_path="$reclaimed_path"
+    LOCAL_HOSTS_RECLAIMED=1
+  fi
   if ! local_hosts_require_unowned \
-      "$observed_path" "$postgres_host" "$redis_host" "$marker_begin" "$marker_end"; then
-    rm -f "$observed_path"
+      "$unowned_path" "$postgres_host" "$redis_host" "$marker_begin" "$marker_end"; then
+    rm -f "$observed_path" ${reclaimed_path:+"$reclaimed_path"}
     return 1
   fi
-  cp "$observed_path" "$backup_path" || { rm -f "$observed_path"; return 1; }
+  cp "$unowned_path" "$backup_path" || { rm -f "$observed_path" ${reclaimed_path:+"$reclaimed_path"}; return 1; }
+  [[ -z "$reclaimed_path" ]] || rm -f "$reclaimed_path"
   if [[ ! -s "$backup_path" ]]; then
     local_state_error "refusing to replace an empty hosts file"
     rm -f "$observed_path"

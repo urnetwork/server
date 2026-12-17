@@ -13,6 +13,8 @@ import "github.com/urnetwork/server"
 // does not cover a component part, and a required column would refuse its rows.
 // The migration publishes no index or check. Follow the migration's position
 // after merges instead of pinning a number.
-var stLedgerV2ExtenderRelayMigrationContract = migrationCurrentSuffix(server.StLedgerV2ExtenderRelayMigrationVersion(), "settlement v2 extender relay chunks",
-	snMainnetMigrationColumns("st_ledger_v2_epoch_rows",
-		snMainnetMigrationColumn{name: "extender_relay_chunks", kind: "text[]"}))
+var stLedgerV2ExtenderRelayMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.StLedgerV2ExtenderRelayMigrationVersion(), "settlement v2 extender relay chunks",
+		snMainnetMigrationColumns("st_ledger_v2_epoch_rows",
+			snMainnetMigrationColumn{name: "extender_relay_chunks", kind: "text[]"}))
+})

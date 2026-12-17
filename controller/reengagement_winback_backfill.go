@@ -123,9 +123,9 @@ func ReengagementWinbackBackfill(args *ReengagementWinbackBackfillArgs, clientSe
 			return model.NetworkHadWinbackEpisode(ctx, networkId)
 		},
 		PolicyExit: func(networkId server.Id) string {
-			mailContext, reader := reengagementContextReader(ctx, networkId, nil)
+			mailContext, reader := reengagementContextReader(ctx, networkId)
 			contexts[networkId] = mailFacts{mailContext: mailContext, reader: reader}
-			return reengagementPolicyExit(ctx, networkId, stream, mailContext.Country, now)
+			return reengagementPolicyExit(ctx, networkId, stream, mailContext.Outcomes)
 		},
 		EpisodeBlock: func(networkId server.Id) string {
 			row := model.GetNetworkReengagement(ctx, networkId)

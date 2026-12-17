@@ -36,7 +36,7 @@ func TestTransferDebitJournalCustodyHoldsInBothLayouts(t *testing.T) {
 			{apply: `CREATE OR REPLACE FUNCTION transfer_debit_journal_drop_guard(leaf text) RETURNS void LANGUAGE plpgsql AS $$BEGIN END$$`, restore: `CREATE OR REPLACE FUNCTION transfer_debit_journal_drop_guard(leaf text) RETURNS void LANGUAGE plpgsql AS $debit_drop_guard$` + server.TransferDebitJournalDropGuardBodySql() + `$debit_drop_guard$`, artifact: artifact},
 		})
 		// the superseded contracts are retired at the guard's version
-		for _, contract := range migrationCurrentSuffixContracts {
+		for _, contract := range migrationCurrentSuffixContracts() {
 			if strings.HasPrefix(contract.artifact.name, "transfer debit journal") && contract.artifact.requiredVersion < server.TransferDebitJournalDropGuardMigrationVersion() &&
 				contract.artifact.requiredVersion >= server.WritePathMigrationVersion(server.WritePathDebitJournalShardTimeIndex) &&
 				contract.artifact.removedVersion != server.TransferDebitJournalDropGuardMigrationVersion() {

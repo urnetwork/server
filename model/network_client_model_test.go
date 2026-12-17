@@ -2161,6 +2161,9 @@ func TestRemoveDisconnectedCascadesReapedClients(t *testing.T) {
 		})
 
 		RemoveDisconnectedNetworkClients(ctx, server.NowUtc().Add(time.Minute), server.NowUtc().Add(time.Minute), time.Time{})
+		// the disconnect left the connection's location, latency and speed
+		// rows to the closed-connection sweep (owner decision 65)
+		SweepClosedConnectionDependents(ctx, ClosedConnectionDependentsCursor{}, DefaultClosedConnectionDependentsSweepSettings(), server.NowUtc)
 
 		// the connection and its location/latency/speed rows are gone
 		server.Db(ctx, func(conn server.PgConn) {

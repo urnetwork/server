@@ -174,8 +174,8 @@ func TestGrafanaLoadDefaultsDashboardsOnlyLeavesAlertRoutingUntouched(t *testing
 	if full.provisioningRequestCount() == 0 {
 		t.Fatal("a full load did not reconcile the alert routing")
 	}
-	if got := full.provisioningWriteCount(); got != 2 {
-		t.Fatalf("configured full load alerting writes = %d, want one contact and one policy", got)
+	if got := full.provisioningWriteCount(); got != 3 {
+		t.Fatalf("configured full load alerting writes = %d, want two contacts (the Slack default and the settlement pages) and one policy", got)
 	}
 }
 

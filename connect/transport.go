@@ -17,6 +17,8 @@ import (
 	"time"
 	// "runtime/debug"
 	"encoding/binary"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -34,6 +36,7 @@ import (
 	// "github.com/urnetwork/server/controller"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/session"
 )
 
@@ -499,6 +502,9 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// within about ten seconds
 		TransportDelayControlRefreshInterval: 10 * time.Second,
 		TransportDelayControlReadTimeout:     5 * time.Second,
+		// an operator's minimum reaches new connections as fast
+		KeyExchangeControlRefreshInterval: 10 * time.Second,
+		KeyExchangeControlReadTimeout:     5 * time.Second,
 		// use the min value from older version of the client
 		// `platformTransportSettings.PingTimeout`
 		MinPingTimeout:   1 * time.Second,
@@ -522,8 +528,7 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// rolling Connect-first / LB-second migration has no compatibility hole.
 		ListenDnsPort:               4053,
 		ListenDnsCompatibilityPorts: []int{8053},
-		// WhoDis's encoding tld, which the dns listeners' decoder keeps TXT questions under
-		ListenDnsTlds:               []string{"ur.xyz."},
+		DnsTlds:                     connect.DefaultDnsListenerTlds(),
 		ListenerRestartInitialDelay: 100 * time.Millisecond,
 		ListenerRestartMaxDelay:     5 * time.Second,
 		EnableProxyProtocol:         true,
@@ -584,6 +589,11 @@ type ConnectHandlerSettings struct {
 	TransportDelayControlRefreshInterval time.Duration
 	// Bounds one read of the control.
 	TransportDelayControlReadTimeout time.Duration
+	// How often the handler reads the Redis control's `keyExchangeMinVersion`
+	// (transport_key_exchange.go). Non-positive reads it once, at start.
+	KeyExchangeControlRefreshInterval time.Duration
+	// Bounds one read of the control.
+	KeyExchangeControlReadTimeout time.Duration
 	// Bounds the complete authentication phase, then each serving read.
 	ReadTimeout time.Duration
 	// MaximumExchangeMessageByteCount ByteCount
@@ -592,10 +602,14 @@ type ConnectHandlerSettings struct {
 	ListenH3Port                int
 	ListenDnsPort               int
 	ListenDnsCompatibilityPorts []int
-	// The tlds WhoDis's transport encodes under on the dns listeners: the decoder keeps each TXT question under
-	// one, and hands every other well-formed query to DnsOtherHandler. Each a fully qualified name, as the decoder
-	// matches it byte for byte.
-	ListenDnsTlds []string
+	// The tlds the h3dns listener decodes (decode53), each ending in ".".
+	// The first names a reply to a client the listener has no query from, so
+	// it must be one every client decodes. The default is
+	// connect.DefaultDnsListenerTlds: the legacy tld, which every client
+	// build decodes and an old one alone encodes with, then
+	// connect.WhodisDnsTld, which a new one encodes with. Drop the legacy
+	// tld only once no client build before connect.WhodisDnsTld is left.
+	DnsTlds [][]byte
 	// Makes the dns listeners' handler of the queries that are not WhoDis's, given the socket the decoder reads,
 	// PROXY-wrapped where EnableProxyProtocol is, whose WriteTo maps a source back: dnsedge's admission while
 	// sidecar.yml's dnsedge switch is on (dnsedge.go; owner decision 808). nil, the default, leaves the
@@ -737,6 +751,69 @@ func closeH1AuthorizationSocket(writerDone <-chan struct{}, closeSocket func()) 
 func finishH3ConnectHandlerWorkers(workers *connectHandlerWorkers, stop func()) {
 	stop()
 	workers.wait()
+}
+
+// The connect connections of one QUIC transport, so that its close can first
+// send each of them theirs. Transport.Close sends none: a client whose
+// connection it destroys learns of it only from its own idle timeout. Safe for
+// concurrent use.
+type connectQuicConns struct {
+	stateLock sync.Mutex
+	conns     map[*quic.Conn]bool
+}
+
+// A set of no connection.
+func newConnectQuicConns() *connectQuicConns {
+	return &connectQuicConns{
+		conns: map[*quic.Conn]bool{},
+	}
+}
+
+// Adds a connection, until the returned remove.
+func (self *connectQuicConns) add(conn *quic.Conn) (remove func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.conns[conn] = true
+	return func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		delete(self.conns, conn)
+	}
+}
+
+// Closes every connection together, as the handler closes one it stops
+// serving, with code 0 and no reason, and waits at most timeout for the closes
+// to leave. One that closed already keeps its close. Non-positive doesn't wait.
+func (self *connectQuicConns) close(timeout time.Duration) {
+	conns := func() []*quic.Conn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.Collect(maps.Keys(self.conns))
+	}()
+	if len(conns) == 0 {
+		return
+	}
+	var closing sync.WaitGroup
+	for _, conn := range conns {
+		closing.Add(1)
+		go server.HandleError(func() {
+			defer closing.Done()
+			conn.CloseWithError(0, "")
+		})
+	}
+	if timeout <= 0 {
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		closing.Wait()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(timeout):
+		glog.Infof("[c]%d h3 connections did not close within %s\n", len(conns), timeout)
+	}
 }
 
 // Joins final connection registration cleanup before handler idle can expose
@@ -937,6 +1014,10 @@ type ConnectHandler struct {
 	exchange  *Exchange
 	settings  *ConnectHandlerSettings
 
+	// the platform's post-quantum signer (platform_auth.go); nil, outside a
+	// connect process that serves the public names, signs nothing
+	platformAuthSigner atomic.Pointer[platformauth.Signer]
+
 	transportTls               *server.TransportTls
 	serviceTransitionTime      time.Time
 	h3PacketConn               net.PacketConn
@@ -970,6 +1051,10 @@ type ConnectHandler struct {
 	// the Redis control's switch for the delay header
 	// (transport_delay_control.go)
 	transportDelayControl *connectTransportDelayControl
+
+	// the Redis control's first app release refused without a post-quantum key
+	// exchange (transport_key_exchange.go)
+	keyExchangeControl *connectKeyExchangeControl
 }
 
 // ConnectHandlerPacketConns contains already-bound packet sockets for the QUIC
@@ -1139,6 +1224,9 @@ func newConnectHandlerWithPacketConns(
 	// announce settings so enabling peers in one place gates both the announce-time
 	// registration and the exchange-side listener/heartbeat/teardown.
 	settings.ConnectionAnnounceSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
+	// The same switch gates the provider intent check's count of an admitted
+	// connection on a network whose peers are off.
+	settings.ProviderIntentCheckSettings.EnableNetworkPeers = exchange.settings.EnableNetworkPeers
 	// The exchange flag is the single drain-excuse switch: the exchange side
 	// writes the markers on drain, the announce side consumes them.
 	settings.ConnectionAnnounceSettings.EnableDrainExcuse = exchange.settings.EnableDrainExcuse
@@ -1179,6 +1267,7 @@ func newConnectHandlerWithPacketConns(
 			&settings.ConnectionReconcileSettings,
 		),
 		transportDelayControl: newConnectTransportDelayControl(cancelCtx, settings),
+		keyExchangeControl:    newConnectKeyExchangeControl(cancelCtx, settings),
 	}
 	h.refusalHold = newConnectRefusalHold(cancelCtx, exchange.IsDraining, settings)
 
@@ -1570,11 +1659,15 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return
 	}
-	err, disconnect := rateLimit.Connect()
+	// an address over a limit is answered at once, with the wait until its
+	// budget frees (writeConnectH1RateLimitRefusal)
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
-			// the client left during the delay; no one reads an answer
+			// the client left while its counters were charged; no one reads
+			// an answer
 			h1Observation.result = connectH1ResultClientCanceled
 			return
 		}
@@ -1584,8 +1677,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h1Observation.result = connectH1ResultRateLimit
-		if glog.V(1) {
-			glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH1, limitErr)
+			writeConnectH1RateLimitRefusal(w, limitErr)
 		}
 		return
 	}
@@ -1630,12 +1725,37 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					ResidentMoveVersion: residentMoveVersionFromHeader(r.Header.Get(HeaderResidentMoveVersion)),
 				}, transportVersion
 			} else {
-				glog.Infof("[c]Bad header X-UR-InstanceId: %s\n", headerInstanceId)
+				// Never the value: it is what a client sent, and an id written a
+				// little wrong (a digit too many, no dashes and a stray byte) is
+				// still the client's id but no scrubber recognizes it.
+				glog.Infof("[c]bad header X-UR-InstanceId (%d bytes)\n", len(headerInstanceId))
 			}
 		}
 
 		return nil, transportVersion
 	}()
+
+	// set once the auth, in the headers or the first frame, says who connects
+	var keyExchange *server.KeyExchangeConnection
+	refuseKeyExchange := func() bool {
+		keyExchange = newKeyExchangeConnection(
+			server.KeyExchangeTargetConnect,
+			r.TLS,
+			server.KeyExchangeTransportH1,
+			residentTransportClientIp(clientAddress),
+			session.ParseClientInfo(auth.ClientInfo, auth.AppVersion),
+		)
+		if !self.refuseKeyExchange(keyExchange) {
+			return false
+		}
+		h1Observation.result = connectH1ResultKeyExchange
+		return true
+	}
+	// refused before the 101, which every client takes as a failed dial
+	if auth != nil && refuseKeyExchange() {
+		writeConnectH1KeyExchangeRefusal(w)
+		return
+	}
 
 	custom := connect.IsFramedUpgrade(r, connect.H1FramerProtocol)
 	upgradeStart := time.Now()
@@ -1651,6 +1771,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// decided once for either carrier, so a later switch of the Redis control
 	// leaves this connection's wire as it is
 	upgradeResponseHeader := connectH1TransportDelayResponseHeader(self.acceptTransportDelay(), auth != nil, r)
+	// a client with post quantum on asks for the platform's proof, which the
+	// 101 carries (platform_auth.go)
+	upgradeResponseHeader = self.platformAuthUpgradeHeader(r, upgradeResponseHeader)
 	// After a 101 that accepted the header, ws stamps and strips it on every
 	// message, the out-of-band closes and keepalives included. The peer conn
 	// only stamps and echoes and publishes nothing, so it needs no client id,
@@ -1729,6 +1852,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			}
 
 			authEcho = append([]byte(nil), authFrameBytes...)
+			if refuseKeyExchange() {
+				_ = writeConnectH1KeyExchangeClose(ws, min(self.settings.WriteTimeout, time.Until(authDeadline)))
+				return
+			}
 		}
 	}
 	// A WebSocket refusal follows its 101, so a refusal of the credential
@@ -1778,7 +1905,12 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		// Auth failures are client-driven and unbounded in rate, so they are
 		// counted in the jwt package rather than logged per occurrence.
 		var err error
-		byJwt, err = session.ParseByJwtForAudience(authCtx, auth.ByJwt, session.ByJwtAudienceConnect)
+		// the token is counted by the app its auth declares
+		// (urnetwork_auth_jwt_app_verifications_total)
+		verificationCtx := session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+			return session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+		})
+		byJwt, err = session.ParseByJwtForAudience(verificationCtx, auth.ByJwt, session.ByJwtAudienceConnect)
 		if err != nil {
 			h1Observation.result = connectH1ResultJwtRefused
 			if glog.V(1) {
@@ -1926,6 +2058,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// Its deadline must never become the resident or financial-control lifetime.
 	authCancel()
 	h1Observation.admit()
+	self.countKeyExchange(keyExchange)
 
 	// the declared family rides with the connection record; the observed
 	// family is re-derived from the same address at the model
@@ -1975,6 +2108,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				handleCtx,
 				byJwt.NetworkId,
 				clientId,
+				observation.ClientInfo.AppVersion,
 				connectTransportH1,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
@@ -1996,6 +2130,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			clientAddress,
 			ipFamilyIntent,
 			auth.AppVersion,
+			provideIntent,
 			self.handlerId,
 			self.connectionReconcile,
 			announceTimeout,
@@ -2411,17 +2546,13 @@ func (self *ConnectHandler) listenH3Dns(
 }
 
 // A dns listener's socket as QUIC reads it: PROXY-unwrapped where EnableProxyProtocol is, then WhoDis's decode53
-// translation over ListenDnsTlds, which hands every query that is not WhoDis's to DnsOtherHandler's handler for
-// this socket, or drops it while there is none.
+// translation over DnsTlds (h3DnsTranslationSettings), which hands every query that is not WhoDis's to
+// DnsOtherHandler's handler for this socket, or drops it while there is none.
 func (self *ConnectHandler) newDnsPacketTranslation(packetConn net.PacketConn) (net.PacketConn, error) {
 	if self.settings.EnableProxyProtocol {
 		packetConn = NewPpPacketConn(packetConn, DefaultWarpPpSettings())
 	}
-	ptSettings := connect.DefaultPacketTranslationSettings()
-	ptSettings.DnsTlds = [][]byte{}
-	for _, tld := range self.settings.ListenDnsTlds {
-		ptSettings.DnsTlds = append(ptSettings.DnsTlds, []byte(tld))
-	}
+	ptSettings := h3DnsTranslationSettings(self.settings)
 	if self.settings.DnsOtherHandler != nil {
 		ptSettings.DnsOtherHandler = self.settings.DnsOtherHandler(packetConn)
 	}
@@ -2431,6 +2562,27 @@ func (self *ConnectHandler) newDnsPacketTranslation(packetConn net.PacketConn) (
 		packetConn,
 		ptSettings,
 	)
+}
+
+// The decode53 translation settings of the h3dns listener: the settings'
+// tlds, or connect.DefaultDnsListenerTlds when they name none.
+func h3DnsTranslationSettings(settings *ConnectHandlerSettings) *connect.PacketTranslationSettings {
+	ptSettings := connect.DefaultPacketTranslationSettings()
+	ptSettings.DnsTlds = settings.DnsTlds
+	if len(ptSettings.DnsTlds) == 0 {
+		ptSettings.DnsTlds = connect.DefaultDnsListenerTlds()
+	}
+	return ptSettings
+}
+
+// The tlds the h3dns listener decodes, as h3DnsTranslationSettings reads them, each a fully qualified name: the
+// names dnsedge's roots may not overlap (dnsedge.go).
+func h3DnsListenerTlds(settings *ConnectHandlerSettings) []string {
+	tlds := []string{}
+	for _, tld := range h3DnsTranslationSettings(settings).DnsTlds {
+		tlds = append(tlds, string(tld))
+	}
+	return tlds
 }
 
 func (self *ConnectHandler) listenQuic(
@@ -2486,6 +2638,9 @@ func (self *ConnectHandler) listenQuic(
 	defer packetConn.Close()
 	quicTransport := self.NewQuicTransport(packetConn)
 	defer quicTransport.Close()
+	// each connection's close leaves before the transport's
+	servedConns := newConnectQuicConns()
+	defer servedConns.close(self.settings.WriteTimeout)
 	listener, err := quicTransport.ListenEarly(tlsConfig, quicConfig)
 	if err != nil {
 		return &connectListenerError{stage: "listen_early", err: err}
@@ -2505,7 +2660,9 @@ func (self *ConnectHandler) listenQuic(
 		}
 
 		glog.Infof("[c]h3 accept connection %s\n", listenAddress)
+		removeServedConn := servedConns.add(conn)
 		if !self.startHandle(func() {
+			defer removeServedConn()
 			self.serveQuicConn(conn, listenAddress, residentCarrierForQuicListener(key.transport))
 		}) {
 			conn.CloseWithError(0, "")
@@ -2807,6 +2964,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if err := AwaitQuicHandshake(authCtx, conn); err != nil {
 		return err
 	}
+	// a client with post quantum on asks for the platform's proof on a
+	// stream of its own (platform_auth.go)
+	self.servePlatformAuthQuic(conn, carrier)
 
 	rateLimit, err := NewConnectionRateLimit(
 		authCtx,
@@ -2818,10 +2978,21 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return err
 	}
-	err, disconnect := rateLimit.Connect()
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
+	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
 	if err != nil {
-		glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH3, limitErr)
+			// at once, with the code the front's connection cap closes with: a
+			// client waits on it before its next dial, where one kept waiting
+			// for its auth answer only times out and holds this connection
+			_ = conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
+		} else if glog.V(1) {
+			// the connection ended while its counters were charged
+			glog.Infof("[t]rate limit err = %s\n", err)
+		}
 		return err
 	}
 
@@ -2851,6 +3022,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// both lanes carry the delay header after the auth exchange
 	useTransportDelay := false
 	connectionRegistered := false
+	var keyExchange *server.KeyExchangeConnection
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
@@ -2872,9 +3044,27 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				refusalAppVersion = auth.AppVersion
 				return err
 			}
+			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+			tlsState := conn.ConnectionState().TLS
+			keyExchange = newKeyExchangeConnection(
+				server.KeyExchangeTargetConnect,
+				&tlsState,
+				keyExchangeTransportForCarrier(carrier),
+				residentTransportClientIp(clientAddress),
+				clientInfo,
+			)
+			if self.refuseKeyExchange(keyExchange) {
+				_ = closeConnectQuicKeyExchange(conn)
+				return errConnectKeyExchange
+			}
 			var authErr error
+			// the token is counted by the app its auth declares
+			// (urnetwork_auth_jwt_app_verifications_total)
+			verifiedClientInfo := clientInfo
 			byJwt, authErr = session.ParseByJwtForAudience(
-				authCtx,
+				session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+					return verifiedClientInfo
+				}),
 				auth.ByJwt,
 				session.ByJwtAudienceConnect,
 			)
@@ -2896,7 +3086,6 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			clientId = *byJwt.ClientId
 
 			ipVersion, ipFamilyIntent = connectionIpFamily(clientId, clientAddress, auth)
-			clientInfo = session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
 			appVersion = clientInfo.AppVersion
 			provideIntent = auth.ProvideIntent
 			residentMoveVersion = auth.ResidentMoveVersion
@@ -2961,6 +3150,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		return authCtx.Err()
 	}
 	authCancel()
+	self.countKeyExchange(keyExchange)
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
@@ -3004,6 +3194,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				handleCtx,
 				byJwt.NetworkId,
 				clientId,
+				observation.ClientInfo.AppVersion,
 				connectTransportH3,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
@@ -3022,6 +3213,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			clientAddress,
 			ipFamilyIntent,
 			appVersion,
+			provideIntent,
 			self.handlerId,
 			self.connectionReconcile,
 			announceTimeout,
@@ -3287,14 +3479,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 		}
 
 		workers.start(func() {
-			defer handleCancel()
-			if streamSend != nil {
-				defer func() {
+			// The dispatcher closes streamSend only once the session ends, so a
+			// failed write ends the session before its queue is drained.
+			defer func() {
+				handleCancel()
+				if streamSend != nil {
 					for message := range streamSend {
 						releaseStreamMessage(message)
 					}
-				}()
-			}
+				}
+			}()
 			// Allocate the stream batch only when a large hybrid message actually
 			// selects it; a small-message-only connection retains DATAGRAM's
 			// bounded scratch profile.

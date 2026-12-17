@@ -12,10 +12,12 @@ import (
 
 // Tests of the extender activation history.
 
-// The activation history keeps the genesis accuracy radius of the lookup that
-// placed the activating address (connect/GEOMAP.md §5.1), and a lookup
-// without one stores NULL rather than a zero that would read as an address
-// placed exactly.
+// The directory row keeps the genesis accuracy radius of the lookup that placed
+// the activating address (connect/GEOMAP.md §5.1) beside the place, and a
+// lookup without one stores NULL rather than a zero that would read as an
+// address placed exactly. The activation history keeps the country alone: no
+// city and no radius (owner 2026-12-12, "Match the readers"), where it kept
+// both before.
 func TestExtenderActivationStoresTheAccuracyRadius(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -30,20 +32,28 @@ func TestExtenderActivationStoresTheAccuracyRadius(t *testing.T) {
 		if activated == nil {
 			t.Fatal("the activation was not stored")
 		}
+		extenderId := activated.Extender.ExtenderId
+		genesis := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})[extenderId]
+		if genesis == nil || genesis.AccuracyKm == nil || *genesis.AccuracyKm != accuracyKm {
+			t.Fatalf("the located activation's directory row = %+v, want radius %f", genesis, accuracyKm)
+		}
+		connect.AssertEqual(t, *genesis.CityLocationId, sydney.CityLocationId)
 
-		// a second activation whose lookup gave no radius
+		// a second activation whose lookup gave no place and no radius
 		unplaced := testExtenderActivation(publicKey, 6, "2001:db8::60")
 		ActivateNetworkExtender(ctx, unplaced, sign)
+		connect.AssertEqual(t, len(GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})), 0)
 
-		activations := GetNetworkExtenderActivations(ctx, activated.Extender.ExtenderId, time.Time{})
+		activations := GetNetworkExtenderActivations(ctx, extenderId, time.Time{})
 		connect.AssertEqual(t, len(activations), 2)
-		if activations[0].AccuracyKm == nil || *activations[0].AccuracyKm != accuracyKm {
-			t.Fatalf("the located activation stored radius %v, want %f", activations[0].AccuracyKm, accuracyKm)
+		for _, activation := range activations {
+			if activation.AccuracyKm != nil || activation.LocationId != nil || activation.CityLocationId != nil || activation.RegionLocationId != nil {
+				t.Fatalf("the history kept a place finer than the country: %+v", activation)
+			}
 		}
-		connect.AssertEqual(t, activations[0].CityLocationId != nil, true)
-		if activations[1].AccuracyKm != nil {
-			t.Fatalf("the unplaced activation stored radius %f", *activations[1].AccuracyKm)
-		}
+		connect.AssertEqual(t, activations[0].CountryCode, "US")
+		connect.AssertEqual(t, *activations[0].CountryLocationId, sydney.CountryLocationId)
+		connect.AssertEqual(t, activations[1].CountryLocationId == nil, true)
 	})
 }
 

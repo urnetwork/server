@@ -549,7 +549,10 @@ func upsertClientReliabilityStatsBlock(
 			networkId, networkIdErr := server.IdFromBytes([]byte(field[32:48]))
 			clientId, clientIdErr := server.IdFromBytes([]byte(field[48:64]))
 			if clientReliabilityCounterCount <= counterIndex || networkIdErr != nil || clientIdErr != nil {
-				glog.Infof("[ncr]rollup drop malformed packed field %s\n", hex.EncodeToString([]byte(field)))
+				// the field is not logged: it holds the client address hash and
+				// the network and client ids (owner 2026-12-08: "logs should not
+				// include unhashed ids")
+				glog.Infof("[ncr]rollup drop malformed packed field\n")
 				continue
 			}
 			key = rowKey{
@@ -561,13 +564,13 @@ func upsertClientReliabilityStatsBlock(
 			// legacy ascii form, written by pre-RELIABILITY2 builds
 			parts := strings.Split(field, ":")
 			if len(parts) != 4 {
-				glog.Infof("[ncr]rollup drop malformed field %s\n", field)
+				glog.Infof("[ncr]rollup drop malformed field\n")
 				continue
 			}
 			var err error
 			counterIndex, err = strconv.Atoi(parts[3])
 			if err != nil || counterIndex < 0 || clientReliabilityCounterCount <= counterIndex {
-				glog.Infof("[ncr]rollup drop malformed field %s\n", field)
+				glog.Infof("[ncr]rollup drop malformed field\n")
 				continue
 			}
 			key = rowKey{
@@ -578,7 +581,7 @@ func upsertClientReliabilityStatsBlock(
 		}
 		count, err := strconv.ParseInt(countStr, 10, 64)
 		if err != nil {
-			glog.Infof("[ncr]rollup drop malformed count %s=%s\n", field, countStr)
+			glog.Infof("[ncr]rollup drop malformed count %q\n", countStr)
 			continue
 		}
 		counters, ok := rows[key]
@@ -609,15 +612,19 @@ func upsertClientReliabilityStatsBlock(
 		for _, key := range chunk {
 			clientAddressHash, err := hex.DecodeString(key.clientAddressHashHex)
 			if err != nil || len(clientAddressHash) != 32 {
-				glog.Infof("[ncr]rollup drop malformed client address hash %s\n", key.clientAddressHashHex)
+				// the value is not logged: a client address hash is reversible
+				// over the ipv4 address space (owner 2026-12-01: no logs, full
+				// stop)
+				glog.Infof("[ncr]rollup drop malformed client address hash\n")
 				continue
 			}
 			if _, err := server.ParseId(key.networkIdStr); err != nil {
-				glog.Infof("[ncr]rollup drop malformed network id %s\n", key.networkIdStr)
+				// a malformed id can still be most of one, so it is not logged
+				glog.Infof("[ncr]rollup drop malformed network id\n")
 				continue
 			}
 			if _, err := server.ParseId(key.clientIdStr); err != nil {
-				glog.Infof("[ncr]rollup drop malformed client id %s\n", key.clientIdStr)
+				glog.Infof("[ncr]rollup drop malformed client id\n")
 				continue
 			}
 			clientAddressHashes = append(clientAddressHashes, clientAddressHash)
@@ -945,95 +952,14 @@ func recordClientReliabilityBlockHealth(ctx context.Context, blockNumber int64) 
 	})
 }
 
-// a block whose valid client count falls below this fraction of the window
-// median is degraded: a platform event took a set of clients out at once. The
-// affected clients lose the block they could not announce in AND the block
-// they reconnected in (`connection_new_count = 0` invalidates a reconnect
-// block), so at a 0.99 threshold a single connect deploy would otherwise drop
-// every provider on a rotated handler out of the market for a full lookback.
-// Normal churn moves this count by well under a percent per block, so the
-// fraction only has to be under 1 to catch a synchronized drop while never
-// firing on churn.
-const ReliabilityBlockDegradedFraction = 0.95
-
-// the median needs enough blocks to be meaningful, and a network with only a
-// handful of providers has too much relative noise to judge -- both fall back
-// to "no blocks are degraded" (the pre-existing behavior)
-const reliabilityDegradedMinBlockCount = 10
-const reliabilityDegradedMinMedian = 20
-
-// Block health is a property of the block, not of the window being scored.
-// Classify each candidate against the fixed trailing neighborhood ending at
-// that candidate (including the candidate), rather than one median selected by
-// the caller's moving score window. Looking only backward makes the result
-// immutable once the sequential rollup has recorded a block: asking about the
-// same block through a later or longer lookback cannot change its answer.
-//
-// KNOWN LIMITATION (do not "fix" by lengthening this window -- it was tried at
-// 24h on 2026-07-15 and made things worse): a LOCAL median tracks gradual and
-// diurnal traffic change correctly but adapts down during a SUSTAINED collapse
-// (a multi-hour platform event ends up classifying as the new normal, so its
-// garbage blocks poison the longer lookbacks until they age out). A LONG
-// reference median resists the sustained collapse but then classifies every
-// genuinely-lower-traffic period (post-incident ramp, nightly trough) as
-// degraded: observed live -- 24h median 33.6k vs recovering traffic 23.3k
-// meant ALL current blocks were "degraded", effectiveBlockCount hit 0, and the
-// score writer froze every client score ("keeping previous scores").
-// A correct sustained-event excusal needs a two-signal design (sharp
-// synchronized-drop detection to open an event + recovery-to-baseline to close
-// it), built and tested offline. Until then: sharp events (deploys, drains)
-// are excused by this local median; sustained collapses age out of the
-// lookbacks naturally.
-const reliabilityDegradedMedianBlockCount = 60
-
 // reliabilityDegradedBlocks returns the blocks in [minBlockNumber,
-// maxBlockNumber) that a platform event took out. These are excused for every
-// client: they count toward neither the numerator nor the denominator of the
-// reliability weights, exactly like a block that never drained.
+// maxBlockNumber) that a platform event took out: a sharp drop of the fleet, or
+// its return after a gap (network_client_reliability_evidence.go). These are
+// excused for every client: they count toward neither the numerator nor the
+// denominator of the reliability weights, exactly like a block that never
+// drained. Ascending, and never nil.
 func reliabilityDegradedBlocks(ctx context.Context, query server.PgCanQuery, minBlockNumber int64, maxBlockNumber int64) (degradedBlockNumbers []int64) {
-	// never nil: a nil slice binds as SQL NULL, and `block_number = ANY(NULL)`
-	// is NULL, so the score queries' `NOT (... = ANY($n))` would filter out
-	// every row and wipe every provider score -- the outage this excusal
-	// exists to prevent
-	degradedBlockNumbers = []int64{}
-
-	result, err := query.Query(
-		ctx,
-		`
-		SELECT candidate.block_number
-		FROM client_reliability_block candidate
-		CROSS JOIN LATERAL (
-			SELECT
-				COUNT(*) AS block_count,
-				percentile_cont(0.5) WITHIN GROUP (ORDER BY neighborhood.valid_client_count) AS median_valid_client_count
-			FROM client_reliability_block neighborhood
-			WHERE
-				candidate.block_number - ($6::bigint - 1) <= neighborhood.block_number AND
-				neighborhood.block_number <= candidate.block_number
-		) stat
-		WHERE
-			$1 <= candidate.block_number AND
-			candidate.block_number < $2 AND
-			$4 <= stat.block_count AND
-			$5 <= stat.median_valid_client_count AND
-			candidate.valid_client_count < $3 * stat.median_valid_client_count
-		ORDER BY candidate.block_number
-		`,
-		minBlockNumber,
-		maxBlockNumber,
-		ReliabilityBlockDegradedFraction,
-		reliabilityDegradedMinBlockCount,
-		reliabilityDegradedMinMedian,
-		reliabilityDegradedMedianBlockCount,
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var blockNumber int64
-			server.Raise(result.Scan(&blockNumber))
-			degradedBlockNumbers = append(degradedBlockNumbers, blockNumber)
-		}
-	})
-	return
+	return readReliabilityExcusedBlocks(ctx, query, minBlockNumber, maxBlockNumber, DefaultClientReliabilitySettings()).blockNumbers()
 }
 
 // reliabilityCoveredBlockCount returns how many blocks in
@@ -1126,9 +1052,11 @@ var ReliabilityRunningRecomputeBlocks = int64(4 * time.Hour / ReliabilityBlockDu
 // neighborhood. Version 0 running sums were built with a median that depended
 // on the caller's whole moving lookback: when that median adapted after a
 // sustained fleet drop, blocks omitted from the numerator silently re-entered
-// the denominator. The durable version makes the first current-code pass
-// re-anchor rather than rolling that corrupt state forward.
-const reliabilityDegradedClassificationVersion = 1
+// the denominator. Version 2 also excuses the fleet's return after a gap
+// (readReliabilityReturningBlocks), which version 1 sums counted. The durable
+// version makes the first current-code pass re-anchor rather than rolling sums
+// of another classification forward.
+const reliabilityDegradedClassificationVersion = 2
 
 // A maintenance operation that has already run this long is established work,
 // not a momentary catalog sample. Starting the optional multi-partition
@@ -1636,12 +1564,15 @@ func UpdateClientReliabilityRunningInTx(tx server.PgTx, ctx context.Context, max
 // 55 minutes on Main). It happened whenever maintenance pressure deferred the
 // checkpointed re-anchor and ended before this pass. Mandatory repairs and the
 // rolling delta remain here.
-func updateClientReliabilityRunningInTx(tx server.PgTx, ctx context.Context, maxTime time.Time, lookbacks []reliabilityRunningLookback) {
+// Returns the shift that ends the windows, for the score queries over the sums:
+// the rollup can advance the mark within the transaction, and a second read
+// would name a window the sums do not cover.
+func updateClientReliabilityRunningInTx(tx server.PgTx, ctx context.Context, maxTime time.Time, lookbacks []reliabilityRunningLookback) (shift int64) {
 	// End every window at the redis-rollup high-water mark (the SAME shift the
 	// score queries use), computed once and applied to all lookbacks so they
 	// share one max block.
 	baseMaxBlockNumber := (maxTime.UTC().UnixMilli() / int64(ReliabilityBlockDuration/time.Millisecond)) + 1
-	shift := reliabilityRollupBlockShift(ctx, tx, baseMaxBlockNumber)
+	shift = reliabilityRollupBlockShift(ctx, tx, baseMaxBlockNumber)
 	newMax := baseMaxBlockNumber - shift
 
 	for _, lb := range lookbacks {
@@ -1655,6 +1586,7 @@ func updateClientReliabilityRunningInTx(tx server.PgTx, ctx context.Context, max
 			false,
 		)
 	}
+	return
 }
 
 // Advances each lookback in its own committed steps
@@ -1687,9 +1619,9 @@ func UpdateClientReliabilityRunningCheckpointed(ctx context.Context, maxTime tim
 
 // Preserve completed client checkpoints on interruption, then publish all client scores atomically.
 // A later seven-day or network-window failure must not withhold these independent FP2 inputs.
-func UpdateClientReliabilityScoresCheckpointed(ctx context.Context, maxTime time.Time) {
+func UpdateClientReliabilityScoresCheckpointed(ctx context.Context, maxTime time.Time) *ClientReliabilityPass {
 	updateClientReliabilityRunningCheckpointed(ctx, maxTime, clientReliabilityRunningLookbacks(), nil)
-	UpdateClientReliabilityScores(ctx, maxTime, false)
+	return UpdateClientReliabilityScores(ctx, maxTime, false)
 }
 
 // Keep the long network checkpoint durable without repeating unrelated client maintenance.
@@ -1699,14 +1631,20 @@ func UpdateNetworkReliabilityRunningCheckpointed(ctx context.Context, maxTime ti
 	}, nil)
 }
 
-// this should run regulalry to keep the client scores up to date
-func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, complete bool) {
+// this should run regulalry to keep the client scores up to date. A lookback
+// whose window holds too little evidence to judge keeps its published scores
+// (network_client_reliability_evidence.go); the pass returned says which.
+func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, complete bool) (pass *ClientReliabilityPass) {
+	settings := DefaultClientReliabilitySettings()
+	pass = &ClientReliabilityPass{}
 	// judged before the transaction: the judgement reads Redis
 	var liveStaleHandlerIds []server.Id
 	if complete {
 		liveStaleHandlerIds = readLiveStaleNetworkClientHandlerIds(ctx)
 	}
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		// each attempt finds its own windows
+		pass.windows = nil
 		boundReliabilityTransactionInTx(ctx, tx)
 		if complete {
 			maxLookback := ClientLookbacks[len(ClientLookbacks)-1]
@@ -1718,13 +1656,7 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 		// write each client score below from the running table joined to the
 		// query-time location. This replaces the per-run full-window re-scan of
 		// client_reliability with per-block incremental maintenance.
-		updateClientReliabilityRunningInTx(tx, ctx, maxTime, clientReliabilityRunningLookbacks())
-
-		var shift int64
-		{
-			maxBlockNumber := (maxTime.UTC().UnixMilli() / int64(ReliabilityBlockDuration/time.Millisecond)) + 1
-			shift = reliabilityRollupBlockShift(ctx, tx, maxBlockNumber)
-		}
+		shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, clientReliabilityRunningLookbacks())
 
 		for lookbackIndex, lookback := range ClientLookbacks {
 			minTime := maxTime.Add(-lookback)
@@ -1734,16 +1666,16 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 			// weights normalize by the covered (drained) blocks in the window,
 			// minus the blocks a platform event took out, so neither a lost
 			// drain nor a connect deploy registers as client unreliability.
-			// a window with nothing left to judge keeps the previous scores.
-			coveredBlockCount := reliabilityCoveredBlockCount(ctx, tx, minBlockNumber, maxBlockNumber)
-			degradedBlockNumbers := reliabilityDegradedBlocks(ctx, tx, minBlockNumber, maxBlockNumber)
-			effectiveBlockCount := coveredBlockCount - int64(len(degradedBlockNumbers))
-			if effectiveBlockCount <= 0 {
-				glog.Infof("[ncr]no usable blocks in lookback %d window [%d, %d); keeping previous scores\n", lookbackIndex, minBlockNumber, maxBlockNumber)
+			// a window with too few of them to judge keeps the previous
+			// scores: no row is written, and none is removed as stale.
+			window := readClientReliabilityWindow(ctx, tx, lookbackIndex, lookback, minBlockNumber, maxBlockNumber, settings)
+			pass.windows = append(pass.windows, window)
+			if window.held() {
+				glog.Infof("[ncr]keeping previous scores of %s; judged after %d more\n", window, window.neededBlockCount)
 				continue
 			}
-			if 0 < len(degradedBlockNumbers) {
-				glog.Infof("[ncr]excusing %d degraded blocks in lookback %d window [%d, %d)\n", len(degradedBlockNumbers), lookbackIndex, minBlockNumber, maxBlockNumber)
+			if 0 < len(window.excused.degradedBlockNumbers) || 0 < len(window.excused.returningBlockNumbers) {
+				glog.Infof("[ncr]excusing blocks of %s\n", window)
 			}
 
 			// write scores from the running per-client sums joined to the
@@ -1830,7 +1762,7 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 				minBlockNumber,
 				maxBlockNumber,
 				lookbackIndex,
-				effectiveBlockCount,
+				window.usableBlockCount,
 			))
 
 			server.RaisePgResult(tx.Exec(
@@ -1852,6 +1784,8 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 		updateProviderUrlProbeEligibility(ctx, tx)
 
 	}, server.TxReadCommitted)
+	recordClientReliabilityPass(pass, server.NowUtc())
+	return
 }
 
 func GetAllClientReliabilityScores(ctx context.Context) (lookbackClientScores map[int]map[server.Id]ReliabilityScore) {
@@ -1897,6 +1831,7 @@ func GetAllClientReliabilityScores(ctx context.Context) (lookbackClientScores ma
 }
 
 type ReliabilityWindow struct {
+	// the mean weight of the buckets returned, the excused ones left out
 	MeanReliabilityWeight float64 `json:"mean_reliability_weight"`
 	MinTimeUnixMilli      int64   `json:"min_time_unix_milli"`
 	MinBucketNumber       int64   `json:"min_bucket_number"`
@@ -1917,6 +1852,12 @@ type ReliabilityWindow struct {
 	ClientCounts []int `json:"client_counts"`
 	// indexed by relative bucket number
 	TotalClientCounts []int `json:"total_client_counts"`
+	// indexed by relative bucket number. True for a bucket that no network
+	// has a row for: a platform event, not this network's outage. Its values
+	// above are filled from the network's nearest real bucket, and it is left
+	// out of the mean (network_client_reliability_window_excused.go). Clients
+	// that know the field draw a gap; older ones draw the fill.
+	Excused []bool `json:"excused"`
 
 	CountryMultipliers []*CountryMultiplier `json:"country_multipliers"`
 }
@@ -1939,6 +1880,10 @@ func GetNetworkReliabilityWindow(clientSession *session.ClientSession) (reliabil
 	return
 }
 
+// The network's buckets from its first row up to its newest, which is dropped
+// as possibly incomplete. A bucket the network has no row for reads 0, its own
+// outage, unless no network has a row for it: then it is excused, filled and
+// left out of the mean (network_client_reliability_window_excused.go).
 func getNetworkReliabilityWindow(
 	ctx context.Context,
 	networkId server.Id,
@@ -1962,7 +1907,6 @@ func getNetworkReliabilityWindow(
 			networkId,
 		)
 
-		netReliabilityWeight := float64(0)
 		minBucketNumber := int64(-1)
 		// inclusive
 		maxBucketNumber := int64(-1)
@@ -1987,7 +1931,6 @@ func getNetworkReliabilityWindow(
 					&totalClientCount,
 				))
 
-				netReliabilityWeight += reliabilityWeight
 				if minBucketNumber < 0 || bucketNumber < minBucketNumber {
 					minBucketNumber = bucketNumber
 				}
@@ -2086,20 +2029,55 @@ func getNetworkReliabilityWindow(
 			maxBucketNumber -= 1
 		}
 		n := maxBucketNumber - minBucketNumber
+
+		// a bucket this network has no row for is its own outage and reads 0,
+		// unless no network has a row for it: then it is excused
+		missingBucketNumbers := []int64{}
+		for bucketNumber := minBucketNumber; bucketNumber < maxBucketNumber; bucketNumber += 1 {
+			if _, ok := reliabilityWeights[bucketNumber]; !ok {
+				missingBucketNumbers = append(missingBucketNumbers, bucketNumber)
+			}
+		}
+		excusedBucketNumbers := map[int64]bool{}
+		if 0 < len(missingBucketNumbers) {
+			excusedBucketNumbers = reliabilityWindowPresences.missingForEveryNetwork(
+				missingBucketNumbers,
+				server.NowUtc(),
+				func(bucketNumbers []int64) []int64 {
+					return readReliabilityWindowPresentBuckets(ctx, conn, bucketNumbers)
+				},
+			)
+		}
+
 		reliabilityWeightsSlice := make([]float64, n)
 		clientCountsSlice := make([]int, n)
 		totalClientCountsSlice := make([]int, n)
+		excusedSlice := make([]bool, n)
 
+		netReliabilityWeight := float64(0)
+		realBucketCount := 0
 		for i := range n {
 			bucketNumber := minBucketNumber + i
 			reliabilityWeightsSlice[i] = reliabilityWeights[bucketNumber]
 			clientCountsSlice[i] = clientCounts[bucketNumber]
 			totalClientCountsSlice[i] = totalClientCounts[bucketNumber]
+			if excusedBucketNumbers[bucketNumber] {
+				excusedSlice[i] = true
+			} else {
+				netReliabilityWeight += reliabilityWeightsSlice[i]
+				realBucketCount += 1
+			}
 		}
+		fillReliabilityWindowExcused(
+			reliabilityWeightsSlice,
+			clientCountsSlice,
+			totalClientCountsSlice,
+			excusedSlice,
+		)
 
 		meanReliabilityWeight := float64(0)
-		if 0 < n {
-			meanReliabilityWeight = netReliabilityWeight / float64(n)
+		if 0 < realBucketCount {
+			meanReliabilityWeight = netReliabilityWeight / float64(realBucketCount)
 		}
 		reliabilityWindow = &ReliabilityWindow{
 			MeanReliabilityWeight: meanReliabilityWeight,
@@ -2113,6 +2091,7 @@ func getNetworkReliabilityWindow(
 			ReliabilityWeights:    reliabilityWeightsSlice,
 			ClientCounts:          clientCountsSlice,
 			TotalClientCounts:     totalClientCountsSlice,
+			Excused:               excusedSlice,
 			CountryMultipliers:    slices.Collect(maps.Values(countryMultipliers)),
 		}
 	})
@@ -2292,16 +2271,12 @@ func UpdateNetworkReliabilityWindowScoresInTx(tx server.PgTx, ctx context.Contex
 	// advance the running per-(client, network-window) sums, then aggregate the
 	// per-(network, country) window score below from the running table joined to
 	// the query-time location. Replaces the per-run 7-day full-window re-scan.
-	updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{
+	shift := updateClientReliabilityRunningInTx(tx, ctx, maxTime, []reliabilityRunningLookback{
 		{lookbackIndex: networkWindowLookbackIndex, lookback: NetworkWindowLookback},
 	})
 
-	minBlockNumber := minTime.UTC().UnixMilli() / int64(ReliabilityBlockDuration/time.Millisecond)
-	maxBlockNumber := (maxTime.UTC().UnixMilli() / int64(ReliabilityBlockDuration/time.Millisecond)) + 1
-
-	shift := reliabilityRollupBlockShift(ctx, tx, maxBlockNumber)
-	minBlockNumber -= shift
-	maxBlockNumber -= shift
+	minBlockNumber := minTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) - shift
+	maxBlockNumber := (maxTime.UTC().UnixMilli()/int64(ReliabilityBlockDuration/time.Millisecond) + 1) - shift
 
 	// weights normalize by the covered (drained) blocks in the window, minus
 	// the blocks a platform event took out, so neither a lost drain nor a

@@ -28,7 +28,7 @@ func (h *redisReservationReplyTestHook) ProcessHook(next redis.ProcessHook) redi
 	return func(ctx context.Context, command redis.Cmder) error {
 		err := next(ctx, command)
 		args := command.Args()
-		if err != nil || command.Name() != "eval" || len(args) < 4 || args[3] != h.key || h.hit.Swap(true) {
+		if err != nil || !redisScriptCommand(command) || len(args) < 4 || args[3] != h.key || h.hit.Swap(true) {
 			return err
 		}
 		if h.cancel != nil {
@@ -64,7 +64,7 @@ func TestRedisAmbiguousCompensationKeepsActualReplyOwnership(t *testing.T) {
 				addRedisDeadlinePoolsHook(ctx, hook)
 				var reservationErr error
 				_ = server.HandleError(func() {
-					_, _, reservationErr = selectRedisTransferBalances(owned, owner, nil, clients.payerNetworkId, clients.payerId, 23)
+					_, reservationErr = selectRedisTransferBalances(owned, owner, nil, clients.payerNetworkId, clients.payerId, 23)
 				})
 				if !hook.hit.Load() || reservationErr == nil || errors.Is(reservationErr, errRedisReservationInsufficient) {
 					t.Fatal("actual reply-loss boundary was not observed", reservationErr)

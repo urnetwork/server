@@ -26,8 +26,9 @@ import (
 const stripeCheckoutPaymentTestProduct = "prod_synthetic_checkout_payment"
 
 // A fake Stripe API for checkout fulfilment: the line items of every session,
-// one line of the test product, and how many times they were read. Safe for
-// concurrent use.
+// one line of the test product, and how many times they were read, and every
+// session paid with its charge kept whole, which a data pack's fulfilment
+// reads before it makes codes. Safe for concurrent use.
 type stripeCheckoutPaymentTestApi struct {
 	stateLock     sync.Mutex
 	lineItemReads int
@@ -55,6 +56,10 @@ func newStripeCheckoutPaymentTestApi(t testing.TB, dataPack bool) *stripeCheckou
 			}},
 			"has_more": false,
 		})
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/{sessionId}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(stripeCheckoutPaymentTestPaidSession(r.PathValue("sessionId")))
 	})
 	testServer := httptest.NewServer(mux)
 	previousBaseUrl := stripeApiBaseUrl
@@ -85,6 +90,33 @@ func (self *stripeCheckoutPaymentTestApi) reads() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.lineItemReads
+}
+
+// A data pack checkout session as a read of it with its charge answers it
+// (stripeReconcileFetchCheckoutSession): paid, and its payment intent's
+// charge kept whole.
+func stripeCheckoutPaymentTestPaidSession(sessionId string) map[string]any {
+	return map[string]any{
+		"id":             sessionId,
+		"object":         "checkout.session",
+		"mode":           "payment",
+		"status":         "complete",
+		"payment_status": "paid",
+		"amount_total":   500,
+		"payment_intent": map[string]any{
+			"id":     "pi_" + sessionId,
+			"object": "payment_intent",
+			"latest_charge": map[string]any{
+				"id":              "ch_" + sessionId,
+				"object":          "charge",
+				"status":          "succeeded",
+				"amount":          500,
+				"amount_refunded": 0,
+				"refunded":        false,
+				"disputed":        false,
+			},
+		},
+	}
 }
 
 // A data pack checkout session as Stripe's checkout events carry it, made for

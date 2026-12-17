@@ -65,6 +65,82 @@ func HasGammaGiftChargeInFlight(ctx context.Context, networkId server.Id) (inFli
 	return
 }
 
+// GammaGiftOrder is a gift order paid with Gamma, and its purchase.
+type GammaGiftOrder struct {
+	Order  *GiftOrder
+	Intent *GammaPaymentIntent
+}
+
+// ListGammaGiftOrders are the network's gift orders paid with Gamma whose
+// purchase can still be charged (neither credited nor voided, and open at
+// now), is being charged (neither credited nor voided, its spend in flight,
+// whatever its expiry), or was paid (credited) at or after paidSince (nil for
+// none): newest purchase first, at most limit. A voided purchase, by a newer
+// gift purchase or a cancel, and one that expired unpaid with no spend in
+// flight, are never charged, and are left out. Read on one connection, for
+// GET /pay/gift/gamma-orders.
+func ListGammaGiftOrders(ctx context.Context, networkId server.Id, now time.Time, paidSince *time.Time, limit int) (giftOrders []*GammaGiftOrder) {
+	server.Db(ctx, func(conn server.PgConn) {
+		intents := []*GammaPaymentIntent{}
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT `+gammaPaymentIntentColumns+`
+				FROM gamma_payment_intent
+				WHERE network_id = $1
+				  AND item = $2
+				  AND voided_at IS NULL
+				  AND (
+					(credited_at IS NULL AND $3 < expires_at)
+					OR ($4::timestamp IS NOT NULL AND $4::timestamp <= credited_at)
+					OR (
+						credited_at IS NULL AND
+						EXISTS (
+							SELECT 1
+							FROM gamma_charge
+							WHERE gamma_charge.intent_id = gamma_payment_intent.intent_id
+							  AND `+gammaChargeInFlightSql+`
+						)
+					)
+				  )
+				  AND EXISTS (
+					SELECT 1
+					FROM gift_order
+					WHERE gift_order.gamma_intent_id = gamma_payment_intent.intent_id
+				  )
+				ORDER BY create_time DESC, intent_id DESC
+				LIMIT $5
+			`,
+			networkId,
+			GammaGiftItem,
+			now,
+			paidSince,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				intents = append(intents, scanGammaPaymentIntent(result))
+			}
+		})
+		for _, intent := range intents {
+			giftOrderId := getGiftOrderIdForInConn(conn, ctx, "gamma_intent_id", intent.IntentId)
+			if giftOrderId == nil {
+				// unlinked since the read
+				continue
+			}
+			order := getGiftOrder(ctx, conn, *giftOrderId)
+			if order == nil {
+				continue
+			}
+			giftOrders = append(giftOrders, &GammaGiftOrder{
+				Order:  order,
+				Intent: intent,
+			})
+		}
+	})
+	return
+}
+
 // VoidOpenGammaGiftIntentsInTx voids the network's open gift purchases (item
 // gift_pro_year, neither credited nor voided), in the caller's ReadCommitted
 // transaction, which records the network's new gift purchase: it locks them

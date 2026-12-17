@@ -44,7 +44,29 @@ const (
 	minPeerTCPStallPIDs    = 2
 )
 
+// The rows of the first temporary proxy, which carries WireGuard.
 var protocolNames = []string{"socks", "http", "wireguard"}
+
+// The rows of the second temporary proxy, which carries OpenVPN: a proxy
+// carries WireGuard or OpenVPN, not both. One row per transport.
+var openVPNProtocolNames = []string{"openvpn-udp", "openvpn-tcp"}
+
+// The paths each row's campaign proves, in its PASS detail.
+var protocolLabels = map[string]string{
+	"socks":       "SOCKS5",
+	"http":        "HTTP CONNECT",
+	"wireguard":   "userspace WireGuard",
+	"openvpn-udp": "userspace OpenVPN over UDP",
+	"openvpn-tcp": "userspace OpenVPN over TCP",
+}
+
+// resultNames are the rows a campaign reports, in order.
+func resultNames(opts Options) []string {
+	if !opts.OpenVPN {
+		return protocolNames
+	}
+	return append(append([]string(nil), protocolNames...), openVPNProtocolNames...)
+}
 
 // Options identifies one production acceptance campaign.
 type Options struct {
@@ -63,8 +85,19 @@ type Options struct {
 	// same provisioned proxy device. Users may enable HTTP, SOCKS, and
 	// WireGuard at the same time; a sequential-only check cannot detect a
 	// device-wide return-path switch that makes those protocols steal packets
-	// from one another.
+	// from one another. On the OpenVPN proxy each transport in turn overlaps
+	// that proxy's own HTTP and SOCKS, while the first proxy's campaigns run.
 	OverlapProtocols bool
+	// OpenVPN adds the openvpn-udp and openvpn-tcp rows. They run on a
+	// second temporary proxy, created with a UDP profile and given a TCP one
+	// through the profile route; cleanup revokes both. A proxy holds one
+	// OpenVPN tunnel at a time, so the transports run one after the other.
+	OpenVPN bool
+	// RequireOpenVPN fails the OpenVPN rows when the api answers that no
+	// proxy host serves OpenVPN. Without it those rows are SKIP, with a
+	// detail that starts "unavailable: ": before OpenVPN goes live that is
+	// a state of the deployment, not a failure of the product.
+	RequireOpenVPN bool
 	// TraceTLSFlows explicitly arms bounded TLS and UDP DNS egress/return
 	// metadata for this temporary fixture, using the same shared capacity.
 	// It requires a server that positively advertises DNS trace support.
@@ -89,6 +122,10 @@ type credentials struct {
 
 type apiError struct {
 	Message string `json:"message"`
+	// an OpenVPN create's answer that no proxy host serves OpenVPN
+	OpenVPNUnavailable bool `json:"openvpn_unavailable,omitempty"`
+	// a new OpenVPN profile's answer that the proxy's host does not serve it
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 type loginResult struct {
@@ -111,6 +148,11 @@ type proxyConfigResult struct {
 	Block         string           `json:"block"`
 	InstanceID    string           `json:"instance_id"`
 	WgConfig      *wireGuardConfig `json:"wg_config"`
+	// the profile an OpenVPN proxy is created with, every field
+	OpenVPNProfile *openVPNProfileResult `json:"openvpn_profile,omitempty"`
+	// the OpenVPN proxy's live profiles by transport: the create's, and the
+	// one the profile route added
+	openVPNProfiles map[string]*openVPNProfileResult
 }
 
 type wireGuardConfig struct {
@@ -119,7 +161,9 @@ type wireGuardConfig struct {
 	ClientPublicKey  string `json:"client_public_key"`
 	ProxyPublicKey   string `json:"proxy_public_key"`
 	ClientIPv4       string `json:"client_ipv4"`
-	Config           string `json:"config"`
+	// the shared secret of a config that has one
+	PresharedKey string `json:"preshared_key"`
+	Config       string `json:"config"`
 }
 
 type provisionResult struct {
@@ -794,7 +838,8 @@ func (r *runner) progressf(format string, args ...any) {
 	r.opts.Progress(message)
 }
 
-// Run executes all three protocols for every requested repetition. It always
+// Run executes every protocol for every requested repetition: SOCKS5, HTTP
+// CONNECT and WireGuard, and with OpenVPN its UDP and TCP rows. It always
 // returns exactly one result per supported protocol so orchestration can
 // distinguish a failed check from a runner that did not report it.
 func Run(ctx context.Context, opts Options) []Result {
@@ -811,8 +856,9 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 	if opts.SoakInterval == 0 {
 		opts.SoakInterval = defaultSoakInterval
 	}
+	names := resultNames(opts)
 	if err := validateOptions(opts); err != nil {
-		return failedResults(err.Error())
+		return failedResults(names, err.Error())
 	}
 
 	var creds credentials
@@ -822,7 +868,7 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 	} else {
 		creds, err = readCredentials(opts.CredentialsPath)
 		if err != nil {
-			return failedResults(fmt.Sprintf("credentials: %v", err))
+			return failedResults(names, fmt.Sprintf("credentials: %v", err))
 		}
 	}
 
@@ -847,11 +893,17 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 
 	passes := map[string]int{}
 	failures := map[string][]string{}
+	// the api's answers that OpenVPN is unavailable, by row, one per
+	// repetition that got one
+	unavailable := map[string][]*openVPNUnavailableError{}
 	for repetition := 1; repetition <= opts.Repeat; repetition++ {
 		r.progressf("repetition %d/%d started at %s", repetition, opts.Repeat, time.Now().UTC().Format(time.RFC3339Nano))
 		iteration := r.runIteration(ctx)
-		for _, name := range protocolNames {
-			if err := iteration[name]; err != nil {
+		for _, name := range names {
+			err := iteration[name]
+			if unavailableErr, ok := err.(*openVPNUnavailableError); ok {
+				unavailable[name] = append(unavailable[name], unavailableErr)
+			} else if err != nil {
 				failures[name] = append(failures[name], fmt.Sprintf("repetition %d: %v", repetition, err))
 			} else {
 				passes[name]++
@@ -860,7 +912,7 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 		r.progressf("repetition %d/%d finished at %s", repetition, opts.Repeat, time.Now().UTC().Format(time.RFC3339Nano))
 		if ctx.Err() != nil {
 			for remaining := repetition + 1; remaining <= opts.Repeat; remaining++ {
-				for _, name := range protocolNames {
+				for _, name := range names {
 					failures[name] = append(failures[name], fmt.Sprintf("repetition %d: %v", remaining, ctx.Err()))
 				}
 			}
@@ -868,13 +920,18 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 		}
 	}
 
-	labels := map[string]string{
-		"socks":     "SOCKS5",
-		"http":      "HTTP CONNECT",
-		"wireguard": "userspace WireGuard",
-	}
-	results := make([]Result, 0, len(protocolNames))
-	for _, name := range protocolNames {
+	results := make([]Result, 0, len(names))
+	for _, name := range names {
+		if len(failures[name]) == 0 && 0 < len(unavailable[name]) {
+			// Not required, and the api said no proxy host serves OpenVPN:
+			// a state of the deployment. The detail starts with its answer.
+			detail := fmt.Sprintf("%v (%d/%d repetitions)", unavailable[name][0], len(unavailable[name]), opts.Repeat)
+			if 0 < passes[name] {
+				detail += fmt.Sprintf("; %d/%d sustained campaigns succeeded through %s", passes[name], opts.Repeat, protocolLabels[name])
+			}
+			results = append(results, Result{Case: name, Status: "SKIP", Detail: r.redactor.clean(detail)})
+			continue
+		}
 		if len(failures[name]) == 0 && passes[name] == opts.Repeat {
 			successfulRequestsPerCampaign := 1 + int(opts.SoakDuration/opts.SoakInterval)
 			results = append(results, Result{
@@ -884,7 +941,7 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 					"%d/%d sustained campaigns succeeded through %s (%d HTTPS requests each over %s)",
 					passes[name],
 					opts.Repeat,
-					labels[name],
+					protocolLabels[name],
 					successfulRequestsPerCampaign,
 					opts.SoakDuration,
 				),
@@ -897,6 +954,9 @@ func runWithDependencies(ctx context.Context, opts Options, deps runDependencies
 		detail := strings.Join(failures[name], "; ")
 		if detail == "" {
 			detail = fmt.Sprintf("only %d/%d repetitions completed", passes[name], opts.Repeat)
+		}
+		for _, unavailableErr := range unavailable[name] {
+			detail += fmt.Sprintf("; a repetition: %v", unavailableErr)
 		}
 		results = append(results, Result{Case: name, Status: "FAIL", Detail: r.redactor.clean(detail)})
 	}
@@ -929,14 +989,15 @@ func validateOptions(opts Options) error {
 }
 
 func (r *runner) runIteration(ctx context.Context) map[string]error {
+	names := resultNames(r.opts)
 	result := map[string]error{}
 	jwt, err := r.login(ctx)
 	if err != nil {
-		return errorsForEveryProtocol(fmt.Errorf("password login: %w", err))
+		return errorsForProtocols(names, fmt.Errorf("password login: %w", err))
 	}
 	r.redactor.add(jwt)
 	if ctx.Err() != nil {
-		return errorsForEveryProtocol(ctx.Err())
+		return errorsForProtocols(names, ctx.Err())
 	}
 
 	// Client creation is mutating. Once its request starts, let it finish even
@@ -945,23 +1006,15 @@ func (r *runner) runIteration(ctx context.Context) map[string]error {
 	provisionCtx, provisionCancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 	provisioned, provisionErr := r.provision(provisionCtx, jwt)
 	provisionCancel()
-	if provisioned.ClientID != "" {
-		r.redactor.add(provisioned.ClientID)
-	}
-	if provisioned.ByClientJWT != "" {
-		r.redactor.add(provisioned.ByClientJWT)
-	}
-	if provisioned.ProxyConfigResult != nil {
-		r.redactor.addProxyConfig(provisioned.ProxyConfigResult)
-	}
+	r.redactProvisioned(provisioned)
 
-	var tracker hostedDeviceTracker
+	var device *campaignDevice
 	if provisionErr != nil {
-		result = errorsForEveryProtocol(fmt.Errorf("provision proxy client: %w", provisionErr))
+		setProtocolErrors(result, protocolNames, fmt.Errorf("provision proxy client: %w", provisionErr))
 	} else if provisioned.ProxyConfigResult == nil {
-		result = errorsForEveryProtocol(errors.New("provision proxy client returned no proxy configuration"))
+		setProtocolErrors(result, protocolNames, errors.New("provision proxy client returned no proxy configuration"))
 	} else if ctx.Err() != nil {
-		result = errorsForEveryProtocol(ctx.Err())
+		setProtocolErrors(result, protocolNames, ctx.Err())
 	} else {
 		r.progressf(
 			"temporary client assigned to proxy host %s block %s",
@@ -974,96 +1027,52 @@ func (r *runner) runIteration(ctx context.Context) map[string]error {
 			urlPort(provisioned.ProxyConfigResult.SocksProxyURL),
 			wireGuardPort(provisioned.ProxyConfigResult),
 		)
-		if r.newTracker != nil {
-			tracker, err = r.newTracker(ctx, provisioned)
-			if err != nil {
-				r.progressf("hosted device diagnostics unavailable: %v", err)
-			} else {
-				r.progressf("hosted device diagnostics started")
-			}
-		}
-		var traceErr error
-		if r.opts.TraceTLSFlows {
-			provisioned.ProxyConfigResult.flowTrace, traceErr = startFlowTrace(ctx, provisioned.ProxyConfigResult, r.opts.TargetURL)
-			if traceErr != nil {
-				r.progressf("provider flow diagnostics unavailable: %v", traceErr)
-			} else {
-				defer func() {
-					if err := provisioned.ProxyConfigResult.flowTrace.stop(); err != nil {
-						r.progressf("provider flow diagnostics disarm unconfirmed: %v", err)
-					} else {
-						r.progressf("provider flow diagnostics disarmed")
-					}
-				}()
-				r.progressf("provider flow diagnostics armed; local channel aliases are not provider identities")
-			}
-		}
-		probes := r.newProbes(provisioned.ProxyConfigResult)
-		// Establish an isolated baseline first. HTTP stays first because it opens
-		// and warms a newly placed hosted device; the optional concurrent pass
-		// below then proves the paths do not interfere with one another.
-		for _, name := range []string{"http", "socks", "wireguard"} {
-			probe := probes[name]
-			if probe == nil {
-				result[name] = errors.New("runner did not configure this protocol")
-				continue
-			}
-			started := time.Now()
-			r.progressf("%s campaign started at %s", name, started.UTC().Format(time.RFC3339Nano))
-			result[name] = probe(ctx)
-			if result[name] != nil {
-				result[name] = withHostedDeviceDiagnostics(result[name], tracker)
-				r.progressf("%s campaign failed after %s: %v", name, time.Since(started).Round(time.Millisecond), result[name])
-			} else {
-				r.progressf("%s campaign passed after %s", name, time.Since(started).Round(time.Millisecond))
-			}
-		}
+		device = r.startCampaignDevice(ctx, provisioned, "")
+		defer r.disarmFlowTrace(device)
+	}
 
-		if r.opts.OverlapProtocols && ctx.Err() == nil {
-			r.progressf("overlapping HTTP CONNECT, SOCKS5, and WireGuard campaigns started")
-			var overlapGroup sync.WaitGroup
-			var overlapLock sync.Mutex
-			overlapErrors := map[string]error{}
-			for _, name := range []string{"http", "socks", "wireguard"} {
-				probe := probes[name]
-				if probe == nil {
-					overlapErrors[name] = errors.New("runner did not configure this protocol")
-					continue
-				}
-				overlapGroup.Add(1)
-				go func(name string, probe protocolProbe) {
-					defer overlapGroup.Done()
-					started := time.Now()
-					r.progressf("%s overlapping campaign started at %s", name, started.UTC().Format(time.RFC3339Nano))
-					err := probe(ctx)
-					if err != nil {
-						err = withHostedDeviceDiagnostics(err, tracker)
-					}
-					overlapLock.Lock()
-					overlapErrors[name] = err
-					overlapLock.Unlock()
-					if err != nil {
-						r.progressf("%s overlapping campaign failed after %s: %v", name, time.Since(started).Round(time.Millisecond), err)
-					} else {
-						r.progressf("%s overlapping campaign passed after %s", name, time.Since(started).Round(time.Millisecond))
-					}
-				}(name, probe)
-			}
-			overlapGroup.Wait()
-			for _, name := range protocolNames {
-				if overlapErr := overlapErrors[name]; overlapErr != nil {
-					result[name] = errors.Join(result[name], fmt.Errorf("overlapping protocols: %w", overlapErr))
-				}
-			}
-			r.progressf("overlapping proxy protocol campaigns finished")
+	// The OpenVPN rows' own proxy: a proxy carries WireGuard or OpenVPN, not
+	// both.
+	var openVPN *openVPNFixture
+	if r.opts.OpenVPN {
+		openVPN = r.provisionOpenVPN(ctx, jwt)
+		for name, err := range openVPN.errors {
+			result[name] = err
 		}
 	}
-	if tracker != nil {
-		// A clean campaign is measurement too. Preserve the same redacted,
-		// bounded provider lifecycle summary used on failures so repeated runs
-		// can compare churn and quarantine cost against user-visible errors.
-		r.progressf("hosted device final diagnostics: %s", tracker.Diagnostic())
-		tracker.Close()
+	if openVPN != nil && 0 < len(openVPN.ready) {
+		if err := ctx.Err(); err != nil {
+			setProtocolErrors(result, openVPN.ready, err)
+			openVPN.ready = nil
+		} else {
+			openVPN.device = r.startCampaignDevice(ctx, openVPN.provisioned, "OpenVPN proxy ")
+			defer r.disarmFlowTrace(openVPN.device)
+		}
+	}
+
+	// Establish an isolated baseline first. HTTP stays first because it opens
+	// and warms a newly placed hosted device; the optional concurrent pass
+	// below then proves the paths do not interfere with one another. The
+	// OpenVPN rows follow on their own proxy, one transport after the other:
+	// a proxy holds one OpenVPN tunnel, and a new session replaces the last.
+	if device != nil {
+		for _, name := range []string{"http", "socks", "wireguard"} {
+			result[name] = r.runCampaign(ctx, name, device.probes[name], device.tracker)
+		}
+	}
+	if openVPN != nil && openVPN.device != nil {
+		for _, name := range openVPN.ready {
+			result[name] = r.runCampaign(ctx, name, openVPN.device.probes[name], openVPN.device.tracker)
+		}
+	}
+	if r.opts.OverlapProtocols && ctx.Err() == nil && (device != nil || (openVPN != nil && openVPN.device != nil)) {
+		r.runOverlap(ctx, result, device, openVPN)
+	}
+	if device != nil {
+		r.stopCampaignDevice(device)
+	}
+	if openVPN != nil && openVPN.device != nil {
+		r.stopCampaignDevice(openVPN.device)
 	}
 
 	if provisioned.ClientID != "" {
@@ -1079,13 +1088,191 @@ func (r *runner) runIteration(ctx context.Context) map[string]error {
 			r.progressf("temporary client cleanup completed")
 		}
 	}
+	if openVPN != nil && openVPN.provisioned.ClientID != "" {
+		if cleanupErr := r.cleanupOpenVPN(jwt, openVPN); cleanupErr != nil {
+			for _, name := range openVPNProtocolNames {
+				result[name] = errors.Join(result[name], cleanupErr)
+			}
+		} else {
+			r.progressf("temporary OpenVPN client cleanup completed")
+		}
+	}
 
-	for _, name := range protocolNames {
+	for _, name := range names {
 		if _, ok := result[name]; !ok {
 			result[name] = errors.New("protocol did not run")
 		}
 	}
 	return result
+}
+
+// campaignDevice is a provisioned temporary proxy while its campaigns run:
+// its probes and the diagnostics armed for it.
+type campaignDevice struct {
+	config  *proxyConfigResult
+	probes  map[string]protocolProbe
+	tracker hostedDeviceTracker
+	// names the device in its diagnostics' milestones; empty for the first
+	progressPrefix string
+}
+
+// startCampaignDevice arms a provisioned proxy's optional diagnostics and
+// makes its probes.
+func (r *runner) startCampaignDevice(ctx context.Context, provisioned provisionResult, progressPrefix string) *campaignDevice {
+	device := &campaignDevice{config: provisioned.ProxyConfigResult, progressPrefix: progressPrefix}
+	if r.newTracker != nil {
+		tracker, err := r.newTracker(ctx, provisioned)
+		if err != nil {
+			r.progressf("%shosted device diagnostics unavailable: %v", progressPrefix, err)
+		} else {
+			device.tracker = tracker
+			r.progressf("%shosted device diagnostics started", progressPrefix)
+		}
+	}
+	if r.opts.TraceTLSFlows {
+		trace, err := startFlowTrace(ctx, device.config, r.opts.TargetURL)
+		if err != nil {
+			r.progressf("%sprovider flow diagnostics unavailable: %v", progressPrefix, err)
+		} else {
+			device.config.flowTrace = trace
+			r.progressf("%sprovider flow diagnostics armed; local channel aliases are not provider identities", progressPrefix)
+		}
+	}
+	device.probes = r.newProbes(device.config)
+	return device
+}
+
+// stopCampaignDevice reports and closes the device's timeline. A clean
+// campaign is measurement too: the same redacted, bounded provider lifecycle
+// summary used on failures lets repeated runs compare churn and quarantine
+// cost against user-visible errors.
+func (r *runner) stopCampaignDevice(device *campaignDevice) {
+	if device.tracker != nil {
+		r.progressf("%shosted device final diagnostics: %s", device.progressPrefix, device.tracker.Diagnostic())
+		device.tracker.Close()
+	}
+}
+
+// disarmFlowTrace disarms the device's flow trace, if armed, even after the
+// probes' context has ended; server expiry is only the bounded fallback.
+func (r *runner) disarmFlowTrace(device *campaignDevice) {
+	if device.config.flowTrace == nil {
+		return
+	}
+	if err := device.config.flowTrace.stop(); err != nil {
+		r.progressf("%sprovider flow diagnostics disarm unconfirmed: %v", device.progressPrefix, err)
+	} else {
+		r.progressf("%sprovider flow diagnostics disarmed", device.progressPrefix)
+	}
+}
+
+// runCampaign runs one protocol's sustained campaign alone, reports its
+// milestones, and adds the hosted device's timeline to a failure.
+func (r *runner) runCampaign(ctx context.Context, name string, probe protocolProbe, tracker hostedDeviceTracker) error {
+	if probe == nil {
+		return errors.New("runner did not configure this protocol")
+	}
+	started := time.Now()
+	r.progressf("%s campaign started at %s", name, started.UTC().Format(time.RFC3339Nano))
+	err := probe(ctx)
+	if err != nil {
+		err = withHostedDeviceDiagnostics(err, tracker)
+		r.progressf("%s campaign failed after %s: %v", name, time.Since(started).Round(time.Millisecond), err)
+	} else {
+		r.progressf("%s campaign passed after %s", name, time.Since(started).Round(time.Millisecond))
+	}
+	return err
+}
+
+// runOverlapCampaign is runCampaign for a campaign that overlaps others.
+func (r *runner) runOverlapCampaign(ctx context.Context, name string, probe protocolProbe, tracker hostedDeviceTracker) error {
+	if probe == nil {
+		return errors.New("runner did not configure this protocol")
+	}
+	started := time.Now()
+	r.progressf("%s overlapping campaign started at %s", name, started.UTC().Format(time.RFC3339Nano))
+	err := probe(ctx)
+	if err != nil {
+		err = withHostedDeviceDiagnostics(err, tracker)
+		r.progressf("%s overlapping campaign failed after %s: %v", name, time.Since(started).Round(time.Millisecond), err)
+	} else {
+		r.progressf("%s overlapping campaign passed after %s", name, time.Since(started).Round(time.Millisecond))
+	}
+	return err
+}
+
+// runOverlap repeats the campaigns concurrently. The first proxy's HTTP
+// CONNECT, SOCKS5 and WireGuard overlap, as users may enable them together.
+// Meanwhile on the OpenVPN proxy each transport in turn overlaps that proxy's
+// own HTTP CONNECT and SOCKS5: a proxy holds one OpenVPN tunnel, so its two
+// transports cannot overlap each other. A failure of the OpenVPN proxy's HTTP
+// CONNECT or SOCKS5 here is the overlapping transport's row's.
+func (r *runner) runOverlap(ctx context.Context, result map[string]error, device *campaignDevice, openVPN *openVPNFixture) {
+	var group sync.WaitGroup
+	var lock sync.Mutex
+	overlapErrors := map[string]error{}
+	record := func(name string, err error) {
+		lock.Lock()
+		defer lock.Unlock()
+		overlapErrors[name] = errors.Join(overlapErrors[name], err)
+	}
+	if device != nil {
+		r.progressf("overlapping HTTP CONNECT, SOCKS5, and WireGuard campaigns started")
+		for _, name := range []string{"http", "socks", "wireguard"} {
+			group.Add(1)
+			go func(name string, probe protocolProbe) {
+				defer group.Done()
+				record(name, r.runOverlapCampaign(ctx, name, probe, device.tracker))
+			}(name, device.probes[name])
+		}
+	}
+	if openVPN != nil && openVPN.device != nil {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for _, name := range openVPN.ready {
+				if err := ctx.Err(); err != nil {
+					record(name, err)
+					continue
+				}
+				r.progressf("overlapping %s, HTTP CONNECT, and SOCKS5 campaigns on the OpenVPN proxy started", openVPNTransportLabel(openVPNRowTransport(name)))
+				var transportGroup sync.WaitGroup
+				for _, member := range []string{name, "http", "socks"} {
+					progressName := name
+					if member != name {
+						progressName = "OpenVPN proxy " + member
+					}
+					transportGroup.Add(1)
+					go func(member string, progressName string, probe protocolProbe) {
+						defer transportGroup.Done()
+						err := r.runOverlapCampaign(ctx, progressName, probe, openVPN.device.tracker)
+						if err != nil && member != name {
+							err = fmt.Errorf("%s on the OpenVPN proxy: %w", protocolLabels[member], err)
+						}
+						record(name, err)
+					}(member, progressName, openVPN.device.probes[member])
+				}
+				transportGroup.Wait()
+			}
+		}()
+	}
+	group.Wait()
+	for _, name := range resultNames(r.opts) {
+		if overlapErr := overlapErrors[name]; overlapErr != nil {
+			result[name] = errors.Join(result[name], fmt.Errorf("overlapping protocols: %w", overlapErr))
+		}
+	}
+	r.progressf("overlapping proxy protocol campaigns finished")
+}
+
+// redactProvisioned adds a provisioned proxy's credentials, endpoints and
+// OpenVPN profile to the redactor.
+func (r *runner) redactProvisioned(provisioned provisionResult) {
+	r.redactor.add(provisioned.ClientID)
+	r.redactor.add(provisioned.ByClientJWT)
+	if provisioned.ProxyConfigResult != nil {
+		r.redactor.addProxyConfig(provisioned.ProxyConfigResult)
+	}
 }
 
 func (r *runner) login(ctx context.Context) (string, error) {
@@ -1250,6 +1437,8 @@ func (r *runner) productionProbes(config *proxyConfigResult) map[string]protocol
 			)
 			return err
 		},
+		"openvpn-udp": r.openVPNProbe(config, "openvpn-udp"),
+		"openvpn-tcp": r.openVPNProbe(config, "openvpn-tcp"),
 		"wireguard": func(ctx context.Context) error {
 			if config.WgConfig == nil {
 				return errors.New("WireGuard configuration is unavailable; verify that the acceptance account includes the WireGuard feature")
@@ -1489,27 +1678,33 @@ func WriteResults(path string, results []Result) error {
 	return os.Chmod(path, 0o600)
 }
 
-// Failed reports whether any required protocol failed.
+// Failed reports whether any required protocol failed. A SKIP row is an
+// OpenVPN row while the api answers that no proxy host serves OpenVPN and
+// OpenVPN is not required: a state of the deployment, not a failure.
 func Failed(results []Result) bool {
 	for _, result := range results {
-		if result.Status != "PASS" {
+		if result.Status != "PASS" && result.Status != "SKIP" {
 			return true
 		}
 	}
 	return false
 }
 
-func errorsForEveryProtocol(err error) map[string]error {
+func errorsForProtocols(names []string, err error) map[string]error {
 	result := map[string]error{}
-	for _, name := range protocolNames {
-		result[name] = err
-	}
+	setProtocolErrors(result, names, err)
 	return result
 }
 
-func failedResults(detail string) []Result {
-	result := make([]Result, 0, len(protocolNames))
-	for _, name := range protocolNames {
+func setProtocolErrors(result map[string]error, names []string, err error) {
+	for _, name := range names {
+		result[name] = err
+	}
+}
+
+func failedResults(names []string, detail string) []Result {
+	result := make([]Result, 0, len(names))
+	for _, name := range names {
 		result = append(result, Result{Case: name, Status: "FAIL", Detail: cleanDetail(detail)})
 	}
 	return result
@@ -1551,7 +1746,22 @@ func (r *redactor) addProxyConfig(config *proxyConfigResult) {
 	r.add(config.InstanceID)
 	if config.WgConfig != nil {
 		r.add(config.WgConfig.ClientPrivateKey)
+		r.add(config.WgConfig.PresharedKey)
 		r.add(config.WgConfig.Config)
+	}
+	r.addOpenVPNProfile(config.OpenVPNProfile)
+}
+
+// addOpenVPNProfile redacts a profile's id and contents: the file, its
+// certificates and both keys, as issued and as the file inlines them.
+func (r *redactor) addOpenVPNProfile(profile *openVPNProfileResult) {
+	if profile == nil {
+		return
+	}
+	r.add(profile.ProfileID)
+	for _, value := range []string{profile.Ovpn, profile.CACert, profile.ClientCert, profile.ClientKey, profile.TLSCryptV2Key} {
+		r.add(value)
+		r.add(strings.TrimSpace(value))
 	}
 }
 

@@ -65,6 +65,12 @@ func bulkClientRemovalBucketStart(t time.Time) time.Time {
 // bucket (RemoveNetworkClients already caps a request at
 // MaxRemoveNetworkClientsCount, which equals MaxBulkClientRemovalsPerBucket),
 // so this only happens under genuine contention from other reservations.
+//
+// Reservations take turns under one lock: each reads the buckets' sums and
+// then inserts, and two that read the same room, two copies of one removal
+// among them, used to both take it and fill a bucket past its budget. The
+// transaction is read committed, so the sums, read after the lock is granted,
+// include the reservation the previous holder committed.
 func ReserveBulkClientRemovalSlot(
 	ctx context.Context,
 	networkId server.Id,
@@ -74,6 +80,13 @@ func ReserveBulkClientRemovalSlot(
 	windowEnd := windowStart.Add(MaxBulkClientRemovalLookaheadBuckets * BulkClientRemovalBucketDuration)
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		reservationId, bucketStart, err = server.Id{}, time.Time{}, nil
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"bulk-client-removal-quota/v1",
+		))
 		usedByBucket := map[time.Time]int{}
 		result, qerr := tx.Query(
 			ctx,
@@ -111,7 +124,7 @@ func ReserveBulkClientRemovalSlot(
 			}
 		}
 		err = maxBulkClientRemovalsError()
-	})
+	}, server.TxReadCommitted)
 	return reservationId, bucketStart, err
 }
 

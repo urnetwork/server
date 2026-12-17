@@ -1,4 +1,5 @@
-// Verifies that teardown cannot mutate a routing identity still visible to callbacks.
+// Verifies that teardown releases the device's tunnel nat mappings only once
+// nothing of the device can still send from or return to a mapped address.
 package proxy
 
 import (
@@ -10,33 +11,40 @@ import (
 	"github.com/urnetwork/connect"
 )
 
-// An address cannot be reused while a callback can still complete its return path.
-func TestProxyDeviceCloseRetainsNatUntilDeviceJoin(t *testing.T) {
-	natAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no local nat address available")
+// The tun's and the peer's mappings hold while a callback can still complete
+// its return path, and are released after the device join.
+func TestProxyDeviceCloseRetainsTunnelNatUntilDeviceJoin(t *testing.T) {
+	tunnelNat := connect.NewTunnelNat()
+	tunAddr := netip.MustParseAddr("192.0.2.54")
+	peerAddr := netip.MustParseAddr("192.0.2.55")
+	unmapTun, err := tunnelNat.Map([]netip.Addr{tunAddr})
+	if err != nil {
+		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	joinEntered := make(chan struct{})
 	release := make(chan struct{})
 	device := &ProxyDevice{
-		ctx:           ctx,
-		cancel:        cancel,
-		natAddr:       natAddr,
-		natClientAddr: netip.MustParseAddr("192.0.2.55"),
+		ctx:                          ctx,
+		cancel:                       cancel,
+		receiveMonitor:               connect.NewMonitor(),
+		tunTunnelNatUnmap:            unmapTun,
+		mapTunnelNatAddressesForTest: tunnelNat.Map,
 		closeDeviceLocalForTest: func() {
 			close(joinEntered)
 			<-release
 		},
 	}
+	device.SetReceiveForAddress(peerAddr, make(chan []byte, 1))
 	closed := make(chan error, 1)
 	go func() { closed <- device.Close() }()
 	<-joinEntered
+	released := false
 	defer func() {
-		close(release)
-		if err := <-closed; err != nil {
-			t.Error(err)
+		if !released {
+			close(release)
+			<-closed
 		}
 	}()
 	if ctx.Err() == nil {
@@ -55,28 +63,39 @@ func TestProxyDeviceCloseRetainsNatUntilDeviceJoin(t *testing.T) {
 		t.Fatal("device join holds the receive state lock")
 	}
 	device.stateLock.Unlock()
-	if got, _, active := device.natAddrs(); got != natAddr || !active {
-		t.Errorf("nat lease changed before device join: address = %v, active = %v", got, active)
+	for _, address := range []netip.Addr{tunAddr, peerAddr} {
+		if !tunnelNat.Holds(address) {
+			t.Errorf("%s was released before the device join", address)
+		}
 	}
-	otherAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no address available for another device")
+
+	released = true
+	close(release)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
 	}
-	defer connect.ReturnLocalIpv4Address(otherAddr)
-	if otherAddr == natAddr {
-		t.Error("another device reused the address before callbacks joined")
+	for _, address := range []netip.Addr{tunAddr, peerAddr} {
+		if tunnelNat.Holds(address) {
+			t.Errorf("%s is still held after close", address)
+		}
 	}
 }
 
-// Concurrent and repeated callers share one join and one return to the address pool.
-func TestProxyDeviceCloseReturnsNatExactlyOnce(t *testing.T) {
-	natAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no local nat address available")
-	}
+// Concurrent and repeated callers share one join and one release of each
+// mapping.
+func TestProxyDeviceCloseJoinsAndUnmapsOnce(t *testing.T) {
 	var joins atomic.Int32
+	var tunUnmaps atomic.Int32
+	var peerUnmaps atomic.Int32
 	device := &ProxyDevice{
-		natAddr: natAddr,
+		tunTunnelNatUnmap: func() {
+			tunUnmaps.Add(1)
+		},
+		peerTunnelNatUnmaps: map[netip.Addr]func(){
+			netip.MustParseAddr("192.0.2.55"): func() {
+				peerUnmaps.Add(1)
+			},
+		},
 		closeDeviceLocalForTest: func() {
 			joins.Add(1)
 		},
@@ -95,45 +114,34 @@ func TestProxyDeviceCloseReturnsNatExactlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	firstAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no first address available after close")
-	}
-	defer connect.ReturnLocalIpv4Address(firstAddr)
-	if firstAddr != natAddr {
-		t.Fatalf("close did not return its nat lease: got %v, want %v", firstAddr, natAddr)
-	}
 	if err := device.Close(); err != nil {
 		t.Fatal(err)
-	}
-	secondAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no second address available after close")
-	}
-	defer connect.ReturnLocalIpv4Address(secondAddr)
-	if firstAddr == secondAddr {
-		t.Fatal("repeated close returned an address now owned by another device")
 	}
 	if got := joins.Load(); got != 1 {
 		t.Fatalf("device workers joined %d times, want once", got)
 	}
+	if tunCount, peerCount := tunUnmaps.Load(), peerUnmaps.Load(); tunCount != 1 || peerCount != 1 {
+		t.Fatalf("the tun was unmapped %d times and the peer %d times, want once each", tunCount, peerCount)
+	}
 }
 
-// The cancellation barrier leaves reads and teardown unordered until Close joins.
-// A race build catches the old write regardless of which side runs first.
-func TestProxyDeviceCloseSynchronizesNatReaders(t *testing.T) {
-	natAddr, ok := connect.TakeLocalIpv4Address()
-	if !ok {
-		t.Fatal("no local nat address available")
-	}
+// The cancellation barrier leaves an attach and the teardown unordered until
+// Close joins. A race build catches an unguarded access to the mappings
+// whichever side runs first, and an attach once the device is canceled leaves
+// nothing mapped for Close to have missed.
+func TestProxyDeviceCloseSynchronizesTunnelNatMappings(t *testing.T) {
+	tunnelNat := connect.NewTunnelNat()
 	peerAddr := netip.MustParseAddr("192.0.2.55")
+	ctx, cancelCtx := context.WithCancel(t.Context())
+	defer cancelCtx()
 	cancelEntered := make(chan struct{})
 	release := make(chan struct{})
 	device := &ProxyDevice{
-		natAddr:       natAddr,
-		natClientAddr: peerAddr,
-		receiveAddr:   peerAddr,
+		ctx:                          ctx,
+		receiveMonitor:               connect.NewMonitor(),
+		mapTunnelNatAddressesForTest: tunnelNat.Map,
 		cancel: func() {
+			cancelCtx()
 			close(cancelEntered)
 			<-release
 		},
@@ -142,15 +150,15 @@ func TestProxyDeviceCloseSynchronizesNatReaders(t *testing.T) {
 	go func() { closed <- device.Close() }()
 	<-cancelEntered
 	close(release)
-	gotNatAddr, gotPeerAddr, active := device.natAddrs()
-	_, matchAddr, returnAddr, _ := device.receiveWithNotifyNat()
+	device.SetReceiveForAddress(peerAddr, make(chan []byte, 1))
+	_, matchAddr, _ := device.receiveWithNotify()
 	if err := <-closed; err != nil {
 		t.Fatal(err)
 	}
-	if gotNatAddr != natAddr || gotPeerAddr != peerAddr || !active {
-		t.Fatalf("routing identity changed during teardown: nat = %v, peer = %v, active = %v", gotNatAddr, gotPeerAddr, active)
+	if matchAddr != peerAddr {
+		t.Fatalf("return routing changed during teardown: match = %v, want %v", matchAddr, peerAddr)
 	}
-	if matchAddr != natAddr || returnAddr != peerAddr {
-		t.Fatalf("return routing changed during teardown: match = %v, peer = %v", matchAddr, returnAddr)
+	if tunnelNat.Holds(peerAddr) {
+		t.Fatal("the peer is still held after close")
 	}
 }

@@ -2,7 +2,13 @@
 // 2026-11-16 left behind, by the rules the account deletion now follows
 // (model.RemoveDeletedNetworkData, whose tables say what goes and what
 // stays): until then a deletion removed the network, its users and their
-// sign-ins, and nothing else.
+// sign-ins, and nothing else. A deletion's cleanup has revoked and stubbed the
+// network's extenders since 2026-12-12 (model
+// network_extender_account_deletion.go); the accounts deleted before keep
+// theirs until this command runs again after the deploy that brought it: the
+// discovery finds them by network_extender.network_id, and the commit revokes
+// them under the directory's root key (controller
+// DefaultDeletedNetworkCleanupSettings).
 //
 // The dry run (the default) runs in a read-only process. It finds the deleted
 // networks, the network ids that rows still name with no network row
@@ -32,6 +38,19 @@
 // <tag>" (by default the tag is pid<pid>), so an operator who stops the run
 // can cancel exactly its backends. Sessions through PgBouncer keep the default
 // name: their server connections serve other clients too.
+//
+// --skip_counts=<labels> leaves the named counts out of the dry run (labels
+// from model.DeletedNetworkCountLabels, mostly table names): those that could
+// read their table only whole, once for every network set, because the table
+// has no index on the count's key. It changes only the counts printed: the
+// list and its digest are the same with or without it. The commit refuses it.
+//
+// Every session of the dry run is also bounded, whatever its role's defaults
+// are (a superuser role has none): statement_timeout 30 s for every statement
+// (the discovery pages, the existence checks and the user reads as well as the
+// counts, which --count_statement_timeout bounds lower), transaction_timeout 2
+// minutes and idle_in_transaction_session_timeout 30 s (server
+// SetPgReadOnlyBounds, startup parameters of its direct sessions).
 package main
 
 import (
@@ -59,6 +78,16 @@ import (
 // The digest names the exact list of networks a dry run printed.
 const networkCleanupDeletedDigestVersion = "urnetwork network cleanup-deleted v1"
 
+// The bounds of every session of the dry run: no statement of it runs longer
+// than 30 s, no transaction (a discovery page, or the counts of one network
+// set) longer than 2 minutes, and no session sits in a transaction idle for
+// longer than 30 s.
+var networkCleanupDeletedDryRunBounds = server.PgReadOnlyBounds{
+	StatementTimeout:         30 * time.Second,
+	TransactionTimeout:       2 * time.Minute,
+	IdleInTransactionTimeout: 30 * time.Second,
+}
+
 type networkCleanupDeletedOptions struct {
 	networkIds   []server.Id
 	idsFile      string
@@ -72,6 +101,8 @@ type networkCleanupDeletedOptions struct {
 	expectDigest string
 	// names every session of the run (networkCleanupDeletedApplicationName)
 	runTag string
+	// the counts the dry run leaves out, by label (--skip_counts)
+	skipCounts map[string]bool
 }
 
 // The application_name of every direct session of a run, dry or commit, so
@@ -102,15 +133,24 @@ func networkCleanupDeletedCommand(opts docopt.Opts) int {
 		fmt.Fprintf(os.Stderr, "network cleanup-deleted: %s\n", err)
 		return 1
 	}
+	applicationName := configureNetworkCleanupDeletedSessions(options)
+	fmt.Fprintf(os.Stdout, "application_name: %s\n", applicationName)
+	return runNetworkCleanupDeleted(context.Background(), os.Stdout, os.Stderr, options)
+}
+
+// Configures the sessions the run opens, before it opens any, and returns
+// their application_name. Every direct session carries the run's name. The
+// dry run writes nothing: its process is read only, so PostgreSQL refuses any
+// write on its path, and each of its sessions starts with the dry run's
+// bounds.
+func configureNetworkCleanupDeletedSessions(options *networkCleanupDeletedOptions) string {
 	applicationName := networkCleanupDeletedApplicationName(options.runTag)
 	server.SetPgDirectApplicationName(applicationName)
-	fmt.Fprintf(os.Stdout, "application_name: %s\n", applicationName)
-	// the dry run writes nothing: its process is read only, so PostgreSQL
-	// refuses any write on its path
 	if !options.commit {
 		server.RequirePgReadOnly()
+		server.SetPgReadOnlyBounds(networkCleanupDeletedDryRunBounds)
 	}
-	return runNetworkCleanupDeleted(context.Background(), os.Stdout, os.Stderr, options)
+	return applicationName
 }
 
 func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeletedOptions, error) {
@@ -118,7 +158,9 @@ func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeleted
 		pageCount:  10000,
 		countChunk: 200,
 		pause:      200 * time.Millisecond,
-		cleanup:    model.DefaultDeletedNetworkCleanupSettings(),
+		// with the deployment's extender revocation signer: a deleted
+		// network's extenders are revoked and stubbed
+		cleanup: controller.DefaultDeletedNetworkCleanupSettings(),
 	}
 	networkIdsStr, _ := opts.String("--network_ids")
 	for _, part := range strings.Split(networkIdsStr, ",") {
@@ -184,6 +226,24 @@ func parseNetworkCleanupDeletedOptions(opts docopt.Opts) (*networkCleanupDeleted
 			return nil, fmt.Errorf("--count_statement_timeout: %q is not a positive duration", timeoutStr)
 		}
 		options.cleanup.CountStatementTimeout = timeout
+	}
+	if skipStr, _ := opts.String("--skip_counts"); skipStr != "" {
+		if options.commit {
+			return nil, errors.New("--skip_counts narrows the dry run's counts; the commit does not count")
+		}
+		labels := map[string]bool{}
+		for _, label := range model.DeletedNetworkCountLabels() {
+			labels[label] = true
+		}
+		options.skipCounts = map[string]bool{}
+		for _, label := range strings.Split(skipStr, ",") {
+			label = strings.TrimSpace(label)
+			if !labels[label] {
+				return nil, fmt.Errorf("--skip_counts: %q is not a count of the dry run (model.DeletedNetworkCountLabels)", label)
+			}
+			options.skipCounts[label] = true
+		}
+		options.cleanup.CountSkipTables = options.skipCounts
 	}
 	options.runTag = fmt.Sprintf("pid%d", os.Getpid())
 	if runTag, _ := opts.String("--run_tag"); runTag != "" {
@@ -314,6 +374,9 @@ func runNetworkCleanupDeleted(
 		}
 		for _, table := range slices.Sorted(maps.Keys(total.TimedOutCounts)) {
 			fmt.Fprintf(stdout, "timed out %s: %d of %d network sets not counted (--count_statement_timeout=%s)\n", table, total.TimedOutCounts[table], (len(networkIds)+options.countChunk-1)/options.countChunk, options.cleanup.CountStatementTimeout)
+		}
+		for _, label := range slices.Sorted(maps.Keys(options.skipCounts)) {
+			fmt.Fprintf(stdout, "skipped %s: not counted (--skip_counts)\n", label)
 		}
 		fmt.Fprintf(stdout, "digest: %s\n", digest)
 		fmt.Fprintf(stdout, "nothing was changed (dry run); commit with --ids_file and --commit --expect=%s\n", digest)

@@ -15,9 +15,9 @@ import (
 // class, every verified client had the identity limit.
 func TestLimitValidatorClassChargesItsOwnBurst(t *testing.T) {
 	limits, _ := newTestFrontLimits(t, DefaultLimitSettings())
-	// the identity limit: three requests, then one a second; a ceiling far
-	// above the class
-	limitInterface := newTestIdentityLimitInterface("eth1", 60, 10, 0, 60, 2, 1000)
+	// the identity limit: three requests, then one a second, the address's
+	// burst too; a ceiling far above the class
+	limitInterface := newTestIdentityLimitInterface("eth1", 60, 2, 0, 60, 2, 1000)
 	addr := netip.MustParseAddr("198.51.100.7")
 	validator := newTestLimitIdentity(1)
 	validator.Validator = true

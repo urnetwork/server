@@ -251,6 +251,7 @@ base_sha="$(printf 'a%.0s' {1..40})"
 source_lock_sha256="$BUILDER_TEST_LOCK_SHA256"
 SOURCE_APPLICATION_TIMEOUT_SECONDS=70
 staging=false
+subevaluation_scoped=false
 source_branch=sim-latency
 patch_path_base=mono_root_v1
 patch_sha256="$(printf 'd%.0s' {1..64})"

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -255,11 +256,21 @@ func TestGetMyIpInfo(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		assertMyIpInfoJsonShape(t, resultJson)
 
-		// connect a client from the same ip; the ip is now connected to the network
+		// connect a client from the same ip that does not provide: connected
+		// means a provider's exit address (owner, 2026-12-10), so the ip is
+		// not connected
 		handlerId := model.CreateNetworkClientHandler(ctx)
-		_, _, _, _, err = model.ConnectNetworkClient(ctx, server.NewId(), clientIp+":5555", handlerId)
+		clientId := server.NewId()
+		_, _, _, _, err = model.ConnectNetworkClient(ctx, clientId, clientIp+":5555", handlerId)
 		connect.AssertEqual(t, err, nil)
 
+		result, err = GetMyIpInfo(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.ConnectedToNetwork, false)
+
+		// the client provides to the public: the ip is now an exit of the
+		// network
+		model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{model.ProvideModePublic: bytes.Repeat([]byte{1}, 32)})
 		result, err = GetMyIpInfo(clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.ConnectedToNetwork, true)

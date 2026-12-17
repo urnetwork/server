@@ -16,7 +16,7 @@ import (
 func TestMigrationsCompetitionPostCloseRecoveryRetainsInheritedCustody(t *testing.T) {
 	version := server.CompetitionReevaluationPostCloseMigrationVersion()
 	if version <= server.CompetitionFinalizationHoldMigrationVersion() ||
-		competitionJobReevaluationMigrationContract.artifact.removedVersion != version {
+		competitionJobReevaluationMigrationContract().artifact.removedVersion != version {
 		t.Fatal("post-close recovery did not append after or exactly retire its predecessor")
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)

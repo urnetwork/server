@@ -91,15 +91,22 @@ redis.call('SET', KEYS[1], ARGV[3], 'PXAT', expiresAt)
 return 1
 `
 
+// Sent by digest; a node that lost a script gets its text once.
+var (
+	clientScoreModernBeginRedisScript  = server.NewRedisScript("client_score_modern_begin", clientScoreModernBeginScript)
+	clientScoreModernSetRedisScript    = server.NewRedisScript("client_score_modern_set", clientScoreModernSetScript)
+	clientScoreModernCommitRedisScript = server.NewRedisScript("client_score_modern_commit", clientScoreModernCommitScript)
+)
+
 // A dirty begin and completed commit use one key; ordinary payloads use two.
-func (self *clientScoreModernPublication) queue(ctx context.Context, pipe redis.Pipeliner, set clientScoreRedisSet, expiresAt time.Time) *redis.Cmd {
+func (self *clientScoreModernPublication) queue(ctx context.Context, pipe *server.RedisScriptPipeline, set clientScoreRedisSet, expiresAt time.Time) *redis.Cmd {
 	switch {
 	case set.modernBegin:
-		return pipe.Eval(ctx, clientScoreModernBeginScript, []string{self.key}, expiresAt.UnixMilli(), self.expected, self.dirty)
+		return pipe.RunScript(ctx, clientScoreModernBeginRedisScript, []string{self.key}, expiresAt.UnixMilli(), self.expected, self.dirty)
 	case set.key == self.key:
-		return pipe.Eval(ctx, clientScoreModernCommitScript, []string{self.key}, expiresAt.UnixMilli(), self.dirty, set.value)
+		return pipe.RunScript(ctx, clientScoreModernCommitRedisScript, []string{self.key}, expiresAt.UnixMilli(), self.dirty, set.value)
 	default:
-		return pipe.Eval(ctx, clientScoreModernSetScript, []string{self.key, set.key}, expiresAt.UnixMilli(), self.dirty, set.value)
+		return pipe.RunScript(ctx, clientScoreModernSetRedisScript, []string{self.key, set.key}, expiresAt.UnixMilli(), self.dirty, set.value)
 	}
 }
 

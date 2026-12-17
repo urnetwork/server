@@ -95,7 +95,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_reports_total{env=\"$env\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_reports_total{env=\"$env\",service=\"api\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
@@ -152,7 +152,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_reports_total{env=\"$env\",outcome!~\"accepted|accepted_extender_ignored|duplicate\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_reports_total{env=\"$env\",service=\"api\",outcome!~\"accepted|accepted_extender_ignored|duplicate\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
@@ -222,7 +222,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",service=\"api\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
@@ -280,7 +280,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum(increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",outcome=\"camouflage_won\"}[1h])) / sum(increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",outcome=~\"camouflage_won|legacy_won|both_failed\"}[1h]))",
+          "expr": "sum(increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",service=\"api\",outcome=\"camouflage_won\"}[1h])) / sum(increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",service=\"api\",outcome=~\"camouflage_won|legacy_won|both_failed\"}[1h]))",
           "refId": "A",
           "legendFormat": "camouflage won"
         }
@@ -321,7 +321,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (country, family, outcome) (increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (country, family, outcome) (increase(urnetwork_extender_camouflage_client_outcomes_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{country}} {{family}} {{outcome}}",
           "format": "table",
           "instant": true,
@@ -369,7 +369,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (client_version, resource_version, outcome) (increase(urnetwork_extender_camouflage_client_version_outcomes_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (client_version, resource_version, outcome) (increase(urnetwork_extender_camouflage_client_version_outcomes_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{client_version}} {{resource_version}} {{outcome}}",
           "format": "table",
           "instant": true,
@@ -446,7 +446,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",outcome=~\"authenticated|spliced|terminated|splice_fallback_terminated\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",service=\"api\",outcome=~\"authenticated|spliced|terminated|splice_fallback_terminated\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
@@ -504,7 +504,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum(increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",outcome=\"authenticated\"}[1h])) / sum(increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",outcome=~\"authenticated|spliced|terminated|splice_fallback_terminated\"}[1h]))",
+          "expr": "sum(increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",service=\"api\",outcome=\"authenticated\"}[1h])) / sum(increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",service=\"api\",outcome=~\"authenticated|spliced|terminated|splice_fallback_terminated\"}[1h]))",
           "refId": "A",
           "legendFormat": "authenticated"
         }
@@ -561,7 +561,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",outcome=~\"splice_fallback_terminated|splice_dial_failed|borrow_verify_failed|replay_refused|time_window_failed\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",service=\"api\",outcome=~\"splice_fallback_terminated|splice_dial_failed|borrow_verify_failed|replay_refused|time_window_failed\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
@@ -602,7 +602,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (country, family, outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (country, family, outcome) (increase(urnetwork_extender_camouflage_extender_outcomes_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{country}} {{family}} {{outcome}}",
           "format": "table",
           "instant": true,
@@ -650,7 +650,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (client_version, resource_version, outcome) (increase(urnetwork_extender_camouflage_extender_version_outcomes_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (client_version, resource_version, outcome) (increase(urnetwork_extender_camouflage_extender_version_outcomes_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{client_version}} {{resource_version}} {{outcome}}",
           "format": "table",
           "instant": true,
@@ -714,7 +714,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (verdict) (increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\"}[1h]))",
+          "expr": "sum by (verdict) (increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\",service=\"api\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{verdict}}"
         }
@@ -772,7 +772,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum(increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\",verdict=\"covered\"}[1h])) / sum(increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\"}[1h]))",
+          "expr": "sum(increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\",service=\"api\",verdict=\"covered\"}[1h])) / sum(increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\",service=\"api\"}[1h]))",
           "refId": "A",
           "legendFormat": "covered"
         }
@@ -813,7 +813,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (country, family, verdict) (increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (country, family, verdict) (increase(urnetwork_extender_camouflage_status_reports_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{country}} {{family}} {{verdict}}",
           "format": "table",
           "instant": true,
@@ -861,7 +861,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(30, sum by (client_version, resource_version, verdict) (increase(urnetwork_extender_camouflage_status_version_reports_total{env=\"$env\"}[$__range])))",
+          "expr": "topk(30, sum by (client_version, resource_version, verdict) (increase(urnetwork_extender_camouflage_status_version_reports_total{env=\"$env\",service=\"api\"}[$__range])))",
           "legendFormat": "{{client_version}} {{resource_version}} {{verdict}}",
           "format": "table",
           "instant": true,
@@ -938,7 +938,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "topk(20, sum by (target) (increase(urnetwork_extender_camouflage_target_splices_total{env=\"$env\"}[1h])))",
+          "expr": "topk(20, sum by (target) (increase(urnetwork_extender_camouflage_target_splices_total{env=\"$env\",service=\"api\"}[1h])))",
           "refId": "A",
           "legendFormat": "{{target}}"
         }
@@ -995,7 +995,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "topk(20, sum by (target) (increase(urnetwork_extender_camouflage_target_relayed_bytes_total{env=\"$env\"}[1h])))",
+          "expr": "topk(20, sum by (target) (increase(urnetwork_extender_camouflage_target_relayed_bytes_total{env=\"$env\",service=\"api\"}[1h])))",
           "refId": "A",
           "legendFormat": "{{target}}"
         }

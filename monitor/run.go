@@ -198,18 +198,24 @@ func (m *Monitor) prepareRunLoop(ctx context.Context) ([]Signal, []*logTailer, e
 	return signals, tailers, nil
 }
 
-// isStandingLogSignal identifies the in-memory drain over the standing
-// warpctl streams. Unlike every remote probe, it must wait for one complete
-// cadence before its first drain and must not queue behind the bounded SSH/DB
-// execution slots. Otherwise startup can label a partial window as "/min",
-// while a cadence collision can stretch a window and inflate its rate.
-func isStandingLogSignal(signal Signal) bool {
+// isStandingSignal identifies an in-memory drain over a standing collector:
+// the warpctl log streams (§1.5) or the pg-freeze write heartbeat (§2.2b).
+// Unlike every remote probe, it must wait for one complete cadence before its
+// first drain and must not queue behind the bounded SSH/DB execution slots,
+// and a probe-cadence floor does not stretch its cadence, which is the window
+// it reads. Otherwise startup can label a partial window as "/min" or as a
+// window without freezes, while a cadence collision can stretch a window and
+// inflate its rate.
+func isStandingSignal(signal Signal) bool {
 	adapter, ok := signal.(*signalAdapter)
 	if !ok {
 		return false
 	}
-	_, ok = adapter.probe.(*logTailProbe)
-	return ok
+	if _, ok := adapter.probe.(*logTailProbe); ok {
+		return true
+	}
+	probe, ok := adapter.probe.(pgFreezeProbe)
+	return ok && probe.heartbeat != nil
 }
 
 // RunLoop schedules every registered signal at its own cadence. All execution
@@ -273,6 +279,7 @@ func (self *Monitor) runExecutionLoop(ctx context.Context, options RunLoopOption
 	if err != nil {
 		return err
 	}
+	signals, heartbeat := self.preparePgFreezeHeartbeat(signals)
 
 	var handleLock sync.Mutex
 	var wg sync.WaitGroup
@@ -302,6 +309,14 @@ func (self *Monitor) runExecutionLoop(ctx context.Context, options RunLoopOption
 			tailer.run(ctx)
 		}()
 	}
+	if heartbeat != nil {
+		// it stops writing when ctx ends, and the loop waits for it
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			heartbeat.run(ctx)
+		}()
+	}
 	for _, registered := range signals {
 		signal := registered
 		wg.Add(1)
@@ -313,19 +328,20 @@ func (self *Monitor) runExecutionLoop(ctx context.Context, options RunLoopOption
 				<-ctx.Done()
 				return
 			}
-			standingLogSignal := isStandingLogSignal(signal)
+			standingSignal := isStandingSignal(signal)
 			startupSample := startupSampleDone != nil && signal.ID() == "pg/query-sample"
 			initialDelay := options.MinimumProbeCadence
-			if standingLogSignal {
-				// Tailers begin just before these scheduler goroutines. Preserve
-				// their first complete cadence instead of immediately draining
-				// a startup fragment and calling it a per-minute rate.
+			if standingSignal {
+				// Tailers and the heartbeat begin just before these scheduler
+				// goroutines. Preserve their first complete cadence instead of
+				// immediately draining a startup fragment and calling it a
+				// per-minute rate or a window without freezes.
 				initialDelay = signal.Cadence()
 			}
 			if initialDelay > 0 && !waitRunLoopCadence(ctx, initialDelay, newTicker) {
 				return
 			}
-			if startupSampleDone != nil && !startupSample && !standingLogSignal {
+			if startupSampleDone != nil && !startupSample && !standingSignal {
 				select {
 				case <-startupSampleDone:
 				case <-ctx.Done():
@@ -337,7 +353,7 @@ func (self *Monitor) runExecutionLoop(ctx context.Context, options RunLoopOption
 				var err error
 				observation := &signalClearHoldObservation{}
 				runCtx := context.WithValue(ctx, signalClearHoldContextKey{}, observation)
-				if standingLogSignal {
+				if standingSignal {
 					// This check only drains mutex-protected in-memory counters.
 					// Giving it a remote-command slot lets slow unrelated probes
 					// distort the very rate window it is meant to measure.
@@ -385,7 +401,7 @@ func (self *Monitor) runExecutionLoop(ctx context.Context, options RunLoopOption
 					return
 				}
 				cadence := signal.Cadence()
-				if !standingLogSignal {
+				if !standingSignal {
 					cadence = max(cadence, options.MinimumProbeCadence)
 				}
 				if !waitRunLoopCadence(ctx, cadence, newTicker) {

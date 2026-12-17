@@ -10,7 +10,7 @@ import (
 
 // Current complete guards, including the unchanged repository authorization.
 // The old v844 identity body retires alone; all its other predicates stay live.
-var competitionMigration893ArtifactQuery = func() string {
+var competitionMigration893ArtifactQuery = migrationCatalogValue(func() string {
 	sourceGraphValid, _ := server.CompetitionSourceRetirementBodiesSql()
 	_, _, _, _, winnerCheckpointGuard := server.CompetitionWinnerReviewBodiesSql()
 	provider, roundInsertGuard, winnerSourceAuthorized, winnerReviewGuard, identityGuard, findings := server.CompetitionSnowWinnerReviewBodiesSql()
@@ -23,11 +23,13 @@ var competitionMigration893ArtifactQuery = func() string {
 			roundInsertGuard, winnerSourceAuthorized, winnerReviewGuard, winnerCheckpointGuard) + " AND " +
 		snMainnetMigrationFunction("competition_v2_review_identity_guard()", "trigger", "plpgsql", "v", false, identityGuard) + " AND " +
 		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_review_identity", "competition_v2_review_identity_guard", 7) + ")"
-}()
+})
 
 // The successor replaces only the published provider-aware bodies. Both
 // findings versions and retained authorization remain exact catalog authority.
-var competitionMigration897ArtifactQuery = competitionSnowTwoMemberCustodyArtifactQuery(server.CompetitionRepositoryPatchSourceBodySql())
+var competitionMigration897ArtifactQuery = migrationCatalogValue(func() string {
+	return competitionSnowTwoMemberCustodyArtifactQuery(server.CompetitionRepositoryPatchSourceBodySql())
+})
 
 // The v897 custody with the given source authorization body. 900 re-creates
 // only that body, so it republishes the rest of this custody unchanged.

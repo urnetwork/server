@@ -68,9 +68,11 @@
         {
             "id": 1,
             "type": "timeseries",
-            "title": "log volume",
+            "title": "log lines / s by service and block",
+            "description": "Log lines a second of each selected service and block that contain the query text, in steps of at least a minute. Loki reads every selected log line in the range to count them, so with every service selected this panel reads all of the env's logs and is the slowest here: select a service, or for wide ranges use Logs Drilldown (the link above), which reads Loki's index volumes instead of the lines.",
             "gridPos": {"h": 6, "w": 24, "x": 0, "y": 0},
             "datasource": {"type": "loki", "uid": "warp-loki"},
+            "interval": "1m",
             "fieldConfig": {"defaults": {"unit": "none"}, "overrides": []},
             "options": {"legend": {"displayMode": "list"}},
             "targets": [

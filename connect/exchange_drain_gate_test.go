@@ -180,6 +180,8 @@ func TestExchangeDrainWakesWaitingHandshake(t *testing.T) {
 		ResidentId: server.NewId(),
 		Op:         ExchangeOpForward,
 	}
+	// a dialer that read the reservation of a nomination in flight here
+	exchange.beginResidentNomination(header.ClientId, header.ResidentId)
 	dialed := make(chan error, 1)
 	go func() {
 		connection, err := NewExchangeConnection(ctx, header, "host0", port, map[string]string{"host0": "127.0.0.1"}, dialSettings)
@@ -248,6 +250,8 @@ func TestExchangeDrainConvergesWithStragglerHandshakes(t *testing.T) {
 				ResidentId: server.NewId(),
 				Op:         ExchangeOpForward,
 			}
+			// each read the reservation of a nomination in flight here
+			exchange.beginResidentNomination(header.ClientId, header.ResidentId)
 			stragglers.Go(func() {
 				for {
 					select {

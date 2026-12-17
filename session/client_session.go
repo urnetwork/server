@@ -225,7 +225,11 @@ type ClientSession struct {
 	// working against the stored hash.
 	clientAddressHash     *[32]byte
 	clientAddressHashPort int
-	Header                map[string][]string
+	// a session a task runs with (NewDeferredClientSession): its record keeps
+	// no part of the scheduling client's address (owner, 2026-12-10), so it
+	// has none, and it never counts as a use of its credential's session
+	deferred bool
+	Header   map[string][]string
 	// the host the request was addressed to: the Host header, or the
 	// :authority of an h2 or h3 request, as the ingress passed it on. Empty on
 	// a session that was not made from a request.
@@ -442,37 +446,36 @@ func ResolveClientAddress(req *http.Request) (string, error) {
 
 	forwardedValues := req.Header.Values(urForwardedForHeader)
 	if len(forwardedValues) == 0 {
-		noteClientAddressSource(clientAddressSourcePeerAbsent, remote)
+		noteClientAddressSource(clientAddressSourcePeerAbsent)
 		return remote.String(), nil
 	}
 	if len(forwardedValues) != 1 {
-		noteClientAddressSource(clientAddressSourcePeerRepeated, remote)
-		glog.Errorf(
-			"[session]%s must be one ingress-overwritten ip:port value; using peer %s\n",
+		noteClientAddressSource(clientAddressSourcePeerRepeated)
+		clientAddressErrorf(
+			"[session]%s must be one ingress-overwritten ip:port value; using the peer address\n",
 			urForwardedForHeader,
-			remote.Addr(),
 		)
 		return remote.String(), nil
 	}
 
 	forwardedValue := strings.TrimSpace(forwardedValues[0])
 	if forwardedValue == "" {
-		noteClientAddressSource(clientAddressSourcePeerEmpty, remote)
+		noteClientAddressSource(clientAddressSourcePeerEmpty)
 		return remote.String(), nil
 	}
 	forwarded, err := parseRequestAddress(forwardedValue)
 	if err != nil {
-		noteClientAddressSource(clientAddressSourcePeerMalformed, remote)
-		// Do not log the value: a future ingress regression could make it
-		// caller-controlled. The peer and fixed header name are actionable.
-		glog.Errorf(
-			"[session]%s from ingress peer %s was not one ip:port value; using the peer address\n",
+		noteClientAddressSource(clientAddressSourcePeerMalformed)
+		// Log neither the value, which a future ingress regression could make
+		// caller-controlled, nor the peer, which is the client on a direct
+		// request. The fixed header name and the source counter are actionable.
+		clientAddressErrorf(
+			"[session]%s from the ingress peer was not one ip:port value; using the peer address\n",
 			urForwardedForHeader,
-			remote.Addr(),
 		)
 		return remote.String(), nil
 	}
-	noteClientAddressSource(clientAddressSourceUrHeader, remote)
+	noteClientAddressSource(clientAddressSourceUrHeader)
 	return forwarded.String(), nil
 }
 
@@ -506,13 +509,30 @@ func NewLocalClientSessionWithAddressHash(ctx context.Context, clientAddressHash
 	}
 }
 
+// Creates the session a task runs with, from a task record that keeps no part
+// of the scheduling client's address: the session has no address, so a
+// consumer that needs one gets a parse error, as for any unparseable address,
+// and it never observes a use (ObserveAuthenticatedUse).
+func NewDeferredClientSession(ctx context.Context, byJwt *ByJwt) *ClientSession {
+	cancelCtx, cancel := context.WithCancel(ctx)
+
+	return &ClientSession{
+		Ctx:      cancelCtx,
+		Cancel:   cancel,
+		deferred: true,
+		Header:   map[string][]string{},
+		ByJwt:    byJwt,
+	}
+}
+
 // Replies to a client credential's request before its client state query.
 // It runs with the credential's verified client id after the signature, the
 // claims, the session horizon, the session revocation marker and this
 // process's remembered state refusals, and returns whether it replied. A
 // reply must grant nothing: it may only report again a refusal this process
-// recorded for that same client, or refuse the request because that client
-// is over its rate limit. No result of the state query is assumed.
+// recorded for that same client (one for the payer's balance only when the
+// balance, read then, refuses it again), or refuse the request because that
+// client is over its rate limit. No result of the state query is assumed.
 type BeforeStateAnswer func(ctx context.Context, clientId server.Id) bool
 
 // The user of a live team membership, false when memberId names none in
@@ -643,7 +663,9 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				self.ApiKeyId = &network.ApiKeyId
 				self.ApiKeyScopes = network.Scopes
 				if glog.V(2) {
-					glog.Infof("[session]authed via api key as (%s %s)\n", network.NetworkName, network.NetworkId)
+					// the network by id only: a network's name is the person's
+					// own, and no log boundary can recognize it to hash it
+					glog.Infof("[session]authed via api key as %s\n", network.NetworkId)
 				}
 				return false, nil
 
@@ -675,7 +697,8 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					return false, err
 				}
 				if glog.V(2) {
-					glog.Infof("[session]authed as %s (%s %s)\n", byJwt.UserId, byJwt.NetworkName, byJwt.NetworkId)
+					// the network by id only, as above
+					glog.Infof("[session]authed as %s (%s)\n", byJwt.UserId, byJwt.NetworkId)
 				}
 				if !namedMember && byJwt.MemberId != nil {
 					// adopted as a converted network's first Owner's membership
@@ -732,6 +755,7 @@ func (self *ClientSession) WithByJwt(byJwt *ByJwt) *ClientSession {
 		ClientAddress:         self.ClientAddress,
 		clientAddressHash:     self.clientAddressHash,
 		clientAddressHashPort: self.clientAddressHashPort,
+		deferred:              self.deferred,
 		Header:                self.Header,
 		Host:                  self.Host,
 		ClientInfo:            self.ClientInfo,

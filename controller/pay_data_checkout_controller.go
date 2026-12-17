@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,8 +14,8 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	stripecheckout "github.com/stripe/stripe-go/v82/checkout/session"
+	"github.com/stripe/stripe-go/v85"
+	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 )
 
 // Buy data without signing in.
@@ -61,13 +62,14 @@ type PayDataCheckoutArgs struct {
 	Email string `json:"email,omitempty"`
 }
 
+// The checkout names no network id: anyone may start one for any network
+// name, and the id of the network a name resolves to is not theirs to learn.
+// The webhook reads the resolved network from the checkout's metadata.
 type PayDataCheckoutResult struct {
 	// the hosted checkout url to send the customer to
-	Url      string `json:"url,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	// the resolved network when a network name was given
-	NetworkId *server.Id            `json:"network_id,omitempty"`
-	Error     *PayDataCheckoutError `json:"error,omitempty"`
+	Url      string                `json:"url,omitempty"`
+	Provider string                `json:"provider,omitempty"`
+	Error    *PayDataCheckoutError `json:"error,omitempty"`
 }
 
 type PayDataCheckoutError struct {
@@ -231,7 +233,7 @@ func PayDataCheckout(
 		return payDataCheckoutError(refusal.Code, refusal.Message), nil
 	}
 
-	checkoutUrl, checkoutSessionId, errCode, errMessage := payDataStripeCheckout(target)
+	checkoutUrl, checkoutSessionId, errCode, errMessage := payDataStripeCheckout(clientSession.Ctx, target)
 	if errMessage != "" {
 		return payDataCheckoutError(errCode, errMessage), nil
 	}
@@ -244,9 +246,8 @@ func PayDataCheckout(
 	)
 
 	return &PayDataCheckoutResult{
-		Url:       checkoutUrl,
-		Provider:  provider,
-		NetworkId: target.NetworkId,
+		Url:      checkoutUrl,
+		Provider: provider,
 	}, nil
 }
 
@@ -362,8 +363,10 @@ func payDataStripeSessionParams(
 }
 
 // payDataStripeCheckout creates the hosted checkout and returns its url and
-// session id, or a refusal: its `PurchaseErrorCode*` and its message.
-func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, checkoutSessionId string, errCode string, errMessage string) {
+// session id, or a refusal: its `PurchaseErrorCode*` and its message. A keyed
+// request's session carries a key derived from the request's, so a run again
+// under that key gets the same session (provider_idempotency.go).
+func payDataStripeCheckout(ctx context.Context, target payDataTarget) (checkoutUrl string, checkoutSessionId string, errCode string, errMessage string) {
 	urls := stripeCheckoutUrls()
 	if urls.SuccessUrl == "" || urls.CancelUrl == "" {
 		// refuse rather than hand a customer to Stripe with no way back
@@ -377,6 +380,7 @@ func payDataStripeCheckout(target payDataTarget) (checkoutUrl string, checkoutSe
 	}
 
 	params := payDataStripeSessionParams(target, urls, lineItems)
+	stripeSetIdempotencyKey(ctx, params, "checkout-session")
 
 	stripe.Key = stripeApiTokenFunc()
 	checkoutSession, err := stripecheckout.New(params)

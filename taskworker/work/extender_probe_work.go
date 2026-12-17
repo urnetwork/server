@@ -161,13 +161,53 @@ type ExtenderProbeSettings struct {
 	// ExtenderProbeRecordReserve); an address left unprobed is the oldest
 	// probed of the next pass. Values below one probe one address at a time.
 	MaxWebRtcConcurrency int
+
+	// How long after an address last worked -- an uptime probe or its
+	// activation passed -- it is probed for its return
+	// (extender_probe_recovery.go). A released activator posts at least once
+	// a day, so a live extender that saw its revocation is back through its
+	// own activation within a day; the window outlasts that three times over
+	// for one that never saw it, or whose activation is refused. Non-positive
+	// probes no address for its return.
+	RecoveryWindow time.Duration
+	// For this long after an address last worked, every pass probes it for
+	// its return. Six failed probes take half an hour, so this is the first
+	// hour and a half after the deactivation.
+	RecoveryEveryPassWindow time.Duration
+	// After that, the mean wait from one probe for its return to the next.
+	// Non-positive probes it every pass.
+	RecoveryInterval time.Duration
+	// The most each of those waits is moved either way, by an offset hashed
+	// from the address and its last probe. The addresses one pass probes --
+	// the first pass after a restart probes all that came due while the
+	// prober was down -- come due again spread over twice this, not in one
+	// pass, and every probe draws a new offset, so no two addresses keep a
+	// common rhythm. The offsets average out: the mean wait is unchanged.
+	// Non-positive moves no wait; past RecoveryInterval counts as
+	// RecoveryInterval.
+	RecoveryJitter time.Duration
+	// The longest wait between two probes for the return of an address
+	// accepted on webrtc alone, its jitter included. A failed webrtc probe
+	// holds its worker for the whole address budget, so past the every-pass
+	// window each failed probe for such an address's return doubles its wait,
+	// from RecoveryInterval up to this: an extender that comes back is found
+	// by the first pass at most this after its last probe. A probe that
+	// answers restores the address, and the back-off starts over from its
+	// next deactivation. At or below RecoveryInterval plus RecoveryJitter the
+	// address does not back off.
+	WebRtcRecoveryMaxInterval time.Duration
 }
 
 func DefaultExtenderProbeSettings() *ExtenderProbeSettings {
 	return &ExtenderProbeSettings{
-		Concurrency:          16,
-		WebRtcPassTimeout:    4 * time.Minute,
-		MaxWebRtcConcurrency: 256,
+		Concurrency:               16,
+		WebRtcPassTimeout:         4 * time.Minute,
+		MaxWebRtcConcurrency:      256,
+		RecoveryWindow:            72 * time.Hour,
+		RecoveryEveryPassWindow:   2 * time.Hour,
+		RecoveryInterval:          30 * time.Minute,
+		RecoveryJitter:            15 * time.Minute,
+		WebRtcRecoveryMaxInterval: 4 * time.Hour,
 	}
 }
 
@@ -453,6 +493,9 @@ type ExtenderProbeResult struct {
 	// (ExtenderProbeSettings)
 	WebRtcOnlyProbed  int `json:"webrtc_only_probed,omitempty"`
 	WebRtcConcurrency int `json:"webrtc_concurrency,omitempty"`
+	// the addresses, active and for their return, the pass's probe window
+	// ended before it probed; the next pass probes them
+	Unprobed int `json:"unprobed,omitempty"`
 }
 
 func ScheduleExtenderProbe(clientSession *session.ClientSession, tx server.PgTx) {
@@ -544,9 +587,9 @@ type extenderProbePass struct {
 
 func (self *extenderProbePass) run() {
 	passTime := extenderProbeNow()
-	lastWorkedSince := passTime.Add(-ExtenderProbeRecoveryWindow)
+	lastWorkedSince := passTime.Add(-self.settings.RecoveryWindow)
 	targets := self.store.activeTargets(self.ctx)
-	recoveryTargets := extenderProbeDueRecoveryTargets(
+	recoveryTargets := self.settings.dueRecoveryTargets(
 		self.store.recoveryTargets(self.ctx, lastWorkedSince, ExtenderMaxConsecutiveProbeFailures),
 		passTime,
 	)
@@ -675,12 +718,20 @@ func runExtenderProbeWorkers[T any](items []T, concurrency int, work func(item T
 // address on the other. Each probes its active addresses, then the ones probed
 // for their return. A success is written at once, since it counts whatever
 // the verdict; a failure waits for its family's verdict.
+//
+// No probe starts after the pass's probe window, so a pass whose probes take
+// longer leaves the rest for the next pass. The pass warns when that may
+// happen -- its webrtc probes, every one failing, would outlast the window --
+// and when it did. A webrtc pool past WebRtcPassTimeout but inside the window
+// is no warning: the pass runs on into the window, its active addresses first,
+// and loses nothing.
 func (self *extenderProbePass) probe(
 	targets []*model.NetworkExtenderProbeTarget,
 	recoveryTargets []*model.NetworkExtenderRecoveryProbeTarget,
 	lastWorkedSince time.Time,
 ) {
-	probeCtx, probeCancel := context.WithTimeout(self.ctx, ExtenderProbeMaxTime-ExtenderProbeRecordReserve)
+	probeWindow := ExtenderProbeMaxTime - ExtenderProbeRecordReserve
+	probeCtx, probeCancel := context.WithTimeout(self.ctx, probeWindow)
 	defer probeCancel()
 
 	type probeItem struct {
@@ -709,19 +760,33 @@ func (self *extenderProbePass) probe(
 	if 0 < len(webRtcItems) {
 		self.result.WebRtcConcurrency = webRtcConcurrency
 	}
-	if webRtcPassDuration := extenderProbeWorstCaseDuration(len(webRtcItems), webRtcConcurrency, ExtenderProbeAddressTimeout); self.settings.WebRtcPassTimeout < webRtcPassDuration {
+	if webRtcPassDuration := extenderProbeWorstCaseDuration(len(webRtcItems), webRtcConcurrency, ExtenderProbeAddressTimeout); probeWindow < webRtcPassDuration {
 		glog.Warningf(
 			"[extenderprobe]%d addresses on webrtc alone are more than %d probes at once fit in %s: a pass in which every one fails takes %s\n",
 			len(webRtcItems),
 			webRtcConcurrency,
-			self.settings.WebRtcPassTimeout,
+			probeWindow,
 			webRtcPassDuration,
 		)
 	}
+	unprobedActiveCount := 0
+	unprobedWebRtcCount := 0
 
 	probeItemFunc := func(item probeItem) {
 		if probeCtx.Err() != nil {
 			// past the pass's last start, or the pass ended
+			if self.ctx.Err() == nil {
+				// the probe window ended first: the next pass probes it
+				self.stateLock.Lock()
+				defer self.stateLock.Unlock()
+				self.result.Unprobed += 1
+				if item.recovery == nil {
+					unprobedActiveCount += 1
+				}
+				if model.ExtenderAddressWebRtcOnly(item.target.Carriers) {
+					unprobedWebRtcCount += 1
+				}
+			}
 			return
 		}
 		serverName, err := self.config.ProbeServerName()
@@ -804,6 +869,16 @@ func (self *extenderProbePass) probe(
 		runExtenderProbeWorkers(webRtcItems, webRtcConcurrency, probeItemFunc)
 	})
 	pools.Wait()
+
+	if 0 < self.result.Unprobed {
+		glog.Warningf(
+			"[extenderprobe]the probe window of %s ended with %d addresses unprobed, %d of them active and %d on webrtc alone: the next pass probes them\n",
+			probeWindow,
+			self.result.Unprobed,
+			unprobedActiveCount,
+			unprobedWebRtcCount,
+		)
+	}
 }
 
 // A probe for one address's return. A success restores it at once; a failure

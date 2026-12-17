@@ -521,14 +521,14 @@ func (self *outboundCampaignScan) refusal(candidate *model.OutboundCandidate) (s
 			return none(outboundScanHasTeam)
 		}
 	}
-	mailContext, reader := reengagementContextReader(ctx, networkId, candidate.LastConnectAt)
+	mailContext, reader := reengagementContextReader(ctx, networkId)
 	if self.campaign == reengagement.OutboundCampaignRelaunch {
 		released := self.cfg.OutboundReleased(reengagement.TemplateRelaunchBurner, reengagement.VariantLapsed)
 		if !reengagement.OutboundReleased(released, mailContext.Platform, self.now) {
 			return outboundScanNotReleased, mailContext, reader
 		}
 	}
-	if reengagementPolicyExit(ctx, networkId, reengagement.StreamOutbound, mailContext.Country, self.now) != "" {
+	if reengagementPolicyExit(ctx, networkId, reengagement.StreamOutbound, mailContext.Outcomes) != "" {
 		return outboundScanPolicy, mailContext, reader
 	}
 	return "", mailContext, reader
@@ -604,8 +604,8 @@ func openOutboundEpisode(
 		LastConnectAt: lastConnect,
 		Platform:      mailContext.Platform,
 		Locale:        mailContext.Locale,
-		TimeZone:      mailContext.TimeZone,
-		Country:       mailContext.Country,
+		Outcomes:      mailContext.Outcomes,
+		PriceTier:     mailContext.PriceTier,
 		ExperimentId:  assignment.ExperimentId,
 		Variant:       assignment.Variant,
 		NextStep:      firstStep,
@@ -633,9 +633,13 @@ func openOutboundEpisode(
 	if campaign == reengagement.OutboundCampaignRelaunch {
 		props["band"] = band
 	}
-	if mailContext.Country != "" {
-		props["country"] = mailContext.Country
-		props["country_source"] = mailContext.CountrySource
+	if mailContext.Outcomes != nil {
+		// the mail policy's outcomes and their source in place of the country,
+		// as every episode (openReengagementEpisode; owner, 2026-12-10)
+		props["no_marketing"] = mailContext.Outcomes.NoMarketing
+		props["no_offer"] = mailContext.Outcomes.NoOffer
+		props["evidence_needed"] = mailContext.Outcomes.EvidenceNeeded
+		props["country_source"] = mailContext.OutcomesSource
 	}
 	// at the scan's own now: the waves, the band gaps and a campaign's
 	// earlier episodes are read from these

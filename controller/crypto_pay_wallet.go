@@ -24,10 +24,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -116,7 +121,8 @@ type cryptoWalletChain interface {
 // cryptoWalletKeepsCredits is a reader whose credited payments stand whatever
 // the chain does after (Bitcoin, mmm/BTCPAY.md §16.7: no credit is taken back
 // over a reorg). The reconciler reports a credited payment such a reader no
-// longer finds to an operator, and ends nothing.
+// longer finds to an operator once, marks its receipt orphaned, and ends
+// nothing.
 type cryptoWalletKeepsCredits interface {
 	KeepsCredits() bool
 }
@@ -190,12 +196,117 @@ func cryptoWalletForAsset(config *CryptoPayConfig, asset string) (cryptoWallet, 
 
 // ----- JSON-RPC over HTTP, with digest (monero-wallet-rpc) or basic (zecd,
 // zebrad) authentication -----
+//
+// Every scan, refill and reconcile run builds its own clients and drops them
+// when it is done. A relay may stand between the server and a daemon: it
+// closes a connection that sat idle past its own timeout, and the client does
+// not always see that happen. The daemon behind it admits only so many
+// connections, and every relayed connection counts against that limit
+// (monero-wallet-rpc admits 25 from one address by default). So a client
+// closes a kept-alive connection once it has been idle for IdleTimeout, which
+// is shorter than any relay's timeout: no call goes out on a connection the
+// relay closed, and a dropped client's connection is freed soon after its last
+// call. When the kept-alive connection a read went out on turns out to be gone
+// anyway, the read is sent again on a new connection (CryptoRpcSettings).
+//
+// A call that failed on the way, rather than in the daemon's answer, says so by
+// its error: a cryptoRpcTransportError when its transport failed, a
+// cryptoRpcStatusError when an HTTP status came back instead of a JSON-RPC
+// answer. The payment reconciliation sends a read (cryptoRpcReadMethods) that
+// failed either way, the status a 5xx, once more after a short wait
+// (cryptoRpcTransientRead, payment_reconcile_retry.go). Nothing sends a call
+// that may change the daemon twice: whatever its error, it is never transient.
 
-// A daemon's answer is read up to this many bytes.
-const cryptoRpcMaxResponseBytes = 64 * 1024 * 1024
+// CryptoRpcSettings tunes cryptoRpcClient, the JSON-RPC client of the wallet
+// daemons, their nodes and the chain readers.
+type CryptoRpcSettings struct {
+	// A call is abandoned after this long, its digest challenge and any resend
+	// included. 60 s: the daemons answer slowly while they refresh
+	// (monero-wallet-rpc serves one request at a time). Non-positive: only the
+	// caller's context bounds a call.
+	CallTimeout time.Duration
+	// A new connection's TCP connect is abandoned after this long; the
+	// server's HTTP default. Non-positive: only the system's own limit applies.
+	ConnectTimeout time.Duration
+	// A TLS handshake (the hosted chain readers) is abandoned after this long;
+	// the server's HTTP default. Non-positive: no limit.
+	TlsHandshakeTimeout time.Duration
+	// A kept-alive connection idle this long is closed, not reused. 30 s: under
+	// the idle timeout of any relay in front of a daemon (a TCP relay's is
+	// often minutes, nginx's HTTP keep-alive is 75 s, and load balancers
+	// commonly use 60 s). Non-positive: an idle connection stays open until the
+	// far end closes it.
+	IdleTimeout time.Duration
+	// How many more times a read (cryptoRpcReadMethods) is sent, each time on a
+	// new connection, when the kept-alive connection it went out on was gone:
+	// closed or reset before any of the answer came back. 1: one new connection
+	// replaces the one that was lost while idle. A call that may change the
+	// daemon is always sent once. Non-positive: every call is sent once.
+	RetryCount int
+	// A daemon's answer is read up to this many bytes, and a longer one fails
+	// the call. This bounds what a broken endpoint can make the taskworker
+	// hold. Non-positive: no limit.
+	MaxResponseBytes int
+}
 
-// One RPC call is abandoned after this long.
-const cryptoRpcTimeout = 60 * time.Second
+// A new instance on every call.
+func DefaultCryptoRpcSettings() *CryptoRpcSettings {
+	return &CryptoRpcSettings{
+		CallTimeout:         60 * time.Second,
+		ConnectTimeout:      server.DefaultHttpConnectTimeout,
+		TlsHandshakeTimeout: server.DefaultHttpTlsTimeout,
+		IdleTimeout:         30 * time.Second,
+		RetryCount:          1,
+		MaxResponseBytes:    64 * 1024 * 1024,
+	}
+}
+
+// The clients' settings. Replaceable only by tests.
+var cryptoRpcSettingsFunc = DefaultCryptoRpcSettings
+
+// The JSON-RPC methods that only read. A call to one of them is sent again when
+// the kept-alive connection it went out on was gone
+// (CryptoRpcSettings.RetryCount), and the payment reconciliation sends one that
+// failed on the way once more (cryptoRpcTransientRead). Any other method may
+// change the daemon, and a request that went out may have been acted on before
+// its answer was lost, so it is sent once: create_address and store
+// (monero-wallet-rpc), set_subaddress_lookahead, and z_getaddressforaccount
+// (zecd takes a new diversifier when no index is given).
+var cryptoRpcReadMethods = map[string]bool{
+	// monero-wallet-rpc
+	"get_address":          true,
+	"get_address_index":    true,
+	"get_balance":          true,
+	"get_height":           true,
+	"get_transfer_by_txid": true,
+	"get_transfers":        true,
+	// monerod
+	"get_info": true,
+	// zecd, zebrad, and Bitcoin's JSON-RPC (Alchemy)
+	"getbalance":         true,
+	"getblock":           true,
+	"getblockchaininfo":  true,
+	"getblockcount":      true,
+	"getblockhash":       true,
+	"getrawtransaction":  true,
+	"gettransaction":     true,
+	"listtransactions":   true,
+	"listunspent":        true,
+	"z_listtransactions": true,
+	// Ethereum and Base (Alchemy)
+	"alchemy_getAssetTransfers": true,
+	"eth_chainId":               true,
+	"eth_getBlockByNumber":      true,
+	"eth_getTransactionReceipt": true,
+	// Solana (Helius)
+	"getBlockTime":            true,
+	"getGenesisHash":          true,
+	"getSignatureStatuses":    true,
+	"getSignaturesForAddress": true,
+	"getSlot":                 true,
+	"getTokenAccountsByOwner": true,
+	"getTransaction":          true,
+}
 
 type cryptoRpcAuth int
 
@@ -218,6 +329,80 @@ func (self *cryptoRpcError) Error() string {
 	return fmt.Sprintf("%s: rpc error %d: %s", self.Method, self.Code, self.Message)
 }
 
+// cryptoRpcConnectionLostError is a request whose kept-alive connection was
+// gone. The request went out on a connection reused from an earlier call, and
+// the connection closed or reset before any of the answer came back: a relay
+// or the daemon closed it while it sat idle, and the client did not see it.
+// The daemon may still have acted on the request.
+type cryptoRpcConnectionLostError struct {
+	err error
+}
+
+func (self *cryptoRpcConnectionLostError) Error() string {
+	return self.err.Error()
+}
+
+func (self *cryptoRpcConnectionLostError) Unwrap() error {
+	return self.err
+}
+
+// A call whose transport failed: its connection could not be made, closed or
+// reset, or the call timed out, before the whole answer came back, after any
+// resend on a new connection (CryptoRpcSettings.RetryCount). The daemon may
+// have acted on the request.
+type cryptoRpcTransportError struct {
+	// the call's JSON-RPC method
+	Method string
+	err    error
+}
+
+func (self *cryptoRpcTransportError) Error() string {
+	return fmt.Sprintf("%s: transport: %s", self.Method, self.err)
+}
+
+func (self *cryptoRpcTransportError) Unwrap() error {
+	return self.err
+}
+
+// An HTTP status other than 200 that came back instead of a JSON-RPC answer,
+// from the daemon or from a relay or provider in front of it: a 503 queue-full
+// text, a 502 from a relay, an html 404, a rate limit. A JSON-RPC error
+// answered with an error status (zecd answers its rpc errors with 400, 404 or
+// 500) is a cryptoRpcError, not this.
+type cryptoRpcStatusError struct {
+	// the call's JSON-RPC method
+	Method     string
+	StatusCode int
+	// the body was no JSON-RPC envelope at all
+	undecodable bool
+}
+
+func (self *cryptoRpcStatusError) Error() string {
+	if self.undecodable {
+		return fmt.Sprintf("%s: undecodable answer (http status %d)", self.Method, self.StatusCode)
+	}
+	return fmt.Sprintf("%s: http status %d", self.Method, self.StatusCode)
+}
+
+// Whether err is a read (cryptoRpcReadMethods) that failed on the way rather
+// than in the daemon's answer: its transport failed, or a 5xx came back instead
+// of a JSON-RPC answer. Sending it again changes nothing on the daemon, and may
+// succeed. A call that may change the daemon is never one, however it failed;
+// nor is a JSON-RPC error, a 4xx (a rate limit, a refused key), or a 200 that
+// does not decode.
+func cryptoRpcTransientRead(err error) bool {
+	var transportErr *cryptoRpcTransportError
+	if errors.As(err, &transportErr) {
+		return cryptoRpcReadMethods[transportErr.Method]
+	}
+	var statusErr *cryptoRpcStatusError
+	if errors.As(err, &statusErr) {
+		return cryptoRpcReadMethods[statusErr.Method] &&
+			http.StatusInternalServerError <= statusErr.StatusCode && statusErr.StatusCode <= 599
+	}
+	return false
+}
+
 // cryptoRpcClient calls one daemon. It never logs or returns the credentials
 // or the url: errors name the method and the status only.
 type cryptoRpcClient struct {
@@ -228,6 +413,7 @@ type cryptoRpcClient struct {
 	// "2.0" for monero-wallet-rpc and monerod, "1.0" for the bitcoind dialect
 	// (zecd, zebrad)
 	jsonRpcVersion string
+	settings       *CryptoRpcSettings
 	httpClient     *http.Client
 
 	digestLock sync.Mutex
@@ -235,19 +421,18 @@ type cryptoRpcClient struct {
 	digestNc   int
 }
 
-func newCryptoRpcClient(rpcUrl string, user string, password string, auth cryptoRpcAuth, jsonRpcVersion string) *cryptoRpcClient {
-	httpClient := server.DefaultHttpClient()
+func newCryptoRpcClient(rpcUrl string, user string, password string, auth cryptoRpcAuth, jsonRpcVersion string, settings *CryptoRpcSettings) *cryptoRpcClient {
+	transport := &http.Transport{
+		DialContext:         server.NewDialer(max(0, settings.ConnectTimeout)).DialContext,
+		TLSHandshakeTimeout: max(0, settings.TlsHandshakeTimeout),
+		IdleConnTimeout:     max(0, settings.IdleTimeout),
+	}
 	if auth == cryptoRpcAuthDigest {
 		// monero-wallet-rpc keeps the digest nonce and its counter per TCP
 		// connection, and serves one request at a time anyway: one pinned
 		// keep-alive connection keeps the challenge valid between calls
-		transport := &http.Transport{
-			DialContext:         server.NewDialer(server.DefaultHttpConnectTimeout).DialContext,
-			TLSHandshakeTimeout: server.DefaultHttpTlsTimeout,
-			MaxConnsPerHost:     1,
-			MaxIdleConnsPerHost: 1,
-		}
-		httpClient = &http.Client{Transport: transport, Timeout: server.DefaultHttpTimeout}
+		transport.MaxConnsPerHost = 1
+		transport.MaxIdleConnsPerHost = 1
 	}
 	return &cryptoRpcClient{
 		url:            rpcUrl,
@@ -255,7 +440,9 @@ func newCryptoRpcClient(rpcUrl string, user string, password string, auth crypto
 		password:       password,
 		auth:           auth,
 		jsonRpcVersion: jsonRpcVersion,
-		httpClient:     httpClient,
+		settings:       settings,
+		// the call's timeout bounds every request it makes
+		httpClient: &http.Client{Transport: transport},
 	}
 }
 
@@ -268,10 +455,16 @@ type cryptoRpcResponse struct {
 }
 
 // call makes one JSON-RPC call and decodes its result into result (nil to
-// ignore it).
+// ignore it). A read whose kept-alive connection was gone is sent again, up
+// to RetryCount times, each time on a new connection. Any other call is sent
+// once. A failed transport is a *cryptoRpcTransportError, and an HTTP status
+// in place of a JSON-RPC answer a *cryptoRpcStatusError.
 func (self *cryptoRpcClient) call(ctx context.Context, method string, params any, result any) error {
-	callCtx, cancel := context.WithTimeout(ctx, cryptoRpcTimeout)
-	defer cancel()
+	if 0 < self.settings.CallTimeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, self.settings.CallTimeout)
+		defer cancel()
+	}
 	request := map[string]any{
 		"jsonrpc": self.jsonRpcVersion,
 		"id":      "0",
@@ -285,8 +478,25 @@ func (self *cryptoRpcClient) call(ctx context.Context, method string, params any
 		return err
 	}
 
-	response, err := self.post(callCtx, body)
+	response, err := self.post(ctx, method, body)
+	for retry := 0; err != nil && retry < self.settings.RetryCount && cryptoRpcReadMethods[method]; retry += 1 {
+		var lost *cryptoRpcConnectionLostError
+		if !errors.As(err, &lost) || ctx.Err() != nil {
+			break
+		}
+		if glog.V(1) {
+			glog.Infof("[cryptopay]%s (its kept-alive connection was gone); sending it again on a new one\n", err)
+		}
+		// the new connection has no digest challenge yet
+		self.clearDigestChallenge()
+		response, err = self.post(ctx, method, body)
+	}
 	if err != nil {
+		// a failed transport names its method already
+		var transportErr *cryptoRpcTransportError
+		if errors.As(err, &transportErr) {
+			return transportErr
+		}
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	// monero-wallet-rpc answers an rpc error with a 200; zecd with a 400, 404
@@ -296,13 +506,16 @@ func (self *cryptoRpcClient) call(ctx context.Context, method string, params any
 	decoder := json.NewDecoder(bytes.NewReader(response.body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&rpcResponse); err != nil {
+		if response.status != http.StatusOK {
+			return &cryptoRpcStatusError{Method: method, StatusCode: response.status, undecodable: true}
+		}
 		return fmt.Errorf("%s: undecodable answer (http status %d)", method, response.status)
 	}
 	if rpcResponse.Error != nil {
 		return &cryptoRpcError{Method: method, Code: rpcResponse.Error.Code, Message: rpcResponse.Error.Message}
 	}
 	if response.status != http.StatusOK {
-		return fmt.Errorf("%s: http status %d", method, response.status)
+		return &cryptoRpcStatusError{Method: method, StatusCode: response.status}
 	}
 	if result == nil {
 		return nil
@@ -321,13 +534,15 @@ type cryptoRpcHttpResponse struct {
 	body   []byte
 }
 
-func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcHttpResponse, error) {
+// Sends one call's request, answering a digest challenge when one comes back.
+// method names the call in a failed transport's error.
+func (self *cryptoRpcClient) post(ctx context.Context, method string, body []byte) (*cryptoRpcHttpResponse, error) {
 	switch self.auth {
 	case cryptoRpcAuthDigest:
 		// with the challenge in hand, one round trip; a stale or missing one
 		// costs a second
 		if authorization, ok := self.digestAuthorization(http.MethodPost); ok {
-			response, challenge, err := self.postOnce(ctx, body, authorization)
+			response, challenge, err := self.postOnce(ctx, method, body, authorization)
 			if err != nil {
 				return nil, err
 			}
@@ -336,7 +551,7 @@ func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcH
 			}
 			self.setDigestChallenge(challenge)
 		} else {
-			response, challenge, err := self.postOnce(ctx, body, "")
+			response, challenge, err := self.postOnce(ctx, method, body, "")
 			if err != nil {
 				return nil, err
 			}
@@ -349,7 +564,7 @@ func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcH
 		if !ok {
 			return nil, errors.New("unusable digest challenge")
 		}
-		response, challenge, err := self.postOnce(ctx, body, authorization)
+		response, challenge, err := self.postOnce(ctx, method, body, authorization)
 		if err != nil {
 			return nil, err
 		}
@@ -358,7 +573,7 @@ func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcH
 		}
 		return response, nil
 	case cryptoRpcAuthNone:
-		response, challenge, err := self.postOnce(ctx, body, "")
+		response, challenge, err := self.postOnce(ctx, method, body, "")
 		if err != nil {
 			return nil, err
 		}
@@ -367,7 +582,7 @@ func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcH
 		}
 		return response, nil
 	default:
-		response, challenge, err := self.postOnce(ctx, body, "Basic "+basicAuthValue(self.user, self.password))
+		response, challenge, err := self.postOnce(ctx, method, body, "Basic "+basicAuthValue(self.user, self.password))
 		if err != nil {
 			return nil, err
 		}
@@ -379,9 +594,23 @@ func (self *cryptoRpcClient) post(ctx context.Context, body []byte) (*cryptoRpcH
 }
 
 // postOnce sends the request with the authorization given. challenge is the
-// WWW-Authenticate value of a 401, "" otherwise.
-func (self *cryptoRpcClient) postOnce(ctx context.Context, body []byte, authorization string) (*cryptoRpcHttpResponse, string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, self.url, bytes.NewReader(body))
+// WWW-Authenticate value of a 401, "" otherwise. A failed transport is a
+// *cryptoRpcTransportError naming method, and one whose kept-alive connection
+// was gone is that inside a *cryptoRpcConnectionLostError.
+func (self *cryptoRpcClient) postOnce(ctx context.Context, method string, body []byte, authorization string) (*cryptoRpcHttpResponse, string, error) {
+	// whether the request went out on a reused connection, and whether any of
+	// the answer came back; set by the transport's goroutines
+	var reused atomic.Bool
+	var answered atomic.Bool
+	trace := &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			reused.Store(info.Reused)
+		},
+		GotFirstResponseByte: func() {
+			answered.Store(true)
+		},
+	}
+	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, self.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, "", errors.New("invalid rpc url")
 	}
@@ -394,16 +623,31 @@ func (self *cryptoRpcClient) postOnce(ctx context.Context, body []byte, authoriz
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			// the url can carry credentials; report only what failed
-			return nil, "", fmt.Errorf("transport: %w", urlErr.Err)
+			err = urlErr.Err
 		}
-		return nil, "", fmt.Errorf("transport: %w", err)
+		// the connection went away under the request: closed (EOF) or reset by
+		// the far end, or found broken when written. A timeout, a cancellation
+		// or a refused dial is not that. net/http's error for a kept-alive
+		// connection the server closed just as the request went out is not
+		// exported, so it is matched by its text
+		closed := errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+			err.Error() == "http: server closed idle connection"
+		transportErr := &cryptoRpcTransportError{Method: method, err: err}
+		if closed && reused.Load() && !answered.Load() {
+			return nil, "", &cryptoRpcConnectionLostError{err: transportErr}
+		}
+		return nil, "", transportErr
 	}
 	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, cryptoRpcMaxResponseBytes+1))
-	if err != nil {
-		return nil, "", fmt.Errorf("transport: %w", err)
+	var responseReader io.Reader = response.Body
+	if 0 < self.settings.MaxResponseBytes {
+		responseReader = io.LimitReader(response.Body, int64(self.settings.MaxResponseBytes)+1)
 	}
-	if cryptoRpcMaxResponseBytes < len(responseBody) {
+	responseBody, err := io.ReadAll(responseReader)
+	if err != nil {
+		return nil, "", &cryptoRpcTransportError{Method: method, err: err}
+	}
+	if 0 < self.settings.MaxResponseBytes && self.settings.MaxResponseBytes < len(responseBody) {
 		return nil, "", errors.New("answer too large")
 	}
 	if response.StatusCode == http.StatusUnauthorized {
@@ -509,6 +753,16 @@ func (self *cryptoRpcClient) setDigestChallenge(header string) {
 	} else {
 		self.digest = nil
 	}
+}
+
+// clearDigestChallenge forgets the challenge. A new connection has none
+// (monero-wallet-rpc keeps it per connection), so its first request asks for
+// one rather than answering another connection's.
+func (self *cryptoRpcClient) clearDigestChallenge() {
+	self.digestLock.Lock()
+	defer self.digestLock.Unlock()
+	self.digest = nil
+	self.digestNc = 0
 }
 
 // digestAuthorization is the Authorization value for the next request under

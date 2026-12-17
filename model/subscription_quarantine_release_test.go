@@ -33,7 +33,7 @@ func (self *lostReservationReleaseHook) ProcessPipelineHook(next redis.ProcessPi
 func (self *lostReservationReleaseHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, command redis.Cmder) error {
 		args := command.Args()
-		if self.enabled.Load() && command.Name() == "eval" && len(args) > 3 {
+		if self.enabled.Load() && redisScriptCommand(command) && len(args) > 3 {
 			keyCount, ok := args[2].(int)
 			if ok && keyCount > 0 && len(args) > 4+keyCount && args[3] == self.key && args[4+keyCount] == self.contractId &&
 				(args[3+keyCount] == "release" || args[3+keyCount] == "settle") {

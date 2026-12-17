@@ -27,7 +27,11 @@ func testProFeaturesNetwork(t testing.TB, ctx context.Context, name string) *ses
 }
 
 // Creates a hosted proxy as the apps do, returning its client id and proxy id.
+// A WireGuard config is made without a shared secret, as these tests were
+// written for, with wg_preshared_key asked: every new config has one by default
+// (2026-12-09), which needs a proxy host block that says it sets secrets.
 func testProFeaturesProxy(t testing.TB, userSession *session.ClientSession, description string, enableWg bool) (server.Id, server.Id) {
+	defer server.Config.PushSimpleResource("proxy.yml", []byte("wg_preshared_key: asked\n"))()
 	result, err := AuthNetworkClient(
 		&AuthNetworkClientArgs{
 			Description: description,
@@ -122,7 +126,8 @@ func TestNetworkProxiesNeverUsedOverSocksOrWireguardShowNoNotice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testProFeaturesWgAddresses(t, ctx)
-		// enforcement dark, as pro.yml ships today
+		// enforcement dark, which the helper sets: pro.yml enforces the
+		// features since 2026-12-03
 		testProFeaturesProOnlyPlans(t)
 		connect.AssertEqual(t, Pro().EnforceFeatures, false)
 		connect.AssertEqual(t, Pro().ProOnlyFeature(FeatureSocksProxy), true)

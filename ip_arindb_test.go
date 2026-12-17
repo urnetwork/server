@@ -259,3 +259,33 @@ func TestIpInfoDatabasePartitionsRegistrationAtCountryBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// The augmentation's mobile mark reaches the lookup beside, and independent
+// of, the classification; a record without it, as every database before the
+// mark has, reads as not mobile, and a malformed mark is refused rather than
+// read as either.
+func TestArinOriginMobileDecodesBesideTheClassification(t *testing.T) {
+	for _, mobile := range []bool{false, true} {
+		info, err := decodeArinTestRecord(t, mmdbtype.Map{
+			"classifier_version": mmdbtype.Uint32(1), "quality_policy_version": mmdbtype.Uint32(2),
+			"quality_state": mmdbtype.String("subscriber"), "non_quality": mmdbtype.Bool(false), "risk": mmdbtype.Bool(false),
+			"origin_mobile": mmdbtype.Bool(mobile),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mobile != mobile || info.QualityState != "subscriber" || info.Risk || info.NonQuality {
+			t.Fatalf("origin_mobile=%t decoded %+v", mobile, info)
+		}
+	}
+	info, err := decodeArinTestRecord(t, mmdbtype.Map{"risk": mmdbtype.Bool(false), "non_quality": mmdbtype.Bool(false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mobile {
+		t.Fatalf("a record without origin_mobile decoded mobile: %+v", info)
+	}
+	if _, err := decodeArinTestRecord(t, mmdbtype.Map{"origin_mobile": mmdbtype.String("true")}); err == nil {
+		t.Fatal("a malformed origin_mobile was read as a mark")
+	}
+}

@@ -173,6 +173,11 @@ printed. Otherwise it prints one line per finding, `<kind>: <text>`:
   or invalid attempt upload budget, `wallet_allow_unsigned`, and a policy not
   verified for lack of `--authority`.
 - The gas policy's summary lines, as `gas-policy` prints them.
+- The owner's payout holds on settlement v2 provider rows
+  (`controller/st_ledger_v2_payout_hold.go`): a `payout_hold` line per held
+  network epoch, with its `pay_to` as ss58 and hex and its reason, a note
+  without any, or a `FAIL` for a block the builder would refuse, which would
+  stop every epoch's new rows.
 - With `--sn`, a note with the sn.yml `config_sha256`, earning identity digest
   and activation, then the result of the server's mainnet admission at the
   later of `--now` and the sn.yml cutoff. Admission compares the whole selected

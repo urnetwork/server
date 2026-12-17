@@ -111,6 +111,11 @@ type proxyTestOptions struct {
 	deviceRpcH1PlusStats   *connect.H1PlusStats
 	// Set only on an unpublished device, before its lifecycle and idle worker start.
 	proxyDeviceIdleTimeout time.Duration
+	// when true, a device that carries no user traffic is held as long as one
+	// that does (ProxyDeviceUnusedIdleTimeout 0), for a test that watches a
+	// device carry nothing for longer than the two-minute unused hold. Set as
+	// proxyDeviceIdleTimeout is.
+	holdUnusedProxyDevice bool
 	// when true, stand up only what the device rpc CONTROL plane needs: no live
 	// provider client (transport, egress NAT, provide registration) and no wait
 	// for the proxy device to reach a usable egress path. For tests of rpc
@@ -681,13 +686,19 @@ func setupProxyTestWithOptions(t testing.TB, opts *proxyTestOptions) *proxyTestH
 		pdmSettings.FeatureUses = opts.featureUses
 		proxyDeviceManager := NewProxyDeviceManager(ctx, pdmSettings)
 		harness.lifecycle.manager = proxyDeviceManager
-		if idleTimeout := opts.proxyDeviceIdleTimeout; 0 < idleTimeout {
+		if idleTimeout := opts.proxyDeviceIdleTimeout; 0 < idleTimeout || opts.holdUnusedProxyDevice {
 			buildProxyDevice := proxyDeviceManager.proxyDeviceBuilder
+			holdUnused := opts.holdUnusedProxyDevice
 			proxyDeviceManager.proxyDeviceBuilder = func(proxyId server.Id) (*ProxyDevice, error) {
 				pd, err := buildProxyDevice(proxyId)
 				if err == nil {
 					// The builder has not published pd or started CancelIfIdle.
-					pd.settings.ProxyDeviceIdleTimeout = idleTimeout
+					if 0 < idleTimeout {
+						pd.settings.ProxyDeviceIdleTimeout = idleTimeout
+					}
+					if holdUnused {
+						pd.settings.ProxyDeviceUnusedIdleTimeout = 0
+					}
 				}
 				return pd, err
 			}
@@ -824,6 +835,33 @@ func redeemBalance(t testing.TB, ctx context.Context, networkId server.Id, initi
 	}
 }
 
+// Gives the proxy device network the Pro plan, for a test that uses SOCKS or
+// WireGuard. Both are Pro features, and pro.yml enforces them (config
+// 66239cd, 2026-12-03), so the harness network, on the free plan, is refused a
+// SOCKS sign-in and its WireGuard registration. The plan is enforced as for
+// any network; nothing turns enforcement off.
+//
+// Pro is a 0-byte Pro marker in its window, the shape a Pro period's marker
+// has. It funds nothing, so the network's paid data stays what the test
+// redeemed, and its balance and ledger checks are unchanged. The setup's
+// device keeps the session it was minted with, without Pro, as a network's
+// device does after an upgrade. The setup's WireGuard registration, which the
+// plan refused, is made again.
+func (self *proxyTestHarness) givePro(t testing.TB) {
+	t.Helper()
+	now := server.NowUtc()
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.Raise(model.AddProTransferBalanceInTx(tx, self.ctx, self.pdNetworkId, 0, now.Add(-time.Hour), now.Add(24*time.Hour)))
+	})
+	// the setup's reads cached the free plan in this process
+	if !model.UpdateProNetwork(self.ctx, self.pdNetworkId) {
+		t.Fatal("the proxy device network has no Pro after its Pro marker")
+	}
+	if err := self.wg.AddProxyClients(self.proxyClient); err != nil {
+		t.Fatalf("wg add proxy client: %v", err)
+	}
+}
+
 // seedProxyClientIpv4 inserts a small block of high-sequence rows. CreateProxyClient
 // selects a row with sequence_id >= rand(0, ~31/32*ProxyClientIpv4Count), so the
 // rows must sit near the top of the sequence space.
@@ -859,6 +897,8 @@ func TestProxy(t *testing.T) {
 		fmt.Printf("[progress]start TestProxy\n")
 		h := setupProxyTargetTest(t)
 		defer h.close(t)
+		// SOCKS and WireGuard are Pro features
+		h.givePro(t)
 
 		// run the full leg sequence repeatedly within one setup to flush out
 		// intermittent failures (e.g. return-path / contract races). The shared
@@ -937,6 +977,8 @@ func TestProxyWgRestartReconnect(t *testing.T) {
 		fmt.Printf("[progress]start TestProxyWgRestartReconnect\n")
 		h := setupProxyTargetTest(t)
 		defer h.close(t)
+		// WireGuard is a Pro feature
+		h.givePro(t)
 
 		// a long-lived wg client + netstack that survive the server restart
 		wgCtx, wgCancel := context.WithCancel(h.ctx)
@@ -1205,6 +1247,14 @@ func startWgClient(t testing.TB, ctx context.Context, wgConfig *model.WgConfig, 
 	if err != nil {
 		t.Fatalf("wg: parse server public key: %v", err)
 	}
+	var presharedKey *wgtypes.Key
+	if wgConfig.PresharedKey != "" {
+		key, err := wgtypes.ParseKey(wgConfig.PresharedKey.Reveal())
+		if err != nil {
+			t.Fatalf("wg: parse shared secret: %v", err)
+		}
+		presharedKey = &key
+	}
 
 	mtu := 1420
 
@@ -1222,7 +1272,8 @@ func startWgClient(t testing.TB, ctx context.Context, wgConfig *model.WgConfig, 
 		ReplacePeers: true,
 		Peers: []wgtypes.PeerConfig{
 			{
-				PublicKey: serverPublic,
+				PublicKey:    serverPublic,
+				PresharedKey: presharedKey,
 				Endpoint: &net.UDPAddr{
 					IP:   net.IPv4(127, 0, 0, 1),
 					Port: wgPort,

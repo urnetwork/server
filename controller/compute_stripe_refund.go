@@ -24,7 +24,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 
 	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -51,7 +51,7 @@ func (self *ComputeServerStripe) RefundLot(ctx context.Context, request *sidecar
 	params := &stripe.RefundListParams{PaymentIntent: stripe.String(request.PaymentIntentId)}
 	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
 	read := int64(0)
-	for refund, err := range client.V1Refunds.List(ctx, params) {
+	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
 		if err != nil {
 			return fmt.Errorf("compute stripe: the refunds of %s: %w", request.PaymentIntentId, err)
 		}

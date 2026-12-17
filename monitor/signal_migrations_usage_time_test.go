@@ -16,7 +16,7 @@ func TestMigrationsSignalUsageTimeIndexLifetime(t *testing.T) {
 			if strings.Contains(query, "FROM migration_catalog") {
 				return syntheticMigrationCatalogRows(version), nil
 			}
-			if !strings.Contains(query, providerUsageTimeIndexArtifactQuery) {
+			if !strings.Contains(query, providerUsageTimeIndexArtifactQuery()) {
 				t.Fatal("migration admission omitted missing timestamp index")
 			}
 			return []Row{row}, nil
@@ -48,7 +48,7 @@ func TestMigrationsSignalUsageTimeIndexActualSchema(t *testing.T) {
 			assertAdmitted := func(want bool) {
 				t.Helper()
 				var admitted bool
-				server.Raise(conn.QueryRow(ctx, `SELECT `+providerUsageTimeIndexArtifactQuery).Scan(&admitted))
+				server.Raise(conn.QueryRow(ctx, `SELECT `+providerUsageTimeIndexArtifactQuery()).Scan(&admitted))
 				if admitted != want {
 					var definition string
 					server.Raise(conn.QueryRow(ctx, `SELECT coalesce(pg_get_indexdef(to_regclass('public.transfer_contract_usage_missing_time')),'')`).Scan(&definition))

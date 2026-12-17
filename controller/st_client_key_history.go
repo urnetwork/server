@@ -15,7 +15,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -39,7 +38,13 @@ type stClientKeyAuthorityOwner struct {
 	artifactKey  *ecdsa.PrivateKey
 	client       *CoreStClient
 	rpcURLs      []string
-	store        server.BlobStore
+	// st.yml lists client_key_rpc_urls, and a current boundary is read by the
+	// endpoint rules (stClientKeyEndpoints)
+	endpointRules bool
+	store         server.BlobStore
+	// st.yml client_key_registration_v2_from_epoch, 0 when off
+	// (st_client_key_registration_v2.go)
+	registrationV2FromEpoch uint64
 }
 
 // This is a scoped request/domain disagreement, never a caller-selected domain
@@ -51,12 +56,13 @@ var ErrStClientKeyDomain = errors.New("client-key enrollment domain differs from
 func newStClientKeyAuthorityOwner() (*stClientKeyAuthorityOwner, error) {
 	cfg := stConfig()
 	client, ok := stClient().(*CoreStClient)
-	if cfg == nil || !cfg.Enabled || cfg.Netuid == 0 || cfg.Netuid > math.MaxUint16 || !ok || client == nil || client.cfg == nil || client.cfg.ChainId != cfg.ChainId || client.cfg.ContractAddress != cfg.ContractAddress || len(cfg.RpcUrls) == 0 || len(cfg.RpcUrls) > 16 {
+	if cfg == nil || !cfg.Enabled || cfg.Netuid == 0 || cfg.Netuid > math.MaxUint16 || !ok || client == nil || client.cfg == nil || client.cfg.ChainId != cfg.ChainId || client.cfg.ContractAddress != cfg.ContractAddress || len(cfg.RpcUrls) == 0 || len(cfg.clientKeyRpcUrls()) > 16 {
 		return nil, errors.New("client-key authority requires the actual configured release operator and chain reader")
 	}
 	owner := &stClientKeyAuthorityOwner{
 		domain:       protocol.ClientKeyHistoryDomain{ChainID: cfg.ChainId, GenesisHash: cfg.GenesisHash, Netuid: uint16(cfg.Netuid), Coordinator: cfg.ContractAddress, SettlementVault: cfg.SettlementVault, DeploymentIDHash: sha256.Sum256([]byte(cfg.DeploymentId)), PolicyHash: cfg.PolicyHash, NoID: cfg.NoId},
-		deploymentID: cfg.DeploymentId, client: client, rpcURLs: slices.Clone(cfg.RpcUrls),
+		deploymentID: cfg.DeploymentId, client: client, rpcURLs: cfg.clientKeyRpcUrls(), endpointRules: 0 < len(cfg.ClientKeyRpcUrls),
+		registrationV2FromEpoch: cfg.ClientKeyRegistrationV2FromEpoch,
 	}
 	if err := owner.domain.Validate(); err != nil {
 		return nil, err
@@ -105,17 +111,36 @@ func readStClientKeyAuthorityAt(ctx context.Context, client *ethclient.Client, d
 // one endpoint's finality or chain ID into another endpoint's root signer.
 // Each endpoint's attempt is bounded, so a stalled first endpoint cannot hold
 // every registration past the point where the next endpoint would answer.
+// With client_key_rpc_urls the endpoint rules apply too: one that failed is
+// tried after the others while it rests, and a read of the current boundary is
+// used only while it is fresh and no other endpoint contests it.
 func (self *stClientKeyAuthorityOwner) readBoundary(ctx context.Context, requested *protocol.ClientKeyEffectiveBoundary) (protocol.ClientKeyEffectiveBoundary, stabi.STCoordinatorOperatorVersion, error) {
 	if self == nil || self.client == nil || ctx == nil {
 		return protocol.ClientKeyEffectiveBoundary{}, stabi.STCoordinatorOperatorVersion{}, errors.New("client-key chain owner is absent")
 	}
 	var boundary protocol.ClientKeyEffectiveBoundary
 	var operator stabi.STCoordinatorOperatorVersion
-	err := self.client.eachRpcUrlsWithin(ctx, self.rpcURLs, self.client.clientKeyAuthorityAttemptBudget(), func(ctx context.Context, client *ethclient.Client) error {
+	read := func(ctx context.Context, client *ethclient.Client) error {
 		var err error
 		boundary, operator, err = readStClientKeyAuthorityAt(ctx, client, self.domain, requested)
 		return err
-	})
+	}
+	var err error
+	if self.endpointRules {
+		endpoints := self.client.clientKeyEndpoints()
+		err = self.client.eachRpcAttempt(ctx, func() []stRpcAttempt {
+			return endpoints.pass(self.rpcURLs)
+		}, func(ctx context.Context, url string, client *ethclient.Client) error {
+			if err := read(ctx, client); err != nil || requested != nil {
+				return err
+			}
+			return endpoints.admit(ctx, self.client, self.rpcURLs, url, client, self.domain, boundary)
+		}, func(url string, err error) {
+			endpoints.outcome(self.rpcURLs, url, requested != nil, err)
+		})
+	} else {
+		err = self.client.eachRpcUrlsWithin(ctx, self.rpcURLs, self.client.clientKeyAuthorityAttemptBudget(), read)
+	}
 	if err != nil {
 		return protocol.ClientKeyEffectiveBoundary{}, stabi.STCoordinatorOperatorVersion{}, err
 	}
@@ -123,11 +148,16 @@ func (self *stClientKeyAuthorityOwner) readBoundary(ctx context.Context, request
 }
 
 // Called directly by the existing authenticated ClientKey control dispatch.
-// Public publication failure does not discard the committed signed generation;
-// the exact same bytes are retried by this API and by observation capture.
-// With remote storage the registration returns once the generation is
-// committed, and the owner's bounded writer publishes it
-// (stClientKeyEvidenceWriter).
+// A registration commits its signed generation, whose exact wrapper
+// st_client_key_history keeps, and publishes nothing. The public copy that
+// GET /sn/evidence serves by content hash is created when a validator first
+// observes the client: the observation routes create and read back every
+// history record before they answer (SnClientKeyObservation,
+// SnClientKeyObservations), so until then the hash answers 404. Nothing reads
+// a registration by hash before observing it; validators receive the
+// wrappers inline from those routes. Owner 2026-12-08: about 6M registrations
+// a day, almost all of short-lived app window clients, filled edge-5's MinIO
+// with objects no reader asked for.
 func StRegisterClientKey(ctx context.Context, clientID server.Id, publicKey []byte) error {
 	return StRegisterClientKeyForDomain(ctx, clientID, publicKey, nil)
 }
@@ -135,21 +165,29 @@ func StRegisterClientKey(ctx context.Context, clientID server.Id, publicKey []by
 // The optional digest is supplied by the actual provider launch domain and is
 // compared against this operation's owned configuration before RPC or mutation.
 // Empty legacy messages retain the existing operator-selected namespace.
+// A failure is marked with the stage that failed (clientKeyFailureClass), or
+// as canceled when the caller's context had ended.
 func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publicKey, domainHash []byte) error {
 	if ctx == nil || clientID == (server.Id{}) || len(publicKey) != 0 && len(publicKey) != 32 {
-		return errors.New("client-key registration context, identity or key length is invalid")
+		return newClientKeyFailure(clientKeyFailureInvalidMessage, errors.New("client-key registration context, identity or key length is invalid"))
 	}
 	if len(domainHash) != 0 && len(domainHash) != 32 {
 		return ErrStClientKeyDomain
 	}
+	failed := func(class string, err error) error {
+		if ctx.Err() != nil {
+			class = clientKeyFailureCanceled
+		}
+		return newClientKeyFailure(class, err)
+	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return failed(clientKeyFailureCanceled, err)
 	}
 	publicKey = bytes.Clone(publicKey)
 	domainHash = bytes.Clone(domainHash)
 	owner, err := newStClientKeyAuthorityOwner()
 	if err != nil {
-		return err
+		return failed(clientKeyFailureAuthorityUnavailable, err)
 	}
 	if len(domainHash) != 0 {
 		actual, err := owner.domain.Digest()
@@ -161,19 +199,24 @@ func StRegisterClientKeyForDomain(ctx context.Context, clientID server.Id, publi
 	defer cancel()
 	reservation, err := owner.client.registrationCohorts().admit(operationCtx, owner)
 	if err != nil {
-		return err
+		return failed(clientKeyFailureCohortRefused, err)
 	}
 	defer reservation.release()
 	boundary, operator, err := reservation.readBoundary(operationCtx)
-	if err != nil || operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
-		return errors.Join(errors.New("client-key registration signer differs from the actual operator version"), err)
-	}
-	record, unchanged, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc()})
 	if err != nil {
-		return err
+		return failed(clientKeyFailureAuthorityRead, errors.Join(errors.New("client-key registration could not read the actual operator version"), err))
 	}
-	err = reservation.publish(operationCtx, owner.store, record.EvidenceBytes, record.EvidenceHash, unchanged)
-	return errors.Join(err, operationCtx.Err())
+	if operator.RootSigner != crypto.PubkeyToAddress(owner.rootKey.PublicKey) {
+		return failed(clientKeyFailureSignerMismatch, errors.New("client-key registration signer differs from the actual operator version"))
+	}
+	// registration v2 is on at this boundary from st.yml's epoch on; a client
+	// already on v2 stays on v2 either way
+	registrationV2 := stClientKeyRegistrationV2At(owner.registrationV2FromEpoch, boundary)
+	if _, _, err := model.StoreStClientKeyRegistrationReportingRetry(operationCtx, model.StClientKeyRegistrationInput{Domain: owner.domain, DeploymentID: owner.deploymentID, ClientID: clientID, PublicKey: publicKey, Boundary: boundary, RootKey: owner.rootKey, ArtifactKey: owner.artifactKey, CreatedAt: server.NowUtc(), RegistrationV2: registrationV2}); err != nil {
+		return failed(clientKeyFailureStore, err)
+	}
+	// the generation is committed; the observation routes publish it
+	return nil
 }
 
 // Client identity is separately parsed by the authenticated API. Request bytes
@@ -220,6 +263,10 @@ func SnClientKeyObservation(args *SnClientKeyObservationArgs, clientSession *ses
 	}
 	if err := request.Validate(); err != nil {
 		return nil, fmt.Errorf("400 %w", err)
+	}
+	// before any chain read, signature or publication
+	if err := refuseChildClientKeyObservations(ctx, *clientSession.ByJwt.ClientId, []server.Id{clientID}); err != nil {
+		return nil, err
 	}
 	owner, err := newStClientKeyAuthorityOwner()
 	if err != nil {

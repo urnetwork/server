@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -170,7 +170,7 @@ func (self *winbackStripeTestEnv) addPromotionCode(id string, customerId string,
 		"times_redeemed":  timesRedeemed,
 		"expires_at":      time.Now().Add(7 * 24 * time.Hour).Unix(),
 		"customer":        customerId,
-		"coupon":          map[string]any{"id": "winback_monthly_50", "object": "coupon", "percent_off": 50, "duration": "once", "valid": true},
+		"promotion":       map[string]any{"type": "coupon", "coupon": "winback_monthly_50"},
 	}
 	self.stateLock.Lock()
 	self.promotionCodes[id] = promo
@@ -249,6 +249,8 @@ func TestStripePurchasePathsApplyWinbackOffer(t *testing.T) {
 		connect.AssertEqual(t, form.Get("metadata[winback_offer]"), offer.OfferId.String())
 		connect.AssertEqual(t, form.Get("customer"), winbackStripeTestCustomerId)
 		connect.AssertEqual(t, form.Get("items[0][price]"), "price_standard_monthly")
+		// as every existing subscription has it, whatever the API version's default
+		connect.AssertEqual(t, form.Get("billing_mode[type]"), "classic")
 
 		// the yearly plan: no win-back code (the welcome offer is not issued)
 		yearly := sheet(model.PlanYearly, "US")
@@ -264,7 +266,8 @@ func TestStripePurchasePathsApplyWinbackOffer(t *testing.T) {
 		connect.AssertEqual(t, replaced.WinbackOfferApplied, true)
 		connect.AssertEqual(t, len(stripeEnv.promotionCodeForms), 1)
 		promoForm := stripeEnv.promotionCodeForms[0]
-		connect.AssertEqual(t, promoForm.Get("coupon"), "winback_monthly_50")
+		connect.AssertEqual(t, promoForm.Get("promotion[type]"), "coupon")
+		connect.AssertEqual(t, promoForm.Get("promotion[coupon]"), "winback_monthly_50")
 		connect.AssertEqual(t, promoForm.Get("customer"), winbackStripeTestCustomerId)
 		connect.AssertEqual(t, promoForm.Get("max_redemptions"), "1")
 		connect.AssertEqual(t, promoForm.Get("expires_at"), fmt.Sprintf("%d", offer.ExpiresAt.Unix()))
@@ -301,6 +304,7 @@ func TestStripePurchasePathsApplyWinbackOffer(t *testing.T) {
 		connect.AssertEqual(t, checkoutForm.Get("customer"), winbackStripeTestCustomerId)
 		connect.AssertEqual(t, checkoutForm.Get("subscription_data[metadata][winback_offer]"), offer.OfferId.String())
 		connect.AssertEqual(t, checkoutForm.Get("line_items[0][price]"), "price_standard_monthly")
+		connect.AssertEqual(t, checkoutForm.Get("subscription_data[billing_mode][type]"), "classic")
 		checkoutForm = checkout(StripeItemProYearly, "US")
 		connect.AssertEqual(t, checkoutForm.Get("discounts[0][promotion_code]"), "")
 		connect.AssertEqual(t, checkoutForm.Get("subscription_data[metadata][winback_offer]"), "")

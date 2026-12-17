@@ -68,7 +68,6 @@ type storeTrialReminder struct {
 	StartTime time.Time
 	EndTime   time.Time
 	PriceTier string
-	Country   string
 	// the outbox key: one per trial
 	Key string
 }
@@ -108,7 +107,6 @@ func storeTrialRemindersDue(renewals []*model.TrialRenewalRow, events []*model.S
 			StartTime: trial.StartTime,
 			EndTime:   trial.EndTime,
 			PriceTier: trial.PriceTier,
-			Country:   trial.Country,
 			Key:       fmt.Sprintf("trial_ending/%s/%s/%d", trial.NetworkId, trial.Store, trial.StartTime.Unix()),
 		})
 	}
@@ -317,17 +315,15 @@ func stripeTrialEndingPrice(ctx context.Context, object json.RawMessage, network
 }
 
 // storeTrialPrice is a store trial's price: the yearly plan at the trial's
-// tier (its row's, else its store country's) in US dollars, and the first
-// year's when the network redeemed the welcome offer in the trial's store. nil
-// when neither the tier nor the country is known.
+// tier (its row's, the one its store country resolved to, which the row keeps
+// in place of the country) in US dollars, and the first year's when the
+// network redeemed the welcome offer in the trial's store. nil when the tier
+// is not known, or pro.yml no longer names it.
 func storeTrialPrice(reminder *storeTrialReminder, offer *model.OnboardingOffer) *TrialPrice {
 	pro := model.Pro()
 	var tier *model.ProPriceTier
 	if reminder.PriceTier != "" {
 		tier = pro.PriceTierByName(reminder.PriceTier)
-	}
-	if tier == nil && model.NormalizeCountryCode(reminder.Country) != "" {
-		tier = pro.PriceTierForCountry(reminder.Country)
 	}
 	if tier == nil || tier.YearlyUsd <= 0 {
 		return nil

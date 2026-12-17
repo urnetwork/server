@@ -32,6 +32,7 @@ the original claim query and unknown-target retry behavior.
 | `StSyncChain`, `StEpochClose`, `StCommitRoot`, `StDeposit`, `StFinalizePoke` | Contract epoch/event mirror, payout root, operator commit/deposit and finalization. Every parent/child and post retry remains available. |
 | `SweepVerifyTrails`, `RollupVerifyProviderStats`, `RemoveOldVerifyProviderStats`, `RefreshVerifyProxyEgress` | Full `/verify` trail lifecycle, provider statistics, and proxy egress index refresh. |
 | `RollupSearchProviderStats`, `RemoveOldSearchProviderStats` | Provider search evidence and retention. |
+| `RollupProviderTransfer` | The hourly per-provider transfer rollup the api's provider list reads, its backfill and retention. |
 | `CloseExpiredContracts`, `SweepOrphanContractData`, `RemoveCompletedContracts`, `ReconcileNetEscrow`, `FlushTransferDebits`, `ApplyLegacyNetEscrowMirror` | Transfer finalization, contract retention, and escrow reconciliation. Legacy mirror work is enqueued by the financial transaction and coalesces by balance. |
 | `CloseExpiredNetworkClientHandlers`, `RemoveDisconnectedNetworkClients`, `SweepOrphanNetworkClientData`, `RemoveNetworkClientsTask` | Connection lifecycle and API-enqueued client removal. |
 | `BackfillInitialTransferBalance`, `RefreshFreeTransferBalances`, `RebuildPointsLeaderboard` | Transfer grants and accounting-derived provider/account state. |

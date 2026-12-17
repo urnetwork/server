@@ -372,7 +372,9 @@ func TestUrlProbeCommonModePublishesFewerThanSixteenProviders(t *testing.T) {
 // A provider that passes, a destination that answers or a peer that fails TLS
 // authentication proves the tunnel path works. That turn is published, and
 // the pre-response failures after it are too until sixteen distinct newer
-// providers have failed that way again.
+// providers have failed that way again. The failures are connect failures:
+// one turn that gets through does not end a DNS episode, which the DNS window
+// judges by its own share (provider_url_probe_dns_common_mode_test.go).
 func TestUrlProbeCommonModeEndsWhenAProviderReachesItsSite(t *testing.T) {
 	for _, interruption := range []struct {
 		name string
@@ -382,7 +384,7 @@ func TestUrlProbeCommonModeEndsWhenAProviderReachesItsSite(t *testing.T) {
 		{name: "an answered failure", run: testUrlAnsweredFailure(http.StatusServiceUnavailable)},
 		{name: "a tls authentication failure", run: testUrlTlsAuthenticationFailure()},
 	} {
-		failure := testUrlPreResponseFailure("dial_dns")
+		failure := testUrlPreResponseFailure("dial_tcp")
 		turns := testUrlCommonModeTurns("synthetic-before", 0, 16, failure)
 		turns = append(turns, testUrlCommonModeTurn{providerClientId: "synthetic-reached", run: interruption.run})
 		turns = append(turns, testUrlCommonModeTurns("synthetic-after", 0, 16, failure)...)
@@ -467,10 +469,10 @@ func TestUrlProbePreResponseFailureNeedsNoAnswerFromAnyDestination(t *testing.T)
 // pre-response failure, even if its own later runs push its pass out of the
 // window. The returned share is the window's.
 func TestUrlProbeCommonModeNeverHoldsABatchWithAPass(t *testing.T) {
-	commonMode := newProviderUrlProbeCommonMode(0, 1)
+	commonMode := newProviderUrlProbeCommonMode(defaultProviderUrlProbeCommonModeSettings(), 0, 1)
 	failure := testUrlPreResponseFailure("dial_dns")
 	batch := map[string]*egresshealth.Result{"synthetic-a-pass": testUrlPass()}
-	for i := range providerUrlProbeCommonModeNetworkCount {
+	for i := range defaultProviderUrlProbeCommonModeSettings().NetworkCount {
 		batch[fmt.Sprintf("synthetic-b-failure-%02d", i)] = failure
 	}
 	if share, held := commonMode.judge(batch, nil); held || share != 1 {
@@ -564,10 +566,11 @@ func TestUrlProbeCommonModeHoldsBackAPlatformFailureAcrossNetworks(t *testing.T)
 
 // A batch's providers of one network are one turn of it: a pass from any of
 // them is the network's, even when a failure of its network sorts after it.
+// The failures are connect failures, which the DNS window does not judge.
 func TestUrlProbeCommonModeCountsABatchsNetworkOnce(t *testing.T) {
-	commonMode := newProviderUrlProbeCommonMode(0, 1)
-	failure := testUrlPreResponseFailure("dial_dns")
-	for i := range providerUrlProbeCommonModeNetworkCount - 1 {
+	commonMode := newProviderUrlProbeCommonMode(defaultProviderUrlProbeCommonModeSettings(), 0, 1)
+	failure := testUrlPreResponseFailure("dial_tcp")
+	for i := range defaultProviderUrlProbeCommonModeSettings().NetworkCount - 1 {
 		if _, held := commonMode.judge(map[string]*egresshealth.Result{fmt.Sprintf("synthetic-a-failure-%02d", i): failure}, nil); held {
 			t.Fatalf("turn %d was held before the window held sixteen networks", i)
 		}

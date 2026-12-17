@@ -23,13 +23,12 @@ import (
 // CTF epoch, 8) with no network declared the operator's own, and the routes.
 const snCtfTestCtfYml = `presence:
   enabled: true
-  retention_epochs: 4
 census:
   enabled: true
   first_epoch: 7
   own_network_ids: []
   object_retention_epochs: 8
-  member_retention_epochs: 60
+  member_retention_epochs: 8
 api:
   enabled: true
   page_url: https://ur.xyz/ctf

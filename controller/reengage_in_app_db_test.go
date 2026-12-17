@@ -33,9 +33,10 @@ func TestClientEventsRouteTheWelcomeBackAnswerAsAnR2Answer(t *testing.T) {
 		}
 		startEpisode := func(networkId server.Id) {
 			lastConnect := now.Add(-31 * 24 * time.Hour)
+			outcomes, tier := model.MailOutcomesForCountry("US")
 			row := &model.NetworkReengagement{
 				NetworkId: networkId, Stream: reengagement.StreamLapsed, StartedAt: now.Add(-time.Hour),
-				LastConnectAt: &lastConnect, Country: "US", NextStep: reengagement.StepR2, NextSendAt: &now,
+				LastConnectAt: &lastConnect, Outcomes: outcomes, PriceTier: tier, NextStep: reengagement.StepR2, NextSendAt: &now,
 			}
 			if !model.StartNetworkReengagement(ctx, row, now.Add(-time.Duration(s.CooldownDays)*24*time.Hour), now) {
 				t.Fatal("episode fixture")

@@ -177,7 +177,7 @@ func settlementReadFinancialArm(
 			// read-committed no-retry transaction (ddad361c), so the control
 			// cannot wrap it. A prepared statement named by the owner's exact
 			// read text replaces that read on this transaction's connection,
-			// and a statement hook counts the read.
+			// alone or in a batch, and a statement hook counts the read.
 			if replacement != "" {
 				_, err := tx.Conn().Prepare(ctx, original, replacement)
 				server.Raise(err)
@@ -186,9 +186,14 @@ func settlementReadFinancialArm(
 			}
 			reads := 0
 			hooked, releaseHooks := withLegacyStatementHooks(ctx, tx, &legacyStatementHook{
-				before: func(_ context.Context, sql string, _ []string) {
+				before: func(_ context.Context, sql string, queued []string) {
 					if sql == original {
 						reads++
+					}
+					for _, query := range queued {
+						if query == original {
+							reads++
+						}
 					}
 				},
 			})

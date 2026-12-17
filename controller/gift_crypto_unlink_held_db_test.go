@@ -306,9 +306,11 @@ func TestGiftCryptoUnlinkUnpaidInvoiceAsBefore(t *testing.T) {
 // A held gift invoice unlinks at the next run once its payment is resolved:
 // voided by an operator; its only payment gone from the chain before any
 // credit; or refunded, here a refunded order whose payment then left the
-// chain, which uncredits its invoice and holds its receipt for review. The
-// same invoice, credited and then uncredited by its payment leaving the
-// chain, but not refunded, stays held: an operator can credit it again.
+// chain, which holds its receipt for review and keeps its invoice credited (a
+// refunded invoice is never uncredited, owner decision 3, 2026-12-10), so the
+// credited rule unlinks it. The same invoice, credited and then uncredited by
+// its payment leaving the chain, but not refunded, stays held: an operator
+// can credit it again.
 func TestGiftCryptoUnlinkReleasesAResolvedPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -337,12 +339,14 @@ func TestGiftCryptoUnlinkReleasesAResolvedPayment(t *testing.T) {
 			intentId := paid.intent.IntentId
 			server.Tx(ctx, func(tx server.PgTx) {
 				model.SetCryptoPaymentReceiptsStateInTx(tx, ctx, &intentId, []model.CryptoPaymentReceiptKey{paid.receipt.Key()}, model.CryptoReceiptStateReview, model.CryptoReviewReasonOrphaned)
-				connect.AssertEqual(t, model.UncreditCryptoPaymentIntentInTx(tx, ctx, intentId), true)
+				connect.AssertEqual(t, model.UncreditCryptoPaymentIntentInTx(tx, ctx, intentId), paid != refunded)
 			})
 			giftUnlinkTestAge(t, ctx, intentId)
 		}
 		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).RefundedAt != nil, true)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).CreditedAt, (*time.Time)(nil))
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, refunded.intent.IntentId).CreditedAt != nil, true)
+		// credited past the unlink window: the credited rule takes it
+		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, refunded.intent.IntentId, giftUnlinkTestMadeAt())
 
 		// the refunded one is resolved: unlinked at once; the rest are held
 		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 1)
@@ -376,14 +380,17 @@ func TestGiftCryptoUnlinkReleasesAResolvedPayment(t *testing.T) {
 // names its reference: a payment sent without the reference, whose amount
 // matches the invoice's quote (never credited by its amount alone, as a code
 // invoice's), credited past 30 days with `crypto credit-usdc`, which needs the
-// invoice still linked; and an underpayment, until the invoice is voided. A
-// USDC gift invoice no record names unlinks as before.
+// invoice still linked; and an underpayment, until the invoice is voided or
+// the owner records its return (`bringyourctl crypto return`). A USDC gift
+// invoice no record names unlinks as before.
 func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		giftPurchaseTestConfig(t)
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
-		solanaTestAmountSuffixes(t, 4401, 4402, 4403)
+		// the return destination's screen, without OFAC's table
+		cryptoTestSanctions(t, map[string]bool{}, nil)
+		solanaTestAmountSuffixes(t, 4401, 4402, 4403, 4404)
 		pageSession := session.Testing_CreateClientSession(ctx, nil)
 		taskSession := session.Testing_CreateClientSession(ctx, nil)
 
@@ -410,6 +417,7 @@ func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 		memolessOrderId, memoless := startOrder(2)
 		underpaidOrderId, underpaid := startOrder(1)
 		unpaidOrderId, unpaid := startOrder(3)
+		returnedOrderId, returned := startOrder(1)
 
 		// sent by hand without the reference, the quote's exact amount, a
 		// minute after the quote: recorded, its note naming the invoice's
@@ -432,8 +440,16 @@ func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 			ExpectedAmountUsd: &expected,
 			PaymentReference:  underpaid.SolanaReference,
 		}), nil)
+		returnedExpected := model.SolanaMicroToUsd(returned.AmountAtomic)
+		connect.AssertEqual(t, model.RecordUnfulfilledSolanaPayment(ctx, &model.UnfulfilledSolanaPayment{
+			TxSignature:       "sig-gift-unlink-returned",
+			Reason:            model.SolanaUnfulfilledReasonUnderpaid,
+			TokenAmountUsd:    returnedExpected - 5,
+			ExpectedAmountUsd: &returnedExpected,
+			PaymentReference:  returned.SolanaReference,
+		}), nil)
 
-		for _, intent := range []*model.CryptoPaymentIntent{memoless, underpaid, unpaid} {
+		for _, intent := range []*model.CryptoPaymentIntent{memoless, underpaid, unpaid, returned} {
 			giftUnlinkTestAge(t, ctx, intent.IntentId)
 		}
 		// only the one no record names is unlinked
@@ -441,6 +457,7 @@ func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, unpaidOrderId, unpaid.IntentId), false)
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, memolessOrderId, memoless.IntentId), true)
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, underpaidOrderId, underpaid.IntentId), true)
+		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, returnedOrderId, returned.IntentId), true)
 
 		// the owner-approved credit of the recorded payment, past 30 days,
 		// delivers the order
@@ -465,6 +482,18 @@ func TestGiftCryptoUnlinkHoldsAUsdcInvoiceWithARecordedPayment(t *testing.T) {
 		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 1)
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, underpaidOrderId, underpaid.IntentId), false)
 		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, memolessOrderId, memoless.IntentId), true)
+
+		// the other underpayment's coins went back by hand: its return,
+		// recorded, holds nothing, and the next run unlinks the invoice
+		target := CryptoReturnTarget{UsdcSignature: "sig-gift-unlink-returned"}
+		destination := "SyntheticBuyerWallet111111111111111111111"
+		returnPlan, err := CryptoOperatorPlanReturn(ctx, target, destination, "SyntheticReturnSignature", false)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, returnPlan.State, CryptoReturnStateReturn)
+		_, err = CryptoOperatorCommitReturn(taskSession, target, destination, "SyntheticReturnSignature", false, returnPlan.Digest)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, giftUnlinkTestRun(t, taskSession), 1)
+		connect.AssertEqual(t, giftUnlinkTestLinked(t, ctx, returnedOrderId, returned.IntentId), false)
 	})
 }
 

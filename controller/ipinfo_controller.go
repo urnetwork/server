@@ -13,8 +13,12 @@ import (
 )
 
 type MyIpInfoResult struct {
-	Info               MyInfo `json:"info"`
-	ConnectedToNetwork bool   `json:"connected_to_network"`
+	Info MyInfo `json:"info"`
+	// whether the caller's address is a URnetwork exit: a provider is
+	// connected from it (model.IsIpNetworkExit). A client that does not
+	// provide leaves no address on the server, so a consumer's own address
+	// never answers true (owner, 2026-12-10).
+	ConnectedToNetwork bool `json:"connected_to_network"`
 }
 
 func GetMyIpInfo(session *session.ClientSession) (*MyIpInfoResult, error) {
@@ -38,7 +42,7 @@ func GetMyIpInfo(session *session.ClientSession) (*MyIpInfoResult, error) {
 
 	return &MyIpInfoResult{
 		Info:               myInfo,
-		ConnectedToNetwork: model.IsIpConnectedToNetwork(session.Ctx, clientIp),
+		ConnectedToNetwork: model.IsIpNetworkExit(session.Ctx, clientIp),
 	}, nil
 }
 

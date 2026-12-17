@@ -72,7 +72,8 @@ const (
 	ExitComplained     = "complained"
 	ExitDone           = "done"
 	// marketing mail is suppressed for the network (a bounce or complaint on
-	// any program, a re-engagement sunset): account_preferences.marketing_suppressed_at
+	// any program, a re-engagement "switched" answer, an operator's
+	// suppression): account_preferences.marketing_suppressed_at
 	ExitSuppressed = "suppressed"
 )
 
@@ -166,7 +167,7 @@ type Facts struct {
 	// ----- global exits -----
 	HasEmail       bool
 	Holdout        bool // email.sequence variant is `holdout`
-	Paused         bool // the row's (experiment, variant) is paused by the guardrail overlay
+	Paused         bool // the row's (experiment, variant) is paused by the guardrail overlay, or the row has no variant (AssignmentStopped)
 	ProductUpdates bool // the sign-up preference; false after an unsubscribe too
 	Pro            bool
 	NetworkExists  bool

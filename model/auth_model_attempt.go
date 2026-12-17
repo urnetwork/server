@@ -1,3 +1,25 @@
+// The limits on sign-in and sign-up attempts (UserAuthAttempt), counted in
+// Redis.
+//
+// An attempt that names an email or phone (a user auth) is counted three ways:
+//   - per account per caller subnet bucket: AttemptFailedCountThreshold in
+//     AttemptLookback;
+//   - per account from anywhere: AttemptFailedCountThreshold2 in
+//     AttemptLookback2;
+//   - per caller ip, across every address it names: the lookup budget. Each of
+//     the routes that take a user auth answers, or lets the caller tell,
+//     whether that address has an account (/auth/login names its sign-in
+//     methods; /auth/verify-send and /auth/password-reset refuse an unknown
+//     address). The per-account counts cannot bound that: looking up many
+//     different addresses is one attempt per address. So every attempt with
+//     a user auth is also charged to the caller ip's budget of distinct
+//     addresses, which is what bounds bulk lookups from one ip. The signed-in
+//     routes that can tell the same, the email change and adding a sign-in,
+//     spend this budget too (auth_address_lookup.go).
+//
+// An attempt with no user auth (an SSO, wallet or seed phrase sign-in or
+// sign-up, a password set) names no address to look up, and is counted per
+// caller subnet bucket alone.
 package model
 
 import (
@@ -59,6 +81,24 @@ func maxUserAuthAttemptsError(userAuth *string) error {
 	}
 }
 
+// Reports the caller ip's lookup budget to the client: the same 429 and
+// Retry-After as maxUserAuthAttemptsError, worded for a limit shared by
+// everyone at the caller's address, since the refused user may have looked up
+// only their own. Retry-After is the budget's lookback: a lookup stops
+// counting that long after it was made.
+func maxUserAuthLookupsError(lookback time.Duration) error {
+	return &rateLimitError{
+		message: fmt.Sprintf(
+			"429 Too many recent sign-in attempts from your network address. This "+
+				"limit is scoped to the address you are connecting from and is shared "+
+				"with everyone else on it, so someone else on your network may have "+
+				"used it. Please try again in %d minutes.",
+			int(lookback/time.Minute),
+		),
+		retryAfterSeconds: int(lookback / time.Second),
+	}
+}
+
 const AttemptLookback = 5 * time.Minute
 const AttemptFailedCountThreshold = 5
 const AttemptLookback2 = 30 * time.Minute
@@ -71,20 +111,63 @@ type userAuthAttemptSettings struct {
 	addressLimit    int
 	globalLookback  time.Duration
 	globalLimit     int
+
+	// The caller ip's lookup budget (server.IpRateLimitLookupSettings): the
+	// distinct emails and phones one ip may name in attempts within
+	// lookupLookback. Every attempt with a user auth is charged to it, by the
+	// address it names, so a person's lookup, password and code for their
+	// own address spend one. A success does not give it back. All four are
+	// positive.
+	//
+	// Default 20 addresses per 5 minutes, chosen from Main on 2026-12-12 at
+	// the subnet buckets Main keeps (/29 and /56, coarser than the budget's
+	// own /32 and /64): an address bucket that is not our own
+	// infrastructure had at most 16 accounts connecting in 5 minutes (p99.9
+	// 13), and at most 90 connected at once; admitted sign-ups per bucket in
+	// 5 minutes reached p99.9 5. Sign-ins are rarer than connections, so 20
+	// leaves room for a carrier NAT or an office, while one ip that looked up
+	// 51 addresses in 90 s is held to 20 in each 5 minutes.
+	lookupLookback time.Duration
+	lookupLimit    int
+	// 32 counts each IPv4 address on its own; 64 each IPv6 /64, the network
+	// one IPv6 host chooses its addresses from.
+	lookupIpv4PrefixBits int
+	lookupIpv6PrefixBits int
 }
 
-var defaultUserAuthAttemptSettings = userAuthAttemptSettings{
-	addressLookback: AttemptLookback,
-	addressLimit:    AttemptFailedCountThreshold,
-	globalLookback:  AttemptLookback2,
-	globalLimit:     AttemptFailedCountThreshold2,
+// Returns the production attempt limits, a new instance on every call.
+func defaultUserAuthAttemptSettings() userAuthAttemptSettings {
+	return userAuthAttemptSettings{
+		addressLookback:      AttemptLookback,
+		addressLimit:         AttemptFailedCountThreshold,
+		globalLookback:       AttemptLookback2,
+		globalLimit:          AttemptFailedCountThreshold2,
+		lookupLookback:       5 * time.Minute,
+		lookupLimit:          20,
+		lookupIpv4PrefixBits: 32,
+		lookupIpv6PrefixBits: 64,
+	}
 }
 
 // UserAuthAttemptId is an opaque handle to the Redis histories changed by an
-// authentication attempt. It deliberately contains no raw user auth value.
+// authentication attempt, and, for an attempt that was not allowed, to why. It
+// deliberately contains no raw user auth value.
 type UserAuthAttemptId struct {
 	addressRedisKey string
 	globalRedisKey  string
+	// the caller ip's lookup history, which a success never clears
+	lookupRedisKey string
+	// the refusal of an attempt the lookup budget refused; nil otherwise
+	lookupRefusal error
+}
+
+// The 429 for an attempt UserAuthAttempt did not allow: the caller ip's lookup
+// budget's when that refused it, else the attempt limits'.
+func (self UserAuthAttemptId) refusal(userAuth *string) error {
+	if self.lookupRefusal != nil {
+		return self.lookupRefusal
+	}
+	return maxUserAuthAttemptsError(userAuth)
 }
 
 func userAuthAttemptRedisKeys(
@@ -130,7 +213,7 @@ func UserAuthAttempt(
 		userAuth,
 		clientSession,
 		server.NowUtc(),
-		defaultUserAuthAttemptSettings,
+		defaultUserAuthAttemptSettings(),
 	)
 }
 
@@ -141,19 +224,16 @@ func userAuthAttemptAt(
 	settings userAuthAttemptSettings,
 ) (userAuthAttemptId UserAuthAttemptId, allow bool) {
 	if settings.addressLookback < time.Millisecond || settings.addressLimit <= 0 ||
-		settings.globalLookback < time.Millisecond || settings.globalLimit <= 0 {
+		settings.globalLookback < time.Millisecond || settings.globalLimit <= 0 ||
+		settings.lookupLookback < time.Millisecond || settings.lookupLimit <= 0 ||
+		settings.lookupIpv4PrefixBits <= 0 || 32 < settings.lookupIpv4PrefixBits ||
+		settings.lookupIpv6PrefixBits <= 0 || 128 < settings.lookupIpv6PrefixBits {
 		panic("invalid user auth attempt settings")
 	}
 
-	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
-	if err != nil {
-		// Deferred sessions can carry only a persisted hash. They cannot be
-		// newly classified, but retain their original address budget.
-		clientAddressHash, _, err := clientSession.ClientAddressHashPort()
-		if err != nil {
-			return
-		}
-		rateLimitClient = server.NewStoredRateLimitClient(clientAddressHash)
+	rateLimitClient, ok := userAuthRateLimitClient(clientSession)
+	if !ok {
+		return
 	}
 	return userAuthAttemptAtForClient(
 		userAuth,
@@ -164,6 +244,23 @@ func userAuthAttemptAt(
 	)
 }
 
+// The caller as the ip limits count it: its address, or, for a deferred session
+// that kept only the hash of its bucket, that hash. False for a session with
+// neither, which the limits refuse.
+func userAuthRateLimitClient(clientSession *session.ClientSession) (*server.RateLimitClient, bool) {
+	rateLimitClient, err := server.NewRateLimitClient(clientSession.ClientAddress)
+	if err == nil {
+		return rateLimitClient, true
+	}
+	// Deferred sessions can carry only a persisted hash. They cannot be
+	// newly classified, but retain their original address budget.
+	clientAddressHash, _, err := clientSession.ClientAddressHashPort()
+	if err != nil {
+		return nil, false
+	}
+	return server.NewStoredRateLimitClient(clientAddressHash), true
+}
+
 func userAuthAttemptAtForClient(
 	userAuth *string,
 	clientSession *session.ClientSession,
@@ -171,10 +268,41 @@ func userAuthAttemptAtForClient(
 	settings userAuthAttemptSettings,
 	rateLimitClient *server.RateLimitClient,
 ) (userAuthAttemptId UserAuthAttemptId, allow bool) {
+	globalHashTag := userAuthAttemptGlobalHashTag(userAuth)
+
+	// The caller ip's lookup budget comes first, counted by the account's
+	// keyed hash, never the address itself. An attempt it refuses goes no
+	// further, so it spends none of the account's own histories.
+	lookupRedisKey := ""
+	if globalHashTag != "" {
+		var lookupAllowed bool
+		var err error
+		lookupRedisKey, lookupAllowed, err = server.CheckIpRateLimitLookup(
+			clientSession.Ctx,
+			rateLimitClient,
+			globalHashTag,
+			now,
+			server.IpRateLimitLookupSettings{
+				KeyPrefix:      userAuthAttemptRedisKeyPrefix,
+				Lookback:       settings.lookupLookback,
+				Limit:          settings.lookupLimit,
+				Ipv4PrefixBits: settings.lookupIpv4PrefixBits,
+				Ipv6PrefixBits: settings.lookupIpv6PrefixBits,
+			},
+		)
+		server.Raise(err)
+		if !lookupAllowed {
+			return UserAuthAttemptId{
+				lookupRedisKey: lookupRedisKey,
+				lookupRefusal:  maxUserAuthLookupsError(settings.lookupLookback),
+			}, false
+		}
+	}
+
 	attemptId, allow, err := server.CheckIpRateLimitAttempt(
 		clientSession.Ctx,
 		rateLimitClient,
-		userAuthAttemptGlobalHashTag(userAuth),
+		globalHashTag,
 		now,
 		server.IpRateLimitAttemptSettings{
 			KeyPrefix:       userAuthAttemptRedisKeyPrefix,
@@ -188,10 +316,14 @@ func userAuthAttemptAtForClient(
 	userAuthAttemptId = UserAuthAttemptId{
 		addressRedisKey: attemptId.AddressRedisKey,
 		globalRedisKey:  attemptId.GlobalRedisKey,
+		lookupRedisKey:  lookupRedisKey,
 	}
 	return userAuthAttemptId, allow
 }
 
+// Clears the account's histories after a successful sign-in. The caller ip's
+// lookup history stays: a success must not give back the budget, or one
+// account's sign-in would reset the budget of every lookup made before it.
 func SetUserAuthAttemptSuccess(
 	ctx context.Context,
 	userAuthAttemptId UserAuthAttemptId,
