@@ -214,6 +214,8 @@ Usage:
     bringyourctl grafana test-alert [--grafana_url=<grafana_url>]
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
+    bringyourctl feedback-logs list [--since=<since>] [--limit=<n>]
+    bringyourctl feedback-logs get <feedback_id> [--out=<path>]
     bringyourctl log id-hash [--at=<at>] <identifier>...
     bringyourctl log unchecked-audit --revoked=<path> [--samples=<path>]
 
@@ -512,7 +514,8 @@ Options:
     --to_network_id=<network_id>  With balance move-redeemed, the network the balance and its code move to.
     --balance=<balance>  With balance-code create, the data each code grants; with balance grant, the data the grant gives, such as 500GiB.
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
-    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
+    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days. With feedback-logs list, the earliest upload listed (RFC 3339, or a duration back from now such as 2h); omitted, every stored zip.
+    --out=<path>  With feedback-logs get, the file the zip is written to with mode 0600, never over an existing file, or a directory to write feedback_<feedback_id>.zip in; omitted, a new private directory under /mnt/data/temp. feedback-logs is read only: it never writes, copies or removes a stored zip, and reads no database.
     --at=<at>  With log id-hash, a time (RFC 3339) in the period whose tokens are printed, with the period before it; omitted, now.
     --revoked=<path>  With log unchecked-audit, the revoked ids, one a line, each optionally followed by when it was revoked (RFC 3339); # starts a comment.
     --samples=<path>  With log unchecked-audit, the log lines holding the services' samples of credentials accepted without their revocation check (warpctl logs output); omitted, standard input.
@@ -678,6 +681,8 @@ func main() {
 		}
 	} else if crashReports, _ := opts.Bool("crash-reports"); crashReports {
 		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
+	} else if feedbackLogs, _ := opts.Bool("feedback-logs"); feedbackLogs {
+		os.Exit(feedbackLogsCommand(opts, defaultFeedbackLogsSettings(), os.Stdout, os.Stderr))
 	} else if logIdHash, _ := opts.Bool("id-hash"); logIdHash {
 		os.Exit(logIdHashCommand(opts, os.Stdout, os.Stderr))
 	} else if logUncheckedAudit, _ := opts.Bool("unchecked-audit"); logUncheckedAudit {
