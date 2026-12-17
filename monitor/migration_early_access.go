@@ -37,6 +37,7 @@ var earlyAccessMigrationContract = migrationCatalogValue(func() snMainnetMigrati
 			snMainnetMigrationColumn{name: "config_digest", kind: "character varying(64)", notNull: true},
 			snMainnetMigrationColumn{name: "admitted_fifo_count", kind: "integer", notNull: true, defaultExpression: "0"},
 			snMainnetMigrationColumn{name: "admitted_random_count", kind: "integer", notNull: true, defaultExpression: "0"},
+			snMainnetMigrationColumn{name: "admitted_manual_count", kind: "integer", notNull: true, defaultExpression: "0"},
 			snMainnetMigrationColumn{name: "start_time", kind: "timestamp without time zone", notNull: true},
 			snMainnetMigrationColumn{name: "finish_time", kind: "timestamp without time zone"}),
 		snMainnetMigrationConstraints("early_access_run",
@@ -56,8 +57,8 @@ var earlyAccessMigrationContract = migrationCatalogValue(func() snMainnetMigrati
 
 // The checks as pg_get_constraintdef prints them on PostgreSQL 18.
 const (
-	earlyAccessStateCheckDefinition       = `CHECK (((((state)::text = 'waitlisted'::text) AND (request_time IS NOT NULL) AND (admit_time IS NULL) AND (admit_path IS NULL) AND (admit_run_date IS NULL)) OR (((state)::text = 'admitted'::text) AND (admit_time IS NOT NULL) AND ((admit_path)::text = ANY ((ARRAY['daily_fifo'::character varying, 'daily_random'::character varying])::text[])) AND (request_time IS NOT NULL) AND (admit_run_date IS NOT NULL)) OR (((state)::text = 'admitted'::text) AND (admit_time IS NOT NULL) AND ((admit_path)::text = 'manual'::text) AND (admit_run_date IS NULL))))`
+	earlyAccessStateCheckDefinition       = `CHECK (((((state)::text = 'waitlisted'::text) AND (request_time IS NOT NULL) AND (admit_time IS NULL) AND (admit_path IS NULL) AND (admit_run_date IS NULL)) OR (((state)::text = 'admitted'::text) AND (admit_time IS NOT NULL) AND (admit_path IS NOT NULL) AND ((admit_path)::text = ANY ((ARRAY['daily_fifo'::character varying, 'daily_random'::character varying])::text[])) AND (request_time IS NOT NULL) AND (admit_run_date IS NOT NULL)) OR (((state)::text = 'admitted'::text) AND (admit_time IS NOT NULL) AND (admit_path IS NOT NULL) AND ((admit_path)::text = 'manual'::text) AND (admit_run_date IS NULL))))`
 	earlyAccessRunModeCheckDefinition     = `CHECK (((mode)::text = ANY ((ARRAY['off'::character varying, 'dry_run'::character varying, 'on'::character varying])::text[])))`
-	earlyAccessRunCountCheckDefinition    = `CHECK (((0 <= admitted_fifo_count) AND (0 <= admitted_random_count)))`
-	earlyAccessStateReasonCheckDefinition = `CHECK (((paused AND ((pause_reason)::text = ANY ((ARRAY['capacity'::character varying, 'fixing'::character varying, 'review'::character varying])::text[]))) OR ((NOT paused) AND (pause_reason IS NULL))))`
+	earlyAccessRunCountCheckDefinition    = `CHECK (((0 <= admitted_fifo_count) AND (0 <= admitted_random_count) AND (0 <= admitted_manual_count)))`
+	earlyAccessStateReasonCheckDefinition = `CHECK (((paused AND (pause_reason IS NOT NULL) AND ((pause_reason)::text = ANY ((ARRAY['capacity'::character varying, 'fixing'::character varying, 'review'::character varying])::text[]))) OR ((NOT paused) AND (pause_reason IS NULL))))`
 )
