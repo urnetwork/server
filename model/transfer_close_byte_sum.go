@@ -96,13 +96,16 @@ func (self *TransferCloseByteSum) advance(ctx context.Context, marker string, ch
 		var lastContractId server.Id
 		var contractCount int64
 		var byteCount ByteCount
+		// the close set or the previous close-time partials, decided before
+		// the transaction acquires its connection
+		statement := transferCloseByteChunkStatement(ctx, afterCloseTime, marker, self.TerminalOnly, resume)
 		server.Tx(ctx, func(tx server.PgTx) {
 			// a retried transaction reads the chunk again
 			found = false
 			server.RaisePgResult(tx.Exec(ctx, transferCloseByteChunkJitSql))
 			result, err := tx.Query(
 				ctx,
-				transferCloseByteChunkSql(marker, self.TerminalOnly, resume),
+				statement,
 				afterCloseTime,
 				afterContractId,
 				self.End,

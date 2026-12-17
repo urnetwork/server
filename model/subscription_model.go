@@ -5353,6 +5353,9 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 	// cannot occupy every future selection. The existing row-level proof
 	// still owns every mutation.
 	rawOpen, rawDisputed := 0, 0
+	// the open set or the previous partial indexes, decided before either
+	// page acquires its connection
+	openPageSql, disputedPageSql := forceCloseContractPageStatements(ctx)
 	if !next.OpenDone {
 		position := ContractExpiryPosition{}
 		if next.Open != nil {
@@ -5360,7 +5363,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseOpenContractPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, openPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{}
@@ -5394,7 +5397,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseDisputedContractPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, disputedPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{dispute: true}
@@ -7417,11 +7420,17 @@ func GetOpenTransferByteCount(
 
 	var openTransferByteCount ByteCount = 0
 
+	// the open set or the previous payer partial, decided before the
+	// transaction acquires its connection
+	statement := openTransferByteCountSql
+	if contractHotCloseReads.openSetReady(ctx) {
+		statement = openTransferByteCountSideSql
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 
 		result, err := tx.Query(
 			ctx,
-			openTransferByteCountSql,
+			statement,
 			payerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {

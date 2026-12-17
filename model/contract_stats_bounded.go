@@ -51,7 +51,16 @@ func ReadOpenContractStats(ctx context.Context) (snapshot OpenContractStatsSnaps
 				returnErr = err
 				return
 			}
-			snapshot, returnErr = readOpenContractStats(ctx, tx, openContractStatsLimit)
+			// the open set when it is complete in this read's own snapshot,
+			// which is a replica's and may trail the primary
+			statement := openContractStatsSql
+			if sideReady, err := contractOpenSetReadyIn(ctx, tx); err != nil {
+				returnErr = err
+				return
+			} else if sideReady {
+				statement = openContractStatsSideSql
+			}
+			snapshot, returnErr = readOpenContractStatsWith(ctx, tx, openContractStatsLimit, statement)
 		})
 	}, func(err error) { returnErr = err })
 	if ctx.Err() != nil {
@@ -66,6 +75,12 @@ func ReadOpenContractStats(ctx context.Context) (snapshot OpenContractStatsSnaps
 // The query owner is explicit so local SQL fixtures and cancellation controls
 // exercise the same implementation without process-wide database hooks.
 func readOpenContractStats(ctx context.Context, query server.PgCanQuery, limit int64) (snapshot OpenContractStatsSnapshot, returnErr error) {
+	return readOpenContractStatsWith(ctx, query, limit, openContractStatsSql)
+}
+
+// readOpenContractStats with its statement: openContractStatsSql, or its open
+// set form (openContractStatsSideSql).
+func readOpenContractStatsWith(ctx context.Context, query server.PgCanQuery, limit int64, statement string) (snapshot OpenContractStatsSnapshot, returnErr error) {
 	if limit < 1 || openContractStatsLimit < limit {
 		return OpenContractStatsSnapshot{}, errors.New("invalid open-contract stats limit")
 	}
@@ -74,7 +89,7 @@ func readOpenContractStats(ctx context.Context, query server.PgCanQuery, limit i
 	if err := ctx.Err(); err != nil {
 		return OpenContractStatsSnapshot{}, err
 	}
-	rows, err := query.Query(ctx, openContractStatsSql, limit+1)
+	rows, err := query.Query(ctx, statement, limit+1)
 	if err != nil {
 		return OpenContractStatsSnapshot{}, err
 	}

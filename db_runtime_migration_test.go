@@ -138,12 +138,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // allowance. Then the index diet's record of the operator's drop of
 // transfer_escrow_balance_contract, 1070 (db_index_diet_migrations.go), a
 // DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
-// nothing on Main; it takes no allowance. Binaries require the full head 1070.
-// Pinned to this list: whoever appends migration 1071 updates this test, and
-// decides there whether binaries with it run against a head without it.
+// nothing on Main; it takes no allowance. Then the side tables of a HOT
+// contract close, 1071 (contract_hot_close_schema.go): new tables and a
+// function, no trigger; the release that ships with them reads the state table
+// only after a catalog check, and nothing writes them until the operator's
+// triggers. Binaries require the full head 1071. Pinned to this list: whoever
+// appends migration 1072 updates this test, and decides there whether binaries
+// with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1070 || required != 1070 {
-		t.Fatalf("%d migrations require head %d, want 1070 requiring 1070", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1071 || required != 1071 {
+		t.Fatalf("%d migrations require head %d, want 1071 requiring 1071", count, required)
 	}
 }
 
