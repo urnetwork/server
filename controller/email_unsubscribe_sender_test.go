@@ -6,7 +6,6 @@ package controller
 
 import (
 	"context"
-	"time"
 
 	"github.com/urnetwork/server"
 )
@@ -39,7 +38,7 @@ func (self *emailUnsubscribeTestGate) allowed(ctx context.Context, stream EmailU
 // A sender pointed at the endpoint, signing with the synthetic key and asking
 // the gate.
 func emailUnsubscribeTestSender(endpoint *awsEndpointFixture, gate emailUnsubscribeGate) *AWSMessageSender {
-	sender := endpoint.sender(5 * time.Second)
+	sender := endpoint.accountEmailSender()
 	sender.unsubscribeKeys = func() [][]byte {
 		return [][]byte{emailUnsubscribeTestKey}
 	}
