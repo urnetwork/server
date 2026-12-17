@@ -1,6 +1,6 @@
 package monitor
 
-// Signal downgrade-grace implements SIGNALS.md §34.1 (storage-grace-monitor; DESIGN.md §19.8's warn row for the
+// Signal downgrade-grace implements SIGNALS.md §35.1 (storage-grace-monitor; DESIGN.md §19.8's warn row for the
 // downgrade grace, §19.4's grace pass, D-OPS-23; owner decision 816). Every 5 min one Postgres aggregate reads the
 // graces taskworker's hourly downgrade grace pass (model.RunDowngradeGracePass) keeps in network_quota_state, at this
 // watcher's clock. It counts the graces of networks that hold no pro balance in window, as the pass finds them from
@@ -44,14 +44,14 @@ import (
 
 func NewDowngradeGraceSignal() Signal {
 	return &signalAdapter{
-		number: "34.1", key: "downgrade-grace", name: "the downgrade grace pass's deletions, warnings and kinds",
+		number: "35.1", key: "downgrade-grace", name: "the downgrade grace pass's deletions, warnings and kinds",
 		probe: newDowngradeGraceProbe(),
 	}
 }
 
 const downgradeGraceProbeId = "storage/downgrade-grace"
 
-// SIGNALS.md §34.1's classes.
+// SIGNALS.md §35.1's classes.
 const (
 	downgradeGraceClassDeletionLate = "downgrade-grace-deletion-late"
 	downgradeGraceClassWarningLate  = "downgrade-grace-warning-late"
@@ -379,7 +379,7 @@ func (self *downgradeGraceProbe) graceFinding(class string, target string, sympt
 		symptom:  symptom,
 		observed: observed,
 		sustain:  self.settings.WarnSustain,
-		playbook: "SIGNALS.md §34.1; DESIGN.md §19.4's downgrade grace, §19.8, D-OPS-23",
+		playbook: "SIGNALS.md §35.1; DESIGN.md §19.4's downgrade grace, §19.8, D-OPS-23",
 	}
 	switch class {
 	case downgradeGraceClassDeletionLate:

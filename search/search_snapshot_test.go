@@ -17,20 +17,27 @@ func snapshotTestSearch(parallel int) *SearchLocal {
 }
 
 func snapshotTestSearchType(parallel int, searchType SearchType, minAliasLength int) *SearchLocal {
+	settings := DefaultSearchLocalSettings()
+	settings.ParallelCount = parallel
+	return snapshotTestSearchSettings(settings, searchType, minAliasLength)
+}
+
+// A local search with no update loop and no database, which answers from its
+// index. The tests change the index directly.
+func snapshotTestSearchSettings(settings *SearchLocalSettings, searchType SearchType, minAliasLength int) *SearchLocal {
 	ctx, cancel := context.WithCancel(context.Background())
 	initial, done := context.WithCancel(ctx)
 	done()
 	return &SearchLocal{
 		ctx: ctx, cancel: cancel, initialSync: initial,
-		impl:                      NewSearchDbWithMinAliasLength("synthetic_snapshot", searchType, minAliasLength),
-		settings:                  &SearchLocalSettings{ParallelCount: parallel},
-		valueIdVariantProjections: map[server.Id]map[int]*localProjection{},
+		impl:     NewSearchDbWithMinAliasLength("synthetic_snapshot", searchType, minAliasLength),
+		settings: settings,
 	}
 }
 
 // Check the public search against a complete alias scan, including the best
-// distance and alias metadata. Equal-distance alias selection has always been
-// unordered; every returned choice must be one of the complete scan's ties.
+// distance and alias metadata. Every returned choice must be one of the
+// complete scan's ties (localScan.bestMatch says which one).
 func TestSearchLocalAllAliasesMatchBruteForce(t *testing.T) {
 	values := []string{
 		"san jose, california", "san juan, puerto rico", "new york, us",

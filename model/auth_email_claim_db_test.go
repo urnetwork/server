@@ -77,12 +77,16 @@ func emailClaimSignUp(t testing.TB, ctx context.Context, clientSession *session.
 func emailClaimSeedphraseAccount(t testing.TB, ctx context.Context) (networkId server.Id, userId server.Id, signed string, byJwt *session.ByJwt) {
 	t.Helper()
 	name := emailClaimTestName("seed")
-	created := networkCreateSeedphrase(ctx, &NetworkCreateArgs{Terms: true}, name)
-	if !created.Created {
-		t.Fatalf("seed phrase account not created")
+	settings := DefaultNetworkCreateSeedphraseSettings()
+	settings.GenerateName = func() (string, error) {
+		return name, nil
+	}
+	created, err := networkCreateSeedphrase(ctx, &NetworkCreateArgs{Terms: true}, settings)
+	if err != nil || !created.Created {
+		t.Fatalf("seed phrase account not created: %v", err)
 	}
 	byJwt = session.NewByJwt(created.NetworkId, created.UserId, name, false, false)
-	signed, err := session.MintNetworkSession(ctx, byJwt, "seedphrase")
+	signed, err = session.MintNetworkSession(ctx, byJwt, "seedphrase")
 	if err != nil {
 		t.Fatalf("seed phrase sign-in: %v", err)
 	}

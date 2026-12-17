@@ -36,6 +36,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -80,7 +81,7 @@ type solanaChainRpc interface {
 // The JSON-RPC client for an RPC url. Replaceable only by tests, which answer
 // from recorded fixtures.
 var solanaChainRpcFor = func(rpcUrl string) solanaChainRpc {
-	return newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0")
+	return newCryptoRpcClient(rpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc())
 }
 
 // ----- the jsonParsed shapes read here -----
@@ -130,8 +131,9 @@ type solanaParsedTransaction struct {
 		Signatures []string `json:"signatures"`
 		Message    struct {
 			AccountKeys []struct {
-				Pubkey string `json:"pubkey"`
-				Signer bool   `json:"signer"`
+				Pubkey   string `json:"pubkey"`
+				Signer   bool   `json:"signer"`
+				Writable bool   `json:"writable"`
 			} `json:"accountKeys"`
 			Instructions []solanaParsedInstruction `json:"instructions"`
 		} `json:"message"`
@@ -581,7 +583,12 @@ func solanaTransactionFromParsed(signature string, parsed *solanaParsedTransacti
 	keys := []string{}
 	for _, key := range parsed.Transaction.Message.AccountKeys {
 		keys = append(keys, key.Pubkey)
-		transaction.AccountData = append(transaction.AccountData, AccountData{Account: key.Pubkey})
+		// a signer or a writable key is never a Solana Pay reference
+		// (solanaTransactionRoleAccounts)
+		transaction.AccountData = append(transaction.AccountData, AccountData{
+			Account:          key.Pubkey,
+			signerOrWritable: key.Signer || key.Writable,
+		})
 	}
 	if 0 < len(keys) {
 		transaction.FeePayer = keys[0]
@@ -838,6 +845,11 @@ const (
 	solanaChainLegReferencePages = 1
 )
 
+// The chain reads in a row that may fail before the leg stops as the RPC's
+// failure. A read that fails alone is that reference's or that transaction's
+// error event, and the leg goes on to the next.
+const solanaChainLegMaxConsecutiveFailures = 3
+
 // The open references' read. Replaceable only by tests.
 var solanaChainOpenReferences = func(connOwner server.PgConn, ctx context.Context, createdBefore time.Time, expiresAfter time.Time, limit int) []string {
 	return model.ListOpenSolanaPaymentReferencesInConn(connOwner, ctx, createdBefore, expiresAfter, limit)
@@ -855,12 +867,12 @@ var solanaChainLookupsFor = func(run *paymentReconcileRun) solanaPaymentLookups 
 	return &solanaReconcileLookups{connOwner: run.connOwner, clientSession: run.clientSession}
 }
 
-// The credit and the unfulfilled record, as the webhook makes them.
-// Replaceable only by tests.
+// The credit and the unfulfilled record, as the webhook makes them, each on
+// the run's session. Replaceable only by tests.
 var (
 	solanaChainCredit     = solanaCreditPaymentIntentInConn
 	solanaChainRecord     = model.RecordUnfulfilledSolanaPaymentInConn
-	solanaChainOnboarding = solanaRecordOnboarding
+	solanaChainOnboarding = solanaRecordOnboardingInConn
 )
 
 // The Helius RPC url, when helius.yml names a key. Replaceable only by tests.
@@ -877,9 +889,9 @@ type solanaReconcileLookups struct {
 	clientSession *session.ClientSession
 }
 
-// The open intent one of references names, on the run's session.
-func (self *solanaReconcileLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
-	return model.SearchPaymentIntentsInConn(self.connOwner, references, self.clientSession)
+// The open intents references name, on the run's session.
+func (self *solanaReconcileLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	return model.SearchOpenPaymentIntentsInConn(self.connOwner, references, createdBy, self.clientSession)
 }
 
 // Whether the signature consumed an intent, on the run's session.
@@ -893,13 +905,22 @@ func (self *solanaReconcileLookups) intentsByAmountMicro(amountMicro int64, minE
 	return model.ListSolanaPaymentIntentsByAmountMicroInConn(self.connOwner, self.clientSession.Ctx, amountMicro, minExpiresAt)
 }
 
+// Every intent of the price open when the payment was sent, on the run's
+// session.
+func (self *solanaReconcileLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(self.connOwner, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
+}
+
 // reconcileSolanaChainReferences is leg 3 of the Solana reconcile: for every
 // open or recently expired USDC Solana Pay intent, the finalized transactions
 // that name its reference, each one the webhook never credited or recorded
 // put through the webhook's own decision and acted on as the webhook acts: a
 // credit through the intent's one-shot (a linked crypto invoice's too), an
 // unfulfilled record for an operator, or nothing. A dry run writes nothing
-// but its would_credit events. complete = false when the budget ran out.
+// but its would_credit events. complete = false when the budget ran out. A
+// read that failed transiently is sent once more (paymentReconcileLegRpc); one
+// that fails anyway ends the leg with its error, which the Solana pass records
+// before its native SOL leg.
 func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	ctx := run.clientSession.Ctx
 	store := model.SubscriptionMarketSolana
@@ -907,7 +928,7 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	if !ok {
 		return true, nil
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
 	references := solanaChainOpenReferences(
 		run.connOwner,
 		ctx,
@@ -917,14 +938,43 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 	)
 	lookups := solanaChainLookupsFor(run)
 	read := 0
+	skipped := 0
+	// the reads that failed in a row: a reference or a transaction whose read
+	// fails alone is its own error event, and the leg goes on; it used to stop
+	// the leg for every reference after it, run after run
+	failures := 0
+	failed := func(evidence string, err error) error {
+		failures += 1
+		if solanaChainLegMaxConsecutiveFailures <= failures {
+			return err
+		}
+		glog.Errorf("[reconcile]%s: the chain leg: %s\n", store, err)
+		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
+			"error": err.Error(),
+			"leg":   solanaChainLegName,
+		})
+		return nil
+	}
 	for _, reference := range references {
+		// a reference no wallet can carry (an empty or malformed one, or a
+		// well-known account, stored before the routes refused them) is not
+		// read: the RPC refuses it, and nothing can have paid it
+		if !solanaValidIntentReference(reference) {
+			skipped += 1
+			solanaChainReferencesSkipped.Inc()
+			continue
+		}
 		if !run.spend(store) {
 			return false, nil
 		}
 		signatures, err := solanaFinalizedSignatures(ctx, rpc, reference, solanaChainLegReferencePages)
 		if err != nil {
-			return false, fmt.Errorf("getSignaturesForAddress: %w", err)
+			if err := failed(reference, fmt.Errorf("getSignaturesForAddress: %w", err)); err != nil {
+				return false, err
+			}
+			continue
 		}
+		failures = 0
 		for i, signature := range signatures {
 			if solanaChainLegMaxSignatures <= i {
 				break
@@ -937,17 +987,31 @@ func reconcileSolanaChainReferences(run *paymentReconcileRun) (bool, error) {
 			}
 			parsed, err := solanaFinalizedTransaction(ctx, rpc, signature.Signature)
 			if err != nil {
-				return false, fmt.Errorf("getTransaction: %w", err)
+				if err := failed(signature.Signature, fmt.Errorf("getTransaction: %w", err)); err != nil {
+					return false, err
+				}
+				continue
 			}
+			failures = 0
 			if parsed == nil {
 				continue
 			}
 			read += 1
 			run.examine(store)
-			solanaChainAct(run, store, signature.Signature, solanaDecidePayment(solanaTransactionFromParsed(signature.Signature, parsed), lookups), solanaChainLegName)
+			// each transaction is its own step: a panic in one is its error
+			// event, and the leg goes on; nothing handled it, so the next run
+			// reads it again
+			run.isolatePurchase(store, nil, signature.Signature, func() bool {
+				if paymentReconcilePurchaseFault != nil {
+					paymentReconcilePurchaseFault(store, signature.Signature)
+				}
+				solanaChainAct(run, store, signature.Signature, solanaDecidePayment(solanaTransactionFromParsed(signature.Signature, parsed), lookups), solanaChainLegName)
+				return true
+			})
 		}
 	}
 	run.storeDetail(store)["chain_references"] = len(references)
+	run.storeDetail(store)["chain_references_skipped"] = skipped
 	run.storeDetail(store)["chain_transactions"] = read
 	return true, nil
 }
@@ -959,12 +1023,16 @@ const (
 	// the receiver leg: every transaction of our receivers' USDC token
 	// accounts (solana_receiver_sweep.go)
 	solanaReceiverLegName = "receiver"
+	// the amount leg: recorded payments whose memo matched no intent, past
+	// the memo grace (solana_unfulfilled_amount_match.go)
+	solanaAmountLegName = "amount"
 )
 
 // Carries out one decision as the webhook does: a credit only through the
 // intent's one-shot (solanaChainCredit), an unfulfilled record for an
 // operator, or nothing. ok = false when it failed and recorded an error event,
-// so the receiver leg reads the transaction again next run.
+// so the receiver leg reads the transaction again next run. Every write is on
+// the run's session.
 func solanaChainAct(run *paymentReconcileRun, store string, signature string, decision *solanaPaymentDecision, leg string) (ok bool) {
 	ctx := run.clientSession.Ctx
 	switch decision.action {
@@ -997,6 +1065,20 @@ func solanaChainAct(run *paymentReconcileRun, store string, signature string, de
 			return true
 		}
 		credited, err := solanaChainCredit(run.connOwner, run.clientSession, decision.intent, signature, decision.tokenAmountUsd)
+		if errors.Is(err, model.ErrPaymentNetworkNotFound) {
+			// The intent's network was deleted: no retry can credit it. As an
+			// error the leg read it again on every run, and the receiver leg
+			// never moved its cursor past it, so every later transfer into
+			// that receiver went unexamined for good. It is recorded once for
+			// the owner, who places the payment; nothing picks another network.
+			run.recordCreditUnfulfillableOnce(store, decision.intent.NetworkId, signature, map[string]any{
+				"reason":     "destination_deleted",
+				"reference":  decision.intent.PaymentReference,
+				"amount_usd": decision.tokenAmountUsd,
+				"chain_leg":  leg,
+			})
+			return true
+		}
 		if err != nil {
 			run.record(store, model.PaymentReconcileActionError, decision.intent.NetworkId, signature, map[string]any{
 				"error": err.Error(),
@@ -1005,9 +1087,13 @@ func solanaChainAct(run *paymentReconcileRun, store string, signature string, de
 			return false
 		}
 		if credited {
-			solanaChainOnboarding(run.clientSession, decision.intent)
+			solanaChainOnboarding(run.connOwner, run.clientSession, decision.intent)
 			run.record(store, model.PaymentReconcileActionCredited, decision.intent.NetworkId, signature, details)
-			glog.Infof("[reconcile]solana: credited reference %s from the chain (%s leg); its webhook delivery was lost\n", decision.intent.PaymentReference, leg)
+			if leg == solanaAmountLegName {
+				glog.Infof("[reconcile]solana: credited a recorded payment by its exact amount past the memo grace (%s leg)\n", leg)
+			} else {
+				glog.Infof("[reconcile]solana: credited reference %s from the chain (%s leg); its webhook delivery was lost\n", decision.intent.PaymentReference, leg)
+			}
 		}
 	}
 	return true

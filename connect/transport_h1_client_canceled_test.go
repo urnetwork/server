@@ -10,12 +10,12 @@ package connect
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -344,60 +344,38 @@ func connectClientCanceledRequest(ctx context.Context, remoteAddress string) *ht
 	return r
 }
 
-// A handler whose every connection waits out an hour of burst delay, so only
-// its context can end the rate limit's wait.
+// A handler for these attempts. The rate limit keeps no connection waiting:
+// one over a limit is answered at once (transport_rate_limit_refusal.go), so
+// the one wait left in it is its store's charge, which these tests hold.
 func connectClientCanceledRateLimitedHandler(readTimeout time.Duration) *ConnectHandler {
 	handler := upgradeNilHandler()
 	handler.settings.H1PlusStats = &clientconnect.H1PlusStats{}
-	handler.settings.ConnectionRateLimitSettings.BurstConnectionCount = 0
-	handler.settings.ConnectionRateLimitSettings.BurstConnectionDelay = time.Hour
 	handler.settings.ReadTimeout = readTimeout
 	return handler
 }
 
-// The client hangs up while its connection waits in the rate limit's burst
-// delay. The test waits for the attempt's own total counter, so the departure
-// lands in the delay: before the counter write, the Redis wrapper panics on
-// its done context instead, which the router recovers as a canceled request.
+// The client hangs up while the rate limit's store charges its connection. It
+// is client_canceled and nothing answers it, and what the store charged for it
+// is given back once the store answers, the burst's place too: the dial its
+// client makes next is the one counted.
 func TestConnectH1ClientLeavingDuringRateLimitIsClientCanceled(t *testing.T) {
-	environment := server.DefaultTestEnv()
-	environment.RerunCount = 0
-	environment.Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
+	runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
 		const remoteAddress = "198.51.100.211:45011"
 		handler := connectClientCanceledRateLimitedHandler(time.Hour)
 		defer handler.Close()
-		client, err := server.NewRateLimitClient(remoteAddress)
-		if err != nil || client.Excluded() {
-			t.Fatalf("documentation address is not a counted caller: %v", err)
-		}
-		totalKey := fmt.Sprintf("{connect_%s}total_%s", client.IpHashHex(), handler.handlerId)
 		before := readConnectClientCanceledOutcome(t, "h1plus")
-		requestCtx, leave := context.WithCancel(ctx)
+		release := memoryRedis.holdCommandsPastContext()
+		requestCtx, leave := context.WithCancel(t.Context())
 		defer leave()
+		storeTimeout := handler.settings.ConnectionRateLimitSettings.StoreTimeout
+		time.AfterFunc(storeTimeout/2, leave)
 		w := httptest.NewRecorder()
-		finished := make(chan any, 1)
-		go func() {
-			finished <- upgradeNilInvoke(handler, w, connectClientCanceledRequest(requestCtx, remoteAddress))
-		}()
-		if err := TestingWaitForConnectCondition(ctx, 10*time.Second, time.Millisecond, func(ctx context.Context) (bool, string) {
-			count := int64(0)
-			server.Redis(ctx, func(r server.RedisClient) {
-				count, _ = r.Get(ctx, totalKey).Int64()
-			})
-			return count == 1, "waiting for the attempt to enter its burst delay"
-		}); err != nil {
-			t.Fatal(err)
+		startTime := time.Now()
+		if recovered := upgradeNilInvoke(handler, w, connectClientCanceledRequest(requestCtx, remoteAddress)); recovered != nil {
+			t.Fatalf("departed rate-limited attempt panicked: %v", recovered)
 		}
-		leave()
-		select {
-		case recovered := <-finished:
-			if recovered != nil {
-				t.Fatalf("departed rate-limited attempt panicked: %v", recovered)
-			}
-		case <-ctx.Done():
-			t.Fatal("rate limit did not end with its request")
+		if elapsed := time.Since(startTime); elapsed != storeTimeout/2 {
+			t.Errorf("departed attempt ended after %s, want its departure at %s", elapsed, storeTimeout/2)
 		}
 		if w.Code == http.StatusServiceUnavailable || w.Body.Len() != 0 {
 			t.Errorf("departed client was answered: status=%d bytes=%d", w.Code, w.Body.Len())
@@ -406,18 +384,28 @@ func TestConnectH1ClientLeavingDuringRateLimitIsClientCanceled(t *testing.T) {
 		if got := readConnectClientCanceledOutcome(t, "h1plus").since(before); got != want {
 			t.Errorf("departed rate-limited outcome %+v, want %+v", got, want)
 		}
+		release()
+		synctest.Wait()
+		if charges := memoryRedis.chargeCount(); charges != 1 {
+			t.Fatalf("%d charges, want the departed attempt's", charges)
+		}
+		if burst, total := memoryRedis.counterSum("}burst_"), memoryRedis.counterSum("}total_"); burst != 0 || total != 0 {
+			t.Errorf("the departed attempt kept burst %d and total %d", burst, total)
+		}
 	})
 }
 
-// Control: the authorization deadline itself, which ends the same burst
-// delay with the client still connected, stays auth_deadline with a 503.
+// Control: the authorization deadline itself, which ends the same charge with
+// the client still connected, stays auth_deadline with a 503.
 func TestConnectH1AuthorizationDeadlineDuringRateLimitIsAuthDeadline(t *testing.T) {
-	environment := server.DefaultTestEnv()
-	environment.RerunCount = 0
-	environment.Run(t, func(t testing.TB) {
+	runTestFailure(t, func(t *testing.T, memoryRedis *testFailureRedis) {
 		handler := connectClientCanceledRateLimitedHandler(time.Second)
 		defer handler.Close()
+		// the deadline comes before the store's timeout would admit it uncounted
+		handler.settings.ConnectionRateLimitSettings.StoreTimeout = time.Minute
 		before := readConnectClientCanceledOutcome(t, "h1plus")
+		release := memoryRedis.holdCommands()
+		defer release()
 		w := httptest.NewRecorder()
 		if recovered := upgradeNilInvoke(handler, w, connectClientCanceledRequest(t.Context(), "198.51.100.212:45012")); recovered != nil {
 			t.Fatalf("expired rate-limited attempt panicked: %v", recovered)

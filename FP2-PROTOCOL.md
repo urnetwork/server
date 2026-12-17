@@ -73,9 +73,9 @@ without a repo prefix are in the server repo; `connect/`, `sdk/`, `android/`,
     On a low-memory device (iOS, Android, a hosted proxy) it is bounded at 1
     if the memory gate fails (D11.5).
   - Rank mode: the performance profile's, `quality` in auto (D10).
-  - Hosted proxies have none (D14): their normal windows ask for `ipv4` and
-    `any`, every class in one pool, so the sizes given for them elsewhere in
-    this document no longer apply.
+  - Hosted proxies have none (D14, D14.2): their normal windows ask for
+    `ipv4` and `any`, every class in one pool, so the sizes given for them
+    elsewhere in this document no longer apply.
 - The provider status tells a downgraded provider why (D11.6).
 - Connect's shipped local IPv6 downgrade (B5) is retired. Placement uses
   only the server's labels on both axes (D11.8).
@@ -153,6 +153,10 @@ All dates are 2026-11-12 unless marked. Quotes are verbatim, typos included.
 | D13 (2026-11-13) | merged races take one order by the weighted metrics, whichever window a candidate comes from | "the windows need to merge in order based on the weighted metrics" | §7.5 |
 | D13.1 (2026-11-13) | each window's top always races: the tops first, then the merged order, so a race of two tries the best normal and the best limited candidate together | "if it's 2, i want to make sure a member of the limited window is always tried. I want to combine that with the merged sort, but keep the top from each list to be always included" | §7.5 |
 | D14 (2026-11-13, about 22:25Z) | hosted proxies: the normal windows ask with `ip: ipv4` and a new protocol selector `any`, every class in one pool ranked by the rank mode alone (no IPv6 need, no overflow, no tier offset), and a hosted device has no limited window, so D8's hold of the 32-MiB tier no longer applies to hosted proxies. Apps keep `dualstack` and `dualproto` with the limited window. | "hosted proxies should use main window as the limited window, so that dualproto and dualstack requirements are not applied on the main window for hosted proxies, and there is no need for a separate limited window" | §5.1-5.3, §6.3, §7.4 |
+| D14.1 (2026-12-07) | hosted proxies' normal windows ask with `ip: ipv4` and `protocol: dualproto`: the providers that carry UDP first, and `tcp` providers only as overflow where the `dualproto` ones cannot fill the window (§6.3), so a window is never short for want of UDP. There is still no IPv6 need and no limited window. With `any` a window could hold only `tcp` exits, and a SOCKS or WireGuard client's first UDP flow failed before the UDP swap brought a `dualproto` exit in. `any` stays a valid selector. | the owner asked that a SOCKS proxy select providers that support UDP by default | §6.3, §7.4 |
+| D14.2 (2026-12-11) | supersedes D14.1. Hosted proxies' normal windows ask with `ip: ipv4` and `protocol: any` again, every class by rank alone, and the window a UDP flow asks first (`quality` in auto, the profile's window otherwise) keeps one `dualproto` exit from its first fill on: its first request asks `dualproto` for one provider, and it swaps one in whenever it holds none (§7.7). D14.1 kept every `tcp` provider from hosted TCP flows: about four in ten of the candidates rank alone gave hosted windows, the best ranked among them, and hosted connection setup slowed from its roll on 2026-12-09 (p95 about 3.0–3.7 s to 4.9–6.9 s). | the owner chose "Isolate and fix" for the hosted setup regression, keeping UDP by default | §6.3, §7.4, §7.7 |
+| D15 (2026-12-14) | the payout-diversity cap stays at one exit of a party per window, and a discovery round no longer splits: a need fill, a selector-mode request whose count is its whole `target_count` and whose `held_count` is 0 (connect's UDP fill), is answered its own count instead of the block of 20. Before, the UDP fill's block took one exit of every party the window did not hold, and the round's main fill, which names that answer as its window's, came back empty in most small pools. | "Stop round splitting (Recommended)" | §6.2, §6.3, §7.7 |
+| D15.1 (2026-12-14) | a window that distinct parties cannot fill may hold a second exit of a party: once every level and fill of a selector-mode request that sends its `target_count` and names its window has drawn, and the answer still leaves `target_count` less `held_count` uncovered, a party the window and the answer hold one exit of may give one more, one for each slot left, the largest party first, up to two exits of a party in the window. Wherever parties suffice (the US, DE, FR and GB on 2026-12-13) every party keeps one exit exactly, and a legacy request, or one that names no window, gets no second exit. | "Shortfall-only second exit (Recommended)" | §6.2 |
 
 D11.8 applies D7.5 to the shipped IPv6 local downgrade (B5) too: it is
 retired (§7.9). No owner question is open.
@@ -360,7 +364,7 @@ native. The two decisions get one pass each:
   too few others. Only the windows that take its class draw it (§6.3), from
   their pool's Online union, and connect routes only compatible flows through
   it (§7.2): an app's limited window takes it for TCP flows, and a hosted
-  proxy's normal windows (D14, `ipv4` and `any`) take every class.
+  proxy's normal windows (D14.2, `ipv4` and `any`) take every class.
 
 A provider with negative capability evidence and no failure besides is
 already a native of its class, so the classified pass matters where a
@@ -829,7 +833,9 @@ FindProviders2(args, session):
     familyFacets := ipFamilyFacetsForFilter(args.ip_family)     // unchanged, 400 on unknown
     // args.rank_mode is the requesting window's: quality or speed for a normal
     // window; for the limited window, the performance profile's (auto: quality), D10
-    count := args.force_count ? args.count : max(args.count, 20)        // unchanged (:6427)
+    // a need fill (count == target_count, held_count 0) asks for exactly
+    // what its window lacks, D15 (findProviders2DiscoveryCount)
+    count := args.force_count or needFill(args) ? args.count : max(args.count, 20)
     loadCount := findProviders2LoadCount(count, len(exclusions))         // unchanged (:6325)
     answer := namedProviders(args.specs)                        // unchanged gates; labels §6.4
     ipNeed := 0
@@ -861,6 +867,12 @@ FindProviders2(args, session):
             p.capabilities = labels(p)                          // §4.3
         if args.strict or no level left or a pool read had an admitted provider:
             break                                               // today's rule, over every pool read
+    // 4. the window's shortfall (D15.1): parties ran out before the window's
+    // open slots were covered; second exits of the parties it holds one of,
+    // from the last level's pools in their order, the largest party first
+    if args.window_destinations and sel.target_count was sent:
+        short := min(sel.target_count - sel.held_count, count) - len(answer + discovered)
+        discovered += shortfall(pools, short)                   // two exits of a party at most
     return answer + discovered, echo sel
 ```
 
@@ -935,7 +947,8 @@ provider given to a `dualproto` request for its IPv6 need is overflow: tier
   and main phases gave that are not overflow. Up to the target, that is the
   same number whenever the request's count is at least its target. Connect
   never sets `force_count`, so its requests' count is at least the server's
-  minimum of 20.
+  minimum of 20, or, for a need fill (D15), its own count, which is its
+  target.
 
 **The IPv6 need (D11.1).** It is `dualstack_target_count` (the window's IPv6
 minimum) less `held_dualstack_count`. A quality window wants 1 and a speed
@@ -1105,12 +1118,12 @@ state changes a label between FP2 answers.
 | Old server (no echo) | the window is disabled while the server is known not to echo, and the next echoed answer enables it. Without a capability-aware generator it stays disabled. |
 | Profile change | Handled exactly like the normal windows. An equal profile is a no-op (:3403-3408). Otherwise `SetPerformanceProfile` (:3394-3430) installs the new profile on every window in `self.windows`, the limited window included (:13381-13400: it also forgets sticky and recent exits). `shuffle` then cancels every client (:16231-16238). Those clients' flows go through `removeClient` (:5718): QUIC flows are rebound to compatible candidates, and TCP flows are torn down. The resize loop refills under the new rank mode, with the target recomputed from the new active normal windows. |
 | Count | one per multi client |
-| Hosted proxies (D14) | none, whatever the sizes above say for them. Their normal windows ask for `ipv4` and `any` (§6.3) and hold the `tcp` providers themselves (server/proxy `newProxyDeviceLocalSettings`, sdk `DeviceLocalSettings.NormalWindowSelectors`). Connect builds no limited window beside normal windows that ask for `any` (`MultiClientSettings.NormalWindowSelectors`), and the proxy also sets the fraction to 0 (sdk `DeviceLocalSettings.DisableLimitedWindow`), which the developer override's set and reset do not change. |
+| Hosted proxies (D14, D14.2) | none, whatever the sizes above say for them. Their normal windows ask for `ipv4` and `any` (§6.3) and hold the `tcp` providers themselves (server/proxy `newProxyDeviceLocalSettings`, sdk `DeviceLocalSettings.NormalWindowSelectors`). Connect builds no limited window beside normal windows that ask for `any` (`MultiClientSettings.NormalWindowSelectors`), and the proxy also sets the fraction to 0 (sdk `DeviceLocalSettings.DisableLimitedWindow`), which the developer override's set and reset do not change. From D14.1 until D14.2 they asked for `ipv4` and `dualproto`. |
 
 **Normal windows.**
 - Each request carries `select: {"ip": "dualstack", "protocol": "dualproto"}`
   (D6.1; a hosted proxy's carry `ipv4` and `any` with every live, unwarned
-  client held and no IPv6 minimum, D14) with:
+  client held and no IPv6 minimum, D14.2) with:
   - `target_count`: the window's pre-reserve demand target, seeded from
     config before the first pass;
   - `held_count`: its live, unwarned clients labelled `dualproto`;
@@ -1237,16 +1250,23 @@ state changes a label between FP2 answers.
   selected normal windows have formed and neither they nor the limited window
   holds a client that can carry the flow. A fixed profile's inactive window
   never keeps UDP routable.
-- **Windows that ask for `any`** (the hosted proxies, D14;
-  connect/ip_remote_multi_client_udp_swap.go). Nothing in their requests
-  prefers `dualproto`, so connect does two things, and nothing else changes:
-  - *The UDP swap.* A UDP flow answered as unroutable opens the UDP demand of
-    the first window it would use that asks for `any` (quality in auto), for
+- **Windows that ask for `any`** (the hosted proxies, D14, D14.2;
+  connect/ip_remote_multi_client_udp_swap.go). Nothing in their main
+  requests prefers `dualproto`, so connect does two things, and nothing else
+  changes:
+  - *The UDP swap.* The window a UDP flow asks first (quality in auto, the
+    profile's window otherwise) keeps one `dualproto` exit standing, from its
+    first fill on (D14.2). A UDP flow answered as unroutable also opens the
+    UDP demand of the first window it would use that asks for `any`, for
     `UdpSwapDemandHold` (5 minutes), each such flow restarting it. While the
-    demand is open and the window holds no `dualproto` exit, the window has a
-    UDP shortfall of one, handled like the IPv6 family swap's shortfall (IPV6.md
-    B2): its target rises within its max, and discovery leads with one
-    request for `select.protocol: dualproto`. At capacity, the enumerator
+    window is that lead window or its demand is open, and it holds no
+    `dualproto` exit, it has a UDP shortfall of one, handled like the IPv6
+    family swap's shortfall (IPV6.md B2): its target rises within its max,
+    and discovery leads with one request for `select.protocol: dualproto`
+    (the lead window's first request when it forms). That request asks
+    `count` and `target_count` 1 with `held_count` 0, a need fill, which the
+    server answers its own count (D15), so the round's main fill still draws
+    the parties the window does not hold. At capacity, the enumerator
     first probes for a `dualproto` candidate, and only then does a flowless
     `tcp` exit give up its slot. A strict window removes that exit, and a
     non-strict one warns it out of selection. The swap takes one victim at a
@@ -2703,6 +2723,16 @@ model/network_client_location_select.go:529):
   uniform draw.
 - `force_minimum` reads the forced pool, classed by each record's downgrade
   bits.
+- The online fallback (owner decision 2026-12-06): a `force_minimum` phase
+  whose forced records answered nothing, the one answer that read no Online
+  member, draws the pool's Online members uniformly, as an Online request
+  draws them, at +2×offset, from the pool's own classes only: a `tcp`
+  request never gets a `dualproto` provider this way either. Its answers are
+  counted under the selection reason `online_fallback`. A phase without
+  `force_minimum` whose natives and borrowed natives answered nothing reads
+  the same members in its Online union, in that union's order, as before. A
+  level whose Online members answer is not climbed past; one with no Online
+  member climbs as before.
 - Overflow gets tier + `findProviders2OverflowBand` (3, :53) ×
   `BackfillTierOffset`, and `overflow_step` 1. No phase redraws a provider
   that an earlier phase or a name answered.

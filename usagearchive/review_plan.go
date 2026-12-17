@@ -166,15 +166,18 @@ func PlanReview(ctx context.Context, conn *pgx.Conn, paymentIds []string, dir st
 		fmt.Fprintf(out, "payment %s: %v\n", paymentId, planned.Fields)
 	}
 
-	// each payment's tied contracts, first and last
+	// each payment's tied contracts, first and last, from the sweep index
+	// (payment_id, contract_id); the outputs are named apart from contract_id
+	// so that ORDER BY binds to the uuid column, not their text (see
+	// StatsRangeSql)
 	var first, last string
 	for _, planned := range report.Payments {
 		err := reviewReadTx(ctx, conn, settings, pgx.ReadCommitted, func(tx pgx.Tx) error {
 			var low, high *string
 			if err := tx.QueryRow(ctx, `
 				SELECT
-					(SELECT contract_id::text FROM transfer_escrow_sweep WHERE payment_id = $1::uuid ORDER BY contract_id LIMIT 1),
-					(SELECT contract_id::text FROM transfer_escrow_sweep WHERE payment_id = $1::uuid ORDER BY contract_id DESC LIMIT 1)
+					(SELECT contract_id::text AS first_contract_id FROM transfer_escrow_sweep WHERE payment_id = $1::uuid ORDER BY contract_id LIMIT 1),
+					(SELECT contract_id::text AS last_contract_id FROM transfer_escrow_sweep WHERE payment_id = $1::uuid ORDER BY contract_id DESC LIMIT 1)
 			`, planned.PaymentId).Scan(&low, &high); err != nil {
 				return err
 			}

@@ -1,0 +1,586 @@
+{
+  "uid": "urnetwork-campaigns",
+  "title": "urnetwork / campaigns",
+  "tags": [
+    "urnetwork",
+    "subscriptions",
+    "campaigns"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "editable": true,
+  "description": "Authenticated. Sign-ups, trials and paid Pro per campaign code (the utm_* values of an ad or link), from one fleet-wide Taskworker snapshot every 15 minutes. The label set is bounded (top 100 groups plus other) and holds only the coarse allowlisted values the server keeps: no customer, network, user or address identifier enters Prometheus.",
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "label": "env",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "warp-mimir"
+        },
+        "query": "label_values(urnetwork_campaign_snapshot_timestamp_seconds, env)",
+        "definition": "label_values(urnetwork_campaign_snapshot_timestamp_seconds, env)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "what these numbers mean",
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Campaign codes** are the `utm_*` values on an ad or link, for example `ur.io/install?utm_source=x&utm_medium=paid&utm_campaign=2026-12-w1&utm_content=curtains`. A sign-up keeps them in `network_acquisition`: on the web from the first ur.io page of the tab, on Android from the Play install referrer (`channel` play, `source` urio, `medium` the ur.io surface tapped). App Store sign-ups carry none; App Store Connect counts their installs by campaign. `(none)` is an empty value; the 100 groups with the most sign-ups are shown and `other` holds the rest.\n\n**paid**: sign-ups with a Pro (supporter) window that earned revenue. **Pro not yet paid**: sign-ups with Pro windows but none that earned revenue (a trial, or a free window). Counts are all time. Visits are not tracked anywhere: clicks come from the ad platform. Refreshed every 15 minutes with the subscription snapshot; panels go empty after 20 minutes without a fresh snapshot."
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "snapshot age",
+      "description": "Age of the newest complete campaign snapshot. It disappears after 20 minutes or when its clock is more than 30 seconds in the future.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "refresh failures in a row",
+      "description": "Campaign refreshes in a row that failed. The previous snapshot stays published until it is 20 minutes old.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_campaign_refresh_failures{env=\"$env\",service=\"taskworker\"})",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "sign-ups with a campaign",
+      "description": "Sign-ups that brought a utm_campaign, all time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_signups{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "paid with a campaign",
+      "description": "Of them, sign-ups with a paid Pro window.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_paid_accounts{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Pro not yet paid with a campaign",
+      "description": "Of them, sign-ups with Pro but no paid window yet (trial or free window).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_pro_unpaid_accounts{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "all sign-ups tracked",
+      "description": "Every sign-up with an acquisition row, campaign or not.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_signups{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30)))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "sign-ups and Pro per campaign code",
+      "description": "One row per channel and utm_* values, all time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "sign-ups",
+            "desc": true
+          }
+        ],
+        "footer": {
+          "show": true,
+          "reducer": [
+            "sum"
+          ],
+          "fields": [
+            "sign-ups",
+            "paid",
+            "Pro not yet paid"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_signups{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_paid_accounts{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "B",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (channel,source,medium,campaign,content,env,service,block,host,instance) (urnetwork_campaign_pro_unpaid_accounts{env=\"$env\",service=\"taskworker\"}) and on(env,service,block,host,instance) topk(1, (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} > time() - 1200) and (urnetwork_campaign_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"} <= time() + 30))",
+          "refId": "C",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "env": true,
+              "service": true,
+              "block": true,
+              "host": true,
+              "instance": true
+            },
+            "indexByName": {
+              "channel": 0,
+              "source": 1,
+              "medium": 2,
+              "campaign": 3,
+              "content": 4,
+              "Value #A": 5,
+              "Value #B": 6,
+              "Value #C": 7
+            },
+            "renameByName": {
+              "Value #A": "sign-ups",
+              "Value #B": "paid",
+              "Value #C": "Pro not yet paid"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "sign-ups by campaign over time",
+      "description": "Each campaign code's all-time sign-ups as the snapshots saw them; the slope is sign-ups per day. Sign-ups without a campaign are left out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 0,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (campaign, content) (max by (channel,source,medium,campaign,content) (urnetwork_campaign_signups{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{campaign}} {{content}}"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "paid and Pro not yet paid by campaign over time",
+      "description": "Each campaign code's paid and not-yet-paid Pro sign-ups as the snapshots saw them. Sign-ups without a campaign are left out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 23
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (campaign, content) (max by (channel,source,medium,campaign,content) (urnetwork_campaign_paid_accounts{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "paid {{campaign}} {{content}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (campaign, content) (max by (channel,source,medium,campaign,content) (urnetwork_campaign_pro_unpaid_accounts{env=\"$env\",service=\"taskworker\",campaign!=\"(none)\"}))",
+          "refId": "B",
+          "instant": false,
+          "range": true,
+          "legendFormat": "not yet paid {{campaign}} {{content}}"
+        }
+      ]
+    }
+  ]
+}

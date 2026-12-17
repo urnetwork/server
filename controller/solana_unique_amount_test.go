@@ -81,8 +81,9 @@ func TestSolanaMemolessRecordCarriesWhatSupportNeeds(t *testing.T) {
 	connect.AssertEqual(t, decision.unfulfilled.PaymentReference, (*string)(nil))
 }
 
-// TestSolanaMemolessWindowEdges: the window is [created_at - skew, expires_at],
-// both ends inclusive.
+// TestSolanaMemolessWindowEdges: the window is [created_at - skew, expires_at +
+// the amount's hold], both ends inclusive: a payment after the quote expired,
+// while the amount is still held for it, is the quote's.
 func TestSolanaMemolessWindowEdges(t *testing.T) {
 	intent := solanaMemolessIntent("edge", server.NewId(), 5.000001)
 	transferAt := func(sentAt time.Time) *solanaMemolessTransfer {
@@ -99,10 +100,14 @@ func TestSolanaMemolessWindowEdges(t *testing.T) {
 	connect.AssertEqual(t, matched, intent)
 	matched, _ = solanaMatchMemolessIntent(transferAt(*intent.ExpiresAt), candidates)
 	connect.AssertEqual(t, matched, intent)
+	matched, _ = solanaMatchMemolessIntent(transferAt(intent.ExpiresAt.Add(time.Second)), candidates)
+	connect.AssertEqual(t, matched, intent)
+	matched, _ = solanaMatchMemolessIntent(transferAt(intent.ExpiresAt.Add(model.SolanaUniqueAmountHold)), candidates)
+	connect.AssertEqual(t, matched, intent)
 
 	matched, _ = solanaMatchMemolessIntent(transferAt(intent.CreatedAt.Add(-solanaMemolessClockSkew-time.Second)), candidates)
 	connect.AssertEqual(t, matched, (*model.SolanaPaymentIntent)(nil))
-	matched, _ = solanaMatchMemolessIntent(transferAt(intent.ExpiresAt.Add(time.Second)), candidates)
+	matched, _ = solanaMatchMemolessIntent(transferAt(intent.ExpiresAt.Add(model.SolanaUniqueAmountHold+time.Second)), candidates)
 	connect.AssertEqual(t, matched, (*model.SolanaPaymentIntent)(nil))
 
 	// a stored quote that is not the amount (a legacy row) never matches

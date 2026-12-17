@@ -17,7 +17,7 @@ func TestMigrationsOriginalCloseEvidenceCatalog(t *testing.T) {
 			t.Helper()
 			server.Db(ctx, func(conn server.PgConn) {
 				var actualEvidence, actualOriginal bool
-				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseEvidenceArtifactQuery+", "+contractCloseOriginalArtifactQuery).Scan(&actualEvidence, &actualOriginal))
+				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseEvidenceArtifactQuery()+", "+contractCloseOriginalArtifactQuery()).Scan(&actualEvidence, &actualOriginal))
 				if actualEvidence != evidence || actualOriginal != original {
 					// Only fixed catalog metadata is retained. A type round trip may
 					// restore its width while leaving a changed default or check.

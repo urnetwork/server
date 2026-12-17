@@ -14,29 +14,26 @@ package controller
 // Writing: every auth-client, sign-up and sign-in records what it reports in
 // the network's durable mail context (model.NetworkMailContext), whatever the
 // onboarding state: the device's zone, its ordered language list (the
-// client's list or locale, then a browser's whole Accept-Language), and the
-// app build it names. Only the latest values are kept.
+// client's list or locale, then a browser's whole Accept-Language), each
+// language only as the template locale it resolves to
+// (mail_template_locale.go), and the app build it names. Only the latest
+// values are kept.
 //
 // Reading, at send time (resolveMailReader), each step only when the one
 // before gave nothing usable:
 //
-//   - the time zone: the newest device zone; the zone the onboarding row
-//     recorded at sign-up (the sign-up IP's, by GeoLite2), kept only when the
-//     sign-up IP's country agrees with the App Store, Play or Stripe country,
-//     since a VPN user's IP is often an exit; the country's zone
-//     (onboarding.CountrySendZone), the store or billing country before the
-//     IP's, which keeps every populated zone of the country inside the send
-//     window; then the time of day the reader was last active (the last
-//     connection or the sign-up), in a frame that places a send at that time
-//     of day.
+//   - the time zone: the newest zone a device reported (its own setting);
+//     else the sign-up hour, the time of day the network was created, in a
+//     frame that places a send at that time of day (owner, 2026-12-10). No
+//     zone is kept for a reader: not the sign-up address's, not a country's.
 //   - the language: the reader's own list, the onboarding row's locale and
 //     the newest client event's, each matched in order against the email's
-//     template locales; then the country's language under a strict rule
-//     (onboarding.CountryLanguage), the store or billing country before the
-//     IP's; then English.
+//     template locales; then the language a purchase's country resolved to
+//     under a strict rule (onboarding.CountryLanguage), which the purchase
+//     kept in place of the country (model.PurchaseOutcomes); then English.
 //
-// Nothing here makes an IP lookup: the onboarding row's zone and country were
-// recorded once at enrollment.
+// Nothing here makes an IP lookup, and no country is kept for it (owner,
+// 2026-12-10: "Rule outcomes only").
 
 import (
 	"context"
@@ -57,8 +54,8 @@ import (
 // A device that reports UTC is a server, an emulator or a privacy-hardened
 // browser (Tor Browser, Firefox's resistFingerprinting) far more often than a
 // reader, whose own zone has a name (Atlantic/Reykjavik, Africa/Abidjan);
-// keeping it would stop the IP zone and the country from placing the
-// reader's mail. "" otherwise.
+// keeping it would stop the sign-up hour from placing the reader's mail. ""
+// otherwise.
 func usableReportedTimeZone(timeZone string) string {
 	timeZone = strings.TrimSpace(timeZone)
 	if timeZone == "" || 64 < len(timeZone) {
@@ -109,9 +106,10 @@ func mailReportClient(clientSession *session.ClientSession, deviceSpec string) *
 }
 
 // RecordNetworkMailContext keeps what a request reported for the network:
-// its zone (usableReportedTimeZone), its languages (mailReportLanguages) and
-// the app build it names. Called by auth-client, sign-up and sign-in, after
-// the network's own write committed. Never fails the caller.
+// its zone (usableReportedTimeZone), its languages (mailReportLanguages) as
+// the template locales they resolve to (mailTemplateLanguages), and the app
+// build it names. Called by auth-client, sign-up and sign-in, after the
+// network's own write committed. Never fails the caller.
 func RecordNetworkMailContext(
 	clientSession *session.ClientSession,
 	networkId server.Id,
@@ -130,9 +128,12 @@ func RecordNetworkMailContext(
 	}
 	settings := onboarding.DefaultMailContextSettings()
 	report := &model.NetworkMailContextReport{
-		TimeZone:  usableReportedTimeZone(timeZone),
-		Languages: mailReportLanguages(clientSession, locales, locale, settings),
-		Client:    mailReportClient(clientSession, deviceSpec),
+		TimeZone: usableReportedTimeZone(timeZone),
+		Languages: mailTemplateLanguages(
+			mailReportLanguages(clientSession, locales, locale, settings),
+			model.Onboarding().EffectiveMailLanguageSettings(),
+		),
+		Client: mailReportClient(clientSession, deviceSpec),
 	}
 	model.RecordNetworkMailContext(clientSession.Ctx, networkId, report, server.NowUtc(), settings)
 }
@@ -159,56 +160,41 @@ func recordSignInMailContext(clientSession *session.ClientSession, signedByJwt s
 type mailReaderSources struct {
 	// what the network's apps and browsers last reported; nil when nothing
 	MailContext *model.NetworkMailContext
-	// the onboarding row; nil for a network that never entered the program
+	// the onboarding row, for its locale; nil for a network that never
+	// entered the program
 	Onboarding *model.NetworkOnboarding
-	// the countries of the network's purchases, as recorded (normalized
-	// here): the latest App Store storefront and Play region, the Stripe
-	// card's billing country
-	AppStoreCountry string
-	PlayCountry     string
-	StripeCountry   string
-	// the sign-up IP's country when no onboarding row carries it (a
-	// re-engagement row's country)
-	IpCountry string
+	// what the countries of the network's purchases resolved to, which the
+	// purchases kept in place of the countries: the latest App Store row's,
+	// the latest Play row's, the Stripe card's; nil for none or not read
+	AppStore *model.PurchaseOutcomes
+	Play     *model.PurchaseOutcomes
+	Stripe   *model.PurchaseOutcomes
 	// the newest client event's locale; "" when none or not read
 	EventLocale string
-	// when the reader was last seen active: the last connection, else the
-	// sign-up; nil when unknown
-	ActivityAt *time.Time
+	// when the network was created, whose time of day is the sign-up hour a
+	// send falls back to; nil when unknown or not read
+	SignupAt *time.Time
 }
 
 // mailReader is a reader's resolved send zone and languages, with where
 // each came from (reengagement.ContextSource*).
 type mailReader struct {
 	SendZone onboarding.SendZone
-	// the IANA zone sends are placed in, "" for an activity frame or none:
-	// what an episode row records and the tooling shows
+	// the IANA zone sends are placed in, "" for the sign-up hour's frame or
+	// none: what the tooling shows
 	TimeZone       string
 	TimeZoneSource string
 	Languages      onboarding.MailLanguages
 }
 
-// localeCountry is the country a reader's zone and language fall back to:
-// the App Store storefront, the Play region, the Stripe card's country, then
-// the sign-up IP's. A store or billing country outranks the IP's, which for
-// a VPN product is often an exit.
-func (self *mailReaderSources) localeCountry() string {
-	if country := self.purchaseCountry(); country != "" {
-		return country
-	}
-	if self.Onboarding != nil {
-		if country := model.CountryCodeFromStorefront(self.Onboarding.Country); country != "" {
-			return country
-		}
-	}
-	return model.CountryCodeFromStorefront(self.IpCountry)
-}
-
-// purchaseCountry is the first of the purchase countries that is a country.
-func (self *mailReaderSources) purchaseCountry() string {
-	for _, country := range []string{self.AppStoreCountry, self.PlayCountry, self.StripeCountry} {
-		if country := model.CountryCodeFromStorefront(country); country != "" {
-			return country
+// purchaseLanguage is the mail language the first purchase that kept a
+// country's outcomes kept: the App Store row's, the Play row's, the Stripe
+// card's; "" when none did, or its country resolved to no language. A
+// reader's language falls back to it.
+func (self *mailReaderSources) purchaseLanguage() string {
+	for _, purchase := range []*model.PurchaseOutcomes{self.AppStore, self.Play, self.Stripe} {
+		if purchase != nil {
+			return purchase.MailLanguage
 		}
 	}
 	return ""
@@ -216,12 +202,12 @@ func (self *mailReaderSources) purchaseCountry() string {
 
 // resolveMailReader takes the send zone and the languages from the sources,
 // in the orders the file comment gives. frameHour and frameMinute are the
-// local time an activity frame reads the reader's last activity as: the
-// program's send hour (re-engagement), or the middle of the window
-// (onboarding, whose sends keep the sign-up's time of day).
+// local time a sign-up frame reads the network's creation as: the program's
+// send hour (re-engagement), or the middle of the window (onboarding), so a
+// send goes at the sign-up hour.
 func resolveMailReader(s mailReaderSources, frameHour int, frameMinute int) mailReader {
 	r := mailReader{}
-	country := s.localeCountry()
+	countryLanguage := s.purchaseLanguage()
 
 	zoneSet := false
 	if s.MailContext != nil {
@@ -232,26 +218,8 @@ func resolveMailReader(s mailReaderSources, frameHour int, frameMinute int) mail
 			}
 		}
 	}
-	if !zoneSet && s.Onboarding != nil {
-		// the sign-up IP's zone stands only where no purchase names another
-		// country than the IP's: a VPN user signs up from the exit's country
-		purchase := s.purchaseCountry()
-		ipCountry := model.CountryCodeFromStorefront(s.Onboarding.Country)
-		if timeZone := strings.TrimSpace(s.Onboarding.TimeZone); timeZone != "" && (purchase == "" || ipCountry == "" || purchase == ipCountry) {
-			if loc, err := time.LoadLocation(timeZone); err == nil {
-				r.SendZone, r.TimeZone, r.TimeZoneSource = onboarding.ZoneSendZone(loc), timeZone, reengagement.ContextSourceOnboarding
-				zoneSet = true
-			}
-		}
-	}
-	if !zoneSet && country != "" {
-		if zone, ok := onboarding.CountrySendZone(country); ok {
-			r.SendZone, r.TimeZone, r.TimeZoneSource = zone, onboarding.CountryZoneName(country), reengagement.ContextSourceCountry
-			zoneSet = true
-		}
-	}
-	if !zoneSet && s.ActivityAt != nil {
-		r.SendZone, r.TimeZoneSource = onboarding.ActivitySendZone(*s.ActivityAt, frameHour, frameMinute), reengagement.ContextSourceActivity
+	if !zoneSet && s.SignupAt != nil {
+		r.SendZone, r.TimeZoneSource = onboarding.ActivitySendZone(*s.SignupAt, frameHour, frameMinute), reengagement.ContextSourceSignup
 	}
 
 	candidates := []onboarding.LanguageCandidate{}
@@ -268,22 +236,25 @@ func resolveMailReader(s mailReaderSources, frameHour int, frameMinute int) mail
 	if locale := normalizeLocale(s.EventLocale); locale != "" {
 		candidates = append(candidates, onboarding.LanguageCandidate{Tag: locale, Source: reengagement.ContextSourceClientEvent})
 	}
-	r.Languages = onboarding.MailLanguages{Candidates: candidates, Country: country}
-	if country != "" {
+	r.Languages = onboarding.MailLanguages{Candidates: candidates, CountryLanguage: countryLanguage}
+	if countryLanguage != "" {
 		r.Languages.CountrySource = reengagement.ContextSourceCountry
 	}
 	return r
 }
 
-// mailReaderNeedsPurchaseCountries reports whether the purchase countries
-// could change the resolution: the zone did not come from a device (the
-// sign-up IP's zone stands only where they agree with it, and they outrank
-// the IP's country), or no language the reader reported has a template.
-func mailReaderNeedsPurchaseCountries(s mailReaderSources, settings *onboarding.MailLanguageSettings) bool {
-	if s.MailContext == nil || usableReportedTimeZone(s.MailContext.TimeZone) == "" {
-		return true
-	}
+// mailReaderNeedsPurchaseOutcomes reports whether the purchases' outcomes
+// could change the resolution: no language the reader reported has a
+// template, so the language may fall back to the one a purchase's country
+// resolved to. The zone never reads them.
+func mailReaderNeedsPurchaseOutcomes(s mailReaderSources, settings *onboarding.MailLanguageSettings) bool {
 	return !mailReaderServesALanguage(s, settings)
+}
+
+// mailReaderNeedsSignupAt reports whether the sign-up hour could place the
+// sends: no device reported a usable zone.
+func mailReaderNeedsSignupAt(s mailReaderSources) bool {
+	return s.MailContext == nil || usableReportedTimeZone(s.MailContext.TimeZone) == ""
 }
 
 // mailReaderServesALanguage reports whether a language the reader reported
@@ -303,26 +274,34 @@ func mailReaderServesALanguage(s mailReaderSources, settings *onboarding.MailLan
 }
 
 // loadMailReaderSources reads a network's sources: its mail context, and
-// only where they could change the resolution, its purchase countries and
-// its newest client event's locale. onb is the onboarding row the caller
-// read (nil without one); ipCountry stands in for its country when it has
-// none.
-func loadMailReaderSources(ctx context.Context, networkId server.Id, onb *model.NetworkOnboarding, ipCountry string, activityAt *time.Time) mailReaderSources {
+// only where they could change the resolution, the network's creation time,
+// its purchases' outcomes and its newest client event's locale. onb is the
+// onboarding row the caller read (nil without one).
+func loadMailReaderSources(ctx context.Context, networkId server.Id, onb *model.NetworkOnboarding) mailReaderSources {
 	settings := model.Onboarding().EffectiveMailLanguageSettings()
 	s := mailReaderSources{
 		MailContext: model.GetNetworkMailContext(ctx, networkId),
 		Onboarding:  onb,
-		IpCountry:   ipCountry,
-		ActivityAt:  activityAt,
 	}
-	if mailReaderNeedsPurchaseCountries(s, settings) {
-		s.AppStoreCountry, s.PlayCountry = model.NetworkStoreCountries(ctx, networkId)
-		if s.AppStoreCountry == "" && s.PlayCountry == "" {
-			s.StripeCountry = model.NetworkStripeBillingCountry(ctx, networkId)
+	if mailReaderNeedsSignupAt(s) {
+		s.SignupAt = networkSignupAt(ctx, networkId)
+	}
+	if mailReaderNeedsPurchaseOutcomes(s, settings) {
+		s.AppStore, s.Play = model.NetworkStoreOutcomes(ctx, networkId)
+		if s.AppStore == nil && s.Play == nil {
+			s.Stripe = model.NetworkStripeBillingOutcomes(ctx, networkId)
 		}
 	}
 	if !mailReaderServesALanguage(s, settings) {
 		s.EventLocale = model.GetNetworkClientContext(ctx, networkId).EventLocale
 	}
 	return s
+}
+
+// networkSignupAt is when the network was created, nil when it is gone.
+func networkSignupAt(ctx context.Context, networkId server.Id) *time.Time {
+	if createTime, ok := model.GetNetworkCreateTimes(ctx, []server.Id{networkId})[networkId]; ok {
+		return &createTime
+	}
+	return nil
 }

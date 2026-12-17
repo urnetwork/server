@@ -269,3 +269,68 @@ func TestGiftStripeDisputes(t *testing.T) {
 		connect.AssertEqual(t, giftRefundTestEvents(t, ctx, model.PaymentReconcileActionDisputeWon, "dp_gift_lost"), 1)
 	})
 }
+
+// A dispute opened before the order was fulfilled voids nothing, and the
+// hourly reconciler does not fulfil the order while the funds are withdrawn.
+// Won, the dispute's close fulfils the order, once however often it arrives.
+func TestGiftStripeDisputeWonFulfilsAPendingOrder(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		giftPurchaseTestConfig(t)
+		env := newStripeRefundTestEnv(t)
+
+		order, sessionId := giftDeliveryTestPendingOrder(t, ctx, 2, model.GiftDeliveryMe, time.Time{})
+		suffix := server.NewId().String()
+		chargeId := "ch_gift_pending_" + suffix
+		paymentIntentId := "pi_gift_pending_" + suffix
+		env.charges[chargeId] = map[string]any{
+			"id":             chargeId,
+			"payment_intent": paymentIntentId,
+			"amount":         order.TotalCents,
+		}
+		env.sessionsByPaymentIntent[paymentIntentId] = []map[string]any{{"id": sessionId}}
+		env.checkoutSessions[sessionId] = map[string]any{
+			"id":               sessionId,
+			"object":           "checkout.session",
+			"mode":             "payment",
+			"status":           "complete",
+			"payment_status":   "paid",
+			"amount_total":     order.TotalCents,
+			"currency":         "usd",
+			"metadata":         map[string]string{giftStripeMetadataOrderId: order.GiftOrderId.String()},
+			"customer_details": map[string]any{"email": order.BuyerEmail},
+			"payment_intent": map[string]any{
+				"id":     paymentIntentId,
+				"object": "payment_intent",
+				"latest_charge": map[string]any{
+					"id":              chargeId,
+					"object":          "charge",
+					"status":          "succeeded",
+					"amount":          order.TotalCents,
+					"amount_refunded": 0,
+					"refunded":        false,
+					"disputed":        true,
+				},
+			},
+		}
+		dispute := func(eventType string, status string) {
+			giftRefundTestDeliver(t, ctx, eventType, map[string]any{
+				"id":     "dp_gift_pending_" + suffix,
+				"charge": chargeId,
+				"amount": order.TotalCents,
+				"status": status,
+			})
+		}
+
+		dispute("charge.dispute.created", "needs_response")
+		connect.AssertEqual(t, model.GetGiftOrder(ctx, order.GiftOrderId).Status, model.GiftOrderStatusPending)
+		connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, order.GiftOrderId), 0)
+
+		for range 2 {
+			dispute("charge.dispute.closed", "won")
+		}
+		connect.AssertEqual(t, model.GetGiftOrder(ctx, order.GiftOrderId).Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, order.GiftOrderId), 2)
+		connect.AssertEqual(t, giftRefundTestEvents(t, ctx, model.PaymentReconcileActionDisputeWon, "dp_gift_pending_"+suffix), 1)
+	})
+}

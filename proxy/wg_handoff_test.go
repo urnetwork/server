@@ -32,6 +32,8 @@ func TestProxyWgHandoffFastReconnect(t *testing.T) {
 		defer restoreHandoffKey()
 		h := setupProxyTargetTest(t)
 		defer h.close(t)
+		// WireGuard is a Pro feature
+		h.givePro(t)
 
 		// the handoff store is keyed by (host, block)
 		proxyHost := fmt.Sprintf("wghandoff%d", time.Now().UnixNano()%1000000)

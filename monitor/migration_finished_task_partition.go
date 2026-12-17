@@ -27,7 +27,9 @@ const finishedTaskIdentityIndexArtifactQuery = `EXISTS (SELECT 1 FROM pg_index i
 // The primary key by its constraint and columns, with its index valid and
 // ready; the partition key run_end_time is part of it in every layout. The
 // index's name follows the constraint, so it is not pinned.
-var finishedTaskPrimaryKeyArtifactQuery = snMainnetMigrationConstraints("finished_task", "PRIMARY KEY (task_id, run_end_time)")
+var finishedTaskPrimaryKeyArtifactQuery = migrationCatalogValue(func() string {
+	return snMainnetMigrationConstraints("finished_task", "PRIMARY KEY (task_id, run_end_time)")
+})
 
 // The failed Post index on the plain table, or on the partitioned parent as
 // a partitioned index, which is valid only once every partition has its own
@@ -44,7 +46,7 @@ func finishedTaskPartitionContracts() []snMainnetMigrationContract {
 		migrationCurrentSuffix(server.FinishedTaskIdentityIndexMigrationVersion(), "finished_task unique task id and run end time index",
 			finishedTaskIdentityIndexArtifactQuery).removedAt(primaryKeyVersion),
 		migrationCurrentSuffix(primaryKeyVersion, "finished_task primary key with its run end time partition key",
-			finishedTaskPrimaryKeyArtifactQuery),
+			finishedTaskPrimaryKeyArtifactQuery()),
 		migrationCurrentSuffix(server.FinishedTaskPostRetryIndexMigrationVersion(), "finished_task failed Post index",
 			finishedTaskPostRetryIndexArtifactQuery),
 	}

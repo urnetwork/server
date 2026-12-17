@@ -105,7 +105,7 @@ func competitionExpiredBridgePgFixture(t *testing.T, tb testing.TB) (*competitio
 	}
 	host := settings.DistributedEvaluationPolicy.Hosts[0]
 	connection := competitionExecutorConnection{HostId: host.HostId, AgentCommandSha256: strings.Repeat("6", 64), AgentConfigSha256: strings.Repeat("7", 64),
-		ExpiredControlBridge: &competitionExpiredControlBridgeConnection{RecordPath: filepath.Join(tb.TempDir(), "synthetic-expired-pg-bridge.json")}}
+		ExpiredControlBridge: &competitionExpiredControlBridgeConnection{RecordPath: filepath.Join(competitionExpiredBridgeRecordDir(tb), "synthetic-expired-pg-bridge.json")}}
 	settings.distributedCoordinator = &competitionDistributedCoordinatorProfile{Config: competitionDistributedCoordinatorConfig{
 		Settings: defaultCompetitionDistributedCoordinatorSettings(), Hosts: []competitionExecutorConnection{connection}}}
 	record := competitionExpiredControlBridgeRecord{Schema: 1, Kind: competitionExpiredControlBridgeKind,
@@ -142,6 +142,9 @@ func competitionExpiredBridgePgWitness(tb testing.TB, fixture *competitionDistri
 // The historical refusal remains; only the root-approved occupied expired row
 // is reclaimed and completed, with all source/clock/image/FIFO metadata intact.
 func TestExpiredControlBridgePgCompletesOnlyExpiredSlotUnderHold(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, next, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		if value, err := fixture.store.Claim(tb.Context(), settings, "synthetic-refused-ordinary-bridge", testWorkerImageDigest()); value != nil || !errors.Is(err, ErrAutomationHeld) {
@@ -217,6 +220,9 @@ func (self *competitionExpiredBridgePgAckStore) Complete(context.Context, *Setti
 // An actual committed transaction survives an uncertain reply, worker restart,
 // supervisor takeover and expiry of its transaction-local metadata lease.
 func TestExpiredControlBridgePgLostAckAndRestartReadOnlyTerminal(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, next, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		store := &competitionExpiredBridgePgAckStore{PostgresStore: fixture.store}
@@ -264,6 +270,9 @@ func TestExpiredControlBridgePgLostAckAndRestartReadOnlyTerminal(t *testing.T) {
 // Failure at the ordinary completion's actual pre-publication barrier must
 // roll back the reconcile event, new fence and metadata lease together.
 func TestExpiredControlBridgePgCompletionRefusalRollsBackWholeClaim(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, _, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		witness := competitionExpiredBridgePgWitness(tb, fixture, settings, record, evaluator)
@@ -320,6 +329,9 @@ func (self *competitionExpiredBridgeCommitDisconnect) TraceQueryEnd(_ context.Co
 // This is a physical pre-commit disconnect, not the post-commit reply-dropping
 // wrapper above. Both real states are safe without guessing whether it committed.
 func TestExpiredControlBridgePgPhysicalDisconnectBeforeCommitRollsBack(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, _, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		witness := competitionExpiredBridgePgWitness(tb, fixture, settings, record, evaluator)
@@ -442,6 +454,9 @@ func TestExpiredControlBridgePgCompleteRetryRetainsCapturedTimeout(t *testing.T)
 // A new hold revision can commit while the old RPC is outside the transaction;
 // the genuine late held check must refuse even though the hold remains active.
 func TestExpiredControlBridgePgRechecksHoldAfterObservation(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, _, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		witness := competitionExpiredBridgePgWitness(tb, fixture, settings, record, evaluator)
@@ -468,6 +483,9 @@ func TestExpiredControlBridgePgRechecksHoldAfterObservation(t *testing.T) {
 // Two independently fresh observations of one old row cannot both spend its
 // fence; neither a second witness nor replay of the first may steal the result.
 func TestExpiredControlBridgePgStaleFenceAndReplayRefuse(t *testing.T) {
+	if competitionExpiredBridgeRootCustody(t) {
+		return
+	}
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
 		fixture, settings, first, _, record, evaluator := competitionExpiredBridgePgFixture(t, tb)
 		older := competitionExpiredBridgePgWitness(tb, fixture, settings, record, evaluator)

@@ -14,7 +14,12 @@ package nginx
 //
 // nginx appends each added header to what the response already has: an
 // upstream's own Vary or Access-Control-Allow-Origin stays beside the added
-// one. The one change made here is Content-Type on the status routes, which
+// one.
+//
+// One header is the front's own, which nginx never sent: while the front
+// advertises ECH configs (ech.go), every response of an api name carries
+// them in EchConfigListHeader, so a client learns the edge's current list
+// from the edge itself, over a connection its chain verified. The one change made here is Content-Type on the status routes, which
 // replaces instead of being sent twice (LBALT-IMPL.md §4).
 
 import (
@@ -36,10 +41,12 @@ const (
 	// the page Worker at the key origin (sidecar DESIGN §18.8) writes evs
 	// objects with PUT and DELETE under If-Match and If-None-Match, proves
 	// its token with DPoP, and reads ETag, Retry-After, Date and
-	// Sidecar-Tls-Group from the answers, all cross-origin
+	// Sidecar-Tls-Group from the answers, all cross-origin;
+	// and main's idempotent retries send Idempotency-Key (or
+	// X-UR-Idempotency-Key) and read Idempotent-Replayed and Retry-After
 	responseCorsAllowMethods   = "GET, POST, PUT, DELETE, OPTIONS"
-	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,DPoP,If-Match,If-None-Match,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT"
-	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,ETag,Retry-After,Date,Sidecar-Tls-Group,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE"
+	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,DPoP,If-Match,If-None-Match,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT,Idempotency-Key,X-UR-Idempotency-Key"
+	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,ETag,Retry-After,Date,Sidecar-Tls-Group,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Idempotent-Replayed"
 	responseCorsVary           = "Origin"
 	responseCorsWildcardOrigin = "*"
 	// a preflight's cache lifetime, in seconds, as the generator writes it
@@ -163,6 +170,12 @@ type responseHeaders struct {
 	corsAllowOrigin string
 	// Content-Type: application/json, not always: the lb status routes
 	jsonContentType bool
+	// the advertised ECH config list, always, on an api name's responses
+	// while the front advertises one (ech.go); "" sends none
+	echConfigList string
+	// the connection's post-quantum proof, on the first answer of an api
+	// connection whose request asked (platform_auth.go); "" sends none
+	platformAuthProof string
 	// the preflight's Access-Control-Max-Age, Content-Type and
 	// Content-Length, not always
 	preflight bool
@@ -208,6 +221,12 @@ func (self *responseHeaders) apply(header http.Header, statusCode int) {
 		if !self.cors.wildcard {
 			header.Add("Vary", responseCorsVary)
 		}
+	}
+	if self.echConfigList != "" {
+		header.Set(EchConfigListHeader, self.echConfigList)
+	}
+	if self.platformAuthProof != "" {
+		header.Set(PlatformAuthProofHeader, self.platformAuthProof)
 	}
 	if addsNotAlways && self.preflight {
 		header.Set("Access-Control-Max-Age", responseCorsMaxAge)

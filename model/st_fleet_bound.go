@@ -96,6 +96,22 @@ func GetStFleetBoundClientIds(ctx context.Context, deploymentKey StDeploymentKey
 	return slices.Compact(clientIds), nil
 }
 
+// StFleetBoundEventCovers reads one FleetBound log row, mirrored or not, as
+// GetStFleetBoundClientIds reads a mirrored one: its client id, and whether its
+// signed validity covers epoch under deploymentKey, with the epoch 8
+// late-binding window applied from the event's block. A malformed row is an
+// error. A settlement v2 shadow close (controller st_ledger_v2_shadow_close.go)
+// reads the logs past the mirror's checkpoint this way without mirroring them.
+func StFleetBoundEventCovers(deploymentKey StDeploymentKey, event *StChainEvent, epoch uint64) ([16]byte, bool, error) {
+	requireStDeploymentKey(deploymentKey)
+	chainId, coordinator, _ := stDeploymentIdentity(deploymentKey)
+	clientId, validFrom, validTo, err := parseStFleetBoundEvent(event.DataJson)
+	if err != nil {
+		return [16]byte{}, false, fmt.Errorf("FleetBound event %d:%d: %w", event.BlockNumber, event.LogIndex, err)
+	}
+	return clientId, protocol.FleetBindingCoversEpoch(chainId, coordinator, validFrom, validTo, event.BlockNumber, epoch), nil
+}
+
 // The client id and validity of a mirrored FleetBound.
 func parseStFleetBoundEvent(dataJson string) ([16]byte, uint64, uint64, error) {
 	var data StFleetBoundEventData

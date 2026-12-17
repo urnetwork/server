@@ -40,11 +40,13 @@ func testSetExtenderProbe(t testing.TB, ctx context.Context, extenderId server.I
 	})
 }
 
+// The counts the record's block reports made, in every country: a report keeps
+// nothing of its client (owner, 2026-12-12), so its count is what it leaves.
 func testBlockReportCount(t testing.TB, ctx context.Context, extenderId server.Id) int {
 	t.Helper()
 	count := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `SELECT COUNT(*) FROM network_extender_block_report WHERE extender_id = $1`, extenderId)
+		result, err := conn.Query(ctx, `SELECT COUNT(*) FROM network_extender_block_country WHERE extender_id = $1`, extenderId)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(&count))
@@ -277,13 +279,14 @@ func TestExtenderBlockReportsBeforeAFailedProbeNeverCount(t *testing.T) {
 			t.Fatal("the discount touched what it should not, or left what it should not")
 		}
 
-		// a report made after the failure is not the failure's to set aside
+		// a count is kept by the hour, so one made after the failure in its
+		// hour goes with the hour's counts, which errs toward no block
 		failureTime := server.NowUtc()
 		if !RecordNetworkExtenderBlockReport(ctx, extenderId, Testing_CreateBlockReportClient(ctx, server.NewId()), "aa", failureTime.Add(time.Second)) {
 			t.Fatal("a report after the recovery was not recorded")
 		}
-		if discounted := DiscountNetworkExtenderBlockReports(ctx, extenderId, failureTime); discounted != 0 {
-			t.Fatalf("the discount set aside %d reports made after it", discounted)
+		if discounted := DiscountNetworkExtenderBlockReports(ctx, extenderId, failureTime); discounted != 1 {
+			t.Fatalf("the discount set aside %d counts, want the one in its hour", discounted)
 		}
 
 		// reports made since the recovery count as before

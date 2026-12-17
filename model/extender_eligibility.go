@@ -6,8 +6,9 @@
 // excluded from the other in the same epoch for a rule the two share.
 //
 //   - E1, active: at the census the record is active and unrevoked, and one of
-//     its addresses is active. Only then has it a unit: the keyed hash of its
-//     active IPv4 address's /29, else of its active IPv6 address's /48.
+//     its addresses is active. Only then has it a unit: the label of its
+//     active IPv4 address's /29, else of its active IPv6 address's /48, under
+//     the census build's own key (census_unit_label.go).
 //   - E3, distinct: active records that share a provider client, an IPv4
 //     address or an IPv6 /64, directly or through other records, count once,
 //     for the record with the lowest (client id, extender id) pair. The others
@@ -18,10 +19,14 @@
 //   - E4, payable: the provider client's payout coldkey under the provider
 //     rows' wallet selection (§8.2), and no active fleet binding at either of
 //     the epoch's boundaries.
-//   - E5, independent: not in the gated tier or on a durable network (gated),
-//     not on its own canary channel (canary), and not on another network the
-//     operator controls: one it declares, or one that hosts a canary extender
-//     (declared).
+//   - E5, independent: not on a durable network, the operator's gated fleet
+//     (gated), not on its own canary channel (canary), and not on another
+//     network the operator controls: one it declares, or one that hosts a
+//     canary extender (declared). The directory tier alone decides nothing: a
+//     volunteer's extender the share signed into the gated tier (connect
+//     EXTENDER.md R1, owner 2026-12-12) is independent and earns as an open
+//     one does. The flag named gated marks the operator's fleet, the durable
+//     networks of extender.yml.
 //
 // A capture the flag member is a provider client, judged by one record
 // (Judged): its active record with the lowest extender id, else its lowest.
@@ -35,7 +40,6 @@ import (
 	"slices"
 
 	"github.com/urfoundation/sn/ledger"
-	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
 )
@@ -44,8 +48,10 @@ import (
 // operator's own networks, and each provider client's payout coldkey and head
 // binding.
 type ExtenderEligibilityRules struct {
-	// the keyed /29 or /48 prefix hash of an address, §8.4's head unit under
-	// the same key and granularity (VerifyEgressIpHashWithSettings)
+	// the unit of an address: its /29 or /48 at §8.4's head unit
+	// granularity, labeled with the census build's own key
+	// (CensusUnitLabel), or keyed as the head's unit for a census that labels
+	// its units itself before it publishes them
 	Unit func(netip.Addr) [32]byte
 	// the gated, durable fleet (extender.yml directory.durable_network_ids)
 	DurableNetworkIds map[server.Id]bool
@@ -59,6 +65,14 @@ type ExtenderEligibilityRules struct {
 	// provider clients with an active fleet binding at either of the epoch's
 	// boundaries (E4)
 	HeadBoundClientIds map[server.Id]bool
+	// ZeroIneligibleColdkeys leaves the coldkey off every census row that is
+	// not eligible (ledger.CensusRow.Eligible), so a published census names a
+	// wallet only beside a row the pool pays (provider sweep Q12). A
+	// client's rows then name its coldkey on its eligible row and none on the
+	// rest, which sn's census rule accepts once it reads "a client's nonzero
+	// coldkeys agree". Only the census rows change: capture the flag reads
+	// each judged record's coldkey (ExtenderEligibility.Coldkey) as before.
+	ZeroIneligibleColdkeys bool
 }
 
 // One record judged under E1 and E3–E5, with the flags of its census row
@@ -191,8 +205,9 @@ func DecideExtenderEligibility(records []*StExtenderCensusRecord, rules *Extende
 		if record.Revoked {
 			eligibility.Flags |= ledger.CensusRevoked
 		}
-		// E5
-		if record.DirectoryTier != connect.ExtenderDirectoryTierOpen || rules.DurableNetworkIds[record.NetworkId] {
+		// E5: the operator's fleet, by its network. A volunteer's record in
+		// the gated tier is no part of it
+		if rules.DurableNetworkIds[record.NetworkId] {
 			eligibility.Flags |= ledger.CensusGated
 		}
 		if record.Canary {

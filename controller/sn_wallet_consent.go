@@ -212,7 +212,8 @@ type SnWalletMappingHistoryResult struct {
 	Originals []protocol.WalletMappingConsent `json:"originals"`
 }
 
-// Signature-bearing originals are public evidence, with bounded database and
+// Signature-bearing originals, for the operator's monitor and admitted
+// validators (the handler admits only them), with bounded database and
 // response work. Missing history stays unavailable rather than known-empty.
 func SnWalletMappingHistory(args *SnWalletMappingHistoryArgs, clientSession *session.ClientSession) (result *SnWalletMappingHistoryResult, resultErr error) {
 	defer func() { resultErr = snWalletMappingAnswer(resultErr) }()

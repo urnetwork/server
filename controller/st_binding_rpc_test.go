@@ -279,6 +279,117 @@ func TestCoreStClientBindingsAtRejectsDivergentActiveRecords(t *testing.T) {
 	}
 }
 
+// A revocation from the next epoch on shortens the binding's validity between
+// the boundaries while it stays active for the epoch at both: the start answer
+// ends at epoch 20, the close answer at the epoch itself. Both name the same
+// binding, so the client stays head-excluded instead of failing the read.
+func TestCoreStClientBindingsAtKeepsRevocationShortenedBindingExcluded(t *testing.T) {
+	fixture := &stBindingBatchRPC{
+		t: t, address: common.HexToAddress("0x2000000000000000000000000000000000000002"),
+		finalized: 999, epoch: 9, startBlock: 700, closeBlock: 800,
+	}
+	fixture.stateAt = func(clientId [16]byte, block uint64) *StFleetBindingState {
+		state := stBindingFixtureState(clientId)
+		state.Active, state.Generation, state.ValidFrom, state.ValidTo = true, 1, 9, 20
+		if block == fixture.closeBlock {
+			// revoked from epoch 10 on
+			state.ValidTo = 9
+		}
+		return state
+	}
+	client := newStBindingBatchClient(t, fixture)
+	bindings, err := client.BindingsAt(context.Background(), [][16]byte{{2}}, fixture.epoch, fixture.startBlock, fixture.closeBlock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindings) != 1 || bindings[0] == nil || !bindings[0].Active || bindings[0].Generation != 1 {
+		t.Fatalf("revoked binding=%+v, want one active row of generation 1", bindings)
+	}
+}
+
+// A revocation only shortens a binding, so a close answer that extends the
+// start answer's validity is contradictory evidence.
+func TestCoreStClientBindingsAtRejectsGrowingValidity(t *testing.T) {
+	fixture := &stBindingBatchRPC{
+		t: t, address: common.HexToAddress("0x2000000000000000000000000000000000000002"),
+		finalized: 999, epoch: 9, startBlock: 700, closeBlock: 800,
+	}
+	fixture.stateAt = func(clientId [16]byte, block uint64) *StFleetBindingState {
+		state := stBindingFixtureState(clientId)
+		state.Active, state.Generation, state.ValidFrom, state.ValidTo = true, 1, 9, 9
+		if block == fixture.closeBlock {
+			state.ValidTo = 20
+		}
+		return state
+	}
+	client := newStBindingBatchClient(t, fixture)
+	bindings, err := client.BindingsAt(context.Background(), [][16]byte{{2}}, fixture.epoch, fixture.startBlock, fixture.closeBlock)
+	if err == nil || bindings != nil || !strings.Contains(err.Error(), "divergent active records") {
+		t.Fatalf("growing validity accepted: bindings=%v error=%v", bindings, err)
+	}
+}
+
+// A shortened close validity is accepted only for the same binding: a change
+// in any other field is still divergent.
+func TestCoreStClientBindingsAtRejectsShortenedValidityOfAnotherBinding(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		change func(*StFleetBindingState)
+	}{
+		{name: "fleet", change: func(state *StFleetBindingState) { state.FleetId[31]++ }},
+		{name: "hotkey", change: func(state *StFleetBindingState) { state.Hotkey[31]++ }},
+		{name: "client key", change: func(state *StFleetBindingState) { state.ClientKey[31]++ }},
+		{name: "commitment", change: func(state *StFleetBindingState) { state.CommitmentHash[31]++ }},
+		{name: "generation", change: func(state *StFleetBindingState) { state.Generation++ }},
+		{name: "valid from", change: func(state *StFleetBindingState) { state.ValidFrom-- }},
+		{name: "uid", change: func(state *StFleetBindingState) { state.Uid++ }},
+	} {
+		fixture := &stBindingBatchRPC{
+			t: t, address: common.HexToAddress("0x2000000000000000000000000000000000000002"),
+			finalized: 999, epoch: 9, startBlock: 700, closeBlock: 800,
+		}
+		fixture.stateAt = func(clientId [16]byte, block uint64) *StFleetBindingState {
+			state := stBindingFixtureState(clientId)
+			state.Active, state.Generation, state.ValidFrom, state.ValidTo = true, 1, 9, 20
+			if block == fixture.closeBlock {
+				state.ValidTo = 9
+				testCase.change(state)
+			}
+			return state
+		}
+		client := newStBindingBatchClient(t, fixture)
+		bindings, err := client.BindingsAt(context.Background(), [][16]byte{{2}}, fixture.epoch, fixture.startBlock, fixture.closeBlock)
+		if err == nil || bindings != nil || !strings.Contains(err.Error(), "divergent active records") {
+			t.Fatalf("shortened validity with another %s accepted: bindings=%v error=%v", testCase.name, bindings, err)
+		}
+	}
+}
+
+// A shortened validity still has to cover the epoch: an active answer that
+// ends before the epoch, at either boundary, is an impossible record rather
+// than a revocation.
+func TestCoreStClientBindingsAtRejectsValidityEndingBeforeEpoch(t *testing.T) {
+	for _, endedAt := range []uint64{700, 800} {
+		fixture := &stBindingBatchRPC{
+			t: t, address: common.HexToAddress("0x2000000000000000000000000000000000000002"),
+			finalized: 999, epoch: 9, startBlock: 700, closeBlock: 800,
+		}
+		fixture.stateAt = func(clientId [16]byte, block uint64) *StFleetBindingState {
+			state := stBindingFixtureState(clientId)
+			state.Active, state.Generation, state.ValidFrom, state.ValidTo = true, 1, 5, 20
+			if block == endedAt {
+				state.ValidTo = 8
+			}
+			return state
+		}
+		client := newStBindingBatchClient(t, fixture)
+		bindings, err := client.BindingsAt(context.Background(), [][16]byte{{2}}, fixture.epoch, fixture.startBlock, fixture.closeBlock)
+		if err == nil || bindings != nil || !strings.Contains(err.Error(), "impossible record") {
+			t.Fatalf("validity ending before the epoch at block %d accepted: bindings=%v error=%v", endedAt, bindings, err)
+		}
+	}
+}
+
 // Active=true with a record outside the queried epoch is an impossible ABI
 // combination and cannot be used as conservative exclusion evidence.
 func TestCoreStClientBindingsAtRejectsImpossibleActiveRecord(t *testing.T) {

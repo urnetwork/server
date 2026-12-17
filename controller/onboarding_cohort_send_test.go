@@ -121,11 +121,12 @@ func TestOfferEmailExperimentArmsTheCardBranch(t *testing.T) {
 		send := func(networkId server.Id, storeBilled bool) map[string]any {
 			model.Testing_CreateNetwork(ctx, networkId, "synthetic-offer-email-"+networkId.String(), server.NewId())
 			now := server.NowUtc()
-			row := &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now.Add(-7 * 24 * time.Hour), Email: true, TimeZone: "UTC",
+			row := &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: now.Add(-7 * 24 * time.Hour), Email: true,
 				Platform: onboarding.PlatformWeb, Path: onboarding.PathB, NextStep: onboarding.StepE4, NextSendAt: &now}
 			if !model.CreateNetworkOnboarding(ctx, row) {
 				tb.Fatal("fixture row not created")
 			}
+			testingReportUtcMailZone(tb, ctx, networkId)
 			decision := onboarding.Decision{Action: onboarding.ActionSend, Template: onboarding.TemplateE4bOffer, Variant: onboarding.VariantDefault, StoreBilled: storeBilled}
 			sendsLock.Lock()
 			before := len(sends)

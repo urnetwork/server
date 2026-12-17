@@ -222,6 +222,16 @@ the natural place to hang the new-vs-old service coordination.
    mechanical provide re-announce for **every** announce of the client — needed
    because a make-before-break overlap has the old and new connections syncing
    concurrently, and either may carry the re-announce.
+   **Revised 2026-12-15 (paced drains):** a drain now jitters its migrations
+   over a window sized for its residents at `DrainMigratePerSecond`, from
+   `DrainMigrateWindow` (2 min) up to `DrainMigrateMaxWindow` (4 min 30 s,
+   under the clients' 5 min `MigrateMaxScheduleDelay`), and sweeps for 2 min.
+   A drain's own excuses are written at its start, so they now last
+   `DrainExcuseRedialTimeout` (3 min) past its last eviction (window + the
+   last move's `MoveCompulsoryTimeout` + sweep), at least `DrainExcuseTtl`;
+   the 5 min had already ended before a client swept at the end of a 2 min
+   drain had redialled. Excuses outside a drain keep `DrainExcuseTtl`
+   (`drainPacingFor`, `connect/resident.go`).
 3. **Track B make-before-break: implemented now.** `ResidentMigrate` control
    frame (proto msg type 28) + SDK `deviceLocalProvider` make-before-break +
    server migrate broadcast in `Drain()`. Old SDKs ignore the unknown frame and

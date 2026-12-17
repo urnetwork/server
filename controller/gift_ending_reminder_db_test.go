@@ -16,23 +16,29 @@ import (
 )
 
 // A network for the gift-ending notice, signed in with an email: its sign-up
-// row names its country, zone and locale, and its product-updates preference
-// carries the source the mail policy reads (consentSource; "" leaves the
-// sign-up default with no row).
+// row keeps its locale and the mail policy's outcomes and tier for its
+// country, never the country; its device reported the zone (timeZone; ""
+// for none), which the row never keeps (owner, 2026-12-10); and its
+// product-updates preference carries the source the mail policy reads
+// (consentSource; "" leaves the sign-up default with no row).
 func giftEndingTestNetwork(t testing.TB, ctx context.Context, country string, locale string, timeZone string, consentSource string, productUpdates bool) (networkId server.Id, adminUserId server.Id, userAuth string) {
 	t.Helper()
 	networkId = server.NewId()
 	adminUserId = server.NewId()
 	userAuth = model.Testing_CreateNetwork(ctx, networkId, "gift-ending-"+networkId.String(), adminUserId)
+	outcomes, tier := model.MailOutcomesForCountry(country)
 	model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{
 		NetworkId: networkId,
 		CreatedAt: server.NowUtc().AddDate(-1, 0, -1),
 		Email:     true,
-		TimeZone:  timeZone,
 		Locale:    locale,
-		Country:   country,
+		Outcomes:  outcomes,
+		PriceTier: tier,
 		ExitedAt:  func() *time.Time { at := server.NowUtc().AddDate(-1, 0, 0); return &at }(),
 	})
+	if timeZone != "" && !model.RecordNetworkMailContext(ctx, networkId, &model.NetworkMailContextReport{TimeZone: timeZone}, server.NowUtc(), onboarding.DefaultMailContextSettings()) {
+		t.Fatal("the device zone was not recorded")
+	}
 	if consentSource != "" || !productUpdates {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(
@@ -123,18 +129,22 @@ func TestGiftEndingReminder(t *testing.T) {
 			networkId, _, _ := giftEndingTestNetwork(t, ctx, "RU", "ru-RU", "Europe/Moscow", onboarding.ConsentSourceSignupSwitch, true)
 			return networkId
 		}())
-		refused[onboarding.ExitCanadaConsent] = year(func() server.Id {
-			networkId, _, _ := giftEndingTestNetwork(t, ctx, "CA", "en-CA", "America/Toronto", onboarding.ConsentSourceSignupSwitch, true)
+		// Canada needs consent evidence, as the EU does (owner, 2026-12-10):
+		// the sign-up default is none
+		canada := year(func() server.Id {
+			networkId, _, _ := giftEndingTestNetwork(t, ctx, "CA", "en-CA", "America/Toronto", onboarding.ConsentSourceSignupDefault, true)
 			return networkId
 		}())
 		refused[giftEndingRefusalEpisode] = year(func() server.Id {
 			networkId, _, _ := giftEndingTestNetwork(t, ctx, "US", "en-US", "America/Chicago", onboarding.ConsentSourceSignupSwitch, true)
 			nextSendAt := now.Add(day)
+			usOutcomes, usTier := model.MailOutcomesForCountry("US")
 			if !model.StartNetworkReengagement(ctx, &model.NetworkReengagement{
 				NetworkId:  networkId,
 				Stream:     reengagement.StreamLapsed,
 				StartedAt:  now,
-				Country:    "US",
+				Outcomes:   usOutcomes,
+				PriceTier:  usTier,
 				NextStep:   "r1_news",
 				NextSendAt: &nextSendAt,
 			}, now, now) {
@@ -175,6 +185,7 @@ func TestGiftEndingReminder(t *testing.T) {
 		for reason := range refused {
 			wantRefused[reason] = 1
 		}
+		wantRefused[onboarding.ExitConsentEvidence] += 1
 		clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
 		defer clientSession.Cancel()
 		run := func(giftEnding bool, dryRun bool) *ServiceRemindersResult {
@@ -252,7 +263,7 @@ func TestGiftEndingReminder(t *testing.T) {
 
 		// no campaign: no re-engagement event for any of these networks, and
 		// the one episode is the one opened above
-		networkIds := []server.Id{us, mx, de, renewing, queued, later}
+		networkIds := []server.Id{us, mx, de, renewing, queued, later, canada}
 		for _, networkId := range refused {
 			networkIds = append(networkIds, networkId)
 		}

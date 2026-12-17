@@ -100,12 +100,16 @@ func TestProDataCodeSkusByRail(t *testing.T) {
 }
 
 // TestConcurrentClientsEnforcementIsDark pins the staged rollout: the connected
-// top-level client limit ships dark, so ConcurrentClientsExceeded must never
+// top-level client limit shipped dark, so ConcurrentClientsExceeded must never
 // reject while enforce_concurrent_clients is false — even far over the limit.
+// The config is the test's own, TestConcurrentClientsExceeded's with the switch
+// off: pro.yml enforces the limit since 2026-12-03.
 func TestConcurrentClientsEnforcementIsDark(t *testing.T) {
-	c := Pro()
-
-	connect.AssertEqual(t, c.EnforceConcurrentClients, false)
+	c := &ProConfig{
+		EnforceConcurrentClients: false,
+		Free:                     ProTier{ConcurrentClients: 2},
+		Pro:                      ProTier{ConcurrentClients: 1000},
+	}
 
 	// way over the free limit of 2, but enforcement is off -> no rejection
 	connect.AssertEqual(t, c.ConcurrentClientsExceeded(false, 999), false)
@@ -115,11 +119,14 @@ func TestConcurrentClientsEnforcementIsDark(t *testing.T) {
 // TestFeatureEnforcementIsDark pins the other staged rollout: SOCKS/WireGuard are
 // Pro-only in the plan, but while enforce_features is false a free-tier client
 // must still be ALLOWED to use them, so flipping the switch is what cuts them off
-// -- not deploying the code.
+// -- not deploying the code. The config is the test's own, TestFeatureAllowed's
+// with the switch off: pro.yml enforces the features since 2026-12-03.
 func TestFeatureEnforcementIsDark(t *testing.T) {
-	c := Pro()
-
-	connect.AssertEqual(t, c.EnforceFeatures, false)
+	c := &ProConfig{
+		EnforceFeatures: false,
+		Free:            ProTier{HttpProxy: true, HttpsProxy: true},
+		Pro:             ProTier{HttpProxy: true, HttpsProxy: true, SocksProxy: true, WireguardProxy: true},
+	}
 
 	// the plan says free does not include SOCKS/WireGuard...
 	connect.AssertEqual(t, c.FeatureEnabled(false, FeatureSocksProxy), false)

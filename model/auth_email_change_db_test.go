@@ -13,7 +13,15 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
+
+// The signed-in caller of a test's changes, at one documentation address: its
+// changes spend that ip's lookup budget (auth_address_lookup.go). The model
+// takes the account from its own arguments.
+func emailChangeTestSession(ctx context.Context) *session.ClientSession {
+	return session.NewLocalClientSession(ctx, "198.51.100.1:40000", nil)
+}
 
 // A network with a verified email sign-in (<network id>@bringyour.com), its
 // admin, and its address.
@@ -84,6 +92,8 @@ func TestEmailChangeNeedsBothAddresses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultEmailChangeSettings()
+		clientSession := emailChangeTestSession(ctx)
+		defer clientSession.Cancel()
 		networkId, userId, currentEmail := emailChangeTestNetwork(t, ctx)
 		newEmail := emailClaimTestAddress("changed")
 
@@ -97,7 +107,7 @@ func TestEmailChangeNeedsBothAddresses(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO user_auth_reset (user_auth_reset_id, user_id, reset_code) VALUES ($1, $2, $3)`, resetId, userId, "reset-"+resetId.String()))
 		})
 
-		start, err := StartEmailChange(ctx, settings, userId, networkId, "  "+newEmail+" ")
+		start, err := StartEmailChange(clientSession, settings, userId, networkId, "  "+newEmail+" ")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,6 +178,8 @@ func TestEmailChangeRefusesWhatItMustNotChange(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultEmailChangeSettings()
+		clientSession := emailChangeTestSession(ctx)
+		defer clientSession.Cancel()
 		networkId, userId, currentEmail := emailChangeTestNetwork(t, ctx)
 		_, otherUserId, otherEmail := emailChangeTestNetwork(t, ctx)
 
@@ -184,7 +196,7 @@ func TestEmailChangeRefusesWhatItMustNotChange(t *testing.T) {
 			{"a phone number", userId, networkId, "+1 650 555 0100", ErrEmailChangeInvalidEmail},
 			{"another account's verified email", userId, networkId, otherEmail, ErrEmailChangeEmailInUse},
 		} {
-			if _, err := StartEmailChange(ctx, settings, c.userId, c.networkId, c.newEmail); !errors.Is(err, c.err) {
+			if _, err := StartEmailChange(clientSession, settings, c.userId, c.networkId, c.newEmail); !errors.Is(err, c.err) {
 				t.Errorf("%s: %v, want %v", c.name, err, c.err)
 			}
 		}
@@ -195,12 +207,12 @@ func TestEmailChangeRefusesWhatItMustNotChange(t *testing.T) {
 		// an account without an email sign-in, and one whose email is not
 		// verified yet
 		seedNetworkId, seedUserId, _, _ := emailClaimSeedphraseAccount(t, ctx)
-		if _, err := StartEmailChange(ctx, settings, seedUserId, seedNetworkId, emailClaimTestAddress("seed")); !errors.Is(err, ErrEmailChangeNoEmail) {
+		if _, err := StartEmailChange(clientSession, settings, seedUserId, seedNetworkId, emailClaimTestAddress("seed")); !errors.Is(err, ErrEmailChangeNoEmail) {
 			t.Errorf("no email sign-in: %v", err)
 		}
 		unverifiedEmail := emailClaimTestAddress("unverified")
 		unverifiedNetworkId, unverifiedUserId := emailClaimSignUp(t, ctx, emailClaimTestSession(ctx, 1, nil), unverifiedEmail, "unverified-password")
-		if _, err := StartEmailChange(ctx, settings, unverifiedUserId, unverifiedNetworkId, emailClaimTestAddress("next")); !errors.Is(err, ErrEmailChangeEmailUnverified) {
+		if _, err := StartEmailChange(clientSession, settings, unverifiedUserId, unverifiedNetworkId, emailClaimTestAddress("next")); !errors.Is(err, ErrEmailChangeEmailUnverified) {
 			t.Errorf("an unverified email: %v", err)
 		}
 	})
@@ -214,12 +226,14 @@ func TestEmailChangeCodesAreBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultEmailChangeSettings()
+		clientSession := emailChangeTestSession(ctx)
+		defer clientSession.Cancel()
 		// this test asks for more changes than a day's budget allows
 		settings.RequestLimit = 10
 		settings.CodeSendLimit = 10
 		networkId, userId, currentEmail := emailChangeTestNetwork(t, ctx)
 
-		start, err := StartEmailChange(ctx, settings, userId, networkId, emailClaimTestAddress("bounded"))
+		start, err := StartEmailChange(clientSession, settings, userId, networkId, emailClaimTestAddress("bounded"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,11 +261,11 @@ func TestEmailChangeCodesAreBounded(t *testing.T) {
 		}
 
 		// a new request replaces the waiting one
-		first, err := StartEmailChange(ctx, settings, userId, networkId, emailClaimTestAddress("first"))
+		first, err := StartEmailChange(clientSession, settings, userId, networkId, emailClaimTestAddress("first"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		second, err := StartEmailChange(ctx, settings, userId, networkId, emailClaimTestAddress("second"))
+		second, err := StartEmailChange(clientSession, settings, userId, networkId, emailClaimTestAddress("second"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -266,7 +280,7 @@ func TestEmailChangeCodesAreBounded(t *testing.T) {
 
 		// another account proves the new address before the change is made
 		taken := emailClaimTestAddress("taken")
-		third, err := StartEmailChange(ctx, settings, userId, networkId, taken)
+		third, err := StartEmailChange(clientSession, settings, userId, networkId, taken)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -290,7 +304,7 @@ func TestEmailChangeCodesAreBounded(t *testing.T) {
 		// a pending hold (an unverified sign-up) yields to the code's proof
 		pending := emailClaimTestAddress("pending")
 		_, pendingUserId := emailClaimSignUp(t, ctx, emailClaimTestSession(ctx, 2, nil), pending, "pending-password")
-		fourth, err := StartEmailChange(ctx, settings, userId, networkId, pending)
+		fourth, err := StartEmailChange(clientSession, settings, userId, networkId, pending)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -309,14 +323,16 @@ func TestEmailChangeBudgets(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultEmailChangeSettings()
+		clientSession := emailChangeTestSession(ctx)
+		defer clientSession.Cancel()
 		settings.CodeSendLimit = 1
 		networkId, userId, _ := emailChangeTestNetwork(t, ctx)
 
-		if _, err := StartEmailChange(ctx, settings, userId, networkId, emailClaimTestAddress("budget")); err != nil {
+		if _, err := StartEmailChange(clientSession, settings, userId, networkId, emailClaimTestAddress("budget")); err != nil {
 			t.Fatal(err)
 		}
 		// the current address has had its one code
-		_, err := StartEmailChange(ctx, settings, userId, networkId, emailClaimTestAddress("again"))
+		_, err := StartEmailChange(clientSession, settings, userId, networkId, emailClaimTestAddress("again"))
 		var rateLimit interface{ RetryAfterSeconds() int }
 		if !errors.As(err, &rateLimit) || rateLimit.RetryAfterSeconds() <= 0 {
 			t.Fatalf("a second code to the current address: %v", err)
@@ -329,10 +345,10 @@ func TestEmailChangeBudgets(t *testing.T) {
 		settings = DefaultEmailChangeSettings()
 		settings.RequestLimit = 1
 		otherNetworkId, otherUserId, _ := emailChangeTestNetwork(t, ctx)
-		if _, err := StartEmailChange(ctx, settings, otherUserId, otherNetworkId, emailClaimTestAddress("one")); err != nil {
+		if _, err := StartEmailChange(clientSession, settings, otherUserId, otherNetworkId, emailClaimTestAddress("one")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := StartEmailChange(ctx, settings, otherUserId, otherNetworkId, emailClaimTestAddress("two")); !errors.As(err, &rateLimit) {
+		if _, err := StartEmailChange(clientSession, settings, otherUserId, otherNetworkId, emailClaimTestAddress("two")); !errors.As(err, &rateLimit) {
 			t.Fatalf("a second request of the day: %v", err)
 		}
 	})

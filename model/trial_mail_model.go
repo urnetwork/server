@@ -37,8 +37,10 @@ type TrialRenewalRow struct {
 	// Currency), nil when the ledger has none
 	PriceMilliunits *int64
 	Currency        string
-	PriceTier       string
-	Country         string
+	// the tier the row was sold at; a store row's is its store country's,
+	// which the row keeps in place of the country (owner, 2026-12-10: "Rule
+	// outcomes only")
+	PriceTier string
 	// a Stripe $0 invoice the payment reconcile credited before the card check
 	// (SubscriptionMetricsStripeTrialCardGate): a payment sheet abandoned
 	// before a card was attached, never a trial
@@ -58,7 +60,6 @@ type TrialWindow struct {
 	// when the free period ends: the first charge is due then
 	EndTime   time.Time
 	PriceTier string
-	Country   string
 	// the first paid window after the trial's start, nil while none
 	Paid *TrialPaidWindow
 }
@@ -190,7 +191,6 @@ func classifyStripeTrials(rows []*TrialRenewalRow) []*TrialWindow {
 			StartTime: row.StartTime,
 			EndTime:   end,
 			PriceTier: row.PriceTier,
-			Country:   row.Country,
 		}
 		for _, paid := range rows {
 			if 0 < paid.NetRevenue && !paid.StartTime.Before(row.StartTime) {
@@ -217,7 +217,6 @@ func classifyAppleTrials(rows []*TrialRenewalRow) []*TrialWindow {
 			StartTime: row.StartTime,
 			EndTime:   storeExpiry(row),
 			PriceTier: row.PriceTier,
-			Country:   row.Country,
 		}
 		for _, paid := range rows {
 			if applePaidRow(paid) && !paid.StartTime.Before(row.StartTime) {
@@ -272,7 +271,6 @@ func classifyPlayTrials(rows []*TrialRenewalRow) []*TrialWindow {
 						StartTime: credit.StartTime,
 						EndTime:   expiry,
 						PriceTier: credit.PriceTier,
-						Country:   credit.Country,
 					}
 				} else {
 					if credit.StartTime.Before(trial.StartTime) {
@@ -331,7 +329,6 @@ func ListTrialRenewalRows(ctx context.Context, markets []string, startFrom time.
 					ledger.price_milliunits,
 					COALESCE(ledger.currency, ''),
 					COALESCE(renewal.price_tier, ''),
-					COALESCE(renewal.country, ''),
 					(
 						renewal.market = 'stripe' AND
 						renewal.net_revenue_nano_cents = 0 AND
@@ -370,7 +367,6 @@ func ListTrialRenewalRows(ctx context.Context, markets []string, startFrom time.
 					&row.PriceMilliunits,
 					&row.Currency,
 					&row.PriceTier,
-					&row.Country,
 					&row.ReconcileCredited,
 				))
 				rows = append(rows, row)

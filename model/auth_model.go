@@ -23,12 +23,9 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 
-	"github.com/gagliardetto/solana-go"
+	"github.com/solana-foundation/solana-go/v2"
 	// "github.com/urnetwork/server/ulid"
 )
-
-// 4 hours
-const VerifyCodeTimeout = 4 * time.Hour
 
 type AuthType = string
 
@@ -37,6 +34,7 @@ const (
 	AuthTypeApple      AuthType = "apple"
 	AuthTypeGoogle     AuthType = "google"
 	AuthTypeMicrosoft  AuthType = "microsoft"
+	AuthTypeX          AuthType = "x" // the api's own token for an X account (session/x_jwt.go)
 	AuthTypeBringYour  AuthType = "bringyour"
 	AuthTypeGuest      AuthType = "guest"
 	AuthTypeSolana     AuthType = "solana"
@@ -83,6 +81,9 @@ type AuthLoginResult struct {
 	AuthAllowed *[]string               `json:"auth_allowed,omitempty"`
 	Error       *AuthLoginResultError   `json:"error,omitempty"`
 	Network     *AuthLoginResultNetwork `json:"network,omitempty"`
+	// a new account signing in with X: the network name its sign-up starts
+	// with, the X handle's free name (network_name_x.go)
+	NetworkName *string `json:"network_name,omitempty"`
 }
 
 // MarshalJSON dual-emits the deprecated `wallet_login` alias alongside the spec
@@ -122,6 +123,7 @@ const (
 	SsoAuthTypeApple     SsoAuthType = "apple"
 	SsoAuthTypeGoogle    SsoAuthType = "google"
 	SsoAuthTypeMicrosoft SsoAuthType = "microsoft"
+	SsoAuthTypeX         SsoAuthType = "x"
 )
 
 func AuthLogin(
@@ -132,7 +134,7 @@ func AuthLogin(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	if login.UserAuth != nil {
@@ -357,6 +359,11 @@ type sessionSignInKindKey struct{}
 
 type parsedAuthJwtLoginStore struct {
 	ssoAuthsByUserAuth func(ctx context.Context, userAuth string) ([]NetworkUserSsoAuth, error)
+	// the provider's sign-in rows that keep the subject (auth_sso_subject.go)
+	ssoAuthsByProviderSub func(ctx context.Context, authType SsoAuthType, providerSub string) ([]NetworkUserSsoAuth, error)
+	// keeps the subject on the account's row for the provider and email that
+	// has none, and answers the row's subject after (nil: the row is gone)
+	recordSsoProviderSub func(ctx context.Context, userId server.Id, authType SsoAuthType, userAuth string, providerSub string) *string
 	// the network_user_auth_password row for the user auth, if any
 	passwordAuthByUserAuth func(ctx context.Context, userAuth string) (userId *server.Id, verified bool, found bool)
 	// the legacy network_user rows (user id and auth type) whose user_auth is
@@ -367,10 +374,14 @@ type parsedAuthJwtLoginStore struct {
 	addSsoAuth                func(args *AddSsoAuthArgs, ctx context.Context) error
 	setUserAuthAttemptSuccess func(ctx context.Context, userAuthAttemptId UserAuthAttemptId)
 	signByJwt                 func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string
+	// the network name a new X account's sign-up starts with
+	suggestXNetworkName func(ctx context.Context, handle string) string
 }
 
 var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
-	ssoAuthsByUserAuth: getSsoAuthsByUserAuth,
+	ssoAuthsByUserAuth:    getSsoAuthsByUserAuth,
+	ssoAuthsByProviderSub: getSsoAuthsByProviderSub,
+	recordSsoProviderSub:  recordSsoProviderSub,
 	passwordAuthByUserAuth: func(ctx context.Context, userAuth string) (userId *server.Id, verified bool, found bool) {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -449,7 +460,8 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 		})
 		return
 	},
-	addSsoAuth: addSsoAuth,
+	addSsoAuth:          addSsoAuth,
+	suggestXNetworkName: suggestXNetworkName,
 	setUserAuthAttemptSuccess: func(ctx context.Context, userAuthAttemptId UserAuthAttemptId) {
 		SetUserAuthAttemptSuccess(ctx, userAuthAttemptId, true)
 	},
@@ -467,7 +479,7 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 			isPro,
 		)
 		kind, _ := ctx.Value(sessionSignInKindKey{}).(string)
-		if kind != "apple" && kind != "google" && kind != "microsoft" {
+		if kind != "apple" && kind != "google" && kind != "microsoft" && kind != "x" {
 			kind = "sso"
 		}
 		signed, err := session.MintNetworkSession(ctx, credential, kind)
@@ -557,13 +569,46 @@ func handleLoginParsedAuthJwtWithStore(
 			return nil, fmt.Errorf("failed to get SSO auths: %w", err)
 		}
 	}
+
+	/**
+	 * The provider's stable id of the account (auth_sso_subject.go). The row
+	 * of the token's provider and email that keeps another subject refuses
+	 * the sign-in: the provider gave the email to another of its accounts. A
+	 * row from before subjects were kept records this one, then signs in.
+	 */
+	subject := ssoProviderSub(authJwt.Subject)
 	for _, ssoAuth := range ssoAuths {
 		if ssoAuth.UserId != nil && ssoAuth.AuthType == authJwt.AuthType {
+			providerSub := ssoAuth.ProviderSub
+			if providerSub == nil && subject != "" {
+				providerSub = store.recordSsoProviderSub(ctx, *ssoAuth.UserId, ssoAuth.AuthType, normalUserAuth, subject)
+			}
+			if providerSub != nil && *providerSub != subject {
+				logSsoSubjectRefused(authJwt.AuthType, *ssoAuth.UserId, "the sign-in for the email keeps another subject")
+				return ssoSubjectRefusedLoginResult(), nil
+			}
 			userId = ssoAuth.UserId
 			matchingSso = true
 			break
 		}
 	}
+
+	/**
+	 * No row of the token's provider has the email: the provider's row that
+	 * keeps the token's subject is the account, whose email changed at the
+	 * provider. A subject kept by several accounts is no match.
+	 */
+	if userId == nil && subject != "" {
+		subjectSsoAuths, err := store.ssoAuthsByProviderSub(ctx, authJwt.AuthType, subject)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get SSO auths by subject: %w", err)
+		}
+		if subjectUserId := ssoSubjectUserId(subjectSsoAuths); subjectUserId != nil {
+			userId = subjectUserId
+			matchingSso = true
+		}
+	}
+
 	if userId == nil {
 		for _, ssoAuth := range ssoAuths {
 			if ssoAuth.UserId != nil {
@@ -605,9 +650,15 @@ func handleLoginParsedAuthJwtWithStore(
 	if userId == nil {
 
 		// new user - direct to create network
-		return &AuthLoginResult{
+		result := &AuthLoginResult{
 			UserName: &authJwt.UserName,
-		}, nil
+		}
+		// a new X account's network is named after its handle
+		if authJwt.AuthType == AuthTypeX && authJwt.XUsername != "" && store.suggestXNetworkName != nil {
+			networkName := store.suggestXNetworkName(ctx, authJwt.XUsername)
+			result.NetworkName = &networkName
+		}
+		return result, nil
 	}
 
 	networkId, networkName, networkFound := store.adminNetwork(ctx, *userId)
@@ -970,7 +1021,7 @@ func AuthLoginWithPassword(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	var userId *server.Id
@@ -1172,7 +1223,7 @@ func AuthVerify(
 
 	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
 	if !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	normalVerifyCode := strings.ToLower(strings.TrimSpace(verify.VerifyCode))
@@ -1231,7 +1282,7 @@ func AuthVerify(
 					now() - INTERVAL '1 seconds' * $1 <= user_auth_verify.verify_time
 				ORDER BY user_auth_verify.verify_time DESC, user_auth_verify.user_auth_verify_id
 			`,
-			int(VerifyCodeTimeout/time.Second),
+			int(DefaultUserAuthCodeSettings().VerifyCodeTimeout/time.Second),
 			*authUserId,
 			*userAuth,
 		)
@@ -1295,7 +1346,8 @@ func AuthVerify(
 		renewal.NetworkName = networkName
 		renewal.GuestMode = false
 		renewal.Pro = isPro
-		session.PrepareSessionMint(renewal, false)
+		// a legacy caller's first renewal is uncounted (Flag 4)
+		session.PrepareRenewalSessionMint(renewal)
 	}
 	fresh := session.NewByJwt(
 		networkId,
@@ -1360,8 +1412,9 @@ func AuthVerify(
 			return
 		case verifyCodeUnbound:
 			// A code a server sent before codes were bound, at most
-			// VerifyCodeTimeout ago. It proves an address only for an account
-			// that has no other, and it keeps that sign-in's behavior.
+			// UserAuthCodeSettings.VerifyCodeTimeout ago. It proves an address
+			// only for an account that has no other, and it keeps that
+			// sign-in's behavior.
 			if 0 < len(otherUserAuths) {
 				invalid = true
 				return
@@ -1641,6 +1694,10 @@ type AuthVerifyCreateCodeError struct {
 	Message string `json:"message"`
 }
 
+// The verification code to mail or text to an email or phone: the user's live
+// code again, where a new code would be the same code to its reader
+// (auth_code_resend.go), or a new code that voids the codes sent before it.
+// Either spends the send limits and budgets.
 func AuthVerifyCreateCode(
 	verifyCreateCode AuthVerifyCreateCodeArgs,
 	clientSession *session.ClientSession,
@@ -1656,11 +1713,17 @@ func AuthVerifyCreateCode(
 		return result, nil
 	}
 
+	// no code to an address at a blocked domain, refused before any budget
+	// is spent (email_domain_block.go)
+	if err := emailDomainBlockedCodeRefusal(clientSession, *userAuth); err != nil {
+		return nil, err
+	}
+
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
 	// Each send intentionally consumes attempt budget (not marked success).
-	if _, allow := UserAuthAttempt(userAuth, clientSession); !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
 	// no code is sent to an address locked out by wrong codes
@@ -1670,11 +1733,17 @@ func AuthVerifyCreateCode(
 		return nil, err
 	}
 
-	created := false
+	settings := DefaultUserAuthCodeSettings()
+	issued := false
 	var verifyCode string
 	var sendErr error
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		issued = false
+		verifyCode = ""
+		sendErr = nil
+
 		userId := findUserIdByUserAuth(
 			&pgUserAuthUserIdLookup{ctx: clientSession.Ctx, conn: tx},
 			*userAuth,
@@ -1684,8 +1753,13 @@ func AuthVerifyCreateCode(
 			return
 		}
 
-		// the address's daily budget (auth_code_send_limit.go), spent before
-		// the code already sent is replaced, so a refusal leaves it usable
+		// the user's code sends one after another, each reading what the one
+		// before it wrote: the budget, and the code it sends again or replaces
+		lockUserAuthCodeSendsInTx(clientSession.Ctx, tx, *userId, AccountActionVerifyCodeSend)
+
+		// the address's daily budget (auth_code_send_limit.go), spent by a code
+		// sent again as by a new one, and before the code already sent is
+		// replaced, so a refusal leaves it usable
 		sendErr = spendUserAuthCodeSendInTx(clientSession.Ctx, tx, *userAuth, AccountActionVerifyCodeSend)
 		if sendErr != nil {
 			return
@@ -1703,6 +1777,13 @@ func AuthVerifyCreateCode(
 			}
 		}
 
+		// the live code sent again, so the messages already sent keep working
+		if liveCode, ok := resendVerifyCodeInTx(clientSession.Ctx, tx, *userId, *userAuth, verifyCreateCode.CodeType, passwordClientKey, settings); ok {
+			issued = true
+			verifyCode = liveCode
+			return
+		}
+
 		// invalidate existing codes and create a new code.
 		// `used = false` bounds the update to the user's live codes; without it
 		// every code send rewrote the user's entire code history (already-used
@@ -1717,7 +1798,7 @@ func AuthVerifyCreateCode(
 			userId,
 		))
 
-		created = true
+		issued = true
 		verifyCode = createVerifyCode(verifyCreateCode.CodeType)
 		userAuthVerifyId := newVerifyCodeId(*userId, verifyCode, *userAuth, passwordClientKey)
 		server.RaisePgResult(tx.Exec(
@@ -1731,12 +1812,12 @@ func AuthVerifyCreateCode(
 			userId,
 			verifyCode,
 		))
-	})
+	}, server.TxReadCommitted)
 
 	if sendErr != nil {
 		return nil, sendErr
 	}
-	if created {
+	if issued {
 		result := &AuthVerifyCreateCodeResult{
 			VerifyCode: &verifyCode,
 		}
@@ -1764,6 +1845,10 @@ type AuthPasswordResetCreateCodeError struct {
 // verified
 const AuthPasswordResetUnverifiedMessage = "This email or phone has not been verified, so a password reset code cannot be sent to it."
 
+// The password reset code to mail or text to an email or phone: the user's
+// live code again, where it was sent to that address (auth_code_resend.go), or
+// a new code that voids the codes sent before it. Either spends the send
+// limits and budgets.
 func AuthPasswordResetCreateCode(
 	resetCreateCode AuthPasswordResetCreateCodeArgs,
 	clientSession *session.ClientSession,
@@ -1779,18 +1864,30 @@ func AuthPasswordResetCreateCode(
 		return result, nil
 	}
 
+	// no code to an address at a blocked domain, refused before any budget
+	// is spent (email_domain_block.go)
+	if err := emailDomainBlockedCodeRefusal(clientSession, *userAuth); err != nil {
+		return nil, err
+	}
+
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
 	// Each send intentionally consumes attempt budget (not marked success).
-	if _, allow := UserAuthAttempt(userAuth, clientSession); !allow {
-		return nil, maxUserAuthAttemptsError(userAuth)
+	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
-	created := false
+	settings := DefaultUserAuthCodeSettings()
+	issued := false
 	var resetCode string
 	var sendErr error
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		issued = false
+		resetCode = ""
+		sendErr = nil
+
 		lookup := &pgUserAuthUserIdLookup{ctx: clientSession.Ctx, conn: tx}
 		userId := findUserIdByUserAuth(lookup, *userAuth)
 
@@ -1815,44 +1912,61 @@ func AuthPasswordResetCreateCode(
 			return
 		}
 
-		// the address's daily budget (auth_code_send_limit.go), spent before
-		// the code already sent is replaced, so a refusal leaves it usable
+		// the user's reset code sends one after another, each reading what
+		// the one before it wrote: the budget, and the code it sends again or
+		// replaces
+		lockUserAuthCodeSendsInTx(clientSession.Ctx, tx, *userId, AccountActionResetCodeSend)
+
+		// the address's daily budget (auth_code_send_limit.go), spent by a code
+		// sent again as by a new one, and before the code already sent is
+		// replaced, so a refusal leaves it usable
 		sendErr = spendUserAuthCodeSendInTx(clientSession.Ctx, tx, *userAuth, AccountActionResetCodeSend)
 		if sendErr != nil {
 			return
 		}
 
-		// delete existing codes and create a new code
+		// the live code sent again, so the messages already sent keep working
+		if liveCode, ok := resendResetCodeInTx(clientSession.Ctx, tx, *userId, *userAuth, settings); ok {
+			issued = true
+			resetCode = liveCode
+			return
+		}
+
+		// delete existing codes and create a new code. A code that ends keeps
+		// no address (auth_code_resend.go)
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
 			`
 				UPDATE user_auth_reset
-				SET used = true
+				SET used = true, user_auth_hash = NULL
 				WHERE user_id = $1
 			`,
 			userId,
 		))
 
-		created = true
+		issued = true
 		userAuthResetId := server.NewId()
 		resetCode = createResetCode()
+		// the code keeps the address it is sent to while it lives
+		// (auth_code_resend.go)
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
 			`
 				INSERT INTO user_auth_reset
-				(user_auth_reset_id, user_id, reset_code)
-				VALUES ($1, $2, $3)
+				(user_auth_reset_id, user_id, reset_code, user_auth_hash)
+				VALUES ($1, $2, $3, $4)
 			`,
 			userAuthResetId,
 			userId,
 			resetCode,
+			resetCodeAddressHash(*userAuth),
 		))
-	})
+	}, server.TxReadCommitted)
 
 	if sendErr != nil {
 		return nil, sendErr
 	}
-	if created {
+	if issued {
 		result := &AuthPasswordResetCreateCodeResult{
 			ResetCode: &resetCode,
 		}
@@ -1907,8 +2021,7 @@ func AuthPasswordSet(
 		return nil, maxUserAuthAttemptsError(nil)
 	}
 
-	// 4 hours
-	resetValidSeconds := 60 * 60 * 4
+	resetValidSeconds := int(DefaultUserAuthCodeSettings().ResetCodeTimeout / time.Second)
 
 	var userId server.Id
 	var userAuthResetId *server.Id
@@ -2018,11 +2131,12 @@ func AuthPasswordSet(
 			userId,
 		))
 
+		// a used code keeps no address (auth_code_resend.go)
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
 			`
 				UPDATE user_auth_reset
-				SET used = true
+				SET used = true, user_auth_hash = NULL
 				WHERE user_auth_reset_id = $1
 			`,
 			userAuthResetId,
@@ -2055,6 +2169,20 @@ func AuthPasswordSet(
 	}
 	return result, nil
 }
+
+// The random bytes of an auth code. Its text is their URL-safe base64, 684
+// characters with its padding.
+const authCodeByteCount = 512
+
+// What a code that redeems nothing is answered with: why, as far as the code's
+// own records tell.
+const (
+	authCodeIncompleteMessage = "This auth code is incomplete. Copy the whole code and try again."
+	authCodeExpiredMessage    = "This auth code has expired. Create a new code and try again."
+	authCodeUsedMessage       = "This auth code was already used. Create a new code and try again."
+	authCodeReplacedMessage   = "This auth code was replaced: the account signed out or changed its sign-in after the code was created. Create a new code and try again."
+	authCodeInvalidMessage    = "Invalid auth code."
+)
 
 const ActiveAuthCodeLimitPerNetwork = 500
 const DefaultAuthCodeDuration = 1 * time.Minute
@@ -2116,7 +2244,7 @@ func AuthCodeCreate(
 	}
 
 	authCodeId := server.NewId()
-	authCodeBytes := make([]byte, 512)
+	authCodeBytes := make([]byte, authCodeByteCount)
 	if _, err := rand.Read(authCodeBytes); err != nil {
 		return nil, err
 	}
@@ -2124,6 +2252,16 @@ func AuthCodeCreate(
 
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
+		// the network's code creates one after another, each counting the
+		// codes the one before it minted: two copies of one request sent
+		// together used to count before either minted, and both passed the
+		// limit with room for one. Taken after the shared lifecycle lock, as
+		// every create takes them.
+		server.RaisePgResult(tx.Exec(
+			clientSession.Ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			fmt.Sprintf("auth-code-create/v1:%s", clientSession.ByJwt.NetworkId),
+		))
 		server.Raise(session.ValidateByJwtStateInTx(clientSession.Ctx, tx, clientSession.ByJwt, false))
 		result, err := tx.Query(
 			clientSession.Ctx,
@@ -2331,7 +2469,7 @@ func RemoveExpiredAuthCodes(ctx context.Context, minTime time.Time) (authCodeCou
 }
 
 func RemoveExpiredVerifyCodes(ctx context.Context, minTime time.Time) {
-	verifyMinTime := server.NowUtc().Add(-VerifyCodeTimeout)
+	verifyMinTime := server.NowUtc().Add(-DefaultUserAuthCodeSettings().VerifyCodeTimeout)
 	// LIMIT-batched drain (ordered by verify_time, served by the
 	// user_auth_verify_verify_time index), each pass its own tx until a pass
 	// removes fewer than the batch size. Raise on error so a silently failing

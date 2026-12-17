@@ -120,6 +120,7 @@ func TestCompetitionDistributedOccupiedHostOnlyReconcilesOriginalClock(t *testin
 		t.Fatal("busy host could not reconcile its unchanged existing execution", err)
 	}
 	store.existing, evaluator.available = nil, true
+	worker.confirmedHostLeaseExpiresAt = time.Now().UTC().Add(time.Minute)
 	job, err = worker.claimWithPreparedRoundBaseline(t.Context(), HostSelfCheck{})
 	if err != nil || job != fresh || store.selected.executorReconcileOnly {
 		t.Fatal("new positive physical observation retained a stale busy selector", err)

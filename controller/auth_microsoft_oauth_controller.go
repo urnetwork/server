@@ -9,10 +9,10 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // Sign in with Microsoft for every app and ur.io (support inbox 7721: phones
@@ -65,7 +65,9 @@ import (
 //	  web_return_url: "https://ur.io/auth/microsoft/callback"
 //
 // Without the section both endpoints answer the app with
-// `error=not_configured`.
+// `error=not_configured`, and GET /auth/sign-in-methods leaves Microsoft out,
+// so the apps show no Microsoft button. The file is read on every request, so
+// a microsoft.yml delivered after the api started is used at once.
 
 const microsoftOAuthReturnPath = "oauth/microsoft"
 
@@ -119,7 +121,11 @@ var microsoftOAuthClientFunc = func() (*MicrosoftOAuthClient, bool) {
 	return microsoftOAuthClientFromVault()
 }
 
-var microsoftOAuthClientFromVault = sync.OnceValues(func() (*MicrosoftOAuthClient, bool) {
+// Read on every start and callback, not once per process: the vault ships
+// separately from the api, and a first read that found no microsoft.yml kept
+// every attempt answering not_configured until a restart. The vault resolver
+// caches an unchanged file, so a read is a lookup.
+func microsoftOAuthClientFromVault() (*MicrosoftOAuthClient, bool) {
 	resource, err := server.Vault.SimpleResource("microsoft.yml")
 	if err != nil {
 		return nil, false
@@ -146,7 +152,14 @@ var microsoftOAuthClientFromVault = sync.OnceValues(func() (*MicrosoftOAuthClien
 		return nil, false
 	}
 	return client, true
-})
+}
+
+// Whether the api completes a Microsoft sign-in: the start and callback have
+// their client, and an identity token has an audience to sign in with.
+func MicrosoftSignInConfigured() bool {
+	_, ok := microsoftOAuthClientFunc()
+	return ok && session.MicrosoftSsoConfigured()
+}
 
 // Where an attempt's result goes: the app's scheme, or ur.io's callback page
 // with the result in the fragment for the web platform.

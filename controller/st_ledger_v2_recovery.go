@@ -9,9 +9,11 @@ package controller
 // the schedule's last epoch, the recovery of a v1 source epoch's missed-root
 // funding, allocated by that source epoch's own provider rows; the rest of
 // the epoch's funding is ordinary. The validator plans the components with
-// ledger.PlanRecovery from vault2's SurplusAssigned events and refuses a root
-// that omits one (check 10, ledger.ErrRecoveryMissing). The builder plans
-// them the same way, from the mirrored events.
+// ledger.PlanRecovery from vault2's SurplusAssigned events, less the pool's
+// STSettlement2 OperatorTopUp events (ledger.RecoverySurplus: an operator
+// top-up is the operator's own alpha and stays ordinary funding), and
+// refuses a root that omits one (check 10, ledger.ErrRecoveryMissing). The
+// builder plans them the same way, from the mirrored events.
 //
 // A source epoch's rows are built as a covered epoch's are, from v1's inputs
 // over the source epoch's own earning window, wallets and head bindings
@@ -53,6 +55,10 @@ import (
 
 // The mirrored kind of vault2's SurplusAssigned event.
 const stLedgerV2SurplusAssignedKind = "V2SurplusAssigned"
+
+// The mirrored kind of STSettlement2's OperatorTopUp event, which the top-up
+// implementation emits beside vault2's SurplusAssigned of the same amount.
+const stLedgerV2OperatorTopUpKind = "V2OperatorTopUp"
 
 // The largest recovery record read back.
 const stLedgerV2RecoveryRecordMaxBytes = 1 << 20
@@ -107,39 +113,73 @@ func stLedgerV2IsRecoverySource(cfg *StConfig, epoch uint64) bool {
 // by epoch, from the schedule's first block: what vault2 added to each epoch's
 // funding.
 func stLedgerV2SurplusAssigned(ctx context.Context, cfg *StConfig, schedule *ledger.RecoverySchedule) (map[uint64]uint256.Int, error) {
-	surplus := map[uint64]uint256.Int{}
-	for _, event := range model.GetStEventsOfKind(ctx, cfg.DeploymentKey(), stLedgerV2SurplusAssignedKind, schedule.FromBlock) {
+	return stLedgerV2PoolEventTotals(ctx, cfg, schedule, stLedgerV2SurplusAssignedKind, "SurplusAssigned")
+}
+
+// stLedgerV2OperatorTopUps sums the pool's mirrored OperatorTopUp amounts by
+// epoch, from the schedule's first block: the part of the assigned surplus
+// that is the operator's own alpha.
+func stLedgerV2OperatorTopUps(ctx context.Context, cfg *StConfig, schedule *ledger.RecoverySchedule) (map[uint64]uint256.Int, error) {
+	return stLedgerV2PoolEventTotals(ctx, cfg, schedule, stLedgerV2OperatorTopUpKind, "OperatorTopUp")
+}
+
+// stLedgerV2RecoverySurplus is the surplus the pool's recovery may be placed
+// in, as the validator reads it: the assigned surplus less the operator's
+// top-ups (ledger.RecoverySurplus).
+func stLedgerV2RecoverySurplus(ctx context.Context, cfg *StConfig, schedule *ledger.RecoverySchedule) (map[uint64]uint256.Int, error) {
+	assigned, err := stLedgerV2SurplusAssigned(ctx, cfg, schedule)
+	if err != nil {
+		return nil, err
+	}
+	topUps, err := stLedgerV2OperatorTopUps(ctx, cfg, schedule)
+	if err != nil {
+		return nil, err
+	}
+	surplus, err := ledger.RecoverySurplus(assigned, topUps)
+	if err != nil {
+		return nil, fmt.Errorf("st ledger v2: %w", err)
+	}
+	return surplus, nil
+}
+
+// stLedgerV2PoolEventTotals sums the amounts of the pool's mirrored events of
+// kind, which carry no_id, e and amount, by epoch from the schedule's first
+// block.
+func stLedgerV2PoolEventTotals(ctx context.Context, cfg *StConfig, schedule *ledger.RecoverySchedule, kind string, name string) (map[uint64]uint256.Int, error) {
+	totals := map[uint64]uint256.Int{}
+	for _, event := range model.GetStEventsOfKind(ctx, cfg.DeploymentKey(), kind, schedule.FromBlock) {
 		var data stLedgerV2EventData
 		if err := json.Unmarshal([]byte(event.DataJson), &data); err != nil {
-			return nil, fmt.Errorf("st ledger v2: SurplusAssigned at block %d log %d: %w", event.BlockNumber, event.LogIndex, err)
+			return nil, fmt.Errorf("st ledger v2: %s at block %d log %d: %w", name, event.BlockNumber, event.LogIndex, err)
 		}
 		noId, err := stParseUint(data.NoId)
 		if err != nil {
-			return nil, fmt.Errorf("st ledger v2: SurplusAssigned at block %d log %d: pool: %w", event.BlockNumber, event.LogIndex, err)
+			return nil, fmt.Errorf("st ledger v2: %s at block %d log %d: pool: %w", name, event.BlockNumber, event.LogIndex, err)
 		}
 		if noId != schedule.NoID {
 			continue
 		}
 		epoch, err := stParseUint(data.E)
 		if err != nil {
-			return nil, fmt.Errorf("st ledger v2: SurplusAssigned at block %d log %d: epoch: %w", event.BlockNumber, event.LogIndex, err)
+			return nil, fmt.Errorf("st ledger v2: %s at block %d log %d: epoch: %w", name, event.BlockNumber, event.LogIndex, err)
 		}
 		var amount uint256.Int
 		if err := amount.SetFromDecimal(data.Amount); err != nil {
-			return nil, fmt.Errorf("st ledger v2: SurplusAssigned at block %d log %d: amount: %w", event.BlockNumber, event.LogIndex, err)
+			return nil, fmt.Errorf("st ledger v2: %s at block %d log %d: amount: %w", name, event.BlockNumber, event.LogIndex, err)
 		}
-		total := surplus[epoch]
+		total := totals[epoch]
 		if _, overflow := total.AddOverflow(&total, &amount); overflow {
-			return nil, fmt.Errorf("st ledger v2: the surplus assigned to epoch %d overflows", epoch)
+			return nil, fmt.Errorf("st ledger v2: the %s amounts of epoch %d overflow", name, epoch)
 		}
-		surplus[epoch] = total
+		totals[epoch] = total
 	}
-	return surplus, nil
+	return totals, nil
 }
 
 // stLedgerV2RecoveryPlan plans the recovery components of the root of epoch
 // e over the finalized root of epoch p, as the validator does
-// (ledger.PlanRecovery over the pool's SurplusAssigned totals). Surplus is
+// (ledger.PlanRecovery over the pool's SurplusAssigned totals less its
+// OperatorTopUp totals, stLedgerV2RecoverySurplus). Surplus is
 // assigned to an epoch only until it closes, and only epochs through the
 // schedule's last place a recovery, so the totals are final once the funding
 // snapshot of the earlier of e and that epoch is mirrored: the event sync
@@ -156,7 +196,7 @@ func stLedgerV2RecoveryPlan(ctx context.Context, cfg *StConfig, firstEpoch uint6
 	if model.GetStLedgerV2Funding(ctx, cfg.DeploymentKey(), cfg.NoId, last) == nil {
 		return nil, fmt.Errorf("st ledger v2: epoch %d's funding snapshot is not mirrored yet, so neither may be the surplus assigned through it", last)
 	}
-	surplus, err := stLedgerV2SurplusAssigned(ctx, cfg, schedule)
+	surplus, err := stLedgerV2RecoverySurplus(ctx, cfg, schedule)
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +233,11 @@ func stLedgerV2ReadRecoveryRecord(ctx context.Context, cfg *StConfig, epoch uint
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, stLedgerV2RecoveryRecordMaxBytes+1))
+	// a store that opens lazily, as MinIO's GetObject does, reports the
+	// missing key at the first read
+	if server.IsBlobNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -326,9 +326,11 @@ func TestExtenderReleaseConcurrentReplicasHoldTheCountryCap(t *testing.T) {
 				t.Fatalf("record released to %d identities in the country, want the cap of 2: %v", identitiesByKey[keyHex], identitiesByKey)
 			}
 		}
+		// each identity is counted once for each record it holds, in the
+		// country's count, which names no identity
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(ctx, `
-				SELECT COUNT(DISTINCT identity) FROM network_extender_release
+				SELECT COUNT(*) FROM network_extender_release_country
 				WHERE country_code = 'aa' GROUP BY extender_id
 			`)
 			server.WithPgResult(result, err, func() {
@@ -336,7 +338,7 @@ func TestExtenderReleaseConcurrentReplicasHoldTheCountryCap(t *testing.T) {
 					var count int
 					server.Raise(result.Scan(&count))
 					if count != 2 {
-						t.Fatalf("the ledger holds %d identities for a record in the country, want 2", count)
+						t.Fatalf("the ledger counts %d identities for a record in the country, want 2", count)
 					}
 				}
 			})
@@ -414,10 +416,15 @@ func TestExtenderReleaseRequestChangesNeverRefund(t *testing.T) {
 		if held, err := route.release(holder); err != nil || len(held.KeyHexes) != 3 {
 			t.Fatalf("holder: %+v, %v", held, err)
 		}
+		// the identity holds its records, counted in aa, so the full country
+		// gives them again and counts it for none (the split's semantics, owner
+		// decision 27, 2026-12-11), and nothing new is disclosed
 		full := release("cc", nil)
-		if len(full.KeyHexes) != 0 || full.Outcome != connect.ExtenderReleaseOutcomeEpochSpent {
-			t.Fatalf("a full country = %+v, want epoch_spent", full)
+		if !slices.Equal(full.KeyHexes, issued) || full.Outcome != connect.ExtenderReleaseOutcomeOk {
+			t.Fatalf("a full country = %+v, want the records it holds", full)
 		}
+		_, extenderIds := route.fleet()
+		connect.AssertEqual(t, testExtenderCountryCounts(t, ctx, "network_extender_release_country", extenderIds[issued[0]]), map[string]int{"aa": 1, "cc": 1})
 		if len(seen) != 3 || testLedgerDisclosureCount(t, ctx, identity, clock.Now()) != 3 {
 			t.Fatalf("request changes disclosed %d records (ledger %d), want 3", len(seen), testLedgerDisclosureCount(t, ctx, identity, clock.Now()))
 		}

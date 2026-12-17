@@ -15,7 +15,10 @@ import (
 // The hosted window policy (owner, 2026-11-13: "hosted proxies should use
 // main window as the limited window, so that dualproto and dualstack
 // requirements are not applied on the main window for hosted proxies, and
-// there is no need for a separate limited window").
+// there is no need for a separate limited window"): every provider by rank,
+// with one that carries udp in the window a udp flow asks first (owner,
+// 2026-12-07: a socks proxy selects devices that support udp by default;
+// FP2-PROTOCOL.md D14.2).
 
 // Records each find-providers2 request a device's windows send and holds it
 // until its context ends, as a platform that has not answered yet.
@@ -49,8 +52,10 @@ func (self *hostedWindowSelectorsTestDiscovery) recorded() ([]connect.FindProvid
 	return append([]connect.FindProviders2Args{}, self.requests...), append([]*connect.FindProvidersSelect{}, self.selects...)
 }
 
-// Every hosted device's windows ask for ipv4 and any, and it has no limited
-// window.
+// Every hosted device's windows ask for ipv4 and any, every provider by rank
+// alone, and it has no limited window. Windows that asked for dualproto took
+// the tcp-only providers from tcp flows, about four in ten of the candidates
+// rank alone gives hosted windows, and slowed hosted connection setup.
 func TestHostedDevicesAskEveryProviderWithoutALimitedWindow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -75,11 +80,15 @@ func TestHostedDevicesAskEveryProviderWithoutALimitedWindow(t *testing.T) {
 }
 
 // A hosted device built as the proxy builds it asks find-providers2 from each
-// normal window with ipv4 and any and no ipv6 minimum, and reads a limited
-// window fraction of 0 that the developer override's set and reset do not
-// change, so no limited window fills, where the same settings without the
-// hosted policy read the low-memory tier's own fraction.
-func TestHostedDeviceWindowsAskWithIpv4AndAny(t *testing.T) {
+// normal window with ipv4 and no ipv6 minimum: the quality window, which a
+// udp flow asks first, for one provider that carries udp (dualproto) before
+// anything else, and the speed window for every provider by rank (any). It
+// reads a limited window fraction of 0 that the developer override's set and
+// reset do not change, so no limited window fills or asks, where the same
+// settings without the hosted policy read the low-memory tier's own fraction.
+// Before, every request asked for dualproto, so the speed window's tcp flows
+// never reached a tcp-only provider.
+func TestHostedDeviceWindowsAskByRankWithAUdpProviderFirst(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -160,15 +169,28 @@ func TestHostedDeviceWindowsAskWithIpv4AndAny(t *testing.T) {
 			t.Fatalf("the hosted windows asked with rank modes %v, want quality and speed", rankModes)
 		}
 	}
+	// the platform never answers, so each window's enumerator waits on its
+	// first request
 	requests, selects := discovery.recorded()
+	firstOfRankMode := map[string]bool{}
 	for i, request := range requests {
 		providerSelect := selects[i]
 		if providerSelect == nil {
 			t.Errorf("request %d (%s) asked in legacy mode", i, request.RankMode)
 			continue
 		}
-		if providerSelect.Ip != connect.ProviderIpCapabilityIpv4 || providerSelect.Protocol != connect.ProviderProtocolCapabilityAny || providerSelect.DualstackTargetCount != 0 {
-			t.Errorf("request %d (%s) asked %+v, want ipv4 and any with no ipv6 minimum", i, request.RankMode, *providerSelect)
+		first := !firstOfRankMode[request.RankMode]
+		firstOfRankMode[request.RankMode] = true
+		if providerSelect.Ip != connect.ProviderIpCapabilityIpv4 || providerSelect.DualstackTargetCount != 0 {
+			t.Errorf("request %d (%s) asked %+v, want ipv4 with no ipv6 minimum", i, request.RankMode, *providerSelect)
+		}
+		switch {
+		case request.RankMode == "quality" && first:
+			if providerSelect.Protocol != connect.ProviderProtocolCapabilityDualproto || providerSelect.TargetCount != 1 {
+				t.Errorf("the quality window first asked %+v, want dualproto for one provider", *providerSelect)
+			}
+		case providerSelect.Protocol != connect.ProviderProtocolCapabilityAny:
+			t.Errorf("request %d (%s) asked %+v, want any", i, request.RankMode, *providerSelect)
 		}
 	}
 	if windowStatus := deviceLocal.GetWindowStatus(); windowStatus == nil || windowStatus.LimitedWindowSize != 0 {

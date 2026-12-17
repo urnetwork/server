@@ -92,7 +92,8 @@ type SnHotkeyWalletMappingHistoryResult struct {
 	Originals []protocol.HotkeyWalletMappingConsent `json:"originals"`
 }
 
-// Signature-bearing originals are public evidence. Missing history stays
+// Signature-bearing originals, for the operator's monitor and admitted
+// validators (the handler admits only them). Missing history stays
 // unavailable rather than known-empty.
 func SnHotkeyWalletMappingHistory(args *SnHotkeyWalletMappingHistoryArgs, clientSession *session.ClientSession) (result *SnHotkeyWalletMappingHistoryResult, resultErr error) {
 	defer func() { resultErr = snWalletMappingAnswer(resultErr) }()
@@ -229,7 +230,8 @@ type SnHotkeyNetworkDelegationHistoryArgs struct {
 	Generation uint64                          `json:"generation"`
 }
 
-// Signature-bearing originals are public evidence. Missing history stays
+// Signature-bearing originals, for the operator's monitor and admitted
+// validators (the handler admits only them). Missing history stays
 // unavailable rather than known-empty.
 func SnHotkeyNetworkDelegationHistory(args *SnHotkeyNetworkDelegationHistoryArgs, clientSession *session.ClientSession) (result *SnWalletMappingHistoryResult, resultErr error) {
 	defer func() { resultErr = snWalletMappingAnswer(resultErr) }()
