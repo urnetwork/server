@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,16 +39,28 @@ type earlyAccessSelection struct {
 	Path        string
 }
 
-// Match HasAnyAuthMethod. Legacy guests may have upgraded after sign-up,
-// and a refreshed token can lose its original guest flag.
-const earlyAccessEligibleNetworkSql = `
-    NOT EXISTS (SELECT 1 FROM lag_guest WHERE network_id=n.network_id)
-    AND (
-        EXISTS (SELECT 1 FROM network_user_auth_password WHERE user_id=n.admin_user_id) OR
-        EXISTS (SELECT 1 FROM network_user_auth_sso WHERE user_id=n.admin_user_id) OR
-        EXISTS (SELECT 1 FROM network_user_auth_wallet WHERE user_id=n.admin_user_id) OR
-        EXISTS (SELECT 1 FROM network_user_auth_seedphrase WHERE user_id=n.admin_user_id)
-    )`
+// Match HasAnyAuthMethod for the personal owner or any live team Owner.
+// A team's synthetic owner cannot sign in. Only MG6 builds have memberships.
+// Append the deadline parameter after the caller's own SQL arguments.
+func earlyAccessEligibleNetworkSql(now time.Time, args []any) (string, []any) {
+	owners := `SELECT n.admin_user_id AS owner_id`
+	if server.SidecarMg6Linked() {
+		args = append(args, now.UTC())
+		owners += fmt.Sprintf(`
+            WHERE NOT EXISTS (SELECT 1 FROM network_team WHERE network_id=n.network_id)
+            UNION ALL
+            SELECT m.user_id FROM network_member m JOIN network_team USING(network_id)
+            WHERE m.network_id=n.network_id AND m.role='owner' AND NOT m.pending
+                AND (m.reauth_deadline IS NULL OR $%d<m.reauth_deadline)`, len(args))
+	}
+	return `NOT EXISTS (SELECT 1 FROM lag_guest WHERE network_id=n.network_id)
+        AND EXISTS (SELECT 1 FROM (` + owners + `) owners
+            WHERE EXISTS (SELECT 1 FROM network_user_auth_password WHERE user_id=owners.owner_id)
+               OR EXISTS (SELECT 1 FROM network_user_auth_sso WHERE user_id=owners.owner_id)
+               OR EXISTS (SELECT 1 FROM network_user_auth_wallet WHERE user_id=owners.owner_id)
+               OR EXISTS (SELECT 1 FROM network_user_auth_seedphrase WHERE user_id=owners.owner_id)
+        )`, args
+}
 
 // The deterministic digest binds the proposed change and the config used.
 func earlyAccessDigest(values ...any) string {
@@ -140,18 +153,20 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 			}
 			query := `SELECT a.network_id,a.request_time FROM network_early_access a
                 JOIN network n USING (network_id)
-                WHERE a.program=$1 AND a.state='waitlisted' AND ` + earlyAccessEligibleNetworkSql
+                WHERE a.program=$1 AND a.state='waitlisted'`
 			args := []any{program, limit}
+			var order string
 			if path == EarlyAccessAdmitPathDailyFifo {
-				query += " ORDER BY a.request_time,a.network_id"
+				order = " ORDER BY a.request_time,a.network_id"
 			} else {
 				// ExperimentBucket's bytes (id, zero, date). Order by the full
 				// hash so bucket collisions cannot favor older network ids.
-				query += ` AND NOT (a.network_id=ANY($3::uuid[]))
-                    ORDER BY sha256(uuid_send(a.network_id) || decode('00','hex') || convert_to($4,'UTF8')),a.network_id`
+				query += ` AND NOT (a.network_id=ANY($3::uuid[]))`
+				order = ` ORDER BY sha256(uuid_send(a.network_id) || decode('00','hex') || convert_to($4,'UTF8')),a.network_id`
 				args = append(args, fifoIds, date)
 			}
-			query += " LIMIT $2"
+			eligibility, args := earlyAccessEligibleNetworkSql(now, args)
+			query += " AND " + eligibility + order + " LIMIT $2"
 			if !preview {
 				query += " FOR UPDATE OF a,n SKIP LOCKED"
 			}
