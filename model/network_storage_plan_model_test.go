@@ -278,3 +278,93 @@ func TestStoragePlanAFallFromProStillTakesItsGrace(t *testing.T) {
 		connect.AssertEqual(t, sampled, false)
 	})
 }
+
+// The Pro change window starts on the first pass, survives Pro renewal and a late warning, and protects the
+// hosted log from any stale deletion until all three warnings have had their lead.
+func TestStoragePlanProChangeUsesTheFirstPassForDeletion(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		start := server.NowUtc().Truncate(time.Millisecond)
+		networkId := testingSidecarLimitNetwork(t, ctx)
+		testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Hour), start.Add(30*testGraceDay))
+		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, testStoragePlanHostedByteCount), nil)
+		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[networkId], false)
+		testingGraceHostedLog(t, ctx, networkId)
+		connect.AssertEqual(t, testingGraceCandidates(ctx)[networkId], true)
+		result, err := RunDowngradeGracePass(ctx, start, nil, nil, deps.deps())
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.StartedCount, 1)
+		connect.AssertEqual(t, deps.reads, 0)
+		end := start.Add(90 * testGraceDay)
+		limits := NetworkQuotaLimits(ctx, networkId)
+		if limits.GraceEndTime == nil || !limits.GraceEndTime.Equal(end) || limits.GraceKind != NetworkDowngradeGraceKindChange {
+			t.Fatalf("Pro migration window missing from limits %+v", limits)
+		}
+		if grace := getQuotaOverLimitGraces(ctx)[networkId]; grace == nil || grace.MailRefusal == nil {
+			t.Fatal("Pro migration allowed hosted writes")
+		}
+		testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Minute), start.Add(120*testGraceDay))
+		connect.AssertEqual(t, testingGraceStep(ctx, start.Add(testGraceDay), networkId, deps).started, 0)
+		late := testingGraceStep(ctx, end.Add(-28*testGraceDay), networkId, deps)
+		connect.AssertEqual(t, late.warned, 1)
+		connect.AssertEqual(t, late.moved, 1)
+		end = end.Add(2 * testGraceDay)
+		for _, lead := range []int{7, 1} {
+			at := end.Add(-time.Duration(lead) * testGraceDay)
+			connect.AssertEqual(t, testingGraceStep(ctx, at, networkId, deps).warned, 1)
+			connect.AssertEqual(t, testingGraceStep(ctx, at, networkId, deps).warned, 0)
+		}
+		connect.AssertEqual(t, testingGraceStep(ctx, end, networkId, deps).queued, 1)
+		due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, start.Add(time.Hour), end, nil)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, due == nil, true)
+		due, err = CheckDowngradeGraceDeleteDue(ctx, networkId, start, end, nil)
+		if err != nil || due == nil || due.DeletionId != DowngradeGraceDeletionId(networkId, start) {
+			t.Fatalf("wrong Pro deletion key at the moved end %+v, %v", due, err)
+		}
+		listed, _, err := ListDowngradeGraceDeleteDue(ctx, end, nil, 10, nil)
+		if err != nil || len(listed) != 1 || listed[0].DeletionId != due.DeletionId {
+			t.Fatalf("Pro deletion missing from the worker's due page: %+v, %v", listed, err)
+		}
+		finished, err := FinishDowngradeGraceDelete(ctx, networkId, start, due.HeadVersion(), end, nil)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, finished, true)
+		ended, err := DowngradeGraceDeleteEnded(ctx, networkId, start)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, ended, true)
+	})
+}
+
+// Finishing the move or taking a compute plan clears the migration grace, and a queued deletion can no longer run.
+func TestStoragePlanProChangeEndsOnMoveOrComputePlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		start := server.NowUtc().Truncate(time.Millisecond)
+		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}
+		for _, takesPlan := range []bool{false, true} {
+			networkId := testingSidecarLimitNetwork(t, ctx)
+			testingAddProSubscriptionBalance(ctx, networkId, start.Add(-time.Hour), start.Add(30*testGraceDay))
+			testingGraceHostedLog(t, ctx, networkId)
+			connect.AssertEqual(t, testingGraceStep(ctx, start, networkId, deps).started, 0)
+			connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, testStoragePlanHostedByteCount), nil)
+			connect.AssertEqual(t, testingGraceStep(ctx, start, networkId, deps).started, 1)
+			end := start.Add(90 * testGraceDay)
+			for _, lead := range []int{30, 7, 1} {
+				connect.AssertEqual(t, testingGraceStep(ctx, end.Add(-time.Duration(lead)*testGraceDay), networkId, deps).warned, 1)
+			}
+			if takesPlan {
+				testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+			} else {
+				connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 0), nil)
+			}
+			due, err := CheckDowngradeGraceDeleteDue(ctx, networkId, start, end, nil)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, due == nil, true)
+			connect.AssertEqual(t, testingGraceStep(ctx, end, networkId, deps).cleared, 1)
+			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+		}
+	})
+}

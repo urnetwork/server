@@ -371,3 +371,25 @@ func TestEmailTemplatesDeepLinks(t *testing.T) {
 		t.Errorf("balance code deep link missing: want %s", codeLink)
 	}
 }
+
+// The change in Pro storage must never tell a paying customer that their subscription ended.
+func TestStorageGraceWarningProChange(t *testing.T) {
+	warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+		Kind: model.NetworkDowngradeGraceKindChange, LeadDays: 7, HostedByteCount: 128,
+		DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
+	}}
+	_, html, text, err := RenderEmailTemplate(warning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{html, text} {
+		for _, phrase := range []string{"migration wizard", "compute plan", "February 3, 2027"} {
+			if !strings.Contains(body, phrase) {
+				t.Errorf("missing %q in the migration warning", phrase)
+			}
+		}
+		if strings.Contains(body, "plan ended") || strings.Contains(body, "canceled") {
+			t.Error("the change warning reported a subscription ending")
+		}
+	}
+}

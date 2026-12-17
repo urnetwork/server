@@ -706,7 +706,8 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 	graces := map[server.Id]*sidecar.QuotaGrace{}
 	for _, row := range rows {
 		tier := NetworkTierOf(ctx, row.networkId)
-		if tier != NetworkTierFree || networkStorageOnCreditsOf(tier, networkStorageHostingOf(ctx, row.networkId)) {
+		change := tier == NetworkTierPro && row.kind != nil && *row.kind == NetworkDowngradeGraceKindChange
+		if (!change && tier != NetworkTierFree) || networkStorageOnCreditsOf(tier, networkStorageHostingOf(ctx, row.networkId)) {
 			continue
 		}
 		grace := &NetworkDowngradeGrace{NetworkId: row.networkId, EndTime: row.endTime.UTC(), StoredByteCount: row.storedByteCount}

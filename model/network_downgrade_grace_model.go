@@ -11,14 +11,15 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A fall to Community's grace at api (DESIGN.md §20.7's downgrade row and grace; D-QUOTA-13, D-QUOTA-14, D-QUOTA-17,
+// A fall to Community or a change of Pro storage at api (DESIGN.md §20.7's downgrade row and grace; D-QUOTA-13, D-QUOTA-14, D-QUOTA-17,
 // D-QUOTA-19; owner decision 816; storage-tiers-server). network_quota_state's grace_kind and grace_end_time hold it:
 //
 //	grace_end_time  set once, when the grace pass first takes a network on Community that keeps a hosted log: a
 //	                lapse's end, NetworkDowngradeTime + LapseGrace, provisionally (QD-1549's 60 s detector)
 //	                (StartNetworkDowngradeGraceInTx, only while it is NULL); moved by a compare-and-set on the old end
 //	                when the kind turns out chosen or a first warning went late (MoveNetworkDowngradeGraceEndInTx)
-//	grace_kind      lapse or chosen, set once, within a day, from the market's reason
+//	grace_change_time  the first pass for Pro at the plan change (QD-1933), independent of later warning delays
+//	grace_kind      change for Pro, otherwise lapse or chosen, set once, within a day, from the market's reason
 //	                (SetNetworkDowngradeGraceKindInTx, only while it is NULL); NULL reads as a lapse
 //	cleared         both NULL once paying or upgrading lifts the network, or the deletion ran
 //	                (ClearNetworkDowngradeGraceInTx): a payment's own transaction clears them
@@ -75,12 +76,13 @@ func Testing_SetNetworkDowngradeGraceSettings(settings *NetworkDowngradeGraceSet
 }
 
 // A grace kind the columns do not hold.
-var ErrNetworkDowngradeGraceKind = errors.New("network downgrade grace: the kind is neither lapse nor chosen")
+var ErrNetworkDowngradeGraceKind = errors.New("network downgrade grace: unknown grace kind")
 
 // §20.7's kinds, grace_kind's values.
 const (
 	NetworkDowngradeGraceKindLapse  = sidecar.QuotaGraceKindLapse
 	NetworkDowngradeGraceKindChosen = sidecar.QuotaGraceKindChosen
+	NetworkDowngradeGraceKindChange = "change"
 )
 
 // One network's grace.
@@ -104,8 +106,8 @@ type NetworkDowngradeGrace struct {
 
 // The kind as read: a kind not known yet is a lapse (QD-1549).
 func (self *NetworkDowngradeGrace) EffectiveKind() string {
-	if self.Kind == NetworkDowngradeGraceKindChosen {
-		return NetworkDowngradeGraceKindChosen
+	if self.Kind == NetworkDowngradeGraceKindChosen || self.Kind == NetworkDowngradeGraceKindChange {
+		return self.Kind
 	}
 	return NetworkDowngradeGraceKindLapse
 }
@@ -136,12 +138,12 @@ func GetNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *
 // The row's grace and hosted count, the grace nil outside one.
 func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *NetworkDowngradeGrace, storedByteCount int64) {
 	var kind *string
-	var endTime *time.Time
+	var endTime, changeTime *time.Time
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT stored_byte_count, grace_kind, grace_end_time
+				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time
 				FROM network_quota_state
 				WHERE network_id = $1
 			`,
@@ -149,7 +151,7 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&storedByteCount, &kind, &endTime))
+				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime))
 			}
 		})
 	})
@@ -164,7 +166,9 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 	if kind != nil {
 		grace.Kind = *kind
 	}
-	if downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId); ok {
+	if grace.Kind == NetworkDowngradeGraceKindChange && changeTime != nil {
+		grace.DowngradeTime, grace.FromTier = changeTime.UTC(), NetworkTierPro
+	} else if downgradeTime, fromTier, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		grace.DowngradeTime = downgradeTime
 		grace.FromTier = fromTier
 		grace.PaidStorageLimitByteCount = networkGracePaidStorageLimitByteCount(ctx, networkId, fromTier)
@@ -304,7 +308,7 @@ func StartNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 			INSERT INTO network_quota_state (network_id, grace_end_time)
 			VALUES ($1, $2)
 			ON CONFLICT (network_id) DO UPDATE
-			SET grace_end_time = EXCLUDED.grace_end_time
+			SET grace_end_time = EXCLUDED.grace_end_time, grace_change_time = NULL
 			WHERE network_quota_state.grace_end_time IS NULL
 		`,
 		networkId,
@@ -357,7 +361,7 @@ func ClearNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 		ctx,
 		`
 			UPDATE network_quota_state
-			SET grace_kind = NULL, grace_end_time = NULL
+			SET grace_kind = NULL, grace_end_time = NULL, grace_change_time = NULL
 			WHERE network_id = $1 AND (grace_kind IS NOT NULL OR grace_end_time IS NOT NULL)
 		`,
 		networkId,
@@ -368,7 +372,7 @@ func ClearNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 
 // The over-limit list's entry for a network in its grace with storedByteCount (§20.7): a refusal for anything adding
 // payload, {storage, 0, count, upgrade}; a mail deposit's refusal nil for a lapse under its paid limit, the paid
-// limit's refusal past it, and the same refusal for a chosen downgrade.
+// limit's refusal past it, and the same refusal for a chosen downgrade or Pro migration.
 func networkDowngradeGraceOverLimit(grace *NetworkDowngradeGrace, storedByteCount int64) *sidecar.QuotaGrace {
 	refusal := &sidecar.QuotaRefusal{
 		LimitKey: quotaStorageLimitKey,
@@ -381,7 +385,7 @@ func networkDowngradeGraceOverLimit(grace *NetworkDowngradeGrace, storedByteCoun
 		EndTime: grace.EndTime,
 		Refusal: refusal,
 	}
-	if grace.EffectiveKind() == NetworkDowngradeGraceKindChosen {
+	if grace.EffectiveKind() != NetworkDowngradeGraceKindLapse {
 		mailRefusal := *refusal
 		entry.MailRefusal = &mailRefusal
 		return entry

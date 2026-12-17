@@ -34,9 +34,8 @@ import (
 // reads the same rule in SQL (networkStorageOnCreditsSql). A binary that does not link the compute ledger keeps the
 // rules before entry 23 (networkPlanStorageLimitByteCount): Pro and Team hosted, Community local.
 //
-// Not built here: the grace a Pro network's hosted content takes at the change, which §48.11 sends through §20.7's
-// grace as a Community downgrade's (question tier-storage-plan-rules-pro-hosted-at-the-change). Until it is, such content
-// is read-only under Pro's 0 while limits are enforced, offered the wizard, and kept.
+// QD-1933 gives a local Pro network's existing hosted content a lapse's grace to move it through the wizard.
+// Its first pass names the grace instead of a fall in the balances (network_downgrade_grace_pass.go).
 
 // One network's facts for where its storage lives, read at the source of truth.
 type networkStorageHosting struct {

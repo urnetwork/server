@@ -118,6 +118,7 @@ tables:
   network_quota_state:
     group: MG2
     columns:
+      grace_change_time: api-13
       grace_end_time: api-13
       grace_kind: api-13
       grace_warned_lead_days: api-13

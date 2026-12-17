@@ -293,14 +293,18 @@ func TestDowngradeGracePaymentClears(t *testing.T) {
 		connect.AssertEqual(t, row.kind, "")
 		connect.AssertEqual(t, row.endTime == nil, true)
 		connect.AssertEqual(t, testingGraceWarnedLead(t, ctx, networkId), 0)
-		step := testingGraceStep(ctx, end.Add(-29*testGraceDay), networkId, deps)
-		connect.AssertEqual(t, step, downgradeGraceStepResult{})
-		connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+		// A new Pro window from the next pass replaces the cleared Community grace (QD-1933).
+		at := end.Add(-29 * testGraceDay)
+		step := testingGraceStep(ctx, at, networkId, deps)
+		connect.AssertEqual(t, step.started, 1)
+		row = testingGraceRow(t, ctx, networkId)
+		connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindChange)
+		connect.AssertEqual(t, row.endTime.Equal(at.Add(90*testGraceDay)), true)
 	})
 }
 
-// The pass reads the balances, never the tier cache: a paying network the cache calls Community is neither taken nor
-// started, and a fallen network the cache still calls Pro is.
+// The pass reads the balances, never the tier cache: local Pro gets the plan change window and a fallen
+// network gets a market grace even when the cached tiers are reversed.
 func TestDowngradeGraceTierCacheMisreadIgnored(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -329,12 +333,12 @@ func TestDowngradeGraceTierCacheMisreadIgnored(t *testing.T) {
 			}
 			after = &page[len(page)-1]
 		}
-		connect.AssertEqual(t, candidates[paying], false)
+		connect.AssertEqual(t, candidates[paying], true)
 		connect.AssertEqual(t, candidates[fallen], true)
 
 		deps := &testingGraceDeps{reason: DowngradeGraceEndReasonUnknown, mode: server.SidecarDowngradeGraceObserve}
 		testingGraceStep(ctx, server.NowUtc(), paying, deps)
-		connect.AssertEqual(t, testingGraceRow(t, ctx, paying).endTime == nil, true)
+		connect.AssertEqual(t, testingGraceRow(t, ctx, paying).kind, NetworkDowngradeGraceKindChange)
 		step := testingGraceStep(ctx, server.NowUtc(), fallen, deps)
 		connect.AssertEqual(t, step.started, 1)
 	})

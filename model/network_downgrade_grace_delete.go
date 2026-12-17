@@ -5,8 +5,8 @@ package model
 // quota.downgrade_grace_delete (sidecarrestore/network_evs_delete.go) shreds a network's hosted repos one network at a
 // time per metadata cluster, then removes its hosted log. What it reads and writes here:
 //
-//	due      a network whose grace the pass would delete: still on Community after a fall at the same
-//	         NetworkDowngradeTime, its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
+//	due      still on Community after the same fall, or on local Pro with the same first migration pass (QD-1933),
+//	         its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
 //	         and its shortest warning lead sent and given its whole lead (the pass's own rule before
 //	         deps.QueueDelete). Read again before each repo move, with the head row, so a payment mid-run keeps every
 //	         repo not yet moved (CheckDowngradeGraceDeleteDue)
@@ -21,7 +21,7 @@ package model
 //	         hosted count set to zero, since from then storage counts nothing for the network
 //	         (FinishDowngradeGraceDelete)
 //	ended    what the deletion's last step asks before it deletes the hosted log's objects: the network is still
-//	         on Community after the same fall and its head row is gone, read at the source of truth
+//	         on Community after the same fall or Pro with the same change start, and its head row is gone
 //	         (DowngradeGraceDeleteEnded)
 //	queue    the pass's QueueDelete, which queues the job through what taskworker set
 //	         (QueueDowngradeGraceDelete, SetDowngradeGraceDeleteQueue)
@@ -68,7 +68,8 @@ type DowngradeGraceDue struct {
 	DowngradeTime time.Time
 	DeletionId    sidecar.Id
 	// the head row at the read, nil with none
-	Head *NetworkAclHead
+	Head       *NetworkAclHead
+	changeTime *time.Time
 }
 
 // The head's version at the read, 0 with no head.
@@ -101,15 +102,21 @@ func downgradeGraceRowDue(row downgradeGraceRow, now time.Time, settings *Downgr
 // balances in tx, never the tier cache. With lockHead the head row is locked until tx ends, after the grace's row,
 // which this read always locks, so no hand-back raises the head between this read and what tx then does with it.
 func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, networkId server.Id, downgradeTime time.Time, now time.Time, settings *DowngradeGraceSettings, lockHead bool) (*DowngradeGraceDue, error) {
-	if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
-		return nil, nil
-	}
+	_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
 	if networkStorageOnCreditsInTx(ctx, tx, networkId) {
 		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
 		return nil, nil
 	}
 	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
 	if !downgradeGraceRowDue(row, now, settings) {
+		return nil, nil
+	}
+	if row.kind == NetworkDowngradeGraceKindChange {
+		if tier.tier != NetworkTierPro || row.changeTime == nil || row.changeTime.UnixMilli() != downgradeTime.UnixMilli() ||
+			!networkStoragePlanRulesLinked() || row.storedByteCount <= 0 {
+			return nil, nil
+		}
+	} else if tier.tier != NetworkTierFree {
 		return nil, nil
 	}
 	readHead := getNetworkAclHeadInTx
@@ -120,18 +127,37 @@ func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, netwo
 	if err != nil {
 		return nil, err
 	}
+	if row.kind == NetworkDowngradeGraceKindChange && head == nil {
+		return nil, nil
+	}
 	return &DowngradeGraceDue{
 		NetworkId:     networkId,
 		EndTime:       *row.endTime,
 		DowngradeTime: downgradeTime,
 		DeletionId:    DowngradeGraceDeletionId(networkId, downgradeTime),
 		Head:          head,
+		changeTime:    row.changeTime,
 	}, nil
 }
 
 // The network's fall as the source of truth reads it, false with none or another than downgradeTime when that is set.
 func downgradeGraceFall(ctx context.Context, networkId server.Id, downgradeTime time.Time) (time.Time, bool) {
 	fallTime, _, fell := NetworkDowngradeTime(ctx, networkId)
+	if !fell && networkStoragePlanRulesLinked() {
+		// Pro has no market fall. The persisted start survives a late warning and the deletion's objects stage.
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `
+				SELECT grace_change_time FROM network_quota_state
+				WHERE network_id = $1 AND grace_change_time IS NOT NULL
+			`, networkId)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					server.Raise(result.Scan(&fallTime))
+					fell = true
+				}
+			})
+		})
+	}
 	if !fell {
 		return time.Time{}, false
 	}
@@ -306,6 +332,7 @@ func FinishDowngradeGraceDelete(ctx context.Context, networkId server.Id, downgr
 			}
 			copyHeldAclHeadBeforeRemovalInTx(ctx, tx, networkId, now)
 			removeNetworkAclHeadInTx(ctx, tx, networkId)
+			// Leave the change start with the removed head so the objects stage checks the same deletion.
 			clearDowngradeGraceInTx(ctx, tx, networkId)
 			// §20.7's delete row: from then storage counts nothing for the network. Its repos are shredded, or held
 			// with their keys gone, and the nightly count writes what the clusters hold from then on.
@@ -313,10 +340,10 @@ func FinishDowngradeGraceDelete(ctx context.Context, networkId server.Id, downgr
 				ctx,
 				`
 					UPDATE network_quota_state
-					SET stored_byte_count = 0, storage_over = false
+					SET stored_byte_count = 0, storage_over = false, grace_change_time = $2
 					WHERE network_id = $1
 				`,
-				networkId,
+				networkId, due.changeTime,
 			))
 			committed = true
 		})
@@ -328,22 +355,26 @@ func FinishDowngradeGraceDelete(ctx context.Context, networkId server.Id, downgr
 }
 
 // Whether networkId's hosted log is removed after its fall at downgradeTime and nothing changed since, each read at the
-// source of truth: it is still on Community after that same fall, and it has no head row. The deletion's last step
-// deletes the hosted log's objects only while this holds, so a network that paid again, took its log back or fell
-// again keeps what its stores hold. The grace's columns are not asked: FinishDowngradeGraceDelete removes the head row
-// and clears them in one transaction, and a pass that starts another grace for the same fall changes nothing of what
-// the removed log left.
+// source of truth. A Community network must still have the same fall. Pro must still have the same change start.
+// The objects stage requires the head to remain absent and the network to keep its local, uncharged store.
 func DowngradeGraceDeleteEnded(ctx context.Context, networkId server.Id, downgradeTime time.Time) (ended bool, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return false, ErrNetworkQuotaStateUnavailable
 	}
 	if r := server.HandleError(func() {
-		if _, fell := downgradeGraceFall(ctx, networkId, downgradeTime); !fell {
+		start, fell := downgradeGraceFall(ctx, networkId, downgradeTime)
+		if !fell {
 			return
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			ended = false
-			if _, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId); tierEntitlement.tier != NetworkTierFree {
+			_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
+			row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
+			if row.changeTime != nil {
+				if tier.tier != NetworkTierPro || !networkStoragePlanRulesLinked() || row.endTime != nil || row.changeTime.UnixMilli() != start.UnixMilli() {
+					return
+				}
+			} else if tier.tier != NetworkTierFree {
 				return
 			}
 			if networkStorageOnCreditsInTx(ctx, tx, networkId) {

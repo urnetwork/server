@@ -218,9 +218,15 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 			connect.AssertEqual(t, head.Version, uint64(testGraceHeadVersion))
 			connect.AssertEqual(t, NetworkDowngradeGraceOf(ctx, networkId) == nil, true)
 			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId) != NetworkTierFree, true)
-			// the pass's next step finds nothing left to clear, and starts nothing
-			connect.AssertEqual(t, testingGraceStep(ctx, server.NowUtc(), networkId, deps), downgradeGraceStepResult{})
-			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			// Local Pro still holds hosted bytes. Only its new migration window can start now.
+			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			if payment.team {
+				connect.AssertEqual(t, step, downgradeGraceStepResult{})
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			} else {
+				connect.AssertEqual(t, step.started, 1)
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+			}
 			restore()
 		}
 	})
@@ -282,8 +288,14 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 			connect.AssertEqual(t, finished, false)
 
 			step = testingGraceStep(ctx, server.NowUtc(), networkId, deps)
-			connect.AssertEqual(t, step, downgradeGraceStepResult{})
-			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			if payment.team {
+				connect.AssertEqual(t, step, downgradeGraceStepResult{})
+				connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			} else {
+				connect.AssertEqual(t, step.started, 1)
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+				connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
+			}
 			restore()
 		}
 	})

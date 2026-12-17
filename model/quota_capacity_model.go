@@ -71,7 +71,7 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // network stores, unless a row sets it: none where the hosted store is current, a compute plan's or a
 // Team's, the balance bounding it, and 0, no hosted quota, on Community and Pro, whose stores are local
 // islands, so a device reads hosted from a nonzero `storage` on Pro (QuotaLimits.Tier says pro for a
-// compute plan too). A grace shows only on Community, and never for hosted bytes on credits (Q-TIER-36).
+// compute plan too). A grace shows on Community or during Pro's migration (QD-1933), never on credits.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 	quotaLimits := &sidecar.QuotaLimits{
@@ -82,15 +82,16 @@ func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.Quota
 	if !server.SidecarMg2Linked() {
 		return quotaLimits
 	}
-	// the hosted count, §11.12's wizard's room (QD-1581), where the network stores, and a Community network's grace,
+	// the hosted count, §11.12's wizard's room (QD-1581), where the network stores, and its grace,
 	// from the snapshot with no Postgres read on a warm path (R-QUOTA-5)
 	quotaLimits.StoredByteCount = networkHostedStoredByteCountOf(ctx, networkId)
 	hosting := networkStorageHostingOf(ctx, networkId)
 	if storage, ok := networkQuotaLimitsStorage(tier, hosting); ok && !networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey) {
 		quotaLimits.Limits[quotaStorageLimitKey] = storage
 	}
-	if tier == NetworkTierFree && !networkStorageOnCreditsOf(tier, hosting) {
-		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil {
+	if !networkStorageOnCreditsOf(tier, hosting) {
+		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||
+			(tier == NetworkTierPro && grace.Kind == NetworkDowngradeGraceKindChange)) {
 			quotaLimits.GraceKind = grace.EffectiveKind()
 			endTime := grace.EndTime
 			quotaLimits.GraceEndTime = &endTime
