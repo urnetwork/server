@@ -130,6 +130,16 @@ func TestTransferEscrowIndexesAllUsed(t *testing.T) {
 		`, dayStartMs, escrowIndexTestBalances, escrowIndexTestUnsettledEvery, escrowIndexTestBalances*escrowIndexTestEscrowsPerBalance))
 		server.RaisePgResult(conn.Exec(ctx, `ANALYZE public.`+leaf))
 
+		// a migrated database has no full index (the index diet's record of
+		// the operator's drop, server.IndexDietEscrowBalanceIndexDrop); build
+		// it as Main had it, then drop it the way the operator did on Main
+		var exists bool
+		server.Raise(conn.QueryRow(ctx, `SELECT to_regclass('public.'||$1) IS NOT NULL`, server.TransferEscrowBalanceContractIndex).Scan(&exists))
+		if exists {
+			t.Fatalf("%s exists after every migration", server.TransferEscrowBalanceContractIndex)
+		}
+		server.RaisePgResult(conn.Exec(ctx, `CREATE INDEX `+server.TransferEscrowBalanceContractIndex+` ON transfer_escrow (balance_id, contract_id)`))
+
 		dropSettings := server.DefaultContractParentIndexDropSettings()
 		dropSettings.RetryInterval = 0
 		dropSettings.LockWait = 2 * time.Second

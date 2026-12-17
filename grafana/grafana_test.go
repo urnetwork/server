@@ -118,114 +118,17 @@ func TestEgressDashboardUsesProviderQualityName(t *testing.T) {
 	}
 }
 
-func TestEgressProbeDashboardUsesPopulationAwareOutcomeClasses(t *testing.T) {
+// The egress probes dashboard names monitor signal §2.23 as the authoritative
+// direct-database alert for the fleet. Its fleet snapshot panels, which
+// selected one fresh taskworker snapshot, were retired on 2026-12-17 with the
+// gauges they read (TestNoDashboardReadsTheRetiredEgressProbeFleetGauges).
+// Health-check latency comes from the summaries and the fresh interval
+// maximum, never from the cardinality-multiplying buckets.
+func TestEgressProbeDashboardReadsHealthCheckSummariesAndNamesTheFleetAuthority(t *testing.T) {
 	dashboard := readTestDashboard(t, "egress-probes.json")
-	failures := dashboardPanelById(dashboard, 8)
-	if failures == nil || len(failures.Targets) != 1 {
-		t.Fatal("egress current-failure panel is missing")
-	}
-	if failures.Title != "current proved failures" {
-		t.Fatalf("egress failure panel title = %q", failures.Title)
-	}
-	expression := failures.Targets[0].Expr
-	// exactly the failure vocabulary of the fleet outcome tally, as monitor
-	// signal §2.23 counts it: the classes the prober reports, the run guard's,
-	// the redacted unknown bucket, and the consensus classes, which read zero
-	// once the attempts that carry them age out
-	failureClasses := []string{
-		"tunnel_failed", "contract_failed", "health_not_run", "run_not_measured",
-		"no_exit_ip", "submit_failed", "run_batch_guard", "no_consensus",
-		"locate_failed", "not_confident", "unknown_failure",
-	}
-	resultMatch := regexp.MustCompile(`result=~"([^"]*)"`).FindStringSubmatch(expression)
-	if resultMatch == nil {
-		t.Fatalf("egress failure expression does not select its classes by result: %s", expression)
-	}
-	selectedClasses := strings.Split(resultMatch[1], "|")
-	slices.Sort(selectedClasses)
-	slices.Sort(failureClasses)
-	if !slices.Equal(selectedClasses, failureClasses) {
-		t.Errorf("egress failure expression selects %v, want exactly %v: %s", selectedClasses, failureClasses, expression)
-	}
-	for _, neutral := range []string{"unobserved", "inconsistent", `result!="ok"`} {
-		if strings.Contains(expression, neutral) {
-			t.Errorf("egress failure expression counts neutral state %q: %s", neutral, expression)
-		}
-	}
-	if strings.Contains(expression, "vector(0)") {
-		t.Errorf("egress failure stat hides an absent exporter as zero: %s", expression)
-	}
-	if !strings.Contains(expression, "fleet_snapshot_timestamp_seconds") ||
-		!strings.Contains(expression, "topk(1,") {
-		t.Errorf("egress failure stat does not select one fresh fleet snapshot: %s", expression)
-	}
-
-	dominant := dashboardPanelById(dashboard, 10)
-	share := dashboardPanelById(dashboard, 11)
-	fleet := dashboardPanelById(dashboard, 14)
-	if dominant == nil || !strings.Contains(dominant.Description, "complete") ||
-		!strings.Contains(dominant.Description, "eligible") ||
-		share == nil || !strings.Contains(share.Description, "eligible population") ||
-		fleet == nil || fleet.Title != "eligible fleet by probe outcome" ||
-		!strings.Contains(fleet.Description, "unobserved") {
-		t.Fatal("egress dashboard does not explain the reconstructed eligible-population semantics")
-	}
-	if len(fleet.Targets) != 1 || !strings.Contains(fleet.Targets[0].Expr, "sum by (result)") {
-		t.Fatal("egress fleet panel must preserve each outcome in the selected snapshot")
-	}
-	success := dashboardPanelById(dashboard, 9)
-	if success == nil || len(success.Targets) != 1 ||
-		!strings.HasPrefix(success.Targets[0].Expr, "sum(") ||
-		strings.Contains(success.Targets[0].Expr, "vector(0)") {
-		t.Fatal("egress success panel must preserve exporter absence in its selected fleet snapshot")
-	}
-	// the fleet state row, the prober-fault shares included: every panel reads
-	// the one taskworker with a fresh snapshot
-	for _, id := range []int{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 71, 72} {
-		panel := dashboardPanelById(dashboard, id)
-		if panel == nil || len(panel.Targets) != 1 {
-			t.Fatalf("fleet snapshot panel %d is missing", id)
-		}
-		expression := panel.Targets[0].Expr
-		for _, contract := range []string{
-			"fleet_snapshot_timestamp_seconds",
-			"topk(1,",
-			"and on(env,service,block,host,instance)",
-			`service="taskworker"`,
-			"time() - 900",
-			"time() + 30",
-		} {
-			if !strings.Contains(expression, contract) {
-				t.Errorf("fleet snapshot panel %d omits %q: %s", id, contract, expression)
-			}
-		}
-		if strings.Contains(expression, "vector(0)") {
-			t.Errorf("fleet snapshot panel %d hides stale or absent telemetry as zero: %s", id, expression)
-		}
-	}
-	// the shares the batch guards and monitor signal §2.19b judge the prober by
-	// (connect/GEOMAP.md §11.3), as the one fresh snapshot holds them
-	const freshSnapshot = ` and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"} <= time() + 30))`
-	for _, c := range []struct {
-		id     int
-		title  string
-		expr   string
-		legend string
-	}{
-		{id: 71, title: "fleet dark share", expr: `max(urnetwork_egress_probe_fleet_dark_share{env="$env"}` + freshSnapshot + `)`, legend: ""},
-		{id: 72, title: "fleet failure share by class", expr: `max by (class) (urnetwork_egress_probe_fleet_failure_share{env="$env"}` + freshSnapshot + `)`, legend: "{{class}}"},
-	} {
-		panel := dashboardPanelById(dashboard, c.id)
-		if panel.Title != c.title || panel.Type != "stat" || panel.FieldConfig.Defaults.Unit != "percentunit" {
-			t.Errorf("fleet share panel %d is %s %q in %q, want the percentunit stat %q", c.id, panel.Type, panel.Title, panel.FieldConfig.Defaults.Unit, c.title)
-		}
-		if target := panel.Targets[0]; target.Expr != c.expr || target.LegendFormat != c.legend || !target.Instant {
-			t.Errorf("fleet share panel %d reads %+v, want the instant %s as %q", c.id, target, c.expr, c.legend)
-		}
-	}
-	if !strings.Contains(dashboard.Description, "go no-data after 15 minutes") ||
-		!strings.Contains(dashboard.Description, "§2.23") {
-		t.Fatal("egress dashboard does not disclose snapshot freshness and direct-database authority")
+	if !strings.Contains(dashboard.Description, "§2.23") ||
+		!strings.Contains(dashboard.Description, "URL quota row is the live fleet census") {
+		t.Fatal("egress dashboard does not name the live fleet census and the direct-database authority")
 	}
 
 	documentBytes, err := dashboardsFs.ReadFile("dashboards/egress-probes.json")
@@ -1566,8 +1469,10 @@ func TestInfrastructureDashboardsCoverServiceAndHostSignals(t *testing.T) {
 			},
 		},
 		{
-			name:        "subtensor.json",
-			diskMatcher: `mountpoint="/"`,
+			name: "subtensor.json",
+			// the data pool that holds the archive's database; the root
+			// filesystem holds no chain data
+			diskMatcher: `mountpoint="/mnt/sn"`,
 			serviceMetrics: []string{
 				"substrate_block_height",
 				"substrate_sub_libp2p_peers_count",

@@ -113,7 +113,11 @@ func goFunctionReferences(t *testing.T, directory string, name string) int {
 // timestamp stays 0, so the panel's freshness join read no data on Main for
 // months. While the refresh stays unreferenced, the dashboard must not read
 // those gauges; the panel reads the URL probe census instead, from the
-// taskworker whose census is newest while it is under 15 minutes old.
+// taskworker whose census is newest while it is under 3 minutes old. A
+// taskworker stops publishing its census 3 minutes after computing it (shard
+// 0, which refreshes it, moves between taskworkers), and its last pushed
+// census still answers queries for the lookback window, so an older census
+// must read nothing.
 func TestTaskworkerFleetPanelReadsTheUrlProbeCensus(t *testing.T) {
 	dashboard := readTestDashboard(t, "taskworker.json")
 	if goFunctionReferences(t, filepath.Join("..", "taskworker", "work"), "refreshEgressProbeFleetMetrics") == 0 {
@@ -181,7 +185,9 @@ func TestTaskworkerFleetPanelReadsTheUrlProbeCensus(t *testing.T) {
 		states: map[string]float64{"eligible": 555, "quota_complete": 555, "overdue": 555, "security_pending": 555}}
 	idle := census{service: "taskworker", instance: "idle"}
 	stale := newest
-	stale.observed = 2000
+	stale.observed = 2810
+	recent := newest
+	recent.observed = 2830
 
 	labeled := func(state string, v float64) map[string]any {
 		return map[string]any{"labels": fmt.Sprintf(`{state=%q}`, state), "value": v}
@@ -193,7 +199,9 @@ func TestTaskworkerFleetPanelReadsTheUrlProbeCensus(t *testing.T) {
 	}{
 		{name: "the newest fresh census wins over an older one's higher counts and other services", censuses: []census{newest, older, api, idle},
 			samples: []map[string]any{labeled("eligible", 100), labeled("overdue", 5), labeled("quota_complete", 90), labeled("security_pending", 2)}},
-		{name: "a census 15 minutes old or more reads nothing", censuses: []census{stale, idle}, samples: []map[string]any{}},
+		{name: "a census under 3 minutes old reads", censuses: []census{recent, older, idle},
+			samples: []map[string]any{labeled("eligible", 100), labeled("overdue", 5), labeled("quota_complete", 90), labeled("security_pending", 2)}},
+		{name: "a census over 3 minutes old reads nothing", censuses: []census{stale, idle}, samples: []map[string]any{}},
 		{name: "processes that only push the retired egress fleet snapshot read nothing", censuses: []census{idle}, samples: []map[string]any{}},
 	}
 	tests := []map[string]any{}

@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -246,6 +249,18 @@ func verifyMigrationIndexShape(ctx context.Context, table string, index string, 
 	return nil
 }
 
+// The version the index diet's drop of transfer_escrow_balance_contract
+// reaches (IndexDietMigrationVersion), read through migrationCatalogMigrations:
+// the migration list holds the catalog installer, which verifies the index.
+func escrowBalanceIndexDropVersion() int {
+	for index, listed := range migrationCatalogMigrations {
+		if listed == any(escrowBalanceIndexDropMigration) {
+			return index + 1
+		}
+	}
+	panic(fmt.Errorf("the %s drop is not in the migration list", TransferEscrowBalanceContractIndex))
+}
+
 func verifyAppendedMigrationArtifacts(ctx context.Context) error {
 	cursorType, cursorNotNull, cursorDefault, err := loadMigrationColumnShape(
 		ctx,
@@ -304,6 +319,15 @@ func verifyAppendedMigrationArtifacts(ctx context.Context) error {
 		},
 	}
 	for _, check := range checks {
+		// the index diet's drop of the v594 index: a database past it has
+		// none (the catalog install, at its own position, always precedes it)
+		if check.index == TransferEscrowBalanceContractIndex &&
+			escrowBalanceIndexDropVersion() <= DbVersion(ctx) {
+			if _, err := loadMigrationIndexShape(ctx, check.table, check.index); !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("migration index %s on %s exists after its index diet drop (%v)", check.index, check.table, err)
+			}
+			continue
+		}
 		if err := verifyMigrationIndexShape(
 			ctx,
 			check.table,

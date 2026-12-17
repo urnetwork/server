@@ -72,6 +72,7 @@ func urlProbeMatureDeficitMetricFamilies(t *testing.T, collector *providerUrlPro
 
 func TestUrlProbeMatureDeficitMetricsClosedVocabularyAndUnits(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(123, 0) } // scraped while its synthetic census is current
 	collector.snapshot.Store(&providerUrlProbeFleetSnapshot{
 		fleet:      model.ProviderUrlProbeFleet{MatureDeficitDiagnostics: urlProbeMatureDeficitMetricFixture()},
 		observedAt: time.Unix(123, 0),
@@ -132,6 +133,7 @@ func TestUrlProbeMatureDeficitMetricsClosedVocabularyAndUnits(t *testing.T) {
 
 func TestUrlProbeMatureDeficitMetricsEmptyIsDistinctFromUnobserved(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(2, 0) } // scraped while its synthetic census is current
 	if families := urlProbeMatureDeficitMetricFamilies(t, collector); len(families) != 0 {
 		t.Fatal("uninitialized collector manufactured diagnostic evidence")
 	}
@@ -169,6 +171,7 @@ func TestUrlProbeMatureDeficitMetricsEmptyIsDistinctFromUnobserved(t *testing.T)
 
 func TestUrlProbeMatureDeficitMetricsRetainPolicyAndFutureClocks(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(10, 0) } // scraped while its synthetic census is current
 	diagnostic := urlProbeMatureDeficitMetricFixture()
 	diagnostic.PolicyVersion = -1
 	collector.snapshot.Store(&providerUrlProbeFleetSnapshot{
@@ -186,6 +189,7 @@ func TestUrlProbeMatureDeficitMetricsRetainPolicyAndFutureClocks(t *testing.T) {
 
 func TestUrlProbeMatureDeficitMetricsFailedRefreshRetainsAllCellsAndClock(t *testing.T) {
 	collector := newProviderUrlProbeFleetCollector()
+	collector.now = func() time.Time { return time.Unix(10, 0) } // scraped while its synthetic census is current
 	previous := &providerUrlProbeFleetSnapshot{
 		fleet: model.ProviderUrlProbeFleet{MatureDeficitDiagnostics: urlProbeMatureDeficitMetricFixture()}, observedAt: time.Unix(10, 0),
 	}

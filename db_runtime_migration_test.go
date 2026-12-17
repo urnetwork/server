@@ -26,8 +26,10 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 
 // The real list: its last migrations are an authorization code's refresh
 // family, 1065, the address a password reset code was sent to, 1066, the
-// x402 renewals' unique settle transaction index, 1067, and the OpenVPN
-// profiles a proxy's revoke revoked, 1068 (below). Before them is network_client's pages kept a tenth free and its
+// x402 renewals' unique settle transaction index, 1067, the OpenVPN
+// profiles a proxy's revoke revoked, 1068, the Embed terms acceptance without
+// an address, 1069, and the index diet's record of the
+// transfer_escrow_balance_contract drop, 1070 (below). Before them is network_client's pages kept a tenth free and its
 // vacuum at a pace of its own, 1064 (network_client_storage_schema.go), table
 // settings no binary reads; it takes no allowance, as a catalog change the
 // migrate applies within 35 s (a routine autovacuum of the table yields to it
@@ -129,18 +131,23 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
 // a new empty table every revoke of the api that ships with it writes and a
 // repeated revoke reads; the running release never names it, so it takes no
-// allowance. Then the Embed terms acceptance that keeps no address, 1069
-// (embed_terms_acceptance_address_schema.go), a trigger that blanks the
-// address on every write. Then the side tables of a HOT contract close, 1070
-// (contract_hot_close_schema.go): new tables and a function, no trigger;
-// the release that ships with them reads the state table only after a
-// catalog check, and nothing writes them until the operator's triggers.
-// Binaries require the full head 1070. Pinned to this list: whoever appends
-// migration 1071 updates this test, and decides there whether binaries with
-// it run against a head without it.
+// allowance. Then the Embed terms acceptance without an address, 1069
+// (embed_terms_acceptance_address_schema.go), which clears the stored
+// addresses and installs the trigger that blanks every new one; the running
+// release still sends an address and the trigger drops it, so it takes no
+// allowance. Then the index diet's record of the operator's drop of
+// transfer_escrow_balance_contract, 1070 (db_index_diet_migrations.go), a
+// DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Then the side tables of a HOT
+// contract close, 1071 (contract_hot_close_schema.go): new tables and a
+// function, no trigger; the release that ships with them reads the state table
+// only after a catalog check, and nothing writes them until the operator's
+// triggers. Binaries require the full head 1071. Pinned to this list: whoever
+// appends migration 1072 updates this test, and decides there whether binaries
+// with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1070 || required != 1070 {
-		t.Fatalf("%d migrations require head %d, want 1070 requiring 1070", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1071 || required != 1071 {
+		t.Fatalf("%d migrations require head %d, want 1071 requiring 1071", count, required)
 	}
 }
 
