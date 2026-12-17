@@ -2,8 +2,8 @@ package sidecart3
 
 // The T3 Net (§22.4): sidecartest's Net with NetSettings.Engines set, so its engines run on a
 // ServiceHost from sidecarhost.NewServiceHost over server's real stores, and NetSettings.Platform, so its
-// connect clients run on server's exchange (exchange.go). A sidecar, which enrolls through an api, is
-// refused until server's api carries its enrollment.
+// connect clients run on server's exchange (exchange.go), and NetSettings.Sidecars, so its sidecars enroll
+// through server's api and run on that exchange (sidecar_tier.go).
 //
 // What is real: Redis is server's (sidecarhost's adapter on server's pools, which test-env.sh pins to
 // the attested private Redis, a database of the test's own); Blobs are server.FileClusters, one metadata
@@ -49,11 +49,11 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 )
 
-// Why a T3 Net refuses the fake contract issuer and ControlId sink, which on T3 only a sidecar reaches: a
-// sidecar enrolls through an api and opens its clients with what that api mints, and a Net's sidecars are
-// sidecartest's, enrolled through T2's fake api. A T3 test enrolls its sidecars through server's api in
-// process instead: T3Api, and as many as it needs in each of a T3World's networks (world_networks.go).
-const refusePlatformFakes = "a T3 Net's sidecars enroll through sidecartest's fake api, so their clients would run on the fake issuer and ControlId sink, which proves nothing on T3: enroll them through server's api, a T3World's networks (TEST-M1-08)"
+// Why a T3 Net refuses the fake contract issuer and ControlId sink: a T3 Net's clients run on server's
+// exchange (NetSettings.Platform) and its sidecars on its sidecar tier (NetSettings.Sidecars), so only a row
+// that reaches past both, such as a world that opens clients on the exchange's fakes itself, reaches them,
+// and its run there proves nothing on T3.
+const refusePlatformFakes = "a T3 Net's clients run on server's exchange and its sidecars on its sidecar tier, so a client on the fake issuer and ControlId sink came from past both, which proves nothing on T3 (TEST-M1-08)"
 
 // What a T3 Net is built from.
 type Settings struct {
@@ -91,6 +91,9 @@ type Settings struct {
 	AclExchangeTier *AclExchangeTierSettings
 	// The evs tier each Net names (evs_tier.go). nil: its defaults.
 	EvsTier *EvsTierSettings
+	// The tier each Net's sidecars run on (sidecar_tier.go): server's api and exchange, a T3World bound to the Net.
+	// nil: its defaults.
+	Sidecars *SidecarTierSettings
 	// How many times more each of the Net's setup calls on its stores is sent after a transport failure, a request
 	// that got no answer (a connection reset, refused or closed, or no answer in time): the MakeBucket of each bucket,
 	// and the clusters' first admin read. Under load the local stack's MinIO, behind Docker's port forward, resets new
@@ -128,6 +131,7 @@ func DefaultSettings() *Settings {
 		Redis:                sidecarhost.DefaultRedisSettings(),
 		CrossslotCalls:       NewCrossslotCalls(),
 		Exchange:             DefaultExchangeSettings(),
+		Sidecars:             DefaultSidecarTierSettings(),
 		ClusterFaults:        DefaultClusterFaultSettings(),
 		Store:                sidecar.RealClock{},
 		AclExchangeTier:      DefaultAclExchangeTierSettings(),
@@ -183,6 +187,10 @@ func NetSettings(t testing.TB, settings *Settings) *sidecartest.NetSettings {
 	}
 	netSettings.Platform = func(ctx context.Context, net *sidecartest.Net) (sidecartest.NetPlatform, error) {
 		return newExchangePlatform(ctx, t, settings.Exchange)
+	}
+	// its sidecars, auth keys and admission network through server's api and exchange (sidecar_tier.go)
+	netSettings.Sidecars = func(ctx context.Context, net *sidecartest.Net) (sidecartest.NetSidecarTier, error) {
+		return newSidecarTier(t, net, settings.Sidecars)
 	}
 	// a row's authorization log on server's sequencer over the Net's first metadata cluster (config_log.go)
 	netSettings.ConfigLogApi = ConfigLogApi()

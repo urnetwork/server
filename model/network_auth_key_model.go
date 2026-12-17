@@ -67,6 +67,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/sidecar"
@@ -405,7 +406,38 @@ func authKeyCreatorFilterOf(clientSession *session.ClientSession) (creatorUserId
 // key (network_member_deny_model.go, QD-1211). So no key outlives its
 // creator's removal to enroll again once the same person re-joins.
 func CreateAuthKey(createAuthKey *CreateAuthKeyArgs, clientSession *session.ClientSession) (*CreateAuthKeyResult, error) {
-	return createAuthKeyAt(createAuthKey, clientSession, DefaultNetworkAuthKeySettings(), server.NowUtc())
+	return createAuthKeyAt(createAuthKey, clientSession, DefaultNetworkAuthKeySettings(), authKeyNow())
+}
+
+// The clock an auth key's lifetime is judged on: server.NowUtc, unless a test
+// puts its own in place (Testing_SetAuthKeyClock).
+var authKeyClock atomic.Pointer[func() time.Time]
+
+// Now on the clock an auth key's lifetime runs on, in the stores' domain (UTC,
+// whole microseconds): what a key's creation stamps and adds its lifetime to,
+// and what its listing, peek and use judge its expiry at.
+func authKeyNow() time.Time {
+	if clock := authKeyClock.Load(); clock != nil {
+		return (*clock)().UTC().Truncate(time.Microsecond)
+	}
+	return server.NowUtc()
+}
+
+// Judges every auth key's lifetime on clock until the returned pop: its
+// creation's times, and the expiry its listing, peek and use read. A T3 run whose schedule moves a fake clock past a key's
+// lifetime installs its clock here, so server refuses the lapsed key on the
+// schedule's time as T2's fake api does (sidecart3's sidecar tier, FS-143's
+// lapse). nil puts server.NowUtc back. One clock at a time: a pop restores
+// the clock before it.
+func Testing_SetAuthKeyClock(clock func() time.Time) func() {
+	var installed *func() time.Time
+	if clock != nil {
+		installed = &clock
+	}
+	previous := authKeyClock.Swap(installed)
+	return func() {
+		authKeyClock.Store(previous)
+	}
 }
 
 // Called once a creation has read its caller's reach and before the key's
@@ -643,7 +675,7 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 	}
 	creatorClause := ""
-	queryArgs := []any{clientSession.ByJwt.NetworkId, server.NowUtc()}
+	queryArgs := []any{clientSession.ByJwt.NetworkId, authKeyNow()}
 	if creatorUserId != nil {
 		creatorClause = "AND creator_user_id = $3"
 		queryArgs = append(queryArgs, *creatorUserId)
@@ -817,7 +849,7 @@ func RevokeAuthKey(revokeAuthKey *RevokeAuthKeyArgs, clientSession *session.Clie
 // ErrAuthKeyRefused and holds none of the bearer's text; the bearer must not
 // be logged by the caller either.
 func ConsumeAuthKeyInTx(ctx context.Context, tx server.PgTx, bearer string) (*NetworkAuthKey, error) {
-	return consumeAuthKeyInTxAt(ctx, tx, bearer, server.NowUtc())
+	return consumeAuthKeyInTxAt(ctx, tx, bearer, authKeyNow())
 }
 
 func consumeAuthKeyInTxAt(ctx context.Context, tx server.PgTx, bearer string, now time.Time) (*NetworkAuthKey, error) {
@@ -842,7 +874,7 @@ func consumeAuthKeyInTxAt(ctx context.Context, tx server.PgTx, bearer string, no
 // text.
 func PeekAuthKey(ctx context.Context, bearer string) (authKey *NetworkAuthKey, returnErr error) {
 	server.Db(ctx, func(conn server.PgConn) {
-		authKey, returnErr = readAuthKeyBearer(ctx, conn, bearer, server.NowUtc(), false)
+		authKey, returnErr = readAuthKeyBearer(ctx, conn, bearer, authKeyNow(), false)
 	})
 	return
 }
