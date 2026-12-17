@@ -2404,7 +2404,7 @@ func inventoryApplicationMetrics(root string) ([]string, error) {
 						metrics[name] = true
 					}
 				}
-				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec") && 0 < len(call.Args) {
+				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec" || function.Name == "newStatsCounterVec") && 0 < len(call.Args) {
 					if name, ok := stringLiteral(call.Args[0]); ok {
 						metrics["urnetwork_stats_"+name] = true
 					}
