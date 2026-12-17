@@ -60,7 +60,7 @@ func newEthereumWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAss
 	return &ethereumWallet{
 		cryptoCoinbaseAddresses: newCryptoCoinbaseAddresses(model.CryptoAssetEth, settings, cryptoEthereumAddressCanonical),
 		network:                 assetConfig.Network,
-		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0"),
+		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
 		webhookId:               settings.AlchemyWebhookId,
 		notifyToken:             settings.AlchemyNotifyToken,
 	}

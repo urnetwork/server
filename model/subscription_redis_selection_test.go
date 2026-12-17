@@ -144,7 +144,7 @@ func TestRedisGrantDiscoveryBoundsManyCurrentRows(t *testing.T) {
 			t.Fatal("Redis prober discovery read its whole current grant history", query.grantQueries, query.grantRows, query.pageCounts)
 		}
 		want := ids[len(ids)-1-int(clients.payerId.Hash()%proberGrantFirstCount)]
-		if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != want || escrow.Balances[0].BalanceByteCount != 1024 || escrow.Priority != UnpaidPriority {
+		if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != want || escrow.Balances[0].BalanceByteCount != 1024 {
 			t.Fatal("bounded Redis discovery changed payer spread or exact funding", escrow)
 		}
 	})
@@ -177,8 +177,8 @@ func TestRedisGrantFallbackPagesKeepFinancialOrderAndPriority(t *testing.T) {
 		for _, balance := range escrow.Balances {
 			allocations[balance.BalanceId] = balance.BalanceByteCount
 		}
-		if len(allocations) != 2 || allocations[ids[128]] != 1024 || allocations[ids[129]] != 512 || escrow.Priority != (PaidPriority+UnpaidPriority)/2 {
-			t.Fatal("paged fallback repriced or reordered financial grants", escrow)
+		if len(allocations) != 2 || allocations[ids[128]] != 1024 || allocations[ids[129]] != 512 {
+			t.Fatal("paged fallback reordered financial grants", escrow)
 		}
 		if got := Testing_NetEscrowByteCount(ctx, ids[0]); got != 1024 {
 			t.Fatal("fallback changed earlier retained legacy debt", got)
@@ -259,7 +259,7 @@ func TestRedisGrantUnknownCounterPreservesDebtAndHealthyPeer(t *testing.T) {
 				server.Raise(client.Set(ctx, netEscrowKey(ids[0]), counter, time.Hour).Err())
 			})
 			escrow, err := clients.create(ctx, 17, false)
-			if err != nil || escrow == nil || len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != ids[1] || escrow.Priority != UnpaidPriority {
+			if err != nil || escrow == nil || len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != ids[1] {
 				t.Fatal("unknown counter stopped an independently valid funding peer", counter, escrow, err)
 			}
 			server.Redis(ctx, func(client server.RedisClient) {

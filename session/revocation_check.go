@@ -8,13 +8,26 @@
 // HostedRevocationCheckBudget on the hosted path), while the caller still
 // waits for its answer, the credential is accepted and the acceptance is
 // counted in
-// urnetwork_session_check_unavailable_total{path,credential}. No caller gets a
-// 503 for this reason: not the api's authentication, connect admission, a
-// lease recheck, the hosted parent authority or a mint's own check.
+// urnetwork_session_check_unavailable_total{path,credential}, and sampled per
+// credential in the process's log (owner decision 2026-12-14, "Alert +
+// sampled log"; unchecked_acceptance_log.go). No caller gets a 503 for this
+// reason: not the api's authentication, connect admission, a lease recheck,
+// the hosted parent authority or a mint's own check.
 //
 // What still refuses:
 //   - every check that needs no Redis: the signature and claims, the session
 //     horizon, and this process's remembered refusals;
+//   - a credential that a check of this process was answered a refusal for
+//     within RevocationRefusalMemorySettings.Ttl, ten minutes: the record's or the
+//     session marker's, or the SQL fallback's (revocation_refusal_memory.go).
+//     A credential that keeps retrying after its refusal is not accepted at
+//     the checks Redis leaves unanswered;
+//   - after RevocationUncheckedCap, fifteen minutes, of a credential's checks
+//     going unanswered in this process with none answered, each further
+//     unanswered check answers 503 (ErrRevocationCheckStale), and a lease
+//     recheck that gets it closes its transport with 4002
+//     (revocation_unchecked_cap.go). A credential revoked during a failure
+//     keeps working on the failing host for at most that long;
 //   - a record that answers: its refusals, and its misses, which the SQL state
 //     query answers exactly as before;
 //   - an unavailable SQL state query, which is a database outage, not this
@@ -31,8 +44,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/urnetwork/glog"
 )
 
 // The longest one revocation check waits for Redis before it accepts the
@@ -185,60 +196,67 @@ func revocationCheckUnanswered(ctx context.Context, err error) bool {
 	return err != nil && ctx.Err() == nil
 }
 
-// Counts one credential accepted without its revocation check, and reports it
-// to the caller's report. The caller has made every other check first.
+// Counts one credential accepted without its revocation check, reports it to
+// the caller's report, and notes it in the process's log of unchecked
+// acceptances, which samples it per credential (unchecked_acceptance_log.go).
+// The caller has made every other check first.
 func noteUncheckedAcceptance(ctx context.Context, byJwt *ByJwt, path string) {
 	sessionCheckUnavailableCounter.WithLabelValues(path, revocationCheckCredential(byJwt)).Inc()
 	if report, ok := ctx.Value(revocationCheckReportKey{}).(*revocationCheckReport); ok {
 		report.unchecked.Store(true)
 	}
-	noteUncheckedAcceptanceLog(path)
+	uncheckedAcceptances.Load().note(time.Now(), path, byJwt)
 }
 
 // The answer to a record check Redis did not answer: the credential is
-// accepted, unless its caller ended.
-func acceptUncheckedRevocation(ctx context.Context, byJwt *ByJwt) error {
+// accepted, unless its caller ended, or its run of unanswered checks under
+// key has reached RevocationUncheckedCap (revocation_unchecked_cap.go), which
+// answers 503.
+func acceptUncheckedRevocation(ctx context.Context, byJwt *ByJwt, key revocationRefusalKey) error {
 	if ctx.Err() != nil {
 		return errors.Join(ErrAuthUnavailable, ErrSessionStoreUnavailable)
+	}
+	if err := capUncheckedRevocation(ctx, byJwt, key); err != nil {
+		return err
 	}
 	noteUncheckedAcceptance(ctx, byJwt, revocationCheckPathFromContext(ctx))
 	return nil
 }
 
+// The session marker read, a test's stand-in for Redis.
+var checkSessionMarker = CheckSession
+
 // The session marker read within budget: the check budget outside a
 // transaction (revocationCheckBudget), the transaction's Redis budget inside
 // one (SessionMintRedisBudgetFor). unchecked is true, and err nil, when Redis
 // did not answer while the caller still waits: the marker is skipped and the
-// caller's other checks decide.
+// caller's other checks decide, unless a marker read of this process found
+// the session revoked within RevocationRefusalMemorySettings.Ttl, which refuses it
+// again (revocation_refusal_memory.go), or the session's marker reads have
+// gone unanswered for RevocationUncheckedCap, which answers 503
+// (revocation_unchecked_cap.go).
 func checkSessionWithinBudget(ctx context.Context, byJwt *ByJwt, budget time.Duration) (unchecked bool, err error) {
+	key := newSessionMarkerRefusalKey(byJwt.NetworkId, *byJwt.SessionId)
 	checkCtx, cancel := context.WithTimeout(ctx, budget)
-	err = CheckSession(checkCtx, byJwt.NetworkId, *byJwt.SessionId)
+	err = checkSessionMarker(checkCtx, byJwt.NetworkId, *byJwt.SessionId)
 	cancel()
-	if err == nil || errors.Is(err, ErrSessionRevoked) {
+	if errors.Is(err, ErrSessionRevoked) {
+		revocationUncheckedRuns.answered(key)
+		rememberAnsweredRevocationRefusal(byJwt, nil, err)
 		return false, err
 	}
+	if err == nil {
+		revocationUncheckedRuns.answered(key)
+		return false, nil
+	}
 	if revocationCheckUnanswered(ctx, err) {
+		if err := rememberedSessionRevocation(ctx, byJwt); err != nil {
+			return false, err
+		}
+		if err := capUncheckedRevocation(ctx, byJwt, key); err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	return false, err
-}
-
-// Process-wide summary of unchecked acceptances, logged at most once per
-// interval, so an outage does not log one line per request.
-const uncheckedAcceptanceLogInterval = 30 * time.Second
-
-var uncheckedAcceptanceLog struct {
-	lastUnixNano atomic.Int64
-	count        atomic.Int64
-}
-
-func noteUncheckedAcceptanceLog(path string) {
-	uncheckedAcceptanceLog.count.Add(1)
-	now := time.Now().UnixNano()
-	last := uncheckedAcceptanceLog.lastUnixNano.Load()
-	if now-last < int64(uncheckedAcceptanceLogInterval) || !uncheckedAcceptanceLog.lastUnixNano.CompareAndSwap(last, now) {
-		return
-	}
-	count := uncheckedAcceptanceLog.count.Swap(0)
-	glog.Warningf("[session]%d credentials accepted without their revocation check since the last report (last on %s): Redis did not answer within the check budget, %s (%s on the hosted path) (decision 3)\n", count, path, RevocationCheckBudget, HostedRevocationCheckBudget)
 }

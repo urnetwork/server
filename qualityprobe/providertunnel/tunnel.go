@@ -266,10 +266,22 @@ func (self *providerReturnDrain) wait(ctx context.Context, dataDone <-chan struc
 	}
 }
 
-// Delivers each provider return to the tun, recording it for the drain first.
-func providerReturnReceiver(write func([]byte) (int, error), returns *providerReturnDrain) connect.ReceivePacketFunction {
+// Hands one packet the tun's stack made to send, which takes it when it
+// returns true, and shows dnsWire, nil for none, the packet and whether it was
+// taken (url_dns.go). A packet not taken is still the caller's.
+func sendTunPacket(packet []byte, send func(packet []byte) bool, dnsWire *providerDnsWire) bool {
+	dnsPacket := dnsWire.outbound(packet)
+	taken := send(packet)
+	dnsWire.outboundDone(dnsPacket, taken)
+	return taken
+}
+
+// Delivers each provider return to the tun, recording it for the drain first,
+// and showing it to dnsWire, nil for none (url_dns.go).
+func providerReturnReceiver(write func([]byte) (int, error), returns *providerReturnDrain, dnsWire *providerDnsWire) connect.ReceivePacketFunction {
 	return func(source connect.TransferPath, provideMode protocol.ProvideMode, ipPath *connect.IpPath, packet []byte) {
 		returns.observe()
+		dnsWire.inbound(packet)
 		_, _ = write(packet)
 	}
 }
@@ -306,14 +318,39 @@ var ErrPlainHttpRefused = errors.New("providertunnel: plain http refused; only h
 // TestOpenUsesInTunnelOnlyDnsResolution. Reverting to
 // connect.CreateTunWithDefaults (the off-tunnel-DNS default, see
 // inTunnelOnlyDnsResolverSettings) would bypass this seam entirely and fail
-// that test rather than silently reintroducing the leak.
-var createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+// that test rather than silently reintroducing the leak. dohResult, nil for
+// none, is told the server that delivered each answer of the tun's own DNS
+// over HTTPS cache (url_dns.go).
+var createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) (*connect.Tun, error) {
+	return connect.CreateTunWithResolver(ctx, ipv4TunSettings(dohResult), resolver)
+}
+
+// The settings createTun builds its tun with.
+func ipv4TunSettings(dohResult providerDohResultCallback) *connect.TunSettings {
 	settings := connect.DefaultTunSettings()
 	// Main's inner data-center routing is ipv4-only independently of the
 	// shared 1280-byte packet/link mtu. Keep this owner policy separate
 	// from the public/control-plane address family.
 	server.CapServerTunIPv4(settings)
-	return connect.CreateTunWithResolver(ctx, settings, resolver)
+	settings.DohSettings = providerTunDohSettings(settings, dohResult)
+	return settings
+}
+
+// The settings of a tun's own DNS over HTTPS cache, the ones it builds the
+// cache with when it has none (connect Tun.buildDohCache), telling dohResult
+// the server that delivered each answer; what settings already has when
+// dohResult is nil.
+func providerTunDohSettings(settings *connect.TunSettings, dohResult providerDohResultCallback) *connect.DohSettings {
+	if dohResult == nil {
+		return settings.DohSettings
+	}
+	dohSettings := connect.DefaultDohSettings()
+	if settings.DohSettings != nil {
+		copied := *settings.DohSettings
+		dohSettings = &copied
+	}
+	dohSettings.DohResultCallback = dohResult
+	return dohSettings
 }
 
 // Builds the dual-stack tun of a tunnel whose provider advertises IPv6, a
@@ -327,20 +364,27 @@ var createTun = func(ctx context.Context, resolver *connect.DnsResolverSettings)
 // Nothing but a URL request forced to IPv6 opens a v6 socket on it: its DNS
 // keeps to IPv4 (providerResolverForFamily) and every other request resolves
 // IPv4 alone (providerUrlRequestFamily).
-var createDualStackTun = func(ctx context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+var createDualStackTun = func(ctx context.Context, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) (*connect.Tun, error) {
+	return connect.CreateTunWithResolver(ctx, dualStackTunSettings(dohResult), resolver)
+}
+
+// The settings createDualStackTun builds its tun with.
+func dualStackTunSettings(dohResult providerDohResultCallback) *connect.TunSettings {
 	settings := connect.DefaultTunSettings()
 	settings.Mtu = min(settings.Mtu, connect.DefaultMtu)
 	settings.DisableIpv6 = false
-	return connect.CreateTunWithResolver(ctx, settings, resolver)
+	settings.DohSettings = providerTunDohSettings(settings, dohResult)
+	return settings
 }
 
 // The tun of a tunnel to a provider of the family: dual-stack when it
-// advertises IPv6, the IPv4-only server tun otherwise.
-func createProviderTun(ctx context.Context, resolver *connect.DnsResolverSettings, family connect.IpFamily) (*connect.Tun, error) {
+// advertises IPv6, the IPv4-only server tun otherwise. Its resolver cache
+// tells dohResult, nil for none, the server that delivered each answer.
+func createProviderTun(ctx context.Context, resolver *connect.DnsResolverSettings, family connect.IpFamily, dohResult providerDohResultCallback) (*connect.Tun, error) {
 	if family.SupportsIpv6() {
-		return createDualStackTun(ctx, resolver)
+		return createDualStackTun(ctx, resolver, dohResult)
 	}
-	return createTun(ctx, resolver)
+	return createTun(ctx, resolver, dohResult)
 }
 
 // The resolver of a dual-stack tunnel keeps to one family's servers: IPv4's
@@ -568,6 +612,16 @@ type Tunnel struct {
 	registration    *providerRegistrationState
 	setup           *providerSetupState
 	unwatchSetup    func()
+
+	// The evidence of the URL requests' DNS phases (url_dns.go): the packets
+	// to the resolvers' servers; the servers that delivered each resolver's
+	// answers, and whether each asks its servers over plain DNS alone, the
+	// racing resolver's nil and false for none.
+	dnsWire        *providerDnsWire
+	dnsAnswers     *providerUrlDnsAnswers
+	dnsPlain       bool
+	raceDnsAnswers *providerUrlDnsAnswers
+	raceDnsPlain   bool
 }
 
 // An owner whose retirement Close joins.
@@ -595,6 +649,14 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 	// recommendation that races the tunnel's own included
 	resolver = providerResolverForFamily(resolver, family)
 	raceResolver = providerResolverForFamily(raceResolver, family)
+	// the evidence of the URL requests' DNS phases (url_dns.go): what the
+	// tunnel's packets and caches show of the resolvers' servers
+	dnsWire := newProviderDnsWire(providerDnsServerPlains(resolver, raceResolver))
+	dnsAnswers := newProviderUrlDnsAnswers(resolver)
+	var raceDnsAnswers *providerUrlDnsAnswers
+	if raceResolver != nil {
+		raceDnsAnswers = newProviderUrlDnsAnswers(raceResolver)
+	}
 
 	// The packet path and the control-plane lifecycle have separate child
 	// contexts. Close must stop Tun traffic first, while keeping the API and
@@ -675,7 +737,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 	// Do not hoist the TUN or its DoH cache to the Taskworker pass: every full
 	// and blackhole provider probe needs an independently owned DNS cache and
 	// admission state. The constructor creates that cache for this TUN alone.
-	tun, err := createProviderTun(dataCtx, resolver, family)
+	tun, err := createProviderTun(dataCtx, resolver, family, dnsAnswers.observe)
 	if err != nil {
 		cancelData()
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), cfg.closeTimeout())
@@ -696,7 +758,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 	// owned by this tunnel alone and closed with the tun's
 	var raceDohCache *connect.DohCache
 	if raceResolver != nil {
-		raceDohCache = newRaceDohCache(tun, raceResolver)
+		raceDohCache = newRaceDohCache(tun, raceResolver, raceDnsAnswers.observe)
 	}
 
 	registration := &providerRegistrationState{}
@@ -712,7 +774,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 	multiClient := connect.NewRemoteUserNatMultiClient(
 		dataCtx,
 		&providerRegistrationGenerator{ApiMultiClientGenerator: generator, registration: registration, setup: setup},
-		providerReturnReceiver(tun.Write, returns),
+		providerReturnReceiver(tun.Write, returns, dnsWire),
 		protocol.ProvideMode_Network,
 		multiClientSettings,
 	)
@@ -729,6 +791,9 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 	// pump tun -> provider
 	source := connect.SourceId(cfg.ClientId)
 	packetSendTimeout := cfg.packetSendTimeout()
+	sendPacket := func(packet []byte) bool {
+		return multiClient.SendPacket(source, protocol.ProvideMode_Network, packet, packetSendTimeout)
+	}
 	pumpDone := make(chan struct{})
 	packetSent := &atomic.Bool{}
 	go func() {
@@ -740,7 +805,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 				reportTunReadError(dataCtx, err, log.Println)
 				return
 			}
-			if !multiClient.SendPacket(source, protocol.ProvideMode_Network, packet, packetSendTimeout) {
+			if !sendTunPacket(packet, sendPacket, dnsWire) {
 				// Rejection leaves the Tun.Read packet owned by this pump.
 				connect.MessagePoolReturn(packet)
 			} else if !packetSent.Load() {
@@ -770,6 +835,11 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 		callerDone:      ctx.Done(),
 		tun:             tun,
 		raceDohCache:    raceDohCache,
+		dnsWire:         dnsWire,
+		dnsAnswers:      dnsAnswers,
+		raceDnsAnswers:  raceDnsAnswers,
+		dnsPlain:        providerDnsPlain(resolver),
+		raceDnsPlain:    providerDnsPlain(raceResolver),
 		returns:         returns,
 		multiClient:     multiClient,
 		generator:       generator,
@@ -977,15 +1047,24 @@ func (self *Tunnel) HttpClient(timeout time.Duration) *http.Client {
 // pinned nor in extraHosts is still refused outright by DialTLSContext, so
 // this widens the closed set rather than opening it.
 func (self *Tunnel) HttpClientForHosts(timeout time.Duration, extraHosts []string) *http.Client {
-	query := self.tun.DohCache().QueryResult
+	// the race's lookups race the tun's own in every wave (waveQuery)
+	var race *providerUrlDnsRace
 	if self.raceDohCache != nil {
-		query = raceProviderUrlQueries(query, self.raceDohCache.QueryResult)
+		race = &providerUrlDnsRace{
+			query:   self.raceDohCache.QueryResult,
+			plain:   self.raceDnsPlain,
+			answers: self.raceDnsAnswers,
+		}
 	}
 	resolver := &providerUrlResolver{
 		waitRoute: func(ctx context.Context) error {
 			return waitProviderRoute(ctx, self.lost, self.multiClient.Monitor())
 		},
-		query:               query,
+		query:               self.tun.DohCache().QueryResult,
+		queryPlain:          self.dnsPlain,
+		answers:             self.dnsAnswers,
+		dnsWire:             self.dnsWire,
+		race:                race,
 		dial:                self.tun.DialResolvedContext,
 		observations:        self.dnsObservations,
 		contractUnavailable: self.multiClient.ProviderContractAcquisitionUnavailable,

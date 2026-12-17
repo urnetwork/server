@@ -6,6 +6,7 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +32,13 @@ type RegisterNetworkClientArgs struct {
 	ScopeSha256    string `json:"scope_sha256"`
 	Description    string `json:"description"`
 	DeviceSpec     string `json:"device_spec"`
+	// a provider's registration, as AuthNetworkClientArgs.ProvideIntent: the
+	// client is a provider install for its life, its creation is exempt from
+	// the device limits, and its connections are judged as a provider's
+	// (provider_intent_model.go), so it counts against the network's client
+	// limit once it fails qualification. Only true is ever encoded: absent is
+	// false, which keeps the request hash of every earlier registration.
+	ProvideIntent bool `json:"provide_intent,omitempty"`
 }
 
 // A versioned operation must not silently discard a caller's identity fields.
@@ -52,6 +60,18 @@ func (self *RegisterNetworkClientArgs) UnmarshalJSON(raw []byte) error {
 		}
 		switch name {
 		case "schema", "registration_id", "scope_sha256", "description", "device_spec":
+		case "provide_intent":
+			// a bool, and only true: an explicit false would hash differently
+			// from the absent field it means
+			seen[name] = true
+			var provideIntent *bool
+			if err := keys.Decode(&provideIntent); err != nil {
+				return errors.New("registration request provide_intent must be true when present")
+			}
+			if provideIntent == nil || !*provideIntent {
+				return errors.New("registration request provide_intent must be true when present")
+			}
+			continue
 		default:
 			return errors.New("registration request has an unknown or noncanonical field")
 		}
@@ -130,7 +150,7 @@ func RegisterNetworkClient(args *RegisterNetworkClientArgs, clientSession *sessi
 	}
 	digest := sha256.Sum256(encoded)
 	owner := &networkClientRegistrationOwner{request: *args, requestHash: hex.EncodeToString(digest[:])}
-	authenticated, err := authNetworkClient(&AuthNetworkClientArgs{Description: args.Description, DeviceSpec: args.DeviceSpec}, clientSession, owner)
+	authenticated, err := authNetworkClient(&AuthNetworkClientArgs{Description: args.Description, DeviceSpec: args.DeviceSpec, ProvideIntent: args.ProvideIntent}, clientSession, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +175,24 @@ func RegisterNetworkClient(args *RegisterNetworkClientArgs, clientSession *sessi
 	deviceId := owner.deviceId
 	result.ClientId, result.DeviceId, result.ByClientJwt = authenticated.ClientId, &deviceId, authenticated.ByClientJwt
 	return result, nil
+}
+
+// Whether a binding of this registration's id or scope exists, read without
+// the network's allocation lock or a transaction, for the refusal of an over
+// limit registration before them (authNetworkClientWithParentState). A binding
+// found sends the registration on to resumeInTx, which decides it under the
+// lock; one committed after this read is found by the caller's next replay.
+func (self *networkClientRegistrationOwner) boundBeforeTx(ctx context.Context, networkId server.Id) (bound bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT EXISTS (SELECT 1 FROM network_client_registration WHERE network_id=$1 AND (registration_id=$2 OR scope_sha256=$3))`,
+			networkId,
+			self.request.RegistrationId,
+			self.request.ScopeSha256,
+		).Scan(&bound))
+	})
+	return
 }
 
 // Serialize registration allocation within the authenticated network. A

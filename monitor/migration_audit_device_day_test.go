@@ -12,8 +12,8 @@ func TestAuditDeviceDayMigrationContractFollowsItsMigration(t *testing.T) {
 	if version <= 0 || server.MigrationCount() < version {
 		t.Fatalf("the rollup migration is at %d of %d", version, server.MigrationCount())
 	}
-	if auditDeviceDayMigrationContract.artifact.requiredVersion != version {
-		t.Fatalf("the contract pins %d, the migration is at %d", auditDeviceDayMigrationContract.artifact.requiredVersion, version)
+	if auditDeviceDayMigrationContract().artifact.requiredVersion != version {
+		t.Fatalf("the contract pins %d, the migration is at %d", auditDeviceDayMigrationContract().artifact.requiredVersion, version)
 	}
 }
 
@@ -33,7 +33,7 @@ func TestMigrationsAuditDeviceEventPartitionedCatalog(t *testing.T) {
 			t.Fatalf("a partitioned audit_device_event reports drift at the head: %s", drift)
 		}
 		head := server.MigrationCount()
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}

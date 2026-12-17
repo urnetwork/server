@@ -4,11 +4,23 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/server"
 )
+
+// The census statement's budget. The census looks up every connected client:
+// on Main on 2026-12-13 about 290,000 connected client ids, 95,000 of them
+// active top-level clients, took 6 to 9 s. Under the 5 s budget it had before,
+// more reads were canceled (SQLSTATE 57014) as the fleet grew, nearly all from
+// 2026-12-12 on, and the collector withdrew the series after each. This holds
+// about three times that census.
+const deviceVersionStatsStatementTimeout = 30 * time.Second
+
+// Past the statement budget, so a slow census ends with the database's cancel.
+const deviceVersionStatsReadTimeout = deviceVersionStatsStatementTimeout + 10*time.Second
 
 type DeviceVersionCount struct {
 	Population string
@@ -20,8 +32,10 @@ type DeviceVersionCount struct {
 // are the connected, valid Public subset; clients include every connected role.
 // The top 50 reported versions per population retain their full build strings.
 // Unknown and the remaining versions (other) are always explicit buckets.
+// The census is one statement whose work grows with the connected fleet, so it
+// runs under its own budget, without JIT.
 func ReadDeviceVersionStats(ctx context.Context) (counts []DeviceVersionCount, observedAt time.Time, returnErr error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, deviceVersionStatsReadTimeout)
 	defer cancel()
 	server.HandleError(func() {
 		server.ReplicaDb(ctx, func(conn server.PgConn) {
@@ -32,7 +46,12 @@ func ReadDeviceVersionStats(ctx context.Context) (counts []DeviceVersionCount, o
 				defer cleanupCancel()
 				_ = tx.Rollback(cleanupCtx)
 			}()
-			_, err = tx.Exec(ctx, `SET LOCAL statement_timeout = '5s'`)
+			// JIT compilation took 0.8 s of a census on Main and speeds up none
+			// of its index lookups
+			_, err = tx.Exec(ctx, fmt.Sprintf(
+				`SET LOCAL statement_timeout = %d; SET LOCAL jit = off`,
+				deviceVersionStatsStatementTimeout.Milliseconds(),
+			))
 			server.Raise(err)
 			counts, observedAt, returnErr = readDeviceVersionStats(ctx, tx)
 		})

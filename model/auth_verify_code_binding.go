@@ -168,7 +168,7 @@ func liveVerifyCodeProvenInTx(ctx context.Context, tx server.PgTx, userId server
 				)
 		`,
 		userId,
-		int(VerifyCodeTimeout/time.Second),
+		int(DefaultUserAuthCodeSettings().VerifyCodeTimeout/time.Second),
 		AccountActionVerifyCodeKilled,
 	)
 	server.WithPgResult(result, err, func() {

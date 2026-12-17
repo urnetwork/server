@@ -59,6 +59,11 @@ func subnetReplayApiClient(env *probeEnv, settings *SubnetReplaySettings) (grafa
 // Reads one public object with its own deadline under the run owner. A
 // canceled run returns the context error; every other failure is a gap.
 func readSubnetReplayApi(ctx context.Context, client grafanaHTTPClient, origin string, path string, query url.Values, settings *SubnetReplaySettings) (response subnetReplayApiResponse, resultErr error) {
+	return readSubnetReplayApiWithSecret(ctx, client, origin, path, query, settings, "")
+}
+
+// readSubnetReplayApi, with the operator secret when secret is not empty.
+func readSubnetReplayApiWithSecret(ctx context.Context, client grafanaHTTPClient, origin string, path string, query url.Values, settings *SubnetReplaySettings, secret string) (response subnetReplayApiResponse, resultErr error) {
 	select {
 	case <-ctx.Done():
 		return response, ctx.Err()
@@ -84,6 +89,9 @@ func readSubnetReplayApi(ctx context.Context, client grafanaHTTPClient, origin s
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-cache, no-store")
+	if secret != "" {
+		request.Header.Set(subnetEvidenceSecretHeader, secret)
+	}
 	answer, err := doScopedGrafanaRequest(client, request)
 	if answer == nil || answer.Body == nil {
 		return response, newSubnetReplayUnknown("api-unavailable", err)

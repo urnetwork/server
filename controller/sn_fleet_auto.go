@@ -1180,7 +1180,6 @@ func snFleetAutoStoreGeneration(ctx context.Context, cfg *StConfig, deploymentKe
 			Generation: manifest.Generation,
 			ClientId:   planned.Candidate.ClientId,
 			ClientKey:  planned.Candidate.ClientKey,
-			PrefixHash: planned.Candidate.Prefix,
 		}
 		if planned.Bind {
 			binding, err := manifest.Binding(protocol.FleetMember{ClientID: [16]byte(planned.Candidate.ClientId), ClientKey: planned.Candidate.ClientKey}, planned.ValidFrom, planned.ValidTo)
@@ -1240,6 +1239,13 @@ func SnFleetAutoStep(ctx context.Context) {
 		return
 	}
 	now := server.NowUtc()
+	// what the claim keeps of the networks' generations, devices and relays
+	// (owner 2026-12-12); a failure here holds up no claim
+	server.HandleError(func() {
+		model.RemoveExpiredSnFleetAuto(ctx, deploymentKey, now)
+	}, func(err error) {
+		glog.Infof("[sn]fleet retention failed: %s\n", err)
+	})
 	holders := snFleetAutoHoldersFn(ctx, deploymentKey)
 	for _, authorization := range model.GetSnFleetAutoAuthorizations(ctx, deploymentKey) {
 		server.HandleError(func() {

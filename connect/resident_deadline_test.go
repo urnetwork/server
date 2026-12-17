@@ -138,8 +138,11 @@ func TestExchangeDeadlineReadMessageRejectedBeforeIo(t *testing.T) {
 	requireExchangeIODelta(t, "received", "data", before, 0, 0)
 }
 
-// A buffered second frame is subject to the next operation's deadline setter.
-func TestExchangeDeadlineBufferedFrameCannotHideRejection(t *testing.T) {
+// A frame already in the read buffer cannot wait, so it is read with no
+// deadline change, and a rejected setter does not stop it (CPUOPT20 connect 7).
+// The first read after it that needs the socket meets the rejected setter
+// before any socket I/O, so a rejection still ends the reads.
+func TestExchangeDeadlineRejectionStopsTheFirstSocketReadAfterBufferedFrames(t *testing.T) {
 	clientconnect.MessagePoolReturn(clientconnect.MessagePoolGet(1))
 	synctest.Test(t, func(t *testing.T) {
 		settings := DefaultExchangeSettings()
@@ -157,12 +160,25 @@ func TestExchangeDeadlineBufferedFrameCannotHideRejection(t *testing.T) {
 			t.Fatal("fixture did not retain the second framed message")
 		}
 		time.Sleep(time.Millisecond)
-		conn.readErr = errors.New("synthetic cached-frame deadline rejected")
+		conn.readErr = errors.New("synthetic deadline rejected")
+		readCount := conn.readCount
 		before := snapshotExchangeIO("received", "data")
 		message, err = receiver.ReadMessage(conn)
 		clientconnect.MessagePoolReturn(message)
-		if !errors.Is(err, conn.readErr) || message != nil {
-			t.Errorf("cached frame escaped rejected deadline: %v", err)
+		if err != nil || len(message) != 53 {
+			t.Fatalf("the buffered frame was not read: %v", err)
+		}
+		requireExchangeIODelta(t, "received", "data", before, 1, 53+exchangeIOFrameHeaderByteCount)
+
+		// the next frame has to wait on the socket
+		if err := NewDefaultExchangeBuffer(settings).WriteMessage(conn, clientconnect.MessagePoolGet(41)); err != nil {
+			t.Fatal(err)
+		}
+		before = snapshotExchangeIO("received", "data")
+		message, err = receiver.ReadMessage(conn)
+		clientconnect.MessagePoolReturn(message)
+		if !errors.Is(err, conn.readErr) || message != nil || conn.readCount != readCount {
+			t.Errorf("a socket read passed a rejected deadline: %v, %d reads", err, conn.readCount-readCount)
 		}
 		requireExchangeIODelta(t, "received", "data", before, 0, 0)
 	})

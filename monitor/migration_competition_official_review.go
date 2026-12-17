@@ -16,7 +16,7 @@ import (
 // winner review and review identity bodies move to the ones with the official
 // review exception. The authorization table, its key, checks and round key, its
 // three functions and its append-only and insert guards are new.
-var competitionOfficialReviewMigrationContract = func() snMainnetMigrationContract {
+var competitionOfficialReviewMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	bodies := server.CompetitionOfficialReviewBodiesSql()
 	handoff := server.CompetitionReviewHandoffBodiesSql()
 	_, _, _, _, identityGuard, _, _, _ := server.CompetitionSnowTwoMemberWinnerReviewBodiesSql()
@@ -27,7 +27,7 @@ var competitionOfficialReviewMigrationContract = func() snMainnetMigrationContra
 		}
 		return strings.Replace(query, old, snMainnetMigrationLiteral(next), 1)
 	}
-	inherited := competitionReviewHandoffMigrationContract.query
+	inherited := competitionReviewHandoffMigrationContract().query
 	inherited = replace(inherited, handoff.WinnerSourceAuthorized, bodies.WinnerSourceAuthorized)
 	inherited = replace(inherited, handoff.WinnerReviewGuard, bodies.WinnerReviewGuard)
 	inherited = replace(inherited, identityGuard, bodies.ReviewIdentityGuard)
@@ -57,4 +57,4 @@ var competitionOfficialReviewMigrationContract = func() snMainnetMigrationContra
 		snMainnetMigrationTrigger("competition_official_review_authorization", "competition_official_review_authorization_before_insert", "competition_official_review_authorization_guard", 7),
 	}
 	return migrationCurrentSuffix(server.CompetitionOfficialReviewMigrationVersion(), "epoch-one official review authorization with retained review handoff custody", queries...)
-}()
+})

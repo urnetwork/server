@@ -37,8 +37,12 @@ func TestReferralBonusCount(t *testing.T) {
 //
 // The proof is that it returns false with NO server context at all: a nil ctx would
 // panic the moment either lookup ran.
+//
+// The test sets the switch dark itself, as the two feature gate tests below do: pro.yml
+// enforces both limits since 2026-12-03, and the process parses whatever pro.yml its
+// config home holds.
 func TestConcurrentGateIsFreeWhileDark(t *testing.T) {
-	connect.AssertEqual(t, Pro().EnforceConcurrentClients, false)
+	defer Testing_SetEnforceConcurrentClients(false)()
 
 	// no ctx, no network -- if this touched redis or the db it would panic
 	connect.AssertEqual(t, NetworkConcurrentClientsExceeded(nil, server.NewId()), false)
@@ -48,7 +52,7 @@ func TestConcurrentGateIsFreeWhileDark(t *testing.T) {
 // while enforce_features is dark it must not resolve Pro at all, and every tier is
 // allowed. Same nil-ctx proof.
 func TestFeatureGateIsFreeWhileDark(t *testing.T) {
-	connect.AssertEqual(t, Pro().EnforceFeatures, false)
+	defer Testing_SetEnforceFeatures(false)()
 
 	connect.AssertEqual(t, NetworkFeatureAllowed(nil, server.NewId(), FeatureSocksProxy), true)
 	connect.AssertEqual(t, NetworkFeatureAllowed(nil, server.NewId(), FeatureWireguardProxy), true)
@@ -61,7 +65,7 @@ func TestFeatureGateIsFreeWhileDark(t *testing.T) {
 //
 // The proof is a nil ctx: either lookup would panic the moment it ran.
 func TestProxyGateIsFreeWhileDark(t *testing.T) {
-	connect.AssertEqual(t, Pro().EnforceFeatures, false)
+	defer Testing_SetEnforceFeatures(false)()
 
 	connect.AssertEqual(t, ProxyFeatureAllowed(nil, server.NewId(), FeatureSocksProxy), true)
 	connect.AssertEqual(t, ProxyFeatureAllowed(nil, server.NewId(), FeatureWireguardProxy), true)

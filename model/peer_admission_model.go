@@ -224,6 +224,12 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 		return admission
 	}
 	if !peersEnabled {
+		// a network whose peers are off registers only its provider installs and intent
+		// connections (CountProviderIntentConnection), so its count holds providers alone: an
+		// ordinary connection there is neither counted nor checked against it
+		if category != NetworkPeerCategoryProvider {
+			return admission
+		}
 		// nothing registers the network's clients, so a hold would be counted with no
 		// registration to take it over
 		holdTtl = 0

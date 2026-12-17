@@ -67,7 +67,7 @@ func TestOnboardingResultsRollupWritesTheCleanFunnelAndTheTriggeredExposure(t *t
 				CreatedAt: cohortAt,
 				Platform:  platform,
 				Locale:    "en-US",
-				Country:   "US",
+				PriceTier: model.Pro().PriceTierForCountry("US").Name,
 				Path:      "b",
 			}
 			if !model.CreateNetworkOnboarding(ctx, row) {

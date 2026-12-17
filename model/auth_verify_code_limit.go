@@ -54,7 +54,7 @@ const VerifyCodeTryLimit = 5
 
 // The record of a code killed by wrong tries, an account action attempt keyed
 // by the code's id (killVerifyCode). It is kept longer than a code lives
-// (AccountActionAttemptRetention, VerifyCodeTimeout).
+// (AccountActionAttemptRetention, UserAuthCodeSettings.VerifyCodeTimeout).
 const AccountActionVerifyCodeKilled = "verify_code_killed"
 
 // How long the strikes of an email or phone (its codes killed by wrong tries)
@@ -458,19 +458,21 @@ type liveVerifyCode struct {
 }
 
 // One more try of each live code: the code's try count with this one. A code
-// counts its tries for as long as it lives (VerifyCodeTimeout).
+// counts its tries for as long as it lives (UserAuthCodeSettings
+// .VerifyCodeTimeout), also when it is sent again (auth_code_resend.go).
 func (self *verifyCodeTryLimits) tryCodes(liveCodes []liveVerifyCode) []int64 {
 	tries := make([]int64, len(liveCodes))
 	if self.address.bypass {
 		return tries
 	}
+	codeTimeout := DefaultUserAuthCodeSettings().VerifyCodeTimeout
 	for i, liveCode := range liveCodes {
 		key := fmt.Sprintf("%s{code_%s}.tries", verifyCodeLimitKeyPrefix, liveCode.userAuthVerifyId)
 		server.Redis(self.ctx, func(r server.RedisClient) {
 			var count *redis.IntCmd
 			_, err := r.TxPipelined(self.ctx, func(pipe redis.Pipeliner) error {
 				count = pipe.Incr(self.ctx, key)
-				pipe.PExpire(self.ctx, key, VerifyCodeTimeout)
+				pipe.PExpire(self.ctx, key, codeTimeout)
 				return nil
 			})
 			server.Raise(err)

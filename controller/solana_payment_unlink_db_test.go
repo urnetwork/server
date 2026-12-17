@@ -135,12 +135,12 @@ func solanaUnlinkTestDayAligned(value time.Time) bool {
 
 // A plan paid through POST /solana/payment-intent forgets its network once
 // unlink_after has passed since the credit: the intent's network goes, its
-// times become the day, the renewal's transaction id becomes random (also a
-// renewal keyed by the signature, as the first credits were), and the events
-// and match notes about the payment lose the network. A plan credited
-// 29 days ago is untouched, even one quoted 31 days ago: a plan's clock is its
-// credit. The entitlement, the amounts and the signature stay; a redelivery
-// still credits nothing; a second run changes nothing.
+// times become the day, the renewal's transaction id becomes the payment's
+// unlink pointer (also a renewal keyed by the signature, as the first credits
+// were), and the events and match notes about the payment lose the network. A
+// plan credited 29 days ago is untouched, even one quoted 31 days ago: a
+// plan's clock is its credit. The entitlement, the amounts and the signature
+// stay; a redelivery still credits nothing; a second run changes nothing.
 func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -148,20 +148,20 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		cryptoTestResetLimiters()
 		now := server.NowUtc()
 
-		oldReference := "unlink-plan-old-ref"
+		oldReference := solanaSyntheticReference("unlink-plan-old-ref")
 		oldSignature := "sig-unlink-plan-old"
 		oldNetworkId, clientSession, oldAmountUsd := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinkold", oldReference, oldSignature, 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
 		)
 		// quoted 31 days ago, but paid late: credited 29 days ago
-		newReference := "unlink-plan-new-ref"
+		newReference := solanaSyntheticReference("unlink-plan-new-ref")
 		newSignature := "sig-unlink-plan-new"
 		newNetworkId, _, _ := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinknew", newReference, newSignature, 31*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
 		)
 		// the first credits (2025-09-06 to 09-09) keyed the renewal by the
 		// signature, not the reference
-		legacyReference := "unlink-plan-legacy-ref"
+		legacyReference := solanaSyntheticReference("unlink-plan-legacy-ref")
 		legacySignature := "sig-unlink-plan-legacy"
 		legacyNetworkId, _, _ := solanaUnlinkTestPlan(
 			t, ctx, "solanaunlinklegacy", legacyReference, legacySignature, 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
@@ -228,7 +228,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 		connect.AssertEqual(t, renewal.transactionId != "", true)
 		connect.AssertEqual(t, renewal.startTime, oldRenewal.startTime)
 		connect.AssertEqual(t, renewal.endTime, oldRenewal.endTime)
-		connect.AssertEqual(t, renewal.netRevenue, model.UsdToNanoCents(oldAmountUsd))
+		connect.AssertEqual(t, renewal.netRevenue, solanaRevenueNanoCents(oldAmountUsd))
 		connect.AssertEqual(t, model.IsProNetwork(ctx, oldNetworkId), true)
 
 		// the payment credited 29 days ago keeps its link
@@ -282,7 +282,7 @@ func TestSolanaPaymentUnlinkPlans(t *testing.T) {
 // /pay/data/solana-intent forgets the network once unlink_after has passed
 // since its quote (a data pack's clock): the intent loses it, and so does the
 // underpayment recorded against the quote. The data stays on the network, and
-// the public status no longer names it.
+// the public status, which never names it, still answers paid.
 func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -326,7 +326,7 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		connect.AssertEqual(t, result.SolanaUnlinked, 0)
 		status, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, status.NetworkName, "solanaunlinkdata")
+		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)
 
 		now := server.NowUtc()
 		cryptoDbExec(
@@ -357,15 +357,14 @@ func TestSolanaPaymentUnlinkDataPack(t *testing.T) {
 		connect.AssertEqual(t, underpaid.TokenAmountUsd, quote.AmountUsd-1)
 		connect.AssertEqual(t, *underpaid.ExpectedAmountUsd, quote.AmountUsd)
 
-		// the data stays on the network; the reference, which is on the chain,
-		// no longer finds its name
+		// the data stays on the network, and the reference, which is on the
+		// chain, still answers paid
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
-		connect.AssertEqual(t, balances[0].NetRevenue, model.UsdToNanoCents(quote.AmountUsd))
+		connect.AssertEqual(t, balances[0].NetRevenue, solanaRevenueNanoCents(quote.AmountUsd))
 		status, err = PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: reference}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, PayDataSolanaStatusPaid)
-		connect.AssertEqual(t, status.NetworkName, "")
 
 		result, err = RunCryptoPaymentUnlink(pageSession)
 		connect.AssertEqual(t, err, nil)
@@ -516,10 +515,10 @@ func TestPaymentReconcileSolanaVerifiesOnlyTheLinkWindow(t *testing.T) {
 		cryptoTestResetLimiters()
 
 		oldNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindowold", "reconcile-window-old-ref", "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindowold", solanaSyntheticReference("reconcile-window-old-ref"), "sig-reconcile-window-old", 31*solanaUnlinkTestDay, 31*solanaUnlinkTestDay,
 		)
 		newNetworkId, _, _ := solanaUnlinkTestPlan(
-			t, ctx, "reconcilewindownew", "reconcile-window-new-ref", "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
+			t, ctx, "reconcilewindownew", solanaSyntheticReference("reconcile-window-new-ref"), "sig-reconcile-window-new", 29*solanaUnlinkTestDay, 29*solanaUnlinkTestDay,
 		)
 
 		result, err := RunPaymentReconciliationWithOptions(

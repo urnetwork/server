@@ -37,6 +37,41 @@ var wgPeersGauge = prometheus.NewGauge(
 	},
 )
 
+// Who still connects without a shared secret: the configured clients by whether
+// they have one (model/network_client_proxy_wg_peer_model.go).
+var wgClientsBySecretGauge = prometheus.NewGaugeVec(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Subsystem: "proxy",
+		Name:      "wg_clients_by_secret",
+		Help:      "Configured WireGuard clients on this instance by whether their config has a shared secret (yes, no)",
+	},
+	[]string{"secret"},
+)
+
+// A peer whose stored secret does not open is left out: it is never added
+// without its secret. Any increase wants a look at proxy.yml's secrets.
+var wgUnusableSecretsCounter = prometheus.NewCounter(
+	prometheus.CounterOpts{
+		Namespace: "urnetwork",
+		Subsystem: "proxy",
+		Name:      "wg_unusable_secrets_total",
+		Help:      "WireGuard peers left out of a delivery or full sync because their shared secret could not be read",
+	},
+)
+
+const (
+	wgSecretLabelYes = "yes"
+	wgSecretLabelNo  = "no"
+)
+
+func wgSecretLabel(preshared bool) string {
+	if preshared {
+		return wgSecretLabelYes
+	}
+	return wgSecretLabelNo
+}
+
 var defaultDeviceRpcH1PlusStats = &connect.H1PlusStats{}
 
 // With on-demand peers (proxyWgPeersOnDemandFromConfig) the device holds a
@@ -172,6 +207,8 @@ var lifecycleJoinEnabledGauge = prometheus.NewGaugeFunc(
 func init() {
 	prometheus.MustRegister(server.NewH1PlusCollector("proxy", connect.H1FramerXlProtocol, defaultDeviceRpcH1PlusStats))
 	prometheus.MustRegister(wgPeersGauge)
+	prometheus.MustRegister(wgClientsBySecretGauge)
+	prometheus.MustRegister(wgUnusableSecretsCounter)
 	prometheus.MustRegister(wgDevicePeersGauge)
 	prometheus.MustRegister(wgPeerEvictionsGauge)
 	prometheus.MustRegister(wgPeerMissGauge)
@@ -187,6 +224,8 @@ const InternalHttpsPort = 8082
 const InternalApiPort = 8083
 const InternalWgPort = 8084
 
+// InternalOpenVpnPort is 8085 (openvpn_server.go).
+
 func DefaultProxySettings() *ProxySettings {
 	// HttpProxy interprets ProxyConnectTimeout as the first retry backoff and
 	// ProxyConnectBudget as the bound on all of a CONNECT's retries. Follow its
@@ -200,6 +239,7 @@ func DefaultProxySettings() *ProxySettings {
 		HttpPort:                 InternalHttpPort,
 		HttpsPort:                InternalHttpsPort,
 		WgPort:                   InternalWgPort,
+		OpenVpnPort:              InternalOpenVpnPort,
 		ProxyReadTimeout:         30 * time.Second,
 		ProxyWriteTimeout:        15 * time.Second,
 		ProxyIdleTimeout:         5 * time.Minute,
@@ -237,6 +277,11 @@ func DefaultProxySettings() *ProxySettings {
 		// every two minutes and a silent one lets its keys expire at three
 		WgSessionWindow:        3 * time.Minute,
 		WgSessionSampleTimeout: 15 * time.Second,
+
+		// a window that lost its exits gets as long to refill as a new window
+		// gets to form (connect's 45 s outcome deadline and its 45 s rebuild),
+		// with margin, before its dials are refused at once
+		ProxyDeviceUnroutableHold: 2 * time.Minute,
 	}
 }
 
@@ -253,6 +298,8 @@ type ProxySettings struct {
 	HttpPort  int
 	HttpsPort int
 	WgPort    int
+	// udp and tcp, one number (openvpn_server.go)
+	OpenVpnPort int
 
 	ProxyReadTimeout         time.Duration
 	ProxyWriteTimeout        time.Duration
@@ -344,6 +391,15 @@ type ProxySettings struct {
 	// <= 0 on either disables the sampling.
 	WgSessionWindow        time.Duration
 	WgSessionSampleTimeout time.Duration
+
+	// How long a device's window may hold no exit, since it last held one or
+	// since the device opened, before the device's dials are refused at once
+	// (proxy_device_unroutable.go): an HTTP CONNECT is answered 503 and a SOCKS
+	// request network unreachable, where each used to wait its whole connect
+	// budget and fail. A window that latched failed is refused at once
+	// whatever its age. Nonpositive refuses no dial for its window: every dial
+	// waits for an exit within its budget.
+	ProxyDeviceUnroutableHold time.Duration
 }
 
 // Owns the supervisor and every listener it starts. Only the supervisor may
@@ -490,20 +546,26 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		// with the configured setup budget and the listener's lifetime.
 		ctx, cancel := context.WithTimeout(self.ctx, connectBudget)
 		defer cancel()
+		// a refused sign-in is the request's one outcome: it never dials
+		refusedReason := proxyDialReasonOther
 		defer func() {
 			if !valid {
-				recordProxyAdmissionFailure("socks", true)
+				recordProxyAdmission("socks", "unauthorized", refusedReason)
 			}
 		}()
 		proxyId, err := model.ParseSignedProxyId(username)
 		if err != nil {
+			refusedReason = proxyDialReasonCredential
 			return false
 		}
 
 		addrPort, err := netip.ParseAddrPort(userAddr)
 		if err != nil {
+			refusedReason = proxyDialReasonCallerAddress
+			// err echoes the address it could not parse, so neither is logged
+			// (owner 2026-12-01: no logs, full stop)
 			if glog.V(1) {
-				glog.Infof("[socks]user address %s err=%s\n", userAddr, err)
+				glog.Infof("[socks]user address does not parse\n")
 			}
 			return false
 		}
@@ -522,27 +584,30 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		// it is on, so this costs nothing on the accept path. See
 		// model.ProxyFeatureAllowed.
 		if err := self.proxyDeviceManager.checkFeature(ctx, proxyId, model.FeatureSocksProxy); err != nil {
+			refusedReason = proxyDialReasonPlanCheck
 			if errors.Is(err, errCallerNotAuthorized) {
+				refusedReason = proxyDialReasonNotInPlan
 				glog.Infof("[socks]refused %s: socks is not included in the plan\n", proxyId)
 			}
 			return false
 		}
 
 		if glog.V(1) {
-			glog.Infof("[socks]user valid %s (%s)\n", proxyId, addrPort)
+			glog.Infof("[socks]user valid %s\n", proxyId)
 		}
 
-		valid = self.proxyDeviceManager.checkCallerWithContext(ctx, proxyId, addrPort.Addr()) == nil
-		if valid {
-			// the sign-in is the session's first use: start the device now, so
-			// its construction and its window's first exit overlap the client's
-			// request round trip, and the request's dial joins it
-			self.proxyDeviceManager.startOpenProxyDevice(
-				proxyDeviceCaller{path: proxyDevicePathSocksSignIn, addr: addrPort.Addr()},
-				proxyId,
-			)
+		if err := self.proxyDeviceManager.checkCallerWithContext(ctx, proxyId, addrPort.Addr()); err != nil {
+			refusedReason = proxyCallerCheckReason(err)
+			return false
 		}
-		return valid
+		// the sign-in is the session's first use: start the device now, so
+		// its construction and its window's first exit overlap the client's
+		// request round trip, and the request's dial joins it
+		self.proxyDeviceManager.startOpenProxyDevice(
+			proxyDeviceCaller{path: proxyDevicePathSocksSignIn, addr: addrPort.Addr()},
+			proxyId,
+		)
+		return true
 	}
 
 	connectDial := func(ctx context.Context, r proxy.SocksRequest, network string, addr string) (net.Conn, error) {
@@ -574,8 +639,17 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 			proxyId,
 		)
 		if err != nil {
-			recordProxyAdmissionFailure("socks", false)
-			return nil, err
+			// a proxy whose last devices relayed nothing is refused as
+			// unused_reopen (proxy_device_unused_reopen.go), answered host
+			// unreachable
+			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
+		}
+
+		// a window known to hold no exit fails the dial at once: the wait
+		// below would hold it to the end of its budget
+		if reason := pd.unroutableReason(self.settings.ProxyDeviceUnroutableHold); reason != "" {
+			countProxyConnectUnroutable("socks", reason)
+			return nil, newProxyDialError(proxyDialReasonDeviceUnroutable, errProxyDeviceUnroutable)
 		}
 
 		// As for a CONNECT: a window still forming, or refilling after it lost
@@ -586,19 +660,17 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		routed := pd.WaitForRoute(ctx, connectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
 		if !routed {
-			recordProxyAdmissionFailure("socks", false)
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, newProxyDialError(proxyDialReasonNoRoute, err)
 			}
-			return nil, errProxyDeviceNoRoute
+			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
 
 		dialStart := time.Now()
 		conn, err := pd.DialContext(ctx, network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			recordProxyAdmissionFailure("socks", false)
-			return nil, err
+			return nil, newProxyDialError(proxyTunDialReason(err), err)
 		}
 		pd.recordFlowTraceDial("socks", conn)
 		return observeConnectFirstByte(instrumentProxyConnection("socks", conn, pd.UpdateActivity), pd.setup.connectSetup("socks", connectStart)), nil
@@ -611,6 +683,10 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 	socksProxy := proxy.NewSocksProxy(socksSettings)
 	socksProxy.ConnectDialWithRequest = connectDial
 	socksProxy.ValidUser = validUser
+	// each CONNECT's and each UDP flow's one outcome (admission_outcome.go)
+	socksProxy.ReportDialOutcome = func(r proxy.SocksRequest, network string, outcome proxy.DialOutcome) {
+		recordProxyDialOutcome("socks", outcome)
+	}
 	return socksProxy
 }
 
@@ -732,6 +808,8 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	// answers at once (see proxy.ConnectRefusal); any other error is retried
 	// within the proxy's connect budget, which ctx carries.
 	connectDial := func(ctx context.Context, r *http.Request, network string, addr string) (net.Conn, error) {
+		// on the https listener, by the version its connection negotiated
+		countProxyTlsRequest(proxyTlsListenerHttpsProxy, r)
 		// the library's budget is the same, from the same settings, so this
 		// attempt's CONNECT began one budget before its dial deadline
 		connectStart := proxyConnectStart(ctx, connectBudget, time.Now())
@@ -744,37 +822,34 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		}
 		proxyId, err := authProxyId(r)
 		if err != nil {
-			recordProxyAdmissionFailure("http", true)
-			return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalUnauthenticated, err)
+			return nil, newProxyDialError(proxyDialReasonCredential, proxy.NewConnectRefusal(proxy.ConnectRefusalUnauthenticated, err))
 		}
 
 		addrPort, err := netip.ParseAddrPort(r.RemoteAddr)
 		if err != nil {
-			recordProxyAdmissionFailure("http", true)
-			return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err)
+			return nil, newProxyDialError(proxyDialReasonCallerAddress, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err))
 		}
 
 		if err := self.proxyDeviceManager.checkCallerWithContext(ctx, proxyId, addrPort.Addr()); err != nil {
-			recordProxyAdmissionFailure("http", errors.Is(err, errProxyDeviceNotFound) || errors.Is(err, errCallerNotAuthorized))
+			reason := proxyCallerCheckReason(err)
 			if errors.Is(err, errProxyDeviceNotFound) {
-				return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err)
+				return nil, newProxyDialError(reason, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err))
 			}
 			if errors.Is(err, errCallerNotAuthorized) {
-				return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err)
+				return nil, newProxyDialError(reason, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err))
 			}
-			return nil, err
+			return nil, newProxyDialError(reason, err)
 		}
 
 		// the same per-connection plan check as SOCKS. Both tiers include the https
 		// proxy today, so this does not bite -- but the gate belongs on the path, not
 		// on an assumption about what the plan happens to contain.
 		if err := self.proxyDeviceManager.checkFeature(ctx, proxyId, model.FeatureHttpsProxy); err != nil {
-			recordProxyAdmissionFailure("http", errors.Is(err, errCallerNotAuthorized))
 			if errors.Is(err, errCallerNotAuthorized) {
 				glog.Infof("[http]refused %s: the https proxy is not included in the plan\n", proxyId)
-				return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err)
+				return nil, newProxyDialError(proxyDialReasonNotInPlan, proxy.NewConnectRefusal(proxy.ConnectRefusalForbidden, err))
 			}
-			return nil, err
+			return nil, newProxyDialError(proxyDialReasonPlanCheck, err)
 		}
 
 		pd, err := self.proxyDeviceManager.OpenProxyDeviceWithContext(
@@ -782,11 +857,24 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			proxyId,
 		)
 		if err != nil {
-			recordProxyAdmissionFailure("http", false)
 			if errors.Is(err, errProxyDeviceNotFound) {
-				return nil, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err)
+				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err))
 			}
-			return nil, err
+			// answered 502 at once, with the retry time in the body: a retry
+			// within the connect budget would come too soon to be admitted
+			// (proxy_device_unused_reopen.go)
+			var unusedReopen *proxyDeviceUnusedReopenRefusal
+			if errors.As(err, &unusedReopen) {
+				return nil, newProxyDialError(proxyDialReasonUnusedReopen, proxy.NewConnectRefusal(proxy.ConnectRefusalReset, err))
+			}
+			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
+		}
+
+		// a window known to hold no exit is refused at once: the wait below
+		// would hold the CONNECT to its budget's 504
+		if reason := pd.unroutableReason(self.settings.ProxyDeviceUnroutableHold); reason != "" {
+			countProxyConnectUnroutable("http", reason)
+			return nil, newProxyDialError(proxyDialReasonDeviceUnroutable, proxy.NewConnectRefusal(proxy.ConnectRefusalUnavailable, errProxyDeviceUnroutable))
 		}
 
 		// A window still forming has no provider to carry the dial. Wait for its
@@ -796,19 +884,17 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 		routed := pd.WaitForRoute(ctx, self.settings.ProxyConnectBudget)
 		pd.setup.observeRouteWait(connectStart, routed, time.Since(routeWaitStart))
 		if !routed {
-			recordProxyAdmissionFailure("http", false)
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, newProxyDialError(proxyDialReasonNoRoute, err)
 			}
-			return nil, errProxyDeviceNoRoute
+			return nil, newProxyDialError(proxyDialReasonNoRoute, errProxyDeviceNoRoute)
 		}
 
 		dialStart := time.Now()
 		conn, err := pd.DialContext(ctx, network, addr)
 		pd.setup.observeDial(time.Since(dialStart), err)
 		if err != nil {
-			recordProxyAdmissionFailure("http", false)
-			return nil, connectDialRefusal(err)
+			return nil, newProxyDialError(proxyTunDialReason(err), connectDialRefusal(err))
 		}
 		pd.recordFlowTraceDial("http", conn)
 		return observeConnectFirstByte(instrumentProxyConnection("http", conn, pd.UpdateActivity), pd.setup.connectSetup("http", connectStart)), nil
@@ -826,6 +912,11 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 	// httpProxy.Logger = self
 	httpProxy.GetTlsConfigForClient = self.transportTls.GetTlsConfigForClient
 	httpProxy.ConnectDialContextWithRequest = connectDial
+	// each CONNECT's and each forwarded request's one outcome
+	// (admission_outcome.go)
+	httpProxy.ReportDialOutcome = func(r *http.Request, outcome proxy.DialOutcome) {
+		recordProxyDialOutcome("http", outcome)
+	}
 	return httpProxy
 }
 
@@ -914,6 +1005,10 @@ type wgServer struct {
 	// from the host and block's bounded pool (proxy_client_ipv4).
 	wgProxyIdsLock sync.Mutex
 	wgProxyIds     map[netip.Addr]server.Id
+	// The peers of each proxy in the newest read of it, by tunnel address: its
+	// current config's and, for a time, that of the one before it
+	// (model.ProxyClient.HostWgPeers). Guarded by wgProxyIdsLock.
+	wgProxyViews map[server.Id]wgProxyView
 
 	// The hosts whose WireGuard clients this host also serves, its aliases
 	// (proxy_alias_hosts.go). nil serves only the host's own clients.
@@ -924,6 +1019,12 @@ type wgServer struct {
 	// With aliases, each delivery and full sync places and applies its clients
 	// alone, since placeAliasWgClients decides from the registered clients.
 	peerSetLock sync.Mutex
+}
+
+// What one read of a proxy said about its WireGuard peers.
+type wgProxyView struct {
+	readTime time.Time
+	addrs    []netip.Addr
 }
 
 // Sets the hosts whose WireGuard clients this server also serves, before it
@@ -1006,6 +1107,30 @@ func NewWgServer(
 	return s
 }
 
+// AnnounceSecretCapability tells the api, until ctx ends, that this host's block
+// sets the shared secrets of new WireGuard configs
+// (model.AnnounceProxyWgSecretCapability). The process starts it once its peers
+// are restored and it takes new sessions, and ends it when it begins to drain,
+// so the word is always the one of the release that serves new sessions. The api
+// makes no secret for a block that has not said so in the last few minutes.
+func (self *wgServer) AnnounceSecretCapability(ctx context.Context) {
+	settings := model.DefaultProxyWgSettings()
+	block := server.RequireBlock()
+	hosts := proxyOwnHosts()
+	for {
+		for _, host := range hosts {
+			server.HandleError(func() {
+				model.AnnounceProxyWgSecretCapability(ctx, host, block, settings.HostCapabilityTtl)
+			})
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(max(time.Second, settings.HostCapabilityInterval)):
+		}
+	}
+}
+
 func (self *wgServer) run() {
 	defer self.cancel()
 
@@ -1055,6 +1180,9 @@ type wgClientCounts struct {
 	invalidAuthToken  int
 	// dropped because the network's plan does not include WireGuard
 	notEntitled int
+	// left out because the peer's shared secret could not be read: a peer is
+	// never added without its secret
+	secretUnreadable int
 	// the alias hosts' valid clients, and those not registered because
 	// their tunnel address is taken (placeAliasWgClients)
 	aliasClients    int
@@ -1150,8 +1278,10 @@ func (self *wgServer) validWgClientsForSync(proxyClients []*model.ProxyClient, s
 	}
 	clients := map[netip.Addr]*proxy.WgClient{}
 	var aliasClients []*wgAliasClient
+	now := server.NowUtc()
 	for _, proxyClient := range proxyClients {
-		if proxyClient.WgConfig == nil {
+		peers := proxyClient.HostWgPeers(now)
+		if len(peers) == 0 {
 			counts.noWgConfig += 1
 			continue
 		}
@@ -1177,29 +1307,38 @@ func (self *wgServer) validWgClientsForSync(proxyClients []*model.ProxyClient, s
 			counts.notEntitled += 1
 			continue
 		}
-		if proxyClient.WgConfig.ProxyPublicKey != serverConfig.Wg.PublicKey {
-			glog.Infof("[wg][%s]public key mismatch %s<>%s\n", proxyClient.ProxyId, proxyClient.WgConfig.ProxyPublicKey, serverConfig.Wg.PublicKey)
-			counts.publicKeyMismatch += 1
-			continue
+		for _, peer := range peers {
+			if peer.ProxyPublicKey != serverConfig.Wg.PublicKey {
+				glog.Infof("[wg][%s]public key mismatch %s<>%s\n", proxyClient.ProxyId, peer.ProxyPublicKey, serverConfig.Wg.PublicKey)
+				counts.publicKeyMismatch += 1
+				continue
+			}
+			if peer.SecretUnreadable() {
+				// refused, never added without its secret
+				glog.Errorf("[wg][%s]a peer left out: its shared secret could not be read\n", proxyClient.ProxyId)
+				counts.secretUnreadable += 1
+				continue
+			}
+			if glog.V(1) {
+				glog.Infof("[wg][%s]add client\n", proxyClient.ProxyId)
+			}
+			// the factory is called from wg device goroutines, which do not recover
+			// panics. Model calls raise on a canceled ctx (e.g. instance shutdown
+			// with in-flight client packets), so convert panics to an error - the
+			// device drops the packet instead of crashing the process.
+			tun := wgTunFactory(self.proxyDeviceManager, proxyClient.ProxyId)
+			client := &proxy.WgClient{
+				PublicKey:    peer.ClientPublicKey,
+				PresharedKey: peer.PresharedKey.Reveal(),
+				ClientIpv4:   peer.ClientIpv4,
+				Tun:          tun,
+			}
+			if self.isAliasProxyClient(proxyClient) {
+				aliasClients = append(aliasClients, &wgAliasClient{proxyId: proxyClient.ProxyId, client: client})
+				continue
+			}
+			clients[peer.ClientIpv4] = client
 		}
-		if glog.V(1) {
-			glog.Infof("[wg][%s]add client %s %s\n", proxyClient.ProxyId, proxyClient.WgConfig.ClientPublicKey, proxyClient.WgConfig.ClientIpv4)
-		}
-		// the factory is called from wg device goroutines, which do not recover
-		// panics. Model calls raise on a canceled ctx (e.g. instance shutdown
-		// with in-flight client packets), so convert panics to an error - the
-		// device drops the packet instead of crashing the process.
-		tun := wgTunFactory(self.proxyDeviceManager, proxyClient.ProxyId)
-		client := &proxy.WgClient{
-			PublicKey:  proxyClient.WgConfig.ClientPublicKey,
-			ClientIpv4: proxyClient.WgConfig.ClientIpv4,
-			Tun:        tun,
-		}
-		if self.isAliasProxyClient(proxyClient) {
-			aliasClients = append(aliasClients, &wgAliasClient{proxyId: proxyClient.ProxyId, client: client})
-			continue
-		}
-		clients[proxyClient.WgConfig.ClientIpv4] = client
 	}
 	if 0 < len(aliasClients) {
 		counts.aliasClients = len(aliasClients)
@@ -1263,7 +1402,9 @@ func (self *wgServer) placeAliasWgClients(
 		if _, ok := clients[addr]; ok {
 			// an own client of the delivery, or an alias client placed first
 			collisions += 1
-			glog.Infof("[wg][%s]alias client not registered: its tunnel address %s is taken\n", aliasClient.proxyId, addr)
+			// the tunnel address names the peer, so it is not logged (owner
+			// 2026-12-01: no logs, full stop)
+			glog.Infof("[wg][%s]alias client not registered: its tunnel address is taken\n", aliasClient.proxyId)
 			continue
 		}
 		if addTime, ok := registered[addr]; ok {
@@ -1271,7 +1412,7 @@ func (self *wgServer) placeAliasWgClients(
 			replaced := !syncStartTime.IsZero() && addTime.Before(syncStartTime)
 			if !(aliasHeld && holder == aliasClient.proxyId) && !replaced {
 				collisions += 1
-				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address %s\n", aliasClient.proxyId, addr)
+				glog.Infof("[wg][%s]alias client not registered: another client holds its tunnel address\n", aliasClient.proxyId)
 				continue
 			}
 		}
@@ -1300,19 +1441,21 @@ func (self *wgServer) noteAliasWgClients(
 	if self.wgAliasAddrs == nil {
 		self.wgAliasAddrs = map[netip.Addr]server.Id{}
 	}
+	now := server.NowUtc()
 	for _, proxyClient := range proxyClients {
-		if proxyClient == nil || proxyClient.WgConfig == nil {
+		if proxyClient == nil {
 			continue
 		}
-		addr := proxyClient.WgConfig.ClientIpv4
-		client, ok := applied[addr]
-		if !ok || client.PublicKey != proxyClient.WgConfig.ClientPublicKey {
-			continue
-		}
-		if self.isAliasProxyClient(proxyClient) {
-			self.wgAliasAddrs[addr] = proxyClient.ProxyId
-		} else {
-			delete(self.wgAliasAddrs, addr)
+		for _, peer := range proxyClient.HostWgPeers(now) {
+			client, ok := applied[peer.ClientIpv4]
+			if !ok || client.PublicKey != peer.ClientPublicKey {
+				continue
+			}
+			if self.isAliasProxyClient(proxyClient) {
+				self.wgAliasAddrs[peer.ClientIpv4] = proxyClient.ProxyId
+			} else {
+				delete(self.wgAliasAddrs, peer.ClientIpv4)
+			}
 		}
 	}
 	for addr := range self.wgAliasAddrs {
@@ -1331,10 +1474,14 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	// every peer-set mutation path (add / sync / reconcile) ends here, so
 	// the gauge is exact between changes
 	wgPeersGauge.Set(float64(peerCount))
+	presharedCount := self.wgProxy.PresharedClientCount()
+	wgClientsBySecretGauge.WithLabelValues(wgSecretLabelYes).Set(float64(presharedCount))
+	wgClientsBySecretGauge.WithLabelValues(wgSecretLabelNo).Set(float64(max(0, peerCount-presharedCount)))
+	wgUnusableSecretsCounter.Add(float64(counts.secretUnreadable))
 	devicePeerCount := self.wgProxy.PeerCount()
 	wgDevicePeersGauge.Set(float64(devicePeerCount))
 	glog.Infof(
-		"[wg]%s clients: %d/%d applied, %d removed (%d no wg config, %d key mismatch, %d bad auth token, %d not entitled, %d alias with %d address taken), clients %d, device peers %d/%d\n",
+		"[wg]%s clients: %d/%d applied, %d removed (%d no wg config, %d key mismatch, %d bad auth token, %d not entitled, %d secret unreadable, %d alias with %d address taken), clients %d, device peers %d/%d\n",
 		op,
 		applied,
 		counts.total,
@@ -1346,6 +1493,7 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 		// other drop reasons on purpose: a client silently vanishing from the peer set
 		// is exactly the kind of thing that turns into an unexplainable support ticket.
 		counts.notEntitled,
+		counts.secretUnreadable,
 		counts.aliasClients,
 		counts.aliasCollisions,
 		peerCount,
@@ -1354,11 +1502,12 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	)
 }
 
-// logAppliedClientDetails retains the per-client diagnostic at V(1) without
-// making a full peer-table synchronization emit tens of thousands of default
-// info lines. The terminal logClientCounts summary and wgPeersGauge remain the
-// default authoritative fleet signals; an operator can temporarily enable V(1)
-// when one client's installation path needs exact attribution.
+// logAppliedClientDetails retains the per-client line at V(1) without making a
+// full peer-table synchronization emit tens of thousands of default info
+// lines. The line names no peer, neither its tunnel address nor its public
+// key: service output holds no client details (owner 2026-12-01: no logs,
+// full stop). The terminal logClientCounts summary and wgPeersGauge remain the
+// default authoritative fleet signals.
 func logAppliedClientDetails(
 	op string,
 	applied map[netip.Addr]*proxy.WgClient,
@@ -1368,8 +1517,8 @@ func logAppliedClientDetails(
 	if !enabled {
 		return
 	}
-	for addr, client := range applied {
-		logf("[wg]%s peer installed client_ipv4=%s public_key=%s\n", op, addr, client.PublicKey)
+	for range applied {
+		logf("[wg]%s peer installed\n", op)
 	}
 }
 
@@ -1388,15 +1537,106 @@ func (self *wgServer) indexWgProxyIds(proxyClients []*model.ProxyClient, clients
 	if self.wgProxyIds == nil {
 		self.wgProxyIds = map[netip.Addr]server.Id{}
 	}
+	now := server.NowUtc()
 	for _, proxyClient := range proxyClients {
-		if proxyClient == nil || proxyClient.WgConfig == nil {
+		if proxyClient == nil {
 			continue
 		}
-		addr := proxyClient.WgConfig.ClientIpv4
-		if client, ok := clients[addr]; ok && client.PublicKey == proxyClient.WgConfig.ClientPublicKey {
-			self.wgProxyIds[addr] = proxyClient.ProxyId
+		for _, peer := range proxyClient.HostWgPeers(now) {
+			if client, ok := clients[peer.ClientIpv4]; ok && client.PublicKey == peer.ClientPublicKey {
+				self.wgProxyIds[peer.ClientIpv4] = proxyClient.ProxyId
+			}
 		}
 	}
+}
+
+// noteWgProxyViews records the newest read of each delivered proxy, before the
+// delivery is applied, and returns the addresses it no longer names: those of a
+// config that was replaced, revoked, or ran out. A delivery can carry an older
+// read than one already recorded, as when a warmup raced a new config; that one
+// changes nothing here.
+func (self *wgServer) noteWgProxyViews(proxyClients []*model.ProxyClient) (endedAddrs []netip.Addr) {
+	now := server.NowUtc()
+	self.wgProxyIdsLock.Lock()
+	defer self.wgProxyIdsLock.Unlock()
+	if self.wgProxyViews == nil {
+		self.wgProxyViews = map[server.Id]wgProxyView{}
+	}
+	for _, proxyClient := range proxyClients {
+		if proxyClient == nil {
+			continue
+		}
+		readTime := proxyClient.WgPeersReadTime()
+		view := self.wgProxyViews[proxyClient.ProxyId]
+		if readTime.IsZero() || readTime.Before(view.readTime) {
+			continue
+		}
+		addrs := []netip.Addr{}
+		for _, peer := range proxyClient.HostWgPeers(now) {
+			addrs = append(addrs, peer.ClientIpv4)
+		}
+		for _, addr := range view.addrs {
+			// the address may be another proxy's by now
+			if !slices.Contains(addrs, addr) && self.wgProxyIds[addr] == proxyClient.ProxyId {
+				endedAddrs = append(endedAddrs, addr)
+			}
+		}
+		self.wgProxyViews[proxyClient.ProxyId] = wgProxyView{readTime: readTime, addrs: addrs}
+	}
+	return
+}
+
+// detachEndedWgPeers removes the peers of ended configs once their delivery is
+// applied, so a proxy never loses its old peer before it has the new one: the
+// addresses noteWgProxyViews found, and any the delivery added from an older
+// read than the newest one. A proxy's device stays open, since it serves the
+// proxy's other peer and protocols.
+func (self *wgServer) detachEndedWgPeers(proxyClients []*model.ProxyClient, endedAddrs []netip.Addr) (detached int) {
+	now := server.NowUtc()
+	func() {
+		self.wgProxyIdsLock.Lock()
+		defer self.wgProxyIdsLock.Unlock()
+		for _, proxyClient := range proxyClients {
+			if proxyClient == nil {
+				continue
+			}
+			view, ok := self.wgProxyViews[proxyClient.ProxyId]
+			if !ok || !proxyClient.WgPeersReadTime().Before(view.readTime) {
+				continue
+			}
+			for _, peer := range proxyClient.HostWgPeers(now) {
+				addr := peer.ClientIpv4
+				if !slices.Contains(view.addrs, addr) && self.wgProxyIds[addr] == proxyClient.ProxyId {
+					endedAddrs = append(endedAddrs, addr)
+				}
+			}
+		}
+	}()
+	if len(endedAddrs) == 0 || self.wgProxy == nil {
+		return 0
+	}
+	clientCount := self.wgProxy.ClientCount()
+	if err := self.wgProxy.DetachClients(time.Now(), endedAddrs...); err != nil {
+		glog.Infof("[wg]detach ended peers err=%s\n", err)
+	}
+	return clientCount - self.wgProxy.ClientCount()
+}
+
+// forgetRemovedWgProxies drops the views of the proxies a full sync no longer
+// holds, so they stay as many as the set. Their peers go with the sync's stale
+// removal. A view newer than the sync is of a proxy made since.
+func (self *wgServer) forgetRemovedWgProxies(proxyClients []*model.ProxyClient, syncStartTime time.Time) {
+	proxyIds := make(map[server.Id]bool, len(proxyClients))
+	for _, proxyClient := range proxyClients {
+		if proxyClient != nil {
+			proxyIds[proxyClient.ProxyId] = true
+		}
+	}
+	self.wgProxyIdsLock.Lock()
+	defer self.wgProxyIdsLock.Unlock()
+	maps.DeleteFunc(self.wgProxyViews, func(proxyId server.Id, view wgProxyView) bool {
+		return !proxyIds[proxyId] && view.readTime.Before(syncStartTime)
+	})
 }
 
 // noteWgFeatureUses notes a WireGuard use, for the Pro features notice (model
@@ -1440,11 +1680,13 @@ func (self *wgServer) AddProxyClients(proxyClients ...*model.ProxyClient) error 
 
 	clients, counts := self.validWgClients(proxyClients)
 	self.indexWgProxyIds(proxyClients, clients)
+	endedAddrs := self.noteWgProxyViews(proxyClients)
 
 	if len(clients) == 0 {
+		detached := self.detachEndedWgPeers(proxyClients, endedAddrs)
 		self.noteAliasWgClients(proxyClients, nil, counts)
 		if 0 < counts.total {
-			self.logClientCounts("add", 0, 0, counts)
+			self.logClientCounts("add", 0, detached, counts)
 		}
 		return nil
 	}
@@ -1454,8 +1696,9 @@ func (self *wgServer) AddProxyClients(proxyClients ...*model.ProxyClient) error 
 		glog.Infof("[wg]add clients err=%s\n", err)
 	}
 	self.logAppliedClients("add", applied)
+	detached := self.detachEndedWgPeers(proxyClients, endedAddrs)
 	self.noteAliasWgClients(proxyClients, applied, counts)
-	self.logClientCounts("add", len(applied), 0, counts)
+	self.logClientCounts("add", len(applied), detached, counts)
 
 	if len(applied) == 0 {
 		// a total failure is treated as transient and retried by the caller
@@ -1481,12 +1724,16 @@ func (self *wgServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncSt
 
 	clients, counts := self.validWgClientsForSync(proxyClients, syncStartTime)
 	self.indexWgProxyIds(proxyClients, clients)
+	endedAddrs := self.noteWgProxyViews(proxyClients)
 
 	applied, addErr := self.wgProxy.AddClients(clients)
 	if addErr != nil {
 		glog.Infof("[wg]sync add clients err=%s\n", addErr)
 	}
 	self.logAppliedClients("sync", applied)
+	// before the stale removal, which closes the devices of removed proxies
+	removed := self.detachEndedWgPeers(proxyClients, endedAddrs)
+	self.forgetRemovedWgProxies(proxyClients, syncStartTime)
 
 	staleAddrs := []netip.Addr{}
 	if 0 < len(clients) {
@@ -1501,7 +1748,6 @@ func (self *wgServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncSt
 		// every peer at once
 		glog.Infof("[wg]sync returned no clients with %d peers registered; skipping removals\n", self.wgProxy.ClientCount())
 	}
-	removed := 0
 	var removeErr error
 	if 0 < len(staleAddrs) {
 		peerCount := self.wgProxy.ClientCount()
@@ -1510,7 +1756,7 @@ func (self *wgServer) SyncProxyClients(proxyClients []*model.ProxyClient, syncSt
 		if removeErr != nil {
 			glog.Infof("[wg]sync remove clients err=%s\n", removeErr)
 		}
-		removed = peerCount - self.wgProxy.ClientCount()
+		removed += peerCount - self.wgProxy.ClientCount()
 	}
 	self.noteAliasWgClients(proxyClients, applied, counts)
 	self.logClientCounts("sync", len(applied), removed, counts)

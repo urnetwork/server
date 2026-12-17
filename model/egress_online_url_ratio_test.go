@@ -136,7 +136,7 @@ func onlineUrlRatioTestFilter(providers []*onlineUrlRatioTestProvider, settings 
 			filter.tlsAuthenticationFailed[clientId] = true
 		}
 	}
-	filter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, settings, nil)
+	filter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(filter, clientIdCountryCodes, nil, settings, nil)
 	return filter, nameClientIds
 }
 
@@ -521,7 +521,7 @@ func TestProviderOnlineSuccessBaselineVersion2ReadsAsTheRatioOff(t *testing.T) {
 	// its verdicts are the previous state the margin holds: vn at 9 of 25,
 	// the floor, stays exempt
 	filter := onlineSuccessTestCountry("vn", 25, 9)
-	connect.AssertEqual(t, newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "vn"), DefaultEgressIndexSettings(), previous).exempt("vn"), true)
+	connect.AssertEqual(t, newProviderOnlineSuccessBaseline(filter, onlineSuccessTestCountryCodes(filter, "vn"), nil, DefaultEgressIndexSettings(), previous).exempt("vn"), true)
 }
 
 // A provider below the ratio is told why and what to fix, and lists no mode

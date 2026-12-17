@@ -10,7 +10,7 @@ import (
 
 // The predecessor retains its exact checks until this appended version. This
 // successor owns all inherited custody plus its new helper and operative trigger.
-var competitionProductionBenefitMigrationContract = func() snMainnetMigrationContract {
+var competitionProductionBenefitMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	lockDigest, productIntent, sourceAuthorized := server.CompetitionTrustedInstrumentBodiesSql()
 	valid, guard, findingsV1, findingsV2 := server.CompetitionProductionBenefitBodiesSql()
 	validQuery := snMainnetMigrationFunction("competition_v2_production_benefit_review_valid(jsonb)", "boolean", "plpgsql", "i", false, valid, "request")
@@ -21,4 +21,4 @@ var competitionProductionBenefitMigrationContract = func() snMainnetMigrationCon
 		competitionSnowTwoMemberCustodyWithFindingsArtifactQuery(sourceAuthorized, findingsV1, findingsV2), validQuery,
 		snMainnetMigrationFunction("competition_v2_production_benefit_review_guard()", "trigger", "plpgsql", "v", false, guard),
 		snMainnetMigrationTrigger("competition_integrity_review", "competition_v2_production_benefit_review", "competition_v2_production_benefit_review_guard", 7))
-}()
+})

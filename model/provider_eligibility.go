@@ -8,8 +8,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Missing reliability history is neutral for serving (URL probe admission
-// requires a witness lookback score); every observed lookback must pass its floor.
+// Every observed lookback must pass its floor. Serving also needs a completed
+// check, a witness lookback score (providerReliabilityUncheckedSql), as URL
+// probe admission does; a missing lookback is otherwise neutral.
 func providerReliabilityMinimums() map[int]float64 {
 	if NormalNetworkConditions() {
 		return map[int]float64{1: 0.95, 2: 0.7, 3: 0.6}
@@ -102,6 +103,79 @@ func providerReliabilityWitnessSql(clientIdExpression string) string {
 	)`, clientIdExpression, providerReliabilityWitnessLookbackIndex)
 }
 
+// True when any client has a witness lookback score: the score pass has
+// judged an hour, so serving holds a provider without one
+// (providerReliabilityUncheckedSql). With none, no hour has been judged for
+// anyone, as in a new environment, or after a collapse long enough for every
+// hour score to age out. Holding every provider then would empty the pool
+// until a judgeable hour, so missing history stays neutral and each
+// provider's first scores judge it. The read stops at the first hour score.
+func providerReliabilityWitnessRequiredSql() string {
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM client_connection_reliability_score AS fleet_witness
+		WHERE fleet_witness.lookback_index = %d
+	)`, providerReliabilityWitnessLookbackIndex)
+}
+
+// Serving needs a completed reliability check: a connected, valid provider
+// without a witness lookback score is held out of every pool, count and
+// result, as a provider under a floor is, until the score pass writes one
+// that passes. The location pass marks a new or returning provider connected
+// before the score pass that follows it judges the hour, and the passes run
+// about 45 minutes apart. Read as neutral, the missing hour admitted such a
+// provider untested until its first scores, which it usually fails: on
+// 2026-12-11 tens of thousands of returning providers sat in the admitted
+// pool for 10 to 15 minutes, and on 2026-12-06 the same gap handed users
+// providers that carried nothing. A provider back after more than an hour
+// offline has only its 12 hour row and waits the same way.
+//
+// The connected, valid providers among $1 (the fleet when unscoped) without a
+// witness. The caller applies the rule only while
+// providerReliabilityWitnessRequiredSql holds. Scoped, it probes the primary
+// keys of the batch; unscoped, it reads the (valid, connected, client_id)
+// index.
+func providerReliabilityUncheckedSql(clientScoped bool) string {
+	scope := ""
+	if clientScoped {
+		scope = "provider_location.client_id = ANY($1) AND "
+	}
+	return fmt.Sprintf(`SELECT provider_location.client_id
+		FROM network_client_location_reliability AS provider_location
+		WHERE %sprovider_location.valid AND provider_location.connected
+		AND NOT %s`, scope, providerReliabilityWitnessSql("provider_location.client_id"))
+}
+
+// The providers serving holds for want of a completed reliability check
+// (providerReliabilityUncheckedSql), of each batch of client ids, or of the
+// fleet when batches is nil. required is false, and none is held, while no
+// client has a witness score (providerReliabilityWitnessRequiredSql).
+func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, batches [][]server.Id) (required bool, unchecked map[server.Id]bool) {
+	unchecked = map[server.Id]bool{}
+	server.Raise(conn.QueryRow(ctx, `SELECT `+providerReliabilityWitnessRequiredSql()).Scan(&required))
+	if !required {
+		return
+	}
+	read := func(query string, args ...any) {
+		rows, err := conn.Query(ctx, query, args...)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var clientId server.Id
+				server.Raise(rows.Scan(&clientId))
+				unchecked[clientId] = true
+			}
+		})
+	}
+	if batches == nil {
+		read(providerReliabilityUncheckedSql(false))
+		return
+	}
+	query := providerReliabilityUncheckedSql(true)
+	for _, batch := range batches {
+		read(query, batch)
+	}
+	return
+}
+
 // URL probe admission needs current reliability history: a witness lookback
 // score. The location pass commits before the score pass and reads the previous
 // generation. Admitting missing history as neutral there would count and claim
@@ -112,8 +186,8 @@ func providerReliabilityWitnessSql(clientIdExpression string) string {
 // the score pass that writes it, or a later location pass or public-mode change.
 // An intent provider in its qualification grace is admitted without history
 // (provider_intent_model.go): the grace is judged on probes, and a new
-// provider's 12 hour weight stays under the floor for hours. Serving
-// eligibility (providerEgressEligibilitySql) keeps missing history neutral.
+// provider's 12 hour weight stays under the floor for hours. Serving waits for
+// the witness too (providerReliabilityUncheckedSql), with no grace.
 func providerUrlProbeAdmissionSql(rollupAlias string) string {
 	return fmt.Sprintf(
 		`NOT %s.arin_risk AND ((%s AND %s) OR %s)`,
