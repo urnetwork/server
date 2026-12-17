@@ -17,7 +17,7 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-// The spec documents the idempotency key on exactly the routes that take one,
+// The spec documents the API idempotency key on exactly the API routes that take one,
 // with the answers each route's policy gives. The IdempotencyKey parameter's
 // text says what they mean, and each route's entry lists:
 //   - both key headers, IdempotencyKey and UrIdempotencyKey;
@@ -186,8 +186,14 @@ func TestSpecDocumentsTheIdempotencyKeyOnExactlyTheKeyedRoutes(t *testing.T) {
 			keyed[route.Method()+" "+normalizePath(route.Pattern())] = route
 		}
 	}
+	// A service on its own host can use an identically named header for
+	// a different protocol, as the DNS service does for a decision's effect key.
+	otherHostPaths := specOtherHostPaths(spec.root)
 	checked := 0
 	for path, methodsAny := range spec.paths {
+		if otherHostPaths[normalizePath(path)] {
+			continue
+		}
 		for method, operationAny := range asMap(methodsAny) {
 			switch method {
 			case "get", "head", "post", "put", "delete", "patch":
@@ -293,4 +299,22 @@ func TestSpecDocumentsTheIdempotencyKeyOnExactlyTheKeyedRoutes(t *testing.T) {
 		t.Errorf("%s: takes idempotency keys, and the spec does not document the route", key)
 	}
 	t.Logf("%d keyed routes checked against the spec", checked)
+}
+
+// The DNS service documents its own effect key. The network's API write
+// stays under the API's idempotency check, even though both write records.
+func TestDnsEffectKeyBelongsToTheDnsService(t *testing.T) {
+	spec := loadSpec(t)
+	otherHostPaths := specOtherHostPaths(spec.root)
+	if !otherHostPaths["/dns/records"] || otherHostPaths["/network/dns/records"] {
+		t.Fatal("the DNS service must serve /dns/records and the API must serve /network/dns/records")
+	}
+	write := asMap(asMap(spec.paths["/dns/records"])["post"])
+	for _, parameter := range asSlice(write["parameters"]) {
+		header := asMap(parameter)
+		if header["in"] == "header" && header["name"] == "Idempotency-Key" {
+			return
+		}
+	}
+	t.Fatal("the DNS write must document the decision's effect key in Idempotency-Key")
 }
