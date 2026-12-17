@@ -47,7 +47,7 @@ things:
 ## 2. The design: trigger-kept side tables
 
 The pattern is the one OPEN-SOURCE-ID-RETIRE.md used for one index, here applied to ten. The
-tables come from migration 1070 (`contract_hot_close_schema.go`):
+tables come from migration 1071 (`contract_hot_close_schema.go`):
 
 - **`contract_open_set`**: one row per contract whose outcome is NULL, open or disputed and
   unresolved. About 730K rows on Main.
@@ -173,7 +173,7 @@ Main until an operator step. **Operator** steps run on Main, by hand, with the o
 ### Phase 1: inert code (built 2026-12-17)
 
 **Code:**
-- migration 1070: the four tables, their indexes and the capture function, each created only
+- migration 1071: the four tables, their indexes and the capture function, each created only
   when absent;
 - the switch;
 - the side statements of the phase-1 readers (§3);
