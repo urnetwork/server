@@ -612,6 +612,8 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 	}
 	// a suspended compute account's hosted store is read-only whatever the switch says (§48.11)
 	addQuotaStorageSuspended(overLimit, getQuotaStorageSuspended(ctx))
+	// and so is one whose retention reserve the balance did not fund (§48.11's retention reserve)
+	addQuotaStorageSuspended(overLimit, getQuotaStorageReserveUnfunded(ctx))
 	for networkId, grace := range getQuotaOverLimitGraces(ctx) {
 		overLimit.GraceNetworks[connect.Id(networkId)] = grace
 	}
