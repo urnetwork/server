@@ -456,7 +456,7 @@ func runUserWeb4HostedWorkers(t *testing.T, verifyMcp bool, stock *web4StockRun)
 		}
 		decision, err := requestRecord.Approvals().Decision(ctx, approvalId)
 		if err != nil || decision == nil || !decision.Binds(stored) || !bytes.Equal(decision.Signed.GetSignerId(), approverIdentity.SidecarId.Bytes()) ||
-			decision.Verify(bridge.SignedKeyAlgEd25519, approverIdentity.IdentityPublicKey) != nil ||
+			decision.Verify(bridge.SignedKeyAlgDouble, approverIdentity.IdentityPublicKey) != nil ||
 			decision.Decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) ||
 			decision.Decision.GetDecision() != uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE) || decision.Decision.GetUses() != 1 {
 			t.Fatalf("the requester did not receive the separate device's signed decision: %v", err)

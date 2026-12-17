@@ -79,7 +79,7 @@ func requireUserWeb5SignedLease(t testing.TB, lease *socketsservice.SocketStoreL
 		t.Fatalf("decode the publisher's signed lease claim: %v", err)
 	}
 	if err := bridge.VerifySigned(signed, sidecar.SocketRegistrationPurpose, bridge.SignedType_SIGNED_SOCKET_REGISTRATION,
-		bridge.SignedKeyAlgEd25519, publisherKey); err != nil {
+		bridge.SignedKeyAlgDouble, publisherKey); err != nil {
 		t.Fatalf("verify the lease claim against the recipient's publisher key: %v", err)
 	}
 	claim := &protocol.SocketRegistrationClaim{}

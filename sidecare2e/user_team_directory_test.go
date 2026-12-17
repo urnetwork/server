@@ -858,7 +858,7 @@ func awaitUserTeam6InitialRunPublication(ctx context.Context, t testing.TB, evs 
 		t.Fatalf("Ben did not verify the exact configuration pin for that card: %v", err)
 	}
 	if err := bridge.VerifySigned(stored.Signed, sidecar.DirectorySignedPurpose, bridge.SignedType_SIGNED_DIRECTORY_CARD,
-		bridge.SignedKeyAlgEd25519, at.IdentityKey(signerId)); err != nil {
+		bridge.SignedKeyAlgDouble, at.IdentityKey(signerId)); err != nil {
 		t.Fatalf("verify Ana's committed card with Ben's independently signed config view: %v", err)
 	}
 	cards, err := sidecar.NewDirectoryEvsCards(&sidecar.DirectoryEvsCardsArgs{Client: evs})
@@ -954,7 +954,7 @@ func readUserTeam6Worker(ctx context.Context, t testing.TB, repoId sidecar.Id, a
 		t.Fatalf("Ben did not verify the worker card's config pin at position %d: %v", pin.GetVersion(), err)
 	}
 	if err := bridge.VerifySigned(stored.Signed, sidecar.DirectorySignedPurpose, bridge.SignedType_SIGNED_DIRECTORY_CARD,
-		bridge.SignedKeyAlgEd25519, at.IdentityKey(anaId)); err != nil {
+		bridge.SignedKeyAlgDouble, at.IdentityKey(anaId)); err != nil {
 		t.Fatalf("verify Ana's worker card with Ben's signed config view: %v", err)
 	}
 	t.Logf("Ana's signed worker landed at EVS ref version %d and card sequence %d, verified at Ben's config position %d",

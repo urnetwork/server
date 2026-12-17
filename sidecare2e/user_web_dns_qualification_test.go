@@ -240,7 +240,7 @@ func (self userWeb6PhoneDecisions) read(t testing.TB, ctx context.Context) [][]b
 			decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) {
 			t.Fatal("the member record did not return the matching single-use phone approval")
 		}
-		if err := stored.Verify(bridge.SignedKeyAlgEd25519, key); err != nil {
+		if err := stored.Verify(bridge.SignedKeyAlgDouble, key); err != nil {
 			t.Fatalf("verify the recorded decision under Dana's enrolled phone key: %v", err)
 		}
 		envelope, err := proto.MarshalOptions{Deterministic: true}.Marshal(stored.Signed)
