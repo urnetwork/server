@@ -10,6 +10,9 @@
 //   - the claim relay's panels read the worker with the newest pass, but kept
 //     that worker's process labels, so each restart or deploy began a new
 //     series: the 7-day balance panel drew 93 lines, every one named balance.
+//   - the subtensor dashboard's node data disk panel read the host's root
+//     filesystem, which holds no chain data: the archive's database is on the
+//     data pool mounted at /mnt/sn (a follow-up of the same audit).
 package grafana
 
 import (
@@ -33,6 +36,13 @@ const postgresConnectHostVariable = "connect_host"
 
 // What every host CPU read of the services-edge CPU panel is limited to.
 const postgresConnectHostSelector = `host=~"$connect_host"`
+
+// The subtensor dashboard's node data disk panel, and the mount of the data
+// pool that holds the archive's database.
+const (
+	subtensorNodeDataDiskPanel = 11
+	subtensorDataMount         = "/mnt/sn"
+)
 
 // The newest pass, which every claim relay panel but the counts reads.
 const claimRelayNewestPass = "and on (env, service, block, host, instance)"
@@ -278,5 +288,29 @@ func TestClaimRelayNewestPassPanelsDrawOneSeries(t *testing.T) {
 	}
 	if output, err := exec.CommandContext(ctx, promtool, "test", "rules", path).CombinedOutput(); err != nil {
 		t.Fatalf("claim relay newest pass evaluation: %v\n%s", err, output)
+	}
+}
+
+// The node data disk panel reads the data pool that holds the archive's
+// database, both its free and its total bytes, and never the root filesystem,
+// which holds no chain data; its description names the mount it reads.
+func TestSubtensorNodeDataDiskReadsTheArchiveDataPool(t *testing.T) {
+	panel := dashboardPanelById(readTestDashboard(t, "subtensor.json"), subtensorNodeDataDiskPanel)
+	if panel == nil || len(panel.Targets) != 1 {
+		t.Fatal("the subtensor node data disk panel is missing")
+	}
+	expr := panel.Targets[0].Expr
+	filesystemSelector := regexp.MustCompile(`node_filesystem_(avail|size)_bytes\{[^}]*\}`)
+	selectors := filesystemSelector.FindAllString(expr, -1)
+	if len(selectors) != 2 || !strings.Contains(expr, "node_filesystem_avail_bytes{") || !strings.Contains(expr, "node_filesystem_size_bytes{") {
+		t.Fatalf("the node data disk panel must read the free and the total bytes of one filesystem: %s", expr)
+	}
+	for _, selector := range selectors {
+		if !strings.Contains(selector, fmt.Sprintf(`mountpoint="%s"`, subtensorDataMount)) {
+			t.Errorf("the node data disk panel reads a filesystem other than the data pool at %s: %s", subtensorDataMount, selector)
+		}
+	}
+	if !strings.Contains(panel.Description, subtensorDataMount) || strings.Contains(panel.Description, "root-filesystem consumption") {
+		t.Errorf("the node data disk description must name the data pool it reads: %s", panel.Description)
 	}
 }
