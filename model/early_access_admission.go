@@ -48,24 +48,12 @@ const earlyAccessEligibleNetworkSql = `
         EXISTS (SELECT 1 FROM network_user_auth_seedphrase WHERE user_id=n.admin_user_id)
     )`
 
-// Use the same lock as requests so a manual insert cannot race a request
-// for the same network. Each transaction takes this lock before any row lock.
-func lockEarlyAccessProgramInTx(ctx context.Context, tx server.PgTx, program string) {
-	server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('early_access_request:' || $1, 0))`, program))
-}
-
 // The deterministic digest binds the proposed change and the config used.
 func earlyAccessDigest(values ...any) string {
 	data, err := json.Marshal(values)
 	server.Raise(err)
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
-}
-
-// Count all current members against the cap, including manual admissions.
-func earlyAccessMembersInTx(ctx context.Context, tx server.PgTx, program string) (members int) {
-	server.Raise(tx.QueryRow(ctx, `SELECT count(*) FROM network_early_access WHERE program=$1 AND state='admitted'`, program).Scan(&members))
-	return
 }
 
 // A scheduled run uses today's date only. It never backfills earlier days.
