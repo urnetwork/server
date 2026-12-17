@@ -9,10 +9,15 @@ package model
 
 import (
 	"context"
+	"fmt"
+	"time"
 
+	operator "github.com/urnetwork/operator-core"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/core"
 )
 
 // The rail's item for compute credits: an identifier, as controller.CryptoItemComputeCredits.
@@ -24,12 +29,40 @@ func (self *CryptoUnlinkKeys) ComputeLotReference() string {
 	return self.pointer("crypto-compute-lot").String()
 }
 
-// QD-1967. Replace the invoice id in the same transaction that removes
-// its network, whether or not the lot was already reversed.
-func unlinkCryptoComputeLotInTx(tx server.PgTx, ctx context.Context, id server.Id, keys *CryptoUnlinkKeys) {
+// QD-1967. The caller holds this invoice's row lock. Finish any
+// outstanding accounting first, before forgetting the payment's network.
+// A failed change rolls the entire unlink back for its normal retry.
+func unlinkCryptoComputeLotInTx(tx server.PgTx, ctx context.Context, id server.Id, keys *CryptoUnlinkKeys, now time.Time) (finish func()) {
+	intent := GetCryptoPaymentIntentInTx(tx, ctx, id)
+	reference := id.String()
+	env := operator.GlobalEnv()
+	settings := sidecarmodel.DefaultComputeLedgerSettings()
+	db := core.DbTxOf(tx)
+	lot, err := sidecarmodel.ComputeLotByMarketRefInTx(env, ctx, db, sidecarmodel.ComputeMarketCrypto, reference, false)
+	server.Raise(err)
+	if lot == nil && intent.CreditedAt != nil && intent.VoidedAt == nil && intent.RefundedAt == nil {
+		// A reconciliation session from before the atomic grant could
+		// leave a credited invoice owing its lot. Value the actual payment.
+		if intent.NetworkId == nil || intent.CreditedUsdNanoCents == nil {
+			server.Raise(fmt.Errorf("compute invoice lacks its credited amount or destination"))
+		}
+		_, publish, err := sidecarcontroller.ComputeCreditCryptoInTx(
+			env, ctx, db, settings, *intent.NetworkId, reference, int64(*intent.CreditedUsdNanoCents), now,
+		)
+		server.Raise(err)
+		finish = publish
+	} else if lot != nil && lot.ReversedTime == nil && (intent.CreditedAt == nil || intent.VoidedAt != nil || intent.RefundedAt != nil) {
+		// A void, refund or orphan may also have beaten its sweep.
+		_, publish, err := sidecarcontroller.ComputeReverseLotInTx(env, ctx, db, settings, &sidecarcontroller.ComputeReverseRequest{
+			Market: sidecarmodel.ComputeMarketCrypto, MarketRef: reference,
+		}, now)
+		server.Raise(err)
+		finish = publish
+	}
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE compute_lot SET market_ref = $3 WHERE market = $1 AND market_ref = $2
-	`, int16(sidecarmodel.ComputeMarketCrypto), id.String(), keys.ComputeLotReference()))
+	`, int16(sidecarmodel.ComputeMarketCrypto), reference, keys.ComputeLotReference()))
+	return
 }
 
 // ListCryptoComputeIntentsOwingLot is up to limit credited compute credits invoices of a network with no crypto lot
