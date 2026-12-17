@@ -587,8 +587,38 @@ func TestApplyNetworkDowngradesLeavesAnAbuseKill(t *testing.T) {
 	})
 }
 
+// A step down to Community keeps a custom domain within both quotas. Oldest wins even if the newer name
+// sorts first. Raising the smaller limit restores the other host without a tier change or a new CAA check.
+func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDowngradeWorld(t, ctx)
+		now := server.NowUtc()
+		for _, label := range []string{"a", "s"} {
+			if _, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{
+				Host: label + "." + world.domain, Owner: "shop." + world.apex,
+				Mode: sidecar.DnsCustomHostModeWeak, WeakDisclosureAccepted: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_dns_custom_host SET create_time = $1 WHERE host = $2`, now.Add(-time.Hour), "s."+world.domain))
+		})
+		world.teamGrantEnded(t, ctx, now.Add(-20*testDowngradeDay))
+		result := testDowngradePass(t, ctx, now)
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 1})
+		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": DnsCustomHostStateWithheld, "s": sidecar.DnsCustomHostStateActive})
+		connect.AssertEqual(t, testDowngradeEffects(testDowngradePass(t, ctx, now)), ApplyNetworkDowngradesResult{})
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 2, "tls_endpoints": 2, "storage": 1 << 30})()
+		result = testDowngradePass(t, ctx, now)
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsReleasedCount: 1})
+		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": sidecar.DnsCustomHostStateActive})
+	})
+}
+
 // dns_entries and tls_endpoints are dark while enforce_sidecar_limits is off: nothing is withheld for them and
-// what was is served again, while custom hosts follow the tier. A network whose names cannot be read keeps its
+// what was is served again, including custom hosts. A network whose names cannot be read keeps its
 // kills as they stood and is counted as not finished.
 func TestApplyNetworkDowngradesDarkLimitsAndUnreadNames(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -600,13 +630,13 @@ func TestApplyNetworkDowngradesDarkLimitsAndUnreadNames(t *testing.T) {
 
 		restore := Testing_SetEnforceSidecarLimits(false)
 		result := testDowngradePass(t, ctx, now)
-		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 2, StorageOverCorrected: 1})
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{StorageOverCorrected: 1})
 		restore()
 
 		// no source: the DNS half still runs, the kills do not
 		SetTlsPublishedNamesSource(nil)
 		result = testDowngradePass(t, ctx, now)
-		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{DnsWithheldCount: 1, ErrorCount: 1})
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{DnsWithheldCount: 1, CustomHostsWithheldCount: 2, ErrorCount: 1})
 		SetTlsPublishedNamesSource(func(ctx context.Context, networkId server.Id, now time.Time) ([]*TlsPublishedName, error) {
 			return nil, errors.New("not loaded")
 		})
@@ -621,8 +651,8 @@ func TestApplyNetworkDowngradesDarkLimitsAndUnreadNames(t *testing.T) {
 		// the switch off again serves what the limits withheld
 		defer Testing_SetEnforceSidecarLimits(false)()
 		result = testDowngradePass(t, ctx, now)
-		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{DnsReleasedCount: 1, TlsLiftedCount: 2})
-		connect.AssertEqual(t, world.customHostStates(ctx)["a"], DnsCustomHostStateWithheld)
+		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{DnsReleasedCount: 1, CustomHostsReleasedCount: 2, TlsLiftedCount: 2})
+		connect.AssertEqual(t, world.customHostStates(ctx)["a"], sidecar.DnsCustomHostStateActive)
 	})
 }
 

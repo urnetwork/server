@@ -243,7 +243,7 @@ func DnsReleaseWithheldInTx(ctx context.Context, tx server.PgTx, networkId serve
 // strict-mode MX host among them, and a host pending certs' checks stays pending. Answers how many went
 // withheld, none when none was active.
 func DnsWithholdCustomHostsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (int, error) {
-	return dnsChangeCustomHostStatesInTx(ctx, tx, networkId, sidecar.DnsCustomHostStateActive, DnsCustomHostStateWithheld)
+	return dnsChangeCustomHostStatesInTx(ctx, tx, networkId, sidecar.DnsCustomHostStateActive, DnsCustomHostStateWithheld, nil)
 }
 
 // Releases the network's withheld custom web hosts after a renewal (§20.7; QD-840): each goes active with
@@ -251,13 +251,13 @@ func DnsWithholdCustomHostsInTx(ctx context.Context, tx server.PgTx, networkId s
 // for it, as a new host is, with its CAA mode and chain check as they stood, no re-verification and no new CAA
 // walk. Answers how many went active, none when none was withheld.
 func DnsReleaseCustomHostsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (int, error) {
-	return dnsChangeCustomHostStatesInTx(ctx, tx, networkId, DnsCustomHostStateWithheld, sidecar.DnsCustomHostStateActive)
+	return dnsChangeCustomHostStatesInTx(ctx, tx, networkId, DnsCustomHostStateWithheld, sidecar.DnsCustomHostStateActive, nil)
 }
 
 // Moves the network's TLS custom hosts in state from to state to, a host going active again with map_version 0 so
 // it re-enters the map at the next version, raises each root's map whose active rows changed, then adds one admin
 // event. Answers how many moved.
-func dnsChangeCustomHostStatesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, from string, to string) (int, error) {
+func dnsChangeCustomHostStatesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, from string, to string, hosts []string) (int, error) {
 	if !dnsCustomHostLinked() {
 		return 0, ErrDnsUnlinked
 	}
@@ -268,12 +268,14 @@ func dnsChangeCustomHostStatesInTx(ctx context.Context, tx server.PgTx, networkI
 		`
 			UPDATE network_dns_custom_host SET state = $3, map_version = 0, ready_time = NULL
 			WHERE network_id = $1 AND state = $2 AND owner NOT LIKE $4
+				AND ($5::text[] IS NULL OR host = ANY($5::text[]))
 			RETURNING root
 		`,
 		networkId,
 		from,
 		to,
 		dnsMailHostLabel+".%",
+		hosts,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
