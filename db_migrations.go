@@ -12466,6 +12466,15 @@ var migrations = []any{
 	// Until then nothing writes or reads the tables, and every reader keeps its
 	// previous statement.
 	contractHotCloseMigration,
+
+	// The usage archive's capture keeps only snapshots that can credit: a
+	// settled contract whose snapshot is exactly zero-byte, with no expiry, no
+	// exclusion and no provider-work reservation, leaves no copy when it is
+	// deleted (db_provider_usage_archive.go; owner 2026-12-17, zero-usage
+	// contracts are dropped at close; docs/DB-GROWTH-1217.md L4). CREATE OR
+	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
+	// and the trigger on transfer_contract and its partitions keeps calling it.
+	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

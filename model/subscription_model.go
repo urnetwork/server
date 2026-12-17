@@ -4127,6 +4127,11 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				closed, returnErr = claimContractOutcomeInTx(ctx, tx, contractId, ContractOutcomeSettled)
 				if closed {
 					clockTransferByteCount = destinationUsedTransferByteCount
+					if returnErr == nil && sourceUsedTransferByteCount == 0 && destinationUsedTransferByteCount == 0 {
+						// a zero-usage free contract goes with its rows
+						// (contract_zero_usage_close.go)
+						deleteZeroUsageContractInTx(ctx, tx, contractId)
+					}
 				}
 			}
 		}
@@ -5569,7 +5574,11 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			readState()
 		}
 		if !found {
-			return fmt.Errorf("contract disappeared before force-close verification")
+			// A live report settled the contract after the sweep selected it
+			// and deleted it as zero-usage (contract_zero_usage_close.go), or a
+			// reaper removed it: nothing is left open.
+			RemoveFromStream(ctx, openContract.contractId)
+			return nil
 		}
 		if !finalized {
 			return &forceCloseNonfinalError{disputed: disputed}

@@ -22,7 +22,8 @@ var zeroByteTestRows = [6]int{1, 2, 1, 0, 0, 1}
 // A zero-byte contract, settled by both parties with no bytes, its escrow
 // settled with nothing paid out, no sweep, no extender party and a usage
 // snapshot of zero bytes, goes with its rows once it is 8 days old, and leaves
-// its zero-byte usage in the archive. Every contract beside it keeps every row
+// no copy in the archive, which keeps only snapshots that can credit (owner
+// 2026-12-17, ProviderUsageArchiveCaptureFunctionBodySql). Every contract beside it keeps every row
 // for the horizon: one with bytes in a close, a sweep or its usage; the
 // zero-byte sweep of a payment under attribution review;
 // one open, in review or resolved by a dispute; one closed by one party only;
@@ -60,20 +61,9 @@ func TestContractHorizonRemovesZeroByteContractsPastEightDays(t *testing.T) {
 		}
 		for _, contract := range zeroByte {
 			rows, archived := countHorizonTestRows(t, ctx, contract.contractId)
-			if rows != [6]int{} || archived != 1 {
+			if rows != [6]int{} || archived != 0 {
 				t.Fatalf("a zero-byte contract past 8 days kept rows %v (contract, close, escrow, sweep, extender, report) or archived %d", rows, archived)
 			}
-			server.Db(ctx, func(conn server.PgConn) {
-				var outcome string
-				var closeTime time.Time
-				var usage []byte
-				server.Raise(conn.QueryRow(ctx, `SELECT outcome,close_time,provider_usage FROM st_provider_usage_archive WHERE contract_id=$1`,
-					contract.contractId).Scan(&outcome, &closeTime, &usage))
-				snapshot, err := decodeContractUsageSnapshot(usage)
-				if err != nil || outcome != "settled" || !closeTime.Equal(*contract.closeTime) || snapshot.ByteCount != 0 {
-					t.Fatal("the archive does not hold the zero-byte contract's exact usage", outcome, closeTime, snapshot, err)
-				}
-			})
 		}
 		unchanged := func(when string) {
 			for reason, contracts := range kept {

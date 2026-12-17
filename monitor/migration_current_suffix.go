@@ -1269,6 +1269,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the side tables of a HOT contract close, versioned by its position;
 		// the operator's triggers are absent or exactly the published three
 		[]snMainnetMigrationContract{contractHotCloseMigrationContract()},
+		// the usage archive's capture leaves no copy of a zero-byte snapshot,
+		// versioned by its position
+		[]snMainnetMigrationContract{providerUsageArchiveZeroByteSkipMigrationContract()},
 	))
 })
 

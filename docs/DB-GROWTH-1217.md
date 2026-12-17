@@ -59,8 +59,8 @@ Conventions:
 | L1 | Hosted proxy: no full window for a device until it relays user traffic | ~40–60 (+8–12 archive) | server code, ships with the proxy | yes: cold-device first-request latency |
 | L2 | One opening contract per (window client, provider) pair across parallel send sequences | up to ~50, overlaps L1 | connect design | yes: design + throughput/cellular tests |
 | L3 | Halve the egress prober's contracts (reuse per provider, or a lower cadence) | ~24 (+5 archive) | taskworker code | yes: probe cadence |
-| L4 | Do not archive zero-byte settled contracts | ~30 of the archive's 55–65 | trigger migration | yes: SN25 proof coverage |
-| L5 | Zero-byte usage snapshots without the provider list | ~10 (+~12 archive unless L4) | settlement code | yes: SN25 proof content |
+| L4 | Do not archive zero-byte settled contracts | ~30 of the archive's 55–65 | trigger migration | built with §10 (owner 12-17) |
+| L5 | Zero-byte usage snapshots without the provider list | ~10 (+~12 archive unless L4) | settlement code | mostly moot after §10: ~2 left, not built |
 | L6 | Reaper horizon 18 → 16 (or 14) days | one-time +660 (+1,300); slope −11% (−22%) | control value | yes: SN25 epoch slack |
 | L7 | Sweep payment indexes made partial (`payment_id IS NOT NULL`) | ~7 | operator DDL + migration | yes: a lock window on 25 leaves |
 | L8 | HOT settle on `transfer_escrow` (unsettled set out of the partial predicate) | ~8–11 | structural | design first |
@@ -390,3 +390,99 @@ The kit's 18 leaves give about 870 GiB once. It is already planned.
   sender's close.
 - Mimir rates are one hour around 12:00Z of each day, not daily means.
 - All reads were READ ONLY with statement timeouts of 15–30 s. Nothing held a snapshot for long.
+
+## 10. Zero-usage contracts are deleted at close (owner, 2026-12-17)
+
+The owner, 12-17: "i believe zero usage contracts are not used and can be immediately dropped. if they
+are used, we should evaluate why we use them and consider a change", then "i think the rule for zero
+usage contracts can be just delete on close. we don't need anything more complex than that".
+
+### 10.1 What zero usage is
+
+A contract is deleted in the transaction that settles it when nobody counted a byte on it
+(`model/contract_zero_usage_close.go`):
+
+- it settled ordinarily: outcome `settled`, never disputed, not an expiry's unverified settlement, and
+  its usage snapshot is exactly zero-byte with no expiry, exclusion or legacy exclusion;
+- both closes are finals of zero acknowledged bytes, neither a checkpoint nor a legacy lower bound;
+- its sender's own final report says it sent nothing, acknowledged or not, and no report of it counts
+  a byte. This is the zero-carry judge's idle session, which the judge never counts;
+- no sweep, no extender party, no provider-work reservation, and every escrow is a Redis reservation
+  that pays out nothing.
+
+It goes with its two closes, its close reports and its escrow. Its close evidence stays (immutable,
+its own window). The usage archive keeps no copy (L4, below).
+
+Kept, by design:
+
+- **One-sided closes** (an expiry's unconfirmed settlement) and anything disputed.
+- **Unacknowledged bytes:** a sender's zero final that reports bytes sent and never acknowledged. That
+  is what a provider that carries nothing leaves behind, and the zero-carry judge counts it.
+- A legacy report that left no evidence, and an extender party.
+
+**On Main** (0.005% page sample of the 12-16 day, 8,968 contracts; 3,120 zero-snapshot contracts for the
+evidence):
+
+- 25.8% of contracts settled on the sender's zero final with the receiver silent.
+  - The receiver had reported on 2 of 3,120 of them: it never saw the contract.
+  - 71% of their senders report nothing unacknowledged. 24% report 1–64 bytes unacknowledged, 3%
+    65–1,024 bytes, 1.5% 1–64 KB, 0.03% more.
+- Two finals of zero from both parties: about 0%.
+- Expiry or unverified zero snapshots: 7.5% (kept).
+
+So about **18% of contracts** (about 34M a day) are deleted at close.
+
+### 10.2 Readers
+
+Three read-only inventories of server main 5efc58163 and sn main.
+
+**Unchanged.** Every reader that sums, pays, bills, awards or proves:
+
+- payouts, plans, attribution review and block points read sweeps, which these contracts never have;
+- the audit rollup, the clock, provider byte sums and the transfer rollup read bytes;
+- the SN25 epoch usage statement, the extender pool and the v2 rows sum bytes and skip zero-byte
+  snapshots;
+- billing reads the debit journal, whose zero row still releases the reservation.
+
+**Changed or needing a decision:**
+
+| Reader | Needs zero-byte rows? | Effect, and the change |
+|---|---|---|
+| Zero-carry judge (`provider_zero_carry.go`) | Yes, the ones with unacknowledged bytes | Those are kept; the idle ones it never counts are deleted. Same verdicts on the same counts (`TestZeroCarryJudgesAlikeWithoutZeroUsageContracts`). Dropping the unacknowledged ones too would need a narrow per-contract log for its 24 h window: owner decision |
+| Degradation valve (`network_degradation_model.go`) | No | Deleted contracts leave both its creations and its closes. The ratio goes from about 0.98 to about 0.96 at today's share, and at least 0.80 even if every deleted contract stayed open the whole window; the 0.7 threshold is not reached |
+| Provider stats contract and client counts; `urnetwork_stats_contracts_24h`; dispute share panel | No | About 18% fewer contracts counted, from day 0 instead of day 9; clients seen only through idle contracts drop. Bytes unchanged. Owner decision: accept, or count contracts with bytes |
+| Expiry sweep | No | A contract a live report settles and deletes after the sweep selected it now counts as settled (it used to raise "contract disappeared"): fixed, `TestExpirySweepCountsAContractDeletedAtCloseAsSettled` |
+| Late or duplicate reports | No | A late report of a deleted contract is refused as not found instead of already closed. Both are definitive; connect does not retry either. An exact retry is still answered from the evidence |
+| Companion origins | Rarely | In the sample, 0.08% of companions were created after their origin closed idle. Such a request falls back to another origin of the pair, or fails as without an origin |
+| Monitor: pg/stale-contracts (§2.20), pg/contracts-collapse | No | Contracts to inactive destinations that close idle within 5 minutes leave the stale count. The per-minute creation count drops by the share closed within a minute, a few percent. For the monitor's developer |
+| SN25 census, whole-work inventory | No on Main | The v1 census holds no records past 32,768 rows. The whole-work inventory runs only with a provider-work roster, whose contracts are excluded |
+
+### 10.3 Partitions, and what it saves
+
+A row deleted on a day's live partitions is reused by that day's inserts once vacuum has passed (the
+leaves vacuum every 5–25M dead rows). The same delete after the day returns nothing until S1 retires
+the day (§8).
+
+- **Day partitions, about 25 GiB a day.**
+  - Per deleted contract: about 870 bytes of heap across the contract, two closes, the report and the
+    escrow, and about 600 bytes of index.
+  - The heaps are reused within the day, less the deletes after the day's last vacuum. About half of
+    the two destination-keyed indexes is reused; the time-ordered keys come back only at S1.
+- **Usage archive, about 30 GiB a day, from the migration.** The capture no longer copies an exactly
+  zero-byte snapshot from any delete: at close, at the zero-byte horizon or at the horizon (L4).
+- **S1:** for 18 days S1 returns full-size days. From then on each returned day is about 25 GiB
+  smaller, and the contract families hold about 450 GiB less at the horizon. S1's reaper has about 18%
+  fewer rows to delete.
+- **Churn:** about 170M row deletes a day move from the horizon to close time, so total delete work is
+  unchanged. Autovacuum runs more often on today's leaves: transfer_contract about +30% dead tuples, and
+  contract_close_report leaves, insert-only until now, take vacuums.
+- **HOT close (docs/HOT-CONTRACT-CLOSE.md):** its capture on delete removes the close-set row the claim
+  inserted in the same transaction. Phase 3's close set grows about 18% less.
+
+### 10.4 Rollout
+
+- Branch `feat/zero-usage-delete-at-close-1217`. Migration: CREATE OR REPLACE of the capture function,
+  with no lock on any table; its monitor contract is versioned.
+- It touches what the epoch close reads, so it merges after epoch 10's close (12-18 23:00Z) and ships
+  with the next nightly.
+- No setting. Rollback: revert the merge; a later migration can restore the original capture body.

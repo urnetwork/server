@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 )
@@ -114,7 +115,14 @@ func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepa
 	var terminalReplay bool
 	contractExpiryContinuationTx(ctx, contractId, scope, func(tx server.PgTx) {
 		var currentOutcome *ContractOutcome
-		server.Raise(tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&currentOutcome))
+		err := tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&currentOutcome)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A live report settled the contract after the sweep selected it,
+			// and deleted it as zero-usage (contract_zero_usage_close.go).
+			returnErr = fmt.Errorf("%w: contract %s was deleted at its close", errContractAlreadySettled, contractId)
+			return
+		}
+		server.Raise(err)
 		if currentOutcome == nil {
 			var hasEscrow bool
 			server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1)`, contractId).Scan(&hasEscrow))
@@ -254,7 +262,13 @@ func continueContractExpiry(ctx context.Context, tag string, openContract *contr
 		var err error
 		contractExpiryContinuationTx(ctx, openContract.contractId, scope, func(tx server.PgTx) {
 			var currentOutcome *ContractOutcome
-			server.Raise(tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, openContract.contractId).Scan(&currentOutcome))
+			outcomeErr := tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, openContract.contractId).Scan(&currentOutcome)
+			if errors.Is(outcomeErr, pgx.ErrNoRows) {
+				// settled and deleted as zero-usage after the sweep selected it
+				// (contract_zero_usage_close.go): nothing is left to settle
+				return
+			}
+			server.Raise(outcomeErr)
 			if currentOutcome != nil {
 				return
 			}
