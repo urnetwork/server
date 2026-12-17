@@ -121,12 +121,15 @@ type SidecarConfigSettings struct {
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
 	RereadInterval time.Duration
+	// Bound each independent database read. Non-positive expires immediately.
+	AdmissionTimeout time.Duration
 }
 
 // §19.11's interval.
 func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
-		RereadInterval: 60 * time.Second,
+		RereadInterval:   60 * time.Second,
+		AdmissionTimeout: 5 * time.Second,
 	}
 }
 
@@ -486,7 +489,7 @@ var defaultSidecarConfigReader = newSidecarConfigReader(DefaultSidecarConfigSett
 
 // The current sidecar.yml.
 func CurrentSidecarConfig() *SidecarConfig {
-	return defaultSidecarConfigReader.get()
+	return sidecarAdmissions.get(defaultSidecarConfigReader.get(), false)
 }
 
 // Stands in for sidecar.yml until the returned pop. The next read answers with it

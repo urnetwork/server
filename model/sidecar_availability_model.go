@@ -35,7 +35,7 @@ func sidecarAvailabilityForNetwork(networkId server.Id, enrollmentLinked bool) *
 	if !enrollmentLinked {
 		return result
 	}
-	config := server.CurrentSidecarConfig()
+	config := server.CurrentSidecarRollout()
 	if !config.Switch(server.SidecarSwitchAvailability) {
 		return result
 	}
