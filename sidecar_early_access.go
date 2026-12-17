@@ -15,6 +15,7 @@ import (
 type sidecarAdmissionRead struct {
 	file    *SidecarConfig
 	config  *SidecarConfig
+	members map[Id]bool
 	expires time.Time
 }
 
@@ -76,7 +77,7 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 				var members map[Id]bool
 				HandleError(func() { members = self.load(ctx) })
 				config := file.withAdmissions(members)
-				self.latest.Store(&sidecarAdmissionRead{file: file, config: config, expires: now.Add(self.settings.RereadInterval)})
+				self.latest.Store(&sidecarAdmissionRead{file: file, config: config, members: members, expires: now.Add(self.settings.RereadInterval)})
 			}()
 		} else {
 			refresh = self.refreshing.Load()
@@ -87,6 +88,17 @@ func (self *sidecarAdmissionReader) get(file *SidecarConfig, wait bool) *Sidecar
 	}
 	if config := fresh(); config != nil {
 		return config
+	}
+	// A hot caller must not briefly revoke the entire beta on every
+	// refresh. Overlay only the old member set on the current file. Never
+	// retain it after a failed refresh or beyond its bounded read window.
+	if !wait {
+		if read := self.latest.Load(); read != nil && now.Before(read.expires.Add(self.settings.AdmissionTimeout)) {
+			if read.file == file {
+				return read.config
+			}
+			return file.withAdmissions(read.members)
+		}
 	}
 	return file
 }

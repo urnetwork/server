@@ -89,3 +89,48 @@ func TestEarlyAccessHotGateNeverWaitsForDatabase(t *testing.T) {
 		t.Fatal("completed set was unavailable")
 	}
 }
+
+// A slow refresh should not flap all member gates once per minute. Changed
+// operator settings take effect immediately, even while the refresh runs.
+func TestEarlyAccessRefreshKeepsMembersWithoutKeepingDisabledGates(t *testing.T) {
+	enabled, err := parseSidecarConfig([]byte("sidecar: {evs: {enabled: true}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := parseSidecarConfig([]byte("sidecar: {evs: {enabled: false}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := NewId()
+	release, entered := make(chan struct{}), make(chan struct{})
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	first := true
+	reader := &sidecarAdmissionReader{
+		settings: DefaultSidecarConfigSettings(), now: func() time.Time { return now },
+		load: func(context.Context) map[Id]bool {
+			if first {
+				first = false
+				return map[Id]bool{member: true}
+			}
+			close(entered)
+			<-release
+			return nil
+		},
+	}
+	if !reader.get(enabled, true).Service(SidecarGateEvs).Admits(member) {
+		t.Fatal("cold set did not load")
+	}
+	now = now.Add(time.Minute)
+	pending := reader.get(enabled, false)
+	<-entered
+	if !pending.Service(SidecarGateEvs).Admits(member) {
+		t.Error("existing member lost access during refresh")
+	}
+	if reader.get(disabled, false).Service(SidecarGateEvs).Admits(member) {
+		t.Error("cached set reopened a disabled gate")
+	}
+	close(release)
+	if reader.get(enabled, true).PreviewNetwork(member) {
+		t.Error("member retained after leaving")
+	}
+}
