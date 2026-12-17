@@ -1487,7 +1487,7 @@ func TestWebAnalyticsDashboardPrivacyContract(t *testing.T) {
 		}
 		expression := panel.Targets[0].Expr
 		for _, required := range []string{
-			`service="web"`,
+			`service=~"web|mmm"`,
 			`event="web_page_view"`,
 			`privacy_safe="true"`,
 			"count_over_time",
