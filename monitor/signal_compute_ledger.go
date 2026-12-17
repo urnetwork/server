@@ -8,6 +8,7 @@ package monitor
 //   - compute-op-stale: an operation row open past 24 hours, or settled and unbooked past 60 s;
 //   - compute-rollup-mismatch: compute_rollup_day's alarm, a day's rollup differing from its charges or a network's
 //     totals from its day rows and pruned sums;
+//   - compute-cache-day: a model below the cache floor or down ten points from its previous week;
 //   - compute-direct-absorbed-high: absorbed direct-call charges above $50 in a day across networks.
 //
 // Its liveness is the settlement lag's gauge, which the broker publishes while it runs.
@@ -62,6 +63,19 @@ func computeLedgerFamily() *computeFamily {
 				"a day's spend rollup differs from its charges, or a network's totals from its day rows and pruned sums",
 				"compute_rollup_day's alarm names the day and network; take no partition by hand, and file the difference with the rows that show it",
 			),
+			{
+				class:   "compute-cache-day",
+				groupBy: "model",
+				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {
+					return map[string]string{"alarm": computeGauge(environment, settings, computeMetricCacheDay, "model")}
+				},
+				judge: func(settings *ComputeMonitorSettings, values map[string]float64) (bool, string, bool) {
+					alarm, ok := values["alarm"]
+					return alarm > 0, "alarm=" + strconv.FormatFloat(alarm, 'f', 0, 64), ok
+				},
+				symptom: "a model's cached input share is below 80% or down ten points from its seven-day median",
+				action:  "compare the model's last two bench reports and template probe, then check provider routing and cache lifetime",
+			},
 			{
 				class: "compute-direct-absorbed-high",
 				expressions: func(environment string, settings *ComputeMonitorSettings) map[string]string {

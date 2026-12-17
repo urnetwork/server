@@ -477,6 +477,8 @@ const (
 	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, search_payer_transfer,
 	// search_nonce_unknown, search_sanctions_record, search_base_disagree, search_row_retained)
 	computeMetricAlarms = "urnetwork_compute_alarms_total"
+	// A closed UTC day's fleet cache alarm by catalog model.
+	computeMetricCacheDay = "urnetwork_compute_cache_day_page"
 	// calls by provider, model and outcome (ok, provider_error, timeout, refused, tee_unverified)
 	computeMetricProviderCalls = "urnetwork_compute_provider_calls_total"
 	// a call's latency by provider and model
@@ -540,7 +542,7 @@ const (
 
 // Every metric §32 names, for the test that holds them to SIGNALS.md.
 var computeMetricNames = []string{
-	computeMetricAlarms, computeMetricProviderCalls, computeMetricCallSeconds, computeMetricAttestations,
+	computeMetricAlarms, computeMetricCacheDay, computeMetricProviderCalls, computeMetricCallSeconds, computeMetricAttestations,
 	computeMetricAttestationFailures, computeMetricHolds, computeMetricSettlementLag, computeMetricAccounts,
 	computeMetricAutoRenew, computeMetricPromoRedemptions, computeMetricProviderBalanceDays, computeMetricProviderBalancePage,
 	computeMetricGammaOps,

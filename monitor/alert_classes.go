@@ -57,6 +57,7 @@ var alertClassKinds = map[string]alertClassKind{
 	// DESIGN-COMPUTE §14.7's pages (SIGNALS.md §32), each family's blindness holding its pages open
 	"compute-settlement-lag":          pageAlertClass,
 	"compute-op-stale":                pageAlertClass,
+	"compute-cache-day":               pageAlertClass,
 	"compute-rollup-mismatch":         pageAlertClass,
 	"compute-direct-absorbed-high":    pageAlertClass,
 	"compute-ledger-unobservable":     visibilityAlertClass,
