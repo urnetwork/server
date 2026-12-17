@@ -113,6 +113,9 @@ func newEvsTier(settings *EvsTierSettings) (*fault.EvsTier, func()) {
 					AuthState:   deps.AuthState,
 					GateViews:   deps.GateViews,
 					ReceiptKeys: deps.ReceiptKeys,
+					// the purge on the world's context for it, so FI-2 tells its DELETEs from the instance's answers
+					// (QD-1889)
+					PurgeContext: deps.PurgeContext,
 				})
 			})
 			if err != nil {
