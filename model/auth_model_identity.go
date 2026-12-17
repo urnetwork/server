@@ -11,7 +11,7 @@ import (
 
 	// "github.com/urnetwork/glog"
 
-	"github.com/nyaruka/phonenumbers"
+	"github.com/nyaruka/phonenumbers/v2"
 	"github.com/urnetwork/server"
 	"golang.org/x/crypto/argon2"
 )
@@ -118,6 +118,26 @@ func createVerifyCode(verifyCodeType VerifyCodeType) string {
 		}
 		return strings.ToLower(hex.EncodeToString(verifyCode))
 	}
+}
+
+// Whether code has the form createVerifyCode gives a code of verifyCodeType:
+// six decimal digits for a numeric code, eight lowercase hex digits otherwise.
+func verifyCodeIsOfType(code string, verifyCodeType VerifyCodeType) bool {
+	digits := "0123456789abcdef"
+	length := 8
+	if verifyCodeType == VerifyCodeNumeric {
+		digits = "0123456789"
+		length = 6
+	}
+	if len(code) != length {
+		return false
+	}
+	for _, c := range code {
+		if !strings.ContainsRune(digits, c) {
+			return false
+		}
+	}
+	return true
 }
 
 func Testing_CreateVerifyCode() string {

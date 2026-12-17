@@ -67,6 +67,13 @@ func controllerUseLocalBlobStore(t testing.TB) string {
 	if err := os.WriteFile(filepath.Join(vaultRoot, "client.yml"), []byte("client_ip_hash_pepper: provider-work-public-test-pepper\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A keyed route's record needs the server pepper (router/idempotency.go);
+	// without it a keyed money request is refused 503, and the pepper's
+	// process-wide read keeps that refusal for every later test of the binary.
+	// A synthetic one keeps that owner local too.
+	if err := os.WriteFile(filepath.Join(vaultRoot, "idempotency.yml"), []byte("idempotency_pepper: provider-work-public-test-idempotency-pepper\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("WARP_VAULT_HOME", vaultRoot)
 	t.Setenv("WARP_SITE_HOME", siteRoot)
 	// A lingering in-process override must fail the fixture rather than select

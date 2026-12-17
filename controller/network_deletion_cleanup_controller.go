@@ -77,8 +77,41 @@ func RemoveDeletedNetworkData(
 		// nothing names a network to clean up; there is nothing to retry
 		return &RemoveDeletedNetworkDataResult{}, nil
 	}
-	settings := model.DefaultDeletedNetworkCleanupSettings()
+	settings := DefaultDeletedNetworkCleanupSettings()
 	return removeDeletedNetworkDataWithSettings(clientSession.Ctx, deletedNetwork, server.NowUtc(), settings)
+}
+
+// The cleanup's default settings with this deployment's signer of the
+// revocations it issues for a deleted network's extenders. Without an
+// extender network or its root key the signer is nil, and a run that must
+// revoke an extender fails and is retried, as the task and `bringyourctl
+// network cleanup-deleted` report. A network a payout hold names has its
+// extenders recorded for the hold before they are stubbed
+// (StPayoutHoldKeepDeletedNetworkExtendersInTx, owner decision 56).
+func DefaultDeletedNetworkCleanupSettings() *model.DeletedNetworkCleanupSettings {
+	settings := model.DefaultDeletedNetworkCleanupSettings()
+	settings.ExtenderRevocationSigner = deletedNetworkExtenderRevocationSigner()
+	settings.KeepHeldExtenders = StPayoutHoldKeepDeletedNetworkExtendersInTx
+	return settings
+}
+
+// Signs a deleted network's extender's revocation under the directory's root
+// key, as the probes sign theirs (ExtenderProbe); nil without the key.
+func deletedNetworkExtenderRevocationSigner() model.NetworkExtenderRevocationSigner {
+	config, err := EnvExtenderConfig()
+	if err != nil {
+		// no extender network in this deployment, so no extender to revoke
+		return nil
+	}
+	rootPrivateKey, err := config.RootPrivateKey()
+	if err != nil {
+		glog.Errorf("[dnc]no extender root key, a deleted network's extenders cannot be revoked: %s\n", err)
+		return nil
+	}
+	return func(extender *model.NetworkExtender, issueTime time.Time) ([]byte, error) {
+		_, message, err := SignExtenderRevocation(config, rootPrivateKey, extender, issueTime)
+		return message, err
+	}
 }
 
 // One run on the given clock and settings; a failed run returns an error

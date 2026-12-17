@@ -172,6 +172,7 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 				Enabled:           false,
 				ClientLimit:       LimitTopLevelClientIdsPerNetwork,
 				ActiveClientCount: 0,
+				Status:            NetworkEmbedStatusNone,
 			})
 		}
 
@@ -201,6 +202,7 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 			EverEnabled:       true,
 			ClientLimit:       3,
 			ActiveClientCount: 3,
+			Status:            NetworkEmbedStatusActive,
 		})
 		if result := provision(); result.Error == nil || !result.Error.ClientLimitExceeded {
 			t.Fatal("the create cap did not refuse at the reported count")
@@ -214,6 +216,7 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 			EverEnabled:       true,
 			ClientLimit:       4,
 			ActiveClientCount: 4,
+			Status:            NetworkEmbedStatusActive,
 		})
 		if result := provision(); result.Error == nil || !result.Error.ClientLimitExceeded {
 			t.Fatal("the create cap did not refuse at the reported count")
@@ -243,6 +246,7 @@ func TestGetNetworkEmbedStatus(t *testing.T) {
 			EverEnabled:       true,
 			ClientLimit:       LimitTopLevelClientIdsPerNetwork,
 			ActiveClientCount: 4,
+			Status:            NetworkEmbedStatusEnded,
 		})
 	})
 }
@@ -270,6 +274,7 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 		connect.AssertEqual(t, GetNetworkEmbed(ctx, network.networkId), &NetworkEmbed{
 			Enabled:     false,
 			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			Status:      NetworkEmbedStatusNone,
 		})
 
 		// enable without a limit keeps the default allowance
@@ -314,6 +319,7 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 			Enabled:     false,
 			EverEnabled: true,
 			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			Status:      NetworkEmbedStatusEnded,
 		})
 
 		// disabling a disabled network succeeds and keeps its first disable time
@@ -334,6 +340,7 @@ func TestNetworkEmbedEnableDisable(t *testing.T) {
 			Enabled:     true,
 			EverEnabled: true,
 			ClientLimit: LimitTopLevelClientIdsPerNetwork,
+			Status:      NetworkEmbedStatusActive,
 		})
 
 		// and disabling again sets a new disable time

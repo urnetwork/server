@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/onboarding"
 )
 
 // NetworkOnboarding is one network's campaign state.
@@ -27,17 +28,22 @@ type NetworkOnboarding struct {
 	// Email is whether the account has an email auth at all (phone and seed
 	// accounts get a row that exits as no_email so the results job can count them)
 	Email    bool
-	TimeZone string
 	Platform string
 	// Distribution is the distribution the platform's app reported with it
 	// (X-UR-ClientInfo, session.ClientDistribution*): it tells the App Store
 	// Mac from the direct-download Mac. "" when unknown, as for a browser
 	// sign-up and every app from before the apps reported it.
 	Distribution string
-	Locale       string
-	// Country is the sign-up IP's country (upper-case alpha-2), the price tier
-	// the emailed offer is priced at
-	Country      string
+	// the template locale the sign-up's first browser language, or a
+	// device's locale, resolved to, "" for none; never the reported tag
+	// (controller.onboardingTemplateLocale; owner decision 27, 2026-12-11)
+	Locale string
+	// The mail policy's outcomes for the sign-up address's country, read once
+	// at sign-up, and the price tier that country resolved to then: what the
+	// row keeps in place of the country and the zone (owner, 2026-12-10:
+	// "Rule outcomes only"). nil and "" when the country was unknown.
+	Outcomes     *onboarding.MailOutcomes
+	PriceTier    string
 	ExperimentId string
 	EmailVariant string
 	E1SentAt     *time.Time
@@ -94,21 +100,24 @@ func CreateNetworkOnboardingInTx(tx server.PgTx, ctx context.Context, row *Netwo
 		ctx,
 		`
 			INSERT INTO network_onboarding (
-				network_id, created_at, path, email, time_zone, platform, locale, country,
+				network_id, created_at, path, email, platform, locale,
+				no_marketing, no_offer, evidence_needed, price_tier,
 				experiment_id, email_variant, next_step, next_send_at, exit_reason, exited_at,
 				distribution
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 			ON CONFLICT (network_id) DO NOTHING
 		`,
 		row.NetworkId,
 		row.CreatedAt,
 		row.Path,
 		row.Email,
-		row.TimeZone,
 		row.Platform,
 		row.Locale,
-		row.Country,
+		mailOutcomeNoMarketing(row.Outcomes),
+		mailOutcomeNoOffer(row.Outcomes),
+		mailOutcomeEvidenceNeeded(row.Outcomes),
+		nullablePriceTier(row.PriceTier),
 		row.ExperimentId,
 		row.EmailVariant,
 		row.NextStep,
@@ -169,14 +178,18 @@ func ResumeNetworkOnboardingInTx(tx server.PgTx, ctx context.Context, networkId 
 	return 0 < tag.RowsAffected()
 }
 
+// The row's columns. country is read only for a row the release before wrote,
+// which keeps it with no outcomes (legacyMailOutcomes); this release writes
+// none.
 const networkOnboardingFrom = `
 	SELECT
-		network_id, created_at, path, email, time_zone, platform, locale, country,
+		network_id, created_at, path, email, platform, locale,
+		no_marketing, no_offer, evidence_needed, COALESCE(price_tier, ''),
 		experiment_id, email_variant,
 		e1_sent_at, e2_sent_at, e3_sent_at, e4_sent_at, e5_sent_at,
 		last_step, next_step, next_send_at, exit_reason, exited_at,
 		bounced, complained, complained_step, send_failures, last_send_error,
-		distribution
+		distribution, country
 	FROM network_onboarding
 `
 
@@ -186,14 +199,18 @@ const networkOnboardingSelect = networkOnboardingFrom + `
 
 func scanNetworkOnboarding(result pgx.Rows) *NetworkOnboarding {
 	o := &NetworkOnboarding{}
+	var noMarketing, noOffer, evidenceNeeded *bool
+	var legacyCountry string
 	server.Raise(result.Scan(
-		&o.NetworkId, &o.CreatedAt, &o.Path, &o.Email, &o.TimeZone, &o.Platform, &o.Locale, &o.Country,
+		&o.NetworkId, &o.CreatedAt, &o.Path, &o.Email, &o.Platform, &o.Locale,
+		&noMarketing, &noOffer, &evidenceNeeded, &o.PriceTier,
 		&o.ExperimentId, &o.EmailVariant,
 		&o.E1SentAt, &o.E2SentAt, &o.E3SentAt, &o.E4SentAt, &o.E5SentAt,
 		&o.LastStep, &o.NextStep, &o.NextSendAt, &o.ExitReason, &o.ExitedAt,
 		&o.Bounced, &o.Complained, &o.ComplainedStep, &o.SendFailures, &o.LastSendError,
-		&o.Distribution,
+		&o.Distribution, &legacyCountry,
 	))
+	o.Outcomes, o.PriceTier = legacyMailOutcomes(mailOutcomesFromColumns(noMarketing, noOffer, evidenceNeeded), o.PriceTier, legacyCountry)
 	return o
 }
 
@@ -221,28 +238,6 @@ func SetNetworkOnboardingPath(ctx context.Context, networkId server.Id, path str
 			path,
 		))
 	})
-}
-
-// SetNetworkOnboardingTimeZone stores the zone a client reported. Only a
-// non-empty zone overwrites, and only while the sequence is running.
-func SetNetworkOnboardingTimeZone(ctx context.Context, networkId server.Id, timeZone string) (updated bool) {
-	if timeZone == "" {
-		return false
-	}
-	server.Tx(ctx, func(tx server.PgTx) {
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE network_onboarding
-				SET time_zone = $2
-				WHERE network_id = $1 AND time_zone != $2 AND exited_at IS NULL
-			`,
-			networkId,
-			timeZone,
-		))
-		updated = 0 < tag.RowsAffected()
-	})
-	return
 }
 
 // SetNetworkOnboardingPlatform stores the platform once it is known (the
@@ -538,9 +533,9 @@ func NetworkProductUpdates(ctx context.Context, networkId server.Id) (productUpd
 // NetworkConnectDays counts the distinct UTC days since `since` on which the
 // network connected, and whether it connected at all. Three records show a
 // connection:
-//   - a network_client_connection row. RemoveDisconnectedNetworkClients
-//     deletes a closed connection's row 8 h after the disconnect, so the table
-//     alone forgets every earlier day;
+//   - a network_client_connection row. A connection's row is deleted as it
+//     closes, so the table alone forgets every day but today's live
+//     connections;
 //   - a connect.day event, which the connection path writes once per network
 //     and UTC day (RecordConnectDay) and the event retention keeps;
 //   - a connect.first event, which apps send once after their first

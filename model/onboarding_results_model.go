@@ -370,9 +370,9 @@ func LoadOnboardingCohortFacts(ctx context.Context, rows []*NetworkOnboarding) m
 
 		// connection days come from the connect.day events the client
 		// connection path writes (one per network per UTC day). The
-		// connection table cannot be used: RemoveDisconnectedNetworkClients
-		// prunes its rows 8 h after disconnect, so it holds days of history
-		// against the 31 days the retention windows need. There is no
+		// connection table cannot be used: a connection's row is deleted as
+		// it closes (DisconnectNetworkClient), so it holds no history against
+		// the 31 days the retention windows need. There is no
 		// history before the deploy of that writer.
 		result, err = conn.Query(
 			ctx,
@@ -414,12 +414,15 @@ func LoadOnboardingCohortFacts(ctx context.Context, rows []*NetworkOnboarding) m
 		})
 
 		// the network's first Pro of its own: a redeemed gift year (market
-		// gift) is its giver's purchase, not the network's conversion
+		// gift) is its giver's purchase, and an App Store Family Sharing
+		// grant (market apple_family) the organizer's, not the network's
+		// conversion
 		result, err = conn.Query(
 			ctx,
-			`SELECT network_id, MIN(start_time) FROM subscription_renewal WHERE network_id = ANY($1) AND market <> $2 GROUP BY network_id`,
+			`SELECT network_id, MIN(start_time) FROM subscription_renewal WHERE network_id = ANY($1) AND market <> $2 AND market <> $3 GROUP BY network_id`,
 			networkIds,
 			SubscriptionMarketGift,
+			SubscriptionMarketAppleFamily,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

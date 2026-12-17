@@ -256,10 +256,19 @@ func main() {
 	// The sdk's mobile initialization redirects diagnostics to stdout. Restore
 	// stderr before logging: stdout belongs exclusively to machine results.
 	os.Stderr = os.NewFile(2, "/dev/stderr")
+	// Everything this command logs goes to stderr, through the services'
+	// scrubber: supervise runs as a systemd unit whose journal is shipped, and
+	// the runs it starts inherit its stderr (owner 2026-12-08: "logs should
+	// not include unhashed ids"). stdout, the machine results, is written
+	// exactly. Every way out flushes the scrubber first: the deferred Flush for
+	// a return or a panic, exitCommand for an exit, and DocoptHelp for
+	// docopt's own (server.ScrubCommandStderr).
+	commandLogs = server.ScrubCommandStderr()
+	defer commandLogs.Flush()
 
 	setDefaultEnv()
 
-	opts, err := docopt.ParseArgs(simulationUsage(), os.Args[1:], server.RequireVersion())
+	opts, err := (&docopt.Parser{HelpHandler: commandLogs.DocoptHelp}).ParseArgs(simulationUsage(), os.Args[1:], server.RequireVersion())
 	if err != nil {
 		panic(err)
 	}

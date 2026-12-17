@@ -37,7 +37,6 @@ func trialMailTestAppleRow(networkId server.Id, left time.Duration) *model.Trial
 		PriceMilliunits: trialMailTestPrice(0),
 		Currency:        "USD",
 		PriceTier:       model.PriceTierStandard,
-		Country:         "US",
 	}
 }
 
@@ -52,7 +51,6 @@ func trialMailTestPlayRow(networkId server.Id, left time.Duration) *model.TrialR
 		StartTime:     start,
 		EndTime:       start.Add(15 * day),
 		NetRevenue:    1_000_000,
-		Country:       "IN",
 	}
 }
 
@@ -225,9 +223,10 @@ func TestTrialEndingTemplateStatesThePrice(t *testing.T) {
 	}
 }
 
-// A store trial's price: the trial's tier, else its store country's; the
-// welcome offer's first year only when it was redeemed in that store; none
-// when nothing names the tier.
+// A store trial's price: the trial's tier, which its row keeps in place of
+// the store country (owner, 2026-12-10: "Rule outcomes only"); the welcome
+// offer's first year only when it was redeemed in that store; none when
+// nothing names the tier, or pro.yml no longer does.
 func TestStoreTrialPrice(t *testing.T) {
 	defer model.Testing_SetProPriceTiers(
 		model.Testing_ProPriceTier(model.PriceTierStandard, 4.99, 39.99, "US"),
@@ -245,10 +244,11 @@ func TestStoreTrialPrice(t *testing.T) {
 		want     *TrialPrice
 	}{
 		{"row tier", &storeTrialReminder{Store: store, PriceTier: model.PriceTierStandard}, nil, &TrialPrice{StoreYearlyUsd: 39.99}},
-		{"country tier", &storeTrialReminder{Store: store, Country: "IN"}, nil, &TrialPrice{StoreYearlyUsd: 4}},
-		{"offer in this store", &storeTrialReminder{Store: store, Country: "US"}, offer(store), &TrialPrice{StoreYearlyUsd: 39.99, StoreFirstYearUsd: 29.99}},
-		{"offer in another store", &storeTrialReminder{Store: store, Country: "US"}, offer(model.OnboardingStoreStripe), &TrialPrice{StoreYearlyUsd: 39.99}},
+		{"a regional row tier", &storeTrialReminder{Store: store, PriceTier: "regional"}, nil, &TrialPrice{StoreYearlyUsd: 4}},
+		{"offer in this store", &storeTrialReminder{Store: store, PriceTier: model.PriceTierStandard}, offer(store), &TrialPrice{StoreYearlyUsd: 39.99, StoreFirstYearUsd: 29.99}},
+		{"offer in another store", &storeTrialReminder{Store: store, PriceTier: model.PriceTierStandard}, offer(model.OnboardingStoreStripe), &TrialPrice{StoreYearlyUsd: 39.99}},
 		{"nothing names the tier", &storeTrialReminder{Store: store}, nil, nil},
+		{"a tier pro.yml no longer names", &storeTrialReminder{Store: store, PriceTier: "retired"}, nil, nil},
 	} {
 		got := storeTrialPrice(test.reminder, test.offer)
 		if (got == nil) != (test.want == nil) || (got != nil && *got != *test.want) {

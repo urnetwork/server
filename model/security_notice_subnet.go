@@ -72,8 +72,9 @@ func securitySubnetProviderWalletInTx(ctx context.Context, tx server.PgTx, clien
 
 // Owes the payout wallet notice for a consent or delegation accepted in the
 // caller's transaction, when its key differs from the one the previous
-// generation gave the earnings to (`previous`, read under the notice's
-// savepoint; nil for the first generation).
+// generation gave the earnings to (`previous`, read under a savepoint; nil for
+// the first generation). When that read fails, the trail records the change
+// with its wallet before unread, and no notice is owed.
 func oweSubnetConsentNoticeInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -87,6 +88,10 @@ func oweSubnetConsentNoticeInTx(
 	oweSecurityWalletNoticeInTx(ctx, tx, networkId, SecurityNoticeSubnetWallet, func() []*SecurityWalletChange {
 		return []*SecurityWalletChange{
 			newSecurityWalletChange(ctx, destination, previous(), subnetKeyWallet(nextKey), fromEpoch, throughEpoch),
+		}
+	}, func() []*SecurityWalletChange {
+		return []*SecurityWalletChange{
+			newUnreadSecurityWalletChange(ctx, destination, nil, true, subnetKeyWallet(nextKey), false, fromEpoch, throughEpoch),
 		}
 	})
 }

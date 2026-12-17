@@ -22,10 +22,10 @@ func TestMigrationUrlMeasuredQuotaCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	prefix, _, ok := strings.Cut(query, "SELECT version.value,")
-	if !ok || !strings.Contains(query, migrationUrlProbeMeasuredQuotaArtifactQuery) {
+	if !ok || !strings.Contains(query, migrationUrlProbeMeasuredQuotaArtifactQuery()) {
 		t.Fatal("missing measured quota contract from the actual migration query")
 	}
-	query = prefix + "SELECT " + migrationUrlProbeMeasuredQuotaArtifactQuery
+	query = prefix + "SELECT " + migrationUrlProbeMeasuredQuotaArtifactQuery()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		server.Tx(ctx, func(tx server.PgTx) {

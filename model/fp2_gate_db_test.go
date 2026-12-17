@@ -14,6 +14,8 @@ import (
 // The country floor is off: two natives are too few to keep it from admitting
 // the failing provider, whose bucket this test holds to the bar.
 func TestFp2BucketMembershipAndCommonGates(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		egressTestCountryFloorOff(t)
@@ -37,6 +39,9 @@ func TestFp2BucketMembershipAndCommonGates(t *testing.T) {
 		SetProviderEgressHealth(ctx, &ProviderEgressHealth{ClientId: tls.clientId, MeasuredAt: server.NowUtc(), OKCount: 3, Total: 3, TLSAuthenticationFailure: true})
 		egressTestReliability(ctx, unprobed.clientId, 1, 1, 1)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0.1, 1)
+		// every other gate's provider has passed its reliability check, which
+		// serving needs (providerReliabilityUncheckedSql)
+		egressTestChecked(ctx, passing, nonQuality, risk, failing, dark, mislocated, tls)
 		egressTestPasses(ctx, t)
 		common := []*egressTestProvider{passing, nonQuality, unprobed, failing, dark, mislocated}
 		cached := map[RankMode]map[server.Id]*ClientScore{}
@@ -376,6 +381,8 @@ func TestFp2LegacyTlsQuarantineCannotClearOnUnrelatedUrl(t *testing.T) {
 
 // The published sampling weights increase with ratio at equal reliability and performance.
 func TestFp2PublishedUrlRatioWeights(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Example City", "Example Region", "Example Country", "zz")
@@ -397,6 +404,8 @@ func TestFp2PublishedUrlRatioWeights(t *testing.T) {
 
 // Poor performance lowers ranking weight without removing native membership.
 func TestFp2PerformancePenaltyDoesNotBecomePerfectWeight(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Example City", "Example Region", "Example Country", "zz")
@@ -421,6 +430,8 @@ func TestFp2PerformancePenaltyDoesNotBecomePerfectWeight(t *testing.T) {
 
 // ARIN facts follow active connection generations instead of disconnected history.
 func TestFp2ArinRollupForgetsDisconnectedRisk(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Example City", "Example Region", "Example Country", "zz")
@@ -503,6 +514,8 @@ func TestFp2CachedEvidenceExpiresBeforeCacheTtl(t *testing.T) {
 
 // Both execution paths apply identical observed reliability floors.
 func TestFp2ReliabilitySqlMatchesGo(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		city := egressTestCity(ctx, "Example City", "Example Region", "Example Country", "zz")

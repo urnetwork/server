@@ -3,6 +3,7 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/urnetwork/server"
@@ -11,7 +12,8 @@ import (
 // Transition-table names are part of the function contract, so verify them as
 // well as enabled state, timing, relation, and function identity. Partitioned,
 // the escrow TRUNCATE guard must also cover every partition.
-var netEscrowRevisionArtifactQuery = `(
+var netEscrowRevisionArtifactQuery = migrationCatalogValue(func() string {
+	return `(
 	(SELECT count(*) = 2 FROM (VALUES ('balance_id','uuid'), ('revision','bigint')) AS expected(column_name,data_type)
 	WHERE EXISTS (SELECT 1 FROM information_schema.columns AS actual
 		WHERE actual.table_schema='public' AND actual.table_name='transfer_balance_net_escrow_revision'
@@ -23,7 +25,7 @@ var netEscrowRevisionArtifactQuery = `(
 	AND (SELECT count(*) = 5 FROM (VALUES
 		('advance_net_escrow_revision(uuid[])','void', '` + strings.ReplaceAll(server.NetEscrowAdvanceRevisionFunctionBodySql, "'", "''") + `'),
 		('transfer_escrow_revision()','trigger', CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= 755 THEN '` + strings.ReplaceAll(server.NetEscrowRowsRedisRevisionFunctionBodySql, "'", "''") + `' ELSE '` + strings.ReplaceAll(server.NetEscrowRowsRevisionFunctionBodySql, "'", "''") + `' END),
-		('transfer_contract_escrow_revision()','trigger', CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= 755 THEN '` + strings.ReplaceAll(server.NetEscrowContractsRedisRevisionFunctionBodySql, "'", "''") + `' WHEN
+		('transfer_contract_escrow_revision()','trigger', CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= ` + strconv.Itoa(server.NetEscrowContractsBoundedRevisionMigrationVersion()) + ` THEN '` + strings.ReplaceAll(server.NetEscrowContractsBoundedRevisionFunctionBodySql, "'", "''") + `' WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= 755 THEN '` + strings.ReplaceAll(server.NetEscrowContractsRedisRevisionFunctionBodySql, "'", "''") + `' WHEN
 			(SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= 753
 			THEN '` + strings.ReplaceAll(server.NetEscrowContractsRevisionFunctionBodySql, "'", "''") + `'
 			ELSE '` + strings.ReplaceAll(server.NetEscrowContractsRevisionLegacyFunctionBodySql, "'", "''") + `' END),
@@ -58,3 +60,4 @@ var netEscrowRevisionArtifactQuery = `(
 			AND actual.tgnargs=0 AND actual.tgqual IS NULL AND actual.tgattr=''::int2vector AND NOT actual.tgisinternal))
 	AND ` + migrationContractLeafTriggers("transfer_escrow", "transfer_escrow_revision_truncate_guard") + `
 )`
+})

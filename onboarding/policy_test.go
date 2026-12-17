@@ -5,41 +5,118 @@ package onboarding
 import (
 	"slices"
 	"testing"
-	"time"
 )
 
-func TestMailPolicyCountries(t *testing.T) {
+// The outcomes a sign-up keeps in place of its country (owner, 2026-12-10:
+// "Rule outcomes only"), one per rule: a no-marketing country, a no-offer
+// country, an evidence country, Canada among them, a country with none, and
+// an unknown country, which keeps no outcomes.
+func TestMailPolicyOutcomes(t *testing.T) {
 	p := DefaultMailPolicy()
-	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	created := now.Add(-10 * 24 * time.Hour)
+	cases := []struct {
+		country string
+		want    *MailOutcomes
+	}{
+		{"CN", &MailOutcomes{NoMarketing: true}},
+		{"RU", &MailOutcomes{NoMarketing: true}},
+		{"IR", &MailOutcomes{NoMarketing: true, NoOffer: true}},
+		{" sy ", &MailOutcomes{NoMarketing: true, NoOffer: true}},
+		{"DE", &MailOutcomes{EvidenceNeeded: true}},
+		{"gb", &MailOutcomes{EvidenceNeeded: true}},
+		{"CA", &MailOutcomes{EvidenceNeeded: true}},
+		{"US", &MailOutcomes{}},
+		{"BR", &MailOutcomes{}},
+		{"", nil},
+		{"  ", nil},
+	}
+	for _, c := range cases {
+		got := p.Outcomes(c.country)
+		if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+			t.Errorf("%q: outcomes %+v, want %+v", c.country, got, c.want)
+		}
+	}
+	// configured lists replace the defaults
+	q := MailPolicy{NoMarketingCountries: []string{"FR"}, NoOfferCountries: []string{"BR"}, EvidenceCountries: []string{"JP"}}
+	if o := q.Outcomes("fr"); o == nil || !o.NoMarketing || o.NoOffer || o.EvidenceNeeded {
+		t.Errorf("configured no-marketing list: %+v", o)
+	}
+	if o := q.Outcomes("BR"); o == nil || o.NoMarketing || !o.NoOffer || o.EvidenceNeeded {
+		t.Errorf("configured no-offer list: %+v", o)
+	}
+	if o := q.Outcomes("JP"); o == nil || o.NoMarketing || o.NoOffer || !o.EvidenceNeeded {
+		t.Errorf("configured evidence list: %+v", o)
+	}
+	if o := q.Outcomes("CA"); o == nil || *o != (MailOutcomes{}) {
+		t.Errorf("a configured evidence list without Canada: %+v", o)
+	}
+}
+
+// What a mail's exit reads is the kept outcomes: a no-marketing network gets
+// no marketing mail of any purpose, whatever its consent; a network whose
+// outcomes need evidence, or whose country was unknown, gets mail only with
+// evidence; any other gets it.
+func TestMailPolicyExitReadsTheOutcomes(t *testing.T) {
+	p := DefaultMailPolicy()
+	noMarketing := &MailOutcomes{NoMarketing: true, NoOffer: true}
+	evidence := &MailOutcomes{EvidenceNeeded: true}
+	none := &MailOutcomes{}
 	cases := []struct {
 		name    string
 		purpose string
 		facts   MailFacts
 		want    string
 	}{
-		{"us default", PurposeOnboarding, MailFacts{Country: "US", ConsentSource: ConsentSourceSignupDefault, Now: now}, ""},
-		{"lowercase country", PurposeOnboarding, MailFacts{Country: "us", Now: now}, ""},
-		{"china", PurposeOnboarding, MailFacts{Country: "CN", ConsentSource: ConsentSourceOptIn, Now: now}, ExitCountryNoMarketing},
-		{"russia", PurposeReengagement, MailFacts{Country: "RU", ConsentSource: ConsentSourceSignupSwitch, Now: now}, ExitCountryNoMarketing},
-		{"germany without evidence", PurposeOnboarding, MailFacts{Country: "DE", ConsentSource: ConsentSourceSignupDefault, Now: now}, ExitConsentEvidence},
-		{"germany unknown source", PurposeOnboarding, MailFacts{Country: "DE", Now: now}, ExitConsentEvidence},
-		{"germany with the switch shown", PurposeOnboarding, MailFacts{Country: "DE", ConsentSource: ConsentSourceSignupSwitch, Now: now}, ""},
-		{"uk from settings", PurposeReengagement, MailFacts{Country: "GB", ConsentSource: ConsentSourceSettings, Now: now}, ""},
-		{"unknown country without evidence", PurposeOnboarding, MailFacts{Country: "", ConsentSource: ConsentSourceSignupDefault, Now: now}, ExitConsentEvidence},
-		{"unknown country with evidence", PurposeOnboarding, MailFacts{Country: "", ConsentSource: ConsentSourceSignupSwitch, Now: now}, ""},
-		{"canada onboarding", PurposeOnboarding, MailFacts{Country: "CA", Now: now, CreatedAt: created}, ""},
-		{"canada re-engagement inside six months", PurposeReengagement, MailFacts{Country: "CA", Now: now, CreatedAt: created}, ""},
-		{"canada re-engagement after six months", PurposeReengagement, MailFacts{Country: "CA", Now: now, CreatedAt: now.Add(-200 * 24 * time.Hour)}, ExitCanadaConsent},
-		{"canada opted in", PurposeReengagement, MailFacts{Country: "CA", ConsentSource: ConsentSourceOptIn, Now: now, CreatedAt: now.Add(-900 * 24 * time.Hour)}, ""},
-		{"canada win-back inside two years", PurposeWinback, MailFacts{Country: "CA", Now: now, LastPaidEnd: ptrTime(now.Add(-400 * 24 * time.Hour))}, ""},
-		{"canada win-back after two years", PurposeWinback, MailFacts{Country: "CA", Now: now, LastPaidEnd: ptrTime(now.Add(-800 * 24 * time.Hour))}, ExitCanadaConsent},
-		{"canada win-back never paid", PurposeWinback, MailFacts{Country: "CA", Now: now, CreatedAt: created}, ExitCanadaConsent},
+		{"none, default", PurposeOnboarding, MailFacts{Outcomes: none, ConsentSource: ConsentSourceSignupDefault}, ""},
+		{"none, unknown source", PurposeReengagement, MailFacts{Outcomes: none}, ""},
+		{"no marketing, opted in", PurposeOnboarding, MailFacts{Outcomes: noMarketing, ConsentSource: ConsentSourceOptIn}, ExitCountryNoMarketing},
+		{"no marketing, the switch shown", PurposeReengagement, MailFacts{Outcomes: noMarketing, ConsentSource: ConsentSourceSignupSwitch}, ExitCountryNoMarketing},
+		{"no marketing, win-back", PurposeWinback, MailFacts{Outcomes: noMarketing, ConsentSource: ConsentSourceSettings}, ExitCountryNoMarketing},
+		{"evidence, default", PurposeOnboarding, MailFacts{Outcomes: evidence, ConsentSource: ConsentSourceSignupDefault}, ExitConsentEvidence},
+		{"evidence, unknown source", PurposeOnboarding, MailFacts{Outcomes: evidence}, ExitConsentEvidence},
+		{"evidence, the switch shown", PurposeOnboarding, MailFacts{Outcomes: evidence, ConsentSource: ConsentSourceSignupSwitch}, ""},
+		{"evidence, from settings", PurposeReengagement, MailFacts{Outcomes: evidence, ConsentSource: ConsentSourceSettings}, ""},
+		{"evidence, unsubscribed", PurposeReengagement, MailFacts{Outcomes: evidence, ConsentSource: ConsentSourceUnsubscribe}, ExitConsentEvidence},
+		{"unknown country, default", PurposeOnboarding, MailFacts{ConsentSource: ConsentSourceSignupDefault}, ExitConsentEvidence},
+		{"unknown country, the switch shown", PurposeOnboarding, MailFacts{ConsentSource: ConsentSourceSignupSwitch}, ""},
+		{"unknown country, opted in", PurposeGiftEnding, MailFacts{ConsentSource: ConsentSourceOptIn}, ""},
 	}
 	for _, c := range cases {
 		if got := p.Exit(c.purpose, c.facts); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
+	}
+	// an unknown country without the strictest reading needs no evidence
+	lax := DefaultMailPolicy()
+	lax.EvidenceWhenCountryUnknown = false
+	if got := lax.Exit(PurposeOnboarding, MailFacts{ConsentSource: ConsentSourceSignupDefault}); got != "" {
+		t.Errorf("an unknown country without the strictest reading: %q", got)
+	}
+}
+
+// Canada is a consent-evidence country for every purpose (owner, 2026-12-10).
+// Before, its onboarding mail went without evidence, and a later mail went on
+// CASL's implied consent: a sign-up within six months, a purchase within two
+// years. Now a Canadian network is mailed only with evidence, as the EU's.
+func TestMailPolicyCanadaNeedsEvidence(t *testing.T) {
+	p := DefaultMailPolicy()
+	canada := p.Outcomes("CA")
+	if canada == nil || !canada.EvidenceNeeded || canada.NoMarketing || canada.NoOffer {
+		t.Fatalf("Canada's outcomes: %+v", canada)
+	}
+	for _, purpose := range []string{PurposeOnboarding, PurposeReengagement, PurposeWinback, PurposeGiftEnding} {
+		for _, source := range []string{ConsentSourceSignupDefault, ConsentSourceUnknown, ConsentSourceUnsubscribe} {
+			if got := p.Exit(purpose, MailFacts{Outcomes: canada, ConsentSource: source}); got != ExitConsentEvidence {
+				t.Errorf("Canada, %s, source %q: exit %q, want %q", purpose, source, got, ExitConsentEvidence)
+			}
+		}
+		for _, source := range []string{ConsentSourceSignupSwitch, ConsentSourceSettings, ConsentSourceOptIn} {
+			if got := p.Exit(purpose, MailFacts{Outcomes: canada, ConsentSource: source}); got != "" {
+				t.Errorf("Canada, %s, source %q: exit %q, want none", purpose, source, got)
+			}
+		}
+	}
+	if !p.OfferAllowed(canada) {
+		t.Error("an offer to Canada")
 	}
 }
 
@@ -49,29 +126,24 @@ func TestMailPolicyCountries(t *testing.T) {
 // went to them.
 func TestMailPolicyDefaultNoMarketingCoversSanctionedCountries(t *testing.T) {
 	p := DefaultMailPolicy()
-	now := time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)
 	for _, country := range []string{"CN", "RU", "IR", "CU", "KP", "SY", "ir", " sy "} {
-		if !p.NoMarketing(country) {
+		o := p.Outcomes(country)
+		if !p.NoMarketing(o) {
 			t.Errorf("%q: marketing allowed", country)
 		}
-		for _, purpose := range []string{PurposeOnboarding, PurposeReengagement, PurposeWinback} {
+		for _, purpose := range []string{PurposeOnboarding, PurposeReengagement, PurposeWinback, PurposeGiftEnding} {
 			// the strongest consent there is does not reopen it
-			facts := MailFacts{Country: country, ConsentSource: ConsentSourceOptIn, CreatedAt: now, LastPaidEnd: &now, Now: now}
-			if got := p.Exit(purpose, facts); got != ExitCountryNoMarketing {
+			if got := p.Exit(purpose, MailFacts{Outcomes: o, ConsentSource: ConsentSourceOptIn}); got != ExitCountryNoMarketing {
 				t.Errorf("%q %s: exit %q, want %q", country, purpose, got, ExitCountryNoMarketing)
 			}
 		}
 	}
-	for _, country := range []string{"US", "UA", "DE", ""} {
-		if p.NoMarketing(country) {
+	for _, country := range []string{"US", "UA", "DE", "CA", ""} {
+		if p.NoMarketing(p.Outcomes(country)) {
 			t.Errorf("%q: no marketing", country)
 		}
 	}
-	// a configured list replaces the default
-	if q := (MailPolicy{NoMarketingCountries: []string{"FR"}}); !q.NoMarketing("fr") || q.NoMarketing("IR") {
-		t.Error("configured no-marketing list")
-	}
-	// the codes the product-updates queries compare stored countries with
+	// the codes the product-updates queries compare a kept country with
 	if codes := p.NoMarketingCountryCodes(); !slices.Equal(codes, []string{"CN", "RU", "IR", "CU", "KP", "SY"}) {
 		t.Error("default codes", codes)
 	}
@@ -91,29 +163,27 @@ func TestDefaultMailPolicyCopiesTheDefaults(t *testing.T) {
 	p.NoOfferCountries[0] = "US"
 	p.EvidenceCountries[0] = "US"
 	q := DefaultMailPolicy()
-	if q.NoMarketing("US") || !q.NoMarketing("CN") || !q.OfferAllowed("US") || q.OfferAllowed("IR") {
+	if q.NoMarketing(q.Outcomes("US")) || !q.NoMarketing(q.Outcomes("CN")) || !q.OfferAllowed(q.Outcomes("US")) || q.OfferAllowed(q.Outcomes("IR")) {
 		t.Error("an edit to one policy's lists reached the defaults")
 	}
-	if got := q.Exit(PurposeOnboarding, MailFacts{Country: "AT", Now: time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC)}); got != ExitConsentEvidence {
+	if got := q.Exit(PurposeOnboarding, MailFacts{Outcomes: q.Outcomes("AT")}); got != ExitConsentEvidence {
 		t.Errorf("an edit to one policy's evidence list reached the defaults: %q", got)
 	}
 }
 
 func TestMailPolicyOffers(t *testing.T) {
 	p := DefaultMailPolicy()
-	for country, want := range map[string]bool{"US": true, "de": true, "IR": false, "CU": false, "KP": false, "SY": false, "": false} {
-		if got := p.OfferAllowed(country); got != want {
+	for country, want := range map[string]bool{"US": true, "de": true, "CA": true, "CN": true, "IR": false, "CU": false, "KP": false, "SY": false, "": false} {
+		if got := p.OfferAllowed(p.Outcomes(country)); got != want {
 			t.Errorf("offer to %q: got %t, want %t", country, got, want)
 		}
 	}
 	// configured lists replace the defaults
 	q := MailPolicy{NoOfferCountries: []string{"FR"}}
-	if q.OfferAllowed("FR") || !q.OfferAllowed("IR") {
+	if q.OfferAllowed(q.Outcomes("FR")) || !q.OfferAllowed(q.Outcomes("IR")) {
 		t.Error("configured no-offer list")
 	}
 	if HasConsentEvidence(ConsentSourceSignupDefault) || HasConsentEvidence(ConsentSourceUnsubscribe) || !HasConsentEvidence(ConsentSourceOptIn) {
 		t.Error("evidence sources")
 	}
 }
-
-func ptrTime(t time.Time) *time.Time { return &t }

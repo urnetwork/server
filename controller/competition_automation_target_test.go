@@ -103,6 +103,7 @@ func TestCompetitionAutomationReadinessBindsReservedRound(t *testing.T) {
 
 // A reward appeal alone cannot revive the older source approval or activate an already prepared intent.
 func TestCompetitionAutomationAppealDoesNotResurrectSourceApproval(t *testing.T) {
+	outer := t
 	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		fixture := newCompetitionAutomationFixture(t)
@@ -122,7 +123,8 @@ func TestCompetitionAutomationAppealDoesNotResurrectSourceApproval(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		intent := competitionAutomationPromotedSourceIntent(t, fixture, seal, review)
+		// The production promotion selects the reviewed product under the approved instrument.
+		intent := competitionAutomationInstrumentedSourceIntent(outer, t, fixture, competitionAutomationPromotedSourceIntent(t, fixture, seal, review))
 		prepared, err := fixture.store.RecordSourceIntent(ctx, fixture.settings, *lease, intent)
 		if err != nil {
 			t.Fatal(err)

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/ChainSafe/go-schnorrkel"
-	"github.com/gagliardetto/solana-go"
+	"github.com/solana-foundation/solana-go/v2"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )

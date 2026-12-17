@@ -1,10 +1,13 @@
 package handlers
 
 import (
+	"crypto/hmac"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -77,10 +80,84 @@ func verifyEvidenceArgs(r *http.Request) (*controller.GetVerifyEvidenceArgs, err
 	return args, nil
 }
 
-// GetVerifyStats and GetVerifyProofs are public reproducibility indexes. They
+// Who reads the verification evidence indexes (GET /verify/stats, GET
+// /verify/proofs). Their rows name providers' client ids, when each hop was
+// confirmed, and keyed hashes of their egress prefixes, so they are not public
+// (owner decision, 2026-12-12: "Sign-in only"): the operator's monitor reads
+// them with the operator secret of the prober routes (X-UR-Operator-Secret,
+// provider_egress.yml ingest_secret), and an admitted SN25 validator with its
+// bearer and the validator rate class token the api mints for that client
+// (X-UR-Validator-Class, POST /sn/validator-class). Everyone else is answered
+// 401. Only the monitor is served the original transitions.
+type verifyEvidenceReader int
+
+const (
+	verifyEvidenceReaderNone verifyEvidenceReader = iota
+	verifyEvidenceReaderOperator
+	verifyEvidenceReaderValidator
+)
+
+// Verifies the class tokens of validators that read the evidence indexes.
+// The lb front keeps its own verifier for the rate class. Replaceable only by
+// tests.
+var verifyEvidenceValidatorClass = session.NewValidatorClassVerifier(1024, 1024)
+
+// The reader a request is: the operator by its secret, else an admitted
+// validator by its verified bearer and a class token naming the bearer's
+// client, else none. A bearer that cannot be checked because a dependency is
+// down is an error (503), never a refusal.
+func verifyEvidenceReaderOf(r *http.Request) (verifyEvidenceReader, error) {
+	secret := operatorIngestSecret()
+	provided := r.Header.Get(operatorSecretHeader)
+	if secret != "" && provided != "" && hmac.Equal([]byte(secret), []byte(provided)) {
+		return verifyEvidenceReaderOperator, nil
+	}
+	token := r.Header.Get(session.ValidatorClassHeader)
+	if token == "" {
+		return verifyEvidenceReaderNone, nil
+	}
+	clientSession, err := session.NewClientSessionFromRequest(r)
+	if err != nil {
+		return verifyEvidenceReaderNone, err
+	}
+	if err := clientSession.Auth(r); err != nil {
+		if errors.Is(err, session.ErrAuthUnavailable) {
+			return verifyEvidenceReaderNone, err
+		}
+		return verifyEvidenceReaderNone, nil
+	}
+	if clientSession.ByJwt == nil || clientSession.ByJwt.ClientId == nil {
+		return verifyEvidenceReaderNone, nil
+	}
+	if _, ok := verifyEvidenceValidatorClass.Verify(token, *clientSession.ByJwt.ClientId, server.NowUtc()); !ok {
+		return verifyEvidenceReaderNone, nil
+	}
+	return verifyEvidenceReaderValidator, nil
+}
+
+// Answers a request no reader made, or whose reader cannot be checked now,
+// and reports whether it did.
+func refuseVerifyEvidenceReader(w http.ResponseWriter, reader verifyEvidenceReader, err error) bool {
+	switch {
+	case err != nil:
+		router.RaiseHttpError(session.ErrAuthUnavailable, w)
+		return true
+	case reader == verifyEvidenceReaderNone:
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return true
+	}
+	return false
+}
+
+// GetVerifyStats and GetVerifyProofs are the reproducibility indexes of the
+// operator's monitor and of admitted validators (verifyEvidenceReader). They
 // expose no secret egress hash key and do not participate in validator Q_n.
 func GetVerifyStats(w http.ResponseWriter, r *http.Request) {
 	if !requireVerifyEnabled(w) {
+		return
+	}
+	reader, err := verifyEvidenceReaderOf(r)
+	if refuseVerifyEvidenceReader(w, reader, err) {
 		return
 	}
 	args, err := verifyEvidenceArgs(r)
@@ -93,14 +170,24 @@ func GetVerifyStats(w http.ResponseWriter, r *http.Request) {
 	}, w, r)
 }
 
-// A corrupt stored proof is answered 503 without its trail id or text.
+// A corrupt stored proof is answered 503 without its trail id or text. The
+// original transitions are the monitor's alone: a validator that asks for
+// them is answered 403.
 func GetVerifyProofs(w http.ResponseWriter, r *http.Request) {
 	if !requireVerifyEnabled(w) {
+		return
+	}
+	reader, err := verifyEvidenceReaderOf(r)
+	if refuseVerifyEvidenceReader(w, reader, err) {
 		return
 	}
 	args, err := verifyEvidenceArgs(r)
 	if err != nil {
 		http.Error(w, "Bad evidence query.", http.StatusBadRequest)
+		return
+	}
+	if args.IncludeOriginals && reader != verifyEvidenceReaderOperator {
+		http.Error(w, "The original transitions are served to the operator's monitor only.", http.StatusForbidden)
 		return
 	}
 	router.WrapNoAuth(router.PrivateErrors(func(s *session.ClientSession) (*controller.GetVerifyProofsResult, error) {

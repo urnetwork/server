@@ -90,8 +90,10 @@ const testSnEpoch = 7 * 24 * time.Hour
 
 // The floor stays a week before the window of the earliest epoch an epoch
 // read can still read: a v1 epoch not finalized; from the v2 first epoch on,
-// one whose pool has no finalized root with its amounts recorded, or a root
-// still pending, or a rebuild requested; every deployment's latest epoch. A
+// one whose pool's root that covers it is not finalized with its amounts
+// recorded, or with a root of its own still pending, or a rebuild requested
+// (a missed epoch's cases: TestProviderUsageArchiveSnFloorHoldsAMissedEpochUntilItsCoveringRootIsRecorded);
+// every deployment's latest epoch. A
 // window it cannot place (no chain sync anchor, or v2 records of an epoch
 // st_epoch lacks) holds the floor at -infinity. No epoch at all sets none.
 // Main on 2026-11-21: v1 epochs 0-3 finalized; v2 from epoch 4, epochs 4 and
@@ -174,6 +176,118 @@ func TestProviderUsageArchiveSnFloor(t *testing.T) {
 			connect.AssertEqual(t, testArchiveExec(ctx, test.statements...), nil)
 			if floor := testSnFloor(t, ctx); floor != test.floor {
 				t.Fatalf("%s: the SN floor is %s, not %s", test.name, floor, test.floor)
+			}
+		}
+	})
+}
+
+// The shape of a missed v2 epoch, as Main held it from 2026-12-06: v1 epochs
+// 0-3 finalized; v2 from epoch 4, which has its own recorded root; epoch 5's
+// commit missed, so it has no root of its own, and its rows were recorded
+// with epoch 6's, for the first root after it, which covers 5 and 6; epoch 7
+// open. changes follow.
+func testSnMissedEpoch(chain *testSnChain, ago func(int64) time.Duration, changes ...string) []string {
+	statements := []string{chain.anchorSql(), chain.activationSql(1, 4)}
+	for epoch := int64(0); epoch <= 3; epoch++ {
+		statements = append(statements, chain.epochSql(epoch, ago(epoch), "finalized"))
+	}
+	for epoch := int64(4); epoch <= 7; epoch++ {
+		statements = append(statements, chain.epochSql(epoch, ago(epoch), "open"))
+	}
+	statements = append(statements,
+		chain.rootSql(1, 1, 4, "finalized", true), chain.rowsSql(1, 4, false),
+		chain.rowsSql(1, 5, false), chain.rowsSql(1, 6, false),
+	)
+	return append(statements, changes...)
+}
+
+// A missed v2 epoch counts as recorded once the finalized root that covers it,
+// the first after it, has its amounts recorded: the floor moves past it to the
+// open epoch, in the drop's floor and in the legacy export's alike. Before
+// 2026-12-16 only an epoch's own root counted, and a missed epoch never has
+// one, so the floor stayed a week before the missed epoch's window for good.
+func TestProviderUsageArchiveSnFloorPassesAMissedEpochTheNextRootCovers(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		anchor := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+		chain := &testSnChain{deploymentKey: "964:0xtest", anchorBlock: 9_735_000, anchorTime: anchor}
+		ago := func(epoch int64) time.Duration {
+			return time.Duration(7-epoch) * testSnEpoch
+		}
+		connect.AssertEqual(t, testArchiveExec(ctx, testSnMissedEpoch(chain, ago, chain.rootSql(1, 2, 6, "finalized", true))...), nil)
+
+		want := anchor.Add(-ago(7)).Add(-providerUsageArchiveSnFloorMargin).Format(partitionTimestampLayout)
+		if floor := testSnFloor(t, ctx); floor != want {
+			t.Fatalf("the SN floor is %s, not %s: the missed epoch 5, which root 6 covers, still holds it", floor, want)
+		}
+		inputs, err := ReadContractLegacyExportInputs(ctx)
+		connect.AssertEqual(t, err, nil)
+		floor, _, problem := inputs.snAmendedFloor(0, providerUsageArchiveSnFloorMargin)
+		connect.AssertEqual(t, problem, "")
+		if got := floor.Format(partitionTimestampLayout); got != want {
+			t.Fatalf("the legacy export's SN floor is %s, not %s", got, want)
+		}
+		for _, epoch := range inputs.Epochs {
+			if recorded := epoch.Epoch <= 6; epoch.Recorded != recorded {
+				t.Fatalf("the legacy export counts epoch %d recorded %t, not %t", epoch.Epoch, epoch.Recorded, recorded)
+			}
+		}
+	})
+}
+
+// A missed v2 epoch still holds the floor until the root that covers it is
+// finalized with its amounts recorded, its rows are recorded with no rebuild
+// requested, and it has no root of its own pending. Only the first finalized
+// root after it covers it: a later recorded root does not stand in for an
+// unrecorded one between. An epoch with its own recorded root counts as
+// before.
+func TestProviderUsageArchiveSnFloorHoldsAMissedEpochUntilItsCoveringRootIsRecorded(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		anchor := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+		chain := &testSnChain{deploymentKey: "964:0xtest", anchorBlock: 9_735_000, anchorTime: anchor}
+		// epoch 8 is the open one
+		ago := func(epoch int64) time.Duration {
+			return time.Duration(8-epoch) * testSnEpoch
+		}
+		floorOf := func(epoch int64) string {
+			return anchor.Add(-ago(epoch)).Add(-providerUsageArchiveSnFloorMargin).Format(partitionTimestampLayout)
+		}
+		missed := func(changes ...string) []string {
+			return append(testSnMissedEpoch(chain, ago, changes...), chain.epochSql(8, ago(8), "open"))
+		}
+		for _, test := range []struct {
+			name       string
+			statements []string
+			floor      string
+		}{
+			{"the next root pending", missed(chain.rootSql(1, 2, 6, "pending", false)), floorOf(5)},
+			{"the next root finalized, its amounts not recorded", missed(chain.rootSql(1, 2, 6, "finalized", false)), floorOf(5)},
+			{"the root that covers it not recorded, a later one recorded", missed(
+				chain.rootSql(1, 2, 6, "finalized", false),
+				chain.rootSql(1, 3, 7, "finalized", true), chain.rowsSql(1, 7, false),
+			), floorOf(5)},
+			{"a rebuild of its rows requested", missed(
+				`UPDATE st_ledger_v2_epoch_rows SET rebuild_requested_by = 'operator' WHERE epoch = 5`,
+				chain.rootSql(1, 2, 6, "finalized", true),
+			), floorOf(5)},
+			{"a root of its own pending", missed(chain.rootSql(1, 2, 5, "pending", false), chain.rootSql(1, 3, 6, "finalized", true)), floorOf(5)},
+			{"its rows not recorded", missed(
+				`DELETE FROM st_ledger_v2_epoch_rows WHERE epoch = 5`,
+				chain.rootSql(1, 2, 6, "finalized", true),
+			), floorOf(5)},
+			{"covered for another pool only", missed(chain.rootSql(2, 2, 6, "finalized", true)), floorOf(5)},
+			{"covered, and the next epoch with no root", missed(chain.rootSql(1, 2, 6, "finalized", true)), floorOf(7)},
+			{"its own root recorded, as before", missed(chain.rootSql(1, 2, 5, "finalized", true), chain.rootSql(1, 3, 6, "finalized", true)), floorOf(7)},
+			{"its own root recorded, the next pending, as before", missed(chain.rootSql(1, 2, 5, "finalized", true), chain.rootSql(1, 3, 6, "pending", false)), floorOf(6)},
+		} {
+			connect.AssertEqual(t, testArchiveExec(ctx,
+				`DELETE FROM st_epoch`, `DELETE FROM st_chain_sync`, `DELETE FROM st_ledger_v2_activation`,
+				`DELETE FROM st_ledger_v2_root`, `DELETE FROM st_ledger_v2_epoch_rows`,
+			), nil)
+			connect.AssertEqual(t, testArchiveExec(ctx, test.statements...), nil)
+			if floor := testSnFloor(t, ctx); floor != test.floor {
+				t.Errorf("%s: the SN floor is %s, not %s", test.name, floor, test.floor)
 			}
 		}
 	})
@@ -304,5 +418,47 @@ func TestProviderUsageArchiveExportHoldsTheFloorBeforeUnrecordedSnEpochs(t *test
 		report := pass(rolling)
 		connect.AssertEqual(t, report.Dropped, []string{leaf})
 		connect.AssertEqual(t, leafExists(), false)
+	})
+}
+
+// A week that an SN epoch missed only through its commit held drops once the
+// next root, which covers the missed epoch, is finalized with its amounts
+// recorded. Before 2026-12-16 the floor counted only an epoch's own root, so
+// the missed epoch held every week after its window for good, as epoch 7 held
+// three exported weeks on Main from 2026-12-06.
+func TestProviderUsageArchiveExportDropsAWeekPastAMissedEpochTheNextRootCovers(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		family := providerUsageArchivePartitionFamily
+		now := NowUtc()
+		// ended 70 to 77 days ago
+		week := family.RangeAt(now.Add(-11 * testArchiveWeek))
+		_, err := family.EnsureRangeFor(ctx, week.Lower)
+		connect.AssertEqual(t, err, nil)
+		leaf := family.LeafName(testArchiveTable, week)
+		closeTime := week.Lower.Add(time.Hour)
+		testExportArchiveContract(t, ctx, week.Lower.Add(time.Hour), &closeTime, testArchiveUsage(1))
+		_, manifestPath := testExportWeek(t, ctx, leaf, t.TempDir(), testExportClock())
+		testRegisterExport(t, ctx, manifestPath)
+
+		// epoch 20's window opened 12 weeks ago and its commit was missed: its
+		// rows were recorded with epoch 21's, for root 21, which covers both,
+		// is finalized and has its amounts recorded; epoch 22 open since last
+		// week
+		chain := &testSnChain{deploymentKey: "964:0xtest", anchorBlock: 9_557_954, anchorTime: now}
+		connect.AssertEqual(t, testArchiveExec(ctx,
+			chain.anchorSql(), chain.activationSql(1, 4),
+			chain.epochSql(20, 12*testSnEpoch, "open"), chain.epochSql(21, 11*testSnEpoch, "open"), chain.epochSql(22, testSnEpoch, "open"),
+			chain.rowsSql(1, 20, false), chain.rowsSql(1, 21, false),
+			chain.rootSql(1, 1, 21, "finalized", true),
+		), nil)
+
+		control := NarrowProviderUsageArchiveExportControl(map[string]string{"mode": "on", "closeTimeFloor": "rolling", "maxWeeksPerPass": "4"}, DefaultProviderUsageArchiveExportSettings())
+		report, _ := family.Retire(WithProviderUsageArchiveExportControlValue(ctx, control), NowUtc(), PartitionFamilyState{}, time.Now().Add(time.Minute))
+		if blocker := report.Blocked[leaf]; blocker != "" {
+			t.Fatalf("the week a covered missed epoch held stays for %q", blocker)
+		}
+		connect.AssertEqual(t, report.Dropped, []string{leaf})
+		connect.AssertEqual(t, testContractPartitionScalar[bool](t, ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, leaf), false)
 	})
 }

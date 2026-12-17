@@ -115,7 +115,9 @@ func TestProviderCountCohortExportPopulationAndLoadedPlans(t *testing.T) {
 		// §8.1: every provider here is v4-only with one run in the window, so it
 		// keeps its advertised labels, ipv4+dualproto, and has no
 		// post-quantum outcome
-		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernGateShadowCounts: newProviderModernGateShadowCounts(), ModernOnlineCounts: newProviderModernOnlineCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts()}
+		wantCounts := &ProviderEgressCounts{BucketIndexCounts: map[string]map[string]int64{}, ReasonCounts: map[string]int64{}, MaxIndex: settings.MaxIndex(), ModernGateShadowCounts: newProviderModernGateShadowCounts(), ModernOnlineCounts: newProviderModernOnlineCounts(), CapabilityCounts: newProviderEgressCapabilityCounts(), PostQuantumCounts: newProviderPostQuantumCounts(),
+			// none of the fixture's providers is seal-proven (58f465356)
+			PostQuantumIdentityCounts: map[string]int64{ProviderPostQuantumIdentityListed: 0, ProviderPostQuantumIdentityUnlisted: 0}}
 		for _, bucket := range ProviderEgressBuckets {
 			wantCounts.BucketIndexCounts[bucket] = map[string]int64{}
 		}
@@ -195,20 +197,27 @@ CREATE VIEW network_client_location_reliability AS SELECT * FROM cohort_fixture_
 			if err != nil {
 				t.Fatal(err)
 			}
-			wanted := map[server.Id]bool{cohortTestId(1): true, cohortTestId(5): true, cohortTestId(6): true, cohortTestId(10): true}
+			// client 10 has no reliability history: while other clients have a
+			// witness score it is held out of serving until a check passes
+			// (768d6098e), where it used to score neutral
+			wanted := map[server.Id]bool{cohortTestId(1): true, cohortTestId(5): true, cohortTestId(6): true}
 			if isGroup {
 				wanted[cohortTestId(11)] = true
 			}
 			if len(got) != len(wanted) {
-				t.Fatalf("score cohort size: group=%t got=%d want=%d", isGroup, len(got), len(wanted))
+				gotIds := []string{}
+				for id := range got {
+					gotIds = append(gotIds, id.String())
+				}
+				t.Fatalf("score cohort size: group=%t got=%d %v want=%d", isGroup, len(got), gotIds, len(wanted))
 			}
 			for id, score := range got {
 				if !wanted[id] || score.NetworkOnly != (id == cohortTestId(6)) {
 					t.Fatal("score lost network-only or admitted a common failure")
 				}
-				if id == cohortTestId(10) && (score.LookbackIndex != 0 || score.ReliabilityWeight != 1) {
-					t.Fatal("missing reliability history lost neutral score")
-				}
+			}
+			if _, served := got[cohortTestId(10)]; served {
+				t.Fatal("a client without a completed reliability check was served")
 			}
 		}
 		census, err := GetClientScoreNativeCensus(ctx)
@@ -279,8 +288,9 @@ func cohortTestPlanWork(ctx context.Context, t testing.TB) {
 	})
 }
 
-// Synchronous driver barriers inspect both sides of one real Redis transaction.
-// Contradictory generations expose mixed coverage/exclusion reads without sleeps.
+// Synchronous driver barriers inspect both sides of each real Redis
+// transaction of a publication. Contradictory generations expose mixed
+// coverage/exclusion reads without sleeps.
 type cohortPublicationHook struct {
 	beforeCommit func()
 	afterCommit  func()
@@ -301,7 +311,12 @@ func (self *cohortPublicationHook) ProcessPipelineHook(next redis.ProcessPipelin
 		for i, command := range commands {
 			names[i] = command.Name()
 		}
-		if !reflect.DeepEqual(names, []string{"multi", "del", "sadd", "expire", "exec"}) {
+		// the readers' pipelines pass
+		if len(names) == 0 || names[0] != "multi" {
+			return next(ctx, commands)
+		}
+		if !reflect.DeepEqual(names, []string{"multi", "del", "sadd", "expire", "exec"}) &&
+			!reflect.DeepEqual(names, []string{"multi", "del", "sadd", "expire", "set", "exec"}) {
 			return fmt.Errorf("cohort publication lost its single ordered transaction: %v", names)
 		}
 		self.beforeCommit()
@@ -360,6 +375,11 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		t.Log("cohort control: checked positive/negative; disconnected/history fallback; fallback error stays error")
 		for _, state := range []string{"v2", "missing", "expired", "mixed", "unchecked-exclusion"} {
 			server.Redis(ctx, func(r server.RedisClient) {
+				// the single key as an older publisher leaves it: no shard
+				// holds a publication
+				for _, key := range providerHardExclusionsShardKeys {
+					server.Raise(r.Del(ctx, key.setKey, key.generationKey).Err())
+				}
 				server.Raise(r.Del(ctx, providerHardExclusionsKey).Err())
 				switch state {
 				case "v2":
@@ -373,6 +393,7 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 					server.Raise(r.SAdd(ctx, providerHardExclusionsKey, providerHardExclusionsCohortReadyMember, allowed.String()).Err())
 				}
 			})
+			providerHardExclusionsSnapshot.invalidate()
 			got, err = getProviderHardExclusions(ctx, []server.Id{outside, allowed, outside})
 			if err != nil || len(got) != 1 || !got[outside] || got[allowed] {
 				t.Fatalf("cache state %s changed safety: err=%v count=%d", state, err, len(got))
@@ -394,6 +415,14 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 		if err := publishProviderHardExclusions(ctx, []server.Id{known}, f, time.Hour); err != nil {
 			t.Fatal(err)
 		}
+		// Each key's publication is one ordered transaction, the single key's
+		// and each changed shard's. Until the publication returns, this process's
+		// copy answers the old generation for every candidate, read once and
+		// held by a clock that does not move; after it, the new one.
+		snapshotNow := providerHardExclusionsSnapshot.now
+		frozenNow := time.Now()
+		providerHardExclusionsSnapshot.now = func() time.Time { return frozenNow }
+		defer func() { providerHardExclusionsSnapshot.now = snapshotNow }()
 		hook := &cohortPublicationHook{
 			beforeCommit: func() {
 				got, err := getProviderHardExclusions(ctx, []server.Id{known, allowed})
@@ -401,24 +430,35 @@ func TestProviderCountCohortCacheCoverageAndFallback(t *testing.T) {
 					t.Fatal("pending publication replaced part of the old generation")
 				}
 			},
-			afterCommit: func() {
-				got, err := getProviderHardExclusions(ctx, []server.Id{known, allowed})
-				if err != nil || len(got) != 1 || !got[allowed] {
-					t.Fatal("committed publication retained part of the old generation")
-				}
-			},
+			afterCommit: func() {},
 		}
 		server.Redis(ctx, func(r server.RedisClient) { r.AddHook(hook) })
 		if err := publishProviderHardExclusions(ctx, []server.Id{allowed}, providerCountFilter{arinRisk: map[server.Id]bool{allowed: true}}, time.Hour); err != nil {
 			t.Fatal(err)
 		}
-		if hook.transactions != 1 {
-			t.Fatal("publication did not cross the real transaction boundary")
+		// the single key, and each shard whose members changed: those of
+		// known and allowed
+		changedShards := map[int]bool{
+			providerSetShard(known, providerHardExclusionsShardCount):   true,
+			providerSetShard(allowed, providerHardExclusionsShardCount): true,
 		}
+		if hook.transactions != 1+len(changedShards) {
+			t.Fatalf("publication crossed %d transaction boundaries, want %d", hook.transactions, 1+len(changedShards))
+		}
+		got, err = getProviderHardExclusions(ctx, []server.Id{known, allowed})
+		if err != nil || len(got) != 1 || !got[allowed] {
+			t.Fatal("committed publication retained part of the old generation")
+		}
+		// a wrong type under both layouts: the shard of the candidate, with a
+		// generation the copy has not loaded, and the single key
 		server.Redis(ctx, func(r server.RedisClient) {
-			server.Raise(r.Del(ctx, providerHardExclusionsKey).Err())
+			key := providerHardExclusionsShardKeys[providerSetShard(known, providerHardExclusionsShardCount)]
+			server.Raise(r.Del(ctx, key.setKey, providerHardExclusionsKey).Err())
+			server.Raise(r.Set(ctx, key.setKey, "wrong-type", time.Hour).Err())
+			server.Raise(r.Set(ctx, key.generationKey, "synthetic-generation", time.Hour).Err())
 			server.Raise(r.Set(ctx, providerHardExclusionsKey, "wrong-type", time.Hour).Err())
 		})
+		providerHardExclusionsSnapshot.invalidate()
 		if got, err := getProviderHardExclusions(ctx, []server.Id{known}); err == nil || got != nil {
 			t.Fatal("Redis error became empty evidence")
 		}

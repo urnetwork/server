@@ -23,17 +23,18 @@ import (
 // only for itself, and must revalidate it with its tag before every reuse.
 const ConditionalCacheControl = "private, no-cache"
 
-// ConditionalJsonFormatter returns a FormatFunction that writes result as JSON
-// with an ETag (JsonEntityTag) and ConditionalCacheControl, and that answers
-// 304 Not Modified, with the same headers and no body, when the request's
-// If-None-Match names that tag. scope names what the answer is for besides
-// the caller's network and the route, such as the query.
+// ConditionalJsonFormatter returns a FormatFunction that writes result as JSON,
+// with its length (WriteResponse), an ETag (JsonEntityTag) and
+// ConditionalCacheControl, and that answers 304 Not Modified, with the same
+// headers and no body or length, when the request's If-None-Match names that
+// tag. scope names what the answer is for besides the caller's network and the
+// route, such as the query.
 func ConditionalJsonFormatter[R any](w http.ResponseWriter, req *http.Request, scope string) FormatFunction[R] {
 	return func(clientSession *session.ClientSession, result R) bool {
 		body, err := json.Marshal(result)
 		if err != nil {
 			glog.Infof("[h]response encoding error (%T): %s\n", result, err)
-			http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+			writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 			return true
 		}
 		etag := JsonEntityTag(clientSession, req, scope, body)
@@ -51,7 +52,7 @@ func ConditionalJsonFormatter[R any](w http.ResponseWriter, req *http.Request, s
 			v.Infof("[h]response (%T): %d bytes\n", result, len(body))
 		}
 		header.Set("Content-Type", "application/json")
-		w.Write(body)
+		WriteResponse(w, http.StatusOK, body)
 		return true
 	}
 }

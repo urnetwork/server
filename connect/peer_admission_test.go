@@ -97,7 +97,7 @@ func TestExchangeConcurrentClientNominationsNeverPastLimit(t *testing.T) {
 		for index, clientId := range clientIds {
 			group.Go(func() {
 				<-start
-				nominated[index], limited[index] = exchange.nominateLocalResident(ctx, clientId, server.NewId(), nil, residentNominationArgs{})
+				nominated[index], limited[index], _ = exchange.nominateLocalResident(ctx, clientId, server.NewId(), nil, residentNominationArgs{})
 			})
 		}
 		close(start)
@@ -140,7 +140,7 @@ func TestExchangeConcurrentClientFailedNominationReleasesItsHold(t *testing.T) {
 		if !model.NominateResident(ctx, nil, standing, exchange.settings.ExchangeResidentTtl) {
 			t.Fatal("the standing resident record was not written")
 		}
-		nominated, limited := exchange.nominateLocalResident(ctx, clientIds[0], instanceId, nil, residentNominationArgs{})
+		nominated, limited, _ := exchange.nominateLocalResident(ctx, clientIds[0], instanceId, nil, residentNominationArgs{})
 		connect.AssertEqual(t, nominated, false)
 		connect.AssertEqual(t, limited, false)
 		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 0)
@@ -180,7 +180,7 @@ func TestExchangeReplacedResidentKeepsItsSuccessorsHold(t *testing.T) {
 		replacing := testingPeerAdmissionResident(exchange, clientIds[0])
 		connect.AssertEqual(t, replaced.peerHoldExpiryMs < replacing.peerHoldExpiryMs, true)
 		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
-		nominated, limited := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
+		nominated, limited, _ := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
 		connect.AssertEqual(t, nominated, false)
 		connect.AssertEqual(t, limited, true)
 	})
@@ -207,7 +207,7 @@ func TestExchangeResidentCloseFreesAnUnregisteredClientsHold(t *testing.T) {
 			t.Fatal("the resident was not published")
 		}
 		connect.AssertEqual(t, resident.peerHoldNetworkId != nil && 0 < resident.peerHoldExpiryMs, true)
-		_, limited := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
+		_, limited, _ := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
 		connect.AssertEqual(t, limited, true)
 
 		resident.Cancel()
@@ -255,7 +255,7 @@ func TestResidentHeartbeatRegistrationTakesOverTheHold(t *testing.T) {
 		connect.AssertEqual(t, len(peers), 1)
 		connect.AssertEqual(t, model.GetNetworkConnectedCount(ctx, networkId), 1)
 		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
-		_, limited := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
+		_, limited, _ := exchange.nominateLocalResident(ctx, clientIds[1], server.NewId(), nil, residentNominationArgs{})
 		connect.AssertEqual(t, limited, true)
 
 		detach()

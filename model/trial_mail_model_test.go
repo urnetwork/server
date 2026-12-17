@@ -34,7 +34,6 @@ func appleTrialTestRow(networkId server.Id, start time.Time) *TrialRenewalRow {
 		PriceMilliunits: trialTestPrice(0),
 		Currency:        "USD",
 		PriceTier:       "standard",
-		Country:         "US",
 	}
 }
 
@@ -56,8 +55,8 @@ func TestClassifyAppleTrialWithoutAnyAppEvent(t *testing.T) {
 	if trial.Paid != nil {
 		t.Fatalf("paid = %+v, want none", trial.Paid)
 	}
-	if trial.PriceTier != "standard" || trial.Country != "US" {
-		t.Fatalf("tier and country = %q %q", trial.PriceTier, trial.Country)
+	if trial.PriceTier != "standard" {
+		t.Fatalf("tier = %q", trial.PriceTier)
 	}
 }
 
@@ -110,7 +109,6 @@ func TestClassifyPlayTrialIsOnePurchase(t *testing.T) {
 			StartTime:     trialTestStart,
 			EndTime:       trialTestStart.Add(time.Duration(expiryDays*24)*time.Hour + 24*time.Hour),
 			NetRevenue:    revenue,
-			Country:       "IN",
 		}
 	}
 	// the trial, the days Play adds before its first charge, then the

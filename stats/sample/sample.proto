@@ -15,8 +15,10 @@ option go_package = "github.com/urnetwork/server/stats/sample";
 // matchable to production ids.
 message FindProviders2Sample {
     uint64 time_unix_milli = 1;
-    // caller country code (lowercase), resolved from the caller ip. The
-    // caller itself is not identified.
+    // not written: a sample keeps no place of the caller (owner, 2026-12-10:
+    // a client that does not provide keeps no location). A sample written
+    // before holds the caller country code (lowercase), resolved from the
+    // caller ip.
     string caller_country_code = 2;
     string rank_mode = 3;
     bool force_minimum = 4;

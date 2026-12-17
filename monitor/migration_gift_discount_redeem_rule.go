@@ -9,8 +9,10 @@ import "github.com/urnetwork/server"
 // api that redeems them cannot read whether a code follows the rule. Its
 // default is false, so every order stored before the rule reads as sold
 // without it.
-var giftDiscountRedeemRuleSchemaMigrationContract = migrationCurrentSuffix(
-	server.GiftDiscountRedeemRuleSchemaVersion(),
-	"discounted gift packs' redeem rule",
-	snMainnetMigrationColumns("gift_order",
-		snMainnetMigrationColumn{name: "discount_redeem_rule", kind: "boolean", notNull: true, defaultExpression: "false"}))
+var giftDiscountRedeemRuleSchemaMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.GiftDiscountRedeemRuleSchemaVersion(),
+		"discounted gift packs' redeem rule",
+		snMainnetMigrationColumns("gift_order",
+			snMainnetMigrationColumn{name: "discount_redeem_rule", kind: "boolean", notNull: true, defaultExpression: "false"}))
+})

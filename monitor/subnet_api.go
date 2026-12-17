@@ -1,6 +1,8 @@
-// SIGNALS.md §22.0 bounded public Api reads for the subnet readers. Both
-// enrolled origins are read separately through the injected Do seam with a
-// byte cap before decoding, identity encoding, no cache and no credentials.
+// SIGNALS.md §22.0 bounded Api reads for the subnet readers. Both enrolled
+// origins are read separately through the injected Do seam with a byte cap
+// before decoding, identity encoding and no cache. Only the verification
+// evidence indexes carry a credential, the operator secret
+// (subnet_evidence_credential.go).
 // Two origins can share one MinIO or cache; agreement is not independence.
 package monitor
 
@@ -22,6 +24,13 @@ const maximumSubnetApiArtifactBytes = maximumSubnetArtifactBytes
 // One bounded Get of a Json route. The ETag is returned for routes that pin
 // content; every response body is closed before return.
 func readSubnetApi(parent context.Context, run *subnetRun, origin, path string, query url.Values, limit int64) ([]byte, string, error) {
+	return readSubnetApiWithSecret(parent, run, origin, path, query, limit, "")
+}
+
+// readSubnetApi with the operator secret in its header, when secret is not
+// empty: the verification evidence indexes are read with it
+// (readSubnetEvidenceApi). A refused secret has its own reason.
+func readSubnetApiWithSecret(parent context.Context, run *subnetRun, origin, path string, query url.Values, limit int64, secret string) ([]byte, string, error) {
 	select {
 	case <-parent.Done():
 		return nil, "", parent.Err()
@@ -40,6 +49,9 @@ func readSubnetApi(parent context.Context, run *subnetRun, origin, path string, 
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-cache, no-store")
+	if secret != "" {
+		request.Header.Set(subnetEvidenceSecretHeader, secret)
+	}
 	response, err := doScopedGrafanaRequest(run.session.client, request)
 	if response == nil || response.Body == nil {
 		if parentErr := parent.Err(); parentErr != nil {
@@ -53,6 +65,9 @@ func readSubnetApi(parent context.Context, run *subnetRun, origin, path string, 
 	}
 	if response.StatusCode == http.StatusNotFound {
 		return nil, "", subnetReadFailure("api-not-found", nil)
+	}
+	if secret != "" && response.StatusCode == http.StatusUnauthorized {
+		return nil, "", subnetReadFailure("evidence-credential-refused", nil)
 	}
 	mediaType, _, mediaErr := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode != http.StatusOK || response.Uncompressed || response.Header.Get("Content-Encoding") != "" || mediaErr != nil || mediaType != "application/json" || response.ContentLength > limit || len(response.Header.Values("ETag")) > 1 {

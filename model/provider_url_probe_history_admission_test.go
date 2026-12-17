@@ -1,4 +1,5 @@
-// URL probe admission waits for reliability history; serving keeps it neutral.
+// URL probe admission waits for reliability history, and so does serving,
+// which has no qualification grace (providerReliabilityUncheckedSql).
 package model
 
 import (
@@ -239,8 +240,10 @@ func TestUrlProbeAdmissionWaitsForCurrentHistoryAfterAbsence(t *testing.T) {
 // provider in its qualification grace has none yet, and a provider unobserved
 // for the last few minutes keeps its hour and 12 hour rows without the five
 // minute row, which is no witness. A provider back after more than an hour
-// offline has only its 12 hour row and waits for its hour. Serving still
-// treats missing history as neutral.
+// offline has only its 12 hour row and waits for its hour. The per-lookback
+// floors still treat missing history as neutral, but serving holds every
+// connected provider without a witness, the intent provider in its grace
+// included: the grace admits it to URL probes, not to users.
 func TestUrlProbeAdmissionWithoutHistoryKeepsIntentPartialHistoryAndServing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -295,13 +298,27 @@ func TestUrlProbeAdmissionWithoutHistoryKeepsIntentPartialHistoryAndServing(t *t
 					&urlAdmitted, &reliabilityEligible, &probeEligible, &egressEligible))
 			})
 			if urlAdmitted || !reliabilityEligible || !probeEligible || !egressEligible {
-				t.Errorf("%s serving changed for missing history: url=%t reliability=%t probe=%t egress=%t",
+				t.Errorf("%s floors changed for missing history: url=%t reliability=%t probe=%t egress=%t",
 					name, urlAdmitted, reliabilityEligible, probeEligible, egressEligible)
 			}
 		}
 		if !providerReliabilityPasses(map[int]float64{}, providerReliabilityMinimums()) ||
 			!providerReliabilityPasses(map[int]float64{2: 0.83}, providerReliabilityMinimums()) {
-			t.Error("Go serving rule rejected missing history")
+			t.Error("Go floor rule rejected missing history")
+		}
+		serving := newProviderCountFilterForClients(ctx, []server.Id{intentClientId, partialClientId, unscoredClientId, staleClientId})
+		for name, c := range map[string]struct {
+			clientId server.Id
+			held     bool
+		}{
+			"intent":   {intentClientId, true},
+			"partial":  {partialClientId, false},
+			"unscored": {unscoredClientId, true},
+			"stale":    {staleClientId, true},
+		} {
+			if serving.hasHardEgressFailure(c.clientId) != c.held {
+				t.Errorf("%s serving held %t, want %t", name, serving.hasHardEgressFailure(c.clientId), c.held)
+			}
 		}
 	})
 }
