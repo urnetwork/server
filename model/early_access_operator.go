@@ -79,12 +79,13 @@ func DecideEarlyAccess(ctx context.Context, operation EarlyAccessOperation, now 
 				decisionErr = errors.New("early access: admission paused or at capacity")
 				return
 			}
-			query := "SELECT EXISTS (SELECT 1 FROM network n WHERE n.network_id=$1 AND " + earlyAccessEligibleNetworkSql
+			eligibility, args := earlyAccessEligibleNetworkSql(now, []any{*operation.NetworkId})
+			query := "SELECT EXISTS (SELECT 1 FROM network n WHERE n.network_id=$1 AND " + eligibility
 			if !preview {
 				query += " FOR UPDATE OF n"
 			}
 			var eligible bool
-			server.Raise(tx.QueryRow(ctx, query+")", *operation.NetworkId).Scan(&eligible))
+			server.Raise(tx.QueryRow(ctx, query+")", args...).Scan(&eligible))
 			if !eligible {
 				decisionErr = errors.New("early access: no eligible network")
 				return
