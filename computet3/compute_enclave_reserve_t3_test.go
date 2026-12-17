@@ -299,3 +299,47 @@ func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
 		}
 	})
 }
+
+// A failed renewal leaves its predecessor discoverable. Run the same boundary again after repairing the
+// period and verify one continuous successor, without a second refund or a second debit.
+func TestComputeEnclaveMonthRenewalRollsBackAndRetries(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		month := 720 * computeT3EnclavePricePerHourNanoUsd
+		fixture := newComputeT3Enclave(t3, 3*month)
+		request := fixture.launch()
+		request.Kept = true
+		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
+			t3.t.Fatal(err)
+		}
+		read := func() *model.ComputeReserve {
+			t3.t.Helper()
+			open, err := controller.ComputeEnclaveReserveOpen(t3.env, t3.ctx, fixture.networkId, request.Spec.EnclaveId)
+			if err != nil || open == nil || open.PeriodEnd == nil {
+				t3.t.Fatalf("open month: %+v, %v", open, err)
+			}
+			return open
+		}
+		first := read()
+		clocked := newComputeT3Clocked(t3, *first.PeriodEnd)
+		broken := *clocked.settings
+		broken.MonthReserveTime = 0
+		if _, err := controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, &broken); err == nil {
+			t3.t.Fatal("a zero-length renewal was accepted")
+		}
+		if same := read(); same.ReserveId != first.ReserveId || same.AmountNanoUsd != month {
+			t3.t.Fatalf("failed renewal changed the open month: %+v", same)
+		}
+		result, err := controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, clocked.settings)
+		if err != nil || result.RenewedCount != 1 || result.EndedCount != 1 {
+			t3.t.Fatalf("retry: %+v, %v", result, err)
+		}
+		next := read()
+		if next.ReserveId == first.ReserveId || !next.PeriodStart.Equal(*first.PeriodEnd) || next.AmountNanoUsd != month || next.Source != model.ComputeReserveSourceBalanceRenewal {
+			t3.t.Fatalf("successor: %+v", next)
+		}
+		result, err = controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, clocked.settings)
+		if err != nil || result.RenewedCount != 0 || result.EndedCount != 0 || read().ReserveId != next.ReserveId {
+			t3.t.Fatalf("replay: %+v, %v", result, err)
+		}
+	})
+}
