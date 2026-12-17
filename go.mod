@@ -219,6 +219,11 @@ replace github.com/urnetwork/connect => ../connect
 
 replace github.com/pion/sctp => ../connect/sctp
 
+// go-yamux v5.1.0 with a refused memory reservation failing only its stream
+// (connect/yamux/URNETWORK.md). A dependency's replacements are ignored, so
+// select connect's copy here too, or the gossip node builds with v5.1.0.
+replace github.com/libp2p/go-yamux/v5 => ../connect/yamux
+
 replace github.com/urnetwork/proxy => ../proxy
 
 replace github.com/urnetwork/sdk => ../sdk
