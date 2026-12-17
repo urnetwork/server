@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v85"
 	"github.com/urnetwork/server"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
