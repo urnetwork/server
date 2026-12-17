@@ -5,8 +5,7 @@ import (
 	"sync"
 
 	operator "github.com/urnetwork/operator-core"
-	"github.com/urnetwork/server"
-	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/model"
 )
@@ -16,19 +15,7 @@ import (
 // model. The API never asks a provider for a price or reads its keys.
 var installComputeTierPrices = sync.OnceFunc(func() {
 	handler.RegisterComputeTierPrices(func(env operator.Env, ctx context.Context) (*model.ComputePriceList, error) {
-		db, err := env.Db()
-		if err != nil {
-			return nil, err
-		}
-		providers := computeservice.DefaultComputeProviderSettings()
-		if name, err := server.Env(); err == nil {
-			providers.Environment = name
-		}
-		registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: providers, Db: env.Db})
-		if err != nil {
-			return nil, err
-		}
-		source, err := computeservice.NewComputePriceListSource(&computeservice.ComputePriceListSourceArgs{Db: db, Registry: registry})
+		source, err := controller.ComputeTierPriceListSource(env)
 		if err != nil {
 			return nil, err
 		}
