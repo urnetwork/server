@@ -22,7 +22,7 @@ func TestEarlyAccessGuestThroughTheWire(t *testing.T) {
 		model.Testing_CreateLegacyGuestNetwork(ctx, networkId, userId)
 		networkName := "g" + networkId.String()
 		config, err := model.ParseEarlyAccessConfig([]byte(`programs:
-  sidecar: {mode: dry_run, max_members: 80, run_at_utc: "15:00", links: {play: "https://play.example/test"}}`), model.DefaultEarlyAccessSettings())
+  sidecar: {mode: dry_run, daily_admit: 0, max_members: 80, run_at_utc: "15:00", links: {play: "https://play.example/test"}}`), model.DefaultEarlyAccessSettings())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +34,8 @@ func TestEarlyAccessGuestThroughTheWire(t *testing.T) {
 				Sidecar map[string]any `json:"sidecar"`
 			} `json:"early_access"`
 		}
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.EarlyAccess.Sidecar["state"] != "guest" || len(result.EarlyAccess.Sidecar) != 2 {
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.EarlyAccess.Sidecar["state"] != "guest" ||
+			result.EarlyAccess.Sidecar["daily_admit"] != float64(0) || len(result.EarlyAccess.Sidecar) != 3 {
 			t.Fatalf("guest plan %d: %+v", w.Code, result)
 		}
 		for path, handler := range map[string]http.HandlerFunc{"/early-access/request": EarlyAccessRequest, "/early-access/leave": EarlyAccessLeave} {

@@ -21,6 +21,7 @@ func earlyAccessRoutes(t testing.TB) *routeAccessDbFixture {
   sidecar:
     mode: dry_run
     run_at_utc: "15:00"
+    daily_admit: 17
     max_members: 90
     links:
       testflight: https://test.example/join
@@ -50,6 +51,9 @@ func TestEarlyAccessRoutesAndPlan(t *testing.T) {
 			}
 			fixture.call(t, http.MethodGet, "/subscription/balance", fixture.root(), nil, http.StatusOK, &result)
 			p := result.EarlyAccess.Sidecar
+			if p["daily_admit"] != float64(17) {
+				t.Fatalf("configured daily draw missing from %s: %v", want, p)
+			}
 			if p["state"] != want || p["paused"] != paused || (p["pause_reason"] == "review") != paused {
 				t.Fatalf("state %s, paused %t, got %v", want, paused, p)
 			}

@@ -16,6 +16,8 @@ type EarlyAccessPlan struct {
 
 // No row means out. A manual admission may have no request time.
 type EarlyAccessProgram struct {
+	// QD-1915. Every open state carries the configured quota, including zero.
+	DailyAdmit  int                     `json:"daily_admit"`
 	State       string                  `json:"state"`
 	RequestTime *time.Time              `json:"request_time,omitempty"`
 	Paused      bool                    `json:"paused"`
@@ -37,7 +39,12 @@ func earlyAccessPlan(clientSession *session.ClientSession, now time.Time) *Early
 	if !ok {
 		return nil
 	}
-	sidecar := &EarlyAccessProgram{State: "out", Paused: pause.Paused, PauseReason: pause.Reason}
+	sidecar := &EarlyAccessProgram{
+		DailyAdmit:  program.DailyAdmit,
+		State:       "out",
+		Paused:      pause.Paused,
+		PauseReason: pause.Reason,
+	}
 	plan := &EarlyAccessPlan{Sidecar: sidecar}
 	if clientSession.ByJwt.LagGuest || !model.HasAnyAuthMethod(ctx, clientSession.ByJwt.UserId) {
 		sidecar.State = "guest"
