@@ -3,6 +3,9 @@ package model
 import (
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // Names used by the fixed page are unavailable even before their first
@@ -28,5 +31,62 @@ func TestDowngradeLeavesShareHost(t *testing.T) {
 	}
 	if got := tlsDowngradeSuspendHosts(names, 0, DefaultTlsSuspensionSettings()); !slices.Equal(got, []string{"app"}) {
 		t.Fatal("wrong downgrade set", got)
+	}
+}
+
+// A verified network can serve the fixed page without a publish grant
+// and without also publishing its apex.
+func TestDnsEdgeWildcardForVerifiedNetwork(t *testing.T) {
+	grants := dnsEdgeVerifiedZoneGrants(&DnsEdgePublished{ProgramSharesAllowed: true}, time.Unix(1800000000, 0), nil, true)
+	if !grants.Network.Wildcard || grants.Network.Apex {
+		t.Fatal(grants)
+	}
+}
+
+// A disabled share policy cannot reserve the wildcard with a stale grant.
+// An independent ordinary endpoint can still keep its records.
+func TestDnsEdgeWildcardNotUnderOff(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	published := &DnsEdgePublished{ScopeLabels: []string{"design"}, Names: []*sidecar.AclPublishedName{
+		{Host: "programs-xzc4wjqf", Port: 443}, {Host: "programs-xzc4wjqf.design", Port: 443}}}
+	if got := dnsEdgeVerifiedZoneGrants(published, now, nil, true); got.Network.Wildcard || got.ScopeWildcards["design"] {
+		t.Fatal(got)
+	}
+	published.Names = append(published.Names, &sidecar.AclPublishedName{Host: "app", Port: 443})
+	if got := dnsEdgeVerifiedZoneGrants(published, now, nil, true); !got.Network.Wildcard || got.ScopeWildcards["design"] {
+		t.Fatal(got)
+	}
+}
+
+// Scope wildcards follow the verified network and the same sharing policy.
+func TestDnsEdgeScopeWildcardForScopedShare(t *testing.T) {
+	published := &DnsEdgePublished{ProgramSharesAllowed: true, ScopeLabels: []string{"design", "eng"}}
+	grants := dnsEdgeVerifiedZoneGrants(published, time.Unix(1800000000, 0), nil, true)
+	if !grants.ScopeWildcards["design"] || !grants.ScopeWildcards["eng"] || grants.ScopeWildcards["other"] {
+		t.Fatal(grants)
+	}
+}
+
+// Neither missing policy nor missing verification implies sharing.
+func TestDnsEdgeUnverifiedZoneStaysEmpty(t *testing.T) {
+	published := &DnsEdgePublished{ProgramSharesAllowed: true, ScopeLabels: []string{"design"}}
+	now := time.Unix(1800000000, 0)
+	if got := dnsEdgeVerifiedZoneGrants(published, now, nil, false); got.Network.Wildcard || got.ScopeWildcards["design"] {
+		t.Fatal(got)
+	}
+	if got := dnsEdgeVerifiedZoneGrants(nil, now, nil, true); got.Network.Wildcard {
+		t.Fatal(got)
+	}
+}
+
+// The published-names pass needs only the listener's canonical host.
+// Ordinary granted names come from the projection in a hosted network.
+func TestAbuseScanNamesIncludeLiveShareHosts(t *testing.T) {
+	want := []string{"tls/443/programs-xzc4wjqf", "tls/443/programs-xzc4wjqf.design"}
+	names := append(slices.Clone(want), "tls/8443/programs-xzc4wjqf", "tls/443/programs-xzc4wjqf/path",
+		"tls/443/programs-short", "tls/443/app", "smtp/25/mx")
+	got := programShareLeases(names)
+	if !slices.Equal(got, want) || len(names) != 7 {
+		t.Fatal(got)
 	}
 }
