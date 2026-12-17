@@ -1269,6 +1269,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the side tables of a HOT contract close, versioned by its position;
 		// the operator's triggers are absent or exactly the published three
 		[]snMainnetMigrationContract{contractHotCloseMigrationContract()},
+		// the partial index of the paid sweeps, versioned by its position;
+		// the operator prepares it on Main before the migration
+		[]snMainnetMigrationContract{sweepPaymentPaidIndexMigrationContract()},
 	))
 })
 

@@ -7298,6 +7298,33 @@ const completedReapBackfillPaymentLookback = StragglerContractExpiration + 7*24*
 // (a single payment can cover a huge number of contracts, so bounding by
 // payments alone produced multi-minute WAL-heavy transactions — observed live as
 // a WalWrite stall). progress, when non-nil, is called after each payment.
+// One batch of a completed payment's unstamped contracts ($1 the payment, $2
+// the batch's row bound), reached through the sweeps' payment index; interval
+// '7 days' mirrors CompletedContractExpiration.
+const completedReapBackfillBatchSql = `
+	WITH batch AS (
+		SELECT
+			transfer_escrow_sweep.contract_id,
+			account_payment.complete_time
+		FROM account_payment
+		INNER JOIN transfer_escrow_sweep ON
+			transfer_escrow_sweep.payment_id = account_payment.payment_id
+		INNER JOIN transfer_contract ON
+			transfer_contract.contract_id = transfer_escrow_sweep.contract_id
+		WHERE
+			account_payment.payment_id = $1 AND
+			account_payment.completed AND
+			transfer_contract.reap_time IS NULL
+		LIMIT $2
+	)
+	UPDATE transfer_contract
+	SET reap_time = batch.complete_time + interval '7 days'
+	FROM batch
+	WHERE
+		transfer_contract.contract_id = batch.contract_id AND
+		transfer_contract.reap_time IS NULL
+`
+
 func BackfillCompletedContractReapTime(ctx context.Context, rowLimit int, progress func(stampedCount int64, processedPaymentCount int, totalPaymentCount int)) (backfilledCount int64) {
 	minCompleteTime := server.NowUtc().Add(-completedReapBackfillPaymentLookback)
 
@@ -7332,32 +7359,9 @@ func BackfillCompletedContractReapTime(ctx context.Context, rowLimit int, progre
 		for {
 			var batchCount int64
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
-				// interval '7 days' mirrors CompletedContractExpiration
 				tag := server.RaisePgResult(tx.Exec(
 					ctx,
-					`
-					WITH batch AS (
-						SELECT
-							transfer_escrow_sweep.contract_id,
-							account_payment.complete_time
-						FROM account_payment
-						INNER JOIN transfer_escrow_sweep ON
-							transfer_escrow_sweep.payment_id = account_payment.payment_id
-						INNER JOIN transfer_contract ON
-							transfer_contract.contract_id = transfer_escrow_sweep.contract_id
-						WHERE
-							account_payment.payment_id = $1 AND
-							account_payment.completed AND
-							transfer_contract.reap_time IS NULL
-						LIMIT $2
-					)
-					UPDATE transfer_contract
-					SET reap_time = batch.complete_time + interval '7 days'
-					FROM batch
-					WHERE
-						transfer_contract.contract_id = batch.contract_id AND
-						transfer_contract.reap_time IS NULL
-					`,
+					completedReapBackfillBatchSql,
 					paymentId,
 					rowLimit,
 				))

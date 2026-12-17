@@ -12466,6 +12466,18 @@ var migrations = []any{
 	// Until then nothing writes or reads the tables, and every reader keeps its
 	// previous statement.
 	contractHotCloseMigration,
+
+	// The partial index of the paid sweeps (db_sweep_payment_paid_index.go;
+	// DB-GROWTH-1217 L7, owner 2026-12-17 "Prep now, drop after epoch 10"):
+	// (payment_id, contract_id) WHERE payment_id IS NOT NULL serves every
+	// reader of transfer_escrow_sweep_payment_contract, so the operator can
+	// later drop that full index of NULL entries. On a partitioned table the
+	// shell goes ON ONLY the parent and a leaf is built concurrently on each
+	// partition (newContractIndexMigration). On Main the operator built it
+	// first (bringyourctl db prepare-sweep-payment-index), so here it reads
+	// the catalog, finds the shell valid and every partition attached, and
+	// takes no lock. Merged only after that prepare finished on Main.
+	sweepPaymentPaidIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App
