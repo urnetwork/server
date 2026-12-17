@@ -453,6 +453,69 @@ func PruneOnboardingEvents(ctx context.Context, now time.Time, limit int) (remov
 	return
 }
 
+// Rewrites the connect.day events that keep a time of day, the ones written
+// before 2026-12-16, to keep only their day, as insertConnectDayInTx writes
+// them now: at and received_at the day's start, and a new id minted at the
+// day's start with a random tail. At most limit events a call, in chunks of
+// chunk, until budget passes; oldest day first. Returns how many it rewrote.
+//
+// It walks each retained day's index range of (name, at) strictly after the
+// day's start, so an event it rewrote, now at the day's start, is never read
+// again, and a day with none left costs one empty index probe. Each chunk is
+// its own short transaction. Safe to run while an older release still writes
+// times of day: the next run rewrites those.
+func CoarsenConnectDayEvents(ctx context.Context, now time.Time, limit int, chunk int, budget time.Duration) (coarsened int64) {
+	if limit <= 0 || chunk <= 0 {
+		return 0
+	}
+	end := time.Now().Add(budget)
+	firstDay := ConnectDayStart(now.Add(-OnboardingEventRetention))
+	lastDay := ConnectDayStart(now)
+	for day := firstDay; !day.After(lastDay); day = day.Add(24 * time.Hour) {
+		for {
+			if ctx.Err() != nil || int64(limit) <= coarsened || !time.Now().Before(end) {
+				return
+			}
+			want := min(chunk, limit-int(coarsened))
+			var rewritten int64
+			server.Tx(ctx, func(tx server.PgTx) {
+				tag := server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						WITH legacy AS (
+							SELECT event_id
+							FROM network_onboarding_event
+							WHERE name = $1 AND $2::timestamp < at AND at < $3::timestamp
+							ORDER BY at
+							LIMIT $4
+						)
+						UPDATE network_onboarding_event AS event
+						SET
+							at = $2::timestamp,
+							received_at = $2::timestamp,
+							event_id = (
+								lpad(to_hex((extract(epoch FROM $2::timestamp) * 1000)::bigint), 12, '0') ||
+								substr(replace(gen_random_uuid()::text, '-', ''), 13)
+							)::uuid
+						FROM legacy
+						WHERE event.event_id = legacy.event_id
+					`,
+					EventConnectDay,
+					day,
+					day.Add(24*time.Hour),
+					want,
+				))
+				rewritten = tag.RowsAffected()
+			}, server.TxReadCommitted)
+			coarsened += rewritten
+			if rewritten < int64(want) {
+				break
+			}
+		}
+	}
+	return
+}
+
 // ----- connection history: connect.day -----
 
 // The client connection path writes one connect.day event per (network, UTC
@@ -461,6 +524,9 @@ func PruneOnboardingEvents(ctx context.Context, now time.Time, limit int) (remov
 // network_client_connection rows are deleted as their connections close
 // (DisconnectNetworkClient), so they cover live connections, not the 31-day
 // window the outcomes need. History starts at the deploy of this writer.
+// Since 2026-12-16 an event keeps the UTC day and nothing finer: no time of
+// day in at, received_at or its id (insertConnectDayInTx), and the nightly
+// results job coarsens the events written before (CoarsenConnectDayEvents).
 //
 // Clients reconnect about twice an hour, each time to any of the fleet's
 // Connect processes, and a network can have many clients. The day is
@@ -526,12 +592,11 @@ const (
 )
 
 type connectDayWriteJob struct {
-	ctx         context.Context
-	networkId   server.Id
-	clientId    server.Id
-	connectTime time.Time
-	day         time.Time
-	done        chan<- struct{}
+	ctx       context.Context
+	networkId server.Id
+	clientId  server.Id
+	day       time.Time
+	done      chan<- struct{}
 }
 
 var connectDayWriteJobs = make(chan connectDayWriteJob, connectDayWriteQueueSize)
@@ -600,12 +665,11 @@ func recordConnectDay(ctx context.Context, networkId server.Id, clientId server.
 	}
 	startConnectDayWriteWorkers()
 	job := connectDayWriteJob{
-		ctx:         context.WithoutCancel(ctx),
-		networkId:   networkId,
-		clientId:    clientId,
-		connectTime: connectTime,
-		day:         day,
-		done:        done,
+		ctx:       context.WithoutCancel(ctx),
+		networkId: networkId,
+		clientId:  clientId,
+		day:       day,
+		done:      done,
 	}
 	select {
 	case connectDayWriteJobs <- job:
@@ -744,7 +808,7 @@ func recordConnectDayEvent(ctx context.Context, job connectDayWriteJob) (recorde
 	server.Tx(ctx, func(tx server.PgTx) {
 		recorded = false
 		lockOnboardingEventInsertInTx(tx, ctx, EventConnectDay, job.networkId, job.day.Format(time.DateOnly))
-		if insertConnectDayInTx(tx, ctx, job.clientId, job.networkId, job.connectTime, job.day) {
+		if insertConnectDayInTx(tx, ctx, job.clientId, job.networkId, job.day) {
 			recorded = true
 			return
 		}
@@ -770,9 +834,13 @@ func recordConnectDayEvent(ctx context.Context, job connectDayWriteJob) (recorde
 	return
 }
 
-// The conditional insert alone: the network's connect.day for the day of
-// `connectTime` (`day`), unless the day already has one, while the client still
-// belongs to `networkId`. Returns whether it inserted the event. Two concurrent
+// The conditional insert alone: the network's connect.day for the UTC day
+// `day`, unless the day already has one, while the client still belongs to
+// `networkId`. The event keeps the day and nothing finer (owner, 2026-12-16:
+// "No traffic logs"): its at and received_at are the day's start, and its id
+// is minted at the day's start with a random tail (connectDayEventId), since an
+// id leads with the millisecond it was minted. Readers treat a connect.day as
+// a connection some time in [at, at + 24h). Returns whether it inserted the event. Two concurrent
 // transactions can both find the day empty and both insert, so callers hold the
 // network's connect.day insert lock for the day first, and the network filter
 // keeps the insert inside that lock.
@@ -787,7 +855,6 @@ func insertConnectDayInTx(
 	ctx context.Context,
 	clientId server.Id,
 	networkId server.Id,
-	connectTime time.Time,
 	day time.Time,
 ) (inserted bool) {
 	tag := server.RaisePgResult(tx.Exec(
@@ -831,14 +898,24 @@ func insertConnectDayInTx(
 						e.name = $3::varchar(64)
 				)
 		`,
-		server.NewId(),
+		connectDayEventId(day),
 		clientId,
 		EventConnectDay,
-		connectTime,
-		server.NowUtc(),
+		day,
+		day,
 		day,
 		day.Add(24*time.Hour),
 		networkId,
 	))
 	return tag.RowsAffected() == 1
+}
+
+// A connect.day event's id: the smallest id of the day's first millisecond
+// (server.ContractIdFloor) with a random tail, so the id says no more than the
+// day. Ids stay unique by their 80 random bits.
+func connectDayEventId(day time.Time) server.Id {
+	floor := server.ContractIdFloor(ConnectDayStart(day))
+	id := server.NewId()
+	copy(id[:6], floor[:6])
+	return id
 }

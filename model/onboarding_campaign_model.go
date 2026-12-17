@@ -549,7 +549,10 @@ func NetworkProductUpdates(ctx context.Context, networkId server.Id) (productUpd
 func NetworkConnectDays(ctx context.Context, networkId server.Id, since time.Time) (days int, connected bool) {
 	server.Db(ctx, func(conn server.PgConn) {
 		// The connect.day bound is a row comparison on (network_id, at), which
-		// only the network's own index can use (see insertConnectDayInTx).
+		// only the network's own index can use (see insertConnectDayInTx). A
+		// connect.day keeps only its day's start, so it counts from the day
+		// of since: the day a network is created, its first connection
+		// follows its creation.
 		result, err := conn.Query(
 			ctx,
 			`
@@ -568,7 +571,7 @@ func NetworkConnectDays(ctx context.Context, networkId server.Id, since time.Tim
 					FROM network_onboarding_event
 					WHERE
 						network_onboarding_event.network_id = $1::uuid AND
-						(network_onboarding_event.network_id, network_onboarding_event.at) >= ($1::uuid, $2::timestamp) AND
+						(network_onboarding_event.network_id, network_onboarding_event.at) >= ($1::uuid, date_trunc('day', $2::timestamp)) AND
 						network_onboarding_event.name = $3::varchar(64)
 				) connect_day
 			`,

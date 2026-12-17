@@ -39,10 +39,9 @@ func TestNetworkConnectDaysCountsDurableConnectionRecords(t *testing.T) {
 		// the event the connection path writes for the UTC day of a connection
 		recordDay := func(networkId server.Id, clientId server.Id, connectTime time.Time) {
 			job := connectDayWriteJob{
-				networkId:   networkId,
-				clientId:    clientId,
-				connectTime: connectTime,
-				day:         ConnectDayStart(connectTime),
+				networkId: networkId,
+				clientId:  clientId,
+				day:       ConnectDayStart(connectTime),
 			}
 			if !recordConnectDayEvent(ctx, job) {
 				t.Fatalf("connect.day was not recorded for network %s at %s", networkId, connectTime)

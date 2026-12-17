@@ -420,7 +420,7 @@ const reengagementCohortSql = `
 		FROM network_onboarding_event e
 		WHERE
 			e.network_id = episode.network_id AND
-			(e.network_id, e.at) >= (episode.network_id, episode.at) AND
+			(e.network_id, e.at) >= (episode.network_id, date_trunc('day', episode.at)) AND
 			(e.network_id, e.at) <= (episode.network_id, episode.at + make_interval(secs => $15)) AND
 			e.name = $13
 	) connects

@@ -120,6 +120,9 @@ func (self *stEpochRelayReader) add(row *stEpochUsageRow, snapshot *contractUsag
 	if row.originNetworkId == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no usage origin", row.contractId)
 	}
+	if err := stEpochUnlinkedOriginError(row); err != nil {
+		return err
+	}
 	if row.createTime == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no create time", row.contractId)
 	}

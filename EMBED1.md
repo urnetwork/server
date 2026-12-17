@@ -155,8 +155,9 @@ RollupClientDataUsage task (rescheduled 30s after each run)
   contract.
 - **Running total**: counts only blocks that started inside its period, so usage
   recorded before a reset is not added after it.
-- Retention: monthly usage 400 days; drain rows 24 hours. The task reaps up to
-  1,000 rows of each per run.
+- Retention: monthly usage, the current and previous UTC month (owner,
+  2026-12-16; it was 400 days), and a reaped client's rows go with it; drain
+  rows 24 hours. The task reaps up to 1,000 rows of each per run.
 
 ### Enforcement
 

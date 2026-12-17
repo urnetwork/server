@@ -12431,6 +12431,15 @@ var migrations = []any{
 	// running release never reads it. Apply before deploying the api that
 	// writes it; the nightly's migrate does.
 	newSqlMigration(proxyClientOpenVpnProfileRevokeSchemaSql),
+
+	// The Embed terms acceptance keeps no address
+	// (embed_terms_acceptance_address_schema.go; owner 2026-10-13 and
+	// 2026-12-16): clears every stored client_ip and installs a trigger that
+	// blanks it on every insert and update, so the running release, which
+	// still sends the address, stores none either. A table of one row per
+	// acceptance, under a five-second lock bound. Apply before, or with, the
+	// api that stops sending it; the nightly's migrate does.
+	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

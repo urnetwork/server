@@ -186,6 +186,8 @@ type OnboardingResultsRollupResult struct {
 	TrialBackstops  int       `json:"trial_backstops"`
 	GuardrailPauses int       `json:"guardrail_pauses"`
 	PrunedEvents    int64     `json:"pruned_events"`
+	// connect.day events rewritten to keep their day alone
+	CoarsenedConnectDays int64 `json:"coarsened_connect_days"`
 	// the rows and events whose kept country or zone was replaced
 	// (server.ReplaceKeptMailCountries)
 	ReplacedMailCountries int64 `json:"replaced_mail_countries"`
@@ -314,11 +316,13 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 
 	// 6. event retention
 	result.PrunedEvents = model.PruneOnboardingEvents(ctx, now, 100000)
+	// connect.day events written before they kept the day alone
+	result.CoarsenedConnectDays = model.CoarsenConnectDayEvents(ctx, now, 2000000, 10000, 10*time.Minute)
 
 	result.DurationSeconds = server.NowUtc().Sub(start).Seconds()
-	glog.Infof("[onboarding]results rollup %s..%s: %d networks, %d rows, %d retention events, %d trial backstops, %d guardrail pauses, %d pruned events in %.1fs\n",
+	glog.Infof("[onboarding]results rollup %s..%s: %d networks, %d rows, %d retention events, %d trial backstops, %d guardrail pauses, %d pruned events, %d coarsened connect days in %.1fs\n",
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
-		result.CohortNetworks, result.Rows, result.RetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.DurationSeconds)
+		result.CohortNetworks, result.Rows, result.RetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.CoarsenedConnectDays, result.DurationSeconds)
 	return result, nil
 }
 
