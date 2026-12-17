@@ -12440,6 +12440,18 @@ var migrations = []any{
 	// acceptance, under a five-second lock bound. Apply before, or with, the
 	// api that stops sending it; the nightly's migrate does.
 	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
+
+	// The side tables of a HOT contract close (contract_hot_close_schema.go,
+	// docs/HOT-CONTRACT-CLOSE.md phase 1; owner 2026-12-17 "Full redesign"):
+	// the open set, the close set partitioned by close time with its DEFAULT
+	// partition, the one-row state and the capture function, each created
+	// only when absent under a five-second lock bound. New tables only:
+	// nothing existing is locked, scanned or rewritten. No trigger is created
+	// on any database; the operator creates the three triggers on Main with
+	// the state row (server.ContractHotCloseOperatorSql), an owner-gated step.
+	// Until then nothing writes or reads the tables, and every reader keeps its
+	// previous statement.
+	contractHotCloseMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

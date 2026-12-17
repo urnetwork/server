@@ -129,12 +129,18 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // a proxy's revoke revoked, 1068 (proxy_client_openvpn_profile_revoke_schema.go),
 // a new empty table every revoke of the api that ships with it writes and a
 // repeated revoke reads; the running release never names it, so it takes no
-// allowance. Binaries require the full head 1068. Pinned to this list:
-// whoever appends migration 1069 updates this test, and decides there whether
-// binaries with it run against a head without it.
+// allowance. Then the Embed terms acceptance that keeps no address, 1069
+// (embed_terms_acceptance_address_schema.go), a trigger that blanks the
+// address on every write. Then the side tables of a HOT contract close, 1070
+// (contract_hot_close_schema.go): new tables and a function, no trigger;
+// the release that ships with them reads the state table only after a
+// catalog check, and nothing writes them until the operator's triggers.
+// Binaries require the full head 1070. Pinned to this list: whoever appends
+// migration 1071 updates this test, and decides there whether binaries with
+// it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1068 || required != 1068 {
-		t.Fatalf("%d migrations require head %d, want 1068 requiring 1068", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1070 || required != 1070 {
+		t.Fatalf("%d migrations require head %d, want 1070 requiring 1070", count, required)
 	}
 }
 
