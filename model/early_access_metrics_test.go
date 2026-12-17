@@ -58,6 +58,12 @@ func TestEarlyAccessMetrics(t *testing.T) {
 			t.Fatal(err)
 		}
 		leave("beta")
+		// A manual count survives departure and an otherwise untouched
+		// draw keeps its entire daily quota.
+		planned, err := ReviewEarlyAccessDay(ctx, program, now, "")
+		if err != nil || planned.Manual != 1 || planned.Finished || planned.Fifo != 1 || planned.Random != 1 {
+			t.Fatalf("separate manual count and quota: %+v %v", planned, err)
+		}
 		for range 2 {
 			if _, err := AdmitEarlyAccessDay(ctx, program, now.Add(24*time.Hour)); err != nil {
 				t.Fatal(err)

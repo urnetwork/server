@@ -107,6 +107,12 @@ func TestEarlyAccessCommands(t *testing.T) {
 			t.Fatal("deleted network eligible")
 		}
 		check(false, "admit", "--network="+waiting.String(), "--reason=tester")
+		// Hand admissions after a completed dry run must preserve its
+		// original draw and finish time.
+		day, err := model.ReviewEarlyAccessDay(ctx, "sidecar", now, "")
+		if err != nil || !day.Finished || day.Manual != 2 || day.Fifo != 1 || day.Random != 0 {
+			t.Fatalf("daily counters after hand admissions: %+v %v", day, err)
+		}
 		if _, err := run("admit", "--network="+review.String(), "--reason=review"); err == nil {
 			t.Fatal("capacity ignored")
 		}

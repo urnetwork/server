@@ -114,6 +114,15 @@ func DecideEarlyAccess(ctx context.Context, operation EarlyAccessOperation, now 
 			if !added {
 				panic("early access manual admission lost its locked row")
 			}
+			// The command exits before the next scrape. Keep its count with
+			// the day's aggregates even if this account subsequently leaves.
+			// No manual action finishes, reopens or consumes a daily draw.
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO early_access_run(program,run_date,mode,config_digest,start_time,admitted_manual_count)
+				VALUES ($1,$2::text::date,$3,$4,$5,1)
+				ON CONFLICT (program,run_date) DO UPDATE
+				SET admitted_manual_count=early_access_run.admitted_manual_count+1
+			`, program, now.UTC().Format(time.DateOnly), config.Mode, config.Digest(), now.UTC()))
 		} else {
 			var reason *string
 			if operation.Action == "pause" {
