@@ -312,7 +312,34 @@ type playMountedPurchase struct {
 
 func checkMountedPlaySdkReport(ctx context.Context, t testing.TB, handler http.Handler, jwt string, proof []byte) {
 	t.Helper()
-	endpoint := httptest.NewServer(handler)
+	// The SDK's keyed report reaches the real Postgres idempotency store.
+	// Drop its first answer and replay the identical request. The SDK must
+	// still see credited, and the buyer's ledger must carry only one lot.
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(router.UrIdempotencyKeyHeader) == "" {
+			t.Error("the SDK omitted the purchase report's idempotency key")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		ctx := router.Testing_WithIdempotencyPepper(r.Context(), []byte("compute-play-test-records"))
+		report := func(w http.ResponseWriter) {
+			request := r.Clone(ctx)
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, request)
+		}
+		lost := httptest.NewRecorder()
+		report(lost)
+		if lost.Code != http.StatusOK {
+			t.Errorf("first keyed Play report returned %d", lost.Code)
+		}
+		report(w)
+	}))
 	defer endpoint.Close()
 	authority := endpoint.Listener.Addr().String()
 	settings := connect.DefaultClientStrategySettings()
