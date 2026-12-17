@@ -1,19 +1,24 @@
 package controller
 
-// ComputeAppleStore (DESIGN-COMPUTE §9.5, §9.11, §9.12, §14.3, D-BAL-8; BAL-M12-09): the App Store's compute.*
-// products, whose purchases reach the server two ways, each already verified against Apple's pinned roots before any
-// claim here is read:
+// ComputeAppleStore (DESIGN-COMPUTE §9.5, §9.11, §9.12, §14.3, §48.5, §48.6, D-BAL-8, D-TIER-2, D-TIER-12, D-TIER-18;
+// BAL-M12-09): the App Store's compute.* products, the three compute tiers in URnetwork Pro's subscription group, whose
+// purchases reach the server two ways, each already verified against Apple's pinned roots before any claim here is
+// read:
 //
 //	the app's report     POST api/subscription/verify-apple-transaction (VerifyAppleTransactionClaims routes a
 //	                     compute.* product here): the transaction credited once by its transaction id, and only then
 //	                     answered credited or already_credited, the terminal answers on which the app calls finish();
 //	                     an error answers no status, so the app reports it again at its next launch and nothing is
 //	                     credited twice
-//	the notifications    ProcessAppleNotification routes a compute.* product here: ONE_TIME_CHARGE (a consumable),
-//	                     SUBSCRIBED and DID_RENEW (a month's grant under its own transaction id), DID_CHANGE_RENEWAL_PREF
-//	                     with UPGRADE (an upgrade taking effect at once), each credited once, whichever of it and the
-//	                     app's report comes first; REFUND and REVOKE reversing the transaction's lot; every other type
-//	                     acknowledged, since a downgrade takes effect at the next renewal, whose DID_RENEW grants it
+//	the notifications    ProcessAppleNotification routes a compute.* product here: SUBSCRIBED and DID_RENEW (a
+//	                     month's grant under its own transaction id), DID_CHANGE_RENEWAL_PREF with UPGRADE (an upgrade
+//	                     taking effect at once, from Pro or a lower tier), each credited once, whichever of it and the
+//	                     app's report comes first; REFUND and REVOKE reversing the transaction's lot and ending its
+//	                     period's Pro; every other type acknowledged, since a downgrade takes effect at the next renewal,
+//	                     whose DID_RENEW grants it; no compute product is a consumable (§48.7)
+//	Pro                  each credited period, and each report of one, grants Pro for the period through Pro's cycle
+//	                     chain (computeStoreGrantPro, market compute_tier), once by its transaction id, so the tier
+//	                     includes Pro as D-TIER-2 has it
 //	the plan             each grant of a subscription, and DID_CHANGE_RENEWAL_PREF's downgrade, DID_CHANGE_RENEWAL_STATUS,
 //	                     DID_FAIL_TO_RENEW, GRACE_PERIOD_EXPIRED and EXPIRED, reported to auto-renew by its original
 //	                     transaction id (sidecar/controller's ComputeMonthlyStoreReport): the plan that renews next and
@@ -31,9 +36,11 @@ package controller
 // The payer is the keyed hash of the transaction's appTransactionId, one Apple Account in the app (§9.11); the store
 // took the money before the payer was known, so the purchase is credited whatever the limits say, and flagged past
 // one. A transaction is credited by its transaction id alone, never its original transaction id, which renewals
-// share. An upgrade grants the new plan's credits less the old plan's for the part of its period Apple's prorated
-// refund gives back (computeStorePlanChange), the old transaction read from the App Store's history of the
-// subscription; four plan changes in one sitting grant about the largest plan's credits. A family-shared transaction
+// share. A period credits its tier's month's grant (computeStoreTierGrant). An upgrade grants the new tier's grant less
+// the old tier's for the part of its period Apple's prorated refund gives back (computeStorePlanChange), the old
+// transaction read from the App Store's history of the subscription; an upgrade from Pro, whose products are none of
+// compute's, finds no tier it replaces and grants the whole; four changes in one sitting grant about the largest tier's
+// grant. A family-shared transaction
 // is not its holder's purchase and credits nothing; a sandbox one (TestFlight, App Review) credits only where the
 // settings say so, since no money moved.
 
@@ -191,11 +198,15 @@ func (self *ComputeAppleStore) transactionOf(claims map[string]any) (*computeApp
 	return transaction, nil
 }
 
-// What transaction credits: its product's credits, or an upgrade's difference (see the file header).
+// What transaction credits: its tier's month's grant, or an upgrade's difference (see the file header).
 func (self *ComputeAppleStore) grant(ctx context.Context, transaction *computeAppleTransaction) (int64, error) {
-	full := transaction.product.Credits * sidecarmodel.ComputeCreditNanoUsd
-	if !transaction.product.Monthly || transaction.transactionReason == computeAppleReasonRenewal || transaction.originalTransactionId == transaction.transactionId {
-		// a consumable, a renewal, or the subscription's first purchase: no plan it replaces
+	env := self.deps.Env()
+	full, err := computeStoreTierGrant(env, ctx, &self.deps, transaction.product)
+	if err != nil {
+		return 0, err
+	}
+	if transaction.transactionReason == computeAppleReasonRenewal || transaction.originalTransactionId == transaction.transactionId {
+		// a renewal, or the subscription's first purchase: no tier it replaces
 		return full, nil
 	}
 	history, err := self.transactions.History(ctx, transaction.environment, transaction.transactionId, self.settings.HistoryPageMaxCount)
@@ -215,7 +226,11 @@ func (self *ComputeAppleStore) grant(ctx context.Context, transaction *computeAp
 	if previous == nil {
 		return full, nil
 	}
-	return computeStorePlanChange(transaction.product.Credits, previous.product.Credits, previous.purchaseTime, previous.expiresTime, transaction.purchaseTime), nil
+	previousGrant, err := computeStoreTierGrant(env, ctx, &self.deps, previous.product)
+	if err != nil {
+		return 0, err
+	}
+	return computeStorePlanChange(full, previousGrant, previous.purchaseTime, previous.expiresTime, transaction.purchaseTime), nil
 }
 
 // The payer's keyed hash of transaction's appTransactionId; nil where it names none or the host holds no key, the
@@ -241,7 +256,7 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 	if err != nil {
 		return nil, err
 	}
-	return ComputeStoreCredit(self.deps.Env(), ctx, &self.deps, &ComputeStorePurchase{
+	answer, err := ComputeStoreCredit(self.deps.Env(), ctx, &self.deps, &ComputeStorePurchase{
 		Market:        sidecarmodel.ComputeMarketAppStore,
 		NetworkId:     networkId,
 		MarketRef:     transaction.transactionId,
@@ -249,6 +264,28 @@ func (self *ComputeAppleStore) credit(ctx context.Context, transaction *computeA
 		AmountNanoUsd: amount,
 		PayerHash:     payerHash,
 	})
+	if err != nil || answer.Gone {
+		return answer, err
+	}
+	// the period's Pro, after its grant, once by its transaction id: a replay that finds the grant credited still
+	// grants a Pro an earlier attempt failed to write
+	err = computeStoreGrantPro(ctx, &self.deps, &ComputeTierProPeriod{
+		NetworkId: networkId, Tier: transaction.product.Tier, StartTime: transaction.purchaseTime,
+		PaidEndTime: transaction.expiresTime, TransactionId: transaction.transactionId,
+		PurchaseToken: transaction.originalTransactionId,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
+}
+
+// Reverses a refunded or revoked transaction's lot and ends its period's Pro.
+func (self *ComputeAppleStore) reverse(ctx context.Context, transaction *computeAppleTransaction) error {
+	if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId); err != nil {
+		return err
+	}
+	return computeStoreEndPro(ctx, transaction.transactionId)
 }
 
 // The network transaction's original transaction id is bound to, read alone.
@@ -294,8 +331,8 @@ func (self *ComputeAppleStore) VerifyTransaction(ctx context.Context, claims map
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
 	if transaction.revoked {
-		// refunded or revoked: its lot, where one stands, is reversed, and the report never credits
-		if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId); err != nil {
+		// refunded or revoked: its lot, where one stands, is reversed with its Pro, and the report never credits
+		if err := self.reverse(ctx, transaction); err != nil {
 			return nil, err
 		}
 		return NewVerifyStorePurchaseInvalid(), nil
@@ -334,7 +371,7 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 	// a change of the plan or of its renewal alone, reported to auto-renew and crediting nothing
 	plan := false
 	switch notification.NotificationType {
-	case "ONE_TIME_CHARGE", "SUBSCRIBED", "DID_RENEW":
+	case "SUBSCRIBED", "DID_RENEW":
 		credits = true
 	case "DID_CHANGE_RENEWAL_PREF":
 		// an upgrade takes effect at once; a downgrade at the next renewal, whose DID_RENEW grants it, and is reported
@@ -358,8 +395,7 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 		return false, err
 	}
 	if !credits && !plan {
-		_, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketAppStore, transaction.transactionId)
-		return false, err
+		return false, self.reverse(ctx, transaction)
 	}
 	if transaction.shared || transaction.revoked || (transaction.sandbox && !self.settings.SandboxCredit) {
 		return false, nil
@@ -407,12 +443,12 @@ func (self *ComputeAppleStore) Notification(ctx context.Context, notification Ap
 // autoRenewStatus says, an expiry renewing nothing. Renewal info absent or silent leaves it renewing, a grant's plan
 // being one that just billed.
 func (self *ComputeAppleStore) reportPlan(ctx context.Context, transaction *computeAppleTransaction, networkId server.Id, notification AppleNotificationDecodedPayload) error {
-	credits := transaction.product.Credits
+	credits := transaction.product.ComputeCredits
 	renews := true
 	if notification.RenewalInfo != nil {
 		if productId, _ := appleControllerStringClaim(notification.RenewalInfo, "autoRenewProductId"); productId != "" {
-			if product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, productId); ok && product.Monthly {
-				credits = product.Credits
+			if product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, productId); ok {
+				credits = product.ComputeCredits
 			}
 		}
 		if status, ok := appleControllerInt64Claim(notification.RenewalInfo, "autoRenewStatus"); ok && status == 0 {

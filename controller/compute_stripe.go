@@ -177,6 +177,12 @@ type ComputeStripeDeps struct {
 	// that links MG-C1, the ledger's tables. Inactive, the webhook judges an event by its own metadata alone, reading
 	// no ledger table and asking Stripe nothing for another's event, and leaves compute's authorizations uncaptured.
 	Active func() bool
+	// A tier's grant and the catalog's price of the enclave in it, nil taking the defaults and the registered price,
+	// which fails closed to the compute credits alone where none is registered; and what a tier's Pro records, nil
+	// taking the defaults.
+	TierGrant        *sidecarcontroller.ComputeTierGrantSettings
+	TierEnclavePrice sidecarcontroller.ComputeTierEnclavePrice
+	TierPro          *ComputeTierProSettings
 }
 
 // Compute's Stripe (see the file header). Safe for concurrent use: it holds its settings and deps alone.
@@ -211,6 +217,12 @@ func NewComputeServerStripe(settings *ComputeStripeSettings, deps *ComputeStripe
 	}
 	if self.deps.Ledger == nil {
 		self.deps.Ledger = model.DefaultComputeLedgerSettings()
+	}
+	if self.deps.TierGrant == nil {
+		self.deps.TierGrant = sidecarcontroller.DefaultComputeTierGrantSettings()
+	}
+	if self.deps.TierPro == nil {
+		self.deps.TierPro = DefaultComputeTierProSettings()
 	}
 	if self.deps.Active == nil {
 		self.deps.Active = func() bool {

@@ -22,8 +22,8 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 		buyer := world.buyer(ctx, "pay2-mock-store-reversals")
 		client := world.client(buyer.Owner())
 		month := world.clock.Now().UTC().Format("2006-01")
-		const amount = userPayPackCredits * computeLedgerCredit
-		productId := sidecar.ComputeStoreProductId(false, userPayPackCredits)
+		const amount = userPayStoreTierCredits * computeLedgerCredit
+		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 		settings := computetest.DefaultFakeStoresSettings()
 		apple, play := world.markets.AppStore, world.markets.Play
 		defer handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), settings.AppStore.BundleId,
@@ -46,10 +46,11 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 		markets := []market{
 			{
 				kind: sidecar.ComputeMarketAppStore, notices: apple.Notifications(),
-				purchaseNotice: "ONE_TIME_CHARGE", refundNotice: "REFUND", refund: apple.Refund,
+				purchaseNotice: "SUBSCRIBED/INITIAL_BUY", refundNotice: "REFUND", refund: apple.Refund,
 				buy: func() (string, error) {
-					purchase, err := apple.BuyConsumable(&computetest.FakeApplePurchase{
-						ProductId: productId, Payer: "dana-app-store", AppAccountToken: buyer.NetworkId.String(), Price: 25_000,
+					purchase, err := apple.Subscribe(&computetest.FakeApplePurchase{
+						ProductId: productId, SubscriptionGroupId: "urnetwork_pro", Payer: "dana-app-store",
+						AppAccountToken: buyer.NetworkId.String(), Price: 14_990,
 					})
 					if err != nil {
 						return "", err
@@ -59,10 +60,11 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			},
 			{
 				kind: sidecar.ComputeMarketGooglePlay, notices: play.Notifications(),
-				purchaseNotice: "oneTimeProductNotification.1", refundNotice: "voidedPurchaseNotification.2", refund: play.Void,
+				purchaseNotice: fmt.Sprintf("subscriptionNotification.%d", computetest.FakePlaySubscriptionPurchased),
+				refundNotice:   fmt.Sprintf("voidedPurchaseNotification.%d", computetest.FakePlayVoidedSubscriptionType), refund: play.Void,
 				buy: func() (string, error) {
-					return play.BuyConsumable(&computetest.FakePlayPurchase{
-						ProductId: productId, ObfuscatedAccountId: buyer.NetworkId.String(),
+					return play.Subscribe(&computetest.FakePlayPurchase{
+						ProductId: productId, BasePlanId: "monthly", ObfuscatedAccountId: buyer.NetworkId.String(),
 					})
 				},
 			},
@@ -120,7 +122,7 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 				if _, alreadyBought := lots[id]; alreadyBought {
 					continue
 				}
-				if lot.Market != store.kind || lot.Kind != sidecar.ComputeLotKindPurchase || lot.AmountNanoUsd != amount ||
+				if lot.Market != store.kind || lot.Kind != sidecar.ComputeLotKindSubscription || lot.AmountNanoUsd != amount ||
 					lot.RemainingNanoUsd != amount || lot.ReversedTime != nil {
 					t.Fatalf("%s purchase credited the wrong lot: %+v", store.kind, lot)
 				}
