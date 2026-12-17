@@ -1275,3 +1275,82 @@ tables:
       state: compute-4
       state_sequence: compute-4
       state_time: compute-4
+  # QD-1690's MG-F1, the feedback service's own group (SUP-M13-07; db_migrations_feedback_pending.go): support-1's
+  # store, FB's entries, their events, each member's conversation's place and the attachments' rows
+  feedback_entry:
+    group: MG-F1
+    columns:
+      agent: support-1
+      agent_where: support-1
+      approved: support-1
+      body: support-1
+      body_removed_time: support-1
+      client_arch: support-1
+      client_os: support-1
+      client_ref: support-1
+      client_version: support-1
+      close_reason: support-1
+      create_time: support-1
+      disclosure: support-1
+      entry_id: support-1
+      final_time: support-1
+      fingerprint: support-1
+      fixed_in: support-1
+      harness: support-1
+      harness_version: support-1
+      kind: support-1
+      member_id: support-1
+      network_id: support-1
+      occurrence_count: support-1
+      product: support-1
+      removed_by: support-1
+      report: support-1
+      sender_person: support-1
+      sender_sidecar_id: support-1
+      sender_tagged: support-1
+      seq: support-1
+      status: support-1
+      tainted: support-1
+      tier: support-1
+      update_time: support-1
+  feedback_thread:
+    group: MG-F1
+    columns:
+      member_id: support-1
+      product: support-1
+      thread_seq: support-1
+  feedback_event:
+    group: MG-F1
+    columns:
+      agent: support-1
+      body: support-1
+      by_role: support-1
+      client_ref: support-1
+      close_reason: support-1
+      create_time: support-1
+      entry_id: support-1
+      event_type: support-1
+      final: support-1
+      fixed_in: support-1
+      from_status: support-1
+      member_id: support-1
+      note: support-1
+      product: support-1
+      sender_sidecar_id: support-1
+      seq: support-1
+      status: support-1
+      thread_seq: support-1
+      tier: support-1
+  feedback_attachment:
+    group: MG-F1
+    columns:
+      attachment_key: support-1
+      attachment_kind: support-1
+      blob_key: support-1
+      byte_count: support-1
+      content_type: support-1
+      create_time: support-1
+      entry_id: support-1
+      removed_time: support-1
+      seq: support-1
+      sha256: support-1

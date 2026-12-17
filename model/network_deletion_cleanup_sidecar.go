@@ -161,6 +161,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
 	// (tier-storage-retention-reserve, tier-month-reserve-shapes)
 	{table: "compute_reserve", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
+	// FB section 10.4's retention (support-1): bodies and files 180 days after the item is final, bundles and
+	// client_refs 7 days, each by the feedback service's own sweep; the item's id and status stay
+	{table: "feedback_entry", linked: server.SidecarMgF1Linked, end: deletedNetworkSidecarRetained},
 
 	// 13 months, and 7 years (api-13, compute-2)
 	{table: "stripe_meter_report", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarFinancial},

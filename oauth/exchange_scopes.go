@@ -34,6 +34,11 @@ package oauth
 //	                   current client speaks for S (model.ForwardingClientSidecar),
 //	                   so a setup that supersedes S's Delegation with other keys
 //	                   ends the old F's exchange; the token names S as its sidecar
+//	feedback:<scope>   at the feedback audience alone, from its own table
+//	                   (sidecar.AclFeedbackScopes; DESIGN-COMPUTE §28.10, §28.11;
+//	                   grantFeedback), which also names the support thread's
+//	                   member; refused whole to a forwarding client, a client
+//	                   bound to no sidecar and a sidecar out of standing
 //
 // Re-seed mode (§7.8, §19.10; TEAM-M3-02): while sidecar.yml's reseed is true
 // the exchange asks GrantReseed in place of Grant, which reads no projection,
@@ -283,6 +288,49 @@ func exchangeSidecarMember(state *sidecar.ConfigState, sidecarId sidecar.Id) *se
 	return &memberId
 }
 
+// The feedback service's audience (DESIGN-COMPUTE §28.10; SUP-M13-08): its
+// scopes and its thread member come from its own table, never the repo table's.
+const exchangeFeedbackAudience = "feedback"
+
+// The grant at the feedback audience (sidecar.AclFeedbackScopes; §28.10,
+// §28.11): a member's device and an agents' enclave send, report and read in the
+// member's thread, a tagged sidecar sends and reads its own in its sponsor's, and
+// the indexer enclave reports alone in no thread. A forwarding client, a client
+// bound to no sidecar and a sidecar the table refuses get no token
+// (invalid_grant); a request the table grants none of is invalid_scope. A
+// Community network's exchange issues none (exchangeCommunityAudiences).
+func grantFeedback(snapshot *sidecar.AclGateSnapshot, request *ExchangeScopeRequest, forwardOnly bool, now time.Time) (*ExchangeScopeGrant, error) {
+	sidecarId := sidecar.Id{}
+	if request.SidecarId != nil {
+		sidecarId = sidecar.Id(*request.SidecarId)
+	}
+	feedbackGrant, err := sidecar.AclFeedbackScopes(snapshot.Config, &sidecar.AclExchangeRequest{
+		SidecarId:   sidecarId,
+		Audience:    sidecar.AclTokenAudienceFeedback,
+		Scopes:      request.Scopes,
+		ForwardOnly: forwardOnly,
+		Now:         now,
+	})
+	if err != nil {
+		if errors.Is(err, sidecar.ErrAclFeedbackRefused) {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidGrant, err)
+		}
+		return nil, err
+	}
+	if len(feedbackGrant.Scopes) == 0 {
+		return nil, fmt.Errorf("%w: the projection grants none of the feedback scopes", ErrInvalidScope)
+	}
+	grant := &ExchangeScopeGrant{
+		Scopes:      feedbackGrant.Scopes,
+		ProjVersion: feedbackGrant.ProjVersion,
+	}
+	if feedbackGrant.MemberId != (sidecar.Id{}) {
+		memberId := server.Id(feedbackGrant.MemberId)
+		grant.MemberId = &memberId
+	}
+	return grant, nil
+}
+
 // The scopes for the request, from the newest verified state of its network.
 func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *ExchangeScopeRequest) (*ExchangeScopeGrant, error) {
 	if request == nil {
@@ -302,6 +350,9 @@ func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *E
 	forwardOnly, err := exchangeScopeClientForwardOnly(ctx, request.NetworkId, request.ClientId)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the client's marks: %w", ErrExchangeUnavailable, err)
+	}
+	if request.Audience == exchangeFeedbackAudience {
+		return grantFeedback(snapshot, request, forwardOnly, now)
 	}
 	if forwardOnly {
 		return self.grantForwardOnly(ctx, snapshot, request, aclAudience, now)

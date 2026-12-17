@@ -49,6 +49,8 @@ func sidecarPendingMigrations() []any {
 		sidecarMgC3Migrations(),
 		sidecarComputeProjectionRecoveryMigrations(),
 		sidecarAbuseFlaggerAttributionMigrations(),
+		// the feedback service's group, after the follow-ups (db_migrations_feedback_pending.go)
+		sidecarMgF1Migrations(),
 	)
 }
 

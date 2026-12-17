@@ -46,16 +46,18 @@ const (
 
 // The audiences a service token may name (§7.8; sockets', QD-1029; compute's,
 // DESIGN-COMPUTE §14.2, CSRV-M12-03, issued as sockets' is: no scope, naming the
-// sidecar, its member and its subject client). The api's is never one, and a
-// compute token is no credential at api.
+// sidecar, its member and its subject client; feedback's, §28.10, SUP-M13-08,
+// whose feedback: scopes and thread member the exchange's own table grants). The
+// api's is never one, and a compute or feedback token is no credential at api.
 var serviceTokenAudiences = map[string]bool{
-	"evs":     true,
-	"gkm":     true,
-	"dns":     true,
-	"certs":   true,
-	"mail":    true,
-	"sockets": true,
-	"compute": true,
+	"evs":      true,
+	"gkm":      true,
+	"dns":      true,
+	"certs":    true,
+	"mail":     true,
+	"sockets":  true,
+	"compute":  true,
+	"feedback": true,
 }
 
 // Whether audience is one a service token may name.
