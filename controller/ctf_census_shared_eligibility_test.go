@@ -61,7 +61,9 @@ func TestCtfCensusExtendersUnderTheSharedEligibility(t *testing.T) {
 		ctfSharedTestRecord(9, ids[9], "198.51.100.8"),
 		// 10 is on a network that hosts a canary
 		ctfSharedTestRecord(10, ids[10], "192.0.2.110"),
-		// 11 is in the gated tier (released), on a network nobody declares
+		// 11 is in the gated tier (released), on a network nobody declares: a
+		// volunteer's extender the share gated (connect EXTENDER.md R1, owner
+		// 2026-12-12)
 		gated,
 		// 12 has two records, the second on 13's address
 		ctfSharedTestRecord(12, ids[12], "192.0.2.12"),
@@ -128,8 +130,10 @@ func TestCtfCensusExtendersUnderTheSharedEligibility(t *testing.T) {
 		{9, model.CtfReasonDuplicate, 0},
 		// a canary's network is the operator's own, as it was
 		{10, model.CtfReasonOwnNetwork, model.CtfReasonOwnNetwork},
-		// the gated tier is the operator's own fleet
-		{11, model.CtfReasonOwnNetwork, 0},
+		// the gated tier alone is not the operator's own fleet: a volunteer
+		// the share gated competes as an open one does, and only the durable
+		// networks are the fleet
+		{11, 0, 0},
 		// a client's records are one: 13 joins 12 through 12's second record
 		{12, 0, 0},
 		{13, model.CtfReasonDuplicate, 0},

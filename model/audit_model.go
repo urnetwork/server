@@ -32,6 +32,9 @@ const (
 	AuditEventTypeDeviceAdded                 AuditEventType = "device_added"
 	AuditEventTypeDeviceRemoved               AuditEventType = "device_removed"
 	AuditEventTypeContractClosedSuccess       AuditEventType = "contract_closed_success"
+	// a change of where the network's payouts go, with who made it
+	// (security_payout_wallet_trail.go)
+	AuditEventTypePayoutWalletChanged AuditEventType = "payout_wallet_changed"
 )
 
 // Removed series (2026-08, see STATS3.md): packets (all_packets_*), extenders
@@ -1192,9 +1195,12 @@ func AddAuditContractEvent(ctx context.Context, event *AuditContractEvent) {
 }
 
 // audit_network_event retention. The event feed is append-only and its widest
-// reader is the 90-day stats lookback (`ComputeStats90`), so events older
-// than `AuditNetworkEventExpiration` are unread and removed.
-const AuditNetworkEventExpiration = 180 * 24 * time.Hour
+// reader is the 90-day stats lookback (`ComputeStats90`, whose window is its
+// 91 days through today), so events older than `AuditNetworkEventExpiration`
+// are unread and removed. The signup liveness monitor reads its last hour, and
+// the balance move's duplicate check tolerates a removed row. Cut from 180
+// days to the stats window and a day (owner, 2026-12-10).
+const AuditNetworkEventExpiration = 92 * 24 * time.Hour
 
 func RemoveOldAuditNetworkEvents(ctx context.Context, maxTime time.Time, limit int) (removedCount int64) {
 	minTime := maxTime.Add(-AuditNetworkEventExpiration)
@@ -1228,10 +1234,27 @@ func RemoveOldAuditNetworkEvents(ctx context.Context, maxTime time.Time, limit i
 // so the pre-window "carry-in" stats scans grew without bound (see index audit).
 // Each delete is an event_time-ordered batch, served by the table's
 // event_time-leading stats index / PK.
+//
+// audit_contract_event keeps it: its rows are the transfer rollup's, one per
+// day with no device or network, and the transfer clock reads them back to
+// 2026-08-23 (clock_model.go). So does an unpartitioned audit_device_event,
+// whose history the device day rollup reads for a day it lacks until it holds
+// every day of the window; once partitioned it keeps
+// AuditDeviceEventRetention. audit_extender_event has no writer.
 const AuditEventExpiration = 180 * 24 * time.Hour
 
+// audit_provider_event retention (owner, 2026-12-10: the audit rows are cut to
+// what the device lifecycle needs). Its rows name a device with the city,
+// region and country of each online and offline transition, and their one
+// reader is the provider series of the 90-day stats (computeStatsProvider):
+// each device's events in the window, and its latest event before the window,
+// which for a provider online at the window's start is at most
+// auditProviderReassertInterval old. So 90 days, the reassert interval and a
+// day, where it was 180 days.
+const AuditProviderEventExpiration = (90+1)*24*time.Hour + auditProviderReassertInterval
+
 func RemoveOldAuditProviderEvents(ctx context.Context, maxTime time.Time, limit int) (removedCount int64) {
-	minTime := maxTime.Add(-AuditEventExpiration)
+	minTime := maxTime.Add(-AuditProviderEventExpiration)
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
 		tag, err := tx.Exec(
 			ctx,

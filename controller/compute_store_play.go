@@ -69,7 +69,7 @@ func DefaultComputePlayStoreSettings() *ComputePlayStoreSettings {
 }
 
 // Where the paths reach the Android Publisher API. A field left nil takes the process's own, which Pro's hermetic
-// tests replace: playPublisherApiBaseUrl, playPackageNameFunc and playAuthHeaderFunc.
+// tests replace: playPublisherApiBaseUrl, playPackageNameFunc and playAuthorizationFunc (play_api.go's cached token).
 type ComputePlayApi struct {
 	BaseUrl     func() string
 	PackageName func() string
@@ -99,9 +99,17 @@ func NewComputePlayStore(settings *ComputePlayStoreSettings, deps *ComputeStoreD
 		self.api.PackageName = func() string { return playPackageNameFunc() }
 	}
 	if self.api.AuthHeader == nil {
-		self.api.AuthHeader = func(ctx context.Context, header http.Header) { playAuthHeaderFunc(ctx, header) }
+		self.api.AuthHeader = computePlayAuthHeader
 	}
 	return self
+}
+
+// The process's Authorization header for a compute Play call: Pro's cached access token (playAuthorizationFunc). A
+// failed fetch sends no header, which Play answers 401, an error the caller returns.
+func computePlayAuthHeader(ctx context.Context, header http.Header) {
+	if authorization, err := playAuthorizationFunc(ctx); err == nil {
+		header.Set("Authorization", authorization)
+	}
 }
 
 // The process's paths, which the verify route and the RTDN webhook share. Replaceable only by the hermetic tests;
@@ -150,19 +158,13 @@ type computePlaySubscription struct {
 	TestPurchase *struct{} `json:"testPurchase,omitempty"`
 }
 
-// The RTDN messages beside a subscription's (PlayRtdnMessage).
+// The RTDN message beside a subscription's and a voided purchase's
+// (PlayRtdnMessage).
 type PlayOneTimeProductNotification struct {
 	Version          string `json:"version"`
 	NotificationType int    `json:"notificationType"`
 	PurchaseToken    string `json:"purchaseToken"`
 	Sku              string `json:"sku"`
-}
-
-type PlayVoidedPurchaseNotification struct {
-	PurchaseToken string `json:"purchaseToken"`
-	OrderId       string `json:"orderId"`
-	ProductType   int    `json:"productType"`
-	RefundType    int    `json:"refundType"`
 }
 
 // The publisher url of path under the app's package.

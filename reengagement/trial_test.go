@@ -125,6 +125,7 @@ func TestTrialStreamExits(t *testing.T) {
 	}{
 		{"no email", func(f *Facts) { f.HasEmail = false }, ExitNoEmail},
 		{"deleted", func(f *Facts) { f.NetworkExists = false }, ExitNetworkDeleted},
+		{"no arm: its experiment stopped", func(f *Facts) { f.Paused = true }, ExitPaused},
 		{"product updates off", func(f *Facts) { f.ProductUpdates = false }, ExitOptOut},
 		{"suppressed", func(f *Facts) { f.Suppressed = true }, ExitSuppressed},
 		{"policy", func(f *Facts) { f.PolicyExit = onboarding.ExitCountryNoMarketing }, onboarding.ExitCountryNoMarketing},

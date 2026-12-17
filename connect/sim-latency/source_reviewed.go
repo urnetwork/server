@@ -352,7 +352,7 @@ func runStageReviewedSource(opts docopt.Opts) {
 	output, err := runSourceSupervisorProgram(buildCtx, optString(opts, "--build-command", ""), optString(opts, "--build-sha256", ""), reviewedSourceBuildRequest{
 		Operation: "isolated_reviewed_source_build", Proposal: proposal, SourceManifest: imageManifest, SourceGeneration: current.SourceGeneration + 1,
 		ExecutionBaseImageDigest: optString(opts, "--source-build-base-image", ""),
-		ConfigLocalDirectory: settings.ConfigLocalDirectory, VaultLocalDirectory: settings.VaultLocalDirectory, SandboxContract: "offline_evaluator_containment_v1",
+		ConfigLocalDirectory:     settings.ConfigLocalDirectory, VaultLocalDirectory: settings.VaultLocalDirectory, SandboxContract: "offline_evaluator_containment_v1",
 	}, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"})
 	if err != nil {
 		fatalf("isolated independent source build: %s", err)

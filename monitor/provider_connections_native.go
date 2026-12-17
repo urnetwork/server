@@ -387,8 +387,36 @@ def boot():
     times = [int(line.split()[1]) for line in read('/proc/stat',131072).splitlines() if line.startswith('btime ')]
     need(len(times) == 1 and times[0] > 0)
     return identity,times[0]
+def running(pid):
+    # A zombie, or a process that has exited since, is not a service.
+    try: raw = read('/proc/'+str(pid)+'/stat',16384)
+    except FileNotFoundError: return False
+    prefix,sep,suffix = raw.rpartition(')')
+    fields = suffix.split()
+    need(sep and prefix.startswith(str(pid)+' (') and fields)
+    return fields[0] not in ('Z','X','x')
+def main(pid,identity):
+    # The scrubbing parent (server scrub_supervisor.go) is a container's first
+    # process and runs the service as its one child of the same executable.
+    # Without one, the first process is the service.
+    children = set()
+    for task in os.listdir('/proc/'+str(pid)+'/task'):
+        need(re.fullmatch('[0-9]{1,7}',task))
+        children.update(int(child) for child in read('/proc/'+str(pid)+'/task/'+task+'/children',65536).split())
+    same = []
+    for child in sorted(children):
+        if not running(child): continue
+        try: executable = os.stat('/proc/'+str(child)+'/exe')
+        except FileNotFoundError: continue
+        if (executable.st_dev,executable.st_ino) == identity: same.append(child)
+    need(len(same) <= 1)
+    return same[0] if same else pid
 def token(row,btime):
-    pid = row['pid']
+    first = '/proc/'+str(row['pid'])
+    executable, declared = os.stat(first+'/exe'),os.stat(first+'/root/usr/local/sbin/bringyour-connect')
+    identity = (declared.st_dev,declared.st_ino)
+    need((executable.st_dev,executable.st_ino) == identity)
+    pid = main(row['pid'],identity)
     base = '/proc/'+str(pid)
     raw = read(base+'/stat',16384)
     prefix,sep,suffix = raw.rpartition(')')
@@ -404,9 +432,9 @@ def token(row,btime):
         return tuple((r[0],int(r[1]),int(r[2])) for r in rows)
     own_offsets, target_offsets = offsets('/proc/self/timens_offsets'), offsets(base+'/timens_offsets')
     need(own == target or (all(sec == ns == 0 for _,sec,ns in own_offsets) and all(sec == ns == 0 for _,sec,ns in target_offsets)))
-    executable, declared = os.stat(base+'/exe'),os.stat(base+'/root/usr/local/sbin/bringyour-connect')
-    need((executable.st_dev,executable.st_ino) == (declared.st_dev,declared.st_ino))
-    return ticks, own, target, own_offsets, target_offsets, executable.st_dev, executable.st_ino
+    executable = os.stat(base+'/exe')
+    need((executable.st_dev,executable.st_ino) == identity)
+    return ticks, own, target, own_offsets, target_offsets, executable.st_dev, executable.st_ino, pid
 result = {'schema':1,'host':HOST,'environment':ENV,'started':STARTED,'completed':STARTED,'complete':False,'rows':[]}
 try:
     need(os.uname().nodename.split('.')[0] == HOST.split('.')[0] and 0 < len(BLOCKS) <= 64)

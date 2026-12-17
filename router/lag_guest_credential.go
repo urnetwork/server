@@ -61,6 +61,9 @@ func requestLagGuestCredential(r *http.Request) bool {
 	if !session.ByJwtLagGuestUnverified(token) {
 		return false
 	}
-	byJwt, err := session.ParseByJwtForAudience(r.Context(), token, session.ByJwtAudienceApi)
+	verificationCtx := session.WithVerificationClientInfo(r.Context(), func() session.ClientInfo {
+		return session.ClientInfoFromHeader(r.Header)
+	})
+	byJwt, err := session.ParseByJwtForAudience(verificationCtx, token, session.ByJwtAudienceApi)
 	return err == nil && byJwt.LagGuest
 }

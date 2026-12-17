@@ -221,7 +221,9 @@ func TestContractFreeSettlementTerminalReplayAfterEscrowRetention(t *testing.T) 
 		if err != nil || closed {
 			t.Fatal("terminal paid settlement replay acquired a free-custody error", closed, err)
 		}
-		err = captureContractExpiryRepair(func() error { return closeContractWithExpiryScope(ctx, nil, id, f.sourceId, 0, false) })
+		err = captureContractExpiryRepair(func() error {
+			return closeContractWithExpiryScope(ctx, nil, id, f.sourceId, ContractPartySource, 0, false)
+		})
 		if !errors.Is(err, errContractAlreadySettled) || !bytes.Equal(before, readRedisExpiryRepairTestState(ctx, id)) {
 			t.Fatal("terminal expiry report replay changed its existing outcome semantics", err)
 		}

@@ -1,7 +1,9 @@
 // A load that never reached its provider is no measurement of the site it was
 // sent to. One definition serves the URL common-mode guard, the site tally and
 // the pool refresh's prober-fault line, which reads it back from stored URL
-// evidence.
+// evidence. The DNS step's stages, a part of them, serve the provider intent
+// back-off (model/provider_intent_model.go), which reads them back the same
+// way.
 package egresshealth
 
 import (
@@ -22,6 +24,19 @@ var noContactFailureStages = [...]string{"dial_dns", "dial_dns_or_socket", "requ
 // cannot call NoContactFailure.
 func NoContactFailureStages() []string {
 	return slices.Clone(noContactFailureStages[:])
+}
+
+// Final stages of a load that failed resolving its URL's name through the
+// provider: the lookup failed (dial_dns) or did not finish in time
+// (request_dns_timeout). These are the dns step of the taskworker's URL
+// failure steps and of its DNS common-mode guard. A dial that failed before
+// its DNS phase began (dial_dns_or_socket) is not among them. Each is a
+// no-contact stage.
+var dnsFailureStages = [...]string{"dial_dns", "request_dns_timeout"}
+
+// A copy of the DNS step's stages, for a reader of stored evidence.
+func DnsFailureStages() []string {
+	return slices.Clone(dnsFailureStages[:])
 }
 
 // Whether the load failed without reaching its provider: its last attempt

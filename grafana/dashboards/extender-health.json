@@ -181,7 +181,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum(increase(urnetwork_extender_activations_total{env=\"$env\",stage=\"store\",outcome=\"activated\"}[1h]))",
+          "expr": "sum(increase(urnetwork_extender_activations_total{env=\"$env\",service=\"api\",stage=\"store\",outcome=\"activated\"}[1h]))",
           "refId": "A",
           "legendFormat": "",
           "instant": true
@@ -360,7 +360,7 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (outcome) (increase(urnetwork_extender_releases_total{env=\"$env\"}[1h]))",
+          "expr": "sum by (outcome) (increase(urnetwork_extender_releases_total{env=\"$env\",service=\"api\"}[1h]))",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }

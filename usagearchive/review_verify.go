@@ -43,13 +43,16 @@ func readReviewRangeIds(ctx context.Context, q reviewQuerier, paymentIds []strin
 	return contractIds, paymentContracts, nil
 }
 
-// The payments' tied contracts after after, one of each payment's at most.
+// The payments' tied contracts after after, one of each payment's at most,
+// each one entry of the sweep index (payment_id, contract_id). The output is
+// named apart from contract_id so that ORDER BY binds to the uuid column, not
+// its text (see StatsRangeSql).
 func readReviewIdsAfter(ctx context.Context, q reviewQuerier, paymentIds []string, after string) ([]string, error) {
 	found := []string{}
 	for _, paymentId := range paymentIds {
 		var contractId string
 		err := q.QueryRow(ctx, `
-			SELECT contract_id::text FROM transfer_escrow_sweep
+			SELECT contract_id::text AS next_contract_id FROM transfer_escrow_sweep
 			WHERE payment_id = $1::uuid AND $2::uuid < contract_id
 			ORDER BY contract_id
 			LIMIT 1

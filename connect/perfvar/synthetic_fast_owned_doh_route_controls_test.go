@@ -16,8 +16,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// Original endpoint identities, family lists and all mux policy inputs stay
-// identical; only the explicitly scoped test trust anchor is substituted.
+// Verify the default endpoints and the TLS names selected for them under the
+// scoped fixture CA. All default resolver and mux settings remain intact.
 func TestSyntheticFastOwnedDohPreservesDefaultResolverPolicy(t *testing.T) {
 	owned, err := newSyntheticFastOwnedDoh(t)
 	if err != nil {
@@ -50,6 +50,11 @@ func TestSyntheticFastOwnedDohPreservesDefaultResolverPolicy(t *testing.T) {
 			}
 			if _, err := leaf.Verify(x509.VerifyOptions{Roots: x509.NewCertPool(), DNSName: endpoint.Hostname()}); err == nil {
 				t.Fatal("owned endpoint certificate was accepted without its scoped CA")
+			}
+			if tlsName, ok := clientconnect.DohTlsServerName(endpoint.Hostname()); ok {
+				if _, err := leaf.Verify(x509.VerifyOptions{Roots: settings.Dns.Resolver.TlsConfig.RootCAs, DNSName: tlsName}); err != nil {
+					t.Fatalf("owned endpoint certificate does not match the selected TLS name %s: %v", tlsName, err)
+				}
 			}
 		}
 	}

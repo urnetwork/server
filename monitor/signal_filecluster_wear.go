@@ -1,6 +1,6 @@
 package monitor
 
-// Signal filecluster-wear implements SIGNALS.md §29.4 (EVSB-M3-01; §19.6's wear and counters rows, §19.8's
+// Signal filecluster-wear implements SIGNALS.md §30.4 (EVSB-M3-01; §19.6's wear and counters rows, §19.8's
 // business and warn rows, R-OPS-12, D-OPS-19, owner decisions 140 and 190). Every 5 min it reads the metadata
 // drives' wear from Mimir:
 //
@@ -44,14 +44,14 @@ import (
 
 func NewFileClusterWearSignal() Signal {
 	return &signalAdapter{
-		number: "29.4", key: "filecluster-wear", name: "File-cluster drive writes and wear",
+		number: "30.4", key: "filecluster-wear", name: "File-cluster drive writes and wear",
 		probe: fileClusterWearProbe{},
 	}
 }
 
 const fileClusterWearProbeId = "filecluster/wear"
 
-// SIGNALS.md §29.4's classes.
+// SIGNALS.md §30.4's classes.
 const (
 	fileClusterWearClassDwpdDay       = "filecluster-drive-dwpd-day"
 	fileClusterWearClassDwpdWeek      = "filecluster-drive-dwpd-week"
@@ -383,7 +383,7 @@ func (self fileClusterWearProbe) wearFinding(settings *SidecarStorageSettings, c
 		symptom:  symptom,
 		observed: observed,
 		sustain:  1,
-		playbook: "SIGNALS.md §29.4; §19.10's file cluster row (DESIGN.md)",
+		playbook: "SIGNALS.md §30.4; §19.10's file cluster row (DESIGN.md)",
 	}
 	switch class {
 	case fileClusterWearClassDwpdBusiness, fileClusterWearClassRatingShort:

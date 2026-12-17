@@ -75,13 +75,14 @@ type SnFleetAutoGeneration struct {
 }
 
 // One chosen device of a manifest. A device kept from an earlier generation has no
-// binding here: BindingJson is empty.
+// binding here: BindingJson is empty. The member keeps no prefix hash (owner
+// 2026-12-12): the plan reads each device's prefix fresh, and the manifest names
+// a member by its client and key.
 type SnFleetAutoMember struct {
 	NetworkId       server.Id
 	Generation      uint64
 	ClientId        server.Id
 	ClientKey       [32]byte
-	PrefixHash      [32]byte
 	ValidFromEpoch  uint64
 	ValidToEpoch    uint64
 	Digest          []byte
@@ -345,6 +346,12 @@ func scanSnFleetAutoGeneration(rows server.PgResult) *SnFleetAutoGeneration {
 // nothing and returns false.
 func InsertSnFleetAutoGeneration(ctx context.Context, deploymentKey StDeploymentKey, generation *SnFleetAutoGeneration, members []*SnFleetAutoMember) (inserted bool) {
 	key := requireStDeploymentKey(deploymentKey)
+	// zero bytes while the release before, which reads the column as a prefix
+	// of 32 bytes, may still run, and none after (sn_fleet_auto_prefix_schema.go)
+	var prefixHash []byte
+	if server.ReleaseBeforeMayRun(ctx, server.SnFleetAutoPrefixMigrationVersion()) {
+		prefixHash = make([]byte, 32)
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		inserted = false
 		now := server.NowUtc()
@@ -376,7 +383,7 @@ func InsertSnFleetAutoGeneration(ctx context.Context, deploymentKey StDeployment
 					INSERT INTO sn_fleet_auto_member (deployment_key, network_id, generation, client_id, client_key, prefix_hash, valid_from_epoch, valid_to_epoch, digest, binding_json, update_time)
 					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 				`,
-				key, generation.NetworkId, int64(generation.Generation), member.ClientId, member.ClientKey[:], member.PrefixHash[:], validFrom, validTo, digest, bindingJson, now,
+				key, generation.NetworkId, int64(generation.Generation), member.ClientId, member.ClientKey[:], prefixHash, validFrom, validTo, digest, bindingJson, now,
 			))
 		}
 	})
@@ -412,17 +419,17 @@ func SetSnFleetAutoGenerationMirrored(ctx context.Context, deploymentKey StDeplo
 	})
 }
 
-const snFleetAutoMemberColumns = `network_id, generation, client_id, client_key, prefix_hash, valid_from_epoch, valid_to_epoch, digest, binding_json, hotkey_signature, client_signature, refusal, relay_id, update_time`
+const snFleetAutoMemberColumns = `network_id, generation, client_id, client_key, valid_from_epoch, valid_to_epoch, digest, binding_json, hotkey_signature, client_signature, refusal, relay_id, update_time`
 
 func scanSnFleetAutoMember(rows server.PgResult) *SnFleetAutoMember {
 	out := &SnFleetAutoMember{}
 	var generation int64
 	var validFrom, validTo *int64
-	var clientKey, prefix []byte
+	var clientKey []byte
 	var bindingJson, refusal *string
-	server.Raise(rows.Scan(&out.NetworkId, &generation, &out.ClientId, &clientKey, &prefix, &validFrom, &validTo, &out.Digest, &bindingJson, &out.HotkeySignature, &out.ClientSignature, &refusal, &out.RelayId, &out.UpdateTime))
+	server.Raise(rows.Scan(&out.NetworkId, &generation, &out.ClientId, &clientKey, &validFrom, &validTo, &out.Digest, &bindingJson, &out.HotkeySignature, &out.ClientSignature, &refusal, &out.RelayId, &out.UpdateTime))
 	out.Generation = uint64(generation)
-	out.ClientKey, out.PrefixHash = [32]byte(clientKey), [32]byte(prefix)
+	out.ClientKey = [32]byte(clientKey)
 	if validFrom != nil {
 		out.ValidFromEpoch = uint64(*validFrom)
 	}

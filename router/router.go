@@ -61,6 +61,9 @@ type Route struct {
 	// route now, and the Retry-After it answers with; nil never holds it
 	restoreHeld           func() bool
 	restoreHoldRetryAfter time.Duration
+	// set by Idempotent: the record of the route's idempotency keys runs in
+	// front of its handler (idempotency.go)
+	idempotency *IdempotencyPolicy
 }
 
 func NewRoute(method string, pattern string, handler http.HandlerFunc) *Route {
@@ -125,9 +128,19 @@ func (self *Router) SetStreamingBody(streaming StreamingBody) {
 // deferred once at function scope (not inside a loop) so it is open-coded and
 // does not allocate.
 //
+// Besides an abort and a done stop, a raise the route does not handle is
+// logged and answered 500, except a lock timeout (server.IsLockTimeout), which
+// a statement of the route's transaction raises when its wait passes
+// server.PgLockTimeout: it is logged the same and answered as RaiseHttpError
+// answers a returned one, 503 with Retry-After, so the caller retries (until
+// 2026-12-12 it was a 500).
+//
 // No route sees a cookie or sends one (session/cookies.go): the request's
 // cookie headers are dropped here, before the match, and the response's by
 // the metrics writer every response goes through.
+//
+// The router's own answers declare their length (WriteResponse), as the
+// standard wrappers' do.
 //
 // `http.Handler`
 func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -138,11 +151,12 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if 0 < len(allowedMethods) {
 			observation, writer := beginHttpRequest(self.metrics, "method_not_allowed", w, r)
 			writer.Header().Set("Allow", strings.Join(allowedMethods, ", "))
-			http.Error(writer, "Method not allowed.", http.StatusMethodNotAllowed)
+			writeHttpError(writer, "Method not allowed.", http.StatusMethodNotAllowed)
 			observation.finish("method_not_allowed")
 		} else {
 			observation, writer := beginHttpRequest(self.metrics, "not_found", w, r)
-			http.NotFound(writer, r)
+			// http.NotFound's answer
+			writeHttpError(writer, "404 page not found", http.StatusNotFound)
 			observation.finish("not_found")
 		}
 		return
@@ -173,7 +187,7 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						observation.finish("aborted")
 						panic(http.ErrAbortHandler)
 					}
-					http.Error(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
 				}
 				observation.finish("canceled")
 				return
@@ -211,7 +225,13 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			func() {
 				// note the connection might be hijacked in this case
 				defer recover()
-				http.Error(writer, UnexpectedErrorMessage, http.StatusInternalServerError)
+				// a lock wait its bound ended (55P03) is a busy resource,
+				// answered as when the handler returns it
+				if lockTimeout, ok := err.(error); ok && server.IsLockTimeout(lockTimeout) {
+					RaiseHttpError(lockTimeout, writer)
+					return
+				}
+				writeHttpError(writer, UnexpectedErrorMessage, http.StatusInternalServerError)
 			}()
 			if body != nil && !observation.writer.hijacked {
 				func() {

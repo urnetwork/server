@@ -530,6 +530,25 @@ func subscriberOriginDecision(route subscriberOriginRoute, byASN map[uint32][]su
 	return decision
 }
 
+// markSubscriberOriginMobile marks a decision whose route is originated only
+// by mobile ASNs (loadMobileAsns), whatever its state: the mark says which
+// network the address is on, never how it is used, so it changes no
+// classification. augmentSubscriberRecord carries it as origin_mobile. A route
+// with an origin that is not mobile is left unmarked, so a multi-origin route
+// never claims a mobile carrier for addresses another operator may announce.
+func markSubscriberOriginMobile(decision mmdbtype.Map, route subscriberOriginRoute, mobileAsns map[uint32]bool) mmdbtype.Map {
+	if len(route.origins) == 0 || len(mobileAsns) == 0 {
+		return decision
+	}
+	for _, origin := range route.origins {
+		if !mobileAsns[origin.asn] {
+			return decision
+		}
+	}
+	decision["mobile"] = mmdbtype.Bool(true)
+	return decision
+}
+
 // A withheld decision records the identified origin without inferring from it.
 func withholdSubscriberOrigin(origin mmdbtype.Map, reason string) mmdbtype.Map {
 	withheld := make(mmdbtype.Map, len(origin)+1)
@@ -572,6 +591,10 @@ func augmentSubscriberRecord(base, origin mmdbtype.Map) (mmdbtype.Map, error) {
 		data[key] = value
 	}
 	data["origin_use_state"], data["origin_asns"] = origin["state"], origin["asns"]
+	if origin["mobile"] == mmdbtype.Bool(true) {
+		// the network the address is on, in every state
+		data["origin_mobile"] = mmdbtype.Bool(true)
+	}
 	if origin["state"] == mmdbtype.String("unknown") {
 		// Preserve every independent direct approval, exclusion and risk.
 		return data, nil
@@ -736,6 +759,16 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 	if err != nil {
 		return err
 	}
+	// the mobile mark is auxiliary: it changes no classification, so a tag
+	// list that cannot be read marks nothing, as a catalog without one does,
+	// and the manifest says why, rather than failing the release
+	mobileAsns, mobileErr := loadMobileAsns(ctx, catalogPath, catalog.LabelSources)
+	if mobileErr != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		mobileAsns = nil
+	}
 	usableRoutePrefixes := len(routes)
 	minimumPeers := catalog.minimumOriginPeers()
 	rpkiStates := map[string]int{}
@@ -751,7 +784,8 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 		if len(catalog.RpkiSources) != 0 {
 			rpkiStates[routes[prefix].rpki]++
 		}
-		if err := originWriter.Insert(network, subscriberOriginDecision(routes[prefix], catalog.byASN, minimumPeers)); err != nil {
+		decision := markSubscriberOriginMobile(subscriberOriginDecision(routes[prefix], catalog.byASN, minimumPeers), routes[prefix], mobileAsns)
+		if err := originWriter.Insert(network, decision); err != nil {
 			return err
 		}
 	}
@@ -792,7 +826,7 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 	}
 	states := map[string]int{}
 	withheld := map[string]int{}
-	baseLeaves, emitted, inferred := 0, 0, 0
+	baseLeaves, emitted, inferred, mobile := 0, 0, 0, 0
 	baseRecords, originRecords := subscriberRecordCache{}, subscriberRecordCache{}
 	insert := func(prefix netip.Prefix, data mmdbtype.Map) error {
 		_, network, _ := net.ParseCIDR(prefix.String())
@@ -803,6 +837,9 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 		emitted++
 		if data["subscriber_evidence_kind"] == mmdbtype.String("isp_inferred") {
 			inferred++
+		}
+		if data["origin_mobile"] == mmdbtype.Bool(true) {
+			mobile++
 		}
 		if reason, ok := data["origin_withheld_reason"].(mmdbtype.String); ok {
 			withheld[string(reason)]++
@@ -939,6 +976,15 @@ func augmentSubscriberDatabase(ctx context.Context, basePath, catalogPath, geoli
 		return err
 	}
 	manifest := map[string]any{"source": "reviewed subscriber operators and RIPE RIS origins", "built_at": at, "classifier_version": 1, "quality_policy_version": 2, "subscriber_origin_policy": "identified-subscriber-default", "minimum_origin_peers": minimumPeers, "inputs_sha256": hashes, "origin_sources": catalog.OriginSources, "origin_rows": rows, "usable_origin_prefixes": usableRoutePrefixes, "reviewed_operators": len(catalog.Operators), "base_leaves": baseLeaves, "emitted_partitions": emitted, "quality_state_partitions": states, "isp_inferred_partitions": inferred, "withheld_partitions": withheld}
+	// how many ASNs the pinned mobile tag listed (absent when the catalog
+	// pins none), and the partitions marked origin_mobile
+	if mobileAsns != nil {
+		manifest["mobile_asns"] = len(mobileAsns)
+	}
+	if mobileErr != nil {
+		manifest["mobile_asns_unavailable"] = mobileErr.Error()
+	}
+	manifest["origin_mobile_partitions"] = mobile
 	manifest["decoded_record_cache"] = map[string]any{"limit_per_reader": subscriberRecordCacheLimit, "base_hits": baseRecords.hits, "base_misses": baseRecords.misses, "origin_hits": originRecords.hits, "origin_misses": originRecords.misses}
 	if catalog.OriginCountryPolicy != "" {
 		manifest["origin_country_policy"] = catalog.OriginCountryPolicy

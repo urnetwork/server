@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/urnetwork/server"
 )
 
 // The context key of a connection's frontConnection.
@@ -62,7 +64,8 @@ type frontConnection struct {
 //     reset waits behind the blocked write;
 //   - DisableGeneralOptionsHandler, so `OPTIONS *` reaches the handler;
 //   - ConnContext gives each connection the state for KeepaliveRequests and
-//     KeepaliveTime, after any ConnContext the server already has.
+//     KeepaliveTime, and its mark for ApiConnectionObserver, after any
+//     ConnContext the server already has.
 //
 // A non-positive setting leaves Go's default. Nothing bounds a whole request
 // or response here, so ReadTimeout and WriteTimeout stay as the caller left
@@ -112,6 +115,7 @@ func (self *Front) ConfigureServer(httpServer *http.Server) {
 		if connContext != nil {
 			ctx = connContext(ctx, conn)
 		}
+		ctx = WithObservedConnection(ctx, server.KeyExchangeTransportH1)
 		return context.WithValue(ctx, frontConnectionContextKey{}, &frontConnection{
 			acceptTime: self.now(),
 		})

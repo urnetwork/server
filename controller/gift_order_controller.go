@@ -64,8 +64,10 @@ type GiftOrderStatusResult struct {
 	SendOn string `json:"send_on,omitempty"`
 	// when the friend emails go out (or went out), RFC 3339: the buyer's date
 	// at 09:00 their time, else right after payment, and for an order paid by
-	// card never before two hours after it (GiftFriendsSendAt); null when no
-	// friend is emailed: delivery me, not paid yet, or refunded
+	// card never before two hours after it (GiftFriendsSendAt); once they
+	// went out the buyer's zone is gone, and a date reads as its first 09:00
+	// anywhere, never after they went; null when no friend is emailed:
+	// delivery me, not paid yet, or refunded
 	FriendsSendAt *time.Time `json:"friends_send_at"`
 	// the buyer's address with the local part hidden: b•••@example.com
 	EmailMasked string `json:"email_masked"`
@@ -109,7 +111,12 @@ func GiftOrderStatus(
 	if order == nil {
 		return nil, errGiftOrderNotFound
 	}
-	order = giftReportCardOrder(clientSession, order)
+	return giftOrderStatusResult(giftReportCardOrder(clientSession, order)), nil
+}
+
+// The order's status as POST /pay/gift/order answers it, and GET
+// /pay/gift/gamma-orders for each order it lists.
+func giftOrderStatusResult(order *model.GiftOrder) *GiftOrderStatusResult {
 	result := &GiftOrderStatusResult{
 		Status:        order.Status,
 		Quantity:      order.Quantity,
@@ -121,7 +128,7 @@ func GiftOrderStatus(
 	if order.SendOn != nil {
 		result.SendOn = order.SendOn.UTC().Format(time.DateOnly)
 	}
-	return result, nil
+	return result
 }
 
 // How often a poll of a pending card order may read its session from Stripe.
@@ -154,7 +161,7 @@ var giftCheckoutReportGateFunc = func(ctx context.Context, giftOrderId server.Id
 // and is fulfilled through the webhook's path when the session is paid and
 // its charge kept whole (see the header). Every other order, an order whose
 // session or charge cannot be read, and one whose charge was refunded or
-// disputed (the hourly reconciler records it), is answered as stored.
+// disputed (the hourly reconciler decides it), is answered as stored.
 func giftReportCardOrder(clientSession *session.ClientSession, order *model.GiftOrder) *model.GiftOrder {
 	if order.Rail != model.GiftRailStripe || order.Status != model.GiftOrderStatusPending || order.StripeSessionId == "" {
 		return order

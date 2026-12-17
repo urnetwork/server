@@ -18,20 +18,20 @@ func TestMigrationFp2HistoryPartitionForms(t *testing.T) {
 	if !strings.Contains(migrationFp2Table(migrationEgressHealthHistoryTable), "relkind='p'") {
 		t.Fatal("the history is not read as a possibly partitioned table")
 	}
-	if !strings.Contains(migrationPartitionableTablesSql, "'provider_egress_health_history'") {
+	if !strings.Contains(migrationPartitionableTablesSql(), "'provider_egress_health_history'") {
 		t.Fatal("the history's partitioned indexes keep ONLY")
 	}
 	for _, table := range server.ContractPartitionTables {
-		if !strings.Contains(migrationPartitionableTablesSql, "'"+table+"'") {
+		if !strings.Contains(migrationPartitionableTablesSql(), "'"+table+"'") {
 			t.Fatalf("%s left the partitionable tables", table)
 		}
 	}
 	for _, want := range []string{"PRIMARY KEY (run_id)", "PRIMARY KEY (run_id, measured_at)", "USING btree (run_id)", "USING btree (run_id, measured_at)"} {
-		if !strings.Contains(migrationEgressHealthHistoryKey, want) {
+		if !strings.Contains(migrationEgressHealthHistoryKey(), want) {
 			t.Fatalf("the receipt identity lost %q", want)
 		}
 	}
-	if !strings.Contains(strings.Join(migrationFp2ArtifactQueries, " "), migrationEgressHealthHistoryKey) {
+	if !strings.Contains(strings.Join(migrationFp2ArtifactQueries(), " "), migrationEgressHealthHistoryKey()) {
 		t.Fatal("the v723 contract does not use the layout-aware identity")
 	}
 }
@@ -82,7 +82,7 @@ func TestMigrationFp2CatalogAcceptsPartitionedHistory(t *testing.T) {
 		var quota bool
 		server.Db(ctx, func(conn server.PgConn) {
 			prefix := query[:strings.LastIndex(query, "SELECT ARRAY[")]
-			server.Raise(conn.QueryRow(ctx, prefix+"SELECT "+migrationUrlProbeMeasuredQuotaArtifactQuery).Scan(&quota))
+			server.Raise(conn.QueryRow(ctx, prefix+"SELECT "+migrationUrlProbeMeasuredQuotaArtifactQuery()).Scan(&quota))
 		})
 		if !quota {
 			t.Fatal("the measured-quota index contract failed on the partitioned history")

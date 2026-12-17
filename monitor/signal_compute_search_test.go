@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §32.4 (CSRV-M12-06): web search's pages at their lines and not below them.
+// SIGNALS.md §33.4 (CSRV-M12-06): web search's pages at their lines and not below them.
 
 import (
 	"testing"

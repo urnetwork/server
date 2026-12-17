@@ -105,11 +105,13 @@ func TestSolanaConsumedIntentIsNotFoundAgain(t *testing.T) {
 
 // TestSolanaPaymentIntentExpiry pins the quote's lifetime and WHO enforces it.
 //
-// An intent is payable for a full hour. The search does not check expires_at -- expiry
-// is enforced by the periodic sweep (CleanupExpiredPaymentIntents), so a payment that
-// arrives after the hour but before the sweep still lands rather than being orphaned.
-// Once swept, the reference is gone: a payment against it finds no intent and buys
-// nothing, which is why the sweep must never run ahead of the expiry it enforces.
+// An intent is quoted for an hour. The search does not check expires_at -- the
+// periodic sweep (CleanupExpiredPaymentIntents) decides how long a payment still
+// finds its intent, and it keeps an unpaid intent until its expiry plus
+// SolanaUniqueAmountHold, while no other quote can take its amount. A late payment in
+// that time lands rather than being orphaned; the sweep used to delete the intent an
+// hour past its expiry, and a payment after that bought nothing. Once swept, the
+// reference is gone: a payment against it finds no intent.
 //
 // A CONSUMED intent is never swept, however old: the completed row is the audit record
 // tying the on-chain signature to the grant.
@@ -140,23 +142,24 @@ func TestSolanaPaymentIntentExpiry(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
-		// ...for the full hour the customer was given to pay...
-		err = CleanupExpiredPaymentIntents(ctx, now.Add(59*time.Minute))
+		// ...for the hour the customer was given to pay and the amount's hold
+		// after it...
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(time.Hour+SolanaUniqueAmountHold-time.Minute))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{reference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
 		// ...and no longer
-		err = CleanupExpiredPaymentIntents(ctx, now.Add(61*time.Minute))
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(time.Hour+SolanaUniqueAmountHold+time.Minute))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{reference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, search, nil)
 
-		// an EXPIRED intent the sweep has not reached yet is still payable: the sweep
-		// cadence owns the cutoff, not the search. A payment in that window lands
-		// instead of being silently orphaned.
+		// an intent expired 61 minutes ago, past the hour the sweep used to keep
+		// it, is still payable: a payment that late lands instead of being
+		// silently orphaned
 		lateReference := "expiry-late-1"
 		err = CreateSolanaPaymentIntent(lateReference, 40.00, SolanaPlanYearly, userSession)
 		connect.AssertEqual(t, err, nil)
@@ -165,15 +168,17 @@ func TestSolanaPaymentIntentExpiry(t *testing.T) {
 				ctx,
 				`UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`,
 				lateReference,
-				now.Add(-1*time.Minute),
+				now.Add(-61*time.Minute),
 			))
 		})
+		err = CleanupExpiredPaymentIntents(ctx, now)
+		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{lateReference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
-		// once the sweep catches up, the reference is gone
-		err = CleanupExpiredPaymentIntents(ctx, now)
+		// once its hold has run out, the reference is gone
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(SolanaUniqueAmountHold))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{lateReference}, userSession)
 		connect.AssertEqual(t, err, nil)
@@ -356,5 +361,184 @@ func TestSolanaUniqueAmountReusedOnlyAfterTheHold(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(intents), 1)
 		connect.AssertEqual(t, intents[0].PaymentReference, "hold-d")
+	})
+}
+
+// The amount leg's listing: no_intent records sent inside the window and at
+// least the dust amount, newest first; a record without an on-chain time, of
+// another reason, under the dust amount, too old or too young is not listed.
+func TestSolanaUnfulfilledPaymentsSentBetween(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc().Truncate(time.Second)
+		record := func(signature string, reason string, amountUsd float64, sentAgo *time.Duration) {
+			payment := &UnfulfilledSolanaPayment{
+				TxSignature:    signature,
+				Reason:         reason,
+				TokenAmountUsd: amountUsd,
+			}
+			if sentAgo != nil {
+				sentAt := now.Add(-*sentAgo)
+				payment.TransactionTime = &sentAt
+			}
+			connect.AssertEqual(t, RecordUnfulfilledSolanaPayment(ctx, payment), nil)
+		}
+		ago := func(d time.Duration) *time.Duration {
+			return &d
+		}
+		record("sig-between-old", SolanaUnfulfilledReasonNoIntent, 6.002411, ago(2*time.Hour))
+		record("sig-between-new", SolanaUnfulfilledReasonNoIntent, 6.002412, ago(20*time.Minute))
+		record("sig-between-young", SolanaUnfulfilledReasonNoIntent, 6.002413, ago(5*time.Minute))
+		record("sig-between-ancient", SolanaUnfulfilledReasonNoIntent, 6.002414, ago(48*time.Hour))
+		record("sig-between-dust", SolanaUnfulfilledReasonNoIntent, 0.0001, ago(time.Hour))
+		record("sig-between-no-time", SolanaUnfulfilledReasonNoIntent, 6.002415, nil)
+		record("sig-between-underpaid", SolanaUnfulfilledReasonUnderpaid, 6.002416, ago(time.Hour))
+
+		payments := ListUnfulfilledSolanaPaymentsSentBetweenInConn(
+			nil,
+			ctx,
+			SolanaUnfulfilledReasonNoIntent,
+			now.Add(-24*time.Hour),
+			now.Add(-10*time.Minute),
+			0.5,
+			10,
+		)
+		signatures := []string{}
+		for _, payment := range payments {
+			signatures = append(signatures, payment.TxSignature)
+			connect.AssertEqual(t, payment.Reason, SolanaUnfulfilledReasonNoIntent)
+			connect.AssertNotEqual(t, payment.TransactionTime, (*time.Time)(nil))
+		}
+		connect.AssertEqual(t, signatures, []string{"sig-between-new", "sig-between-old"})
+		connect.AssertEqual(t, payments[0].TokenAmountUsd, 6.002412)
+		connect.AssertEqual(t, payments[0].TransactionTime.Equal(now.Add(-20*time.Minute)), true)
+
+		// the limit keeps the newest
+		payments = ListUnfulfilledSolanaPaymentsSentBetweenInConn(nil, ctx, SolanaUnfulfilledReasonNoIntent, now.Add(-24*time.Hour), now.Add(-10*time.Minute), 0.5, 1)
+		connect.AssertEqual(t, len(payments), 1)
+		connect.AssertEqual(t, payments[0].TxSignature, "sig-between-new")
+	})
+}
+
+// Each intent quoted an amount carries why its crypto invoice cannot take a
+// credit by amount: credited, voided, refunded or a payment held for
+// sanctions screening; nothing for an intent no invoice links, or one whose
+// invoice can.
+func TestSolanaIntentsByAmountCarryTheirInvoiceHold(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+		expiresAt := now.Add(time.Hour)
+		exec := func(sql string, args ...any) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, sql, args...))
+			})
+		}
+
+		holds := map[string]string{}
+		for i, c := range []struct {
+			reference string
+			hold      string
+			setup     func(intentId server.Id)
+		}{
+			{reference: "hold-open", hold: ""},
+			{
+				reference: "hold-credited",
+				hold:      SolanaInvoiceHoldCredited,
+				setup: func(intentId server.Id) {
+					exec(`UPDATE crypto_payment_intent SET credited_at = $2 WHERE intent_id = $1`, intentId, now)
+				},
+			},
+			{
+				reference: "hold-voided",
+				hold:      SolanaInvoiceHoldVoided,
+				setup: func(intentId server.Id) {
+					exec(`UPDATE crypto_payment_intent SET voided_at = $2 WHERE intent_id = $1`, intentId, now)
+				},
+			},
+			{
+				reference: "hold-refunded",
+				hold:      SolanaInvoiceHoldRefunded,
+				setup: func(intentId server.Id) {
+					exec(`UPDATE crypto_payment_intent SET refunded_at = $2 WHERE intent_id = $1`, intentId, now)
+				},
+			},
+			{
+				reference: "hold-screening",
+				hold:      SolanaInvoiceHoldScreening,
+				setup: func(intentId server.Id) {
+					exec(
+						`
+							INSERT INTO crypto_payment_receipt (asset, tx_id, output_key, intent_id, amount_atomic, first_seen_at, state, review_reason)
+							VALUES ($1, 'synthetic-held-tx', '0', $2, 1, $3, $4, $5)
+						`,
+						CryptoAssetUsdcSolana,
+						intentId,
+						now,
+						CryptoReceiptStateReview,
+						CryptoReviewReasonScreeningUnavailable,
+					)
+				},
+			},
+			{
+				// a receipt in review for another reason holds nothing here
+				reference: "hold-underpaid",
+				hold:      "",
+				setup: func(intentId server.Id) {
+					exec(
+						`
+							INSERT INTO crypto_payment_receipt (asset, tx_id, output_key, intent_id, amount_atomic, first_seen_at, state, review_reason)
+							VALUES ($1, 'synthetic-short-tx', '0', $2, 1, $3, $4, $5)
+						`,
+						CryptoAssetUsdcSolana,
+						intentId,
+						now,
+						CryptoReceiptStateReview,
+						CryptoReviewReasonUnderpaid,
+					)
+				},
+			},
+		} {
+			suffixMicro := int64(100 + i)
+			networkId := server.NewId()
+			reference := c.reference
+			intent := &CryptoPaymentIntent{
+				IntentId:                 server.NewId(),
+				StatusTokenHash:          []byte("synthetic-status-token-hash"),
+				Asset:                    CryptoAssetUsdcSolana,
+				Delivery:                 CryptoDeliveryNetwork,
+				NetworkId:                &networkId,
+				Item:                     SolanaPlanMonthly,
+				PriceUsdNanoCents:        UsdToNanoCents(4),
+				RegularPriceUsdNanoCents: UsdToNanoCents(4),
+				Address:                  "SyntheticReceiver111111111111111111111111111",
+				SolanaReference:          &reference,
+				RateUsd:                  1,
+				QuotedAt:                 now,
+				ExpiresAt:                expiresAt,
+			}
+			connect.AssertEqual(t, CreateLinkedSolanaCryptoPaymentIntent(ctx, intent, 4, solanaTestSuffixes(suffixMicro)), nil)
+			connect.AssertEqual(t, intent.AmountAtomic, 4_000_000+suffixMicro)
+			if c.setup != nil {
+				c.setup(intent.IntentId)
+			}
+			holds[reference] = c.hold
+		}
+		// an intent no invoice links
+		_, err := CreateSolanaPaymentIntentWithUniqueAmount(ctx, "hold-unlinked", server.NewId(), 4, SolanaPlanMonthly, expiresAt, solanaTestSuffixes(200))
+		connect.AssertEqual(t, err, nil)
+		holds["hold-unlinked"] = ""
+
+		for i, reference := range []string{"hold-open", "hold-credited", "hold-voided", "hold-refunded", "hold-screening", "hold-underpaid"} {
+			intents, err := ListSolanaPaymentIntentsByAmountMicro(ctx, 4_000_000+int64(100+i), now.Add(-SolanaUniqueAmountHold))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, len(intents), 1)
+			connect.AssertEqual(t, intents[0].PaymentReference, reference)
+			connect.AssertEqual(t, intents[0].InvoiceHold, holds[reference])
+		}
+		intents, err := ListSolanaPaymentIntentsByAmountMicro(ctx, 4_000_200, now.Add(-SolanaUniqueAmountHold))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(intents), 1)
+		connect.AssertEqual(t, intents[0].InvoiceHold, "")
 	})
 }

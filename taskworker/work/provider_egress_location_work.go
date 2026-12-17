@@ -13,6 +13,11 @@ type RemoveExpiredProviderEgressLocationsArgs struct{}
 
 type RemoveExpiredProviderEgressLocationsResult struct{}
 
+// The sweep runs hourly, so a probe's egress key, class and carrier go within
+// the hour after model.ProviderEgressKeyRetention, and a location within the
+// hour after model.ProviderEgressLocationMaxAge.
+const removeExpiredProviderEgressLocationsInterval = time.Hour
+
 func ScheduleRemoveExpiredProviderEgressLocations(clientSession *session.ClientSession, tx server.PgTx) {
 	task.ScheduleTaskInTx(
 		tx,
@@ -20,25 +25,28 @@ func ScheduleRemoveExpiredProviderEgressLocations(clientSession *session.ClientS
 		&RemoveExpiredProviderEgressLocationsArgs{},
 		clientSession,
 		task.RunOnce("remove_expired_provider_egress_locations"),
-		task.RunAt(server.NowUtc().Add(6*time.Hour)),
+		task.RunAt(server.NowUtc().Add(removeExpiredProviderEgressLocationsInterval)),
 		// the blackhole and quota retention are each bounded by their own run
 		// budget, about 30 s while a backlog drains
 		task.MaxTime(10*time.Minute),
 	)
 }
 
-// RemoveExpiredProviderEgressLocations drops probed locations well past their
-// trust window, so a provider that stops being probed eventually falls back to
-// the mmdb path instead of being pinned to a stale location forever. The cutoff
-// is deliberately looser than ProviderEgressLocationMaxAge: reads already
-// ignore stale rows, so this is only reclaiming storage.
+// RemoveExpiredProviderEgressLocations drops probed locations past their trust
+// window, ProviderEgressLocationMaxAge, which every reader already ignores, so
+// a provider that stops being probed falls back to the mmdb path (owner
+// 2026-12-12: probed egresses 7 days). The keyed egress, its class and its
+// carrier go from a row ProviderEgressKeyRetention after its probe, as long as
+// their readers trust them. A provider that stops providing loses its row at
+// once (model.SetProvide).
 func RemoveExpiredProviderEgressLocations(
 	_ *RemoveExpiredProviderEgressLocationsArgs,
 	clientSession *session.ClientSession,
 ) (*RemoveExpiredProviderEgressLocationsResult, error) {
 	now := server.NowUtc()
-	minObservedAt := now.Add(-4 * model.ProviderEgressLocationMaxAge)
+	minObservedAt := now.Add(-model.ProviderEgressLocationMaxAge)
 	model.RemoveExpiredProviderEgressLocations(clientSession.Ctx, minObservedAt)
+	model.ClearExpiredProviderEgressKeys(clientSession.Ctx, now.Add(-model.ProviderEgressKeyRetention))
 	// Old attempts remain scheduling evidence for active eligible no-location
 	// providers. The model sweep removes only located, ineligible, inactive, or
 	// orphaned rows past this storage horizon.

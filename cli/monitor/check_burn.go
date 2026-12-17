@@ -1,6 +1,6 @@
 package main
 
-// `monitor check-burn --service=<svc>` reads one sidecar service's SLO burn now (SIGNALS.md §30.1;
+// `monitor check-burn --service=<svc>` reads one sidecar service's SLO burn now (SIGNALS.md §31.1;
 // OPS-M3-02, D-OPS-9), for build/all's warp_rollout_gate before each rollout wave. It prints a line for each
 // objective, or for the dns canary where the service is dns or connect, whose blocks run dnsedge (Q-OPS-5; owner
 // decision 808), then the service's state, and exits 0 only when that is clear: burning, and unknown (an objective

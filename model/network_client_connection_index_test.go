@@ -99,9 +99,9 @@ func TestNetworkClientConnectionReadersUsePartialIndexes(t *testing.T) {
 				allowed:  []string{testingOpenClientConnectionIndex},
 			},
 			{
-				name:     "address connected",
-				query:    networkClientAddressConnectedSql,
-				args:     []any{clientAddressHash},
+				name:     "address exit",
+				query:    networkClientAddressExitSql,
+				args:     []any{clientAddressHash, []ProvideMode{ProvideModePublic, ProvideModeNetwork}},
 				required: []string{testingOpenAddressConnectionIndex},
 				allowed:  []string{testingOpenAddressConnectionIndex},
 			},

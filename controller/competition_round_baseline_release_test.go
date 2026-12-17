@@ -14,9 +14,9 @@ import (
 
 // The actual tracked fixture-corrected producer differs from the historical
 // release. Selection must authenticate those bytes without changing defaults.
-func TestRoundBaselineExplicitPrivateProbeReleaseMatchesTrackedProducer(t *testing.T) {
+func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *testing.T) {
 	coverage := model.DefaultCompetitionWorkCoveragePolicy()
-	config := roundBaselinePreparationConfig{ReleaseKind: roundBaselinePrivateProbeRelease, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, WorkCoveragePolicy: &coverage}
+	config := roundBaselinePreparationConfig{ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, WorkCoveragePolicy: &coverage}
 	dependencies, program, err := roundBaselinePreparationConfiguredDependencies(config)
 	if err != nil || program != "prepare-round-baseline-work-coverage.sh" {
 		t.Fatal("explicit producer refused", err)
@@ -51,10 +51,63 @@ func TestRoundBaselineExplicitPrivateProbeReleaseMatchesTrackedProducer(t *testi
 		t.Fatal("historical release authority changed", err)
 	}
 	dependencies["evaluator-work-coverage.sh"] = "changed"
-	config.ReleaseKind = roundBaselinePrivateProbeRelease
+	config.ReleaseKind = roundBaselinePrivateProbeV2Release
 	fresh, _, err := roundBaselinePreparationConfiguredDependencies(config)
 	if err != nil || fresh["evaluator-work-coverage.sh"] != actual {
 		t.Fatal("one caller mutated another release inventory", err)
+	}
+}
+
+// The second private probe release pins the four helpers the private
+// subevaluation corrections changed after the first was sealed, the ownership
+// library they source and a freshly built validator. The first release keeps
+// every sealed byte, and nothing else differs between the two.
+func TestRoundBaselinePrivateProbeV2ReleasePreservesPrivateProbeInventory(t *testing.T) {
+	coverage := model.DefaultCompetitionWorkCoveragePolicy()
+	config := roundBaselinePreparationConfig{ReleaseKind: roundBaselinePrivateProbeRelease, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork, WorkCoveragePolicy: &coverage}
+	previous, _, err := roundBaselinePreparationConfiguredDependencies(config)
+	if err != nil {
+		t.Fatal("previous private probe release refused", err)
+	}
+	sealed := map[string]string{
+		"docker-id-map.sh":             "23f0122b6842e6f0fa983d82d3c94e598c94fa2e28675b32bef0821df2950066",
+		"build-submission.sh":          "7cd460da98c5014e1acd85072e5de9000390acaeb39dc3ca7a783d531cb1bddd",
+		"prepare-evaluation-source.sh": "e53d989b3ef2ee2854380768558ed7acf20a35af8a985ec81edbfa63790cdd92",
+		"retain-failure-evidence.sh":   "3aeea5ceaabe938da85e61ed7793ef25a514d91259e25f2664a7f3bbbe778521",
+		"competitionpatch":             "45f20ba5a1272216596159a28a0f4227caae2349150359c3144285309661b9b1",
+		"competitionpatch.sha256":      "5495244d334d9aa8fdf5ff8e0d42672fbb21ea78b82b624f069989e7801fab53",
+	}
+	for name, digest := range sealed {
+		if previous[name] != digest {
+			t.Fatal("previous private probe authority changed", name)
+		}
+	}
+	if _, pinned := previous["subevaluation-ownership.sh"]; pinned {
+		t.Fatal("previous private probe release gained a dependency")
+	}
+	config.ReleaseKind = roundBaselinePrivateProbeV2Release
+	current, _, err := roundBaselinePreparationConfiguredDependencies(config)
+	if err != nil {
+		t.Fatal("second private probe release refused", err)
+	}
+	// the pin file holds the validator's lowercase SHA-256 and a newline
+	pinFile := sha256.Sum256([]byte(current["competitionpatch"] + "\n"))
+	if current["competitionpatch.sha256"] != hex.EncodeToString(pinFile[:]) {
+		t.Fatal("second private probe validator pin file does not name its validator")
+	}
+	if current["subevaluation-ownership.sh"] == "" {
+		t.Fatal("second private probe release omitted the ownership library its helpers source")
+	}
+	for name := range sealed {
+		if current[name] == previous[name] {
+			t.Fatal("second private probe release kept a first-release pin", name)
+		}
+		delete(previous, name)
+		delete(current, name)
+	}
+	delete(current, "subevaluation-ownership.sh")
+	if !reflect.DeepEqual(previous, current) {
+		t.Fatal("second private probe release changed an unrelated dependency")
 	}
 }
 
@@ -110,6 +163,8 @@ func TestRoundBaselineExplicitReleaseRejectsUnknownOrLegacyPolicy(t *testing.T) 
 		{ReleaseKind: roundBaselineImageBranchesRelease, G2VolumePolicy: model.CompetitionG2VolumePolicyLegacy},
 		{ReleaseKind: roundBaselinePrivateProbeRelease, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork},
 		{ReleaseKind: roundBaselinePrivateProbeRelease, G2VolumePolicy: model.CompetitionG2VolumePolicyLegacy},
+		{ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: model.CompetitionG2VolumePolicyMinimumWork},
+		{ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: model.CompetitionG2VolumePolicyLegacy},
 	} {
 		if _, _, err := roundBaselinePreparationConfiguredDependencies(config); err == nil {
 			t.Fatal("unsupported producer/policy combination accepted")

@@ -238,6 +238,14 @@ func payoutArtifactHistoryPrefix(blobPrefix, deploymentRaw, netuidRaw, epochRaw,
 // SnEvidence accepts and serves the generic signed release history envelope.
 // POST authorization is the configured operator artifact signature, checked
 // together with chain/deployment/netuid by the controller.
+//
+// GET answers 404 for a hash no stored object holds. A client-key
+// registration is stored only once a validator observes its client
+// (controller.StRegisterClientKey): until then its hash answers 404, and a
+// registration may also be removed again once it is old (bringyourctl
+// evidence move-flat --remove-created-before). No reader depends on finding
+// one here first: validators receive registrations inline from the
+// observation routes, which store every registration they answer with.
 func SnEvidence(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		body, err := readSnEvidenceBytes(r.Body, maximumSnEvidenceBytes)
@@ -280,6 +288,12 @@ func SnEvidence(w http.ResponseWriter, r *http.Request) {
 	if readErr != nil {
 		if errors.Is(readErr, errSnEvidencePlanReadBusy) {
 			http.Error(w, "Large evidence read busy.", http.StatusTooManyRequests)
+			return
+		}
+		// OpenEvidenceContent answers for the sharded key only; a remote store
+		// reports the legacy key it fell back to missing at this read
+		if server.IsBlobNotFound(readErr) {
+			http.Error(w, "Evidence not found.", http.StatusNotFound)
 			return
 		}
 		http.Error(w, "Evidence read failed.", http.StatusBadGateway)
@@ -374,6 +388,11 @@ func SnEvidenceHistory(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			if errors.Is(readErr, errSnEvidencePlanReadBusy) {
 				http.Error(w, "Large evidence history read busy.", http.StatusTooManyRequests)
+				return
+			}
+			// a remote store opens a missing key and reports it at the first read
+			if server.IsBlobNotFound(readErr) {
+				http.Error(w, "Evidence history object not found.", http.StatusNotFound)
 				return
 			}
 			http.Error(w, "Evidence history object unavailable.", http.StatusBadGateway)

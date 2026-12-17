@@ -34,6 +34,7 @@ type perfReport struct {
 	Outcomes      []*outcome         `json:"outcomes"`
 	Storms        []*stormReport     `json:"storms"`
 	Steady        *steadyReport      `json:"steady,omitempty"`
+	Burst         *burstReport       `json:"burst,omitempty"`
 	Outbox        []*outboxReport    `json:"outbox"`
 	Slow          []*slowSummary     `json:"slow_scripts"`
 	Gates         []*gateResult      `json:"gates"`
@@ -626,6 +627,10 @@ func (self *harness) markdown() string {
 		for _, point := range steady.Series {
 			fmt.Fprintf(&out, "| %.0f | %.2f | %.2f | %.0f | %.1f | %.1f | %d | %d | %d | %.2f | %.2f | %.2f |\n", point.Seconds, point.RedisCores, point.MaxNodeCores, point.Commands, point.Connections, float64(point.UsedMemory)/1e6, point.Outbox, point.HotLive, point.LargeLive, point.HarnessCores, point.PgCores, point.RedisDocker)
 		}
+	}
+
+	if burst := report.Burst; burst != nil {
+		burst.markdown(&out)
 	}
 
 	if 0 < len(report.Outbox) {

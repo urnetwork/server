@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 )
 
@@ -53,9 +54,15 @@ func run() error {
 
 // Errors never include the private request body, source-promoter token, or
 // evaluator stderr. Failed evidence remains in the restricted host directory.
+// stdout is the result the supervisor reads, written exactly; stderr goes
+// through the services' scrubber, so an error that names an id or an address
+// is logged hashed and scrubbed (owner, 2026-12-08: "Make no logs true - logs
+// should not include unhashed ids").
 func main() {
+	logs := server.ScrubCommandStderr()
+	defer logs.Flush()
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "competition host qualification:", err)
-		os.Exit(1)
+		logs.Exit(1)
 	}
 }

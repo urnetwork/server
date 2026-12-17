@@ -15,7 +15,7 @@ func TestMigrationsOriginalCloseInventoryCatalog(t *testing.T) {
 			t.Helper()
 			server.Db(ctx, func(conn server.PgConn) {
 				var got bool
-				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseInventoryArtifactQuery).Scan(&got))
+				server.Raise(conn.QueryRow(ctx, "SELECT "+contractCloseInventoryArtifactQuery()).Scan(&got))
 				if got != want {
 					t.Fatal("original inventory catalog differs", got, want)
 				}

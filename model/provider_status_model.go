@@ -48,8 +48,9 @@ const (
 	// the Online URL ratio, while it is on: measured repeatedly with a
 	// success, but with too few
 	ProviderStatusReasonEgressLowSuccess = "egress_low_success"
-	// the modern provider gate, while it is on: the probe has not shown
-	// end-to-end post-quantum encryption with resizable transfer windows
+	// the probe has not shown end-to-end post-quantum encryption with
+	// resizable transfer windows, so no lookup answers the provider
+	// (FindProviders2ForLookup)
 	ProviderStatusReasonNotModern        = "not_modern"
 	ProviderStatusReasonSpeedTestMissing = "speed_test_missing"
 	ProviderStatusReasonSlow             = "slow"
@@ -88,7 +89,7 @@ var providerStatusReasonTexts = map[string]string{
 	ProviderStatusReasonEgressLowSuccess:     "Too many test sites failed to load through this connection in the last 8 hours, so clients aren't offered this device. Check that its internet connection is steady and that no firewall, VPN or DNS filter on it blocks sites. Checks keep running, and it's offered again shortly after enough of them load.",
 	ProviderStatusReasonEgressUnprobed:       "The network check hasn't run on this connection yet. Until it passes, clients are offered this device only when checked providers run out.",
 	ProviderStatusReasonEgressFailing:        "Too many test sites failed to load through this connection in the last 8 hours. Clients are offered this device only when checked providers run out.",
-	ProviderStatusReasonNotModern:            "The network check hasn't confirmed end-to-end post-quantum encryption and resizable transfer windows on this device's connection, so clients are offered it only when providers that have both run out. The latest app supports both: update the app on this device. The check repeats every few days, and it's offered normally again once a check confirms both.",
+	ProviderStatusReasonNotModern:            "The network check hasn't confirmed end-to-end post-quantum encryption and resizable transfer windows on this device's connection, so clients aren't offered this device. The latest app supports both: update the app on this device. The check keeps running, and clients are offered it again once a check confirms both.",
 	ProviderStatusReasonSpeedTestMissing:     "No speed test yet. Until one completes, clients are offered this device much less often.",
 	ProviderStatusReasonSlow:                 "This connection measured slower than clients need, so it is offered much less often.",
 	ProviderStatusReasonNone:                 "Everything checks out. How often clients are offered this device depends on demand in its region and on how it ranks against nearby providers.",
@@ -165,8 +166,10 @@ const (
 	// the selection's unprobed for a provider whose checks pass on too few
 	// runs for a native bucket yet
 	providerStatusCauseEgressWarmingUp = "egress_warming_up"
-	// in its buckets, but drawn after the modern providers of each band
-	// (modern-first priority)
+	// in its buckets, but not modern, so no lookup answers it
+	// (FindProviders2ForLookup); named for the modern-first priority it
+	// told before every lookup required modern providers, and told while
+	// rank_modern_first is on, as it is by default
 	providerStatusCauseModernPriority   = "modern_priority"
 	providerStatusCauseSpeedTestMissing = "speed_test_missing"
 	providerStatusCauseSlow             = "slow"
@@ -510,8 +513,8 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		return providerCountFilter{
 			now: now, healthWindowEnd: now,
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
-			reliabilityFailed: map[server.Id]bool{}, tlsAuthenticationFailed: map[server.Id]bool{},
-			zeroCarry:    map[server.Id]bool{},
+			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
+			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
 			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
@@ -541,8 +544,10 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		// return at most two rows per client, rather than fleet history.
 		const batchSize = 1024
 		query := providerCountFilterClientSql()
+		batches := [][]server.Id{}
 		for start := 0; start < len(clientIds); start += batchSize {
 			batch := clientIds[start:min(start+batchSize, len(clientIds))]
+			batches = append(batches, batch)
 			rows, err := conn.Query(ctx, query, batch)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
@@ -561,6 +566,7 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 				}
 			})
 		}
+		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, batches)
 	})
 	return f
 }
@@ -858,8 +864,8 @@ func evaluateProviderStatus(
 		// non-quality, which the table tells as withheld
 		evaluation.cause = decision.reason
 	case egressSettings.RankModernFirst && !egressFacts.modernGate && (decision.quality || decision.speed) && !decision.modern:
-		// in its buckets, but modern-first priority draws it after the
-		// modern providers of each band (FP2-MODERN.md). After the ARIN
+		// in its buckets, but every lookup requires modern providers
+		// (FindProviders2ForLookup), so none answers it. After the ARIN
 		// non-quality reason, so the anti-abuse signals stay one generic
 		// reason whatever the provider's modern status.
 		evaluation.cause = providerStatusCauseModernPriority
@@ -963,8 +969,13 @@ func newProviderStatus(
 			number.Minimum = minimum
 		}
 		lookback, observed := facts.lookbacks[reliabilityNumber.lookbackIndex]
+		observed = observed && facts.hasReliabilityHistory
 		switch {
-		case !facts.hasReliabilityHistory || !observed:
+		case !observed && reliabilityNumber.lookbackIndex == providerReliabilityWitnessLookbackIndex && countFilter.reliabilityWitnessRequired:
+			// serving waits for a completed check (providerReliabilityUncheckedSql)
+			number.Passes = false
+			number.Explanation = fmt.Sprintf("No reliability check of the last %s yet. This device is offered to clients once a check finds it steadily connected over the %s.", reliabilityNumber.span, reliabilityNumber.span)
+		case !observed:
 			number.Explanation = fmt.Sprintf("No reliability history for the last %s yet. Missing history doesn't count against this device.", reliabilityNumber.span)
 		case hasMinimum:
 			number.HasValue = true

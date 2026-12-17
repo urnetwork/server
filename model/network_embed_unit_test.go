@@ -186,19 +186,20 @@ func TestNetworkRefusesClientAdminUsesEverEnabledOrTheAllowance(t *testing.T) {
 }
 
 // GET /network/embed serves "enabled now" and keeps the was-enabled state to
-// the ctl: the response has exactly its three documented fields.
+// the ctl: the response has exactly its documented fields, the three Embed
+// fields and the self-serve ones, null until each exists.
 func TestNetworkEmbedJsonOmitsEverEnabled(t *testing.T) {
 	for _, embed := range []*NetworkEmbed{
-		{Enabled: false, EverEnabled: true, ClientLimit: 100, ActiveClientCount: 3},
-		{Enabled: false, EverEnabled: false, ClientLimit: 100, ActiveClientCount: 3},
+		{Enabled: false, EverEnabled: true, ClientLimit: 100, ActiveClientCount: 3, Status: NetworkEmbedStatusNone},
+		{Enabled: false, EverEnabled: false, ClientLimit: 100, ActiveClientCount: 3, Status: NetworkEmbedStatusNone},
 	} {
 		body, err := json.Marshal(&NetworkEmbedResult{NetworkEmbed: embed})
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, string(body), `{"enabled":false,"client_limit":100,"active_client_count":3}`)
+		connect.AssertEqual(t, string(body), `{"enabled":false,"client_limit":100,"active_client_count":3,"status":"none","request":null,"offer":null,"grant":null,"accepted_at":null,"request_again_at":null}`)
 	}
-	body, err := json.Marshal(&NetworkEmbedResult{NetworkEmbed: &NetworkEmbed{Enabled: true, EverEnabled: true, ClientLimit: 5000, ActiveClientCount: 12}})
+	body, err := json.Marshal(&NetworkEmbedResult{NetworkEmbed: &NetworkEmbed{Enabled: true, EverEnabled: true, ClientLimit: 5000, ActiveClientCount: 12, Status: NetworkEmbedStatusActive}})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, string(body), `{"enabled":true,"client_limit":5000,"active_client_count":12}`)
+	connect.AssertEqual(t, string(body), `{"enabled":true,"client_limit":5000,"active_client_count":12,"status":"active","request":null,"offer":null,"grant":null,"accepted_at":null,"request_again_at":null}`)
 }
 
 // Every gated route refuses a network that is not Embed-enabled first: before

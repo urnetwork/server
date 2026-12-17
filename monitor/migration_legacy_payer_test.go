@@ -26,8 +26,8 @@ func legacySettlementPayerTestQuery(t testing.TB) string {
 	if _, err := NewMigrationsSignal().Run(t.Context(), syntheticSettings(source)); err != nil {
 		t.Fatal(err)
 	}
-	if len(legacySettlementPayerArtifactQueries) != 3 ||
-		!strings.Contains(query, strings.Join(legacySettlementPayerArtifactQueries, ",\n")) {
+	if len(legacySettlementPayerArtifactQueries()) != 3 ||
+		!strings.Contains(query, strings.Join(legacySettlementPayerArtifactQueries(), ",\n")) {
 		t.Fatal("the real migration signal omitted the payer scheduling contracts")
 	}
 	_, indexQuery, found := strings.Cut(query, "index_artifact AS (")
@@ -39,7 +39,7 @@ func legacySettlementPayerTestQuery(t testing.TB) string {
 		t.Fatal("the migration signal changed its index catalog boundary")
 	}
 	return "WITH index_artifact AS (" + indexQuery + ") SELECT ARRAY[" +
-		strings.Join(legacySettlementPayerArtifactQueries, ",") + "]"
+		strings.Join(legacySettlementPayerArtifactQueries(), ",") + "]"
 }
 
 // Migration803's UPDATE OF trigger owns an attribute dependency that PostgreSQL
@@ -67,12 +67,12 @@ func TestMigrationsLegacyPayerArtifactsFollowPublishedVersions(t *testing.T) {
 	legacySettlementPayerTestQuery(t)
 	for version := 791; version <= 793; version++ {
 		var artifact *migrationArtifact
-		for i := range migrationArtifacts {
-			if migrationArtifacts[i].requiredVersion == version {
+		for i := range migrationArtifacts() {
+			if migrationArtifacts()[i].requiredVersion == version {
 				if artifact != nil {
 					t.Fatal("payer scheduling migration has duplicate artifact contracts")
 				}
-				artifact = &migrationArtifacts[i]
+				artifact = &migrationArtifacts()[i]
 			}
 		}
 		if artifact == nil || artifact.rowColumn != version-589 {
