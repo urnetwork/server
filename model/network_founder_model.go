@@ -7,9 +7,13 @@ package model
 // plan name "Pro (Founder)". New Pro gets 20 (network_client_proxy_limit.go).
 // Store product names stay "Pro".
 //
-// One network_founder row per Founder, written only by the cutoff migration
-// (server network_founder_schema.go, which defines who qualified). This file
-// reads a row and moves it between its states, and never adds one:
+// One network_founder row per Founder. Two writers add rows: the cutoff
+// migration (server network_founder_schema.go, which defines who qualified),
+// and the owner's grant (owner, 2026-12-17: "just add the buyers who asked to
+// the founders plan"; `bringyourctl network founder --grant`), which adds an
+// active row, basis owner_grant, for a Pro buyer the cutoff left out
+// (AddNetworkFounderGrantInTx). Neither replaces a row. This file reads a row
+// and moves it between its states:
 //   - active: a Founder. A Founder holds Pro (Founder) whenever it is Pro. A
 //     Founder without Pro keeps its row for LapseGrace after its last Pro
 //     ended ("Back within 30 days", on any store or payment method); Pro again
@@ -36,6 +40,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -56,7 +61,14 @@ const (
 const (
 	NetworkFounderBasisPaid           = "paid"
 	NetworkFounderBasisTrialConverted = "trial_converted"
+	// the owner's grant to a Pro buyer the cutoff left out
+	// (AddNetworkFounderGrantInTx)
+	NetworkFounderBasisOwnerGrant = "owner_grant"
 )
+
+// NetworkFounderGrantProxyLimit is the cap an owner grant keeps: the Founders'
+// cap, the Pro cap at the cutoff, which the cutoff writes into every row.
+const NetworkFounderGrantProxyLimit = 1000
 
 // Why a row was lost.
 const (
@@ -450,7 +462,7 @@ type NetworkFounderSweepResult struct {
 }
 
 // The rows a sweep looks at: every one not lost, at most a few thousand ever
-// (only the cutoff adds rows).
+// (the cutoff adds them, and the owner's grant a handful more).
 func networkFounderSweepNetworkIds(ctx context.Context) (networkIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -671,6 +683,147 @@ func sweepNetworkFounders(ctx context.Context, now time.Time, settings *NetworkF
 	return
 }
 
+// ----- the owner's grant -----
+
+// ErrNetworkFounderRowExists: the grant never replaces a row, whatever its
+// state; a lost row never comes back.
+var ErrNetworkFounderRowExists = errors.New("the network already has a Pro (Founder) row; nothing was written")
+
+// The market of a paid period that a redeemed code bought
+// (NetworkFounderGrantFacts).
+const NetworkFounderGrantMarketCode = "code"
+
+// One paid Pro period of a network: the evidence the grant takes that the
+// network bought Pro. A paid renewal (networkFounderPaidRenewalSql), or the Pro
+// balance of a paid code the network redeemed (market
+// NetworkFounderGrantMarketCode).
+type NetworkFounderPaidPeriod struct {
+	Market    string
+	StartTime time.Time
+	// the end of what was paid for, before any grace
+	EndTime time.Time
+}
+
+// What the owner's grant decides from, read in the caller's tx at one time.
+type NetworkFounderGrantFacts struct {
+	// the network's row, whatever its state; nil when it has none
+	Row *NetworkFounder
+	// the network holds Pro at the read
+	Pro bool
+	// the network's paid Pro periods that started by the read, oldest first:
+	// a Stripe invoice that charged, an App Store transaction with a price, a
+	// Play window that charged, a crypto, Gamma or x402 payment, as the cutoff
+	// counts them; and a redeemed code that was sold (owner, 2026-12-17: "Yes,
+	// codes count"): a data code with revenue, not cancelled, whose balance on
+	// the network is Pro. That is the lifetime-deal code, redeemed before data
+	// codes became data only (July 2026), whose balance kept pro = true for its
+	// whole window. A trial, a hold, a comp, a gift year, a refunded period, a
+	// free code and a data code that grants no Pro are not.
+	PaidPeriods []*NetworkFounderPaidPeriod
+}
+
+// ReadNetworkFounderGrantFactsInTx reads what the grant decides from at `now`,
+// in the caller's tx. With forUpdate the network's row, when it has one, is
+// locked.
+func ReadNetworkFounderGrantFactsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time, forUpdate bool) *NetworkFounderGrantFacts {
+	facts := &NetworkFounderGrantFacts{
+		Row:         readNetworkFounderWithConn(ctx, tx, networkId, forUpdate),
+		Pro:         isProNetworkAtWithConn(ctx, tx, networkId, now),
+		PaidPeriods: []*NetworkFounderPaidPeriod{},
+	}
+	// A code and its balance name the same network: the redeem writes both,
+	// and a move (balance move-redeemed) moves both.
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT market, start_time, end_time
+			FROM (
+				SELECT
+					renewal.market AS market,
+					renewal.start_time AS start_time,
+					LEAST(COALESCE(renewal.paid_end_time, renewal.end_time), renewal.end_time) AS end_time
+				FROM subscription_renewal renewal
+				LEFT JOIN apple_subscription_transaction ledger ON
+					renewal.market = $3 AND
+					ledger.transaction_id = renewal.transaction_id
+				WHERE
+					renewal.network_id = $1 AND
+					renewal.subscription_type = $2 AND
+					renewal.start_time <= $4 AND
+					`+networkFounderPaidRenewalConditionSql+`
+
+				UNION ALL
+
+				SELECT
+					$5::varchar AS market,
+					balance.start_time AS start_time,
+					balance.end_time AS end_time
+				FROM transfer_balance_code code
+				INNER JOIN transfer_balance balance ON
+					balance.balance_id = code.redeem_balance_id
+				WHERE
+					code.network_id = $1 AND
+					code.kind = $6 AND
+					code.cancel_time IS NULL AND
+					0 < code.net_revenue_nano_cents AND
+					balance.network_id = $1 AND
+					balance.pro AND
+					balance.start_time <= $4 AND
+					balance.start_time < balance.end_time
+			) paid
+			ORDER BY start_time, end_time, market
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		SubscriptionMarketApple,
+		now,
+		NetworkFounderGrantMarketCode,
+		BalanceCodeKindData,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			period := &NetworkFounderPaidPeriod{}
+			server.Raise(result.Scan(&period.Market, &period.StartTime, &period.EndTime))
+			facts.PaidPeriods = append(facts.PaidPeriods, period)
+		}
+	})
+	return facts
+}
+
+// AddNetworkFounderGrantInTx writes the owner's grant: an active row, basis
+// owner_grant, with the Founders' cap and the cutoff's time, so the network
+// holds Pro (Founder) whenever it is Pro and follows a Founder's lapse rules.
+// It never replaces a row (ErrNetworkFounderRowExists). The caller has read
+// that the network is a Pro buyer (ReadNetworkFounderGrantFactsInTx).
+func AddNetworkFounderGrantInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (*NetworkFounder, error) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_founder (
+				network_id,
+				state,
+				basis,
+				proxy_limit,
+				cutoff_time,
+				create_time,
+				update_time
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $6)
+			ON CONFLICT (network_id) DO NOTHING
+		`,
+		networkId,
+		NetworkFounderStateActive,
+		NetworkFounderBasisOwnerGrant,
+		NetworkFounderGrantProxyLimit,
+		server.NetworkFounderCutoffTime(),
+		now,
+	))
+	if tag.RowsAffected() != 1 {
+		return nil, ErrNetworkFounderRowExists
+	}
+	return readNetworkFounderWithConn(ctx, tx, networkId, false), nil
+}
+
 // ----- for the tools -----
 
 // FormatNetworkFounder is a row and what it means now, on one line per fact,
@@ -681,7 +834,7 @@ func FormatNetworkFounder(row *NetworkFounder, status NetworkFounderStatus, isPr
 		fmt.Sprintf("plan: %s", PlanLabel(isPro, status.Founder)),
 	}
 	if row == nil {
-		lines = append(lines, "founder: none (the network was neither paying nor in a trial at the cutoff)")
+		lines = append(lines, "founder: none (the network was neither paying nor in a trial at the cutoff, and holds no owner grant)")
 		return strings.Join(lines, "\n")
 	}
 	formatTime := func(t *time.Time) string {

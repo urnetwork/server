@@ -35,7 +35,10 @@ var networkFounderMigrationContract = migrationCatalogValue(func() snMainnetMigr
 // The cutoff only inserts rows: it publishes no schema of its own, and as with
 // every data step in this catalog its rows are not monitored. What it wrote
 // into is the published artifact: network_founder, durable, keyed by the
-// network, with the state and cap the cutoff sets.
+// network, with the state and cap the cutoff sets. The owner's grant
+// (bringyourctl network founder --grant, from 2026-12-17) inserts more rows of
+// the same shape (basis owner_grant) and changes no schema, so neither
+// contract changes with it.
 var networkFounderCutoffMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(
 		server.NetworkFounderCutoffMigrationVersion(),
