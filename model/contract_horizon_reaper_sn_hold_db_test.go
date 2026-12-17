@@ -42,7 +42,7 @@ func (self *snHoldTestChain) epoch(t testing.TB, ctx context.Context, epoch int6
 	start := self.anchorBlock - int64(ago/(12*time.Second))
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx,
-			`INSERT INTO st_epoch (deployment_key, epoch, start_block, commit_deadline_block, trails_deadline_block, finalize_block, status) VALUES ($1, $2, $3, $3 + 51600, $3 + 51600, $3 + 64800, $4)`,
+			`INSERT INTO st_epoch (deployment_key, epoch, start_block, commit_deadline_block, trails_deadline_block, finalize_block, status) VALUES ($1, $2, $3::bigint, $3::bigint + 51600, $3::bigint + 51600, $3::bigint + 64800, $4)`,
 			self.deploymentKey, epoch, start, status))
 	}, server.TxReadCommitted, server.OptNoRetry())
 }
