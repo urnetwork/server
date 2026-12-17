@@ -1191,7 +1191,7 @@ func checkUserRecordApprovalTrace(ctx context.Context, t testing.TB, phone *sdk.
 					t.Fatalf("open the approval decision's verified config pin on the phone: %v", err)
 				}
 				phoneKey := atDecision.IdentityKey(phoneId)
-				if err := decision.Verify(bridge.SignedKeyAlgEd25519, phoneKey); err != nil || decisions[id] || !decision.Binds(request) ||
+				if err := decision.Verify(bridge.SignedKeyAlgDouble, phoneKey); err != nil || decisions[id] || !decision.Binds(request) ||
 					!bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) || len(header.GetRunId()) != 0 ||
 					protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
 					protocol.ApprovalVerdict(decision.Decision.GetDecision()) != verdict || decision.Decision.GetUses() != uses {
