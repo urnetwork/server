@@ -196,3 +196,36 @@ func TestEarlyAccessSkipLockedPauseAndDryRun(t *testing.T) {
 		}
 	})
 }
+
+// An injected failure on the final run update must roll back both the
+// selected row and the claim. A subsequent worker can still finish the day.
+func TestEarlyAccessAdmissionRollback(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		program, now, ids := earlyAccessDrawFixture(t, EarlyAccessModeOn, 1, 0, 3, 1)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, "ALTER TABLE early_access_run ADD CONSTRAINT reject_finish CHECK(finish_time IS NULL) NOT VALID"))
+		})
+		failure := server.HandleError(func() { _, _ = AdmitEarlyAccessDay(ctx, program, now) })
+		if failure == nil {
+			t.Fatal("failed finish was reported as success")
+		}
+		if GetNetworkEarlyAccess(ctx, ids[0], program).Admitted() {
+			t.Fatal("admission survived failed finish")
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			var count int
+			server.Raise(tx.QueryRow(ctx, "SELECT count(*) FROM early_access_run WHERE program=$1", program).Scan(&count))
+			if count != 0 {
+				t.Fatal("run claim survived rollback")
+			}
+			server.RaisePgResult(tx.Exec(ctx, "ALTER TABLE early_access_run DROP CONSTRAINT reject_finish"))
+		})
+		run, err := AdmitEarlyAccessDay(ctx, program, now)
+		if err != nil || run.Fifo != 1 || run.Finished {
+			t.Fatalf("retry %+v, %v", run, err)
+		}
+	})
+}
