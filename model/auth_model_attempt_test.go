@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,10 +90,14 @@ func TestUserAuthAttemptGlobalAndAddressLimitsAreCountBounded(t *testing.T) {
 		defer sessionC.Cancel()
 
 		settings := userAuthAttemptSettings{
-			addressLookback: 2 * time.Minute,
-			addressLimit:    3,
-			globalLookback:  10 * time.Minute,
-			globalLimit:     5,
+			addressLookback:      2 * time.Minute,
+			addressLimit:         3,
+			globalLookback:       10 * time.Minute,
+			globalLimit:          5,
+			lookupLookback:       time.Minute,
+			lookupLimit:          20,
+			lookupIpv4PrefixBits: 32,
+			lookupIpv6PrefixBits: 64,
 		}
 		userAuth := "bounded@example.com"
 		now := server.NowUtc()
@@ -184,10 +190,14 @@ func TestUserAuthAttemptHistoriesAreTimeBoundedAndOrdered(t *testing.T) {
 		defer clientSession.Cancel()
 
 		settings := userAuthAttemptSettings{
-			addressLookback: 2 * time.Second,
-			addressLimit:    4,
-			globalLookback:  5 * time.Second,
-			globalLimit:     6,
+			addressLookback:      2 * time.Second,
+			addressLimit:         4,
+			globalLookback:       5 * time.Second,
+			globalLimit:          6,
+			lookupLookback:       time.Minute,
+			lookupLimit:          20,
+			lookupIpv4PrefixBits: 32,
+			lookupIpv6PrefixBits: 64,
 		}
 		userAuth := "time-bounded@example.com"
 		now := server.NowUtc()
@@ -249,10 +259,14 @@ func TestUserAuthAttemptSuccessClearsGlobalAndCurrentAddressOnly(t *testing.T) {
 		defer sessionB.Cancel()
 
 		settings := userAuthAttemptSettings{
-			addressLookback: time.Minute,
-			addressLimit:    5,
-			globalLookback:  5 * time.Minute,
-			globalLimit:     10,
+			addressLookback:      time.Minute,
+			addressLimit:         5,
+			globalLookback:       5 * time.Minute,
+			globalLimit:          10,
+			lookupLookback:       time.Minute,
+			lookupLimit:          20,
+			lookupIpv4PrefixBits: 32,
+			lookupIpv6PrefixBits: 64,
 		}
 		userAuth := "success@example.com"
 		now := server.NowUtc()
@@ -335,10 +349,14 @@ func TestUserAuthAttemptUpdatesAreAtomicAtThreshold(t *testing.T) {
 		clientSession := authAttemptTestSession(ctx, "198.51.100.40:45001")
 		defer clientSession.Cancel()
 		settings := userAuthAttemptSettings{
-			addressLookback: time.Minute,
-			addressLimit:    8,
-			globalLookback:  time.Minute,
-			globalLimit:     8,
+			addressLookback:      time.Minute,
+			addressLimit:         8,
+			globalLookback:       time.Minute,
+			globalLimit:          8,
+			lookupLookback:       time.Minute,
+			lookupLimit:          20,
+			lookupIpv4PrefixBits: 32,
+			lookupIpv6PrefixBits: 64,
 		}
 		userAuth := "concurrent@example.com"
 		now := server.NowUtc()
@@ -375,6 +393,292 @@ func TestUserAuthAttemptUpdatesAreAtomicAtThreshold(t *testing.T) {
 		}
 		if got := authAttemptRedisCardinality(t, ctx, firstToken.globalRedisKey); got != int64(settings.globalLimit) {
 			t.Fatalf("atomic global history size = %d, want %d", got, settings.globalLimit)
+		}
+	})
+}
+
+// Settings for the lookup budget tests: per-account limits that never bind in
+// them, and a budget of three addresses a minute.
+func lookupBudgetTestSettings() userAuthAttemptSettings {
+	return userAuthAttemptSettings{
+		addressLookback:      time.Minute,
+		addressLimit:         10,
+		globalLookback:       time.Minute,
+		globalLimit:          10,
+		lookupLookback:       time.Minute,
+		lookupLimit:          3,
+		lookupIpv4PrefixBits: 32,
+		lookupIpv6PrefixBits: 64,
+	}
+}
+
+// Checks that an attempt was refused by the lookup budget, with the 429, the
+// Retry-After of its lookback and the wording for a limit shared at the
+// caller's address.
+func assertLookupBudgetRefusal(t testing.TB, token UserAuthAttemptId, allow bool, userAuth string, lookback time.Duration) {
+	t.Helper()
+	if allow {
+		t.Fatalf("%s was allowed past the lookup budget", userAuth)
+	}
+	if token.lookupRefusal == nil {
+		t.Fatalf("%s was refused, but not by the lookup budget", userAuth)
+	}
+	err := token.refusal(&userAuth)
+	var rateLimit *rateLimitError
+	if !errors.As(err, &rateLimit) || !strings.HasPrefix(err.Error(), "429 ") {
+		t.Fatalf("refusal = %v, want a 429 rate limit error", err)
+	}
+	if got, want := rateLimit.RetryAfterSeconds(), int(lookback/time.Second); got != want {
+		t.Fatalf("Retry-After = %d s, want %d", got, want)
+	}
+	if !strings.Contains(err.Error(), "shared with everyone else on it") {
+		t.Fatalf("refusal %q is not worded for a limit shared at the address", err)
+	}
+}
+
+// The budget counts different addresses: a repeat of one already counted
+// spends nothing more, the next new address is refused, and while the ip is
+// over its budget every lookup is refused. The history stays bounded however
+// long the ip keeps going, another ip keeps its own budget, and the budget is
+// whole again a lookback after the ip stops.
+func TestUserAuthAttemptLookupBudgetCountsDifferentAddressesPerIp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := authAttemptTestSession(ctx, "198.51.100.80:46001")
+		defer clientSession.Cancel()
+		otherSession := authAttemptTestSession(ctx, "198.51.100.81:46002")
+		defer otherSession.Cancel()
+
+		settings := lookupBudgetTestSettings()
+		now := server.NowUtc()
+		offset := time.Duration(0)
+		attempt := func(clientSession *session.ClientSession, userAuth string) (UserAuthAttemptId, bool) {
+			offset += time.Millisecond
+			return userAuthAttemptAt(&userAuth, clientSession, now.Add(offset), settings)
+		}
+
+		for i := 0; i < 3; i += 1 {
+			if _, allow := attempt(clientSession, "budget-a@example.com"); !allow {
+				t.Fatalf("repeat %d of one address was refused", i+1)
+			}
+		}
+		for _, userAuth := range []string{"budget-b@example.com", "budget-c@example.com"} {
+			if _, allow := attempt(clientSession, userAuth); !allow {
+				t.Fatalf("%s was refused within the budget", userAuth)
+			}
+		}
+		token, allow := attempt(clientSession, "budget-d@example.com")
+		assertLookupBudgetRefusal(t, token, allow, "budget-d@example.com", settings.lookupLookback)
+		if token.addressRedisKey != "" || token.globalRedisKey != "" {
+			t.Fatalf("a lookup the budget refused spent the account's histories: %+v", token)
+		}
+
+		token, allow = attempt(clientSession, "budget-a@example.com")
+		assertLookupBudgetRefusal(t, token, allow, "budget-a@example.com", settings.lookupLookback)
+		for i := 0; i < 12; i += 1 {
+			userAuth := fmt.Sprintf("budget-more-%d@example.com", i)
+			token, allow = attempt(clientSession, userAuth)
+			assertLookupBudgetRefusal(t, token, allow, userAuth, settings.lookupLookback)
+		}
+		if got := authAttemptRedisCardinality(t, ctx, token.lookupRedisKey); got != int64(settings.lookupLimit+1) {
+			t.Fatalf("lookup history size = %d, want %d", got, settings.lookupLimit+1)
+		}
+		if ttl := authAttemptRedisTTL(t, ctx, token.lookupRedisKey); ttl <= 0 || settings.lookupLookback+time.Second < ttl {
+			t.Fatalf("lookup history TTL = %v, want at most %v", ttl, settings.lookupLookback)
+		}
+
+		if _, allow := attempt(otherSession, "budget-d@example.com"); !allow {
+			t.Fatal("another ip was refused by this ip's spent budget")
+		}
+
+		offset += settings.lookupLookback
+		for _, userAuth := range []string{"budget-e@example.com", "budget-f@example.com", "budget-g@example.com"} {
+			if _, allow := attempt(clientSession, userAuth); !allow {
+				t.Fatalf("%s was refused a lookback after the ip stopped", userAuth)
+			}
+		}
+		token, allow = attempt(clientSession, "budget-h@example.com")
+		assertLookupBudgetRefusal(t, token, allow, "budget-h@example.com", settings.lookupLookback)
+	})
+}
+
+// A successful sign-in clears the account's own histories, never the ip's
+// lookup history: otherwise one account's sign-in would give back the budget
+// of every lookup made before it.
+func TestUserAuthAttemptLookupBudgetSurvivesSuccess(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := authAttemptTestSession(ctx, "198.51.100.90:47001")
+		defer clientSession.Cancel()
+
+		settings := lookupBudgetTestSettings()
+		now := server.NowUtc()
+		attempt := func(userAuth string, offset time.Duration) (UserAuthAttemptId, bool) {
+			return userAuthAttemptAt(&userAuth, clientSession, now.Add(offset), settings)
+		}
+
+		var token UserAuthAttemptId
+		for i := 0; i < settings.lookupLimit; i += 1 {
+			var allow bool
+			token, allow = attempt(fmt.Sprintf("success-%d@example.com", i), time.Duration(i)*time.Millisecond)
+			if !allow {
+				t.Fatalf("lookup %d was refused within the budget", i+1)
+			}
+		}
+		SetUserAuthAttemptSuccess(ctx, token, true)
+		if got := authAttemptRedisCardinality(t, ctx, token.globalRedisKey); got != 0 {
+			t.Fatalf("success left %d entries in the account's global history", got)
+		}
+		if got := authAttemptRedisCardinality(t, ctx, token.lookupRedisKey); got != int64(settings.lookupLimit) {
+			t.Fatalf("lookup history size after success = %d, want %d", got, settings.lookupLimit)
+		}
+
+		next, allow := attempt("success-next@example.com", time.Second)
+		assertLookupBudgetRefusal(t, next, allow, "success-next@example.com", settings.lookupLookback)
+	})
+}
+
+// An attempt with no email or phone (an SSO, wallet or seed phrase sign-in, a
+// password set) names no address to look up: it neither spends the ip's
+// lookup budget nor is refused by a spent one.
+func TestUserAuthAttemptLookupBudgetLeavesIdentityLessAttemptsAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := authAttemptTestSession(ctx, "198.51.100.100:48001")
+		defer clientSession.Cancel()
+
+		settings := lookupBudgetTestSettings()
+		now := server.NowUtc()
+
+		var lookupRedisKey string
+		for i := 0; i < settings.lookupLimit; i += 1 {
+			userAuth := fmt.Sprintf("identity-less-%d@example.com", i)
+			token, allow := userAuthAttemptAt(&userAuth, clientSession, now.Add(time.Duration(i)*time.Millisecond), settings)
+			if !allow {
+				t.Fatalf("lookup %d was refused within the budget", i+1)
+			}
+			lookupRedisKey = token.lookupRedisKey
+		}
+		userAuth := "identity-less-over@example.com"
+		token, allow := userAuthAttemptAt(&userAuth, clientSession, now.Add(10*time.Millisecond), settings)
+		assertLookupBudgetRefusal(t, token, allow, userAuth, settings.lookupLookback)
+
+		for i := 0; i < settings.addressLimit-1; i += 1 {
+			token, allow := userAuthAttemptAt(nil, clientSession, now.Add(time.Duration(20+i)*time.Millisecond), settings)
+			if !allow {
+				t.Fatalf("identity-less attempt %d was refused", i+1)
+			}
+			if token.lookupRedisKey != "" || token.lookupRefusal != nil {
+				t.Fatalf("identity-less attempt %d touched the lookup budget: %+v", i+1, token)
+			}
+		}
+		if got := authAttemptRedisCardinality(t, ctx, lookupRedisKey); got != int64(settings.lookupLimit+1) {
+			t.Fatalf("lookup history size = %d, want %d", got, settings.lookupLimit+1)
+		}
+	})
+}
+
+// The production limits: UserAuthAttempt lets one ip name 20 different
+// addresses in 5 minutes, counting IPv4 addresses one by one and IPv6 by /64,
+// and refuses the 21st with a 429 that asks for those 5 minutes.
+func TestUserAuthAttemptDefaultLookupBudgetIsTwentyAddressesInFiveMinutes(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := authAttemptTestSession(ctx, "192.0.2.90:49001")
+		defer clientSession.Cancel()
+
+		settings := defaultUserAuthAttemptSettings()
+		if settings.lookupLimit != 20 || settings.lookupLookback != 5*time.Minute ||
+			settings.lookupIpv4PrefixBits != 32 || settings.lookupIpv6PrefixBits != 64 {
+			t.Fatalf("default lookup budget = %d per %v by /%d and /%d, want 20 per 5m0s by /32 and /64",
+				settings.lookupLimit, settings.lookupLookback, settings.lookupIpv4PrefixBits, settings.lookupIpv6PrefixBits)
+		}
+
+		for i := 1; i <= 20; i += 1 {
+			userAuth := fmt.Sprintf("default-budget-%d@example.com", i)
+			if _, allow := UserAuthAttempt(&userAuth, clientSession); !allow {
+				t.Fatalf("default budget refused address %d", i)
+			}
+		}
+		userAuth := "default-budget-21@example.com"
+		token, allow := UserAuthAttempt(&userAuth, clientSession)
+		assertLookupBudgetRefusal(t, token, allow, userAuth, 5*time.Minute)
+		if err := token.refusal(&userAuth); !strings.Contains(err.Error(), "try again in 5 minutes") {
+			t.Fatalf("refusal %q does not ask for 5 minutes", err)
+		}
+	})
+}
+
+// The lookup history keeps no raw address: its key names the ip by a keyed
+// hash, and its members are the accounts' keyed hashes, the hash tag the
+// account's own histories use.
+func TestUserAuthAttemptLookupHistoryIsPrivate(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession := authAttemptTestSession(ctx, "203.0.113.90:50001")
+		defer clientSession.Cancel()
+
+		userAuth := "private-lookup@example.com"
+		token, allow := UserAuthAttempt(&userAuth, clientSession)
+		if !allow {
+			t.Fatal("the first lookup was refused")
+		}
+		if token.lookupRedisKey == "" || strings.Contains(token.lookupRedisKey, "203.0.113.90") || strings.Contains(token.lookupRedisKey, userAuth) {
+			t.Fatalf("lookup history key %q is missing or exposes the caller", token.lookupRedisKey)
+		}
+		entries := authAttemptRedisEntries(t, ctx, token.lookupRedisKey)
+		if len(entries) != 1 {
+			t.Fatalf("lookup history holds %d entries, want 1", len(entries))
+		}
+		member, _ := entries[0].Member.(string)
+		if member == "" || strings.Contains(member, userAuth) || member != redisHashTag(token.globalRedisKey) {
+			t.Fatalf("lookup history member %q is not the account's keyed hash %q", member, redisHashTag(token.globalRedisKey))
+		}
+	})
+}
+
+// A deferred session keeps only its subnet bucket's hash, so it is counted by
+// that bucket, in a key of its own: the bucket's first address, whose own hash
+// is the same value, keeps its own budget.
+func TestUserAuthAttemptDeferredSessionSpendsItsBucketLookupBudget(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		bucketHash, err := server.ClientIpHash("203.0.113.100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deferredSession := session.NewLocalClientSessionWithAddressHash(ctx, bucketHash, 0, nil)
+		defer deferredSession.Cancel()
+		firstAddressSession := authAttemptTestSession(ctx, "203.0.113.96:51001")
+		defer firstAddressSession.Cancel()
+
+		settings := lookupBudgetTestSettings()
+		now := server.NowUtc()
+		var token UserAuthAttemptId
+		for i := 0; i < settings.lookupLimit; i += 1 {
+			userAuth := fmt.Sprintf("deferred-%d@example.com", i)
+			var allow bool
+			token, allow = userAuthAttemptAt(&userAuth, deferredSession, now.Add(time.Duration(i)*time.Millisecond), settings)
+			if !allow {
+				t.Fatalf("deferred lookup %d was refused within the budget", i+1)
+			}
+		}
+		if !strings.HasSuffix(token.lookupRedisKey, ".bucket") {
+			t.Fatalf("deferred lookup history key %q is not its bucket's", token.lookupRedisKey)
+		}
+		userAuth := "deferred-over@example.com"
+		over, allow := userAuthAttemptAt(&userAuth, deferredSession, now.Add(10*time.Millisecond), settings)
+		assertLookupBudgetRefusal(t, over, allow, userAuth, settings.lookupLookback)
+
+		for i := 0; i < settings.lookupLimit; i += 1 {
+			userAuth := fmt.Sprintf("first-address-%d@example.com", i)
+			own, allow := userAuthAttemptAt(&userAuth, firstAddressSession, now.Add(time.Duration(20+i)*time.Millisecond), settings)
+			if !allow {
+				t.Fatalf("the bucket's first address was refused at lookup %d by the deferred session's budget", i+1)
+			}
+			if own.lookupRedisKey == token.lookupRedisKey {
+				t.Fatalf("the first address shares the deferred session's lookup history %q", own.lookupRedisKey)
+			}
 		}
 	})
 }

@@ -48,8 +48,10 @@ func init() {
 
 // Asks for the data grant of the admitted validator with the hotkey, for the
 // minting client's network, at the mint's time, and returns the outcome. Never
-// raises. The log names the validator by a prefix of its receipt id, never by
-// its hotkey.
+// raises. The log names the validator by its receipt id, never by its hotkey,
+// and whole, so the services' scrubber hashes it as it hashes any id: a prefix
+// is a fragment no scrubber recognizes (owner, 2026-12-08: "Make no logs true
+// - logs should not include unhashed ids").
 func GrantSnValidatorData(ctx context.Context, networkId server.Id, hotkey [32]byte, now time.Time) (outcome string) {
 	settings := model.Pro().ValidatorDataGrant
 	outcome = SnValidatorDataGrantFailed
@@ -65,7 +67,7 @@ func GrantSnValidatorData(ctx context.Context, networkId server.Id, hotkey [32]b
 		ctx, cancel = context.WithTimeout(ctx, settings.Timeout)
 		defer cancel()
 	}
-	validator := model.ValidatorDataGrantId(hotkey).String()[:8]
+	validator := model.ValidatorDataGrantId(hotkey)
 	server.HandleError(func() {
 		grant, err := model.GrantValidatorData(ctx, networkId, hotkey, &settings, now)
 		switch {

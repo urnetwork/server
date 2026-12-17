@@ -15,6 +15,8 @@ func TestStDemandDepositTasksRegisteredInBothProfiles(t *testing.T) {
 		task.NewTaskTarget(work.StDeposit).TargetFunctionName(),
 		task.NewTaskTarget(work.StLedgerV2UsageStep).TargetFunctionName(),
 		task.NewTaskTarget(work.StDepositLateEntry).TargetFunctionName(),
+		// the automatic make-up, whose chain a sync turn starts (st_makeup_work.go)
+		task.NewTaskTarget(work.StMakeup).TargetFunctionName(),
 	}
 	for _, profile := range []WorkloadProfile{WorkloadProfileProduction, WorkloadProfileSubnetOperator} {
 		worker, err := InitTaskWorkerForProfile(t.Context(), nil, profile)

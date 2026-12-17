@@ -1,6 +1,6 @@
 package monitor
 
-// Signal compute-providers implements SIGNALS.md §32.2 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §4, §5, §6.6, §6.7, §10):
+// Signal compute-providers implements SIGNALS.md §33.2 (CSRV-M12-06; DESIGN-COMPUTE §14.7, §4, §5, §6.6, §6.7, §10):
 // the providers' and the treasury's pages, each a minute from Mimir while monitor.yml's compute block enables the
 // providers family (compute_signals.go), each provider its own target by its catalog id:
 //
@@ -21,7 +21,7 @@ import (
 	"strconv"
 )
 
-// SIGNALS.md §32.2's signal.
+// SIGNALS.md §33.2's signal.
 func NewComputeProvidersSignal() Signal {
 	return newComputeFamilySignal(computeProvidersFamily())
 }
@@ -53,7 +53,7 @@ func computeProviderGaugeRule(class string, metric string, line func(settings *C
 // The providers' family.
 func computeProvidersFamily() *computeFamily {
 	return &computeFamily{
-		family: computeFamilyProviders, number: "32.2", key: "compute-providers", name: "Compute providers",
+		family: computeFamilyProviders, number: "33.2", key: "compute-providers", name: "Compute providers",
 		probeId: "compute/providers", liveness: computeMetricProviderCalls, unobservableClass: "compute-providers-unobservable",
 		rules: []*computeRule{
 			{

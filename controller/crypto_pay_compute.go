@@ -146,7 +146,7 @@ func cryptoComputeIntentRequest(
 		priceUsd:   float64(amount) / float64(sidecarmodel.ComputeCreditNanoUsd),
 		regularUsd: float64(amount) / float64(sidecarmodel.ComputeCreditNanoUsd),
 		// an open invoice is handed out again only for the same quantity (cryptoStartIntent)
-		reuse: true,
+		reuse: cryptoReusesNetworkInvoice(clientSession),
 	}, nil
 }
 

@@ -104,7 +104,7 @@
     {
       "id": 6,
       "title": "bucket usage and quota",
-      "description": "Bytes stored per selected bucket and its configured hard quota.",
+      "description": "Bytes stored per selected bucket, and its hard quota where one is configured: a bucket without a quota draws no quota line, and on 2026-12-17 none of the five buckets had one.",
       "type": "timeseries",
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},

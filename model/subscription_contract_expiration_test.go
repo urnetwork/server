@@ -184,7 +184,9 @@ func TestContractExpirationReleasesRedisReservationOnce(t *testing.T) {
 	})
 }
 
-// Fund the reverse companion's destination payer with an already-current grant.
+// Fund the reverse companion's payer with an already-current grant. The
+// reverse companion is a reply carrier, which since 905a74466 bills the network
+// whose forward contract its chain answers, not its destination.
 func addContractExpirationReversePayerGrant(ctx context.Context, payerNetworkId server.Id) {
 	AddBasicTransferBalance(ctx, payerNetworkId, 1000, server.NowUtc().Add(-time.Hour), server.NowUtc().Add(time.Hour))
 }
@@ -222,7 +224,8 @@ func TestContractExpirationCompanionSelectsLiveRenewal(t *testing.T) {
 		}
 		// A reverse companion remains a valid origin for the returning control
 		// carrier. Both directions retain independent deadlines and accounting.
-		addContractExpirationReversePayerGrant(ctx, f.destinationNetworkId)
+		// That carrier bills the source, whose forward contract its chain answers.
+		addContractExpirationReversePayerGrant(ctx, f.sourceNetworkId)
 		reverse, err := CreateCompanionTransferEscrow(ctx, f.sourceNetworkId, f.sourceId,
 			f.destinationNetworkId, f.destinationId, 100, time.Minute)
 		if err != nil || reverse == nil || reverse.CompanionContractId == nil || *reverse.CompanionContractId != companion.ContractId {

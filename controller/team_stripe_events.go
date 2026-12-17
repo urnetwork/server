@@ -299,12 +299,11 @@ func stripeCreditTeamInvoicePaidInTx(
 	if err := stripeTeamContractInTx(ctx, tx, networkId, credit.subscriptionId, confirmed, subscription != nil, now); err != nil {
 		if errors.Is(err, errDuplicateTeamSubscription) {
 			// Keep the paid invoice for refund review before acknowledging or canceling.
-			_, auditErr := model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
+			model.AddPaymentReconciliationEventOnceInTx(tx, ctx, &model.PaymentReconciliationEvent{
 				RunId: server.NewId(), Store: model.SubscriptionMarketStripe, NetworkId: &networkId,
 				Action: model.PaymentReconcileActionCreditUnfulfillable, Evidence: invoice.Id,
 				Details: map[string]any{"reason": model.PaymentReconcileActionDuplicateTeamSubscription, "subscription": credit.subscriptionId, "amount_total": invoice.Total, "currency": invoice.Currency},
 			})
-			server.Raise(auditErr)
 		}
 		return false, err
 	}

@@ -4,7 +4,9 @@ package grafana
 // gone as status none (router/metrics.go), so the status panels no longer show
 // an abandoned request as a server error. The canceled outcome is where those
 // requests stay visible: every service that serves routes through the router
-// must chart the request rate by route and outcome, canceled included.
+// must chart the request rate by route and outcome, canceled included. alt
+// is not among them: it left the fleet on 2026-11-20 and its code was removed
+// on 2026-11-23, so its panel on the api dashboard could only show no data.
 
 import (
 	"regexp"
@@ -43,7 +45,7 @@ func TestRouterServicesChartCanceledOutcomesByRoute(t *testing.T) {
 				if match := outcomeFilter.FindStringSubmatch(expression); match != nil && !strings.Contains(match[1], "canceled") {
 					continue
 				}
-				for _, service := range []string{"api", "alt", "connect", "mcp", "proxy"} {
+				for _, service := range []string{"api", "connect", "mcp", "proxy"} {
 					if strings.Contains(expression, `service="`+service+`"`) {
 						charted[service] = entry.Name() + ": " + panel.Title
 					}
@@ -51,7 +53,7 @@ func TestRouterServicesChartCanceledOutcomesByRoute(t *testing.T) {
 			}
 		}
 	}
-	for _, service := range []string{"api", "alt", "connect", "mcp", "proxy"} {
+	for _, service := range []string{"api", "connect", "mcp", "proxy"} {
 		if charted[service] == "" {
 			t.Errorf("no internal dashboard charts %s's urnetwork_http_requests_total by route and outcome with canceled kept", service)
 		}

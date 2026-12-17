@@ -142,7 +142,9 @@ func stLedgerV2BuildSlicing(ctx context.Context, epoch uint64) model.StEpochUsag
 		if rows := model.GetStLedgerV2EpochRows(ctx, cfg.DeploymentKey(), cfg.NoId, epoch, epoch)[epoch]; rows != nil && rows.RebuildRequestedBy != "" {
 			scope = fmt.Sprintf("%s|rebuild of the rows of %s requested by %s", scope, rows.CreateTime.UTC().Format(time.RFC3339Nano), rows.RebuildRequestedBy)
 		}
-		slicing.Checkpoints = &model.StEpochUsageCheckpoints{Store: stLedgerV2CheckpointStore{}, Scope: scope, SaveEvery: settings.CheckpointEvery,
+		// a shadow close resumes from the checkpoints and saves none
+		// (st_ledger_v2_shadow_close.go)
+		slicing.Checkpoints = &model.StEpochUsageCheckpoints{Store: stLedgerV2BuildCheckpointStore(ctx), Scope: scope, SaveEvery: settings.CheckpointEvery,
 			SaveThrough: stLedgerV2EpochReadNow().Add(-settings.PrecomputeLag)}
 	}
 	return slicing

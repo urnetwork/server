@@ -13,3 +13,14 @@ import (
 func NetworkEmbedGet(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(model.GetNetworkEmbedStatus, w, r)
 }
+
+// Self-serve Embed (EMBED1.md §7): the network's sign-in token requests a
+// starter pack, and accepts the offered terms once approved.
+
+func NetworkEmbedRequest(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.RequestNetworkEmbed, w, r)
+}
+
+func NetworkEmbedAccept(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.AcceptNetworkEmbedTerms, w, r)
+}

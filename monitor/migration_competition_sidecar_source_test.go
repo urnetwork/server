@@ -18,7 +18,7 @@ func TestMigrationsCompetitionSidecarSourceReplacesOnlyTheTwoGuardBodies(t *test
 	if registeredGraph == widenedGraph || registeredSource == widenedSource {
 		t.Fatal("the permissive step changes no guard body")
 	}
-	predecessor := competitionEpochThreeSourceRecoveryMigrationContract.query
+	predecessor := competitionEpochThreeSourceRecoveryMigrationContract().query
 	query := competitionSidecarSourceArtifactQuery()
 	if query != competitionSidecarSourceArtifactQuery() {
 		t.Fatal("the successor query is nondeterministic")
@@ -53,7 +53,7 @@ func TestMigrationsCompetitionSidecarSourceFollowsItsRegistration(t *testing.T) 
 		t.Fatalf("the source recovery contract is retired at %d, not %d", predecessor.artifact.removedVersion, version)
 	}
 	registered := 0
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.query == competitionSidecarSourceArtifactQuery() {
 			registered++
 			if contract.artifact.requiredVersion != version || contract.artifact.removedVersion != 0 || contract.artifact.rowColumn != version-589 {

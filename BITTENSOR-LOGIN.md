@@ -23,6 +23,12 @@ THE FLOW (three calls)
 
    `wallet_address` is optional but recommended: when given, the challenge is bound to that address and any other address is rejected with `400 challenge wallet address mismatch`. The challenge lives 5 minutes (`expires_in`, honoured end to end) and is single use. Failed requests are rate limited per client address (`429` after too many).
 
+   `operator` (added 2026-12-09) binds the challenge to this operator, so a key that signs in to several operators, such as a miner's hotkey, cannot have one operator's challenge passed on and signed for another. It names the operator the client means to sign in to: its domain (`bringyour.com`) or the API host it reached (`api.bringyour.com`). A domain outside this operator's is refused with `400 this operator is bringyour.com, not …`; an address or `localhost` says nothing and is bound like the rest. The challenge line then names the operator, the response carries `"operator": "bringyour.com"`, and the message stays three lines:
+
+   "message_template": "Sign in to URnetwork\nChallenge: <challenge> for bringyour.com\nTimestamp: 1757340000"
+
+   `challenge` is the whole challenge line's value, `<challenge> for bringyour.com`. The operator's domain is the server's `WARP_DOMAIN`. A request without `operator` gets the unbound form above until 2027-01-12 00:00 UTC; from then on every challenge is bound, and a signed challenge that names no operator is refused. The apps, the web app and the sdk read the challenge line as any non-empty value, so they take the bound form unchanged.
+
 2. Sign `message_template` with the wallet, byte for byte, as UTF-8. Do not add, reorder or trim anything; the three lines are separated by `\n` (LF) only. It is the finished text, not a template with holes — the challenge and the timestamp are already interpolated into it, and `challenge`/`timestamp` are returned alongside only so a client can display or check them. Never rebuild the message from those two fields.
 
    There is no QR payload in this response, by design. A WalletConnect pairing QR encodes a relay topic and a symmetric key and structurally cannot carry an application payload; the challenge and timestamp reach the wallet after pairing, as the `polkadot_signMessage` request built from `message_template`. So a pairing QR legitimately contains neither value.
@@ -56,6 +62,8 @@ An ss58 address of the 32-byte public key. The checksum is verified and the netw
 ERRORS (message text, prefixed with the HTTP-style code)
 
 - `400 invalid message format` — the signed text is not the issued template (random string, CRLF, `<Bytes>` wrapper submitted as the message, extra lines).
+- `400 the challenge is for the operator …, not this operator …` — the signed challenge names another operator: another operator issued it, or someone changed the operator in it.
+- `400 the challenge names no operator; sign-in challenges name their operator since 2027-01-12` — an unbound challenge after the unbound form ended.
 - `400 invalid wallet address` — not a valid ss58 address (bad base58, bad checksum, or a network prefix other than 42).
 - `400 challenge timestamp too old` / `too far in the future` — the message timestamp is outside the challenge lifetime (5 minutes back, plus a minute of slack) or more than a minute ahead of now. In practice the binding deadline is `403 challenge expired` at 5 minutes.
 - `400 challenge timestamp mismatch` / `challenge blockchain mismatch` / `challenge wallet address mismatch` — the message or address does not match the issued challenge.

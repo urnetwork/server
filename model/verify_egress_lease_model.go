@@ -159,28 +159,37 @@ return clientLatest`
 
 // Completes both slot-local updates before making provider eligibility visible.
 // A partial Redis failure remains fail-closed through the existing bijection.
+// Each space being written (verifyEgressSpaces) gets the lease under its own
+// key: the current window's, and the previous one's while readers still read it.
 func feedVerifyEgressLease(ctx context.Context, clientId server.Id, ip netip.Addr, owner string, settings *VerifySettings) {
 	if !ip.IsValid() {
 		return
 	}
-	field, _ := verifyClientEgressField(ip, settings)
+	spaces := verifyEgressSpacesNow(ctx, settings)
 	now := server.NowUtc()
 	server.Redis(ctx, func(r server.RedisClient) {
-		updateVerifyEgressLease(ctx, r, verifyClientEgressKey(clientId), clientId, field, verifyClientEgressValueSuffix(ip, settings), owner, now, now.Add(settings.EgressTtl))
+		for _, space := range spaces.write {
+			field, _ := verifyClientEgressField(ip, space)
+			updateVerifyEgressLease(ctx, r, verifyClientEgressSpaceKey(clientId, space), clientId, field, verifyClientEgressValueSuffix(ip, space), owner, now, now.Add(settings.EgressTtl))
+		}
 	})
-	updateVerifyEligibleMembership(ctx, clientId)
+	updateVerifyEligibleMembership(ctx, clientId, spaces.read)
 }
 
-// Withdraws only one owner; other owners retain both their exact address and TTL.
+// Withdraws only one owner; other owners retain both their exact address and
+// TTL. The owner is withdrawn from every space being written.
 func clearVerifyEgressLease(ctx context.Context, clientId server.Id, ip netip.Addr, owner string, settings *VerifySettings) {
 	if !ip.IsValid() {
 		return
 	}
-	field, _ := verifyClientEgressField(ip, settings)
+	spaces := verifyEgressSpacesNow(ctx, settings)
 	server.Redis(ctx, func(r server.RedisClient) {
-		updateVerifyEgressLease(ctx, r, verifyClientEgressKey(clientId), clientId, field, "", owner, server.NowUtc(), time.Time{})
+		for _, space := range spaces.write {
+			field, _ := verifyClientEgressField(ip, space)
+			updateVerifyEgressLease(ctx, r, verifyClientEgressSpaceKey(clientId, space), clientId, field, "", owner, server.NowUtc(), time.Time{})
+		}
 	})
-	updateVerifyEligibleMembership(ctx, clientId)
+	updateVerifyEligibleMembership(ctx, clientId, spaces.read)
 }
 
 // The explicit clock makes expiration and refresh interleavings deterministic
@@ -223,12 +232,13 @@ return 0`, []string{verifyEgressKeyFromHex(egressHashHex), verifyForwardEgressLe
 }
 
 // A refresh after the reader's snapshot must survive stale expiry cleanup.
-func pruneVerifyExpiredEgressHashes(ctx context.Context, r server.RedisClient, clientId server.Id, expiredHashExpiries map[string]string) {
-	server.Raise(queueVerifyExpiredEgressHashPrune(ctx, r, clientId, expiredHashExpiries).Err())
+// reverseKey is the reverse index the fields are in, v4 or v5.
+func pruneVerifyExpiredEgressHashes(ctx context.Context, r server.RedisClient, reverseKey string, expiredHashExpiries map[string]string) {
+	server.Raise(queueVerifyExpiredEgressHashPrune(ctx, r, reverseKey, expiredHashExpiries).Err())
 }
 
 // The prune as one command, which a pipeline queues and a client runs at once.
-func queueVerifyExpiredEgressHashPrune(ctx context.Context, r redis.Cmdable, clientId server.Id, expiredHashExpiries map[string]string) *redis.Cmd {
+func queueVerifyExpiredEgressHashPrune(ctx context.Context, r redis.Cmdable, reverseKey string, expiredHashExpiries map[string]string) *redis.Cmd {
 	args := make([]any, 0, 2*len(expiredHashExpiries))
 	for hash, expiry := range expiredHashExpiries {
 		args = append(args, hash, expiry)
@@ -239,12 +249,14 @@ for i = 1, #ARGV, 2 do
     redis.call('HDEL', KEYS[1], ARGV[i])
   end
 end
-return 0`, []string{verifyClientEgressKey(clientId)}, args...)
+return 0`, []string{reverseKey}, args...)
 }
 
 // Proxy release does not own simultaneous direct-transport leases. The reverse
 // index supplies the keyed address hashes without loading controller settings;
-// a proxy lease a v2 writer left in the v2 index is withdrawn the same way.
+// a proxy lease a v2 writer left in the v2 index is withdrawn the same way, and
+// so is one in any window's v5 fields. Eligibility is judged in the read space
+// of the settings this process last used (verifyEgressCleanupReadSpace).
 func clearVerifyProxyEgressForClient(ctx context.Context, clientId server.Id) {
 	server.Redis(ctx, func(r server.RedisClient) {
 		for _, reverseKey := range verifyClientEgressKeys(clientId) {
@@ -255,5 +267,5 @@ func clearVerifyProxyEgressForClient(ctx context.Context, clientId server.Id) {
 			}
 		}
 	})
-	updateVerifyEligibleMembership(ctx, clientId)
+	updateVerifyEligibleMembership(ctx, clientId, verifyEgressCleanupReadSpace(ctx))
 }

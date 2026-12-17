@@ -1,6 +1,6 @@
 package monitor
 
-// Signal filecluster-writes implements SIGNALS.md §29.2 (EVSB-M3-01; §19.6's parity row, owner decision 145,
+// Signal filecluster-writes implements SIGNALS.md §30.2 (EVSB-M3-01; §19.6's parity row, owner decision 145,
 // FS-63, §19.10's first-cluster row, D-OPS-9, FS-50). Every 30 s it reads each file cluster's admin info:
 //
 //   - filecluster-refusing-writes pages §19.8's rota at any hour from M3 while a set has fewer drives online
@@ -26,14 +26,14 @@ import (
 
 func NewFileClusterWritesSignal() Signal {
 	return &signalAdapter{
-		number: "29.2", key: "filecluster-writes", name: "File-cluster write quorum and pools",
+		number: "30.2", key: "filecluster-writes", name: "File-cluster write quorum and pools",
 		probe: fileClusterWritesProbe{},
 	}
 }
 
 const fileClusterWritesProbeId = "filecluster/writes"
 
-// SIGNALS.md §29.2's classes.
+// SIGNALS.md §30.2's classes.
 const (
 	fileClusterWritesClassRefusing     = "filecluster-refusing-writes"
 	fileClusterWritesClassMultiPool    = "filecluster-multi-pool"
@@ -128,7 +128,7 @@ func (self fileClusterWritesProbe) writesFinding(settings *SidecarStorageSetting
 		target:   clusterId,
 		symptom:  symptom,
 		observed: observed,
-		playbook: "SIGNALS.md §29.2; §19.10's file cluster rows (DESIGN.md)",
+		playbook: "SIGNALS.md §30.2; §19.10's file cluster rows (DESIGN.md)",
 	}
 	switch class {
 	case fileClusterWritesClassRefusing:

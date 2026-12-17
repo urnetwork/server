@@ -187,6 +187,10 @@ func TestProxyDeviceHostedWindowKeepsTheOutcomeWatchdog(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		opts := defaultProxyTestOptions()
 		opts.controlPlaneOnly = true
+		// the device carries nothing while the test waits up to four minutes
+		// for the watchdog; the two-minute unused hold would close it first on
+		// a loaded host
+		opts.holdUnusedProxyDevice = true
 		h := setupProxyTestWithOptions(t, opts)
 		defer h.close(t)
 		pd, err := h.proxyDeviceManager.OpenProxyDevice(h.proxyId)

@@ -134,16 +134,7 @@ func providerWorkInheritedEnableDestination(t testing.TB, ctx context.Context, s
 	t.Helper()
 	manager := sdk.client.ContractManager()
 	manager.LoadProvideSecretKeys(map[protocol.ProvideMode][]byte{protocol.ProvideMode_Network: secret})
-	provided := make(chan error, 1)
-	manager.SetProvideModesWithOobAckCallback(map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true}, func(err error) { provided <- err })
-	select {
-	case err := <-provided:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	providerWorkProvide(t, ctx, manager, protocol.ProvideMode_Network, protocol.ProvideMode_Public)
 }
 
 func providerWorkInheritedClose(t testing.TB, source, destination *providerWorkInheritedSdk, contractId []byte) {
@@ -220,6 +211,7 @@ func newProviderWorkInheritedFixture(t testing.TB) *providerWorkInheritedFixture
 	t.Cleanup(server.Vault.PushSimpleResource("provider_work.yml", []byte(fmt.Sprintf("schema: %s\ndomain_hash: %x\nrequest_public_key: %x\nauthority_signer: %s\nclient_key_root_signer: %s\nattribution_signer: %s\n", ProviderWorkPolicySchema, f.domain, f.authority.RequestPublicKey, root.Hex(), root.Hex(), root.Hex()))))
 	network, userId := server.Id{11}, server.NewId()
 	model.Testing_CreateNetwork(ctx, network, "inherited-publisher.example", userId)
+	providerWorkFundNetwork(ctx, network)
 	old := make([]*providerWorkInheritedSdk, 3)
 	for index := range old {
 		id := server.Id{byte(index + 1)}
@@ -234,6 +226,7 @@ func newProviderWorkInheritedFixture(t testing.TB) *providerWorkInheritedFixture
 	}
 	secret := bytes.Repeat([]byte{167}, 32)
 	providerWorkInheritedEnableDestination(t, ctx, old[1], secret)
+	providerWorkProvide(t, ctx, old[0].client.ContractManager(), protocol.ProvideMode_Public)
 	handler := model.CreateNetworkClientHandler(ctx)
 	for index, id := range []server.Id{{1}, {2}} {
 		if _, _, _, _, err := model.ConnectNetworkClientWithIpFamily(ctx, id, fmt.Sprintf("192.0.2.%d:12001", 20+index), handler, 4); err != nil {

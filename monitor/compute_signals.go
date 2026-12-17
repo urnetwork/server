@@ -1,7 +1,7 @@
 package monitor
 
-// DESIGN-COMPUTE §14.7's signals (CSRV-M12-06; SIGNALS.md §32): one signal a family of §14.7's pages, ledger,
-// providers, policy, search and enclaves, each a bounded loopback Mimir query a minute over the metrics SIGNALS.md §32
+// DESIGN-COMPUTE §14.7's signals (CSRV-M12-06; SIGNALS.md §33): one signal a family of §14.7's pages, ledger,
+// providers, policy, search and enclaves, each a bounded loopback Mimir query a minute over the metrics SIGNALS.md §33
 // names, urnetwork_compute_*, whose labels hold opaque ids or closed sets alone (a provider's catalog id, a state, an
 // outcome class, an alarm's kind), never a network, member, sidecar or request (I-13; compute-11's counts carry none).
 // Each family runs only while monitor.yml's compute block enables it:
@@ -37,10 +37,10 @@ const (
 	computeFamilyEnclaves  = "enclaves"
 )
 
-// Every family, in SIGNALS.md §32's order.
+// Every family, in SIGNALS.md §33's order.
 var computeFamilies = []string{computeFamilyLedger, computeFamilyProviders, computeFamilyPolicy, computeFamilySearch, computeFamilyEnclaves}
 
-// The settings of §32's signals: monitor.yml's compute block and §14.7's lines. DefaultComputeMonitorSettings is the
+// The settings of §33's signals: monitor.yml's compute block and §14.7's lines. DefaultComputeMonitorSettings is the
 // only source of a default.
 type ComputeMonitorSettings struct {
 	// The families the block enables. nil settings, or no block, report every family configured off.
@@ -155,13 +155,13 @@ func cloneComputeMonitorSettings(settings *ComputeMonitorSettings) *ComputeMonit
 	return &clone
 }
 
-// monitor.yml's compute block (SIGNALS.md §32).
+// monitor.yml's compute block (SIGNALS.md §33).
 type computeMonitorYaml struct {
 	Families []string `yaml:"families"`
 }
 
-// §32's settings from the block: nil without one, so every family reports itself configured off; with a family
-// §32 does not name, or one named twice, its error, so each reports itself blind.
+// §33's settings from the block: nil without one, so every family reports itself configured off; with a family
+// §33 does not name, or one named twice, its error, so each reports itself blind.
 func loadComputeMonitorSettings(block *computeMonitorYaml) *ComputeMonitorSettings {
 	if block == nil {
 		return nil
@@ -170,7 +170,7 @@ func loadComputeMonitorSettings(block *computeMonitorYaml) *ComputeMonitorSettin
 	seen := map[string]bool{}
 	for _, family := range block.Families {
 		if !slices.Contains(computeFamilies, family) {
-			settings.ConfigError = fmt.Sprintf("compute names %q, which is no family of §32", family)
+			settings.ConfigError = fmt.Sprintf("compute names %q, which is no family of §33", family)
 			return settings
 		}
 		if seen[family] {
@@ -392,8 +392,8 @@ func computeFamilyJudge(family *computeFamily, settings *ComputeMonitorSettings,
 	return findings
 }
 
-// The production query: curl to the loopback Mimir on the first services host that answers, as §30's signals query
-// it, under §32's own limits.
+// The production query: curl to the loopback Mimir on the first services host that answers, as §31's signals query
+// it, under §33's own limits.
 func computeMimirQuery(ctx context.Context, env *probeEnv, query string) ([]*sidecarStorageSample, error) {
 	metricHosts := env.cfg.hostsWithRole("services")
 	if len(metricHosts) == 0 {
@@ -471,8 +471,8 @@ func computeShareText(name string, part float64, whole float64) string {
 	return fmt.Sprintf("%s=%.0f of %.0f (%.2f%%)", name, part, whole, 100*share)
 }
 
-// §32's metric names, urnetwork_compute_*, as the compute block, taskworker's compute jobs and searchsigner publish
-// them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §32.
+// §33's metric names, urnetwork_compute_*, as the compute block, taskworker's compute jobs and searchsigner publish
+// them, each label an opaque id or a closed set. TestComputeMetricNamesAreDocumented holds each to SIGNALS.md §33.
 const (
 	// a job's alarm, by kind (rollup_day, rollup_total, gamma_unknown_spend, search_payer_transfer,
 	// search_nonce_unknown, search_sanctions_record, search_base_disagree, search_row_retained)
@@ -538,7 +538,7 @@ const (
 	computeMetricDirectWorstCase = "urnetwork_compute_direct_worst_case_nano_usd"
 )
 
-// Every metric §32 names, for the test that holds them to SIGNALS.md.
+// Every metric §33 names, for the test that holds them to SIGNALS.md.
 var computeMetricNames = []string{
 	computeMetricAlarms, computeMetricProviderCalls, computeMetricCallSeconds, computeMetricAttestations,
 	computeMetricAttestationFailures, computeMetricHolds, computeMetricSettlementLag, computeMetricAccounts,
@@ -553,7 +553,7 @@ var computeMetricNames = []string{
 	computeMetricMargin, computeMetricDirectWorstCase,
 }
 
-// §32's five signals, one a family, in its order.
+// §33's five signals, one a family, in its order.
 func NewComputeSignals() []Signal {
 	return []Signal{
 		NewComputeLedgerSignal(),

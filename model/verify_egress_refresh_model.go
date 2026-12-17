@@ -52,13 +52,21 @@ func Testing_WithVerifyProxyEgressRefreshObserver(ctx context.Context, observe f
 	return context.WithValue(ctx, verifyProxyEgressRefreshObserverKey{}, observe)
 }
 
-// One allocation: its address's v4 reverse field and the value suffix its
-// feed writes (verifyClientEgressField, verifyClientEgressValueSuffix).
+// One allocation: its address's reverse field and the value suffix its feed
+// writes (verifyClientEgressField, verifyClientEgressValueSuffix), in each
+// space being written (verifyEgressSpaces), the current window's first.
 type verifyProxyEgress struct {
 	clientId      server.Id
-	field         string
-	valueSuffix   string
+	leases        []verifyProxyEgressLease
 	hasProvideKey bool
+}
+
+// An allocation's lease in one space: the reverse index it is in, its field
+// and its value suffix.
+type verifyProxyEgressLease struct {
+	reverseKey  string
+	field       string
+	valueSuffix string
 }
 
 // Re-feeds every current proxy allocation in one complete sweep.
@@ -83,6 +91,7 @@ func RefreshVerifyProxyEgressAfter(
 	settings *VerifySettings,
 ) (last server.Id, clientCount int) {
 	proxyEgresses := make([]*verifyProxyEgress, 0, VerifyProxyEgressRefreshChunkSize)
+	spaces := verifyEgressSpacesNow(ctx, settings)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -109,13 +118,19 @@ func RefreshVerifyProxyEgressAfter(
 				var hasProvideKey bool
 				server.Raise(result.Scan(&clientId, &clientIpv4, &hasProvideKey))
 				ip := IntToIpv4(clientIpv4)
-				field, _ := verifyClientEgressField(ip, settings)
-				proxyEgresses = append(proxyEgresses, &verifyProxyEgress{
+				egress := &verifyProxyEgress{
 					clientId:      clientId,
-					field:         field,
-					valueSuffix:   verifyClientEgressValueSuffix(ip, settings),
 					hasProvideKey: hasProvideKey,
-				})
+				}
+				for _, space := range spaces.write {
+					field, _ := verifyClientEgressField(ip, space)
+					egress.leases = append(egress.leases, verifyProxyEgressLease{
+						reverseKey:  verifyClientEgressSpaceKey(clientId, space),
+						field:       field,
+						valueSuffix: verifyClientEgressValueSuffix(ip, space),
+					})
+				}
+				proxyEgresses = append(proxyEgresses, egress)
 			}
 		})
 	})
@@ -125,7 +140,7 @@ func RefreshVerifyProxyEgressAfter(
 
 	var waveCount int
 	server.Redis(ctx, func(r server.RedisClient) {
-		waveCount = feedVerifyProxyEgresses(ctx, r, proxyEgresses, settings)
+		waveCount = feedVerifyProxyEgresses(ctx, r, proxyEgresses, settings, spaces.read)
 	})
 	if observe, ok := ctx.Value(verifyProxyEgressRefreshObserverKey{}).(func([]server.Id, int)); ok {
 		clientIds := make([]server.Id, len(proxyEgresses))
@@ -147,6 +162,7 @@ func feedVerifyProxyEgresses(
 	r server.RedisClient,
 	proxyEgresses []*verifyProxyEgress,
 	settings *VerifySettings,
+	readSpace *VerifySettings,
 ) (waveCount int) {
 	now := server.NowUtc()
 	nowMs := uint64(now.UnixMilli())
@@ -170,11 +186,13 @@ func feedVerifyProxyEgresses(
 	}
 	leaseCalls := []leaseCall{}
 	for _, egress := range proxyEgresses {
-		keys, args := verifyReverseEgressLeaseCall(verifyClientEgressKey(egress.clientId), egress.field, egress.valueSuffix, verifyProxyEgressLeaseOwner, now, expires)
-		leaseCalls = append(leaseCalls, leaseCall{verifyReverseEgressLeaseRedisScript, keys, args})
-		for _, egressHashHex := range parseVerifyClientEgressField(egress.field).forwardHashes() {
-			keys, args := verifyForwardEgressLeaseCall(egress.clientId, egressHashHex, verifyProxyEgressLeaseOwner, now, expires)
-			leaseCalls = append(leaseCalls, leaseCall{verifyForwardEgressLeaseRedisScript, keys, args})
+		for _, lease := range egress.leases {
+			keys, args := verifyReverseEgressLeaseCall(lease.reverseKey, lease.field, lease.valueSuffix, verifyProxyEgressLeaseOwner, now, expires)
+			leaseCalls = append(leaseCalls, leaseCall{verifyReverseEgressLeaseRedisScript, keys, args})
+			for _, egressHashHex := range parseVerifyClientEgressField(lease.field).forwardHashes() {
+				keys, args := verifyForwardEgressLeaseCall(egress.clientId, egressHashHex, verifyProxyEgressLeaseOwner, now, expires)
+				leaseCalls = append(leaseCalls, leaseCall{verifyForwardEgressLeaseRedisScript, keys, args})
+			}
 		}
 	}
 	leaseCmds, _ := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
@@ -205,7 +223,7 @@ func feedVerifyProxyEgresses(
 		raiseErrors(uncachedCmds)
 	}
 
-	// each client's live addresses, in both reverse index versions
+	// each client's live addresses, in every reverse index version
 	reverseCmds := make([][]*redis.MapStringStringCmd, len(proxyEgresses))
 	cmds, _ := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for index, egress := range proxyEgresses {
@@ -218,18 +236,22 @@ func feedVerifyProxyEgresses(
 	waveCount += 1
 	raiseErrors(cmds)
 
-	// the forward entries each client's eligibility reads, and the
-	// opportunistic prune of expired v4 reverse fields
+	// the forward entries each client's eligibility reads in the read space,
+	// and the opportunistic prune of expired v4 and v5 reverse fields
 	lives := make([]verifyLiveEgress, len(proxyEgresses))
 	forwardCmds := make([]map[string]*redis.StringCmd, len(proxyEgresses))
 	cmds, _ = r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
 		for index, egress := range proxyEgresses {
-			live, expired := splitVerifyEgressFields(reverseCmds[index][0].Val(), nowMs)
-			if 0 < len(expired) {
-				queueVerifyExpiredEgressHashPrune(ctx, pipe, egress.clientId, expired)
+			reverseKeys := verifyClientEgressKeys(egress.clientId)
+			versions := []map[string]string{}
+			for version, cmd := range reverseCmds[index] {
+				live, expired := splitVerifyEgressFields(cmd.Val(), nowMs)
+				if version != 1 && 0 < len(expired) {
+					queueVerifyExpiredEgressHashPrune(ctx, pipe, reverseKeys[version], expired)
+				}
+				versions = append(versions, live)
 			}
-			legacyLive, _ := splitVerifyEgressFields(reverseCmds[index][1].Val(), nowMs)
-			lives[index] = newVerifyLiveEgress(live, legacyLive)
+			lives[index] = newVerifyLiveEgress(verifySpaceEgressFields(readSpace, versions), versions[1])
 			forwardCmds[index] = map[string]*redis.StringCmd{}
 			for _, egressHashHex := range lives[index].eligibilityForwardHashes() {
 				forwardCmds[index][egressHashHex] = pipe.Get(ctx, verifyEgressKeyFromHex(egressHashHex))

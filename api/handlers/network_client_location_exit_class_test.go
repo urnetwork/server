@@ -71,13 +71,17 @@ func TestFindProviders2ExitClassGateAnswersForTheCallersNetwork(t *testing.T) {
 	connect.AssertEqual(t, foundExitClasses, []string{model.ExitClassResidential})
 }
 
-// A request without exit_class reads no credential: a bad one does not refuse
-// an ordinary find. With exit_class, a request without a credential is
-// answered as a caller without UR Pro, and the find never runs.
-func TestFindProviders2ReadsACredentialOnlyForExitClass(t *testing.T) {
+// Only a request with exit_class is refused for its credential. A bad one on
+// any other request leaves it signed out, so it is answered without the
+// Quality pool, as a caller without UR Pro, and the find runs with no caller.
+// With exit_class, a request without a credential is answered as a caller
+// without UR Pro, and the find never runs.
+func TestFindProviders2RefusesForACredentialOnlyWithExitClass(t *testing.T) {
 	calls := 0
 	find := findProviders2WithExitClassGate(func(args *model.FindProviders2Args, clientSession *session.ClientSession) (*model.FindProviders2Result, error) {
 		calls += 1
+		connect.AssertEqual(t, args.ExcludeQualityPool, true)
+		connect.AssertEqual(t, clientSession.ByJwt == nil, true)
 		return &model.FindProviders2Result{Providers: []*model.FindProvidersProvider{}}, nil
 	})
 

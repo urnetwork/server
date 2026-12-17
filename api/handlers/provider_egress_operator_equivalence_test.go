@@ -9,13 +9,17 @@ package handlers
 // errors and the same durable rows.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -23,6 +27,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/maxmind/mmdbwriter"
+	"github.com/maxmind/mmdbwriter/mmdbtype"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/localoperator"
@@ -33,7 +40,14 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-const operatorEquivalenceSecret = "operator-equivalence-secret-0123456789"
+const (
+	operatorEquivalenceSecret      = "operator-equivalence-secret-0123456789"
+	operatorEquivalenceExitIp      = "203.0.113.42"
+	operatorEquivalenceCity        = "Example City"
+	operatorEquivalenceRegion      = "Example Region"
+	operatorEquivalenceCountry     = "Example Country"
+	operatorEquivalenceCountryCode = "ca"
+)
 
 // Identities fixed across both databases, so hash-derived pacing, shard slots
 // and claim ordinals agree run for run.
@@ -284,11 +298,11 @@ func operatorEquivalenceScenario(t testing.TB, ctx context.Context, newOperator 
 	operatorEquivalenceRecord(&steps, "location_bad_address", nil, err)
 	err = operator.Submit(ctx, clientA, "192.0.2.10", time.Time{})
 	operatorEquivalenceRecord(&steps, "location_zero_time", nil, err)
-	err = operator.Submit(ctx, clientA, "8.8.8.8", time.Now().UTC())
+	err = operator.Submit(ctx, clientA, operatorEquivalenceExitIp, time.Now().UTC())
 	operatorEquivalenceRecord(&steps, "location", nil, err)
-	err = operator.Submit(ctx, unknown, "8.8.8.8", time.Now().UTC())
+	err = operator.Submit(ctx, unknown, operatorEquivalenceExitIp, time.Now().UTC())
 	operatorEquivalenceRecord(&steps, "location_unknown_client", nil, err)
-	err = operator.Submit(ctx, clientA, "8.8.8.8", time.Now().UTC().Add(-48*time.Hour))
+	err = operator.Submit(ctx, clientA, operatorEquivalenceExitIp, time.Now().UTC().Add(-48*time.Hour))
 	operatorEquivalenceRecord(&steps, "location_too_old", nil, err)
 
 	// the blackhole sweep
@@ -506,9 +520,11 @@ func operatorEquivalenceTableRows(t testing.TB, rows []string, start time.Time) 
 }
 
 type operatorEquivalenceOutcome struct {
-	start time.Time
-	steps []operatorEquivalenceStep
-	rows  map[string][]string
+	start    time.Time
+	steps    []operatorEquivalenceStep
+	rows     map[string][]string
+	egress   *model.ProviderEgressLocation
+	location *model.Location
 }
 
 // Runs the scenario in a fresh database through one transport.
@@ -524,6 +540,10 @@ func operatorEquivalenceExecute(t *testing.T, transport func(context.Context, te
 		start := server.NowUtc()
 		steps := operatorEquivalenceScenario(tb, ctx, newOperator)
 		run = operatorEquivalenceOutcome{start: start, steps: steps, rows: operatorEquivalenceRows(tb, ctx)}
+		run.egress = model.GetProviderEgressLocation(ctx, operatorEquivalenceClientA)
+		if run.egress != nil {
+			run.location = model.GetLocation(ctx, run.egress.LocationId)
+		}
 	})
 	return run
 }
@@ -532,6 +552,44 @@ func operatorEquivalenceExecute(t *testing.T, transport func(context.Context, te
 // operator returns the same values and errors and leaves the same rows.
 func TestOperatorIngestInProcessMatchesOperatorApi(t *testing.T) {
 	t.Setenv("WARP_ENV", "local")
+	server.UseNoIpOverridesForTest(t)
+	// Set up the same lookup on both transports with one reserved test address.
+	writer, err := mmdbwriter.New(mmdbwriter.Options{
+		DatabaseType:            "GeoLite2-City",
+		IncludeReservedNetworks: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, exitNetwork, err := net.ParseCIDR(operatorEquivalenceExitIp + "/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(name string) mmdbtype.Map {
+		return mmdbtype.Map{"en": mmdbtype.String(name)}
+	}
+	err = writer.Insert(exitNetwork, mmdbtype.Map{
+		"country": mmdbtype.Map{
+			"iso_code": mmdbtype.String(strings.ToUpper(operatorEquivalenceCountryCode)),
+			"names":    names(operatorEquivalenceCountry),
+		},
+		"subdivisions": mmdbtype.Slice{mmdbtype.Map{"names": names(operatorEquivalenceRegion)}},
+		"city":         mmdbtype.Map{"names": names(operatorEquivalenceCity)},
+		"location":     mmdbtype.Map{"accuracy_radius": mmdbtype.Uint16(1)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var db bytes.Buffer
+	if _, err := writer.WriteTo(&db); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "geolite2.mmdb")
+	if err := os.WriteFile(path, db.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.UseIpDbFileForTest(t, path)
+
 	var httpRequests atomic.Int64
 	overHttp := operatorEquivalenceExecute(t, func(ctx context.Context, tb testing.TB) (func(int, int) ingest.Operator, func()) {
 		restoreSecret := withStubOperatorIngestSecret(operatorEquivalenceSecret)
@@ -561,6 +619,43 @@ func TestOperatorIngestInProcessMatchesOperatorApi(t *testing.T) {
 			return operator
 		}, func() {}
 	})
+
+	for _, observation := range []struct {
+		transport string
+		run       operatorEquivalenceOutcome
+	}{
+		{transport: "http", run: overHttp},
+		{transport: "local", run: inProcess},
+	} {
+		steps := make(map[string]operatorEquivalenceStep, len(observation.run.steps))
+		for _, step := range observation.run.steps {
+			steps[step.Name] = step
+		}
+		step, found := steps["location"]
+		egress, location := observation.run.egress, observation.run.location
+		if !found || step.Error != "" || egress == nil || egress.ClientId != operatorEquivalenceClientA ||
+			egress.CountryCode != operatorEquivalenceCountryCode || !egress.CityConfident ||
+			location == nil || location.LocationType != model.LocationTypeCity || location.City != operatorEquivalenceCity ||
+			location.Region != operatorEquivalenceRegion || location.Country != operatorEquivalenceCountry ||
+			len(observation.run.rows["provider_egress_location"]) != 1 {
+			t.Errorf("%s did not store the synthetic exit location: submit=%q egress=%+v place=%+v",
+				observation.transport, step.Error, egress, location)
+		} else {
+			t.Logf("%s stored the synthetic exit location with its expected city and country", observation.transport)
+		}
+		for _, refusal := range []struct {
+			name    string
+			message string
+		}{
+			{name: "location_unknown_client", message: "Unknown client."},
+			{name: "location_too_old", message: "Submission is too old."},
+		} {
+			step := steps[refusal.name]
+			if want := ingest.RejectedError(http.StatusBadRequest, refusal.message).Error(); !step.Rejected || step.Error != want {
+				t.Errorf("%s %s error = %q, want %q", observation.transport, refusal.name, step.Error, want)
+			}
+		}
+	}
 
 	const tolerance = 10 * time.Second
 	if len(overHttp.steps) != len(inProcess.steps) {

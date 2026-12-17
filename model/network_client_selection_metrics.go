@@ -119,6 +119,9 @@ type findProviders2SelectionObservation struct {
 	load                 findProviders2LoadObservation
 	privateStarted       time.Time
 	privateGroupCount    int
+	// the answer holds a provider the online fallback drew: the requested
+	// and the other bucket answered nothing for its pool
+	onlineFallback bool
 }
 
 // Captures only bounded request intent; resolving target types later reuses
@@ -268,6 +271,10 @@ func (self *findProviders2SelectionObservation) complete(resultCount int) {
 	case 0 < resultCount:
 		self.outcome = "nonempty"
 		switch {
+		case self.onlineFallback:
+			// whatever its size: neither native bucket answered, and its
+			// discovered providers are online members drawn uniformly
+			self.reason = "online_fallback"
 		case 10 <= resultCount:
 			self.reason = "returned_10_plus"
 		case 3 <= resultCount:

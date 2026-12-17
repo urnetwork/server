@@ -153,6 +153,8 @@ func offlineTestWith(want map[server.Id]int, clientId server.Id, tier int) map[s
 // is now in no draw of the request, and the answer is the location's five
 // live providers.
 func TestFindProviders2OfflineNativeIsNotLent(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)
@@ -172,6 +174,8 @@ func TestFindProviders2OfflineNativeIsNotLent(t *testing.T) {
 // before this change. It lends the location's other online members and not
 // that one.
 func TestFindProviders2OfflineNativeIsNotLentByTheOnlineFallback(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)
@@ -212,6 +216,8 @@ func TestFindProviders2OfflineNativeIsNotLentByTheOnlineFallback(t *testing.T) {
 // revokes it, as a risk verdict found there revokes one. The answer is the
 // location's five live providers; before this change it kept the sixth.
 func TestFindProviders2OfflineNativeIsRevokedFromShortSpeedAnswer(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)
@@ -232,6 +238,8 @@ func TestFindProviders2OfflineNativeIsRevokedFromShortSpeedAnswer(t *testing.T) 
 // this change the cached refusal from the earlier request kept it out of
 // Quality, and it was borrowed from Speed instead.
 func TestFindProviders2OfflineVerdictIsNotKept(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		_, cacheNow := subscriberCacheTestClock()
@@ -273,6 +281,8 @@ func TestFindProviders2OfflineVerdictIsNotKept(t *testing.T) {
 // Quality refuses it and Speed returns it, and a Speed discovery request that
 // names it keeps it although that request's Quality backfill reads it live.
 func TestFindProviders2OfflineNativeLeavesOtherRequestsUnchanged(t *testing.T) {
+	useSyntheticIpDb(t)
+
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		onlineTestFreshSubscriberCache(t)

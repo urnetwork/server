@@ -11,12 +11,12 @@ import (
 
 func TestMigrationsTaskRunOnceGenerationFollowsPublishedVersion(t *testing.T) {
 	var artifact *migrationArtifact
-	for index := range migrationArtifacts {
-		if migrationArtifacts[index].requiredVersion == 796 {
+	for index := range migrationArtifacts() {
+		if migrationArtifacts()[index].requiredVersion == 796 {
 			if artifact != nil {
 				t.Fatal("generation schema has duplicate artifact contracts")
 			}
-			artifact = &migrationArtifacts[index]
+			artifact = &migrationArtifacts()[index]
 		}
 	}
 	if artifact == nil || artifact.rowColumn != 796-589 {

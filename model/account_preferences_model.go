@@ -10,9 +10,39 @@ import (
 
 type AccountPreferencesSetArgs struct {
 	ProductUpdates bool `json:"product_updates"`
+	// the address product updates go to, for a network with no email login
+	// (sdk NewProductUpdatesSetArgs): it comes with the tick turned on and its
+	// consent, and is mailed only once confirmed. "" leaves the address on
+	// file alone.
+	ProductUpdatesEmail string `json:"product_updates_email,omitempty"`
+	// what the person agreed to, recorded with the address
+	Consent *ProductUpdatesConsent `json:"consent,omitempty"`
+}
+
+// ProductUpdatesConsent is the consent an app records with an address (sdk
+// ProductUpdatesConsent); the server adds the time and the country of the
+// request's address.
+type ProductUpdatesConsent struct {
+	// the exact words shown (sdk ProductUpdatesConsentTextVersion)
+	TextVersion string `json:"text_version"`
+	Platform    string `json:"platform"`
+	AppVersion  string `json:"app_version"`
+	Locale      string `json:"locale"`
+	// settings or prompt
+	Surface string `json:"surface"`
 }
 
 type AccountPreferencesSetResult struct {
+	// the preferences after the change (the settings screen's change only)
+	Preferences *AccountPreferencesGetResult `json:"preferences,omitempty"`
+	// a refused address or consent, with the preferences as they are
+	Error *AccountPreferencesSetError `json:"error,omitempty"`
+}
+
+type AccountPreferencesSetError struct {
+	// empty, invalid, consent_required, rate_limited, email_login
+	Code    string `json:"code"`
+	Message string `json:"message,omitempty"`
 }
 
 func AccountPreferencesSet(
@@ -125,6 +155,18 @@ func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail str
 
 type AccountPreferencesGetResult struct {
 	ProductUpdates bool `json:"product_updates"`
+	// where product updates go (the settings screen's read)
+	ProductUpdatesEmail *ProductUpdatesEmailState `json:"product_updates_email,omitempty"`
+}
+
+// ProductUpdatesEmailState is where a network's product updates go: its email
+// login, or else the live address on file for them, mailed once confirmed.
+type ProductUpdatesEmailState struct {
+	EmailLogin bool   `json:"email_login"`
+	Email      string `json:"email,omitempty"`
+	Confirmed  bool   `json:"confirmed"`
+	// RFC 3339; the last confirmation email of an address still waiting
+	ConfirmSentAt string `json:"confirm_sent_at,omitempty"`
 }
 
 func AccountPreferencesGet(session *session.ClientSession) *AccountPreferencesGetResult {

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +98,25 @@ func TestListTrialStartsForReengagement(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO account_preferences (network_id, product_updates) VALUES ($1, false)`, optedOut))
 		})
 
+		// a network with no email login whose product-updates address is
+		// confirmed: the lapsed and win-back scans mail it, stream T does not
+		// (trial mail goes to email logins only)
+		productUpdatesAddress := mailable("+14155550123")
+		server.Tx(ctx, func(tx server.PgTx) {
+			RecordProductUpdatesEmailConsentInTx(tx, ctx, &ProductUpdatesEmail{
+				ConsentId:          server.NewId(),
+				NetworkId:          productUpdatesAddress,
+				Email:              "product-updates-" + productUpdatesAddress.String() + "@example.com",
+				ConsentTime:        now,
+				ConsentTextVersion: "product_updates_email_1",
+			})
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_product_updates_email SET confirm_time = $2 WHERE network_id = $1`, productUpdatesAddress, now))
+		})
+		if address, ok := GetNetworkMailAddress(ctx, productUpdatesAddress); !ok || !strings.HasPrefix(address, "product-updates-") {
+			t.Fatalf("the confirmed address is not the network's mail address: %q %t", address, ok)
+		}
+		renewal(productUpdatesAddress, SubscriptionMarketStripe, "in_product_updates_"+productUpdatesAddress.String(), "", start, start.Add(44*day), 0, at(start.Add(14*day)))
+
 		found := map[server.Id]*ReengagementTrialStart{}
 		for _, trial := range ListTrialStartsForReengagement(ctx, windowFrom, windowTo, 1000) {
 			found[trial.NetworkId] = trial
@@ -106,7 +126,7 @@ func TestListTrialStartsForReengagement(t *testing.T) {
 				t.Fatalf("trial %s not found", networkId)
 			}
 		}
-		for _, networkId := range []server.Id{paidYear, oldTrial, secondPro, hadEpisode, phone, optedOut} {
+		for _, networkId := range []server.Id{paidYear, oldTrial, secondPro, hadEpisode, phone, optedOut, productUpdatesAddress} {
 			if found[networkId] != nil {
 				t.Fatalf("network %s is not a candidate: %+v", networkId, found[networkId])
 			}

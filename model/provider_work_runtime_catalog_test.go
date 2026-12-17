@@ -116,7 +116,8 @@ func TestProviderWorkUnsignedConnectionSkipsRuntimeCatalog(t *testing.T) {
 		server.Raise(err)
 		server.Raise(DisconnectNetworkClient(ctx, connectionId))
 		closeObservation()
-		observer.requireNoCatalog(t, "pg_advisory_xact_lock", "insert into network_client_connection", "update network_client_connection")
+		// the disconnect deletes the row it used to mark closed (02a12749d)
+		observer.requireNoCatalog(t, "pg_advisory_xact_lock", "insert into network_client_connection", "delete from network_client_connection")
 		server.Db(ctx, func(conn server.PgConn) {
 			var sequence, events, receipts, active int
 			server.Raise(conn.QueryRow(ctx, `SELECT sequence,

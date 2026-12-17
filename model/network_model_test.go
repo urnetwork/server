@@ -65,6 +65,9 @@ func TestNetworkUpdate(t *testing.T) {
 
 		Testing_CreateNetwork(ctx, networkId, networkName, userId)
 
+		otherNetworkName := "ghijkl"
+		Testing_CreateNetwork(ctx, server.NewId(), otherNetworkName, server.NewId())
+
 		sourceSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 			NetworkId: networkId,
 			ClientId:  &clientId,
@@ -72,13 +75,23 @@ func TestNetworkUpdate(t *testing.T) {
 		})
 
 		// fail
-		// network name unavailable
+		// network name unavailable: another network holds it
 		networkUpdateArgs := NetworkUpdateArgs{
-			NetworkName: networkName,
+			NetworkName: otherNetworkName,
 		}
 		result, err := NetworkUpdate(networkUpdateArgs, sourceSession)
 		assert.Equal(t, err, nil)
 		assert.NotEqual(t, result.Error, nil)
+
+		// done
+		// the network has the name already, which spends no attempt
+		networkUpdateArgs = NetworkUpdateArgs{
+			NetworkName: networkName,
+		}
+		result, err = NetworkUpdate(networkUpdateArgs, sourceSession)
+		assert.Equal(t, err, nil)
+		assert.Equal(t, result.Error, nil)
+		assert.Equal(t, result.NetworkName, networkName)
 
 		// fail
 		// network name should be at least 6 characters

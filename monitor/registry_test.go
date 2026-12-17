@@ -75,13 +75,59 @@ func TestRegisteredSignalsFollowNamedFileConvention(t *testing.T) {
 		}
 		key := strings.TrimSuffix(strings.TrimPrefix(name, "signal_"), ".go")
 		key = strings.ReplaceAll(key, "_", "-")
-		if !seenKeys[key] {
+		if _, disabled := disabledSignalOf(key); !seenKeys[key] && !disabled {
 			t.Errorf("%s has semantic key %q but is not registered by NewSignals", name, key)
 		}
 	}
 	for _, match := range catalogProbePattern.FindAllStringSubmatch(catalog, -1) {
 		if !seenKeys[match[1]] {
 			t.Errorf("SIGNALS.md declares Probe: `%s` but NewSignals does not register it", match[1])
+		}
+	}
+}
+
+// A disabled signal is not run, says why when a focused run names it, and its
+// catalog section declares no probe but states that it is disabled. §2.4e
+// pg-autovacuum-cancel reads PostgreSQL's jsonlog destination, which no
+// configuration writes, so it would only ever report itself unobservable.
+func TestDisabledSignalsAreNotRunAndSayWhy(t *testing.T) {
+	catalogBytes, err := os.ReadFile("SIGNALS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := string(catalogBytes)
+	signals := NewSignals()
+	for _, disabled := range disabledSignals {
+		for _, signal := range signals {
+			if signal.Key() == disabled.key || signal.Number() == disabled.number || signal.ID() == disabled.id {
+				t.Errorf("disabled §%s (%s) is registered", disabled.number, disabled.key)
+			}
+		}
+		for _, identifier := range []string{disabled.key, disabled.number, disabled.id} {
+			_, err := IncludeSignals(signals, identifier)
+			if err == nil || !strings.Contains(err.Error(), "is disabled: "+disabled.reason) {
+				t.Errorf("including %q = %v, want the reason it is disabled", identifier, err)
+			}
+			if _, err := ExcludeSignals(signals, identifier); err != nil {
+				t.Errorf("excluding disabled %q = %v, want it accepted", identifier, err)
+			}
+		}
+
+		heading := "### " + disabled.number + " "
+		start := strings.Index(catalog, heading)
+		if start < 0 {
+			t.Errorf("SIGNALS.md has no heading for disabled §%s", disabled.number)
+			continue
+		}
+		section := catalog[start:]
+		if next := strings.Index(section[1:], "\n### "); next >= 0 {
+			section = section[:next+1]
+		}
+		if catalogProbePattern.MatchString(section) {
+			t.Errorf("SIGNALS.md §%s declares a probe, but it is disabled", disabled.number)
+		}
+		if !strings.Contains(section, "Disabled: `"+disabled.key+"`") {
+			t.Errorf("SIGNALS.md §%s does not say Disabled: `%s`", disabled.number, disabled.key)
 		}
 	}
 }

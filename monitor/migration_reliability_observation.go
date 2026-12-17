@@ -1,13 +1,14 @@
 // Observed-zero reliability requires durable counts and mixed-writer detection.
 package monitor
 
-var migrationReliabilityObservationArtifactQuery = "(" +
-	migrationFp2Columns("client_reliability_running",
-		migrationFp2Column{name: "observed_row_count", kind: "bigint", notNull: true, defaultExpression: "0"}) + " AND " +
-	migrationFp2Constraint("client_reliability_running", "c", "CHECK ((observed_row_count >= 0))") + " AND " +
-	migrationFp2Columns("client_reliability_running_window",
-		migrationFp2Column{name: "observation_version", kind: "smallint", notNull: true, defaultExpression: "0"},
-		migrationFp2Column{name: "observation_write_token", kind: "uuid"}) + ` AND EXISTS (
+var migrationReliabilityObservationArtifactQuery = migrationCatalogValue(func() string {
+	return "(" +
+		migrationFp2Columns("client_reliability_running",
+			migrationFp2Column{name: "observed_row_count", kind: "bigint", notNull: true, defaultExpression: "0"}) + " AND " +
+		migrationFp2Constraint("client_reliability_running", "c", "CHECK ((observed_row_count >= 0))") + " AND " +
+		migrationFp2Columns("client_reliability_running_window",
+			migrationFp2Column{name: "observation_version", kind: "smallint", notNull: true, defaultExpression: "0"},
+			migrationFp2Column{name: "observation_write_token", kind: "uuid"}) + ` AND EXISTS (
 		SELECT 1 FROM pg_trigger AS trigger_record
 		JOIN pg_proc AS function_record ON function_record.oid=trigger_record.tgfoid
 		JOIN pg_namespace AS namespace ON namespace.oid=function_record.pronamespace
@@ -37,3 +38,4 @@ var migrationReliabilityObservationArtifactQuery = "(" +
 				END
 			$observation_body$,'[[:space:]]+',' ','g'))
 	))`
+})

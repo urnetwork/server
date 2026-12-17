@@ -43,6 +43,7 @@ WITH clock AS MATERIALIZED (
         nc.active,
         nc.create_time,
         nc.deactivate_time,
+        nc.has_connected,
         k.now_utc
     FROM prober p
     INNER JOIN network_client nc
@@ -54,6 +55,7 @@ WITH clock AS MATERIALIZED (
     SELECT
         r.client_id,
         r.create_time,
+        r.has_connected,
         r.now_utc,
         EXISTS (
             SELECT 1
@@ -92,8 +94,11 @@ WITH clock AS MATERIALIZED (
         )), 0)::bigint AS oldest_active_disconnected_age_seconds
     FROM mature_active
 ), residual_connection_history AS MATERIALIZED (
+    -- a connection's row is deleted as it closes: the client's row keeps
+    -- whether it ever connected, and a closed row a release before that
+    -- left counts too
     SELECT
-        EXISTS (
+        r.has_connected IS TRUE OR EXISTS (
             SELECT 1
             FROM network_client_connection ncc
             WHERE ncc.client_id = r.client_id
