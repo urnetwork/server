@@ -1,0 +1,272 @@
+package controller
+
+// The pay-in sweep's entry points (payin_sweep.go): the taskworker's run, and
+// the operator tools behind bringyourctl payins: the status, the approval hash
+// of the config, the owner's release of a coin's held value, and the settling
+// of a send whose outcome the wallet's history never showed.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/urnetwork/server/v2026"
+	"github.com/urnetwork/server/v2026/model"
+	"github.com/urnetwork/server/v2026/session"
+)
+
+// payinSweepDbStore keeps the sweep's state and ledger in its tables and reads
+// the rail's credited receipts.
+type payinSweepDbStore struct{}
+
+func (payinSweepDbStore) LoadState(ctx context.Context, mode string) ([]byte, uint64) {
+	return model.GetPayinSweepState(ctx, mode)
+}
+
+func (payinSweepDbStore) SaveState(ctx context.Context, mode string, state []byte, version uint64) (uint64, bool) {
+	return model.SavePayinSweepState(ctx, mode, state, version)
+}
+
+func (payinSweepDbStore) AddEvent(ctx context.Context, mode string, eventTime time.Time, kind string, data map[string]any) {
+	model.AddPayinSweepEvent(ctx, mode, eventTime, kind, data)
+}
+
+func (payinSweepDbStore) CreditedTotals(ctx context.Context, assets []string, since time.Time, until time.Time) map[string]*model.PayinCreditedTotal {
+	return model.GetPayinCreditedTotals(ctx, assets, since, until)
+}
+
+// payinSweepRailRates is the rail's rate for a coin the exchange does not
+// sell: its configured sources (Kraken and CoinGecko for XMR), decided as a
+// quote is.
+type payinSweepRailRates struct{}
+
+func (payinSweepRailRates) UsdPerUnit(ctx context.Context, asset string) (float64, error) {
+	quote, refused := cryptoQuoteRate(ctx, cryptoPayConfigFunc(), asset)
+	if quote == nil {
+		return 0, fmt.Errorf("no %s rate: %s", asset, refused)
+	}
+	return quote.RateUsd, nil
+}
+
+// payinSweepDepsFor builds a run's dependencies from its config.
+var payinSweepDepsFor = func(cfg *payinSweepConfig) payinSweepDeps {
+	deps := payinSweepDeps{
+		store:          payinSweepDbStore{},
+		publicExchange: newPayinCoinbaseClient(nil),
+		rates:          payinSweepRailRates{},
+		random:         payinSweepCryptoRandom,
+		usdcReceiver:   solanaPaymentRecipient,
+	}
+	if cfg.Coinbase != nil {
+		deps.exchange = newPayinCoinbaseClient(cfg.Coinbase)
+	}
+	if cfg.ZecWallet != nil {
+		deps.zecWallet = newPayinZcashWallet(cfg.ZecWallet)
+	}
+	if cfg.XmrWallet != nil {
+		deps.xmrWallet = newPayinMoneroWallet(cfg.XmrWallet)
+	}
+	return deps
+}
+
+var payinSweepConfigFunc = payinSweepConfigFromVault
+
+// RunPayinSweep is one run of the sweep. Without payins.yml it does nothing and
+// says it is not configured, so the task backs off.
+func RunPayinSweep(clientSession *session.ClientSession) (*PayinSweepResult, error) {
+	cfg, err := payinSweepConfigFunc()
+	if errors.Is(err, errPayinSweepNotConfigured) {
+		return &PayinSweepResult{Configured: false}, nil
+	}
+	if err != nil {
+		return &PayinSweepResult{Configured: false}, err
+	}
+	return runPayinSweep(clientSession.Ctx, cfg, defaultPayinSweepSettings(), payinSweepDepsFor(cfg), server.NowUtc())
+}
+
+// The status the operator tools print: no address, key or secret.
+type PayinSweepStatus struct {
+	Configured bool   `json:"configured"`
+	Mode       string `json:"mode,omitempty"`
+	Refused    string `json:"refused,omitempty"`
+	Waiting    string `json:"waiting,omitempty"`
+	Start      string `json:"start,omitempty"`
+	// the start is the one the sweep set at its first run
+	StartAutomatic bool                               `json:"start_automatic,omitempty"`
+	Coins          []string                           `json:"coins,omitempty"`
+	XmrVenue       string                             `json:"xmr_venue,omitempty"`
+	ShadowWeek     string                             `json:"shadow_week,omitempty"`
+	CapsMicro      map[string]int64                   `json:"caps_micro,omitempty"`
+	States         map[string]*PayinSweepStateSummary `json:"states,omitempty"`
+}
+
+type PayinSweepStateSummary struct {
+	PendingBase8     map[string]uint64 `json:"pending_base8"`
+	WalletBase8      map[string]uint64 `json:"wallet_base8"`
+	UsdcPendingMicro int64             `json:"usdc_pending_micro"`
+	ProceedsMicro    int64             `json:"proceeds_micro"`
+	UsdcPayinMicro   int64             `json:"usdc_payin_micro"`
+	UsdcInPlaceMicro int64             `json:"usdc_in_place_micro"`
+	SentMicro        int64             `json:"sent_micro"`
+	OpenSlices       int               `json:"open_slices"`
+	HeldMicro        map[string]int64  `json:"held_micro"`
+	ReleasedBase8    map[string]uint64 `json:"released_base8,omitempty"`
+	Stopped          map[string]string `json:"stopped,omitempty"`
+}
+
+// GetPayinSweepStatus is the sweep's state in both modes and what the config
+// decides now.
+func GetPayinSweepStatus(ctx context.Context) (*PayinSweepStatus, error) {
+	cfg, err := payinSweepConfigFunc()
+	if errors.Is(err, errPayinSweepNotConfigured) {
+		return &PayinSweepStatus{Configured: false}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := server.NowUtc()
+	if err := payinSweepResolveStart(ctx, cfg, payinSweepDbStore{}, nil, now, false); err != nil {
+		return nil, err
+	}
+	mode, refused, waiting := decidePayinSweepMode(cfg, now)
+	status := &PayinSweepStatus{Configured: true, Mode: mode, Refused: refused, Waiting: waiting, States: map[string]*PayinSweepStateSummary{}}
+	for name := range cfg.Enabled {
+		status.Coins = append(status.Coins, name)
+	}
+	sort.Strings(status.Coins)
+	switch {
+	case !cfg.Enabled["xmr"]:
+	case cfg.XmrAsb == nil:
+		status.XmrVenue = "not configured: XMR is held"
+	default:
+		status.XmrVenue = "asb"
+	}
+	if cfg.Start.IsZero() {
+		status.ShadowWeek = "the first full week from the sweep's first run, which sets the start"
+	} else {
+		status.Start, status.StartAutomatic = cfg.Start.Format(time.RFC3339), cfg.StartAutomatic
+		shadowStart, shadowEnd := payinSweepShadowWeek(cfg.Start)
+		status.ShadowWeek = shadowStart.Format(time.RFC3339) + " to " + shadowEnd.Format(time.RFC3339)
+		job := &payinSweepJob{cfg: cfg, settings: defaultPayinSweepSettings(), mode: model.PayinSweepModeLive, deps: payinSweepDeps{store: payinSweepDbStore{}}}
+		job.loadCaps(ctx, now)
+		status.CapsMicro = job.caps
+	}
+	for _, m := range []string{model.PayinSweepModeShadow, model.PayinSweepModeLive} {
+		raw, _ := model.GetPayinSweepState(ctx, m)
+		if raw == nil {
+			continue
+		}
+		state, err := decodePayinSweepState(raw, m)
+		if err != nil {
+			return nil, err
+		}
+		open := 0
+		for _, slice := range state.Slices {
+			if slice.Stage != payinSweepSliceSold {
+				open += 1
+			}
+		}
+		status.States[m] = &PayinSweepStateSummary{
+			PendingBase8: state.PendingBase8, WalletBase8: state.WalletBase8, UsdcPendingMicro: state.UsdcPendingMicro,
+			ProceedsMicro: state.ProceedsMicro, UsdcPayinMicro: state.UsdcPayinMicro, UsdcInPlaceMicro: state.UsdcInPlaceMicro, SentMicro: state.SentMicro,
+			OpenSlices: open, HeldMicro: state.HeldMicro, ReleasedBase8: state.ReleasedBase8, Stopped: state.Stopped,
+		}
+	}
+	return status, nil
+}
+
+// The approval of the config as it reads now.
+type PayinSweepApproval struct {
+	// what a live run needs in approved_config_sha256 after the config is
+	// reviewed
+	Hash  string
+	Start time.Time
+	// the start is the one the sweep set at its first run
+	StartAutomatic bool
+}
+
+// GetPayinSweepApproval is the hash of the config as it reads now, its start
+// included. A config that names no start has none before the sweep's first
+// run, and is refused until then.
+func GetPayinSweepApproval(ctx context.Context) (*PayinSweepApproval, error) {
+	cfg, err := payinSweepConfigFunc()
+	if err != nil {
+		return nil, err
+	}
+	if err := payinSweepResolveStart(ctx, cfg, payinSweepDbStore{}, nil, server.NowUtc(), false); err != nil {
+		return nil, err
+	}
+	if cfg.Start.IsZero() {
+		return nil, errors.New("the sweep has not run since payins.yml appeared, so its start is not set yet; approve after its first run")
+	}
+	return &PayinSweepApproval{Hash: cfg.approvalHash(), Start: cfg.Start, StartAutomatic: cfg.StartAutomatic}, nil
+}
+
+// SettlePayinSweepTransfer is an operator's settling of a live send whose
+// outcome stayed unknown because the wallet's history never showed it: sent,
+// with the transaction id the wallet shows, or never sent, its amount then
+// going with the next week's transfer.
+func SettlePayinSweepTransfer(ctx context.Context, transferId string, txId string, notSent bool) error {
+	for attempt := 0; attempt < 5; attempt += 1 {
+		raw, version := model.GetPayinSweepState(ctx, model.PayinSweepModeLive)
+		if raw == nil {
+			return errors.New("the live sweep has no state yet")
+		}
+		state, err := decodePayinSweepState(raw, model.PayinSweepModeLive)
+		if err != nil {
+			return err
+		}
+		now := server.NowUtc()
+		if err := settlePayinSweepTransferById(state, transferId, txId, notSent, now); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		if _, ok := model.SavePayinSweepState(ctx, model.PayinSweepModeLive, encoded, version); ok {
+			model.AddPayinSweepEvent(ctx, model.PayinSweepModeLive, now, "transfer_settled", map[string]any{"transfer": transferId, "by": "operator", "sent": !notSent, "tx_id": txId})
+			return nil
+		}
+	}
+	return errors.New("the live sweep's state kept changing; try again")
+}
+
+// ReleasePayinSweepHeld is the owner's go for what a coin's week held over its
+// cap in the live sweep: the next run takes it uncapped. It returns the value
+// released, micro-USD when held; zero when the week holds nothing of the coin.
+func ReleasePayinSweepHeld(ctx context.Context, week string, coin string) (int64, error) {
+	if _, ok := payinSweepCoinNamed(coin); !ok {
+		return 0, fmt.Errorf("%q is not a coin the sweep knows", coin)
+	}
+	if start, err := time.Parse("2006-01-02", week); err != nil || start.Weekday() != time.Monday {
+		return 0, errors.New("the week is its Monday, as YYYY-MM-DD")
+	}
+	for attempt := 0; attempt < 5; attempt += 1 {
+		raw, version := model.GetPayinSweepState(ctx, model.PayinSweepModeLive)
+		if raw == nil {
+			return 0, errors.New("the live sweep has no state yet")
+		}
+		state, err := decodePayinSweepState(raw, model.PayinSweepModeLive)
+		if err != nil {
+			return 0, err
+		}
+		now := server.NowUtc()
+		release := releasePayinSweepHeld(state, week, coin, now)
+		if release == nil {
+			return 0, nil
+		}
+		encoded, err := json.Marshal(state)
+		if err != nil {
+			return 0, err
+		}
+		if _, ok := model.SavePayinSweepState(ctx, model.PayinSweepModeLive, encoded, version); ok {
+			model.AddPayinSweepEvent(ctx, model.PayinSweepModeLive, now, "released", map[string]any{"week": week, "coin": coin, "units": payinSweepDecimal(release.Base8), "value_micro": release.Micro})
+			return release.Micro, nil
+		}
+	}
+	return 0, errors.New("the live sweep's state kept changing; try again")
+}
