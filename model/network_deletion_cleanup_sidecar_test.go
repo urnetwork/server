@@ -163,7 +163,9 @@ var (
 		"network_dns_custom_host", "network_tls_account",
 		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
 	}
-	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned"}
+	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
+		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
+		"compute_tier", "compute_paygo"}
 )
 
 // An ACME account row of the network for domain, as POST /tls/custom-account's create writes it.
@@ -245,6 +247,28 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			`,
 			server.NewId(),
 			networkId,
+		))
+		// a compute tier bought in a store and pay as you go on Stripe (DESIGN-SECOND-PASS.md §48.17)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, 'synthetic-original-transaction', now(), now() + interval '30 days', $4, now())
+			`,
+			networkId,
+			int16(sidecarmodel.ComputeTierLevelMini),
+			int16(sidecarmodel.ComputeMarketAppStore),
+			int16(sidecarmodel.ComputeTierStateActive),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_paygo (network_id, stripe_sub, threshold_nano_usd, bill_at_nano_usd, cap_nano_usd, period_start,
+					period_blocks_nano_usd, first_paid, state, update_time)
+				VALUES ($1, 'sub_synthetic_paygo', 5000000000, 50000000000, 200000000000, now(), 0, false, $2, now())
+			`,
+			networkId,
+			int16(sidecarmodel.ComputePaygoStateOn),
 		))
 	})
 }

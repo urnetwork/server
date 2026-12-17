@@ -84,6 +84,9 @@ type parityRequest struct {
 	alpn []string
 	// the highest TLS version offered; zero offers Go's default, TLS 1.3
 	maxTlsVersion uint16
+	// the key exchange groups offered, in order; nil offers Go's defaults,
+	// X25519MLKEM768 first
+	curvePreferences []tls.CurveID
 	// records the cipher suite the server chose. Only the tls cases do: Go
 	// and OpenSSL choose a different AES-GCM key size on every connection
 	// (the tls-suite-choice proposal), which would otherwise repeat in every
@@ -350,6 +353,7 @@ func (self *parityCaseRun) dial(request *parityRequest, sequence int) (*parityCo
 			NextProtos:         alpn,
 			MinVersion:         tls.VersionTLS12,
 			MaxVersion:         request.maxTlsVersion,
+			CurvePreferences:   request.curvePreferences,
 		})
 		tlsConn.SetDeadline(time.Now().Add(settings.ExchangeTimeout))
 		if err := tlsConn.Handshake(); err != nil {
@@ -362,6 +366,8 @@ func (self *parityCaseRun) dial(request *parityRequest, sequence int) (*parityCo
 		conn.conn = tlsConn
 		self.observation.set(prefix+"tls.version", tls.VersionName(tlsState.Version))
 		self.observation.set(prefix+"tls.alpn", tlsState.NegotiatedProtocol)
+		// the group each side's TLS chose, which its Sidecar-Tls-Group names
+		self.observation.set(prefix+"tls.group", tlsState.CurveID.String())
 		if request.recordCipher {
 			self.observation.set(prefix+"tls.cipher", tls.CipherSuiteName(tlsState.CipherSuite))
 		}

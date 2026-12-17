@@ -66,6 +66,11 @@
 //     own, under server's contract gate over the row's state source with sidecar.yml's switch on,
 //     network_acl_head raised as api's sequencer raises it, and a client's relay cut and restored, the one
 //     partition server's exchange takes.
+//   - sidecar_tier.go, the sidecar tier every T3 Net names (sidecartest's NetSettings.Sidecars; QD-1880): a
+//     row's sidecars, auth keys and admission network through server's api and exchange, a T3World bound to
+//     the Net (NewT3WorldOn) under them, so sidecartest's AddSidecar, StartSidecar and NewAuthKey run a
+//     row's sidecars on T3 from the builder that runs them on T2, and server judges an auth key's lifetime
+//     and a DPoP proof's iat on the Net's clock while the tier is open.
 //
 // server/sidecar-t3.sh runs this with -tags sidecar_testhooks,sidecar_pending and
 // WARP_TEST_ENV_FAIL_FAST=1, inside the private test stores test-env.sh attests: its suites cadence on
@@ -73,13 +78,14 @@
 //
 // Not yet here, and failing closed where a row would reach it:
 //
-//   - a T3 Net's AddSidecar: a T3 Net refuses a row that adds a sidecar through sidecartest's helpers,
-//     whose clients would run on T2's platform fakes, rather than passing it there; a T3 test enrolls
-//     T3Sidecars through server's api instead (scenario_sidecar.go), as many as it needs in each of a
-//     T3World's networks (world_networks.go), whose service requests reach the hosts it serves at their
-//     origins. evs and gkm are served so (world_evs.go, world_gkm.go), and a world's devices run their
-//     real KeyDelivery key clients there as ur daemon composes them, or sidecartest's FakeGkm on the real
-//     stores where a case asks for it (T3WorldSettings.FakeGkm); the MLS key client is not here.
+//   - a sidecar tier's tokens on the Net's clock: server mints them on real time, so a tier sidecar's
+//     refresh schedule does not follow a schedule's clock moves as T2's FakeApi's tokens do
+//     (sidecar_tier.go). A T3 test that needs a world's own devices enrolls T3Sidecars through server's api
+//     (scenario_sidecar.go), as many as it needs in each of a T3World's networks (world_networks.go), whose
+//     service requests reach the hosts it serves at their origins. evs and gkm are served so (world_evs.go,
+//     world_gkm.go), and a world's devices run their real KeyDelivery key clients there as ur daemon
+//     composes them, or sidecartest's FakeGkm on the real stores where a case asks for it
+//     (T3WorldSettings.FakeGkm); the MLS key client is not here.
 //   - a link's conditions (SetLink) and a contract's class (SetContractClass) on server's exchange, which
 //     takes neither: a row that asks for one fails as unapplied (sidecartest.Net.Unapplied).
 //   - the capture of the exchange's frames (CC2).

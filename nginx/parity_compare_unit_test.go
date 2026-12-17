@@ -10,6 +10,7 @@ package nginx_test
 // each header limit case the buffer it is for.
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,6 +129,27 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 		}
 	}
 	http10 := &parityRequest{scheme: "https", sni: parityApiName, method: http.MethodGet, target: "/hello", host: parityApiName, proto: "HTTP/1.0"}
+	// TLS 1.2 on both sides, and the group each chose
+	tls12Groups := func(group string) [][2]string {
+		return [][2]string{{"conn[0].tls.version", "TLS 1.2"}, {"conn[0].tls.group", group}}
+	}
+	tls13Groups := func(group string) [][2]string {
+		return [][2]string{{"conn[0].tls.version", "TLS 1.3"}, {"conn[0].tls.group", group}}
+	}
+	// a TLS 1.2 client that offers only X25519, which nginx refuses for its
+	// P-256 certificate, and the front's observation of it served
+	x25519Tls12 := parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519)
+	certificateCurveRefused := [][2]string{{"conn[0].tls.error", "tls: handshake failure"}}
+	certificateCurveServed := func(group string, host string) [][2]string {
+		return [][2]string{
+			{"conn[0].tls.version", "TLS 1.2"},
+			{"conn[0].tls.group", group},
+			{"response[0].status", "200"},
+			{"upstream.count", "1"},
+			{"upstream[0].host", host},
+			{"upstream[0].uri", "/hello"},
+		}
+	}
 	// a chunked body beside a Content-Length, alone and then followed by a
 	// second request on its connection
 	chunkedBesideLength := parityWith(parityWithBody(parityGet(parityApiName, parityApiName, "/upload"), http.MethodPost, []byte("hello"), true), "", [2]string{"Content-Length", "5"}, [2]string{"Transfer-Encoding", "chunked"})
@@ -494,6 +516,25 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 			wantId:     "in-process-switch-headers",
 		},
 		{
+			name:       "nginx's Sidecar-Tls-Group on connect's in-process 101",
+			parityCase: &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
+			front:      [][2]string{{"response[0].status", "101"}},
+			difference: parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: parityAbsent},
+			wantId:     "in-process-switch-headers",
+		},
+		{
+			name:        "another Sidecar-Tls-Group on connect's in-process 101",
+			parityCase:  &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
+			front:       [][2]string{{"response[0].status", "101"}},
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a different Sidecar-Tls-Group on an answer",
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
 			name:        "an always header missing from an in-process 200",
 			parityCase:  &parityCase{name: "unit", tags: []string{"in-process-upgrade"}},
 			front:       [][2]string{{"response[0].status", "200"}},
@@ -664,6 +705,116 @@ func TestParityAcceptancesMatchOnlyTheirDifferences(t *testing.T) {
 			nginx:       longSniRefused,
 			front:       longSniRouted(parityLbName, parityWebName),
 			difference:  parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityWebName},
+			wantUnnamed: true,
+		},
+		{
+			name:       "Go's TLS 1.2 group from the client's order, where OpenSSL takes nginx's",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:      tls12Groups("X25519"),
+			front:      tls12Groups("CurveP384"),
+			difference: parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP384"},
+			wantId:     "tls12-group-choice",
+		},
+		{
+			name:       "each side's Sidecar-Tls-Group naming its TLS 1.2 group",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:      tls12Groups("X25519"),
+			front:      tls12Groups("CurveP384"),
+			difference: parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519", front: "secp384r1"},
+			wantId:     "tls12-group-choice",
+		},
+		{
+			name:        "a different group on TLS 1.3",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls13Groups("X25519MLKEM768"),
+			front:       tls13Groups("X25519"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519MLKEM768", front: "X25519"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a TLS 1.2 group outside nginx's",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP521"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP521"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "a Sidecar-Tls-Group that names no group nginx offers",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-group"}},
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP384"),
+			difference:  parityDifference{key: "response[0].header.Sidecar-Tls-Group", nginx: "X25519", front: "CurveP384"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "the TLS 1.2 group choice in a case not written for it",
+			nginx:       tls12Groups("X25519"),
+			front:       tls12Groups("CurveP384"),
+			difference:  parityDifference{key: "conn[0].tls.group", nginx: "X25519", front: "CurveP384"},
+			wantUnnamed: true,
+		},
+		{
+			name:       "a TLS 1.2 client without the certificate's curve, which nginx refuses, routed as sent",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:       "its group",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "conn[0].tls.group", nginx: parityAbsent, front: "X25519"},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:       "its upstream attempt",
+			parityCase: &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:   []*parityRequest{x25519Tls12},
+			nginx:      certificateCurveRefused,
+			front:      certificateCurveServed("X25519", parityApiName),
+			difference: parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityApiName},
+			wantId:     "tls12-certificate-curve",
+		},
+		{
+			name:        "the front on a group the client never offered",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{x25519Tls12},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("CurveP256", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "the request reaching an upstream under another Host",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{x25519Tls12},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityWebName),
+			difference:  parityDifference{key: "upstream[0].host", nginx: parityAbsent, front: parityWebName},
+			wantUnnamed: true,
+		},
+		{
+			name:        "nginx refusing a client that offered the certificate's curve",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), tls.VersionTLS12, tls.X25519, tls.CurveP256)},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
+			wantUnnamed: true,
+		},
+		{
+			name:        "nginx refusing on TLS 1.3",
+			parityCase:  &parityCase{name: "unit", tags: []string{"tls12-certificate-curve"}},
+			requests:    []*parityRequest{parityWithGroups(parityGet(parityApiName, parityApiName, "/hello"), 0, tls.X25519)},
+			nginx:       certificateCurveRefused,
+			front:       certificateCurveServed("X25519", parityApiName),
+			difference:  parityDifference{key: "response[0].status", nginx: parityAbsent, front: "200"},
 			wantUnnamed: true,
 		},
 		{

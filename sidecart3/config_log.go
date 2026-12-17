@@ -113,6 +113,12 @@ func (self *configLogApi) ReadConfigProjection(ctx context.Context, networkId si
 	return &sidecar.ConfigProjection{SignedGenesis: read.SignedGenesis, Entries: read.Entries, Rows: read.Rows, Tip: read.Tip, More: read.More}, nil
 }
 
+// The sequencer itself: what a sidecar tier puts in api's place, so a network's sidecars post through api's route to the
+// log its readers read (sidecar_tier.go).
+func (self *configLogApi) ModelSequencer() *model.ConfigLogSequencer {
+	return self.sequencer
+}
+
 // Refused: server's sequencer appends only what its check takes.
 func (self *configLogApi) SequenceAnyway(ctx context.Context, networkId sidecar.Id, kind uint32, body []byte) (*bridge.AuthPin, error) {
 	return nil, errors.New("server's sequencer appends nothing its check refuses: a forged clause runs on T2 alone")

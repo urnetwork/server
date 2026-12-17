@@ -32,7 +32,6 @@ package model
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -57,9 +56,9 @@ type fs36Redis interface {
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 }
 
-// The environment's Redis: server's push adapter for the scripts, SET and XADD, and the sender's group
-// commands on server's client, which that adapter does not carry (sidecarhost's does, and sidecarhost
-// imports this package).
+// The environment's Redis: server's push adapter for the scripts (the sender's group creation among them),
+// SET and XADD, and the sender's group reads, acks and claims on server's client, which that adapter does
+// not carry (sidecarhost's does, and sidecarhost imports this package).
 type fs36ServerRedis struct {
 	*SidecarPushRedis
 	client server.RedisClient
@@ -92,16 +91,6 @@ func (self *fs36ServerRedis) GetMany(ctx context.Context, keys []string) ([][]by
 		}
 	}
 	return values, nil
-}
-
-// See pushservice.WakeSenderRedis: the group from the stream's end, made with its stream, and one that
-// stands already left as it is.
-func (self *fs36ServerRedis) StreamGroupCreate(ctx context.Context, key string, group string) error {
-	err := self.client.XGroupCreateMkStream(ctx, key, group, "$").Err()
-	if err != nil && strings.HasPrefix(err.Error(), "BUSYGROUP") {
-		return nil
-	}
-	return err
 }
 
 // See pushservice.WakeSenderRedis.
@@ -150,20 +139,24 @@ func (self *fs36ServerRedis) StreamGroupClaim(ctx context.Context, key string, g
 	return fs36StreamEntries(messages), nextCursor, nil
 }
 
-// A ground's Redis that tells the schedule of each group a sender's reader made: a reader that has made
-// its group reads every entry queued from then on, so a schedule queues none before.
+// A ground's Redis that tells the schedule of each group a sender's reader made, by
+// pushservice.WakeGroupCreateScript, or found standing. The script opens the group at 0-0, so a reader reads
+// every entry its shard retains, those queued before its group too, and a schedule's order of hint and group
+// decides no delivery. Every schedule still waits for the groups before it hints or moves a clock, so that
+// each reader is past its group and in its read, and the timers and settlements it counts are the
+// schedule's alone.
 type fs36GroupRedis struct {
 	fs36Redis
 	made chan string
 }
 
-// See pushservice.WakeSenderRedis.
-func (self *fs36GroupRedis) StreamGroupCreate(ctx context.Context, key string, group string) error {
-	err := self.fs36Redis.StreamGroupCreate(ctx, key, group)
-	if err == nil {
-		self.made <- key
+// See pushservice.WakeSenderRedis: a reader's group sends its shard on made once the script has run.
+func (self *fs36GroupRedis) RunScript(ctx context.Context, script *sidecar.RedisScript, keys []string, args []string) (*sidecar.RedisReply, error) {
+	reply, err := self.fs36Redis.RunScript(ctx, script, keys, args)
+	if err == nil && script.Name == pushservice.WakeGroupCreateScript.Name {
+		self.made <- keys[0]
 	}
-	return err
+	return reply, err
 }
 
 // The sender's token store over the rows, as taskworker's is: a vendor's rejection tombstones only at the

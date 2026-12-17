@@ -4,12 +4,11 @@ package computet3
 
 // The read routes on the private stack's PostgreSQL and Redis (BAL-M12-15; DESIGN-COMPUTE §9.10, §9.13, §14.3, D-BAL-6,
 // D-BAL-7, §18's spend view row): GET api/compute/spend's figures against the charges they sum, through replayed
-// batches and retries; its 7 days counted in UTC whatever the session's zone and date style; its first charge day set
-// by a charge that settled late; a tagged sidecar's charges counting to each sponsor in turn, both routes agreeing and
-// compute_rollup_day finding nothing; a Member's view and holds their own, every other role's the network's; the spend
-// view refused to every device that is not the person's consented one; the balance saying who may buy and whether sales
-// are open; and a statement's lots and lapses. Each route runs through sidecar/handler's frame over the process's
-// global Env, set to the test's, as server's mount serves it.
+// batches and retries; its 30 requested days and its legacy window counted in UTC whatever the session's zone and
+// date style; its first charge day set by a charge that settled late; a tagged sidecar's charges counting to each
+// sponsor in turn, both routes agreeing and compute_rollup_day finding nothing. It covers a Member's own view and
+// holds, access for each role and the person's consented device, the balance's purchase and sale standing, and a
+// statement's lots and lapses. Each route runs through sidecar/handler with the test's global Env as the mount does.
 
 import (
 	"context"
@@ -173,7 +172,7 @@ func (self *computeT3Spending) serve(method string, path string, caller *handler
 func (self *computeT3Spending) view(caller *handler.ComputeApiCaller, by model.ComputeSpendBy) *handler.ComputeSpendAnswer {
 	self.t3.t.Helper()
 	answer := &handler.ComputeSpendAnswer{}
-	query := url.Values{}
+	query := url.Values{"days": {strconv.Itoa(self.settings.SpendRequestMaxDayCount())}}
 	if by != model.ComputeSpendByNone {
 		query.Set("by", string(by))
 	}
@@ -230,20 +229,23 @@ func (self *computeT3Spending) chargesSum(kind model.ComputeChargeKind) (amount 
 }
 
 // Each service's total is the sum of its charges, net of refunds with the refunds apart, and its days the same within
-// the window: through a batch booked twice, a row delivered again after its booking, a refund retried, and a charge 10
-// days back that counts to the total and to no day of the window.
+// the window through replayed bookings and refunds. A charge on the oldest day counts in the window, and the charge
+// from the preceding day counts only toward the lifetime total.
 func TestSpendTotalEqualsItsChargesNetOfRefunds(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		now := computeT3Midday(time.Now().UTC())
 		spending := newComputeT3Spending(t3, now)
+		windowStart := model.ComputeUtcDay(now).AddDate(0, 0, 1-spending.settings.SpendRequestMaxDayCount())
 		agentId, memberA := spending.agentId, spending.memberA
 		modelId := "chutes-qwen3.8-27b-tee-high"
 		first := spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1.25), start: now.Add(-time.Hour),
 			agentId: &agentId, memberId: &memberA, catalogId: modelId, provider: 1})
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(0.75), start: now.Add(-48 * time.Hour),
 			memberId: &memberA, catalogId: modelId, provider: 1})
-		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(2), start: now.Add(-10 * 24 * time.Hour),
+		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(0.25), start: windowStart,
+			memberId: &memberA, catalogId: modelId, provider: 1})
+		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(2), start: windowStart.Add(-time.Second),
 			memberId: &memberA, catalogId: "engy-llama-5-70b-direct-medium", provider: 2})
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindWebSearch, amount: computeT3Usd(0.012), start: now.Add(-time.Hour).Truncate(time.Minute),
 			agentId: &agentId, memberId: &memberA, catalogId: "search/parallel/fast", provider: 8})
@@ -275,15 +277,15 @@ func TestSpendTotalEqualsItsChargesNetOfRefunds(t *testing.T) {
 					t.Errorf("by %q, %s's line %+v; its charges sum to %d, %d refunded, %d charges", by, kind, line, amount, refunded, count)
 					continue
 				}
-				// the window's days: today's and two days back's, never the charge 10 days back
+				// the window includes the oldest day's charge and excludes the preceding day's
 				windowSum := int64(0)
 				for _, day := range line.Days {
 					windowSum += day.AmountNanoUsd
 				}
 				windowWant := t3.queryInt(`SELECT coalesce(sum(amount_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1 AND kind = $2 AND start_time >= $3`,
-					spending.networkId, int16(kind), model.ComputeUtcDay(now).AddDate(0, 0, -6))
+					spending.networkId, int16(kind), windowStart)
 				if windowSum != windowWant {
-					t.Errorf("by %q, %s's 7 days sum to %d, its charges in the window to %d", by, kind, windowSum, windowWant)
+					t.Errorf("by %q, %s's %d days sum to %d, its charges in the window to %d", by, kind, len(view.Days), windowSum, windowWant)
 				}
 				if by != model.ComputeSpendByNone {
 					rowsSum := int64(0)
@@ -303,7 +305,7 @@ func TestSpendTotalEqualsItsChargesNetOfRefunds(t *testing.T) {
 			}
 		}
 		inference := computeT3SpendLine(spending.view(owner, model.ComputeSpendByNone), model.ComputeChargeKindInference)
-		if inference.Total.AmountNanoUsd != computeT3Usd(3.75) || inference.Total.RefundedNanoUsd != computeT3Usd(0.25) || inference.Total.Count != 3 {
+		if inference.Total.AmountNanoUsd != computeT3Usd(4) || inference.Total.RefundedNanoUsd != computeT3Usd(0.25) || inference.Total.Count != 4 {
 			t.Errorf("inference's total %+v", inference.Total)
 		}
 	})
@@ -353,10 +355,10 @@ func (self *computeT3StyleDb) Tx(ctx context.Context, callback func(tx operator.
 	}, options...)
 }
 
-// The 7 days are UTC days, today so far and the 6 before, whatever the session's zone and date style: a charge thirty
+// The 30 days are UTC days, today so far and the 29 before, whatever the session's zone and date style. A charge thirty
 // seconds before UTC midnight counts to yesterday, one thirty seconds after to today, though every session that reads
 // them runs fourteen hours ahead of UTC and writes its dates day first.
-func TestSpendSevenDaysAreUtcDays(t *testing.T) {
+func TestSpendThirtyDaysAreUtcDays(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		now := computeT3Midday(time.Now().UTC())
@@ -364,22 +366,53 @@ func TestSpendSevenDaysAreUtcDays(t *testing.T) {
 		midnight := model.ComputeUtcDay(now)
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(1), start: midnight.Add(-30 * time.Second), provider: 1})
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(2), start: midnight.Add(30 * time.Second), provider: 1})
-		coretest.SetGlobalEnv(t, &computeT3StyleEnv{Env: spending.env})
+		env := &computeT3StyleEnv{Env: spending.env}
+		coretest.SetGlobalEnv(t, env)
 		owner := spending.device(spending.memberA, bridge.MemberRole_MEMBER_ROLE_OWNER)
 		view := spending.view(owner, model.ComputeSpendByNone)
 		want := []string{}
-		for i := 6; 0 <= i; i -= 1 {
+		for i := spending.settings.SpendRequestMaxDayCount() - 1; 0 <= i; i -= 1 {
 			want = append(want, midnight.AddDate(0, 0, -i).Format("2006-01-02"))
 		}
 		if !slices.Equal(view.Days, want) {
 			t.Fatalf("the window %v, want %v", view.Days, want)
 		}
 		line := computeT3SpendLine(view, model.ComputeChargeKindInference)
-		if line == nil || line.Days[5].AmountNanoUsd != computeT3Usd(1) || line.Days[6].AmountNanoUsd != computeT3Usd(2) {
+		if line == nil || len(line.Days) != len(want) || line.Days[len(want)-2].AmountNanoUsd != computeT3Usd(1) || line.Days[len(want)-1].AmountNanoUsd != computeT3Usd(2) {
 			t.Fatalf("the days %+v", line)
 		}
 		if view.FirstChargeDay != midnight.AddDate(0, 0, -1).Format("2006-01-02") {
 			t.Errorf("the first charge day %q", view.FirstChargeDay)
+		}
+		for _, window := range []struct {
+			query url.Values
+			count int
+		}{
+			{count: 7},
+			{query: url.Values{"days": {"3"}}, count: 3},
+		} {
+			answer := &handler.ComputeSpendAnswer{}
+			if status := spending.serve(http.MethodGet, "/compute/spend", owner, window.query, answer); status != http.StatusOK {
+				t.Fatalf("spend query %v answered %d", window.query, status)
+			}
+			windowLine := computeT3SpendLine(answer, model.ComputeChargeKindInference)
+			if !slices.Equal(answer.Days, want[len(want)-window.count:]) || windowLine == nil || len(windowLine.Days) != window.count ||
+				windowLine.Total == nil || line.Total == nil ||
+				*windowLine.Total != *line.Total || answer.FirstChargeDay != view.FirstChargeDay {
+				t.Errorf("spend query %v returned another window or changed the lifetime total", window.query)
+			}
+		}
+		// Existing installations can override their legacy window without setting a new limit.
+		settings := model.DefaultComputeLedgerSettings()
+		settings.SpendDayCount = 45
+		configured := handler.NewComputeSpendHandler(settings)
+		for _, query := range []url.Values{nil, {"days": {"45"}}} {
+			reply, err := configured(env, t3.ctx, owner, &handler.ComputeApiRequest{Query: query})
+			answer, ok := reply.(*handler.ComputeSpendAnswer)
+			if err != nil || !ok || len(answer.Days) != 45 || answer.Days[0] != midnight.AddDate(0, 0, -44).Format(time.DateOnly) ||
+				answer.Days[44] != midnight.Format(time.DateOnly) {
+				t.Errorf("spend query %v lost the configured 45-day window: %v", query, err)
+			}
 		}
 		// the statement's rows and the charges' times read the same in any zone
 		statement := &handler.ComputeStatementAnswer{}
@@ -415,7 +448,8 @@ func TestSpendFirstChargeDaySetByAnEarlierSettlingCharge(t *testing.T) {
 		if view.FirstChargeDay != today.AddDate(0, 0, -3).Format("2006-01-02") {
 			t.Fatalf("after the late charge: %q", view.FirstChargeDay)
 		}
-		if line := computeT3SpendLine(view, model.ComputeChargeKindInference); line == nil || line.Days[3].AmountNanoUsd != computeT3Usd(0.5) || line.Days[6].AmountNanoUsd != computeT3Usd(0.5) {
+		if line := computeT3SpendLine(view, model.ComputeChargeKindInference); line == nil || len(line.Days) != len(view.Days) ||
+			line.Days[len(view.Days)-4].AmountNanoUsd != computeT3Usd(0.5) || line.Days[len(view.Days)-1].AmountNanoUsd != computeT3Usd(0.5) {
 			t.Errorf("the days %+v", line)
 		}
 		spending.settle(&computeT3Charge{kind: model.ComputeChargeKindInference, amount: computeT3Usd(0.5), start: now.Add(-time.Minute), provider: 1})
@@ -450,7 +484,7 @@ func TestSpendAfterSponsorSetCountsEachSponsorsOwn(t *testing.T) {
 			charge server.Id
 		}{{viewer: viewerA, amount: computeT3Usd(1), charge: before}, {viewer: viewerB, amount: computeT3Usd(3), charge: after}} {
 			line := computeT3SpendLine(spending.view(own.viewer, model.ComputeSpendByNone), model.ComputeChargeKindInference)
-			if line == nil || line.Total.AmountNanoUsd != own.amount || line.Days[5].AmountNanoUsd != own.amount {
+			if line == nil || line.Total.AmountNanoUsd != own.amount || len(line.Days) != spending.settings.SpendRequestMaxDayCount() || line.Days[len(line.Days)-2].AmountNanoUsd != own.amount {
 				t.Errorf("member %s's view %+v, want %d", *own.viewer.MemberId, line, own.amount)
 			}
 			charges := spending.chargePages(own.viewer, 10)
