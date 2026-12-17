@@ -130,7 +130,7 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 			remaining = 0
 		}
 		selections := []earlyAccessSelection{}
-		fifoIds := []string{}
+		fifoIds := []server.Id{}
 		take := func(path string, limit int) {
 			if limit <= 0 {
 				return
@@ -159,7 +159,7 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 					server.Raise(rows.Scan(&choice.NetworkId, &choice.RequestTime))
 					selections = append(selections, choice)
 					if path == EarlyAccessAdmitPathDailyFifo {
-						fifoIds = append(fifoIds, choice.NetworkId.String())
+						fifoIds = append(fifoIds, choice.NetworkId)
 						result.Fifo++
 					} else {
 						result.Random++
