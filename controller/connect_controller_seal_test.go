@@ -185,7 +185,8 @@ func TestCreateContractSealCompanionNormalized(t *testing.T) {
 		_, forward := sealTestCreate(t, ctx, window, &protocol.CreateContract{DestinationId: b.Bytes(), WindowDelegation: delegation})
 		sealTestExpect(t, "the forward contract", forward, &a, net.networkId, protocol.ContractClass_ContractClassData, delegation)
 
-		contract, companion := sealTestCreate(t, ctx, b, &protocol.CreateContract{DestinationId: window.Bytes(), Companion: true})
+		request := &protocol.CreateContract{DestinationId: window.Bytes(), Companion: true, RequestId: server.NewId().Bytes()}
+		contract, companion := sealTestCreate(t, ctx, b, request)
 		if contract.ProvideMode != protocol.ProvideMode_Network {
 			t.Fatalf("a same-network companion: %s", contract.ProvideMode)
 		}
@@ -193,6 +194,12 @@ func TestCreateContractSealCompanionNormalized(t *testing.T) {
 		if !forward.SourceSubjectSidecarHeld || !companion.SourceSubjectSidecarHeld ||
 			!bytes.Equal(companion.SourceSubjectClientId, forward.SourceSubjectClientId) || !bytes.Equal(companion.SourceNetworkId, forward.SourceNetworkId) || companion.ContractClass != forward.ContractClass {
 			t.Errorf("the companion's seals differ from its forward contract's")
+		}
+		// The repeat signer reads only the original companion record.
+		_, repeated := sealTestCreate(t, ctx, b, request)
+		sealTestExpect(t, "the repeated normalized companion", repeated, &a, net.networkId, protocol.ContractClass_ContractClassData, nil)
+		if !repeated.SourceSubjectSidecarHeld || !bytes.Equal(repeated.ContractId, companion.ContractId) {
+			t.Fatal("a repeated companion lost its sidecar mark or changed contract")
 		}
 	})
 }
