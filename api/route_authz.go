@@ -497,6 +497,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /oauth/consent":                           routeAccessNetwork, // OAuth consent screen data
 	"GET /oauth/charge-grants":                      routeAccessNetwork, // Account › Connected apps: the caller's own edge sign-ins and charge grants
 	"POST /oauth/charge-grant-revoke":               routeAccessNetwork, // stops the caller's own charge grant at the edge, or forgets a site
+	"POST /oauth/endpoint-charges-end":              routeAccessNetwork, // a BR5 Off cutover: stops every visitor's charge at one of the network's endpoints (QD-1868)
 
 	// the authorization log for the gate hosts that read it through api (ACL-M4-05): a gate host's internal bearer,
 	// verified by hash; api carries the log, and the gate checks its chain and holds the rows to their hash (QD-680)

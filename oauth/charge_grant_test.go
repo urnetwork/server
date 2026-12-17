@@ -907,3 +907,81 @@ func TestChargeGrantRoutesAnswerOnlyTheCallersOwn(t *testing.T) {
 		}
 	})
 }
+
+// A BR5 Off cutover's end (QD-1868): the endpoint's own network ends every visitor's grant there, each with its mark
+// set through the grant's expiry, and leaves the visitor's remembered sign-in and its accept_charge alone. Calling
+// again is safe and sets a lost mark again, keeping the revocation's time; another network ends nothing there; a
+// client token is refused, and so is a host or port no origin takes.
+func TestChargeGrantEndpointEndStopsEveryVisitorsGrant(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		if !server.SidecarMg5Linked() {
+			return
+		}
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		site := newTestChargeSite(t, ctx, protocol.AclVisitorPays_ACL_VISITOR_PAYS_ASK)
+		claims, err := sidecar.VerifyTlsChargeGrant(site.signIn(t, ctx).ChargeGrant, testChargeVerifierKeys(t), server.NowUtc(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grantId := server.Id(claims.GrantId)
+		siteSession := session.Testing_CreateClientSession(ctx, session.NewByJwt(site.siteNetworkId, server.NewId(), "site", false, false))
+		args := &EndEndpointChargesArgs{Host: "shop.net1.root.example", Port: 443}
+
+		// another network holds no endpoint of this name
+		_, stranger := testEdgeNetwork(t, ctx)
+		ended, err := EndEndpointCharges(args, testChargeSession(ctx, stranger))
+		if err != nil || len(ended.GrantIds) != 0 || testChargeMarkTtl(t, ctx, claims.GrantId) != 0 {
+			t.Fatalf("another network's end: %+v, %v", ended, err)
+		}
+
+		ended, err = EndEndpointCharges(args, siteSession)
+		if err != nil || len(ended.GrantIds) != 1 || ended.GrantIds[0] != grantId {
+			t.Fatalf("the end: %+v, %v", ended, err)
+		}
+		server.Redis(ctx, func(r server.RedisClient) {
+			expiry, err := r.PExpireTime(ctx, sidecar.TlsChargeRevokedKey(claims.GrantId)).Result()
+			if err != nil || expiry.Milliseconds() != claims.ExpireTime().UnixMilli() {
+				t.Fatalf("mark expiry = %d, %v, want %d", expiry.Milliseconds(), err, claims.ExpireTime().UnixMilli())
+			}
+		})
+		if signIn := model.GetTlsSignIn(ctx, site.visitor.UserId, site.origin); signIn == nil || !signIn.AcceptCharge {
+			t.Fatal("the end changed the visitor's remembered consent")
+		}
+		listed, err := GetChargeGrants(testChargeSession(ctx, site.visitor))
+		if err != nil || len(listed.Sites) != 1 || listed.Sites[0].Charge == nil || !listed.Sites[0].Charge.Revoked ||
+			listed.Sites[0].Charge.RevokeTime == nil {
+			t.Fatalf("the visitor's listing after the end %+v, %v", listed, err)
+		}
+		revokeTime := *listed.Sites[0].Charge.RevokeTime
+
+		// a lost mark comes back with the next call, which keeps the revocation's time
+		server.Redis(ctx, func(r server.RedisClient) {
+			server.Raise(r.Del(ctx, sidecar.TlsChargeRevokedKey(claims.GrantId)).Err())
+		})
+		ended, err = EndEndpointCharges(args, siteSession)
+		if err != nil || len(ended.GrantIds) != 1 || testChargeMarkTtl(t, ctx, claims.GrantId) <= 0 {
+			t.Fatalf("the second end: %+v, %v", ended, err)
+		}
+		listed, _ = GetChargeGrants(testChargeSession(ctx, site.visitor))
+		connect.AssertEqual(t, listed.Sites[0].Charge.RevokeTime.Equal(revokeTime), true)
+
+		clientId := server.NewId()
+		client := session.Testing_CreateClientSession(ctx, session.NewByJwt(site.siteNetworkId, server.NewId(), "site", false, false))
+		client.ByJwt.ClientId = &clientId
+		if _, err := EndEndpointCharges(args, client); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Fatalf("a client token's end: %v", err)
+		}
+		for _, refused := range []*EndEndpointChargesArgs{
+			{Host: "shop.net1.root.example", Port: 0},
+			{Host: "shop.net1.root.example", Port: 70000},
+			{Host: "Shop.net1.root.example", Port: 443},
+			{Host: "shop.net1.root.example/path", Port: 443},
+			{Host: "", Port: 443},
+		} {
+			if _, err := EndEndpointCharges(refused, siteSession); err == nil || !strings.HasPrefix(err.Error(), "400 ") {
+				t.Fatalf("end %+v: %v", refused, err)
+			}
+		}
+	})
+}
