@@ -63,15 +63,99 @@ type ImplWithInputFunction[T any, R any] func(T, *session.ClientSession) (R, err
 type BodyFormatFunction func(*session.ClientSession, *http.Request) (io.Reader, error)
 type FormatFunction[R any] func(*session.ClientSession, R) (complete bool)
 
-// writeJsonResponse marshals result as JSON and writes it. This is the default
-// response path; calling it directly avoids building a closure per response
-// (unlike going through JsonFormatter). The verbose log is guarded so the `%T`
-// boxing and formatting do not run when V(2) is off.
+// Writes an answer whose body is in hand: status, then body, with the body's
+// exact byte length declared as Content-Length first, so a client knows the
+// size before it reads (the iOS network extension reserves its memory budget
+// for an api body by that length). net/http declares a length by itself only
+// for a body that fits its first write buffer (about 2 KB) when nothing
+// flushes, so a larger JSON answer went out chunked, without one. A status
+// that carries no body (1xx, 204, 304) declares none. Under a HEAD the length
+// is the body's, as the GET's would be, and the server sends no body. The lb
+// compresses only text/html (nginx's `gzip on` default, and the Go front's
+// nginx/response.go), and it drops the length of a body it compresses.
+//
+// Not for a streamed answer (events, downloads, proxied bodies, anything that
+// flushes): that writes and flushes itself, without a length.
+//
+// An answer whose status or first bytes already went out (responseStarted),
+// such as the router's answer to a handler that panicked mid-answer, declares
+// no length: the length would cover only these bytes, and http3's writer
+// sends its head with the first body bytes it flushes, from the header map as
+// it is then.
+func WriteResponse(w http.ResponseWriter, status int, body []byte) {
+	writeResponse(w, nil, status, body)
+}
+
+// WriteResponse, given the header map w already gave the caller, or nil when
+// it gave none, so that an answer asks w for the map once, as http.Error does.
+func writeResponse(w http.ResponseWriter, header http.Header, status int, body []byte) {
+	if responseCarriesBody(status) && !responseStarted(w) {
+		if header == nil {
+			header = w.Header()
+		}
+		header.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
+// The most Unwrap steps responseStarted takes looking for the Router's metrics
+// writer. A routed answer reaches it in at most one (the idempotency gate's
+// recorder); a writer may unwrap to itself, or nest past any use.
+const responseStartedUnwrapBound = 8
+
+// Whether the answer on w has begun, as the Router's metrics writer, which
+// every routed answer passes through, knows it. False for a writer outside a
+// Router, whose callers write one whole answer, and for one whose Unwrap chain
+// does not reach the metrics writer within responseStartedUnwrapBound steps,
+// such as a cycle.
+func responseStarted(w http.ResponseWriter) bool {
+	for range responseStartedUnwrapBound + 1 {
+		switch writer := w.(type) {
+		case interface{ responseStarted() bool }:
+			return writer.responseStarted()
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = writer.Unwrap()
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// Whether an answer of status carries a body (RFC 9110 §6.4.1, §15.3.5,
+// §15.4.5): not a 1xx, 204 or 304.
+func responseCarriesBody(status int) bool {
+	switch {
+	case 100 <= status && status <= 199:
+		return false
+	case status == http.StatusNoContent, status == http.StatusNotModified:
+		return false
+	}
+	return true
+}
+
+// http.Error, with the length declared (WriteResponse): message as plain
+// text, then a newline. A Content-Length set before, for other content, is
+// replaced, unless the answer has begun. Like http.Error it asks w for the
+// header map once, then writes the status and the body.
+func writeHttpError(w http.ResponseWriter, message string, status int) {
+	header := w.Header()
+	header.Set("Content-Type", "text/plain; charset=utf-8")
+	header.Set("X-Content-Type-Options", "nosniff")
+	writeResponse(w, header, status, []byte(message+"\n"))
+}
+
+// writeJsonResponse marshals result as JSON and writes it, with its length
+// (WriteResponse). This is the default response path; calling it directly
+// avoids building a closure per response (unlike going through
+// JsonFormatter). The verbose log is guarded so the `%T` boxing and
+// formatting do not run when V(2) is off.
 func writeJsonResponse[R any](w http.ResponseWriter, result R) {
 	responseJson, err := json.Marshal(result)
 	if err != nil {
 		glog.Infof("[h]response encoding error (%T): %s\n", result, err)
-		http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+		writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 		return
 	}
 
@@ -79,7 +163,7 @@ func writeJsonResponse[R any](w http.ResponseWriter, result R) {
 		v.Infof("[h]response (%T): %d bytes\n", result, len(responseJson))
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(responseJson)
+	WriteResponse(w, http.StatusOK, responseJson)
 }
 
 // JsonFormatter returns a FormatFunction that writes result as JSON. The default
@@ -100,7 +184,7 @@ func wrap[R any](
 	clientSession, err := session.NewClientSessionFromRequest(req)
 	if err != nil {
 		glog.Infof("[h]client session error: %s\n", err)
-		http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+		writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 		return
 	}
 
@@ -242,7 +326,7 @@ func wrapWithInput[T any, R any](
 	clientSession, err := session.NewClientSessionFromRequest(req)
 	if err != nil {
 		glog.Infof("[h]client session error: %s\n", err)
-		http.Error(w, UnexpectedErrorMessage, http.StatusInternalServerError)
+		writeHttpError(w, UnexpectedErrorMessage, http.StatusInternalServerError)
 		return
 	}
 
@@ -256,7 +340,7 @@ func wrapWithInput[T any, R any](
 		// straight to a backend cannot pass it
 		jsonRequestMaxByteCount := currentRouterSettings().JsonRequestMaxByteCount
 		if req.ContentLength > jsonRequestMaxByteCount {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			writeHttpError(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		req.Body = http.MaxBytesReader(w, req.Body, jsonRequestMaxByteCount)
@@ -267,11 +351,11 @@ func wrapWithInput[T any, R any](
 	if err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			writeHttpError(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		glog.Infof("[h]request body formatter error %s\n", err)
-		http.Error(w, InvalidRequestBodyMessage, http.StatusBadRequest)
+		writeHttpError(w, InvalidRequestBodyMessage, http.StatusBadRequest)
 		return
 	}
 
@@ -281,7 +365,7 @@ func wrapWithInput[T any, R any](
 	if err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			writeHttpError(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 		// a truncated or aborted body is client-driven, same as a malformed
@@ -289,7 +373,7 @@ func wrapWithInput[T any, R any](
 		if glog.V(1) {
 			glog.Infof("[h]request read error %s\n", err)
 		}
-		http.Error(w, UnreadableRequestBodyMessage, http.StatusBadRequest)
+		writeHttpError(w, UnreadableRequestBodyMessage, http.StatusBadRequest)
 		return
 	}
 
@@ -304,7 +388,7 @@ func wrapWithInput[T any, R any](
 		if glog.V(1) {
 			glog.Infof("[h]request decoding error %s\n", err)
 		}
-		http.Error(w, InvalidRequestBodyMessage, http.StatusBadRequest)
+		writeHttpError(w, InvalidRequestBodyMessage, http.StatusBadRequest)
 		return
 	}
 
@@ -314,7 +398,7 @@ func wrapWithInput[T any, R any](
 	// nil-pointer panic. No input wrapper has a meaningful null-body contract:
 	// require a concrete JSON value before dispatching any implementation.
 	if bytes.Equal(bytes.TrimSpace(bodyBytes), []byte("null")) {
-		http.Error(w, "request body must not be null", http.StatusBadRequest)
+		writeHttpError(w, "request body must not be null", http.StatusBadRequest)
 		return
 	}
 
@@ -433,10 +517,12 @@ func WrapWithInputBodyFormatterRequireClient[T any, R any](
 // and the request's headers, reading nothing else and verifying nothing,
 // whether to answer before any credential is read; nil discards nothing. prepare decides from the credential's verified
 // client id and the input whether to answer, reading nothing but that
-// client's own rate limit. reply then produces either answer. All three must
-// grant nothing: a discarded input is answered the same for every caller,
-// only a refusal already recorded for that client may be reported again, or
-// the request refused as over the client's rate limit. Every other request
+// client's own rate limit and, for a route recorded as refused for its payer's
+// balance, that payer's balance. reply then produces either answer. All three
+// must grant nothing: a discarded input is answered the same for every caller,
+// only a refusal already recorded for that client may be reported again (a
+// balance refusal only when the payer's balance, read now, refuses it again),
+// or the request refused as over the client's rate limit. Every other request
 // authenticates and runs impl exactly as WrapWithInputRequireClient.
 func WrapWithInputRequireClientUnlessAnswered[T any, A any, R any](
 	discard func(*http.Request, T) (A, bool),
@@ -636,8 +722,7 @@ func writeDbConnectionLost(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	setRetryAfter(w, currentRouterSettings().DbConnectionLostRetryAfter)
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte(dbConnectionLostBody))
+	WriteResponse(w, http.StatusServiceUnavailable, []byte(dbConnectionLostBody))
 }
 
 // Answers err with the status and message it declares by the "<code> message"
@@ -645,7 +730,8 @@ func writeDbConnectionLost(w http.ResponseWriter) {
 // storage, transport or a dependency's url: it is answered with a fixed 500
 // and its text stays in the caller's log. A lock wait that ended and a cut
 // Postgres connection are the two failures a retry gets past, and are
-// answered 503 with a retry hint.
+// answered 503 with a retry hint. Every answer declares its length
+// (WriteResponse).
 func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 	if errors.Is(err, session.ErrAuthUnavailable) {
 		// Only a separately declared safe unavailable body can override the
@@ -656,14 +742,12 @@ func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
 				setRetryAfter(w, currentRouterSettings().AuthUnavailableRetryAfter)
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write(append(body, '\n'))
+				WriteResponse(w, http.StatusServiceUnavailable, append(body, '\n'))
 				return true
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte("{\"error\":\"Authentication temporarily unavailable.\"}\n"))
+		WriteResponse(w, http.StatusServiceUnavailable, []byte("{\"error\":\"Authentication temporarily unavailable.\"}\n"))
 		return true
 	}
 
@@ -674,8 +758,7 @@ func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		setRetryAfter(w, currentRouterSettings().LockTimeoutRetryAfter)
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(lockTimeoutBody))
+		WriteResponse(w, http.StatusServiceUnavailable, []byte(lockTimeoutBody))
 		return true
 	}
 
@@ -723,13 +806,12 @@ func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 		if body, marshalErr := json.Marshal(resultBody.HttpErrorResultBody()); marshalErr == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.WriteHeader(statusCode)
-			_, _ = w.Write(append(body, '\n'))
+			WriteResponse(w, statusCode, append(body, '\n'))
 			return
 		}
 	}
 
-	http.Error(w, message, statusCode)
+	writeHttpError(w, message, statusCode)
 	return
 }
 
@@ -761,6 +843,10 @@ func keepsHttpAnswer(err error) bool {
 // A raise inside impl is returned the same way (server.HandleError logs it), so
 // a storage failure raised from a model call is a 503 and a refusal declared
 // and raised there, such as a 409, keeps its own answer.
+//
+// A lock timeout (server.IsLockTimeout), raised or returned, is logged the
+// same and passed on, so RaiseHttpError answers it as on every route: 503
+// with Retry-After and a fixed body.
 func PrivateErrors[R any](impl ImplFunction[R]) ImplFunction[R] {
 	return func(clientSession *session.ClientSession) (result R, err error) {
 		server.HandleError(func() {
@@ -771,6 +857,9 @@ func PrivateErrors[R any](impl ImplFunction[R]) ImplFunction[R] {
 		}
 		glog.Infof("[h]impl error: [%s]%s\n", implName(impl), err)
 		var empty R
+		if server.IsLockTimeout(err) {
+			return empty, err
+		}
 		return empty, errUndeclaredImpl
 	}
 }
@@ -786,6 +875,9 @@ func PrivateErrorsWithInput[T any, R any](impl ImplWithInputFunction[T, R]) Impl
 		}
 		glog.Infof("[h]request impl error (%T): %s\n", input, err)
 		var empty R
+		if server.IsLockTimeout(err) {
+			return empty, err
+		}
 		return empty, errUndeclaredImpl
 	}
 }

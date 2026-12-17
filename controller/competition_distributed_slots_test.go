@@ -225,6 +225,9 @@ func (self *competitionDistributedPgFixture) selected(index int) *Settings {
 	copy := *self.settings
 	host := copy.DistributedEvaluationPolicy.Hosts[index]
 	copy.executorHostId, copy.executorSlotId = host.HostId, host.SlotId
+	// SQL fixtures stand in for an acknowledged host-check window. Tests of
+	// expiry set the exact boundary instead of advancing a real heartbeat.
+	copy.executorFreshClaimBefore = self.clock.Now().Add(time.Hour)
 	return &copy
 }
 

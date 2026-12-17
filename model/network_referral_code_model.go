@@ -102,6 +102,83 @@ func GetNetworkReferralCode(ctx context.Context, networkId server.Id) *NetworkRe
 
 }
 
+// The network's referral code, made when it has none: every network create
+// path makes one, but a guest network from before guest sign-up was retired
+// and a lag guest network have none, and the account's referral read used to
+// fail for them. Nil when the network is gone. The network's row is held in
+// the creating transaction, so a deletion, whose cleanup removes the code
+// (network_deletion_cleanup.go), waits for the code to commit and then
+// removes it. Two first reads that race keep one code, which both answer; a
+// code another network holds is drawn again by the transaction's rerun of a
+// unique violation.
+func GetOrCreateNetworkReferralCode(ctx context.Context, networkId server.Id) *NetworkReferralCode {
+	if networkReferralCode := GetNetworkReferralCode(ctx, networkId); networkReferralCode != nil {
+		return networkReferralCode
+	}
+
+	var networkReferralCode *NetworkReferralCode
+	server.Tx(ctx, func(tx server.PgTx) {
+		networkReferralCode = nil
+
+		exists := false
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT network_id FROM network
+				WHERE network_id = $1
+				FOR KEY SHARE
+			`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			exists = result.Next()
+		})
+		if !exists {
+			return
+		}
+
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_referral_code (
+					network_id,
+					referral_code
+				)
+				VALUES ($1, $2)
+				ON CONFLICT (network_id) DO NOTHING
+			`,
+			networkId,
+			generateAlphanumericCode(6),
+		))
+
+		// the code this transaction made, or the one a racing read committed
+		result, err = tx.Query(
+			ctx,
+			`
+				SELECT
+					network_id,
+					referral_code
+				FROM network_referral_code
+				WHERE
+					network_id = $1
+			`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				networkReferralCode = &NetworkReferralCode{}
+				server.Raise(result.Scan(
+					&networkReferralCode.NetworkId,
+					&networkReferralCode.ReferralCode,
+				))
+			}
+		})
+		// read committed: the read after the insert sees a racing read's code
+	}, server.TxReadCommitted)
+
+	return networkReferralCode
+}
+
 func GetNetworkIdByReferralCode(referralCode string) *server.Id {
 
 	var networkId *server.Id = nil

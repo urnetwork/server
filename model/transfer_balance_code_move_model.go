@@ -29,9 +29,9 @@ package model
 //
 // It refuses unless exactly one code granted the balance, the code is not
 // cancelled and names the balance's network, that network no longer exists,
-// the balance is unused (no byte spent, no escrow, no debit journal row) and
-// unexpired, and the target network exists. It never moves a Pro gift code
-// (kind pro_gift): that code's balance is only its year's 0-byte Pro marker,
+// the balance is unused (no byte spent, no unsettled escrow, no debit journal
+// row) and unexpired, and the target network exists. It never moves a Pro gift
+// code (kind pro_gift): that code's balance is only its year's 0-byte Pro marker,
 // and the year is a gift renewal with its cycle grants, which do not move.
 //
 // The plan only reads, in one read-only transaction. Its digest binds the
@@ -181,9 +181,10 @@ type RedeemedBalanceMovePlan struct {
 	// whether the network holding the balance exists
 	FromNetworkExists bool `json:"from_network_exists"`
 	// nil when no network has the target id
-	ToNetwork         *RedeemedBalanceMoveNetwork `json:"to_network,omitempty"`
-	EscrowCount       int64                       `json:"escrow_count"`
-	DebitJournalCount int64                       `json:"debit_journal_count"`
+	ToNetwork *RedeemedBalanceMoveNetwork `json:"to_network,omitempty"`
+	// the balance's unsettled escrows (redeemedBalanceMoveUseSql)
+	EscrowCount       int64 `json:"escrow_count"`
+	DebitJournalCount int64 `json:"debit_journal_count"`
 	// the target's Pro entitlement as read by the plan, from the database
 	ToNetworkPro bool `json:"to_network_pro"`
 
@@ -400,6 +401,31 @@ func commitRedeemedBalanceMoveInTx(
 	return plan, nil
 }
 
+// The balance's use besides its spent bytes: its unsettled escrows, through
+// the partial index that holds exactly those
+// (transfer_escrow_unsettled_balance_contract), and its debit journal rows.
+//
+// A settled escrow is history: its payout is already off the balance's bytes,
+// which the move compares with the start (a byte spent refuses it), and one
+// that paid nothing left the balance as it was. Only the unsettled escrows can
+// still change the balance. Counting every escrow of a balance needs an index
+// of all of transfer_escrow by balance, which no other reader uses: without
+// one, the count reads every day's partition in full.
+const redeemedBalanceMoveUseSql = `
+	SELECT
+		(SELECT count(*) FROM transfer_escrow WHERE balance_id = $1 AND settled = false),
+		(SELECT count(*) FROM transfer_debit_journal WHERE balance_id = $1)
+`
+
+// redeemedBalanceMoveUseSql with service_debit_journal's rows among the debit
+// journal's, for a binary that links MG2
+const redeemedBalanceMoveUseWithServiceDebitsSql = `
+	SELECT
+		(SELECT count(*) FROM transfer_escrow WHERE balance_id = $1 AND settled = false),
+		(SELECT count(*) FROM transfer_debit_journal WHERE balance_id = $1) +
+		(SELECT count(*) FROM service_debit_journal WHERE balance_id = $1)
+`
+
 // Reads every fact of the move and decides its state. With lock, the balance
 // and code rows are locked for update (the commit); without, it only reads
 // (the dry run).
@@ -528,24 +554,11 @@ func readRedeemedBalanceMovePlan(
 	}
 	// once this binary links MG2, service_debit_journal's rows count as debit journal
 	// rows too, since its guard keeps their balance as transfer_debit_journal's does
-	debitJournalCountSql := `
-			SELECT
-				(SELECT count(*) FROM transfer_escrow WHERE balance_id = $1),
-				(SELECT count(*) FROM transfer_debit_journal WHERE balance_id = $1)
-		`
+	useSql := redeemedBalanceMoveUseSql
 	if server.SidecarMg2Linked() {
-		debitJournalCountSql = `
-			SELECT
-				(SELECT count(*) FROM transfer_escrow WHERE balance_id = $1),
-				(SELECT count(*) FROM transfer_debit_journal WHERE balance_id = $1) +
-				(SELECT count(*) FROM service_debit_journal WHERE balance_id = $1)
-		`
+		useSql = redeemedBalanceMoveUseWithServiceDebitsSql
 	}
-	result, err = tx.Query(
-		ctx,
-		debitJournalCountSql,
-		balanceId,
-	)
+	result, err = tx.Query(ctx, useSql, balanceId)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
 			server.Raise(result.Scan(&plan.EscrowCount, &plan.DebitJournalCount))
@@ -639,11 +652,16 @@ func readRedeemedBalanceMovePlan(
 		plan.refuse("the balance's network %s exists; only a balance left on a deleted network moves", balanceNetworkId)
 	}
 	if plan.ToNetwork == nil {
-		plan.refuse("no network has id %s", toNetworkId)
+		// for a user's id, the refusal names the network it administers
+		refusal := LiveNetworkRefusal(ctx, tx, toNetworkId)
+		if refusal == "" {
+			refusal = fmt.Sprintf("no network has id %s", toNetworkId)
+		}
+		plan.refuse("%s", refusal)
 	}
 	if move.BalanceByteCount != move.StartBalanceByteCount || 0 < plan.EscrowCount || 0 < plan.DebitJournalCount {
 		plan.refuse(
-			"the balance is used: %d of %d bytes left, %d escrows, %d debit journal rows; only an unused balance moves",
+			"the balance is used: %d of %d bytes left, %d unsettled escrows, %d debit journal rows; only an unused balance moves",
 			move.BalanceByteCount,
 			move.StartBalanceByteCount,
 			plan.EscrowCount,

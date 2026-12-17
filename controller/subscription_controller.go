@@ -13,7 +13,6 @@ import (
 	"io"
 	mathrand "math/rand/v2"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,12 +255,26 @@ type SubscriptionBalanceResult struct {
 	// opening its payment_url when it has one, and Update payment method its
 	// update_payment_url. Omitted otherwise, and from an older server.
 	PaymentPastDue *PaymentPastDue `json:"payment_past_due,omitempty"`
+
+	// ----- the plan's name (model/network_founder_model.go) -----
+	// PlanLabel names the network's plan now: "Free", "Pro", or "Pro
+	// (Founder)" for a Pro network that keeps the limits of the Founder
+	// cutoff (owner, 2026-11-24). Empty from an older server.
+	PlanLabel string `json:"plan_label"`
+	// Founder is set while the network holds Pro (Founder); a client that
+	// names the plan in its own language reads it rather than the label.
+	Founder bool `json:"founder,omitempty"`
 }
 
 type Subscription struct {
 	SubscriptionId server.Id `json:"subscription_id"`
 	Store          string    `json:"store"`
 	Plan           string    `json:"plan"`
+	// the plan's name: "Pro", or "Pro (Founder)" (model.PlanLabel). Empty
+	// from an older server, which a client reads as "Pro".
+	PlanLabel string `json:"plan_label,omitempty"`
+	// the network holds Pro (Founder)
+	Founder bool `json:"founder,omitempty"`
 }
 
 func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceResult, error) {
@@ -279,6 +292,8 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 	// paid balance": a data code is paid but data-only, so that test would report
 	// a data-code buyer as Pro.
 	isPro := model.IsProNetwork(session.Ctx, session.ByJwt.NetworkId)
+	// Pro (Founder) is read only for a Pro network: one key lookup
+	founder := model.IsNetworkFounder(session.Ctx, session.ByJwt.NetworkId, isPro)
 
 	// every store with a window covering now, in market order
 	markets := model.GetActiveSubscriptionRenewalMarkets(
@@ -291,7 +306,9 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 
 	if isPro {
 		currentSubscription = &Subscription{
-			Plan: model.SubscriptionTypeSupporter,
+			Plan:      model.SubscriptionTypeSupporter,
+			PlanLabel: model.PlanLabel(true, founder),
+			Founder:   founder,
 		}
 
 		if store, ok := currentSubscriptionStore(markets); ok {
@@ -305,12 +322,16 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 	subscriptions := []*Subscription{}
 	for _, market := range markets {
 		subscriptions = append(subscriptions, &Subscription{
-			Store: market,
-			Plan:  model.SubscriptionTypeSupporter,
+			Store:     market,
+			Plan:      model.SubscriptionTypeSupporter,
+			PlanLabel: model.PlanLabel(true, founder),
+			Founder:   founder,
 		})
 	}
 
 	return &SubscriptionBalanceResult{
+		PlanLabel:              model.PlanLabel(isPro, founder),
+		Founder:                founder,
 		BalanceByteCount:       transferBalanceSummary.BalanceByteCount,
 		StartBalanceByteCount:  transferBalanceSummary.StartBalanceByteCount,
 		OpenTransferByteCount:  transferBalanceSummary.OpenTransferByteCount,
@@ -325,16 +346,18 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 
 // currentSubscriptionStore is the store current_subscription names, from the
 // network's active markets in market order (GetActiveSubscriptionRenewalMarkets):
-// the first that is not a redeemed gift year, else the gift. Clients show the
-// manage or cancel link of this store only, and released apps do not know
-// "gift", so a subscriber who also redeemed a gift (its year queued after the
-// paid period, or overlapping once the subscription renews) keeps the link to
-// stop paying during the gift year: nothing on our side changes their billing
+// the first that is neither a redeemed gift year nor an App Store Family
+// Sharing grant, else the first of those. Clients show the manage or cancel
+// link of this store only, and released apps know neither "gift" nor
+// "apple_family" (which they file under the App Store), so a subscriber who
+// also redeemed a gift (its year queued after the paid period, or overlapping
+// once the subscription renews), or who also has a family member's Pro, keeps
+// the link to stop paying: nothing on our side changes their billing
 // (mmm/GIFTOFPRIVACY.md §9, answer 4). Among the other markets this is the
 // first, as MIN(market) named it before. ok is false with no active market.
 func currentSubscriptionStore(markets []model.SubscriptionMarket) (store model.SubscriptionMarket, ok bool) {
 	for _, market := range markets {
-		if market != model.SubscriptionMarketGift {
+		if market != model.SubscriptionMarketGift && market != model.SubscriptionMarketAppleFamily {
 			return market, true
 		}
 	}
@@ -391,7 +414,11 @@ const (
 	// cards held the buyer's network or address for a day, or a daily cap on
 	// card purchase starts has no room (free trials by network and by
 	// address, card purchases by address). The message names the wait
-	// (subscription_stripe_purchase_limit.go)
+	// (subscription_stripe_purchase_limit.go). The purchase report
+	// (/subscription/verify-stripe-checkout) answers it too for a checkout
+	// closed after a Radar block or its third declined card, while the
+	// network, customer and email that cycled cards through it wait
+	// (subscription_stripe_checkout_cycling.go)
 	PurchaseErrorCodeTooManyAttempts = "too_many_attempts"
 	// the payment could not be started (Stripe or the database failed); a
 	// retry may work
@@ -412,9 +439,10 @@ const (
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeIncorrectCvc = "incorrect_cvc"
 	// a Stripe trial's card was declined by its bank when the server
-	// authorized it (a hold released at once, never charged), so the trial did
-	// not start and the card is never charged; the buyer tries another card in
-	// a new payment sheet or checkout
+	// authorized it (a hold released at once, never charged), or no
+	// authorization could judge it (a processing error on every attempt), so
+	// the trial did not start and the card is never charged; the buyer tries
+	// again or another card in a new payment sheet or checkout
 	// (subscription_stripe_card_authorization.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeCardDeclined = "card_declined"
@@ -764,7 +792,7 @@ func createBalanceCodeForSale(
 		} else if redeemResult != nil && redeemResult.Error != nil {
 			// "already redeemed" IS the retry: the data is already where it belongs.
 			// Anything else (expired, voided by a refund) means it is not.
-			applied = strings.Contains(strings.ToLower(redeemResult.Error.Message), "already redeemed")
+			applied = model.RedeemRefusedAsAlreadyRedeemed(redeemResult.Error)
 			glog.Infof(
 				"[sub]balance code %s redeem into network %s: %s\n",
 				balanceCode.BalanceCodeId, *redeemNetworkId, redeemResult.Error.Message,
@@ -839,49 +867,30 @@ func RedeemBalanceCode(
 	)
 }
 
-// https://developers.google.com/android-publisher/authorization
-func playAuth(ctx context.Context) (string, error) {
-	form := url.Values{}
-	form.Add("grant_type", "refresh_token")
-	form.Add("client_id", playClientId())
-	form.Add("client_secret", playClientSecret())
-	form.Add("refresh_token", playRefreshToken())
-
-	result, err := server.HttpPostForm(
-		ctx,
-		"https://accounts.google.com/o/oauth2/token",
-		form,
-		server.NoCustomHeaders,
-		server.ResponseJsonObject[map[string]any],
-	)
-	if err != nil {
-		return "", err
-	}
-
-	tokenType := result["token_type"]
-	accessToken := result["access_token"]
-
-	if tokenType == "Bearer" {
-		return fmt.Sprintf("Bearer %s", accessToken), nil
-	}
-	return "", errors.New("Could not auth.")
-}
-
-func playAuthHeader(ctx context.Context, header http.Header) {
-	if auth, err := playAuth(ctx); err == nil {
-		header.Add("Authorization", auth)
-	}
-}
-
 type PlayRtdnMessage struct {
 	Version                  string                        `json:"version"`
 	PackageName              string                        `json:"packageName"`
 	SubscriptionNotification *PlaySubscriptionNotification `json:"subscriptionNotification,omitempty"`
-	// compute's consumables and Play's voided purchases (compute_store_play.go);
-	// Pro's paths read neither
+	// compute's consumables (compute_store_play.go); Pro's paths read none
 	OneTimeProductNotification *PlayOneTimeProductNotification `json:"oneTimeProductNotification,omitempty"`
+	// an order Play voided: a refund, a chargeback or a revocation
+	// (payment_reconcile_play_voided.go)
 	VoidedPurchaseNotification *PlayVoidedPurchaseNotification `json:"voidedPurchaseNotification,omitempty"`
 }
+
+// https://developer.android.com/google/play/billing/rtdn-reference#voided-purchase
+type PlayVoidedPurchaseNotification struct {
+	PurchaseToken string `json:"purchaseToken"`
+	OrderId       string `json:"orderId"`
+	// 1 a subscription, 2 a one-time product
+	ProductType int `json:"productType"`
+	// 1 a full refund, 2 a quantity-based partial refund
+	RefundType int `json:"refundType"`
+}
+
+// The refundType of a voided purchase notification for a partial refund of a
+// multi-quantity one-time product. A fact of Play's notification format.
+const playVoidedRefundTypeQuantityPartial = 2
 
 type PlaySubscriptionNotification struct {
 	Version          string `json:"version"`
@@ -974,14 +983,7 @@ func playAcknowledgeSubscription(
 		rtdnMessage.SubscriptionNotification.SubscriptionId,
 		rtdnMessage.SubscriptionNotification.PurchaseToken,
 	)
-	_, err := server.HttpPostRawRequireStatusOk(
-		ctx,
-		url,
-		[]byte{},
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-	)
+	_, err := playApiPost(ctx, url, []byte{}, playApiRawBody)
 	if err != nil {
 		glog.Errorf(
 			"[sub]play acknowledge failed for token %s: %s\n",
@@ -1147,7 +1149,6 @@ const playRtdnNotificationTypeRevoked = 12
 var playPublisherApiBaseUrl = "https://androidpublisher.googleapis.com"
 var playPackageNameFunc = playPackageName
 var playSkusFunc = func() map[string]*Sku { return playSkus() }
-var playAuthHeaderFunc = playAuthHeader
 
 // The onboarding trial outcome writers the webhook calls. Replaceable only by
 // the hermetic Play webhook tests, which record the outcome instead of reading
@@ -1220,24 +1221,15 @@ func playWebhook(
 			}
 			return &PlayWebhookResult{}, nil
 		}
+		if rtdnMessage.VoidedPurchaseNotification != nil {
+			// a refund, a chargeback or a revocation: what the order paid for ends
+			return playHandleVoidedPurchaseNotification(clientSession, rtdnMessage.PackageName, rtdnMessage.VoidedPurchaseNotification)
+		}
 		// https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2/get
 		// https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptionsv2#SubscriptionPurchaseV2
 		// https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.subscriptions/acknowledge
 		if rtdnMessage.SubscriptionNotification != nil {
-			url := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				rtdnMessage.PackageName,
-				rtdnMessage.SubscriptionNotification.PurchaseToken,
-			)
-			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-				clientSession.Ctx,
-				url,
-				func(header http.Header) {
-					playAuthHeaderFunc(clientSession.Ctx, header)
-				},
-				server.ResponseJsonObject[*PlaySubscription],
-			)
+			sub, err := playGetSubscription(clientSession.Ctx, rtdnMessage.PackageName, rtdnMessage.SubscriptionNotification.PurchaseToken)
 			if err != nil {
 				if v, ok := err.(*server.HttpStatusError); ok {
 					switch v.StatusCode {
@@ -1665,20 +1657,7 @@ func PlaySubscriptionRenewalInConn(connOwner server.PgConn,
 	clientSession *session.ClientSession,
 ) (*PlaySubscriptionRenewalResult, error) {
 
-	url := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		playSubscriptionRenewal.PackageName,
-		playSubscriptionRenewal.PurchaseToken,
-	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		clientSession.Ctx,
-		url,
-		func(header http.Header) {
-			playAuthHeaderFunc(clientSession.Ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	sub, err := playGetSubscription(clientSession.Ctx, playSubscriptionRenewal.PackageName, playSubscriptionRenewal.PurchaseToken)
 	if err != nil {
 		if v, ok := err.(*server.HttpStatusError); ok {
 			switch v.StatusCode {
@@ -1961,6 +1940,15 @@ func playCreditWindowInTx(
 	if !server.NowUtc().Before(maxExpiryTime) {
 		return playWindowCovered, false, nil
 	}
+	// The order that paid for the window was voided (a refund, a
+	// chargeback): Play can keep the purchase active until its next renewal,
+	// and the window the voiding ended is no longer in the purchase's credit
+	// history, so without this the window was credited afresh, or held
+	// (payment_reconcile_play_voided.go). The record is read under the
+	// purchase's lock, which the end that writes it holds too.
+	if model.PlayOrderVoidedInTx(tx, clientSession.Ctx, playPaidOrderIds(sub, maxExpiryTime)) {
+		return playWindowCovered, false, nil
+	}
 
 	if _, err := model.GetOverlappingTransferBalanceInTx(tx, clientSession.Ctx, playSubscriptionRenewal.PurchaseToken, maxExpiryTime); err == nil {
 		// a concurrent credit for this expiry already landed
@@ -2142,8 +2130,16 @@ func playHoldGraceEntitlementInTx(
 // an open window (the cycle grants, the new-purchase guard, the cancel path)
 // that pays for no period, and a zero-byte Pro marker with its exact window,
 // so the end paths retire it. No bytes, no revenue, no sales notice and no
-// onboarding or win-back record. held is false when an earlier hold has the
-// window.
+// onboarding or win-back record.
+//
+// The purchase keeps one open hold. Play moves the expiry again and again
+// while it retries a charge, and each poll wrote a new hold row for the moved
+// expiry: the window collected open rows that differ only by their end, and
+// ending the purchase moved them all to one end, which the renewal key refuses
+// (subscription_renewal_pkey), so a refund, revocation or expiry failed on
+// every retry and the network stayed Pro. A poll now moves the open hold's
+// end, with its marker (model.ExtendPlayHoldInTx). held is false when the
+// open hold already runs through endTime with its marker.
 func playHoldEntitlementLockedInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -2151,25 +2147,53 @@ func playHoldEntitlementLockedInTx(
 	startTime time.Time,
 	endTime time.Time,
 ) (held bool, returnErr error) {
-	renewal := &model.SubscriptionRenewal{
-		NetworkId:          playSubscriptionRenewal.NetworkId,
-		StartTime:          startTime,
-		EndTime:            endTime,
-		NetRevenue:         0,
-		PurchaseToken:      playSubscriptionRenewal.PurchaseToken,
-		SubscriptionType:   model.SubscriptionTypeSupporter,
-		SubscriptionMarket: model.SubscriptionMarketGoogle,
+	holdEndTime := endTime
+	openEndTime, open := model.GetOpenPlayHoldEndTimeInTx(
+		tx,
+		ctx,
+		playSubscriptionRenewal.NetworkId,
+		playSubscriptionRenewal.PurchaseToken,
+		startTime,
+		server.NowUtc(),
+	)
+	switch {
+	case !open:
+		renewal := &model.SubscriptionRenewal{
+			NetworkId:          playSubscriptionRenewal.NetworkId,
+			StartTime:          startTime,
+			EndTime:            endTime,
+			NetRevenue:         0,
+			PurchaseToken:      playSubscriptionRenewal.PurchaseToken,
+			SubscriptionType:   model.SubscriptionTypeSupporter,
+			SubscriptionMarket: model.SubscriptionMarketGoogle,
+		}
+		if err := model.AddSubscriptionRenewalInTx(tx, ctx, renewal); err != nil {
+			return false, err
+		}
+	case openEndTime.Before(endTime):
+		if model.ExtendPlayHoldInTx(
+			tx,
+			ctx,
+			playSubscriptionRenewal.NetworkId,
+			playSubscriptionRenewal.PurchaseToken,
+			startTime,
+			openEndTime,
+			endTime,
+		) {
+			return true, nil
+		}
+		// a hold without a marker gets one below
+	default:
+		// the open hold runs through the window already
+		holdEndTime = openEndTime
 	}
-	if err := model.AddSubscriptionRenewalInTx(tx, ctx, renewal); err != nil {
-		return false, err
-	}
-	if model.HasPlayGraceHoldInTx(tx, ctx, playSubscriptionRenewal.PurchaseToken, startTime, endTime) {
+	if model.HasPlayGraceHoldInTx(tx, ctx, playSubscriptionRenewal.PurchaseToken, startTime, holdEndTime) {
 		return false, nil
 	}
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
 		NetworkId:             playSubscriptionRenewal.NetworkId,
 		StartTime:             startTime,
-		EndTime:               endTime,
+		EndTime:               holdEndTime,
 		StartBalanceByteCount: 0,
 		NetRevenue:            0,
 		SubsidyNetRevenue:     0,
@@ -2351,6 +2375,7 @@ func PlaySubscriptionRenewalPost(
 			userAuth:  userAuth,
 			template: &SubscriptionEndedTemplate{
 				DataOnly: ok && !sku.Supporter,
+				Founder:  !(ok && !sku.Supporter) && model.HasNetworkFounderInTx(clientSession.Ctx, tx, networkId),
 			},
 		})
 	}
@@ -2889,6 +2914,10 @@ type AccountData struct {
 	Account             string               `json:"account"`
 	NativeBalanceChange int64                `json:"nativeBalanceChange"`
 	TokenBalanceChanges []TokenBalanceChange `json:"tokenBalanceChanges"`
+	// a signer or a writable account of a transaction read from the chain
+	// (solanaTransactionFromParsed), which a Solana Pay reference never is.
+	// Helius does not deliver it; its balance changes stand for it there.
+	signerOrWritable bool
 }
 
 type TokenBalanceChange struct {
@@ -2961,7 +2990,7 @@ func solanaPaymentRecipient() string {
 // db lookups and writes HeliusWebhook makes, as seams so a test can drive a batch
 // (including a failed write) without Postgres
 var (
-	heliusSearchPaymentIntents           = model.SearchPaymentIntents
+	heliusSearchPaymentIntents           = model.SearchOpenPaymentIntentsInConn
 	heliusIsSolanaPaymentCompleted       = model.IsSolanaPaymentCompleted
 	heliusRecordUnfulfilledSolanaPayment = model.RecordUnfulfilledSolanaPayment
 	heliusListIntentsByAmountMicro       = model.ListSolanaPaymentIntentsByAmountMicro
@@ -3208,21 +3237,31 @@ type solanaPaymentDecision struct {
 // (solanaDbPaymentLookups); tests use an in-memory fake, so the matching rules
 // are exercised without Postgres.
 type solanaPaymentLookups interface {
-	// the open intent whose reference is one of references, or nil
-	searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error)
+	// the open intents whose reference is one of references, at most
+	// model.SolanaReferenceSearchLimit, leaving out those created after
+	// createdBy when it is set (model.SearchOpenPaymentIntentsInConn)
+	searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error)
 	// whether this transaction signature already consumed an intent
 	isPaymentCompleted(signature string) bool
 	// every intent, open or consumed, quoted exactly amountMicro that expires
 	// after minExpiresAt (model.ListSolanaPaymentIntentsByAmountMicro)
 	intentsByAmountMicro(amountMicro int64, minExpiresAt time.Time) ([]*model.SolanaPaymentIntent, error)
+	// every intent, open or consumed, quoted priceMicro plus a sub-cent
+	// suffix whose window covers sentAt, allowing the memo-less clock skew
+	// (model.ListSolanaPaymentIntentsQuotingPriceMicroInConn)
+	intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error)
 }
 
 type solanaDbPaymentLookups struct {
 	clientSession *session.ClientSession
 }
 
-func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string) (*model.PaymentIntentSearchResult, error) {
-	return heliusSearchPaymentIntents(references, self.clientSession)
+func (self *solanaDbPaymentLookups) intentsQuotingPriceMicro(priceMicro int64, sentAt time.Time) ([]*model.SolanaPaymentIntent, error) {
+	return model.ListSolanaPaymentIntentsQuotingPriceMicroInConn(nil, self.clientSession.Ctx, priceMicro, sentAt, solanaMemolessClockSkew)
+}
+
+func (self *solanaDbPaymentLookups) searchIntentsByReference(references []string, createdBy *time.Time) ([]*model.PaymentIntentSearchResult, error) {
+	return heliusSearchPaymentIntents(nil, references, createdBy, self.clientSession)
 }
 
 func (self *solanaDbPaymentLookups) isPaymentCompleted(signature string) bool {
@@ -3245,10 +3284,33 @@ func (self *solanaDbPaymentLookups) intentsByAmountMicro(amountMicro int64, minE
 //   - no open intent: a redelivery of an already credited signature is
 //     skipped; otherwise the payment is matched by its exact unique amount
 //     (solanaDecideMemolessPayment) and credited only when unambiguous, else
-//     recorded as no_intent
+//     recorded as no_intent. A memo that matched no intent keeps a payment
+//     from the amount match here; past the memo grace it no longer does
+//     (solanaDecidePaymentPastMemoGrace)
 func solanaDecidePayment(
 	transaction *SolanaTransaction,
 	lookups solanaPaymentLookups,
+) *solanaPaymentDecision {
+	return solanaDecidePaymentMatching(transaction, lookups, false)
+}
+
+// solanaDecidePaymentPastMemoGrace is solanaDecidePayment for a payment whose
+// on-chain time is the memo grace past (the reconcile's amount leg,
+// solana_unfulfilled_amount_match.go): its reference first, as always, then
+// its exact amount even when it carries a memo that matched no intent.
+func solanaDecidePaymentPastMemoGrace(
+	transaction *SolanaTransaction,
+	lookups solanaPaymentLookups,
+) *solanaPaymentDecision {
+	return solanaDecidePaymentMatching(transaction, lookups, true)
+}
+
+// The decision of solanaDecidePayment; pastMemoGrace lets a payment whose memo
+// matched no intent be matched by its exact amount.
+func solanaDecidePaymentMatching(
+	transaction *SolanaTransaction,
+	lookups solanaPaymentLookups,
+	pastMemoGrace bool,
 ) *solanaPaymentDecision {
 	if transaction.Type != "TRANSFER" {
 		glog.Infof("HeliusWebhook: ignoring non-transfer transaction: %s of type %s", transaction.Signature, transaction.Type)
@@ -3299,10 +3361,20 @@ func solanaDecidePayment(
 
 	// every string the reference could be found under: the account keys (a
 	// Solana Pay wallet attaches the reference as an account) and the memo
-	// texts (a payment sent by hand carries it as the transfer memo)
+	// texts (a payment sent by hand carries it as the transfer memo), less
+	// the accounts the transaction names in another role
 	accounts := solanaReferenceCandidates(transaction)
 
-	paymentSearchResult, err := lookups.searchIntentsByReference(accounts)
+	// on-chain time, when the webhook carried one, for the unfulfilled record
+	// and the search: an intent made after the payment did not give it its
+	// reference
+	var transactionTime *time.Time
+	if transaction.Timestamp != 0 {
+		t := time.Unix(transaction.Timestamp, 0).UTC()
+		transactionTime = &t
+	}
+
+	paymentSearchResults, err := lookups.searchIntentsByReference(accounts, solanaReferenceCreatedBy(transactionTime))
 
 	if err != nil {
 		glog.Infof("HeliusWebhook: error searching payment intents: %v", err)
@@ -3312,11 +3384,16 @@ func solanaDecidePayment(
 		}
 	}
 
-	// on-chain time, when the webhook carried one, for the unfulfilled record
-	var transactionTime *time.Time
-	if transaction.Timestamp != 0 {
-		t := time.Unix(transaction.Timestamp, 0).UTC()
-		transactionTime = &t
+	if 1 < len(paymentSearchResults) {
+		// the transaction names more than one open intent: crediting any one
+		// of them could give one buyer's payment to another. Nothing is
+		// credited, not even by amount; the payment is recorded for an
+		// operator with the intents it names, and counted
+		return solanaAmbiguousReferenceDecision(transaction, tokenAmountReceived, accounts, transactionTime, paymentSearchResults)
+	}
+	var paymentSearchResult *model.PaymentIntentSearchResult
+	if len(paymentSearchResults) == 1 {
+		paymentSearchResult = paymentSearchResults[0]
 	}
 
 	if paymentSearchResult == nil {
@@ -3335,7 +3412,8 @@ func solanaDecidePayment(
 		// unknown reference. A late payment whose intent has merely EXPIRED but
 		// not yet been swept never lands here: the search ignores expires_at on
 		// purpose, so it still resolves and is credited -- late is not
-		// fraudulent.
+		// fraudulent. The sweep keeps an unpaid intent until its expiry plus
+		// its amount's hold (model.CleanupExpiredPaymentIntents).
 		//
 		// Try the exact unique amount; what does not match unambiguously is
 		// recorded with the account keys and memos the reference was searched
@@ -3346,14 +3424,15 @@ func solanaDecidePayment(
 			TokenAmountUsd:      tokenAmountReceived,
 			ReferenceCandidates: accounts,
 			TransactionTime:     transactionTime,
-		})
+		}, pastMemoGrace)
 		switch decision.action {
 		case solanaPaymentActionCredit:
+			// never the network beside the payment: a log line would
+			// outlive the unlink
 			glog.Infof(
-				"HeliusWebhook: transaction %s has no reference; matched intent %s (network %s) by its unique amount %.6f USDC\n",
+				"HeliusWebhook: transaction %s has no reference; matched intent %s by its unique amount %.6f USDC\n",
 				transaction.Signature,
 				decision.intent.PaymentReference,
-				*decision.intent.NetworkId,
 				decision.tokenAmountUsd,
 			)
 		case solanaPaymentActionRecord:
@@ -3483,6 +3562,21 @@ func solanaCreditPaymentIntentInConn(connOwner server.PgConn,
 	return credited, nil
 }
 
+// solanaRevenueNanoCents is the revenue a payment of the old Solana Pay
+// endpoints records for what it received: whole cents. The sub-cent suffix
+// that makes each quote unique (model.SolanaUniqueAmountMaxSuffixMicro) is a
+// way to match a payment, not revenue, and a renewal's or a data pack's
+// revenue that kept it would be the payment's own amount, which the unlinked
+// intent and the chain keep, so one equality would join the two again (F2 of
+// the second review). An exact payment's revenue is the plan's price, as
+// every exact payment of it is; an overpayment's cents stay revenue; a refund
+// (CryptoOperatorPlanRefund), which sends back what the revenue says was
+// received, is short of the payment by less than a cent.
+func solanaRevenueNanoCents(receivedUsd float64) model.NanoCents {
+	const cent = model.NanoCents(10_000_000)
+	return model.UsdToNanoCents(receivedUsd) / cent * cent
+}
+
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
 // the pro balance, then the sales notice of the new payment.
@@ -3495,7 +3589,7 @@ func solanaCreditPlanIntentInTx(
 	startTime time.Time,
 	endTime time.Time,
 ) (credited bool, returnErr error) {
-	netRevenue := model.UsdToNanoCents(tokenAmountReceivedUsd)
+	netRevenue := solanaRevenueNanoCents(tokenAmountReceivedUsd)
 
 	if err := model.LockPaymentNetworkInTx(
 		tx,
@@ -3559,11 +3653,19 @@ func solanaCreditPlanIntentInTx(
 	)
 	// the term's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId)
+	// the regional tier and the welcome offer, in the credit's transaction
+	// and before its unlink, which takes the reference off the renewal
+	solanaRecordOnboardingInTx(tx, clientSession.Ctx, paymentSearchResult, startTime)
+	// the intent stays linked until the payment is final (owner decision 31,
+	// 2026-12-11); then, when its client showed the refund code, the unlink
+	// job gives the renewal an id only the buyer's refund code derives and the
+	// intent forgets the network (model.UnlinkSolanaPaymentIntents), else 30
+	// days on, as before refund codes
 
 	// this call consumed the intent: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
-		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, 0)
+		return solanaSalesNotice(paymentSearchResult, tokenAmountReceivedUsd, 0, paymentSearchResult.ShowsRefundCode)
 	})
 
 	return true, nil
@@ -3616,6 +3718,13 @@ type SolanaPaymentIntentArgs struct {
 	// agree on (price_tier_signals.go), and the intent keeps this in the
 	// tier's evidence
 	StorefrontCountry string `json:"storefront_country,omitempty"`
+	// true from a client that shows the payment's refund code to its buyer
+	// (refund_code): only then does the intent get one, and only then is the
+	// payment unlinked from the network, once final. Absent or false, it
+	// stays linked until the 30-day unlink, as before refund codes, and an
+	// operator refunds it by its reference. Added after the other fields;
+	// older clients leave it out
+	ShowsRefundCode bool `json:"shows_refund_code,omitempty"`
 }
 
 type SolanaPaymentIntentResult struct {
@@ -3636,6 +3745,14 @@ type SolanaPaymentIntentResult struct {
 	// rotated receiving address reaches every client with the quote.
 	Recipient    string `json:"recipient,omitempty"`
 	SplTokenMint string `json:"spl_token_mint,omitempty"`
+	// the payment's refund code, the value its buyer presents to claim a
+	// refund once it is paid, which names no account: once the payment is
+	// credited and final the server unlinks it from the network and keeps only
+	// the code's keyed hash (model/crypto_payment_refund_model.go), so it
+	// cannot show the code again. Only for an intent made with
+	// shows_refund_code; left out for any other. Added after the other fields;
+	// older clients ignore it
+	RefundCode string `json:"refund_code,omitempty"`
 }
 
 type SolanaPaymentIntentError struct {
@@ -3739,13 +3856,29 @@ func CreateSolanaPaymentIntent(
 		regularUsd = tier.Tier.YearlyUsd
 	}
 
+	// The reference is the client's: a canonical 32-byte public key that no
+	// payment names in another role (solanaValidIntentReference).
+	if !solanaValidIntentReference(intent.Reference) {
+		return &SolanaPaymentIntentResult{
+			Error: &SolanaPaymentIntentError{
+				Code:    PurchaseErrorCodeInvalidRequest,
+				Message: "Invalid payment reference.",
+			},
+		}, nil
+	}
+
 	// The error used to be discarded here, so a duplicate or failed intent looked exactly
 	// like a successful one -- and the customer was sent off to pay against an intent
 	// that did not exist.
 	//
 	// The quote is the price plus a reserved sub-cent suffix, so a payment sent
 	// without the reference is still identified by its exact amount.
-	amountUsd, err := model.CreateSolanaPlanPaymentIntentWithUniqueAmount(
+	// the refund code is the buyer's, made only when the client shows it: the
+	// credit then unlinks the payment from the network and keeps only its
+	// keyed hash (model/crypto_payment_refund_model.go). Without, the payment
+	// stays linked until the 30-day unlink, as before refund codes
+	refundSecret := cryptoNewRefundSecret(intent.ShowsRefundCode)
+	amountUsd, err := model.CreateSolanaPaymentIntentWithRefundSecret(
 		clientSession.Ctx,
 		intent.Reference,
 		clientSession.ByJwt.NetworkId,
@@ -3754,6 +3887,7 @@ func CreateSolanaPaymentIntent(
 		server.NowUtc().Add(solanaPlanIntentDuration),
 		solanaPickAmountSuffixMicro,
 		tier.Evidence.rowJson(),
+		refundSecret,
 	)
 	if err != nil {
 		glog.Errorf("[sub]could not create solana payment intent: %s\n", err)
@@ -3767,7 +3901,9 @@ func CreateSolanaPaymentIntent(
 
 	// Hand the quoted amount back so the payment url the client builds and the intent the
 	// webhook checks against cannot disagree.
-	return solanaPaymentIntentQuote(amountUsd, regularUsd, tier.Tier.Name, intent.Plan, offerApplied), nil
+	result := solanaPaymentIntentQuote(amountUsd, regularUsd, tier.Tier.Name, intent.Plan, offerApplied)
+	result.RefundCode = model.FormatCryptoRefundCode(refundSecret)
+	return result, nil
 }
 
 // solanaPaymentIntentQuote is the successful intent result: the quoted amount

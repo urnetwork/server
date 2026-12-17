@@ -44,10 +44,16 @@
 // reserved nothing, so it has nothing to compensate, and it costs no
 // transaction. A top-up is still seen at once, since every proof reads the
 // payer's grants.
+//
+// The api answers a repeat of a route refused that way before the request's
+// client state query, from the same proof
+// (ProveContractRefusalBeforeAdmission,
+// controller/connect_control_balance_refusal.go).
 package model
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -74,6 +80,9 @@ const redisGrantWindowRows = proberGrantFirstCount + proberGrantExtendedCount
 type redisExhaustedPayers struct {
 	hold     time.Duration
 	capacity int
+	// counts each refusal noted by its payer; nil counts none
+	// (subscription_redis_exhausted_payer_attribution.go)
+	attribution *exhaustedPayerAttribution
 
 	stateLock    sync.Mutex
 	payerIdHolds map[server.Id]redisExhaustedPayerHoldState
@@ -89,7 +98,11 @@ type redisExhaustedPayerHoldState struct {
 	pageTime time.Time
 }
 
-var exhaustedRedisPayers = newRedisExhaustedPayers(redisExhaustedPayerHold, redisExhaustedPayerCapacity)
+var exhaustedRedisPayers = func() *redisExhaustedPayers {
+	payers := newRedisExhaustedPayers(redisExhaustedPayerHold, redisExhaustedPayerCapacity)
+	payers.attribution = processExhaustedPayerAttribution
+	return payers
+}()
 
 // A test environment reset starts the next environment with no payer listed.
 func init() {
@@ -118,8 +131,13 @@ func (self *redisExhaustedPayers) recent(payerNetworkId server.Id, now time.Time
 }
 
 // Lists the payer until a hold after now, unless its last proof within the
-// hold decided nothing. The time of its last page is kept.
+// hold decided nothing. The time of its last page is kept. Every refusal for
+// the payer's exhaustion, by a census or a proof, notes its payer here, so it
+// is counted by its payer here as well.
 func (self *redisExhaustedPayers) note(payerNetworkId server.Id, now time.Time) {
+	if self.attribution != nil {
+		self.attribution.refused(payerNetworkId, now)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	hold, ok := self.payerIdHolds[payerNetworkId]
@@ -155,6 +173,16 @@ func (self *redisExhaustedPayers) takeRecoveryPage(payerNetworkId server.Id, now
 	hold.pageTime = now
 	self.payerIdHolds[payerNetworkId] = hold
 	return true
+}
+
+// Whether a proven refusal of the payer ran its request's recovery page within
+// the hold before now, so the next proven refusal skips it
+// (takeRecoveryPage). Takes nothing.
+func (self *redisExhaustedPayers) pageRan(payerNetworkId server.Id, now time.Time) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	hold, ok := self.payerIdHolds[payerNetworkId]
+	return ok && !hold.pageTime.IsZero() && now.Before(hold.pageTime.Add(self.hold))
 }
 
 func (self *redisExhaustedPayers) holdWithLock(payerNetworkId server.Id, hold redisExhaustedPayerHoldState, now time.Time) {
@@ -272,4 +300,56 @@ func proveRedisGrantExhaustion(ctx context.Context, admission *redisContractAdmi
 		admission.noteZeroReservation(balanceId)
 	}
 	return rows, room, true
+}
+
+// The refusal escrow admission makes right now for a contract of `requested`
+// bytes that `payerNetworkId` pays for, through its client `payerClientId`,
+// when that refusal is a proven exhaustion that runs no recovery page: the
+// payer is on this process's list with a proof, its page in this hold already
+// ran, the contract degradation valve is closed, no test drain or data cap
+// refuses first, and the proof of its grants proves the census refuses. It
+// does what admission does besides for such a refusal: it keeps the payer
+// listed, counts the proof and the skipped page, and requests the payer's due
+// contracts closed. Nil when any of that does not hold, and the request must
+// take the whole creation path; a proof that decided nothing leaves the payer
+// with the census for the rest of the hold, as selection does.
+//
+// Every condition is read now, the grants included, so a top-up or a grant is
+// seen as at once as by admission. The request's contract never exists, so
+// nothing is reserved, compensated or recovered.
+func ProveContractRefusalBeforeAdmission(ctx context.Context, payerNetworkId server.Id, payerClientId server.Id, requested ByteCount) error {
+	if requested <= 0 {
+		return nil
+	}
+	now := time.Now()
+	if !exhaustedRedisPayers.recent(payerNetworkId, now) || !exhaustedRedisPayers.pageRan(payerNetworkId, now) {
+		return nil
+	}
+	if ZeroContractCost(ctx) {
+		return nil
+	}
+	if redisAdmissionRefusal(ctx, payerNetworkId, payerClientId, requested) != nil {
+		return nil
+	}
+	limits, err := configuredRedisGrantSelectionLimits()
+	if err != nil || limits.validate() != nil {
+		return nil
+	}
+	// a request of its own, whose probe token no grant holds
+	admission := &redisContractAdmission{contractId: server.NewId()}
+	rows, room, proven := proveRedisGrantExhaustion(ctx, admission, payerNetworkId, server.NowUtc(), requested, limits)
+	if !proven {
+		exhaustedRedisPayers.noteUnproven(payerNetworkId, time.Now())
+		redisContractReservationResults.WithLabelValues("exhaustion-proof", "unproven").Inc()
+		return nil
+	}
+	if rows*5 >= limits.MaxRows*4 {
+		redisContractReservationResults.WithLabelValues("selection", "capacity-warning").Inc()
+	}
+	exhaustedRedisPayers.note(payerNetworkId, time.Now())
+	redisContractReservationResults.WithLabelValues("exhaustion-proof", "proven").Inc()
+	redisContractReservationResults.WithLabelValues("recovery", "skipped").Inc()
+	refusal := fmt.Errorf("%w (%d).", errRedisReservationInsufficient, room)
+	requestPayerDueContractCloseAfterRefusal(ctx, payerNetworkId, refusal)
+	return refusal
 }

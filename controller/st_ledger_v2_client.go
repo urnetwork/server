@@ -186,6 +186,9 @@ func stLedgerV2Client() StLedgerV2Client {
 var (
 	stLedgerV2SettlementAbi = stabi.NewSTSettlement2()
 	stLedgerV2VaultAbi      = stabi.NewSTSettlementVault2()
+	// The operator top-up implementation's surface (sn
+	// evm/src/STSettlement2TopUp.sol), for its OperatorTopUp event.
+	stLedgerV2TopUpAbi = stabi.NewSTSettlement2TopUp()
 )
 
 func stBig(value uint64) *big.Int {
@@ -638,6 +641,14 @@ func (self *CoreStClient) stLedgerV2EventDecoders(address common.Address) ([]stE
 			}),
 			stEvent("V2DistributionApproved", s.UnpackDistributionApprovedEvent, func(e *stabi.STSettlement2DistributionApproved) map[string]any {
 				return map[string]any{"no_id": e.NoId.String(), "seq": fmt.Sprintf("%d", e.Seq), "auditor": e.Auditor.Hex(), "auditor_set_version": fmt.Sprintf("%d", e.AuditorSetVersion), "approvals": e.Approvals.String()}
+			}),
+			// An operator top-up: the deposit signer's own alpha, absorbed
+			// from its deposit hotkey and assigned to the pool's next epoch.
+			// vault2 also emits StakeAbsorbed and SurplusAssigned for it; the
+			// recovery plan subtracts it from the assigned surplus
+			// (st_ledger_v2_recovery.go).
+			stEvent("V2OperatorTopUp", stLedgerV2TopUpAbi.UnpackOperatorTopUpEvent, func(e *stabi.STSettlement2TopUpOperatorTopUp) map[string]any {
+				return map[string]any{"no_id": e.NoId.String(), "e": e.Epoch.String(), "hotkey": fmt.Sprintf("0x%x", e.Hotkey), "amount": e.Amount.String(), "signer": e.Signer.Hex()}
 			}),
 		}, true
 	}

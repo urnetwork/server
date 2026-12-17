@@ -13,7 +13,6 @@ func TemporarilyUnavailable(handler http.HandlerFunc) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		// ask pollers to back off; this wrapper exists to shed load
 		w.Header().Set("Retry-After", "3600")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"error":{"message":"This api is temporarily unavailable."}}`))
+		WriteResponse(w, http.StatusServiceUnavailable, []byte(`{"error":{"message":"This api is temporarily unavailable."}}`))
 	}
 }

@@ -74,6 +74,7 @@ func providerWorkFirstPartialRun(t *testing.T, networkMode bool) {
 		t.Cleanup(server.Vault.PushSimpleResource("provider_work.yml", []byte(fmt.Sprintf("schema: %s\ndomain_hash: %x\nrequest_public_key: %x\nauthority_signer: %s\nclient_key_root_signer: %s\nattribution_signer: %s\n", ProviderWorkPolicySchema, f.domain, f.authority.RequestPublicKey, root.Hex(), root.Hex(), root.Hex()))))
 		networkId := server.Id{11}
 		model.Testing_CreateNetwork(ctx, networkId, "first-partial-publisher.example", server.NewId())
+		providerWorkFundNetwork(ctx, networkId)
 		var networkColdkey [32]byte
 		if networkMode {
 			var networkWallet payoutartifact.WholeWorkNetworkWallet
@@ -131,16 +132,8 @@ func providerWorkFirstPartialRun(t *testing.T, networkMode bool) {
 		}
 		destination := clients[1].ContractManager()
 		destination.LoadProvideSecretKeys(map[protocol.ProvideMode][]byte{protocol.ProvideMode_Network: bytes.Repeat([]byte{187}, 32)})
-		provided := make(chan error, 1)
-		destination.SetProvideModesWithOobAckCallback(map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true}, func(err error) { provided <- err })
-		select {
-		case err := <-provided:
-			if err != nil {
-				t.Fatal(err)
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
+		providerWorkProvide(t, ctx, destination, protocol.ProvideMode_Network, protocol.ProvideMode_Public)
+		providerWorkProvide(t, ctx, clients[0].ContractManager(), protocol.ProvideMode_Public)
 		handlerId := model.CreateNetworkClientHandler(ctx)
 		for index, id := range []server.Id{{1}, {2}} {
 			if _, _, _, _, err := model.ConnectNetworkClientWithIpFamily(ctx, id, fmt.Sprintf("192.0.2.%d:12001", 40+index), handlerId, 4); err != nil {

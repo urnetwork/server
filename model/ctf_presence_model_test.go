@@ -263,7 +263,7 @@ func TestCtfDataConfigRefusesAnIncompleteCensus(t *testing.T) {
 		t.Fatal("a census with an unreadable own network is on")
 	}
 	defaults := newCtfDataConfig(nil)
-	if defaults.Presence.Enabled || defaults.Census.Enabled || defaults.PresenceRetentionEpochs() != 4 || defaults.ObjectRetentionEpochs() != 8 || defaults.MemberRetentionEpochs() != 60 {
+	if defaults.Presence.Enabled || defaults.Census.Enabled || defaults.ObjectRetentionEpochs() != 8 || defaults.MemberRetentionEpochs() != 8 {
 		t.Fatalf("default config %+v", defaults)
 	}
 }

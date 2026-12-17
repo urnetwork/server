@@ -138,12 +138,13 @@ func trialConvertedAmount(ctx context.Context, trial *model.TrialWindow, now tim
 
 // trialMailReader is where a network's confirmation is written: the reader's
 // locale as the campaigns choose theirs (the first of the reader's languages a
-// trial locale serves, else their country's, else English), their zone, and
-// their country.
-func trialMailReader(ctx context.Context, networkId server.Id) (locale string, timeZone string, country string) {
-	mailContext, reader := reengagementContextReader(ctx, networkId, model.NetworkLastConnectDay(ctx, networkId))
+// trial locale serves, else their purchases' country's, else English), the
+// zone their device reported ("" for none), and the mail policy's outcomes
+// the network kept (nil when unknown).
+func trialMailReader(ctx context.Context, networkId server.Id) (locale string, timeZone string, outcomes *onboarding.MailOutcomes) {
+	mailContext, reader := reengagementContextReader(ctx, networkId)
 	chosen, _ := onboarding.ChooseTemplateLocale(reader.Languages, trialMailLocales, model.Onboarding().EffectiveMailLanguageSettings())
-	return trialMailLocale(chosen), mailContext.TimeZone, mailContext.Country
+	return trialMailLocale(chosen), mailContext.TimeZone, mailContext.Outcomes
 }
 
 // trialMailDate is a calendar date in the reader's zone as the campaign
@@ -540,20 +541,20 @@ func stripeDunningTrialFirstCharge(ctx context.Context, invoice *stripeDunningIn
 	if !ok || !trialEndingStoreEnabled(model.Reengagement().ServiceReminders, model.OnboardingStoreStripe) {
 		return nil
 	}
-	locale, timeZone, country := trialMailReader(ctx, networkId)
+	locale, timeZone, outcomes := trialMailReader(ctx, networkId)
 	return &stripeTrialFirstChargeFailure{
 		TrialEndTime: trialEnd,
 		Lang:         locale,
 		TimeZone:     timeZone,
-		Crypto:       trialMailCryptoAllowed(country),
+		Crypto:       trialMailCryptoAllowed(outcomes),
 	}
 }
 
 // trialMailCryptoAllowed is whether the notice may name the one-time crypto
-// year: only where the mail policy lets an offer go (onboarding.yml policy;
-// an unknown country may not).
-func trialMailCryptoAllowed(country string) bool {
-	return model.Onboarding().MailPolicy().OfferAllowed(country)
+// year: only where the mail policy lets an offer go under the kept outcomes
+// (onboarding.yml policy; unknown outcomes may not).
+func trialMailCryptoAllowed(outcomes *onboarding.MailOutcomes) bool {
+	return model.Onboarding().MailPolicy().OfferAllowed(outcomes)
 }
 
 // message is the notice the failure owes, to `email`: the account's, else the

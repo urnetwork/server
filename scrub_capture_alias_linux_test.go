@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 )
+
+const scrubAliasCaptureStart = "synthetic fd2 capture begins\n"
 
 // Separate output files prove alias writes and raw fd-2 writes have different owners.
 func TestScrubCaptureAliasedStderrRoutesToStdout(t *testing.T) {
@@ -45,8 +48,10 @@ func TestScrubCaptureAliasedStderrRoutesToStdout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Child test success also emits a PASS marker on stdout; the exact raw owner stays separate.
-	if string(gotOut) != "synthetic-alias\nPASS\n" || string(gotErr) != "synthetic-raw-fd2\n" {
+	// Server initialization writes to stderr before the child test begins.
+	// Within the capture, both destinations must contain the exact writes.
+	_, capturedErr, started := bytes.Cut(gotErr, []byte(scrubAliasCaptureStart))
+	if string(gotOut) != "synthetic-alias\nPASS\n" || !started || string(capturedErr) != "synthetic-raw-fd2\n" {
 		t.Fatal("stderr alias and raw descriptor did not retain separate destinations")
 	}
 }
@@ -55,6 +60,9 @@ func TestScrubCaptureAliasedStderrRoutesToStdout(t *testing.T) {
 func TestScrubCaptureAliasedStderrChild(t *testing.T) {
 	if os.Getenv("UR_SYNTHETIC_STDERR_ALIAS_CHILD") != "1" {
 		t.Skip("synthetic subprocess helper")
+	}
+	if _, err := syscall.Write(2, []byte(scrubAliasCaptureStart)); err != nil {
+		t.Fatal(err)
 	}
 	original := os.Stderr
 	os.Stderr = os.Stdout

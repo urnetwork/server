@@ -113,6 +113,12 @@ const (
 //	enabled: true
 //	rpc_urls:                      # ordered failover list (§11.1)
 //	  - https://test.chain.opentensor.ai
+//	client_key_rpc_urls: []        # endpoints on other sites that only client-key
+//	                               # registration and observation, and wallet
+//	                               # consents, fail over to, after rpc_urls. With
+//	                               # any, an answer must be fresh and uncontested
+//	                               # (st_client_key_endpoints.go); with none,
+//	                               # those reads are rpc_urls in order
 //	chain_id: 945
 //	coordinator_address: "0x..."   # release-1.0 UUPS policy proxy
 //	settlement_vault_address: "0x..." # immutable custody/claims vault
@@ -147,6 +153,7 @@ type StConfig struct {
 	WalletAllowUnsigned    bool
 	PublicRpcUrl           string
 	RpcUrls                []string
+	ClientKeyRpcUrls       []string
 	ChainId                uint64
 	GenesisHash            [32]byte
 	DeploymentId           string
@@ -204,12 +211,40 @@ type StConfig struct {
 	// refuses only the epochs whose rows need it.
 	Amendments   yaml.Node
 	ExtenderPool yaml.Node
+	// PayoutHolds is st.yml's payout_holds block, raw: the owner's holds on
+	// settlement v2 provider rows (st_ledger_v2_payout_hold.go), read there so
+	// a malformed one refuses only the epochs' new rows.
+	PayoutHolds yaml.Node
 	// Ctf is the capture the flag driver's configuration (st_ctf_config.go),
 	// off unless st.yml's ctf block turns it on.
 	Ctf StCtfConfig
 	// CtfConfigError says why st.yml's ctf block was refused. A refused block
 	// turns capture the flag off, never the st subsystem.
 	CtfConfigError string
+	// AttemptArtifactReadsSignIn says GET and HEAD /sn/attempt-artifact answer
+	// only the operator's monitor and admitted validators (st.yml
+	// attempt_artifact_reads: sign-in). Open, the default, serves everyone
+	// until validators run the reader that signs in (owner decision 51,
+	// 2026-12-12). Any value but open signs in.
+	AttemptArtifactReadsSignIn bool
+	// AttemptObjectsExpire turns on the attempt objects' deletion
+	// (st_attempt_object_retention.go; st.yml attempt_object_expiry: on). Off,
+	// the default, keeps them: the validators re-read every closed epoch's
+	// objects at each restart until their release stops doing so.
+	AttemptObjectsExpire bool
+
+	// Registration v2 (st_client_key_registration_v2.go): a registration whose
+	// effective boundary's epoch is at least this is v2, the re-issue steps
+	// every live v1 head to v2, and the history route serves v2 from each
+	// step. 0 is off. A client already on v2 stays on v2 either way.
+	ClientKeyRegistrationV2FromEpoch uint64
+	// The v1 purge deletes the v1 generations of histories stepped to v2 at
+	// least 22 days earlier. Off unless set, and only with the epoch above.
+	ClientKeyRegistrationV1Purge bool
+	// ClientKeyRegistrationV2ConfigError says why st.yml's registration v2 keys
+	// were refused. Refused keys turn registration v2 off, never the st
+	// subsystem.
+	ClientKeyRegistrationV2ConfigError string
 }
 
 // DeploymentKey is the exact chain/coordinator identity used to namespace
@@ -301,8 +336,18 @@ type stVaultFile struct {
 	// too (st_ledger_v2_amendments.go).
 	Amendments   yaml.Node `yaml:"amendments"`
 	ExtenderPool yaml.Node `yaml:"extender_pool"`
+	// The owner's payout holds stay raw too (st_ledger_v2_payout_hold.go).
+	PayoutHolds yaml.Node `yaml:"payout_holds"`
 	// The capture the flag block stays raw for the same reason (stCtfSelect).
 	Ctf yaml.Node `yaml:"ctf"`
+	// open (the default) or sign-in: StConfig.AttemptArtifactReadsSignIn
+	AttemptArtifactReads string `yaml:"attempt_artifact_reads"`
+	// off (the default) or on: StConfig.AttemptObjectsExpire
+	AttemptObjectExpiry string `yaml:"attempt_object_expiry"`
+
+	// Registration v2's keys stay raw too (stClientKeyRegistrationV2Select).
+	ClientKeyRegistrationV2FromEpoch yaml.Node `yaml:"client_key_registration_v2_from_epoch"`
+	ClientKeyRegistrationV1Purge     yaml.Node `yaml:"client_key_registration_v1_purge"`
 
 	TestnetEnabled                bool                           `yaml:"testnet-enabled"`
 	TestnetAttemptUploadBudget    model.StAttemptUploadBudget    `yaml:"testnet-attempt-upload"`
@@ -342,7 +387,14 @@ type stVaultFile struct {
 	TestnetV1SweepRecoveryEpochs  yaml.Node                      `yaml:"testnet-v1-sweep-recovery-epochs"`
 	TestnetAmendments             yaml.Node                      `yaml:"testnet-amendments"`
 	TestnetExtenderPool           yaml.Node                      `yaml:"testnet-extender-pool"`
+	TestnetPayoutHolds            yaml.Node                      `yaml:"testnet-payout-holds"`
 	TestnetCtf                    yaml.Node                      `yaml:"testnet-ctf"`
+	TestnetAttemptArtifactReads   string                         `yaml:"testnet-attempt-artifact-reads"`
+	TestnetAttemptObjectExpiry    string                         `yaml:"testnet-attempt-object-expiry"`
+
+	// registration v2's keys (stClientKeyRegistrationV2Select)
+	TestnetClientKeyRegistrationV2FromEpoch yaml.Node `yaml:"testnet-client-key-registration-v2-from-epoch"`
+	TestnetClientKeyRegistrationV1Purge     yaml.Node `yaml:"testnet-client-key-registration-v1-purge"`
 }
 
 // stConfigFromVault lazily loads `st.yml`. Unlike verify.yml the resource is
@@ -389,6 +441,7 @@ var stConfigFromVault = sync.OnceValue(func() (cfg *StConfig) {
 	if err != nil {
 		panic(err)
 	}
+	cfg.ClientKeyRpcUrls = conn.ClientKeyRpcUrls
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
 	}
@@ -415,11 +468,12 @@ type stSelectedConfig struct {
 	TreasuryHotkey, DepositHotkey                                                                                  string
 	DepositKey, RootKey, ArtifactKey                                                                               string
 	DepositTiers                                                                                                   []StDepositTier
-	DepositZeroRateAction                                                                                          string
+	DepositZeroRateAction, AttemptArtifactReads, AttemptObjectExpiry                                               string
 	ValidatorHotkeys                                                                                               []string
 	V1SweepEpoch, V1SweepRecoveryEpochs                                                                            yaml.Node
-	Amendments, ExtenderPool                                                                                       yaml.Node
+	Amendments, ExtenderPool, PayoutHolds                                                                          yaml.Node
 	Ctf                                                                                                            yaml.Node
+	ClientKeyRegistrationV2FromEpoch, ClientKeyRegistrationV1Purge                                                 yaml.Node
 }
 
 func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
@@ -443,6 +497,8 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositTiers:           append([]StDepositTier(nil), f.TestnetDepositTiers...),
 			DepositEpochCapRao:     f.TestnetDepositEpochCapRao, ReliabilityAMin: f.TestnetReliabilityAMin,
 			DepositZeroRateAction: f.TestnetDepositZeroRateAction,
+			AttemptArtifactReads:  f.TestnetAttemptArtifactReads,
+			AttemptObjectExpiry:   f.TestnetAttemptObjectExpiry,
 			BlockSeconds:          f.TestnetBlockSeconds, DeployBlock: f.TestnetDeployBlock,
 			PruneAlertPositions:   f.TestnetPruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.TestnetValidatorHotkeys...),
@@ -450,7 +506,11 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			V1SweepRecoveryEpochs: f.TestnetV1SweepRecoveryEpochs,
 			Amendments:            f.TestnetAmendments,
 			ExtenderPool:          f.TestnetExtenderPool,
+			PayoutHolds:           f.TestnetPayoutHolds,
 			Ctf:                   f.TestnetCtf,
+
+			ClientKeyRegistrationV2FromEpoch: f.TestnetClientKeyRegistrationV2FromEpoch,
+			ClientKeyRegistrationV1Purge:     f.TestnetClientKeyRegistrationV1Purge,
 		}, nil
 	case stconn.ProfileMainnet:
 		return stSelectedConfig{
@@ -469,6 +529,8 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			DepositTiers:       append([]StDepositTier(nil), f.DepositTiers...),
 			DepositEpochCapRao: f.DepositEpochCapRao, ReliabilityAMin: f.ReliabilityAMin,
 			DepositZeroRateAction: f.DepositZeroRateAction,
+			AttemptArtifactReads:  f.AttemptArtifactReads,
+			AttemptObjectExpiry:   f.AttemptObjectExpiry,
 			BlockSeconds:          f.BlockSeconds, DeployBlock: f.DeployBlock,
 			PruneAlertPositions:   f.PruneAlertPositions,
 			ValidatorHotkeys:      append([]string(nil), f.ValidatorHotkeys...),
@@ -476,7 +538,11 @@ func selectStConfig(profile string, f stVaultFile) (stSelectedConfig, error) {
 			V1SweepRecoveryEpochs: f.V1SweepRecoveryEpochs,
 			Amendments:            f.Amendments,
 			ExtenderPool:          f.ExtenderPool,
+			PayoutHolds:           f.PayoutHolds,
 			Ctf:                   f.Ctf,
+
+			ClientKeyRegistrationV2FromEpoch: f.ClientKeyRegistrationV2FromEpoch,
+			ClientKeyRegistrationV1Purge:     f.ClientKeyRegistrationV1Purge,
 		}, nil
 	default:
 		return stSelectedConfig{}, fmt.Errorf("st.yml unknown profile %q", profile)
@@ -497,9 +563,29 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 		DepositTiers:          append([]StDepositTier(nil), s.DepositTiers...),
 		DepositZeroRateAction: s.DepositZeroRateAction,
 		ReliabilityAMin:       s.ReliabilityAMin, BlockSeconds: s.BlockSeconds, DeployBlock: s.DeployBlock,
-		PruneAlertPositions: s.PruneAlertPositions, Amendments: s.Amendments, ExtenderPool: s.ExtenderPool}
+		PruneAlertPositions: s.PruneAlertPositions, Amendments: s.Amendments, ExtenderPool: s.ExtenderPool,
+		PayoutHolds: s.PayoutHolds}
 	if profile == "mainnet" {
 		cfg.LaunchReadinessSha256 = file.LaunchReadinessSha256
+	}
+	// a value other than open or sign-in closes the reads rather than
+	// refusing the st subsystem
+	switch s.AttemptArtifactReads {
+	case "", "open":
+	case "sign-in":
+		cfg.AttemptArtifactReadsSignIn = true
+	default:
+		glog.Infof("[st]st.yml %s attempt_artifact_reads %q is not open or sign-in; reads sign in\n", profile, s.AttemptArtifactReads)
+		cfg.AttemptArtifactReadsSignIn = true
+	}
+	// only on deletes: a validator that cannot read an old epoch's objects
+	// stalls at its restart
+	switch s.AttemptObjectExpiry {
+	case "", "off":
+	case "on":
+		cfg.AttemptObjectsExpire = true
+	default:
+		glog.Infof("[st]st.yml %s attempt_object_expiry %q is not off or on; attempt objects are kept\n", profile, s.AttemptObjectExpiry)
 	}
 	if cfg.ReliabilityAMin <= 0 {
 		cfg.ReliabilityAMin = stDefaultReliabilityAMin
@@ -572,8 +658,10 @@ func stConfigForProfile(profile string, file stVaultFile, rpcUrls []string) (*St
 	// A refused sweep configuration disables only the sweep; settlement,
 	// v2 included, keeps running.
 	stV1SweepSelect(cfg, profile, &s.V1SweepEpoch, &s.V1SweepRecoveryEpochs)
-	// Likewise a refused capture the flag block turns only capture the flag off.
+	// Likewise a refused capture the flag block turns only capture the flag off,
+	// and refused registration v2 keys only registration v2.
 	stCtfSelect(cfg, profile, &s.Ctf)
+	stClientKeyRegistrationV2Select(cfg, profile, &s.ClientKeyRegistrationV2FromEpoch, &s.ClientKeyRegistrationV1Purge)
 	if cfg.GenesisHash, err = stParseHex32(s.GenesisHash); err != nil {
 		return nil, fmt.Errorf("st.yml genesis_hash: %w", err)
 	}
@@ -631,6 +719,14 @@ func stConfig() *StConfig {
 		return stConfigInstance
 	}
 	return stConfigFromVault()
+}
+
+// Whether GET and HEAD /sn/attempt-artifact answer only the operator's
+// monitor and admitted validators (StConfig.AttemptArtifactReadsSignIn). Open
+// without st.yml, where the route has no store to read anyway.
+func StAttemptArtifactReadsSignIn() bool {
+	cfg := stConfig()
+	return cfg != nil && cfg.AttemptArtifactReadsSignIn
 }
 
 // StEnabled reports whether the st subsystem is configured and enabled.
@@ -894,6 +990,10 @@ type CoreStClient struct {
 	// Zero selects stClientKeyAuthorityAttemptBudget. Tests shorten the bound
 	// on one endpoint's client-key read; it never changes what is verified.
 	clientKeyAttemptBudget time.Duration
+	// With client_key_rpc_urls: which endpoint answers client-key authority
+	// reads, and what it must show. Created on first use with the defaults
+	// (clientKeyEndpoints).
+	clientKeyChain *stClientKeyEndpoints
 	// Tests replace what pays for a demand deposit (st_demand.go), so a funding
 	// decision is exercised without its chains, the two steps before it that
 	// reach the database, settling the deposit key's earlier transactions and
@@ -2249,6 +2349,9 @@ func (self *CoreStClient) stakeMoveGasFloor(to common.Address, calldata []byte, 
 		return stV1ClaimGasFloor
 	case bytes.HasPrefix(calldata, stLedgerV2AbsorbStakeSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.VaultV2:
 		return stLedgerV2StakeMoveGasFloor
+	case bytes.HasPrefix(calldata, stMakeupTopUpSelector) && self.cfg.LedgerV2Enabled() && to == self.cfg.SettlementV2:
+		// a make-up's topUp absorbs vault2's coldkey's stake (st_makeup.go)
+		return stLedgerV2StakeMoveGasFloor
 	case bytes.HasPrefix(calldata, stCtfRecycleSelector) && self.cfg.Ctf.CarryAddress != (common.Address{}) && to == self.cfg.Ctf.CarryAddress:
 		// the carry's recycle claims and makes two stake moves from its own
 		// coldkey, whose StakingHotkeys list third parties can lengthen
@@ -2688,53 +2791,79 @@ func stReadBindingsAt(
 	return bindings, nil
 }
 
+// stBindingRowError is a row-level invariant of an epoch's two boundary
+// bindingAt answers that failed for one client: the evidence is contradictory
+// or impossible. The epoch step refuses it; past its window's midpoint it
+// quarantines the row instead (st_ledger_v2_quarantine.go).
+type stBindingRowError struct {
+	index   int
+	message string
+}
+
+func (self *stBindingRowError) Error() string {
+	return self.message
+}
+
 // Keeps an epoch head-excluded when the runtime identity was live at either
 // exact boundary. Two active responses must name the same immutable binding;
-// otherwise the archive evidence is contradictory.
+// otherwise the archive evidence is contradictory. Only the validity's end may
+// differ: a revocation from a later epoch on shortens it between the
+// boundaries, so the close answer may end before the start's, never after, and
+// both still cover the epoch. With both active the merged row is the start
+// answer, whose ValidTo may predate such a revocation; no reader uses it.
 func stMergeBindingBoundaries(startBindings []*StFleetBindingState, closeBindings []*StFleetBindingState, epoch uint64) ([]*StFleetBindingState, error) {
 	if len(startBindings) != len(closeBindings) {
 		return nil, fmt.Errorf("binding boundary row counts differ: start=%d close=%d", len(startBindings), len(closeBindings))
 	}
-	identityMatches := func(a *StFleetBindingState, b *StFleetBindingState) bool {
-		return a.FleetId == b.FleetId && a.Hotkey == b.Hotkey && a.ClientKey == b.ClientKey &&
-			a.CommitmentHash == b.CommitmentHash && a.Generation == b.Generation &&
-			a.ValidFrom == b.ValidFrom && a.ValidTo == b.ValidTo && a.Uid == b.Uid
+	bindings := make([]*StFleetBindingState, len(startBindings))
+	for index := range startBindings {
+		merged, err := stMergeBindingBoundaryRow(index, startBindings[index], closeBindings[index], epoch)
+		if err != nil {
+			return nil, err
+		}
+		bindings[index] = merged
 	}
-	validateActive := func(boundary string, index int, binding *StFleetBindingState) error {
+	return bindings, nil
+}
+
+// One client's two boundary answers merged as stMergeBindingBoundaries merges
+// them, or the row's invariant that failed (*stBindingRowError).
+func stMergeBindingBoundaryRow(index int, startBinding *StFleetBindingState, closeBinding *StFleetBindingState, epoch uint64) (*StFleetBindingState, error) {
+	identityMatches := func(atStart *StFleetBindingState, atClose *StFleetBindingState) bool {
+		return atStart.FleetId == atClose.FleetId && atStart.Hotkey == atClose.Hotkey && atStart.ClientKey == atClose.ClientKey &&
+			atStart.CommitmentHash == atClose.CommitmentHash && atStart.Generation == atClose.Generation &&
+			atStart.ValidFrom == atClose.ValidFrom && atClose.ValidTo <= atStart.ValidTo && atStart.Uid == atClose.Uid
+	}
+	validateActive := func(boundary string, binding *StFleetBindingState) error {
 		if !binding.Active {
 			return nil
 		}
 		if binding.FleetId == ([32]byte{}) || binding.Hotkey == ([32]byte{}) || binding.ClientKey == ([32]byte{}) ||
 			binding.CommitmentHash == ([32]byte{}) || binding.Generation == 0 || epoch < binding.ValidFrom || binding.ValidTo < epoch ||
 			(binding.Cleaned && (binding.CleanedAtEpoch == 0 || binding.CleanedAtEpoch <= epoch)) || (!binding.Cleaned && binding.CleanedAtEpoch != 0) {
-			return fmt.Errorf("%s binding boundary row %d is active with an impossible record", boundary, index)
+			return &stBindingRowError{index: index, message: fmt.Sprintf("%s binding boundary row %d is active with an impossible record", boundary, index)}
 		}
 		return nil
 	}
-	bindings := make([]*StFleetBindingState, len(startBindings))
-	for index := range startBindings {
-		startBinding, closeBinding := startBindings[index], closeBindings[index]
-		if startBinding == nil || closeBinding == nil {
-			return nil, fmt.Errorf("binding boundary row %d is nil", index)
-		}
-		if err := validateActive("start", index, startBinding); err != nil {
-			return nil, err
-		}
-		if err := validateActive("close", index, closeBinding); err != nil {
-			return nil, err
-		}
-		if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
-			return nil, fmt.Errorf("binding boundary row %d has divergent active records", index)
-		}
-		selected := closeBinding
-		if startBinding.Active {
-			selected = startBinding
-		}
-		merged := *selected
-		merged.Active = startBinding.Active || closeBinding.Active
-		bindings[index] = &merged
+	if startBinding == nil || closeBinding == nil {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d is nil", index)}
 	}
-	return bindings, nil
+	if err := validateActive("start", startBinding); err != nil {
+		return nil, err
+	}
+	if err := validateActive("close", closeBinding); err != nil {
+		return nil, err
+	}
+	if startBinding.Active && closeBinding.Active && !identityMatches(startBinding, closeBinding) {
+		return nil, &stBindingRowError{index: index, message: fmt.Sprintf("binding boundary row %d has divergent active records", index)}
+	}
+	selected := closeBinding
+	if startBinding.Active {
+		selected = startBinding
+	}
+	merged := *selected
+	merged.Active = startBinding.Active || closeBinding.Active
+	return &merged, nil
 }
 
 // Selects exactly one finalized head, proves the closed interval is immutable,
@@ -3416,6 +3545,10 @@ type StDepositSizing struct {
 	// are then informational and may be absent (see Note).
 	ZeroPrice bool
 	Note      string
+	// CapSafeHarbor says why the deposit is exactly the cap under the cap safe
+	// harbor (st_cap_safe_harbor.go): the source epoch's root is not committed,
+	// so it has no totals, and RequiredRao is the cap.
+	CapSafeHarbor string
 }
 
 func (self *StDepositSizing) String() string {
@@ -3431,6 +3564,9 @@ func (self *StDepositSizing) String() string {
 	}
 	if self.Epoch == 0 {
 		return "epoch 0 has no prior usage artifact: no deposit"
+	}
+	if self.CapSafeHarbor != "" {
+		return fmt.Sprintf("epoch %d requires the cap, %s rao: %s (conviction %s rao; tier >= %d rao)", self.Epoch, self.RequiredRao, self.CapSafeHarbor, self.ConvictionRao, self.Tier.MinConvictionRao)
 	}
 	return fmt.Sprintf("epoch %d requires %s rao (epoch %d artifact: %d bytes, %d users; conviction %s rao; tier >= %d rao at %d rao/GiB, %d rao/user over %d)", self.Epoch, self.RequiredRao, self.SourceEpoch, self.UsageBytes, self.Users, self.ConvictionRao, self.Tier.MinConvictionRao, self.Tier.RateNumeratorRaoPerGiB, self.Tier.RateNumeratorRaoPerUser, self.Tier.RateDenominator)
 }
@@ -3482,7 +3618,9 @@ func stEpochDepositSizing(ctx context.Context, cfg *StConfig, client StClient, s
 // usage and sizes to zero. Under a zero-price schedule the requirement is zero
 // without reading the source, so a total that is not published yet neither blocks
 // nor retries the task; the artifact's totals are still reported when available. A
-// priced source epoch's totals come from what settled it (stDepositSourceTotals).
+// priced source epoch's totals come from what settled it (stDepositSourceTotals),
+// except that while its v2 root is not committed and the cap safe harbor's signed
+// entry is in force the deposit is exactly the cap (st_cap_safe_harbor.go).
 func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClient, state *StEpochState, epoch uint64, policy protocol.DepositPolicy) (*StDepositSizing, *StPublishOutcome, error) {
 	sizing := &StDepositSizing{Epoch: epoch, ConvictionRao: big.NewInt(0), RequiredRao: big.NewInt(0), ZeroPrice: policy.IsZeroPrice()}
 	if epoch == 0 {
@@ -3491,13 +3629,22 @@ func stEpochDepositSizingUnder(ctx context.Context, cfg *StConfig, client StClie
 	sizing.SourceEpoch = epoch - 1
 	var usageBytes, users uint64
 	var failed *StPublishOutcome
+	head := uint64(0)
+	if state != nil {
+		head = state.HeadBlock
+	}
 	if sizing.ZeroPrice {
 		usageBytes, users, failed = stDepositArtifactTotals(ctx, cfg, client, sizing.SourceEpoch)
 	} else {
-		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch)
+		usageBytes, users, failed = stDepositSourceTotals(ctx, cfg, client, sizing.SourceEpoch, head)
 	}
 	if failed != nil {
 		if !sizing.ZeroPrice {
+			// While the source epoch's root is not committed, the cap safe harbor's
+			// signed entry makes the deposit the cap (st_cap_safe_harbor.go).
+			if harbor := stDepositCapSafeHarbor(ctx, cfg, client, epoch, sizing.SourceEpoch, head, policy); harbor != "" {
+				return stCapSafeHarborSizing(ctx, cfg, client, sizing, policy, harbor)
+			}
 			return nil, failed, nil
 		}
 		sizing.Note = failed.Reason
@@ -4418,9 +4565,11 @@ func StDepositForEpochConverting(ctx context.Context, epoch uint64, overrideRao 
 }
 
 // Whatever an attempt returns reaches a log or the operator's terminal, and an RPC
-// read's error names the endpoint it tried.
+// read's error names the endpoint it tried. Every attempt is counted by its outcome
+// (urnetwork_st_deposit_attempts_total).
 func stDepositScrubbed(ctx context.Context, epoch uint64, overrideRao *big.Int, convert bool) (*StPublishOutcome, error) {
 	outcome, err := stDepositAttempt(ctx, epoch, overrideRao, convert)
+	stDepositAttempts.WithLabelValues(stDepositOutcomeClass(outcome, err)).Inc()
 	if err != nil {
 		if scrubbed := stScrubEndpoints(err.Error()); scrubbed != err.Error() {
 			err = errors.New(scrubbed)
@@ -4507,6 +4656,12 @@ func stDepositAttempt(ctx context.Context, epoch uint64, overrideRao *big.Int, c
 			// they exist.
 			if failed.RetryAt.IsZero() {
 				failed.RetryAt = server.NowUtc().Add(stDepositSoonDelay)
+			}
+			// Totals that never will be are recorded, so the epoch's rows say why
+			// nothing is sent; its newest row stays the one blocked row while it
+			// lasts (stDepositRecordFailure).
+			if StDepositBlocked(failed) {
+				stDepositRecordFailure(ctx, cfg, epoch, model.StPublishKindDeposit, failed)
 			}
 			return failed, nil
 		}

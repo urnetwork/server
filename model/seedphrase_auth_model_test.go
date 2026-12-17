@@ -53,7 +53,7 @@ func TestSeedphraseCreateAndLogin(t *testing.T) {
 		assert.Equal(t, parsed.UserId, userId)
 
 		// Test 5: Regenerate
-		newSeedphrase, err := RegenerateSeedphrase(ctx, userId)
+		newSeedphrase, err := RegenerateSeedphrase(ctx, userId, AccountActionRegenerateSeedphraseDailyLimit, AccountActionDailyWindow)
 		assert.Equal(t, err, nil)
 		assert.NotEqual(t, newSeedphrase, seedphrase)
 

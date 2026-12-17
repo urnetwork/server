@@ -378,8 +378,8 @@ func TestStClientKeyRegistrationCohortRpcFaultCannotPartlyRegisterMembers(t *tes
 }
 
 // A client retired after genuine authentication still fails its own locked
-// Sql check; that failure cannot skip another member's original publication.
-func TestStClientKeyRegistrationCohortFailedMemberPreservesSiblingPublication(t *testing.T) {
+// Sql check; that failure cannot skip another member's registration.
+func TestStClientKeyRegistrationCohortFailedMemberPreservesSiblingRegistration(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		fixture, credential, cfg, cohorts := newStClientKeyRegistrationFixture(tb, 1, 0)
 		endpoint := stClientKeyRegistrationConnectEndpoint(tb)

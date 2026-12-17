@@ -66,10 +66,7 @@ func observeControlFrame(
 	metrics *controlFrameMetrics,
 	handle func() error,
 ) (err error) {
-	ingress := "internal"
-	if httpIngress, _ := ctx.Value(controlHttpIngressKey{}).(bool); httpIngress {
-		ingress = "http"
-	}
+	ingress := controlFrameIngress(ctx)
 	messageLabel := controlFrameMessageLabel(message)
 	start := metrics.now()
 	metrics.inflight.WithLabelValues(ingress, messageLabel).Inc()

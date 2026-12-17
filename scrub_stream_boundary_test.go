@@ -12,9 +12,9 @@ import (
 func TestJsonlPrivacyAddressCrossingBoundedFlush(t *testing.T) {
 	prefix := `{"evidence":"`
 	address := "192.0.2.23"
-	raw := prefix + strings.Repeat("x", scrubMaxLineSize-len(prefix)-3) + address + `"}` + "\n"
+	raw := prefix + strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize-len(prefix)-3) + address + `"}` + "\n"
 	var captured bytes.Buffer
-	scrubLoop(strings.NewReader(raw), &captured)
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
 	expected := strings.Replace(raw, address, "[scrubbed]", 1)
 	if captured.String() != expected {
 		t.Fatalf("bounded-flush address privacy failed: captured_bytes=%d expected_bytes=%d documentation_address_retained=%t", captured.Len(), len(expected), strings.Contains(captured.String(), address))
@@ -24,7 +24,7 @@ func TestJsonlPrivacyAddressCrossingBoundedFlush(t *testing.T) {
 func TestJsonlPrivacyAddressWithinOrdinaryRecord(t *testing.T) {
 	raw := `{"evidence":"synthetic peer 192.0.2.23; peer 2001:db8::7"}` + "\n"
 	var captured bytes.Buffer
-	scrubLoop(strings.NewReader(raw), &captured)
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
 	expected := `{"evidence":"synthetic peer [scrubbed]; peer [scrubbed]"}` + "\n"
 	if captured.String() != expected {
 		t.Fatalf("ordinary record privacy mismatch: captured_bytes=%d expected_bytes=%d", captured.Len(), len(expected))
@@ -34,9 +34,9 @@ func TestJsonlPrivacyAddressWithinOrdinaryRecord(t *testing.T) {
 func TestJsonlPrivacyEveryAddressSplitPreservesPortAndBracket(t *testing.T) {
 	for _, token := range []string{"192.0.2.23", "198.51.100.7:443", "2001:db8::7", "[2001:db8::7]:443"} {
 		for split := 1; split < len(token); split++ {
-			raw := strings.Repeat("x", scrubMaxLineSize-split) + token + " synthetic tail\n"
+			raw := strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize-split) + token + " synthetic tail\n"
 			var captured bytes.Buffer
-			scrubLoop(strings.NewReader(raw), &captured)
+			newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
 			expected := string(scrubAddrs([]byte(raw)))
 			if captured.String() != expected {
 				t.Fatalf("address split mismatch: token_bytes=%d split=%d captured_bytes=%d expected_bytes=%d", len(token), split, captured.Len(), len(expected))
@@ -46,14 +46,14 @@ func TestJsonlPrivacyEveryAddressSplitPreservesPortAndBracket(t *testing.T) {
 }
 
 func TestJsonlPrivacyOversizedTokenRedactsOnceAndKeepsSibling(t *testing.T) {
-	token := strings.Repeat("f", 4*scrubMaxLineSize)
+	token := strings.Repeat("f", 4*DefaultLogScrubSettings().MaxLineSize)
 	for _, brackets := range []bool{false, true} {
 		raw := "synthetic " + token + " tail\npeer 192.0.2.23\n"
 		if brackets {
 			raw = "synthetic [" + token + "]:443 tail\npeer 192.0.2.23\n"
 		}
 		var captured bytes.Buffer
-		scrubLoop(strings.NewReader(raw), &captured)
+		newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
 		expected := "synthetic [scrubbed] tail\npeer [scrubbed]\n"
 		if brackets {
 			expected = "synthetic [scrubbed]:443 tail\npeer [scrubbed]\n"
@@ -65,9 +65,9 @@ func TestJsonlPrivacyOversizedTokenRedactsOnceAndKeepsSibling(t *testing.T) {
 }
 
 func TestJsonlPrivacyLongNonAddressRecordKeepsAllBytes(t *testing.T) {
-	raw := strings.Repeat("x", 4*scrubMaxLineSize) + " synthetic tail"
+	raw := strings.Repeat("x", 4*DefaultLogScrubSettings().MaxLineSize) + " synthetic tail"
 	var captured bytes.Buffer
-	scrubLoop(strings.NewReader(raw), &captured)
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
 	if captured.String() != raw {
 		t.Fatalf("non-address long record changed: captured_bytes=%d expected_bytes=%d", captured.Len(), len(raw))
 	}
@@ -87,10 +87,10 @@ func (self *jsonlPrivacyTerminalReader) Read(destination []byte) (int, error) {
 }
 
 func TestJsonlPrivacyFinalDataAndReadErrorFlushCarry(t *testing.T) {
-	raw := strings.Repeat("x", scrubMaxLineSize-3) + "192.0.2.23"
+	raw := strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize-3) + "192.0.2.23"
 	var captured bytes.Buffer
-	scrubLoop(&jsonlPrivacyTerminalReader{raw: []byte(raw)}, &captured)
-	expected := strings.Repeat("x", scrubMaxLineSize-3) + "[scrubbed]"
+	newLogScrubber(DefaultLogScrubSettings()).forward(&jsonlPrivacyTerminalReader{raw: []byte(raw)}, &captured)
+	expected := strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize-3) + "[scrubbed]"
 	if captured.String() != expected {
 		t.Fatalf("terminal read error lost or leaked address carry: captured_bytes=%d expected_bytes=%d", captured.Len(), len(expected))
 	}
@@ -106,20 +106,23 @@ func (self *jsonlPrivacyRefusingWriter) Write(raw []byte) (int, error) {
 }
 
 func TestJsonlPrivacyShortDestinationWriteStopsForwarding(t *testing.T) {
-	source := strings.NewReader(strings.Repeat("x", 4*scrubMaxLineSize))
+	source := strings.NewReader(strings.Repeat("x", 4*DefaultLogScrubSettings().MaxLineSize))
 	captured := &jsonlPrivacyRefusingWriter{}
-	scrubLoop(source, captured)
-	if captured.calls != 1 || source.Len() != 3*scrubMaxLineSize {
+	newLogScrubber(DefaultLogScrubSettings()).forward(source, captured)
+	if captured.calls != 1 || source.Len() != 3*DefaultLogScrubSettings().MaxLineSize {
 		t.Fatalf("destination refusal retried or consumed later source: calls=%d remaining_bytes=%d", captured.calls, source.Len())
 	}
 }
 
-func TestJsonlPrivacyLongCrashPassthroughRetainsExplicitException(t *testing.T) {
-	raw := "panic: synthetic dump " + strings.Repeat("x", scrubMaxLineSize) + " 192.0.2.23\n"
+// A crash's line longer than the scrubber's bound is scrubbed like any other:
+// no line switches address scrubbing off, so the address past the forced flush
+// is scrubbed and nothing is added.
+func TestJsonlPrivacyLongCrashLineIsScrubbed(t *testing.T) {
+	raw := "panic: synthetic dump " + strings.Repeat("x", DefaultLogScrubSettings().MaxLineSize) + " 192.0.2.23\n"
 	var captured bytes.Buffer
-	scrubLoop(strings.NewReader(raw), &captured)
-	notice := "[scrub] crash output detected; log scrubbing disabled for this process\n"
-	if captured.String() != notice+raw {
-		t.Fatalf("explicit crash exception changed: captured_bytes=%d expected_bytes=%d", captured.Len(), len(notice+raw))
+	newLogScrubber(DefaultLogScrubSettings()).forward(strings.NewReader(raw), &captured)
+	want := strings.Replace(raw, "192.0.2.23", scrubbedAddr, 1)
+	if captured.String() != want {
+		t.Fatalf("long crash line not scrubbed as one: captured_bytes=%d expected_bytes=%d", captured.Len(), len(want))
 	}
 }

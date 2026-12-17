@@ -86,6 +86,37 @@ func NewConnectionAnnounceWithIpFamily(
 		clientAddress,
 		ipFamilyIntent,
 		appVersion,
+		false,
+		handlerId,
+		nil,
+		announceTimeout,
+		testConfig,
+		settings,
+	)
+}
+
+// NewConnectionAnnounceWithProvideIntent is NewConnectionAnnounce for a
+// transport that declared provide intent (provider_intent.go).
+func NewConnectionAnnounceWithProvideIntent(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	networkId server.Id,
+	clientId server.Id,
+	clientAddress string,
+	handlerId server.Id,
+	announceTimeout time.Duration,
+	testConfig *TestConfig,
+	settings *ConnectionAnnounceSettings,
+) *ConnectionAnnounce {
+	return newConnectionAnnounceWithReconcile(
+		ctx,
+		cancel,
+		networkId,
+		clientId,
+		clientAddress,
+		0,
+		"",
+		true,
 		handlerId,
 		nil,
 		announceTimeout,

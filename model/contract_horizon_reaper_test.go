@@ -20,14 +20,16 @@ func TestContractHorizonCloseSettleTimeCoversContractLife(t *testing.T) {
 	}
 }
 
-// Pure: a pass that reached the horizon starts over weekly (owner,
-// 2026-11-16), no sooner than a recent payment stops keeping a contract, so
-// the next pass deletes what this one kept as payment_recent. The thirty days
-// before left those contracts three weeks past their payments' discharge.
-func TestContractHorizonRescansWeekly(t *testing.T) {
+// Pure: a pass that reached the horizon starts over daily (owner,
+// 2026-12-14), so a contract it kept because it closed past the horizon is
+// read again within a day of that close passing the horizon. A contract day
+// retires only once it holds at most a compaction's kept rows, so with the
+// weekly rescan before, such contracts held their whole days for up to a
+// week.
+func TestContractHorizonRescansDaily(t *testing.T) {
 	settings := DefaultContractHorizonSettings()
-	if settings.RescanInterval != 7*24*time.Hour || settings.RescanInterval < CompletedContractExpiration {
-		t.Fatalf("the rescan interval %s is not a week, or is shorter than a recent payment keeps a contract (%s)", settings.RescanInterval, CompletedContractExpiration)
+	if settings.RescanInterval != 24*time.Hour {
+		t.Fatalf("the rescan interval %s is not a day", settings.RescanInterval)
 	}
 }
 

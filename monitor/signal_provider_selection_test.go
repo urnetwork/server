@@ -201,7 +201,7 @@ func TestProviderSelectionSignalMixedSchemaTwoAndThreeKeepShape(t *testing.T) {
 // to suppress the independent user-visible count signal.
 func TestProviderSelectionSignalSmallResultReasonsStayBounded(t *testing.T) {
 	for _, reason := range []string{
-		"returned_3_9", "returned_10_plus", "returned_small_direct", "returned_small_mixed_direct", "returned_small_requested", "returned_small_cache_unknown", "returned_small_eligible", "returned_small_sample",
+		"online_fallback", "returned_3_9", "returned_10_plus", "returned_small_direct", "returned_small_mixed_direct", "returned_small_requested", "returned_small_cache_unknown", "returned_small_eligible", "returned_small_sample",
 		"returned_small_filtered_hard", "returned_small_filtered_network", "returned_small_filtered_family", "returned_small_filtered_explicit", "returned_small_filtered_client_ids", "returned_small_filtered_destinations", "returned_small_filtered_explicit_mixed", "returned_small_filtered_mixed",
 	} {
 		rows := selectionTestRows(reason, 80)

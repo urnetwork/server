@@ -152,12 +152,27 @@ func QueuedOwnedRun(ctx context.Context, key PgOwnershipKey, wait time.Duration,
 		func(owner *pgOwnedConnection) { run(&PgOwnedRun{owner: owner}) }, options...)
 }
 
-// The admitted session of a QueuedOwnedRun, valid until the run returns. It
-// runs one transaction at a time and is not safe for concurrent use. A
-// transaction that leaves the session uncertain (not idle, closed or
-// discarded) ends the run's use of it: later transactions refuse, and the
-// session is discarded instead of returned when the run ends. A transaction
-// that fails and rolls back cleanly leaves the run usable.
+// Admits the key set as TryOwnedTx does, with one probe and no wait, and keeps
+// it while run runs, as QueuedOwnedRun keeps its one key: each Tx of the
+// PgOwnedRun is one business transaction on the admitted session, which holds
+// every key, and no transaction or row lock, between them. An owner can so
+// end its business transaction and go on with other work under the same keys
+// without another admission, which a competitor could take first. False means
+// a known busy key set: run did not run and the checkout is released. Every
+// route, acquisition, protocol, callback or commit failure still propagates.
+func TryOwnedRun(ctx context.Context, keys []PgOwnershipKey, run func(*PgOwnedRun), options ...any) bool {
+	dbPhaseObservation(options).enter(DbOperationOwnershipConfiguration)
+	checkPostgresAllowed(ctx)
+	return ownedWithResourceAdmission(ctx, keys, requirePgOwnershipResource(), AcquireMaintenanceDbConn, false, 0,
+		func(owner *pgOwnedConnection) { run(&PgOwnedRun{owner: owner}) }, options...)
+}
+
+// The admitted session of a QueuedOwnedRun or a TryOwnedRun, valid until the
+// run returns. It runs one transaction at a time and is not safe for
+// concurrent use. A transaction that leaves the session uncertain (not idle,
+// closed or discarded) ends the run's use of it: later transactions refuse,
+// and the session is discarded instead of returned when the run ends. A
+// transaction that fails and rolls back cleanly leaves the run usable.
 type PgOwnedRun struct {
 	owner     *pgOwnedConnection
 	entered   bool

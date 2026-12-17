@@ -6,7 +6,7 @@ package model
 // re-admits such a carried member every epoch, and the uniform draw keeps
 // drawing it, and each of its hops ends the validator's trail. These tests
 // use only the draw and the rollup rows, so they run unchanged against the
-// code before dead-hop probation (verify_dead_hop.go), where they fail.
+// code before verify_dead_hop.go, where they fail.
 
 import (
 	"context"

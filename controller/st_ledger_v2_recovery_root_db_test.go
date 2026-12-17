@@ -73,6 +73,17 @@ func (self *ledgerV2RecoveryFixture) assign(noId uint64, epoch uint64, amount ui
 	}})
 }
 
+// topUp mirrors an STSettlement2 OperatorTopUp of amount to epoch of pool
+// noId at block and log index logIndex.
+func (self *ledgerV2RecoveryFixture) topUp(noId uint64, epoch uint64, amount uint64, block uint64, logIndex int) {
+	self.t.Helper()
+	model.UpsertStEvents(self.ctx, self.cfg.DeploymentKey(), []*model.StChainEvent{{
+		BlockNumber: block, BlockHash: fmt.Sprintf("0x%064x", block), LogIndex: logIndex,
+		TxHash: fmt.Sprintf("0x%064x", block*1000+uint64(logIndex)), Kind: "V2OperatorTopUp",
+		DataJson: fmt.Sprintf(`{"no_id":"%d","e":"%d","hotkey":"0x%064x","amount":"%d","signer":"0x00000000000000000000000000000000000000d5"}`, noId, epoch, 7, amount),
+	}})
+}
+
 // snapshot mirrors epoch's funding snapshot at block.
 func (self *ledgerV2RecoveryFixture) snapshot(epoch uint64, block uint64) {
 	model.SetStLedgerV2Funding(self.ctx, self.cfg.DeploymentKey(), &model.StLedgerV2Funding{NoId: self.cfg.NoId, Epoch: epoch, BlockNumber: block})

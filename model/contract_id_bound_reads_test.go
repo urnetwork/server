@@ -253,7 +253,7 @@ func TestOpenTransferEscrowsSkipIdsBeforeUnexpiredBound(t *testing.T) {
 		insertContractIdBoundCopy(t, ctx, current.ContractId, copyId, server.NowUtc().Add(-3*time.Minute), 100, nil)
 		insertContractIdBoundEscrowCopy(t, ctx, current.ContractId, copyId)
 
-		escrows := GetOpenTransferEscrowsOrderedByPriorityCreateTime(ctx, f.sourceId, f.destinationId, 100)
+		escrows := GetOpenTransferEscrowsOrderedByCreateTime(ctx, f.sourceId, f.destinationId, 100)
 		contractIds := []server.Id{}
 		for _, escrow := range escrows {
 			contractIds = append(contractIds, escrow.ContractId)

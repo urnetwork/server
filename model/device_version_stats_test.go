@@ -155,3 +155,65 @@ func TestDeviceVersionStatsSqlPopulationsAndLongTail(t *testing.T) {
 		}, server.OptNoRetry())
 	})
 }
+
+// On Main on 2026-12-13 the census took 6 to 9 s, about 0.8 s of it JIT
+// compilation, so every read under a 5 s statement budget was canceled and the
+// series disappeared. Through the production read, the fixture's device view
+// reports the budget and the JIT setting the census statement runs under as
+// the device's version.
+func TestDeviceVersionStatsCensusRunsUnderABudgetForTheFleet(t *testing.T) {
+	// Main's census, which the budget holds at least twice over
+	const mainCensus = 9 * time.Second
+	env := server.DefaultTestEnv()
+	env.ApplyDbMigrations = false
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		// Tables, not temporary ones: the read takes its own pooled connection.
+		server.Tx(t.Context(), func(tx server.PgTx) {
+			_, err := tx.Exec(t.Context(), `
+				CREATE TABLE network_client (client_id uuid PRIMARY KEY, device_id uuid, active boolean, source_client_id uuid);
+				CREATE TABLE device_report (device_id uuid PRIMARY KEY);
+				CREATE VIEW device AS
+					SELECT device_id, (SELECT setting FROM pg_settings WHERE name = 'statement_timeout') || ' ' || current_setting('jit') AS client_version
+					FROM device_report;
+				CREATE TABLE network_client_connection (client_id uuid, connected boolean);
+				CREATE TABLE network_client_location_reliability (client_id uuid, connected boolean, valid boolean);
+				CREATE TABLE provide_key (client_id uuid, provide_mode int);
+			`)
+			server.Raise(err)
+			clientId, deviceId := server.NewId(), server.NewId()
+			_, err = tx.Exec(t.Context(), `INSERT INTO device_report VALUES ($1)`, deviceId)
+			server.Raise(err)
+			_, err = tx.Exec(t.Context(), `INSERT INTO network_client VALUES ($1, $2, true, NULL)`, clientId, deviceId)
+			server.Raise(err)
+			_, err = tx.Exec(t.Context(), `INSERT INTO network_client_connection VALUES ($1, true)`, clientId)
+			server.Raise(err)
+			_, err = tx.Exec(t.Context(), `INSERT INTO network_client_location_reliability VALUES ($1, true, true)`, clientId)
+			server.Raise(err)
+			_, err = tx.Exec(t.Context(), `INSERT INTO provide_key VALUES ($1, $2)`, clientId, ProvideModePublic)
+			server.Raise(err)
+		}, server.OptNoRetry())
+
+		counts, observedAt, err := ReadDeviceVersionStats(t.Context())
+		if err != nil || observedAt.IsZero() {
+			t.Fatalf("census read: observed=%v err=%v", observedAt, err)
+		}
+		budgets := map[string]string{}
+		for _, count := range counts {
+			if count.Count != 0 {
+				budgets[count.Population] = count.Version
+			}
+		}
+		for _, population := range []string{"provider", "client"} {
+			var statementTimeoutMillis int64
+			var jit string
+			if _, err := fmt.Sscanf(budgets[population], "%d %s", &statementTimeoutMillis, &jit); err != nil {
+				t.Fatalf("%s census reported no budget: counts=%v", population, counts)
+			}
+			statementTimeout := time.Duration(statementTimeoutMillis) * time.Millisecond
+			if statementTimeout < 2*mainCensus || jit != "off" {
+				t.Errorf("%s census statement ran under statement_timeout=%s and jit=%s; Main's census takes %s", population, statementTimeout, jit, mainCensus)
+			}
+		}
+	})
+}

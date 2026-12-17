@@ -1,10 +1,12 @@
-// the egress site pool panels (the geomap design, §11.3 and §11.4): the
-// prober's dark verdicts and batch guards, and the destination pool the daily
-// refresh keeps representative. the providers dashboard reads only the gauges:
-// the fleet shares, process-local snapshots, from one fresh taskworker, and the
-// pool gauges from the taskworker that ran the latest refresh. the event
-// counters, each event counted once by the taskworker where it happened, live
-// on the egress probes dashboard, summed across the taskworkers
+// the egress site pool panels (the geomap design, §11.4): the prober's batch
+// guards, and the destination pool the daily refresh keeps representative.
+// the providers dashboard reads only the gauges: the pool gauges from the
+// taskworker that ran the latest refresh. the event counters, each event
+// counted once by the taskworker where it happened, live on the egress probes
+// dashboard, summed across the taskworkers. the providers dashboard no longer
+// reads the fleet snapshot (dark share, failure share by class): no taskworker
+// has published it since the URL probes replaced the blackhole and full health
+// runs on 2026-09-27
 package grafana
 
 import (
@@ -20,11 +22,8 @@ import (
 func TestEgressSitePoolGaugesAndEventCountersSitOnTheirDashboards(t *testing.T) {
 	const providers = "providers.json"
 	const egressProbes = "egress-probes.json"
-	const gaugeRowTitle = "egress site pool and dark verdicts"
+	const gaugeRowTitle = "egress site pool"
 	const counterRowTitle = "egress site pool: prober and refresh events"
-	// the selection of egress-probes.json panels 5-14: the freshest taskworker
-	// snapshot no older than 15 minutes, its timestamp read per process
-	const freshSnapshotSelection = `and on(env,service,block,host,instance) topk(1, (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"}) > time() - 900) and (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"}) <= time() + 30))`
 	// the taskworker that ran the latest pool refresh, the only one whose pool
 	// gauges describe the pool as it is
 	const latestRefreshSelection = `and on(env,service,block,host,instance) topk(1, max by (env,service,block,host,instance) (urnetwork_egress_site_refresh_last_run_timestamp_seconds{env="$env"}))`
@@ -59,8 +58,6 @@ func TestEgressSitePoolGaugesAndEventCountersSitOnTheirDashboards(t *testing.T) 
 		// a per-process event counter, summed across the taskworkers by this label
 		summedBy string
 	}{
-		{dashboard: providers, row: gaugeRowTitle, title: "fleet dark share", metric: "urnetwork_egress_probe_fleet_dark_share", unit: "percentunit", selection: freshSnapshotSelection},
-		{dashboard: providers, row: gaugeRowTitle, title: "fleet failure share by class", metric: "urnetwork_egress_probe_fleet_failure_share", unit: "percentunit", selection: freshSnapshotSelection},
 		{dashboard: providers, row: gaugeRowTitle, title: "batch guard share", metric: "urnetwork_egress_probe_batch_share", unit: "percentunit"},
 		{dashboard: providers, row: gaugeRowTitle, title: "site failure share (worst 15)", metric: "urnetwork_egress_site_failure_share", unit: "percentunit", selection: latestRefreshSelection},
 		{dashboard: providers, row: gaugeRowTitle, title: "site pool by class", metric: "urnetwork_egress_site_pool_size", unit: "short", selection: latestRefreshSelection},

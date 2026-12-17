@@ -73,6 +73,11 @@ var accountMessageTemplates = map[string]func() Template{
 	(&NetworkWelcomeTemplate{}).Name(): func() Template {
 		return &NetworkWelcomeTemplate{}
 	},
+	// support's notification of a network's Embed request, written by the
+	// model (model.EmbedRequestTemplateName); email only
+	(&EmbedRequestTemplate{}).Name(): func() Template {
+		return &EmbedRequestTemplate{}
+	},
 	// the security notices, written by the model with the change they report
 	// (model/security_notice_model.go); email only
 	(&SecurityPayoutWalletChangedTemplate{}).Name(): func() Template {
@@ -410,7 +415,13 @@ func (self *accountMessageDelivery) deliver(message *model.AccountMessage) {
 			// says nothing about the sender
 			return err
 		}
-		if err := self.sender.SendAccountMessageTemplate(message.UserAuth, template); err != nil {
+		sendOpts := []any{}
+		if message.NetworkId != nil {
+			// for the one-click unsubscribe link of an email a recipient can
+			// stop (account_email_stream.go)
+			sendOpts = append(sendOpts, AccountEmailNetwork(*message.NetworkId))
+		}
+		if err := self.sender.SendAccountMessageTemplate(message.UserAuth, template, sendOpts...); err != nil {
 			// failed sends in a row end the run
 			self.consecutiveFailureCount += 1
 			return err

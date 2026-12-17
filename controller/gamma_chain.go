@@ -76,6 +76,9 @@ func init() {
 	// the runtimes the shape check admits, so it adds nothing to the payload;
 	// the wrapper of ChargeTransactionPayment carries its tip. The shape check
 	// refuses a runtime with any other unhandled, non-zero-size extension.
+	// Runtime 500 adds CheckPqBinding (pallet_pq_keys) before
+	// CheckMetadataHash; it is zero-size both ways, and without it every spend
+	// under 500 would fail to sign and the biller would pause.
 	fns := extrinsic.PayloadMutatorFns
 	if _, ok := fns[extensions.SignedExtensionName("ChargeTransactionPaymentWrapper")]; !ok {
 		fns[extensions.SignedExtensionName("ChargeTransactionPaymentWrapper")] = fns[extensions.ChargeTransactionPaymentSignedExtension]
@@ -85,6 +88,7 @@ func init() {
 		"CheckShieldedTxValidity",
 		"SubtensorTransactionExtension",
 		"DrandPriority",
+		"CheckPqBinding",
 	} {
 		if _, ok := fns[extensions.SignedExtensionName(name)]; !ok {
 			fns[extensions.SignedExtensionName(name)] = func(payload *extrinsic.Payload) {}
