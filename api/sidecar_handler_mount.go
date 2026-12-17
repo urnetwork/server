@@ -7,8 +7,8 @@ package api
 //
 //	GET  /compute/balance         GET  /compute/charges         POST /compute/refund
 //	POST /compute/checkout        GET  /compute/statement       POST /compute/promo/redeem
-//	GET  /compute/auto-renew      GET  /compute/spend           GET  /compute/terms
-//	POST /compute/auto-renew                                    POST /compute/terms
+//	GET  /compute/paygo      GET  /compute/spend           GET  /compute/terms
+//	POST /compute/paygo                                    POST /compute/terms
 //
 // The model routes, GET /compute/models/{sha256}/..., are public and read no credential (compute_models_mount.go,
 // CSRV-M11-01), so they are not these.
@@ -83,6 +83,8 @@ const (
 
 // The mount's settings (QD-702).
 type ComputeApiMountSettings struct {
+	// Only the signed-in setup page may open a metered subscription.
+	PaygoOrigin string
 	// The frame's settings, the body's bound among them.
 	Frame *handler.ComputeApiSettings
 	// When a caller asks again after a 503 for a network whose verified state is not loaded, or a credential whose
@@ -96,6 +98,7 @@ type ComputeApiMountSettings struct {
 
 func DefaultComputeApiMountSettings() *ComputeApiMountSettings {
 	return &ComputeApiMountSettings{
+		PaygoOrigin:           "https://ur.io",
 		Frame:                 handler.DefaultComputeApiSettings(),
 		UnavailableRetryAfter: 1 * time.Second,
 		UnlinkedRetryAfter:    60 * time.Second,
@@ -183,8 +186,8 @@ func computeApiRoutes() []*router.Route {
 	return []*router.Route{
 		router.NewRoute("GET", "/compute/balance", mount.handler(http.MethodGet, "/compute/balance")),
 		router.NewRoute("POST", "/compute/checkout", mount.handler(http.MethodPost, "/compute/checkout")),
-		router.NewRoute("GET", "/compute/auto-renew", mount.handler(http.MethodGet, "/compute/auto-renew")),
-		router.NewRoute("POST", "/compute/auto-renew", mount.handler(http.MethodPost, "/compute/auto-renew")),
+		router.NewRoute("GET", "/compute/paygo", mount.handler(http.MethodGet, "/compute/paygo")),
+		router.NewRoute("POST", "/compute/paygo", mount.handler(http.MethodPost, "/compute/paygo")),
 		router.NewRoute("GET", "/compute/charges", mount.handler(http.MethodGet, "/compute/charges")),
 		router.NewRoute("GET", "/compute/statement", mount.handler(http.MethodGet, "/compute/statement")),
 		router.NewRoute("GET", "/compute/spend", mount.handler(http.MethodGet, "/compute/spend")),
@@ -245,6 +248,9 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, refusal)
 			return
 		}
+		if path == "/compute/paygo" && method == http.MethodPost {
+			self.paygoWebCaller(clientSession, caller, r.Header)
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, int64(self.settings.Frame.BodyMaxByteCount)+1))
 		if err != nil {
 			self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusBadRequest, code: handler.ComputeApiRefusalBadRequest})
@@ -252,6 +258,25 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		}
 		self.writeAnswer(w, route.Serve(clientSession.Ctx, caller, r.URL.Query(), body))
 	}
+}
+
+// The setup POST also requires a network login. An Origin header alone
+// never promotes an API key, client or guest to the signed-in payer.
+func (self *computeApiMount) paygoWebCaller(client *session.ClientSession, caller *handler.ComputeApiCaller, header http.Header) {
+	byJwt := client.ByJwt
+	origins := header.Values("Origin")
+	if len(origins) != 1 || self.settings.PaygoOrigin == "" || origins[0] != self.settings.PaygoOrigin || byJwt == nil ||
+		client.ApiKeyAuthenticated || client.UnsignedIdentity || byJwt.ApiKeyId != nil || byJwt.ClientId != nil || byJwt.StrictExp ||
+		byJwt.LagGuest || byJwt.GuestMode || byJwt.UserId == (server.Id{}) || caller.Credential != handler.ComputeApiCredentialNetwork {
+		return
+	}
+	if byJwt.MemberId == nil {
+		if caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || caller.Community && !caller.CommunityOwnerSignedIn {
+			return
+		}
+		caller.MemberId = &byJwt.UserId
+	}
+	caller.WebSignedIn = true
 }
 
 // The caller of an authenticated session (the file header's step 3), or the refusal the mount answers in its place.

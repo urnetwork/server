@@ -460,6 +460,7 @@ func InstallComputeAutoRenew() {
 	installComputeAutoRenewOnce.Do(func() {
 		InstallComputeLedgerSecrets()
 		sidecarcontroller.RegisterComputeStripeRenew(computeStripeProcess())
+		sidecarcontroller.RegisterComputePaygoStripe(computeStripeProcess())
 		sidecarcontroller.RegisterComputeAutoRenewPayers(ComputeServerPayers{})
 	})
 }

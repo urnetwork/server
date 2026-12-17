@@ -78,6 +78,10 @@ const stripeTeamFeeFraction = 0.3
 // and show no base line is an error, since the base line may be on a page not read.
 func stripeTeamInvoiceOf(invoiceId string, fullInvoice *StripeInvoiceExpanded) (*stripeTeamInvoice, error) {
 	prices := stripeTeamPrices()
+	var blockPrice string
+	if config, err := computeStripeConfigFromResources(); err == nil {
+		blockPrice = config.Paygo.TeamPriceId
+	}
 	teamInvoice := &stripeTeamInvoice{}
 	if fullInvoice.Lines == nil {
 		return nil, fmt.Errorf("team invoice %s has no lines", invoiceId)
@@ -96,7 +100,7 @@ func stripeTeamInvoiceOf(invoiceId string, fullInvoice *StripeInvoiceExpanded) (
 					basePeriod = period
 				}
 			}
-		case priceId == prices.TransferOverage, priceId == prices.StorageOverage:
+		case priceId == prices.TransferOverage, priceId == prices.StorageOverage, priceId == blockPrice:
 			teamInvoice.overageAmount += lineItem.Amount
 		}
 	}

@@ -208,12 +208,8 @@ func stripeTeamCheckoutItems(prices StripeTeamPrices, config *model.ProTeamConfi
 		}
 		items = append(items, &stripeTeamCheckoutItem{item: stripeTeamItemTransferOverage, priceId: prices.TransferOverage})
 	}
-	if _, ok := config.OverageStorageGibMonthUsd(); ok {
-		if prices.StorageOverage == "" {
-			return nil, false
-		}
-		items = append(items, &stripeTeamCheckoutItem{item: stripeTeamItemStorageOverage, priceId: prices.StorageOverage})
-	}
+	// Storage is now drawn hourly from compute. The pay-as-you-go
+	// meter attaches only after separate setup on the signed-in page.
 	return items, true
 }
 
