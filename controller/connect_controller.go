@@ -1968,6 +1968,13 @@ func SetClientKey(
 	if len(clientKey.PublicKey) != 0 && len(clientKey.PublicKey) != ed25519.PublicKeySize {
 		return newClientKeyFailure(clientKeyFailureInvalidMessage, fmt.Errorf("Invalid client public key length: %d (expected %d)", len(clientKey.PublicKey), ed25519.PublicKeySize))
 	}
+	// a small-order or non-canonical key signs for no one: anyone can forge
+	// under it (connect/protocol/ed25519_public_key.go)
+	if len(clientKey.PublicKey) != 0 {
+		if err := protocol.CheckEd25519PublicKey(clientKey.PublicKey); err != nil {
+			return newClientKeyFailure(clientKeyFailureInvalidMessage, fmt.Errorf("Invalid client public key: %w", err))
+		}
+	}
 	if len(clientKey.HistoryDomainHash) != 0 && len(clientKey.HistoryDomainHash) != 32 {
 		return ErrStClientKeyDomain
 	}
