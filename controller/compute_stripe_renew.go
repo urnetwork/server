@@ -289,7 +289,7 @@ func (self *ComputeServerStripe) proToMove(ctx context.Context, client *stripe.C
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, request.NetworkId)
 	id := ""
-	for sub, err := range client.V1Subscriptions.Search(ctx, params) {
+	for sub, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
 			return nil, fmt.Errorf("compute stripe: find Pro: %w", err)
 		}
@@ -526,6 +526,9 @@ type computeStripeInvoiceObject struct {
 	Customer      json.RawMessage `json:"customer"`
 	Id            string          `json:"id"`
 	Subtotal      int64           `json:"subtotal"`
+	Status        string          `json:"status"`
+	AmountDue     *int64          `json:"amount_due"`
+	AmountPaid    *int64          `json:"amount_paid"`
 	Currency      string          `json:"currency"`
 	BillingReason string          `json:"billing_reason"`
 	// Its lines' periods: a renewal's line spans the month it pays for.
@@ -710,7 +713,7 @@ func (self *ComputeServerStripe) replacePro(ctx context.Context, networkId serve
 	}
 	params := &stripe.SubscriptionSearchParams{}
 	params.Query = fmt.Sprintf("metadata['%s']:'%s'", stripeMetadataNetworkId, networkId)
-	for subscription, err := range client.V1Subscriptions.Search(ctx, params) {
+	for subscription, err := range client.V1Subscriptions.Search(ctx, params).All(ctx) {
 		if err != nil {
 			return fmt.Errorf("compute stripe: the Pro subscriptions of %s: %w", networkId, err)
 		}
@@ -751,27 +754,27 @@ func (self *ComputeServerStripe) invoiceIntent(ctx context.Context, client *stri
 }
 
 // The billing period a tier's invoice pays for: its line's, the one with the latest end.
-func computeStripeInvoicePeriod(invoice *computeStripeInvoiceObject) (time.Time, time.Time, bool) {
-	var start, end int64
+func computeStripeInvoicePeriod(invoice *computeStripeInvoiceObject) (time.Time, time.Time, int64) {
+	var start, end, amount int64
 	if invoice.Lines != nil {
 		for _, line := range invoice.Lines.Data {
 			if line != nil && line.Amount > 0 && line.Period != nil && line.Period.Start < line.Period.End && end < line.Period.End {
-				start, end = line.Period.Start, line.Period.End
+				start, end, amount = line.Period.Start, line.Period.End, line.Amount
 			}
 		}
 	}
 	if end == 0 {
-		return time.Time{}, time.Time{}, false
+		return time.Time{}, time.Time{}, 0
 	}
-	return time.Unix(start, 0).UTC(), time.Unix(end, 0).UTC(), true
+	return time.Unix(start, 0).UTC(), time.Unix(end, 0).UTC(), amount
 }
 
 // invoice.paid of a tier (see the file header).
 func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *computeStripeInvoiceObject, subscriptionId string) error {
 	env := self.deps.Env()
 	renewal, err := computeStripeRenewalOf(self.deps.Ledger, invoice.Parent.SubscriptionDetails.Metadata, computeStripeRenewTier)
-	periodStart, periodEnd, periodOk := computeStripeInvoicePeriod(invoice)
-	if err != nil || invoice.Currency != computeStripeCurrency || !periodOk {
+	periodStart, periodEnd, periodPrice := computeStripeInvoicePeriod(invoice)
+	if err != nil || invoice.Id == "" || invoice.Currency != computeStripeCurrency || periodPrice <= 0 {
 		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
 		glog.Errorf("[compute]stripe invoice %s names no tier of ours\n", invoice.Id)
 		return nil
@@ -780,25 +783,11 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	update := invoice.BillingReason == computeStripeBillingReasonUpdate
 	fromPro := update && invoice.Parent.SubscriptionDetails.Metadata[computeStripeMetadataTierFrom] == computeStripeFromPro
 	upgrade := update && !fromPro
-	if !update && invoice.Subtotal < product.PriceNanoUsd/computeStripeNanoUsdPerCent {
+	priceCents := product.PriceNanoUsd / computeStripeNanoUsdPerCent
+	if (!update && invoice.Subtotal < priceCents) || (fromPro && periodPrice != priceCents) {
 		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
 		glog.Errorf("[compute]stripe invoice %s pays less than its tier\n", invoice.Id)
 		return nil
-	}
-	if fromPro {
-		// There is no checkout.session.completed for a move. The paid invoice
-		// carries the same customer and the subscription's new payer metadata.
-		customer := stripeIdFromRaw(invoice.Customer)
-		if customer == "" || subscriptionId == "" {
-			return errors.New("compute stripe: Pro change has no customer or subscription")
-		}
-		err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
-			NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
-			StripeCustomerId: customer, StripeSubscriptionId: subscriptionId,
-		})
-		if err != nil {
-			return err
-		}
 	}
 	amount := int64(0)
 	if upgrade {
@@ -820,24 +809,46 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	if err != nil {
 		return err
 	}
-	intentId, err := self.invoiceIntent(ctx, client, invoice.Id)
-	if err != nil {
-		return err
+	// Stripe may apply unused yearly Pro time to this invoice and the next
+	// ones. With nothing due, there is no PaymentIntent to wait for. The
+	// invoice id itself is unique, and never the target of a card refund.
+	creditPaid := invoice.Status == "paid" && invoice.AmountDue != nil && *invoice.AmountDue == 0 && invoice.AmountPaid != nil && *invoice.AmountPaid == 0
+	paymentRef := invoice.Id
+	var payerHash []byte
+	if !creditPaid {
+		paymentRef, err = self.invoiceIntent(ctx, client, invoice.Id)
+		if err != nil {
+			return err
+		}
+		if paymentRef == "" {
+			return fmt.Errorf("compute stripe: the paid invoice %s lists no payment yet", invoice.Id)
+		}
+		intent, err := self.intent(ctx, client, paymentRef)
+		if err != nil {
+			return err
+		}
+		payerHash, err = self.payerHashOf(intent)
+		if err != nil {
+			return err
+		}
 	}
-	if intentId == "" {
-		// paid by no PaymentIntent listed yet: Stripe delivers again
-		return fmt.Errorf("compute stripe: the paid invoice %s lists no payment yet", invoice.Id)
-	}
-	intent, err := self.intent(ctx, client, intentId)
-	if err != nil {
-		return err
-	}
-	payerHash, err := self.payerHashOf(intent)
-	if err != nil {
-		return err
+	if fromPro {
+		// There is no checkout.session.completed for a move. The paid invoice
+		// carries the same customer and the subscription's new payer metadata.
+		customer := stripeIdFromRaw(invoice.Customer)
+		if customer == "" || subscriptionId == "" {
+			return errors.New("compute stripe: Pro change has no customer or subscription")
+		}
+		err := sidecarcontroller.ComputeMonthlySubscribed(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlySubscription{
+			NetworkId: renewal.networkId, PayerMemberId: renewal.memberId, Tier: renewal.tier,
+			StripeCustomerId: customer, StripeSubscriptionId: subscriptionId,
+		})
+		if err != nil {
+			return err
+		}
 	}
 	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
-		NetworkId: renewal.networkId, PaymentIntentId: intentId, Tier: renewal.tier, AmountNanoUsd: amount, PayerHash: payerHash,
+		NetworkId: renewal.networkId, PaymentIntentId: paymentRef, Tier: renewal.tier, AmountNanoUsd: amount, PayerHash: payerHash,
 		SubscriptionId: subscriptionId, PeriodStart: periodStart, PeriodEnd: periodEnd,
 		GrantSettings: self.deps.TierGrant, EnclavePrice: self.deps.TierEnclavePrice,
 	})
@@ -847,7 +858,10 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 				return err
 			}
 		}
-		return self.refundClosed(ctx, client, intentId)
+		if creditPaid {
+			return nil
+		}
+		return self.refundClosed(ctx, client, paymentRef)
 	}
 	if err != nil {
 		return err
