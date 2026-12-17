@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/solana-foundation/solana-go/v2"
+	"github.com/urnetwork/connect/protocol"
 	// "github.com/urnetwork/server/ulid"
 )
 
@@ -958,12 +959,10 @@ func VerifySolanaSignature(publicKeyStr string, message string, signatureStr str
 		return false, fmt.Errorf("%w: signature must be 64 bytes", ErrWalletSignatureEncoding)
 	}
 
-	// Convert signature bytes to the expected format
-	var signature solana.Signature
-	copy(signature[:], signatureBytes)
-
-	// Verify the signature against the message and public key
-	return solana.SignatureFromBytes(signature[:]).Verify(publicKey, []byte(message)), nil
+	// Verify the signature against the message and public key. A small-order
+	// or non-canonical key, whose private key no one holds, never verifies
+	// (connect/protocol/ed25519_public_key.go).
+	return protocol.VerifyEd25519(publicKey[:], []byte(message), signatureBytes), nil
 }
 
 type AuthLoginWithPasswordArgs struct {
