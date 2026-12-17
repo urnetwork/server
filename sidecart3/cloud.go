@@ -13,6 +13,9 @@ package sidecart3
 //     with one proof. So server's own checks judge the invite: the admin token's signature, audience and cmd, the
 //     proof's key, method, path and iat, the jti spent in the command's own transaction, the auth_keys scope, and the
 //     key's lifetime and uses. The token's own iat and exp stay on real time (QD-1881), well inside a schedule's step.
+//   - A command whose answer was a 5xx or none is sent again with the same token and a fresh proof (§7.8's replay:
+//     admin_token_use answers the retry with the first use's stored result and runs nothing again), so a commit whose
+//     response was lost, as T3's write rule loses each, mints no second key and loses none.
 //   - Each admin token goes to the Net's privacy capture as a secret, as T3Api hands every bearer it sees, and the
 //     answer's auth_key does too (T3Api's SecretAnswerKeys), so §22.7's scan finds either if it leaks.
 //
@@ -57,7 +60,9 @@ type tierAdminCommands struct {
 
 // sidecar.EnclaveAdminCommandRunner.RunAdminCommand. See the file's header. The answer is api's body for a 200;
 // anything else is an error naming the status alone, since a refusal's body may carry what the command did not mean
-// to show.
+// to show. A 5xx answer or none is sent again, AdminCommandRetryCount times at most, with the same token and a fresh
+// proof: the command may have taken effect with its answer lost, and §7.8's admin_token_use answers such a retry with
+// the first use's stored result, running nothing again.
 func (self *tierAdminCommands) RunAdminCommand(ctx context.Context, command *sidecar.AdminCommand) ([]byte, error) {
 	if self.tier.isClosed() {
 		return nil, errors.New("the sidecar tier has closed")
@@ -97,9 +102,34 @@ func (self *tierAdminCommands) RunAdminCommand(ctx context.Context, command *sid
 	}
 	api := self.tier.world.api
 	api.addSecret("an admin token sent to api", token)
+	// the first send, then each send again of the same token with a fresh proof after an answer that may have hidden
+	// the command's effect
+	var lastErr error
+	for range 1 + max(self.tier.settings.AdminCommandRetryCount, 0) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		status, answer, err := self.send(ctx, api, key, origin, token, command)
+		switch {
+		case err != nil:
+			lastErr = err
+		case status == http.StatusOK:
+			return answer, nil
+		case status < http.StatusInternalServerError:
+			return nil, fmt.Errorf("%s %s as an admin command: %d", command.Method, command.Path, status)
+		default:
+			lastErr = fmt.Errorf("%s %s as an admin command: %d", command.Method, command.Path, status)
+		}
+	}
+	return nil, lastErr
+}
+
+// One send of command under token with a fresh proof by key: api's status and, for a 200, its body. A body that is no
+// 200's is erased, since a refusal's body may carry what the command did not mean to show.
+func (self *tierAdminCommands) send(ctx context.Context, api *T3Api, key *sidecar.AdminDpopKey, origin string, token string, command *sidecar.AdminCommand) (int, []byte, error) {
 	proof, err := key.Sign(command.Method, origin+command.Path, token)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var body io.Reader
 	if 0 < len(command.Body) {
@@ -107,7 +137,7 @@ func (self *tierAdminCommands) RunAdminCommand(ctx context.Context, command *sid
 	}
 	request, err := http.NewRequestWithContext(ctx, command.Method, api.settings.ApiOrigin+command.Path, body)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request.Header.Set("Authorization", "DPoP "+token)
 	request.Header.Set(session.DpopHeader, proof)
@@ -116,18 +146,18 @@ func (self *tierAdminCommands) RunAdminCommand(ctx context.Context, command *sid
 	}
 	response, err := api.Transport().RoundTrip(request)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if response.StatusCode != http.StatusOK {
 		clear(answer)
-		return nil, fmt.Errorf("%s %s as an admin command: %d", command.Method, command.Path, response.StatusCode)
+		return response.StatusCode, nil, nil
 	}
-	return answer, nil
+	return response.StatusCode, answer, nil
 }
 
 // The one scope ur-cli asks for command (oauth's urcliCommandScope): auth_keys for POST /network/auth-keys, all for

@@ -9,7 +9,10 @@ package sidecart3
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -205,6 +208,83 @@ func TestCloudInviteMintedAsTheAdminCommandOnT3(t *testing.T) {
 		}
 		if unapplied := net.Unapplied(); len(unapplied) != 0 {
 			t.Errorf("the tier left unapplied %v", unapplied)
+		}
+	})
+}
+
+// The invite's mint survives an answer lost after api acted, as a dying api host loses one: the runner sends the same
+// admin token again with a fresh proof, server answers the retry with the first use's stored key and runs nothing
+// again, so one key is made, the VM enrolls with it, and the create waits for the person's admission as before.
+func TestCloudInviteMintSurvivesALostAnswerOnT3(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		net := NewNet(t, nil)
+		defer net.Close()
+		world := sidecartest.NewCloudWorld(tb, net, nil)
+		defer world.Close()
+		tierWorld := SidecarTierWorld(net)
+		if tierWorld == nil {
+			t.Fatal("the cloud world's device is on no sidecar tier")
+		}
+		owner := tierWorld.Networks()[0]
+		stateLock := sync.Mutex{}
+		sent := 0
+		tierWorld.Api().SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+			if request.URL.Path != "/network/auth-keys" || !strings.HasPrefix(request.Header.Get("Authorization"), "DPoP ") {
+				return serve()
+			}
+			stateLock.Lock()
+			sent += 1
+			first := sent == 1
+			stateLock.Unlock()
+			response, err := serve()
+			if !first || err != nil {
+				return response, err
+			}
+			response.Body.Close()
+			return nil, errors.New("the api host died after it acted")
+		})
+		defer tierWorld.Api().SetApiHook(nil)
+
+		if err := world.SignIn(sidecar.CloudGcp, sidecar.Id{}); err != nil {
+			t.Fatal(err)
+		}
+		plan := sidecar.CloudPlanArgs{Cloud: sidecar.CloudGcp, Kind: sidecar.CloudKindIndexer, Shape: "cpu-2", Region: "us-central1"}
+		created := &sidecar.CloudCreateResult{}
+		if err := world.Call(sidecar.DaemonMethodCloudCreate, &sidecar.DaemonCloudCreateParams{CloudCreateParams: sidecar.CloudCreateParams{Plan: plan}}, created); err != nil {
+			t.Fatalf("cloud.create: %v", err)
+		}
+		if record := created.Record; created.Pending != "admission" || record == nil || record.SidecarId == nil || record.InviteCount != 1 {
+			t.Fatalf("the create: %+v %+v", created, record)
+		}
+		stateLock.Lock()
+		if sent != 2 {
+			t.Errorf("the runner sent the invite's mint %d times, not once and once again", sent)
+		}
+		stateLock.Unlock()
+		uses := cloudTestAdminUses(tb, server.Id(owner.MemberId()))
+		if len(uses) != 1 || uses[0].authKeyId == nil {
+			t.Fatalf("server spent %d admin tokens: %+v", len(uses), uses)
+		}
+		key := cloudTestAuthKeyOf(tb, *uses[0].authKeyId)
+		if key == nil || key.useCount != 1 {
+			t.Fatalf("the one key the mint made: %+v", key)
+		}
+		adminKeys := 0
+		ctx := t.Context()
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(ctx, `SELECT create_time, expire_time FROM network_auth_key WHERE network_id = $1`, owner.NetworkId)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var createTime, expireTime time.Time
+					server.Raise(result.Scan(&createTime, &expireTime))
+					if expireTime.Sub(createTime) == world.CloudSettings().InviteLifetime {
+						adminKeys += 1
+					}
+				}
+			})
+		})
+		if adminKeys != 1 {
+			t.Errorf("server made %d invite keys for one create", adminKeys)
 		}
 	})
 }
