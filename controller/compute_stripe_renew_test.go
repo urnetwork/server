@@ -48,6 +48,7 @@ type testComputeRenewFake struct {
 	sessionForms  []url.Values
 	subscriptions map[string]string
 	// whole subscriptions where a test sets one: what a retrieve and a search answer
+	staleSubscriptions  []any
 	subscriptionObjects map[string]map[string]any
 	updates             map[string][]url.Values
 	cancelled           []string
@@ -152,7 +153,7 @@ func newTestComputeRenewFake(t testing.TB) *testComputeRenewFake {
 	mux.HandleFunc("GET /v1/subscriptions/search", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
-		data := []any{}
+		data := append([]any{}, fake.staleSubscriptions...)
 		for _, object := range fake.subscriptionObjects {
 			metadata, _ := object["metadata"].(map[string]any)
 			if networkId, _ := metadata["network_id"].(string); networkId != "" && strings.Contains(r.URL.Query().Get("query"), "'"+networkId+"'") {
@@ -357,6 +358,13 @@ func TestComputeTierCheckoutOpensASubscription(t *testing.T) {
 			"items": map[string]any{"object": "list", "data": []any{map[string]any{"id": "si_synthetic_tier", "object": "subscription_item"}}},
 		}
 		fake.stateLock.Unlock()
+		mini, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierMini)
+		if _, err := instance.TierCheckout(context.Background(), &sidecarcontroller.ComputeStripeTierRequest{
+			NetworkId: networkId, MemberId: server.NewId(), Tier: sidecar.ComputeTierMini, ProductId: mini.ProductId, PriceNanoUsd: mini.PriceNanoUsd,
+			ReplacesSubscriptionId: "sub_synthetic_tier",
+		}); err == nil || len(fake.updates["sub_synthetic_tier"]) != 0 {
+			tb.Fatal("another member could change the tier payer's subscription")
+		}
 		for _, change := range []struct {
 			tier      sidecar.ComputeTier
 			from      string
@@ -569,7 +577,7 @@ func TestComputeTierFromProChargesOnlyThePayer(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		instance, _, env := newTestComputeRenew(tb)
 		ctx := context.Background()
-		now := server.NowUtc().Truncate(time.Second)
+		now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
 		clock := sidecartest.NewFakeClock(now.Add(-24 * time.Hour))
 		stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "tier payer", Clock: clock})
 		if err != nil {
@@ -579,31 +587,31 @@ func TestComputeTierFromProChargesOnlyThePayer(t *testing.T) {
 		rail := stores.Stripe
 		instance.settings.ApiUrl = rail.Url()
 		instance.deps.ApiKey = func() (string, error) { return rail.ApiKey(), nil }
-		network, payer, other := server.NewId(), server.NewId(), server.NewId()
-		servermodel.Testing_CreateNetwork(ctx, network, "tier-payer", payer)
-		customer, err := instance.ComputeStripeCustomer(ctx, network, payer)
+		networkId, payerId, otherId := server.NewId(), server.NewId(), server.NewId()
+		servermodel.Testing_CreateNetwork(ctx, networkId, "tier-payer", payerId)
+		customer, err := instance.ComputeStripeCustomer(ctx, networkId, payerId)
 		if err != nil {
 			tb.Fatal(err)
 		}
 		card := &computetest.FakeStripeCard{Label: "pro payer", Behavior: computetest.FakeStripeCardSucceeds}
-		sub, err := rail.AddSubscription(customer, "prod_pro", 500, map[string]string{stripeMetadataNetworkId: network.String(), stripeMetadataProPayer: payer.String()}, card)
+		subscriptionId, err := rail.AddSubscription(customer, "prod_pro", 500, map[string]string{stripeMetadataNetworkId: networkId.String(), stripeMetadataProPayer: payerId.String()}, card)
 		if err != nil {
 			tb.Fatal(err)
 		}
-		team, err := rail.AddSubscription(customer, "prod_team", 1200, map[string]string{stripeMetadataNetworkId: network.String(), stripeMetadataTeam: stripeTeamMark}, card)
+		teamId, err := rail.AddSubscription(customer, "prod_team", 1200, map[string]string{stripeMetadataNetworkId: networkId.String(), stripeMetadataTeam: stripeTeamMark}, card)
 		if err != nil {
 			tb.Fatal(err)
 		}
 		clock.Advance(24 * time.Hour)
 		product, _ := sidecar.ComputeStoreProductOfTier(nil, sidecar.ComputeTierMini)
-		request := &sidecarcontroller.ComputeStripeTierRequest{NetworkId: network, MemberId: other, Tier: product.Tier, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd}
+		request := &sidecarcontroller.ComputeStripeTierRequest{NetworkId: networkId, MemberId: otherId, Tier: product.Tier, ProductId: product.ProductId, PriceNanoUsd: product.PriceNanoUsd}
 		answer, err := instance.TierCheckout(ctx, request)
-		if err != nil || answer.Changed || answer.Session == nil || len(rail.SubscriptionInvoices(sub)) != 0 {
+		if err != nil || answer.Changed || answer.Session == nil || len(rail.SubscriptionInvoices(subscriptionId)) != 0 {
 			tb.Fatalf("other member: %+v, %v", answer, err)
 		}
-		request.MemberId = payer
+		request.MemberId = payerId
 		answer, err = instance.TierCheckout(ctx, request)
-		if err != nil || !answer.Changed || answer.Session != nil || len(rail.SubscriptionInvoices(sub)) != 1 {
+		if err != nil || !answer.Changed || answer.Session != nil || len(rail.SubscriptionInvoices(subscriptionId)) != 1 {
 			tb.Fatalf("payer: %+v, %v", answer, err)
 		}
 		paid := rail.Events().Last("invoice.paid")
@@ -626,8 +634,8 @@ func TestComputeTierFromProChargesOnlyThePayer(t *testing.T) {
 				tb.Fatalf("paid: %v, %v", handled, err)
 			}
 		}
-		tier, err := model.ComputeTierGet(env, ctx, network)
-		if err != nil || tier == nil || tier.MarketRef != sub || tier.Tier != model.ComputeTierLevelMini || !tier.PeriodStart.Equal(now) || !tier.PeriodEnd.Equal(now.AddDate(0, 1, 0)) {
+		tier, err := model.ComputeTierGet(env, ctx, networkId)
+		if err != nil || tier == nil || tier.MarketRef != subscriptionId || tier.Tier != model.ComputeTierLevelMini || !tier.PeriodStart.Equal(now) || !tier.PeriodEnd.Equal(now.AddDate(0, 1, 0)) {
 			tb.Fatalf("tier: %+v, %v", tier, err)
 		}
 		client, err := instance.client()
@@ -642,11 +650,92 @@ func TestComputeTierFromProChargesOnlyThePayer(t *testing.T) {
 		if err != nil || lot == nil || lot.AmountNanoUsd != testComputeTierGrantNanoUsd(product.Tier, testComputeCpu1HourNanoUsd) {
 			tb.Fatalf("first grant: %+v, %v", lot, err)
 		}
-		if rows := computeTierProTestRenewals(tb, ctx, network, servermodel.SubscriptionMarketComputeTier); len(rows) != 1 || rows[0].transactionId != invoice.Id {
+		if rows := computeTierProTestRenewals(tb, ctx, networkId, servermodel.SubscriptionMarketComputeTier); len(rows) != 1 || rows[0].transactionId != invoice.Id {
 			tb.Fatalf("renewals: %+v", rows)
 		}
-		if err := instance.replacePro(ctx, network); err != nil || rail.Subscription(team)["status"] != "active" || rail.Subscription(sub)["status"] != "active" {
+		if err := instance.replacePro(ctx, networkId); err != nil || rail.Subscription(teamId)["status"] != "active" || rail.Subscription(subscriptionId)["status"] != "active" {
 			tb.Fatalf("Team and tier must survive: %v", err)
+		}
+	})
+}
+
+// Unused yearly Pro credit can cover an entire tier month. The new tier line
+// determines its period. The negative Pro line can run well past that month.
+func TestComputeTierFromProCoveredByYearlyCredit(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, _, env := newTestComputeRenew(tb)
+		ctx := context.Background()
+		networkId, payerId := server.NewId(), server.NewId()
+		servermodel.Testing_CreateNetwork(ctx, networkId, "tier-credit", payerId)
+		start := time.Date(2026, time.December, 8, 0, 0, 0, 0, time.UTC)
+		end := start.AddDate(0, 1, 0)
+		newLine := map[string]any{"amount": 1499, "period": map[string]any{"start": start.Unix(), "end": end.Unix()}}
+		invoice := map[string]any{
+			"id": "in_paid_by_credit", "status": "paid", "currency": "usd", "customer": "cus_synthetic_renew",
+			"amount_due": 0, "amount_paid": 0, "subtotal": -501, "billing_reason": "subscription_update",
+			"lines": map[string]any{"data": []any{
+				newLine,
+				map[string]any{"amount": -2000, "period": map[string]any{"start": start.Unix(), "end": start.AddDate(0, 8, 0).Unix()}},
+			}},
+			"parent": map[string]any{"subscription_details": map[string]any{
+				"subscription": "sub_from_yearly",
+				"metadata": map[string]any{
+					"urnetwork_compute": "1", "compute_renewal": "tier", "compute_tier": "mini",
+					"compute_network_id": networkId.String(), "compute_member_id": payerId.String(), "compute_tier_from": computeStripeFromPro,
+				},
+			}},
+		}
+		deliver := func() {
+			tb.Helper()
+			if handled, _, err := instance.Webhook(ctx, testComputeRenewEvent("invoice.paid", invoice)); err != nil || !handled {
+				tb.Fatalf("invoice %v %v", handled, err)
+			}
+		}
+		newLine["amount"] = 1
+		deliver()
+		if lot, err := instance.lotOf(ctx, "in_paid_by_credit"); err != nil || lot != nil {
+			tb.Fatalf("underpriced invoice credited %v %v", lot, err)
+		}
+		newLine["amount"] = 1499
+		deliver()
+		deliver()
+		tier, err := model.ComputeTierGet(env, ctx, networkId)
+		if err != nil || tier == nil || !tier.PeriodStart.Equal(start) || !tier.PeriodEnd.Equal(end) {
+			tb.Fatalf("wrong period %v %v", tier, err)
+		}
+		if lot, err := instance.lotOf(ctx, "in_paid_by_credit"); err != nil || lot == nil || lot.AmountNanoUsd != testComputeTierGrantNanoUsd(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd) {
+			tb.Fatalf("wrong credit %v %v", lot, err)
+		}
+		if rows := computeTierProTestRenewals(tb, ctx, networkId, servermodel.SubscriptionMarketComputeTier); len(rows) != 1 {
+			tb.Fatalf("got %d Pro periods", len(rows))
+		}
+	})
+}
+
+// Stripe search can lag an in-place move. The fresh subscription governs
+// cancellation even if the search still describes a Pro subscription.
+func TestComputeTierDoesNotCancelARecentlyMovedSubscription(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		instance, fake, _ := newTestComputeRenew(tb)
+		networkId := server.NewId()
+		const subscriptionId = "sub_just_moved"
+		fake.stateLock.Lock()
+		fake.staleSubscriptions = []any{map[string]any{
+			"id": subscriptionId, "object": "subscription", "status": "active",
+			"metadata": map[string]any{stripeMetadataNetworkId: networkId.String()},
+		}}
+		fake.subscriptionObjects[subscriptionId] = map[string]any{
+			"id": subscriptionId, "object": "subscription", "status": "active",
+			"metadata": map[string]any{"urnetwork_compute": "1", "compute_network_id": networkId.String(), "compute_tier": "pro"},
+		}
+		fake.stateLock.Unlock()
+		if err := instance.replacePro(context.Background(), networkId); err != nil {
+			tb.Fatal(err)
+		}
+		fake.stateLock.Lock()
+		defer fake.stateLock.Unlock()
+		if len(fake.cancelled) != 0 {
+			tb.Fatal("a stale Pro search cancelled a live compute subscription")
 		}
 	})
 }

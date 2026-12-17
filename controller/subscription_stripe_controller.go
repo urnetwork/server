@@ -2603,6 +2603,7 @@ const StripeSubscriptionTrialDays = 14
 // A personal network uses its owner's user id as the member id.
 const stripeMetadataProPayer = "pro_payer_member_id"
 
+// The membership whose card pays, using the owner on a personal network.
 func stripeProPayerMember(clientSession *session.ClientSession) server.Id {
 	if member := clientSession.ByJwt.MemberId; member != nil {
 		return *member
