@@ -198,6 +198,56 @@ func TestStLedgerV2RecoveryPlanFollowsThePoolsAssignments(t *testing.T) {
 	})
 }
 
+// An operator top-up (sn STSettlement2TopUp.topUp) is mirrored as an
+// OperatorTopUp beside vault2's SurplusAssigned of the same amount. It is the
+// operator's own alpha, ordinary funding: the plan places the recovery only
+// in the owner's assignments, as the validator's does (ledger.RecoverySurplus),
+// and a top-up above its epoch's assigned surplus stops the build.
+func TestStLedgerV2RecoveryPlanKeepsOperatorTopUpsOrdinary(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2RecoveryFixture(t)
+		f.snapshot(8, 9_650_500)
+		plan := func(want map[uint64]uint256.Int) map[uint64][]ledger.Recovery {
+			t.Helper()
+			got, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if validator := ledger.PlanRecovery(f.schedule, want, 7, 6, 8); !reflect.DeepEqual(got, validator) {
+				t.Fatalf("the builder plans %+v, the validator %+v", got, validator)
+			}
+			return got
+		}
+		// A top-up of epoch 7 alone places nothing, however large.
+		f.assign(1, 7, ledgerV2RecoverySurplus, 9_620_000, 1)
+		f.topUp(1, 7, ledgerV2RecoverySurplus, 9_620_000, 2)
+		if got := plan(map[uint64]uint256.Int{}); got != nil {
+			t.Fatalf("a plan with a top-up only: %+v", got)
+		}
+		// The owner's assignment to epoch 8 places it there, past the earlier
+		// top-up that would otherwise have taken it.
+		f.assign(1, 8, ledgerV2RecoverySurplus, 9_641_000, 0)
+		if got := plan(map[uint64]uint256.Int{8: *uint256.NewInt(ledgerV2RecoverySurplus)}); !reflect.DeepEqual(got, map[uint64][]ledger.Recovery{8: {{Epoch: 3, Amount: ledgerV2RecoveryAmount}}}) {
+			t.Fatalf("the plan beside a top-up: %+v", got)
+		}
+		surplus, err := stLedgerV2RecoverySurplus(f.ctx, f.cfg, f.schedule)
+		eight := surplus[8]
+		if err != nil || len(surplus) != 1 || eight.Uint64() != ledgerV2RecoverySurplus {
+			t.Fatalf("the recovery surplus %v: %v", surplus, err)
+		}
+		// Another pool's top-up is not this pool's.
+		f.topUp(2, 8, 1, 9_642_000, 0)
+		if _, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8); err != nil {
+			t.Fatalf("another pool's top-up: %v", err)
+		}
+		// A top-up above what vault2 assigned to its epoch is a broken mirror.
+		f.topUp(1, 8, ledgerV2RecoverySurplus+1, 9_643_000, 0)
+		if _, err := stLedgerV2RecoveryPlan(f.ctx, f.cfg, 7, 6, 8); !errors.Is(err, ledger.ErrRecoveryTopUp) {
+			t.Fatalf("top-ups above the assigned surplus: %v", err)
+		}
+	})
+}
+
 // The test's step clock for the recovery build: a slice read costs its close
 // time times num/den, which makes one of the fixture's 20-minute epochs cost
 // 48 minutes, about what a 7-day epoch's hour slices cost on Main (15 to 20 s
@@ -360,6 +410,71 @@ func TestStLedgerV2RecoveryRowsRecordedAheadAndTheBuildFitsItsWindow(t *testing.
 		}
 		if !ledgerV2SameBuild(cold, ahead) {
 			t.Fatal("the cold build differs from the build read ahead")
+		}
+	})
+}
+
+// With the object store reporting a missing key at the first read, as MinIO's
+// GetObject does, the sync plans epoch 3's recovery precompute, ahead of
+// epochs 7 and 8, while its rows are not recorded; the chain records them, and
+// the next turn plans epoch 3 no more.
+func TestStLedgerV2PrecomputeSyncPlansTheRecoveryBehindLazyNotFound(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newLedgerV2RecoveryFixture(t)
+		withLedgerV2EpochReadSettings(t, &StLedgerV2EpochReadSettings{ReadSliceSpan: 5 * time.Minute, ReadSliceAttempts: 1,
+			PrecomputeLag: 5 * time.Minute, PrecomputeBatch: 10 * time.Minute, PrecomputeRunTime: time.Hour, PrecomputeEndedEpochs: 2, PrecomputeIdleDelay: time.Hour})
+		// the pool from epoch 7, with 100-block epochs and a 50-block window
+		v2 := newFakeLedgerV2Chain(&[]string{})
+		v2.firstEpoch, v2.epochBlocks, v2.window = 7, 100, 50
+		SetStLedgerV2Client(v2)
+		resetLedgerV2Caches()
+		t.Cleanup(func() {
+			SetStLedgerV2Client(nil)
+			resetLedgerV2Caches()
+		})
+		store, err := stLedgerV2Store()
+		if err != nil {
+			t.Fatal(err)
+		}
+		SetStLedgerV2ObjectStore(&lazyReadBlobStore{BlobStore: store})
+		// epoch 8, 80 blocks in, after the owner's assignment
+		now := ledgerV2BuildTime(880)
+		previousNow := stLedgerV2EpochReadNow
+		stLedgerV2EpochReadNow = func() time.Time { return now }
+		t.Cleanup(func() { stLedgerV2EpochReadNow = previousNow })
+		*f.chain.state = StEpochState{Epoch: 8, EpochStartBlock: 800, TEpochBlocks: 100, HeadBlock: 880, HeadBlockTime: now}
+		f.assign(1, 8, ledgerV2RecoverySurplus, 9_640_000, 0)
+
+		planned := func() []uint64 {
+			t.Helper()
+			steps, err := StLedgerV2PrecomputeSync(f.ctx, f.chain.state)
+			if err != nil {
+				t.Fatalf("the precompute sync: %v", err)
+			}
+			epochs := []uint64{}
+			for _, step := range steps {
+				epochs = append(epochs, step.Epoch)
+			}
+			return epochs
+		}
+		if epochs := planned(); !slices.Equal(epochs, []uint64{3, 7, 8}) {
+			t.Fatalf("the precompute sync planned epochs %v, want 3, 7 and 8", epochs)
+		}
+		var outcome *StPublishOutcome
+		for range 5 {
+			outcome = stLedgerV2RunPrecompute(f.ctx, f.cfg, f.chain, v2, 3)
+			if !outcome.Retry || outcome.RetryAt.After(server.NowUtc().Add(time.Minute)) {
+				break
+			}
+		}
+		if outcome.Status != model.StPublishStatusConfirmed || outcome.Retry || !strings.Contains(outcome.Reason, "recorded") {
+			t.Fatalf("epoch 3 precompute %+v", outcome)
+		}
+		if record, err := stLedgerV2ReadRecoveryRecord(f.ctx, f.cfg, 3); err != nil || record == nil || len(record.ProviderChunks) == 0 {
+			t.Fatalf("epoch 3's record %+v: %v", record, err)
+		}
+		if epochs := planned(); slices.Contains(epochs, 3) {
+			t.Fatalf("epoch 3 planned again once recorded: %v", epochs)
 		}
 	})
 }

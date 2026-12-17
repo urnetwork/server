@@ -11,7 +11,7 @@ import (
 )
 
 func TestSyntheticFastPreflightRefusalLeavesNoRequestOwner(t *testing.T) {
-	control := syntheticFastMeanControl([5]float64{210, 210, 210, 210, 210})
+	control := syntheticFastMeanControl([5]float64{360, 360, 360, 360, 360})
 	beforeErr := errors.New("synthetic Fast default window policy was not live before measurement")
 	afterErr := errors.New("synthetic Fast default window policy was not live after measurement")
 	origin := &syntheticFastOrigin{}

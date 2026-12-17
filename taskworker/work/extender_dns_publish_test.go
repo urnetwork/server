@@ -191,7 +191,9 @@ func testExtenderDnsIp(ipVersion int, index int) string {
 	return fmt.Sprintf("198.51.100.%d", index)
 }
 
-// The rows a sampler sees, without a database behind them.
+// The rows a sampler sees, without a database behind them. Each extender is
+// its own network, so no network quota binds (model.ExtenderSampleSettings);
+// a test of a fleet sets the network (testSampleNetworkDnsAddresses).
 func testExtenderDnsAddresses(
 	countryCode string,
 	ipVersion int,
@@ -201,6 +203,7 @@ func testExtenderDnsAddresses(
 	for _, index := range indexes {
 		addresses = append(addresses, &model.NetworkExtenderDnsAddress{
 			ExtenderId:  server.NewId(),
+			NetworkId:   server.NewId(),
 			PublicKey:   testExtenderDnsKey(fmt.Sprintf("%s/%d/%d", countryCode, ipVersion, index)),
 			IpVersion:   ipVersion,
 			Ip:          netip.MustParseAddr(testExtenderDnsIp(ipVersion, index)),
@@ -1028,7 +1031,9 @@ type testExtenderDnsAddressSpec struct {
 }
 
 // Creates one extender with the country and activity given, and one address
-// per spec addressed from the documentation ranges by index.
+// per spec addressed from the documentation ranges by index. Its identity is
+// two days old, so the sets take it as stable (model.ExtenderSampleSettings
+// StableTimeout), and its addresses were activated now.
 func createTestDnsExtender(
 	ctx context.Context,
 	index int,
@@ -1037,14 +1042,15 @@ func createTestDnsExtender(
 	addressSpecs ...testExtenderDnsAddressSpec,
 ) server.Id {
 	extenderId := server.NewId()
-	createTime := server.NowUtc()
+	activateTime := server.NowUtc()
+	createTime := activateTime.Add(-48 * time.Hour)
 	addresses := []*model.NetworkExtenderAddress{}
 	for _, addressSpec := range addressSpecs {
 		addresses = append(addresses, &model.NetworkExtenderAddress{
 			IpVersion:    addressSpec.ipVersion,
 			Ip:           netip.MustParseAddr(testExtenderDnsIp(addressSpec.ipVersion, index)),
 			Carriers:     []string{connect.ExtenderCarrierTcp},
-			ActivateTime: createTime,
+			ActivateTime: activateTime,
 			Active:       addressSpec.active,
 		})
 	}

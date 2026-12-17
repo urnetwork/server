@@ -23,9 +23,11 @@ func runModernFenceTestCommand(ctx context.Context, r server.RedisClient, public
 			return err
 		}
 	}
-	pipe := r.Pipeline()
-	command := publication.queue(ctx, pipe, set, expiresAt)
-	if _, err := pipe.Exec(ctx); err != nil {
+	var command *redis.Cmd
+	if _, err := server.RedisPipelinedWithScripts(ctx, r, func(pipe *server.RedisScriptPipeline) error {
+		command = publication.queue(ctx, pipe, set, expiresAt)
+		return nil
+	}); err != nil {
 		return err
 	}
 	return checkClientScoreModernWrite(command)
@@ -225,11 +227,15 @@ func (self *modernPublicationFailureHook) ProcessPipelineHook(next redis.Process
 		failed := []redis.Cmder{}
 		for _, command := range commands {
 			args := command.Args()
-			if len(args) >= 5 && command.Name() == "eval" && args[3] == self.key {
-				if args[1] == clientScoreModernCommitScript {
+			// by digest, or as text after NOSCRIPT
+			script := func(redisScript *server.RedisScript, text string) bool {
+				return args[1] == redisScript.Hash() || args[1] == text
+			}
+			if len(args) >= 5 && (command.Name() == "evalsha" || command.Name() == "eval") && args[3] == self.key {
+				if script(clientScoreModernCommitRedisScript, clientScoreModernCommitScript) {
 					self.commits++
 				}
-				if args[1] == clientScoreModernSetScript && args[4] == self.pageKey {
+				if script(clientScoreModernSetRedisScript, clientScoreModernSetScript) && args[4] == self.pageKey {
 					failed = append(failed, command)
 					continue
 				}

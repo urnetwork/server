@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/glog"
 )
 
 // Only failed-check invalidation has a cleanup budget. Healthy self-check and
@@ -35,17 +37,20 @@ func competitionFailedHostCheckCanInvalidate(settings *Settings, check HostSelfC
 // The private state owns immutable check values and conservative acknowledgements,
 // not the worker's per-job confirmed lease field. stop transfers them after join.
 type competitionIdleHostHeartbeat struct {
-	worker     *Worker
-	ctx        context.Context
-	cancel     context.CancelFunc
-	cancelWork context.CancelCauseFunc
-	settings   competitionIdleHostHeartbeatSettings
-	done       chan struct{}
-	updated    chan struct{}
-	stateLock  sync.Mutex
-	check      HostSelfCheck
-	confirmed  time.Time
-	err        error
+	worker          *Worker
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cancelWork      context.CancelCauseFunc
+	settings        competitionIdleHostHeartbeatSettings
+	done            chan struct{}
+	updated         chan struct{}
+	stateLock       sync.Mutex
+	check           HostSelfCheck
+	confirmed       time.Time
+	acknowledgement uint64
+	err             error
+	refreshInFlight bool
+	freshWriteDone  chan struct{}
 }
 
 // One child belongs to one idle interval. Other workers and their source/runtime
@@ -70,6 +75,47 @@ func (self *competitionIdleHostHeartbeat) latest() HostSelfCheck {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.check
+}
+
+type competitionIdleFreshWindow struct {
+	expiry          time.Time
+	acknowledgement uint64
+	joined          bool
+}
+
+// A physical observation belongs to the same fully joined acknowledgement
+// before/after the exchange and at the final transaction write edge.
+func (self *competitionIdleHostHeartbeat) freshClaimWindow() competitionIdleFreshWindow {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return competitionIdleFreshWindow{
+		expiry: self.confirmed, acknowledgement: self.acknowledgement,
+		joined: !self.refreshInFlight && self.freshWriteDone == nil && self.ctx.Err() == nil,
+	}
+}
+
+// A tick that loses to the final write keeps its place. Nothing waits here
+// during a claim's availability, database acquisition or authority reads.
+func (self *competitionIdleHostHeartbeat) beginRefresh() bool {
+	for {
+		self.stateLock.Lock()
+		if self.ctx.Err() != nil {
+			self.stateLock.Unlock()
+			return false
+		}
+		writing := self.freshWriteDone
+		if writing == nil {
+			self.refreshInFlight = true
+			self.stateLock.Unlock()
+			return true
+		}
+		self.stateLock.Unlock()
+		select {
+		case <-self.ctx.Done():
+			return false
+		case <-writing:
+		}
+	}
 }
 
 // Cancellation closes the exact request through its original transport/database
@@ -114,22 +160,26 @@ func (self *competitionIdleHostHeartbeat) invalidate(check HostSelfCheck) {
 // baseline/evaluation owners begin only after stop has physically joined.
 func (self *competitionIdleHostHeartbeat) run() {
 	defer close(self.done)
-	ticker := time.NewTicker(time.Duration(self.worker.settings.WorkerHeartbeatSeconds) * time.Second)
+	interval := time.Duration(self.worker.settings.WorkerHeartbeatSeconds) * time.Second
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	tick := ticker.C
 	if self.worker.hostTickForTest != nil {
 		tick = self.worker.hostTickForTest
 	}
 	for {
+		var scheduled time.Time
 		select {
 		case <-self.ctx.Done():
 			return
-		case <-tick:
+		case scheduled = <-tick:
 		}
-		if self.ctx.Err() != nil {
+		if !self.beginRefresh() {
 			return
 		}
+		started := time.Now()
 		fresh, err := self.worker.selfCheck(self.ctx)
+		probeFinished := time.Now()
 		if err != nil {
 			// A complete negative check remains meaningful at a simultaneous stop.
 			// A canceled transport with no authenticated check is only withdrawn.
@@ -146,6 +196,11 @@ func (self *competitionIdleHostHeartbeat) run() {
 			return
 		}
 		confirmed, err := self.worker.registerHostAcknowledged(self.ctx, fresh)
+		finished := time.Now()
+		if !scheduled.IsZero() && finished.Sub(scheduled) >= interval {
+			glog.Warningf("[competition]slow idle host heartbeat: scheduling=%s probe=%s registration=%s\n",
+				started.Sub(scheduled), probeFinished.Sub(started), finished.Sub(probeFinished))
+		}
 		if err != nil {
 			if self.ctx.Err() != nil {
 				return
@@ -155,6 +210,8 @@ func (self *competitionIdleHostHeartbeat) run() {
 		}
 		self.stateLock.Lock()
 		self.check, self.confirmed = fresh, confirmed
+		self.acknowledgement++
+		self.refreshInFlight = false
 		self.stateLock.Unlock()
 		select {
 		case self.updated <- struct{}{}:

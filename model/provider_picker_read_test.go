@@ -37,7 +37,15 @@ func providerPickerReadFixture(t testing.TB, mode string) (context.Context, serv
 			server.Raise(r.Set(ctx, initialClientLocationsKey(), gobEncodeForTest(t, initial), time.Minute).Err())
 		}
 		if mode == "valid" || mode == "alias-baseline" {
-			server.Raise(r.Set(ctx, baselineKey, gobEncodeForTest(t, &ClientFilter{Count: 1, NetReliabilityWeight: MinStableNetReliabilityWeight}), time.Minute).Err())
+			// one modern provider, the supply a list publishes
+			filter := &ClientFilter{
+				Count:                      1,
+				NetReliabilityWeight:       MinStableNetReliabilityWeight,
+				ModernCount:                1,
+				ModernNetReliabilityWeight: MinStableNetReliabilityWeight,
+				ModernCounted:              true,
+			}
+			server.Raise(r.Set(ctx, baselineKey, gobEncodeForTest(t, filter), time.Minute).Err())
 		}
 		if mode == "alias-baseline" {
 			server.Raise(r.Set(ctx, aliasKey, clientScoreAliasBaselineValue, time.Minute).Err())

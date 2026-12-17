@@ -40,6 +40,39 @@ func TestEveryAdminRouteHasAPermission(t *testing.T) {
 	}
 }
 
+// An IT admin manages the proxies, a Billing admin handles payments and
+// every member can set email preferences. Only the Owner can accept Embed terms.
+func TestProxyEmbedPreferenceAndPaymentPermissions(t *testing.T) {
+	want := map[model.RolePermission][]string{
+		model.RolePermissionOwner: {
+			"POST /network/embed/request",
+			"POST /network/embed/accept",
+		},
+		model.RolePermissionDevices: {
+			"POST /network/proxy/wg-config",
+			"POST /network/proxy/openvpn-profile",
+			"POST /network/proxy/openvpn-profile/revoke",
+		},
+		model.RolePermissionSelf: {
+			"POST /preferences/set-epoch-earnings-email",
+		},
+		model.RolePermissionBilling: {
+			"POST /stripe/payment-intent",
+			"POST /subscription/stripe/payment-sheet",
+			"POST /pay/gamma/intent",
+			"POST /pay/gift/gamma-intent",
+			"GET /pay/gift/gamma-orders",
+		},
+	}
+	for permission, routes := range want {
+		for _, key := range routes {
+			if got := routePermissionByRoute[key]; got != permission {
+				t.Errorf("%s asks %q, want %q", key, got, permission)
+			}
+		}
+	}
+}
+
 // Every admin route carries the role gate, and no other route does.
 func TestEveryAdminRouteHasTheRoleGate(t *testing.T) {
 	for _, route := range applyRouteAccess(Routes()) {

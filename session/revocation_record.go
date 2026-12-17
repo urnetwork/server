@@ -36,9 +36,11 @@
 // objects (QD-1029).
 //
 // A positive projection is written only after the SQL fallback found the
-// credential valid, from a read at most the settings' Freshness old, and
-// expires after PositiveTtl. A revocation writes the tombstone "x" before its
-// SQL change commits, and no projection overwrites a tombstone while it lives
+// credential valid, or by the mint that signs the credential, from what its
+// transaction checked or wrote (projectMintedRevocationRecordInTx), in both
+// cases from a read at most the settings' Freshness old, and it expires after
+// PositiveTtl. A revocation writes the tombstone "x" before its SQL change
+// commits, and no projection overwrites a tombstone while it lives
 // (TombstoneTtl). After the tombstone expires, the absent field sends the next
 // check to SQL, which already refuses. A missing field is never read as "no
 // revocation".
@@ -86,18 +88,23 @@ type RevocationRecordSettings struct {
 	// The fields one tombstone script call writes: 512. Non-positive writes one
 	// field a call.
 	FieldBatchCount int
+	// How long a mint's projection waits for Redis, after the mint commits:
+	// 100 ms. Far longer than a healthy write takes; one that runs out leaves
+	// the credential's first check to the fallback.
+	MintProjectionBudget time.Duration
 }
 
 // The record's layout and lifetimes, a fresh value each call.
 func DefaultRevocationRecordSettings() *RevocationRecordSettings {
 	return &RevocationRecordSettings{
-		ShardCount:        64,
-		PositiveTtl:       time.Hour,
-		PositiveTtlJitter: 6 * time.Minute,
-		TombstoneTtl:      10 * time.Minute,
-		KeyTtl:            25 * time.Hour,
-		Freshness:         time.Minute,
-		FieldBatchCount:   512,
+		ShardCount:           64,
+		PositiveTtl:          time.Hour,
+		PositiveTtlJitter:    6 * time.Minute,
+		TombstoneTtl:         10 * time.Minute,
+		KeyTtl:               25 * time.Hour,
+		Freshness:            time.Minute,
+		FieldBatchCount:      512,
+		MintProjectionBudget: 100 * time.Millisecond,
 	}
 }
 
@@ -408,8 +415,11 @@ func injectedRevocationRecordWriteFailure() error {
 // read within its check budget (revocationCheckBudget: two seconds on the
 // hosted path, else RevocationCheckBudget), the credential is accepted
 // unchecked (decision 3, revocation_check.go): SQL is not asked instead, so an
-// outage of Redis does not move every tagged check onto PgBouncer. The record
-// is never read inside a transaction (ValidateByJwtStateInTx asks SQL).
+// outage of Redis does not move every tagged check onto PgBouncer. A
+// credential this process was answered a refusal for within
+// RevocationRefusalMemoryTtl is refused again instead
+// (revocation_refusal_memory.go). The record is never read inside a
+// transaction (ValidateByJwtStateInTx asks SQL).
 func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId *server.Id) error {
 	if err := refuseRememberedByJwtState(ctx, byJwt, parentClientId); err != nil {
 		return err
@@ -420,10 +430,17 @@ func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId 
 	readCtx, cancelRead := context.WithTimeout(ctx, revocationCheckBudget(ctx))
 	values, err := readRevocationRecord(readCtx, query.key, query.fields)
 	cancelRead()
+	key := newRevocationRefusalKey(byJwt, parentClientId)
 	if err != nil {
 		observeRevocationRecordCheck(ctx, byJwt, "record_unavailable")
-		return acceptUncheckedRevocation(ctx, byJwt)
+		if err := rememberedRevocationRefusal(ctx, byJwt, parentClientId); err != nil {
+			return err
+		}
+		return acceptUncheckedRevocation(ctx, byJwt, key)
 	}
+	// Redis answered: the credential's run of unanswered checks ends
+	// (revocation_unchecked_cap.go)
+	revocationUncheckedRuns.answered(key)
 	verdict, credentialChangeTime := query.verdict(byJwt, values)
 	switch verdict {
 	case revocationValid:
@@ -431,13 +448,19 @@ func validateByJwtStateRecord(ctx context.Context, byJwt *ByJwt, parentClientId 
 		return nil
 	case revocationSessionRevoked:
 		observeRevocationRecordCheck(ctx, byJwt, "record_refused")
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, ErrSessionRevoked)
 		return ErrSessionRevoked
 	case revocationNoActiveRow:
-		// Not remembered: a tombstone outlives a deactivation that failed to
-		// commit by minutes, and a remembered refusal would hold it for the
-		// refusal ttl. The record answers again for one read.
+		// Not in the remembered refusals, which answer before any read: a
+		// tombstone outlives a deactivation that failed to commit by minutes,
+		// and a remembered refusal would hold it for the refusal ttl. The
+		// record answers again for one read. The answered refusals serve it
+		// only to a read Redis leaves unanswered, and no longer than the
+		// tombstone's own lifetime.
 		observeRevocationRecordCheck(ctx, byJwt, "record_refused")
-		return rejectNoActiveRow(byJwt)
+		err := rejectNoActiveRow(byJwt)
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, err)
+		return err
 	case revocationRotated, revocationNetworkDeleted:
 		return confirmNetworkRevocation(ctx, settings, byJwt, lineage, parentClientId, verdict, credentialChangeTime)
 	}
@@ -492,6 +515,9 @@ type revocationRecordFacts struct {
 	// the client is of a team's tagged lineage, as the state query's exception
 	// reads it (ownerOfRecordTaggedEligible)
 	ownerOfRecordTagged bool
+	// the root's own state was not read: the projection leaves r:<root>
+	// alone (a mint's projection, projectMintedRevocationRecordInTx)
+	rootUnread bool
 }
 
 // The SQL state query decides; the record learns from a valid answer. A
@@ -540,6 +566,10 @@ func validateByJwtStateRecordFallback(ctx context.Context, settings *RevocationR
 		stateRefusalCounters[source][stateRefusalStored].Inc()
 	}
 	if returnErr != nil {
+		// SQL answered: a refusal here is definitive, the session journal's
+		// and the state query's, including a rotation or deletion that
+		// confirmNetworkRevocation asked it to confirm
+		rememberAnsweredRevocationRefusal(byJwt, parentClientId, returnErr)
 		return
 	}
 	if markerUnchecked {
@@ -562,6 +592,20 @@ func validateByJwtStateRecordFallback(ctx context.Context, settings *RevocationR
 // credential the state query took by its exception, is projected with its
 // mark (ownerOfRecordTaggedEligible).
 func readRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt, lineage server.Id) *revocationRecordFacts {
+	facts := queryRevocationRecordFacts(ctx, conn, byJwt)
+	if facts == nil {
+		return nil
+	}
+	if byJwt.ClientId != nil && facts.clientActive {
+		root, err := ResolveClientRootInTx(ctx, conn, byJwt.NetworkId, *byJwt.ClientId)
+		facts.rootMatches = err == nil && root == lineage
+	}
+	return facts
+}
+
+// The network's credential cutoff and the client's row, in one read: what a
+// projection stores, apart from the client's root.
+func queryRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJwt *ByJwt) *revocationRecordFacts {
 	facts := &revocationRecordFacts{}
 	var clientId *server.Id
 	if byJwt.ClientId != nil {
@@ -594,11 +638,60 @@ func readRevocationRecordFacts(ctx context.Context, conn server.PgCanQuery, byJw
 	if !found {
 		return nil
 	}
-	if byJwt.ClientId != nil && facts.clientActive {
-		root, err := ResolveClientRootInTx(ctx, conn, byJwt.NetworkId, *byJwt.ClientId)
-		facts.rootMatches = err == nil && root == lineage
-	}
 	return facts
+}
+
+// A mint projects the credential it signs into the credential's revocation
+// record, so the first check of the credential, at connect, a proxy or the
+// api, reads the record instead of missing it and asking SQL. On 2026-12-08
+// every credential minted on a new session missed its first check: connect's
+// misses went from about 250 to 1,440 a second, each a session journal read,
+// the state query, this read and the root's (postmortem
+// 2026-12-08-sessions-switch-on).
+//
+// The facts are what the mint's transaction has just checked or written: the
+// network's credential cutoff and the client's row (one read, which sees a
+// row this transaction inserted), the client's root, which the transaction
+// resolved (AssociateSessionClientInTx), and the session, which the mint
+// registered, and so found unrevoked. The root's own field is not projected:
+// the transaction did not read the root's state. The projection runs after the
+// transaction commits and has released its connection (server.AddTxPostCommit),
+// so a rolled back mint projects nothing and no connection waits on Redis. It
+// never overwrites a tombstone, and the script refuses a read older than the
+// freshness bound, as for a fallback's projection: a revocation that commits
+// after this read wrote its tombstone first. A projection that cannot be
+// written leaves the first check to the fallback, as before.
+func projectMintedRevocationRecordInTx(ctx context.Context, tx server.PgTx, credential *ByJwt) {
+	if !RevocationRecordEnabled() {
+		return
+	}
+	settings := DefaultRevocationRecordSettings()
+	lineage, ok := revocationRecordLineage(credential)
+	if !ok {
+		return
+	}
+	if credential.ClientId != nil && !credential.mintRootResolved {
+		return
+	}
+	observed := server.NowUtc()
+	facts := queryRevocationRecordFacts(ctx, tx, credential)
+	if facts == nil {
+		return
+	}
+	facts.rootMatches = credential.ClientId != nil && lineage == *credential.RootClientId
+	facts.rootUnread = true
+	// the claims as signed: a later change of the credential is not this mint's
+	projected := credential.clone()
+	project := func() any {
+		projectCtx, cancelProject := context.WithTimeout(context.WithoutCancel(ctx), settings.MintProjectionBudget)
+		defer cancelProject()
+		projectRevocationRecord(projectCtx, settings, projected, lineage, observed, facts)
+		return nil
+	}
+	if !server.AddTxPostCommit(tx, "session.mint_projection", project) {
+		// a transaction the server does not own runs no posts
+		project()
+	}
 }
 
 // ARGV: the read's time and the freshness bound in ms; n:user's value; n:cred's
@@ -651,7 +744,7 @@ func projectRevocationRecord(ctx context.Context, settings *RevocationRecordSett
 			clientValue += " " + revocationOwnerOfRecordTagged
 		}
 		args = append(args, revocationClientField(*byJwt.ClientId), clientValue)
-		if byJwt.SessionId == nil && lineage != *byJwt.ClientId {
+		if byJwt.SessionId == nil && lineage != *byJwt.ClientId && !facts.rootUnread {
 			// the state query found this root active in the network
 			args = append(args, revocationRootField(lineage), revocationActive)
 		}

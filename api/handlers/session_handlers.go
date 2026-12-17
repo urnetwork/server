@@ -25,8 +25,7 @@ func sessionOperationFormatter(w http.ResponseWriter) router.FormatFunction[*ses
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write(append(encoded, '\n'))
+		router.WriteResponse(w, http.StatusAccepted, append(encoded, '\n'))
 		return true
 	}
 }

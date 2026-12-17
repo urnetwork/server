@@ -2,7 +2,7 @@ package monitor
 
 import "github.com/urnetwork/server"
 
-var lagDriftMigrationContracts = func() []snMainnetMigrationContract {
+var lagDriftMigrationContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
 	versions := server.LagDriftMigrationVersions()
 	return []snMainnetMigrationContract{
 		migrationCurrentSuffix(versions[0], "lag drift allocation and run custody",
@@ -90,4 +90,4 @@ var lagDriftMigrationContracts = func() []snMainnetMigrationContract {
 				snMainnetMigrationColumn{name: "k", kind: "double precision"},
 				snMainnetMigrationColumn{name: "k_early", kind: "double precision"})),
 	}
-}()
+})

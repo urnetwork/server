@@ -23,6 +23,12 @@ func appleStatusResponseFixture(t testing.TB) func(string) {
 	response.Store(`{"data":[]}`)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		// the notification history leg's reads: no notifications; the
+		// fixture's answer is the subscription statuses'
+		if r.Method == http.MethodPost && r.URL.Path == "/inApps/v1/notifications/history" {
+			fmt.Fprint(w, `{"notificationHistory":[],"hasMore":false}`)
+			return
+		}
 		fmt.Fprint(w, response.Load().(string))
 	}))
 	previousUrl := appleAppStoreServerApiBaseUrl
@@ -54,6 +60,7 @@ func checkAppleStatusRefusal(t *testing.T, dryRun bool) {
 	t.Helper()
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(tb, reconcileTestProByteCount)
 		defer disableAllReconcileStores(tb)()
 		setResponse := appleStatusResponseFixture(tb)
 		newSolanaReconcileTestEnv(tb)
@@ -61,8 +68,17 @@ func checkAppleStatusRefusal(t *testing.T, dryRun bool) {
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "synthetic-apple-status", server.NewId())
 		const transactionId = "synthetic-apple-status-transaction"
+		purchase := now.Add(-24 * time.Hour)
 		expires := now.Add(29 * 24 * time.Hour)
-		appleTestCredit(tb, ctx, networkId, transactionId, "supporter_monthly", now.Add(-24*time.Hour), expires)
+		appleTestCredit(tb, ctx, networkId, transactionId, "supporter_monthly", purchase, expires)
+		paid := readReconcileTestEntitlement(tb, ctx, networkId)
+		paid.assertCredit(tb, "the paid subscription", reconcileTestCredit{
+			startTime:    purchase,
+			paidEndTime:  expires,
+			endTime:      expires.Add(SubscriptionGracePeriod),
+			netRevenue:   model.UsdToNanoCents(4.0),
+			cycleEndTime: expires,
+		})
 		priorWatermark := now.Add(-6 * time.Hour)
 		server.Raise(model.SetPaymentReconcileWatermark(ctx, model.SubscriptionMarketApple, priorWatermark))
 		for _, test := range invalidAppleStatusResponses() {
@@ -81,9 +97,11 @@ func checkAppleStatusRefusal(t *testing.T, dryRun bool) {
 			if !ok || !watermark.Equal(priorWatermark) {
 				tb.Fatalf("%s: invalid status advanced the successful Apple watermark", test.name)
 			}
-			renewals := model.GetReconcileSubscriptionRenewals(ctx, model.SubscriptionMarketApple, now.Add(-time.Hour), 10)
-			if len(renewals) != 1 || !renewals[0].EndTime.Equal(expires.Add(SubscriptionGracePeriod)) || len(model.GetActiveTransferBalances(ctx, networkId)) != 1 {
-				tb.Fatalf("%s: invalid status changed the paid renewal or its balance", test.name)
+			// the renewal, the period's own balance, and the cycle's grant with
+			// all its data are as they were credited
+			assertReconcileTestKept(tb, test.name+": invalid status", ctx, networkId, paid)
+			if balances := model.GetActiveTransferBalances(ctx, networkId); len(balances) != 1 || balances[0].BalanceByteCount != reconcileTestProByteCount {
+				tb.Fatalf("%s: the network's data is %+v, want its cycle's grant", test.name, balances)
 			}
 			events := model.GetPaymentReconciliationEvents(ctx, result.RunId)
 			statusErrors := 0

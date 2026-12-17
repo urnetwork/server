@@ -219,6 +219,25 @@ type cryptoTestEthereumServer struct {
 	latest    string
 	chainId   string
 	failed    map[string]bool
+	// when set, every transfer reads as mined at its answer: a payment made
+	// after an invoice made during the test. nil: the recorded times
+	transferTime func() time.Time
+}
+
+// The recorded transfers, each at the time transferTime answers when it is
+// set.
+func (self *cryptoTestEthereumServer) recordedTransfers() []byte {
+	if self.transferTime == nil {
+		return self.transfers
+	}
+	var all ethereumTransfers
+	json.Unmarshal(self.transfers, &all)
+	minedAt := self.transferTime().UTC().Format(time.RFC3339)
+	for _, transfer := range all.Transfers {
+		transfer.Metadata.BlockTimestamp = minedAt
+	}
+	encoded, _ := json.Marshal(&all)
+	return encoded
 }
 
 func (self *cryptoTestEthereumServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +270,7 @@ func (self *cryptoTestEthereumServer) ServeHTTP(w http.ResponseWriter, r *http.R
 		if params.FromBlock != "0x0" {
 			// the single-block read of a re-verification
 			var all ethereumTransfers
-			json.Unmarshal(self.transfers, &all)
+			json.Unmarshal(self.recordedTransfers(), &all)
 			matched := []*ethereumTransfer{}
 			for _, transfer := range all.Transfers {
 				if transfer.BlockNum == params.FromBlock {
@@ -262,7 +281,7 @@ func (self *cryptoTestEthereumServer) ServeHTTP(w http.ResponseWriter, r *http.R
 			result(string(encoded))
 			return
 		}
-		result(string(self.transfers))
+		result(string(self.recordedTransfers()))
 	case "eth_getTransactionReceipt":
 		var hash string
 		json.Unmarshal(request.Params[0], &hash)

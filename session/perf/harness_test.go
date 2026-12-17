@@ -207,12 +207,17 @@ func (self *harness) run() {
 		{"signout", self.runSignOutPhase},
 		{"reap", self.runReapPhase},
 		{"outbox", self.runOutboxPhase},
+		// the switch-on burst, only when SESSION_PERF_PHASES names it
+		{"burst", self.runBurstPhase},
 	}
 	for _, phase := range phases {
 		if !self.config.runs(phase.name) {
 			continue
 		}
 		if phase.name == "signout" && !self.config.profile.signOutAll && len(self.config.phases) == 0 {
+			continue
+		}
+		if phase.name == "burst" && len(self.config.phases) == 0 {
 			continue
 		}
 		phaseStart := time.Now()

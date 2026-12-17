@@ -45,9 +45,9 @@ func sidecarPreviewAllowed(networkId server.Id, config *server.SidecarConfig) bo
 // A test's stage 2 state in place of the build's, nil for the build's.
 var sidecarStage2Override atomic.Pointer[bool]
 
-// Whether §7.4's stage 2 is live in this binary: the six moved routes refuse
-// every client token (api's stage2NetworkRoutes), and enrollment is open to
-// every network.
+// Whether §7.4's stage 2 is live in this binary: enrollment is open to every
+// network. The six moved routes refuse every client token whatever its state,
+// since AUTHZ1.md's step 1 (2026-12-12).
 func SidecarStage2Live() bool {
 	if override := sidecarStage2Override.Load(); override != nil {
 		return *override

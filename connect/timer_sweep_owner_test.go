@@ -416,6 +416,8 @@ func TestConnectionAnnounceMeasurementPublisherSamplesWithinASweepTick(t *testin
 			passiveWindowStartTime: start,
 			measurementWake:        make(chan struct{}, 1),
 			measurementSnapshot:    connectionMeasurements{connectionId: connectionId},
+			// only a provider's connection is measured (owner, 2026-12-10)
+			providing: true,
 		}
 		windowStart := func() time.Time {
 			announce.stateLock.Lock()

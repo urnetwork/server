@@ -299,6 +299,8 @@ func (self *stDepositCustodyRpc) SendRawTransaction(_ context.Context, raw hexut
 		}
 	} else if *tx.To() == from && len(tx.Data()) == 0 && tx.Gas() == 21_000 {
 		// A real same-nonce cancellation consumes gas/account nonce only.
+	} else if self.cfg.SettlementV2 != (common.Address{}) && *tx.To() == self.cfg.SettlementV2 && bytes.HasPrefix(tx.Data(), stMakeupTopUpSelector) {
+		// A make-up's topUp (st_makeup.go): gas and the account nonce only here.
 	} else {
 		return common.Hash{}, errors.New("unexpected deposit execution")
 	}

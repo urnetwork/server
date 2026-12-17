@@ -216,8 +216,26 @@ func acceptanceDNSWireGuardPair(t *testing.T, truncateUDP, notFound bool) (*wire
 	if err != nil {
 		t.Fatal(err)
 	}
-	dnsAddress := tcpip.FullAddress{NIC: serverStack.nicID, Addr: tcpip.AddrFrom4([4]byte{1, 1, 1, 1}), Port: 53}
-	udpDNS, err := gonet.DialUDP(serverStack.stack, &dnsAddress, nil, ipv4.ProtocolNumber)
+	udpCalls, tcpCalls, originCalls := serveAcceptanceInternet(t, serverStack, truncateUDP, notFound)
+	transport, closeTransport, err := newWireGuardTransport(ctx, "127.0.0.1", &wireGuardConfig{
+		ProxyPort: serverConfig.ListenPort, ClientPrivateKey: clientKey.String(), ProxyPublicKey: serverKey.PublicKey().String(),
+		ClientIPv4: "10.0.0.2", Config: "[Interface]\nDNS = 1.1.1.1\n[Peer]\nAllowedIPs = 0.0.0.0/0\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeTransport)
+	return transport, udpCalls, tcpCalls, originCalls
+}
+
+// serveAcceptanceInternet answers DNS over UDP and TCP on port 53 and HTTP on
+// port 80 at the netstack's own address: the far side of a loopback tunnel,
+// where the profile's resolver and an origin live. It returns the UDP and TCP
+// DNS exchanges and the origin requests it served.
+func serveAcceptanceInternet(t *testing.T, internet *wireGuardStack, truncateUDP, notFound bool) (*atomic.Int64, *atomic.Int64, *atomic.Int64) {
+	t.Helper()
+	dnsAddress := tcpip.FullAddress{NIC: internet.nicID, Addr: tcpip.AddrFromSlice(internet.clientIPv4.AsSlice()), Port: 53}
+	udpDNS, err := gonet.DialUDP(internet.stack, &dnsAddress, nil, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +255,7 @@ func acceptanceDNSWireGuardPair(t *testing.T, truncateUDP, notFound bool) (*wire
 			}
 		}
 	}()
-	tcpDNS, err := gonet.ListenTCP(serverStack.stack, dnsAddress, ipv4.ProtocolNumber)
+	tcpDNS, err := gonet.ListenTCP(internet.stack, dnsAddress, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +284,7 @@ func acceptanceDNSWireGuardPair(t *testing.T, truncateUDP, notFound bool) (*wire
 	}()
 	originAddress := dnsAddress
 	originAddress.Port = 80
-	originListener, err := gonet.ListenTCP(serverStack.stack, originAddress, ipv4.ProtocolNumber)
+	originListener, err := gonet.ListenTCP(internet.stack, originAddress, ipv4.ProtocolNumber)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,15 +295,7 @@ func acceptanceDNSWireGuardPair(t *testing.T, truncateUDP, notFound bool) (*wire
 	})}
 	go origin.Serve(originListener)
 	t.Cleanup(func() { origin.Close() })
-	transport, closeTransport, err := newWireGuardTransport(ctx, "127.0.0.1", &wireGuardConfig{
-		ProxyPort: serverConfig.ListenPort, ClientPrivateKey: clientKey.String(), ProxyPublicKey: serverKey.PublicKey().String(),
-		ClientIPv4: "10.0.0.2", Config: "[Interface]\nDNS = 1.1.1.1\n[Peer]\nAllowedIPs = 0.0.0.0/0\n",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(closeTransport)
-	return transport, udpCalls, tcpCalls, originCalls
+	return udpCalls, tcpCalls, originCalls
 }
 
 func acceptanceDNSAnswer(query []byte, notFound, truncated bool) ([]byte, error) {

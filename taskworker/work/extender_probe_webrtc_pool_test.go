@@ -10,12 +10,17 @@ package work
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/urnetwork/connect"
 
@@ -247,3 +252,138 @@ func stubTestUptimePaths(
 
 // The production dispatch, captured before any test replaces it.
 var defaultProbeExtenderAddress = probeExtenderAddress
+
+// Root cause: the pass warned whenever its webrtc probes, every one failing,
+// would outlast WebRtcPassTimeout, four minutes. That is the size the pool is
+// fitted to, not a limit: a pass with more runs on into its probe window,
+// eight minutes, its active addresses first, and loses nothing. On
+// 2026-12-13 the warning fired on every pass, and a pass that did leave
+// addresses unprobed at the end of its window would have said no more than
+// one that left none. The pass warns when its webrtc probes, every one failing, would
+// outlast the window, and when the window ended with addresses unprobed.
+func TestExtenderProbeWebRtcWarnsOnlyOnARealOverrun(t *testing.T) {
+	// each probe fails once 14 s have passed, a second short of its budget,
+	// so the rounds of the pool never end on the window's end
+	failSlowly := func(target *model.NetworkExtenderProbeTarget) error {
+		time.Sleep(ExtenderProbeAddressTimeout - time.Second)
+		return errTestChurnExtenderDown
+	}
+	answerAtOnce := func(target *model.NetworkExtenderProbeTarget) error {
+		return nil
+	}
+	for _, c := range []struct {
+		name         string
+		addressCount int
+		answer       func(target *model.NetworkExtenderProbeTarget) error
+		unprobed     int
+		// a part of each warning line, in order
+		warnings []string
+	}{
+		{
+			// the most a pass carried on 2026-12-13: 27 rounds of 256 at
+			// worst, 6m45s, inside the window
+			name:         "6,700 that fail",
+			addressCount: 6700,
+			answer:       failSlowly,
+		},
+		{
+			// 36 rounds at worst, 9m0s, past the window, which ends once 35
+			// rounds of 14 s have started
+			name:         "9,216 that fail",
+			addressCount: 9216,
+			answer:       failSlowly,
+			unprobed:     9216 - 35*256,
+			warnings:     []string{"9216 addresses on webrtc alone", "256 addresses unprobed, 256 of them active and 256 on webrtc alone"},
+		},
+		{
+			// past the window only if every one failed
+			name:         "9,216 that answer",
+			addressCount: 9216,
+			answer:       answerAtOnce,
+			warnings:     []string{"9216 addresses on webrtc alone"},
+		},
+	} {
+		world := newTestChurnWorld(t)
+		for i := range c.addressCount {
+			addTestWebRtcPoolExtender(world.store, i, testRecoveryWebRtcCarriers, 4)
+		}
+		world.setAnswer(c.answer)
+		var result *ExtenderProbeResult
+		warnings := captureExtenderProbeWarnings(t, func() {
+			synctest.Test(t, func(t *testing.T) {
+				result = world.pass()
+			})
+		})
+		t.Logf("%s: %d unprobed, warnings %q", c.name, result.Unprobed, warnings)
+		if result.Unprobed != c.unprobed {
+			t.Errorf("%s: the pass left %d addresses unprobed, want %d", c.name, result.Unprobed, c.unprobed)
+		}
+		if len(warnings) != len(c.warnings) {
+			t.Errorf("%s: the pass warned %d times, want %d: %q", c.name, len(warnings), len(c.warnings), warnings)
+			continue
+		}
+		for i, warning := range warnings {
+			if !strings.Contains(warning, c.warnings[i]) {
+				t.Errorf("%s: warning %q does not say %q", c.name, warning, c.warnings[i])
+			}
+		}
+	}
+}
+
+// The prober's warning lines that run writes. glog writes to stderr in
+// tests (server initGlog's -logtostderr, set here too for the run) and writes
+// synchronously, so every line is in once run returns. The descriptor is
+// redirected rather than os.Stderr, so writers on other goroutines keep their
+// file. Under go test -json, os.Stderr is os.Stdout, descriptor 1.
+func captureExtenderProbeWarnings(t *testing.T, run func()) []string {
+	t.Helper()
+	logToStderr := flag.Lookup("logtostderr")
+	if logToStderr == nil {
+		t.Fatal("glog's -logtostderr flag is not registered")
+	}
+	previousLogToStderr := logToStderr.Value.String()
+	if err := logToStderr.Value.Set("true"); err != nil {
+		t.Fatal(err)
+	}
+	defer logToStderr.Value.Set(previousLogToStderr)
+
+	capture, err := os.CreateTemp(t.TempDir(), "stderr-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	descriptor := 2
+	if os.Stderr == os.Stdout {
+		descriptor = 1
+	}
+	original, err := unix.Dup(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Dup2(int(capture.Fd()), descriptor); err != nil {
+		unix.Close(original)
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			// restore first, so a failing run still reports to the real stderr
+			if err := unix.Dup2(original, descriptor); err != nil {
+				t.Errorf("restore stderr: %v", err)
+			}
+			unix.Close(original)
+		}()
+		run()
+	}()
+	captured, err := os.ReadFile(capture.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := []string{}
+	for _, line := range strings.Split(string(captured), "\n") {
+		// a glog warning line starts with its severity
+		if strings.HasPrefix(line, "W") && strings.Contains(line, "[extenderprobe]") {
+			warnings = append(warnings, line)
+		}
+	}
+	return warnings
+}

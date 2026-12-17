@@ -23,7 +23,7 @@ func TestMigrationsCloseEvidenceMoveGuardContract(t *testing.T) {
 		t.Fatalf("move guard version %d, contract version %d", version, contractCloseEvidenceMoveGuardMigrationVersion)
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)
-	if contract.query != contractCloseEvidenceMoveArtifactQuery || contract.artifact.removedVersion != contractCloseEvidenceHorizonGuardMigrationVersion || contract.artifact.rowColumn != version-589 {
+	if contract.query != contractCloseEvidenceMoveArtifactQuery() || contract.artifact.removedVersion != contractCloseEvidenceHorizonGuardMigrationVersion || contract.artifact.rowColumn != version-589 {
 		t.Fatalf("move guard contract %+v", contract.artifact)
 	}
 	if retention := migrationCurrentSuffixTestContract(t, 857); retention.artifact.removedVersion != version {
@@ -35,7 +35,7 @@ func TestMigrationsCloseEvidenceMoveGuardContract(t *testing.T) {
 		"regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX \\S+ ON )ONLY ', '\\1')='CREATE INDEX contract_close_original_census ON public.contract_close_report_evidence USING btree (contract_id, client_id, report_id)'",
 		"attached.inhparent=to_regclass('public.contract_close_report_evidence_pkey')",
 	} {
-		if !strings.Contains(contractCloseEvidenceMoveArtifactQuery, want) {
+		if !strings.Contains(contractCloseEvidenceMoveArtifactQuery(), want) {
 			t.Errorf("move guard artifact lacks %q", want)
 		}
 	}
@@ -51,15 +51,15 @@ func TestMigrationsCloseEvidenceHorizonGuardContract(t *testing.T) {
 		t.Fatalf("horizon guard version %d, contract version %d, move guard version %d", version, contractCloseEvidenceHorizonGuardMigrationVersion, contractCloseEvidenceMoveGuardMigrationVersion)
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)
-	if contract.query != contractCloseEvidenceHorizonArtifactQuery || contract.artifact.removedVersion != contractCloseEvidenceWindowGuardMigrationVersion || contract.artifact.rowColumn != version-589 {
+	if contract.query != contractCloseEvidenceHorizonArtifactQuery() || contract.artifact.removedVersion != contractCloseEvidenceWindowGuardMigrationVersion || contract.artifact.rowColumn != version-589 {
 		t.Fatalf("horizon guard contract %+v", contract.artifact)
 	}
 	moveBody := snMainnetMigrationLiteral(server.ContractCloseEvidenceMoveGuardBodySql())
 	horizonBody := snMainnetMigrationLiteral(server.ContractCloseEvidenceHorizonGuardBodySql())
-	if !strings.Contains(contractCloseEvidenceMoveArtifactQuery, moveBody) || strings.Contains(contractCloseEvidenceHorizonArtifactQuery, moveBody) {
+	if !strings.Contains(contractCloseEvidenceMoveArtifactQuery(), moveBody) || strings.Contains(contractCloseEvidenceHorizonArtifactQuery(), moveBody) {
 		t.Fatal("the custody artifacts do not pin their own guard bodies")
 	}
-	if strings.ReplaceAll(contractCloseEvidenceHorizonArtifactQuery, horizonBody, moveBody) != contractCloseEvidenceMoveArtifactQuery {
+	if strings.ReplaceAll(contractCloseEvidenceHorizonArtifactQuery(), horizonBody, moveBody) != contractCloseEvidenceMoveArtifactQuery() {
 		t.Fatal("the horizon guard's custody differs from the move guard's beyond the guard body")
 	}
 	if !strings.Contains(server.ContractCloseEvidenceHorizonGuardBodySql(), "interval '35 days'") {
@@ -77,15 +77,15 @@ func TestMigrationsCloseEvidenceWindowGuardContract(t *testing.T) {
 		t.Fatalf("window guard version %d, contract version %d, horizon guard version %d", version, contractCloseEvidenceWindowGuardMigrationVersion, contractCloseEvidenceHorizonGuardMigrationVersion)
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)
-	if contract.query != contractCloseEvidenceWindowArtifactQuery || contract.artifact.removedVersion != 0 || contract.artifact.rowColumn != version-589 {
+	if contract.query != contractCloseEvidenceWindowArtifactQuery() || contract.artifact.removedVersion != 0 || contract.artifact.rowColumn != version-589 {
 		t.Fatalf("window guard contract %+v", contract.artifact)
 	}
 	horizonBody := snMainnetMigrationLiteral(server.ContractCloseEvidenceHorizonGuardBodySql())
 	windowBody := snMainnetMigrationLiteral(server.ContractCloseEvidenceWindowGuardBodySql())
-	if !strings.Contains(contractCloseEvidenceHorizonArtifactQuery, horizonBody) || strings.Contains(contractCloseEvidenceWindowArtifactQuery, horizonBody) {
+	if !strings.Contains(contractCloseEvidenceHorizonArtifactQuery(), horizonBody) || strings.Contains(contractCloseEvidenceWindowArtifactQuery(), horizonBody) {
 		t.Fatal("the custody artifacts do not pin their own guard bodies")
 	}
-	if strings.ReplaceAll(contractCloseEvidenceWindowArtifactQuery, windowBody, horizonBody) != contractCloseEvidenceHorizonArtifactQuery {
+	if strings.ReplaceAll(contractCloseEvidenceWindowArtifactQuery(), windowBody, horizonBody) != contractCloseEvidenceHorizonArtifactQuery() {
 		t.Fatal("the window guard's custody differs from the horizon guard's beyond the guard body")
 	}
 	if !strings.Contains(server.ContractCloseEvidenceWindowGuardBodySql(), "interval '7 days'") {
@@ -113,7 +113,7 @@ func TestMigrationsCloseEvidencePartitionedCatalog(t *testing.T) {
 			t.Fatalf("partitioned close evidence reports drift at the head: %s", drift)
 		}
 		head := server.MigrationCount()
-		for _, artifact := range migrationArtifacts {
+		for _, artifact := range migrationArtifacts() {
 			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}

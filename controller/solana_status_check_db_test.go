@@ -15,7 +15,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -184,7 +183,7 @@ func TestPayDataSolanaStatusFindsAPaymentItsWebhookLost(t *testing.T) {
 		// the buy-data page's session: no sign-in
 		anonymous := session.Testing_CreateClientSession(ctx, nil)
 
-		reference := "Ref" + strings.ReplaceAll(server.NewId().String(), "-", "")
+		reference := solanaSyntheticReference("Ref" + server.NewId().String())
 		intent, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{
 			ItemId:      StripeItemData1Tib,
 			Reference:   reference,

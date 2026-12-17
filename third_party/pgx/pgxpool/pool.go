@@ -595,6 +595,61 @@ func (p *Pool) createIdleResources(parentCtx context.Context, targetResources in
 	return firstError
 }
 
+// pingAcquired pings an acquired connection before Acquire hands it out. It
+// reports whether the connection is healthy; a failed ping has destroyed it.
+// An error is the caller's own stop, and the caller then holds nothing.
+//
+// With a PingTimeout, the ping runs on a context that the caller's stop cannot
+// end, bounded by PingTimeout (a local change, see URNETWORK.md). If the caller
+// stops while the ping is in flight, it returns at once with its context's
+// error, and the ping finishes on its own: a healthy connection goes back to
+// the pool, a failed one is destroyed. Ending the ping with the caller instead
+// breaks a healthy connection in the middle of a query, so the pool must dial a
+// replacement, and a transaction pooler that had assigned the ping a server
+// closes that server too. Without a PingTimeout, the ping runs on the caller's
+// context, as upstream's does.
+func (p *Pool) pingAcquired(ctx context.Context, res *puddle.Resource[*connResource]) (bool, error) {
+	conn := res.Value().conn
+	if p.pingTimeout <= 0 {
+		if err := conn.Ping(ctx); err != nil {
+			res.Destroy()
+			return false, nil
+		}
+		return true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		// No ping has started. The connection goes back to the pool unused, so
+		// its idle time still counts toward the next checkout's ping.
+		res.ReleaseUnused()
+		return false, err
+	}
+	pingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.pingTimeout)
+	result := make(chan error, 1)
+	go func() {
+		defer cancel()
+		result <- conn.Ping(pingCtx)
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			res.Destroy()
+			return false, nil
+		}
+		return true, nil
+	case <-ctx.Done():
+		go func() {
+			if err := <-result; err != nil {
+				res.Destroy()
+				// the pool might now be below MinConns
+				p.triggerHealthCheck()
+			} else {
+				res.Release()
+			}
+		}()
+		return false, ctx.Err()
+	}
+}
+
 // Acquire returns a connection ([Conn]) from the [Pool].
 func (p *Pool) Acquire(ctx context.Context) (c *Conn, err error) {
 	if p.acquireTracer != nil {
@@ -630,17 +685,11 @@ func (p *Pool) Acquire(ctx context.Context) (c *Conn, err error) {
 
 		shouldPingParams := ShouldPingParams{Conn: cr.conn, IdleDuration: res.IdleDuration()}
 		if p.shouldPing(ctx, shouldPingParams) {
-			err := func() error {
-				pingCtx := ctx
-				if p.pingTimeout > 0 {
-					var cancel context.CancelFunc
-					pingCtx, cancel = context.WithTimeout(ctx, p.pingTimeout)
-					defer cancel()
-				}
-				return cr.conn.Ping(pingCtx)
-			}()
+			healthy, err := p.pingAcquired(ctx, res)
 			if err != nil {
-				res.Destroy()
+				return nil, err
+			}
+			if !healthy {
 				continue
 			}
 		}

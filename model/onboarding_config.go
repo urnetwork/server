@@ -784,9 +784,11 @@ func (c *OnboardingConfig) ActiveExperiments(now time.Time) []*OnboardingExperim
 // The experiment-state overlay (network_onboarding_experiment_state, written by
 // the guardrail check and `bringyourctl onboarding experiments`) is applied on
 // top of the hash assignment: a network whose variant is paused is served the
-// control variant instead (see onboarding.EffectiveVariant). The registry
-// assignment itself is unchanged, so resuming the variant restores the same
-// networks to it.
+// control variant instead (see onboarding.EffectiveVariant), and with every
+// variant paused it is served none: the experiment has stopped, and the
+// surfaces that mail send it nothing (onboarding.AssignmentStopped). The
+// registry assignment itself is unchanged, so resuming the variant restores
+// the same networks to it.
 func (c *OnboardingConfig) AssignExperiments(networkId server.Id, now time.Time) map[string]*ExperimentAssignment {
 	assignments := map[string]*ExperimentAssignment{}
 	for _, e := range c.ActiveExperiments(now) {
@@ -850,13 +852,28 @@ const ExperimentSurfaceProgram = "program"
 // changes until the entry runs), or the network is in its mailed share. The
 // assignment is the registry's salted hash, ExperimentBucket with the entry's
 // id as the salt, so the two programs agree for every network; a paused
-// holdout variant is served as control, as every registry variant is.
+// holdout variant is served as control, as every registry variant is. With
+// every variant paused the entry has stopped (onboarding.AssignmentStopped):
+// it holds out every network, with no variant, so neither program mails it.
 func (c *OnboardingConfig) ProgramHoldout(networkId server.Id, now time.Time) *ExperimentAssignment {
 	a := c.AssignExperiments(networkId, now)[ExperimentSurfaceProgram]
-	if a == nil || a.Variant != ExperimentVariantHoldout {
+	if a == nil {
+		return nil
+	}
+	if a.Variant != ExperimentVariantHoldout && !onboarding.AssignmentStopped(a.ExperimentId, a.Variant) {
 		return nil
 	}
 	return a
+}
+
+// MailsVariant reports whether the experiment sends its variant the mail the
+// experiment is about. Every variant gets it, except the holdout of an email
+// surface (email.* and the program-wide holdout): onboarding exits that arm
+// as holdout and re-engagement runs it as virtual sends. The guardrail check
+// judges an unmailed arm on no mail guardrail (onboarding.MailGuardrail).
+func (e *OnboardingExperiment) MailsVariant(variant string) bool {
+	emailSurface := strings.HasPrefix(e.Surface, "email.") || e.Surface == ExperimentSurfaceProgram
+	return !emailSurface || variant != ExperimentVariantHoldout
 }
 
 // OfferEnabled reports whether a welcome offer can be issued at all: a positive

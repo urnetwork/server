@@ -12,9 +12,13 @@ import (
 )
 
 // Keep the pre-boundary SQL as a control, with the same shared policy factory.
-func hardExclusionUnscopedSqlForTest() string {
+func hardExclusionUnscopedSqlForTest(witnessRequired bool) string {
+	uncheckedSql := ""
+	if witnessRequired {
+		uncheckedSql = ` UNION ` + providerReliabilityUncheckedSql(true)
+	}
 	return `SELECT client_id FROM network_client_location_reliability AS provider_location
-		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)
+		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)` + uncheckedSql + `
 		UNION SELECT client_id FROM provider_egress_health
 		WHERE client_id = ANY($1) AND tls_authentication_failure = true
 		UNION SELECT client_id FROM provider_egress_url_security AS url_security
@@ -31,7 +35,8 @@ func testingHardExclusionQueryTables(t testing.TB, tx server.PgTx, temporary boo
 	t.Helper()
 	for _, query := range []string{
 		`SET LOCAL statement_timeout='30s'`, `SET LOCAL lock_timeout='2s'`,
-		`CREATE TEMP TABLE network_client_location_reliability(client_id uuid PRIMARY KEY, arin_risk bool NOT NULL) ON COMMIT DROP`,
+		`CREATE TEMP TABLE network_client_location_reliability(client_id uuid PRIMARY KEY, arin_risk bool NOT NULL,
+			connected bool NOT NULL DEFAULT false, valid bool NOT NULL DEFAULT false) ON COMMIT DROP`,
 		`CREATE TEMP TABLE client_connection_reliability_score(client_id uuid, lookback_index int, independent_reliability_weight double precision NOT NULL, PRIMARY KEY(client_id,lookback_index)) ON COMMIT DROP`,
 		`CREATE TEMP TABLE provider_egress_health(client_id uuid PRIMARY KEY, tls_authentication_failure bool NOT NULL, legacy_tls_authentication_failure bool NOT NULL, legacy_tls_cleared_at timestamp) ON COMMIT DROP`,
 		`CREATE TEMP TABLE provider_egress_url_security(client_id uuid, url_key text, tls_failure bool NOT NULL, tls_verdict smallint NOT NULL DEFAULT 1, PRIMARY KEY(client_id,url_key)) ON COMMIT DROP`,
@@ -49,8 +54,10 @@ func testingHardExclusionQueryTables(t testing.TB, tx server.PgTx, temporary boo
 	}
 }
 
-// Missing history is neutral. Missing rollup retains the original standalone
-// TLS/URL behavior: a legacy-only health bit without a rollup is not broadened.
+// Missing history is neutral, except that while the fleet has a witness score
+// a connected, valid provider without one has no completed reliability check
+// and is held. Missing rollup retains the original standalone TLS/URL
+// behavior: a legacy-only health bit without a rollup is not broadened.
 func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.ApplyDbMigrations = false
@@ -59,9 +66,12 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			testingHardExclusionQueryTables(t, tx, true)
 			type provider struct {
-				name      string
-				rollup    bool
-				risk      bool
+				name   string
+				rollup bool
+				risk   bool
+				// the rollup's flags
+				connected bool
+				valid     bool
 				health    bool
 				tls       bool
 				legacyTls bool
@@ -74,6 +84,9 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 				// in force, negative expired, zero none
 				zeroCarry time.Duration
 				excluded  bool
+				// excluded while the fleet has a witness score: no completed
+				// reliability check
+				unchecked bool
 			}
 			verdictOf := func(verdict ProviderEgressTlsVerdict) *ProviderEgressTlsVerdict {
 				return &verdict
@@ -108,12 +121,20 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 				{name: "expired_zero_carry", rollup: true, zeroCarry: -time.Hour},
 				{name: "unknown"},
 				{name: "overlapping_failures", rollup: true, risk: true, health: true, tls: true, legacyTls: true, weights: map[int]float64{1: 0, 2: 0, 3: 0}, urls: []bool{true, true}, excluded: true},
+				// connected and valid: held without a witness, the hour score
+				{name: "connected_missing_history", rollup: true, connected: true, valid: true, unchecked: true},
+				{name: "connected_twelve_hours_only", rollup: true, connected: true, valid: true, weights: map[int]float64{2: 1}, unchecked: true},
+				{name: "connected_five_minutes_only", rollup: true, connected: true, valid: true, weights: map[int]float64{0: 1}, unchecked: true},
+				{name: "connected_witnessed", rollup: true, connected: true, valid: true, weights: map[int]float64{1: 1}},
+				{name: "connected_witnessed_failing", rollup: true, connected: true, valid: true, weights: map[int]float64{1: 0}, excluded: true},
+				{name: "connected_invalid_missing_history", rollup: true, connected: true},
+				{name: "valid_disconnected_missing_history", rollup: true, valid: true},
 			}
 			ids := make([]server.Id, len(providers))
 			for i, fixture := range providers {
 				ids[i] = server.NewId()
 				if fixture.rollup {
-					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client_location_reliability VALUES($1,$2)`, ids[i], fixture.risk))
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client_location_reliability VALUES($1,$2,$3,$4)`, ids[i], fixture.risk, fixture.connected, fixture.valid))
 				}
 				if fixture.health {
 					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_health VALUES($1,$2,$3)`, ids[i], fixture.tls, fixture.legacyTls))
@@ -138,35 +159,37 @@ func TestProviderHardExclusionsQueryPolicyParity(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_egress_url_security VALUES($1,'outside',true)`, outside))
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_zero_carry VALUES($1,$2)`, outside, server.NowUtc().Add(time.Hour)))
 			requested := append(append([]server.Id{}, ids...), ids[0], ids[len(ids)-1])
-			for _, query := range []string{hardExclusionUnscopedSqlForTest(), providerHardExclusionsSql()} {
-				for _, candidates := range [][]server.Id{requested, ids[:1], nil} {
-					got := map[server.Id]bool{}
-					rows, err := tx.Query(ctx, query, candidates)
-					server.WithPgResult(rows, err, func() {
-						for rows.Next() {
-							var id server.Id
-							server.Raise(rows.Scan(&id))
-							if got[id] {
-								t.Fatal("duplicate exclusion")
+			for _, witnessRequired := range []bool{false, true} {
+				for _, query := range []string{hardExclusionUnscopedSqlForTest(witnessRequired), providerHardExclusionsSql(witnessRequired)} {
+					for _, candidates := range [][]server.Id{requested, ids[:1], nil} {
+						got := map[server.Id]bool{}
+						rows, err := tx.Query(ctx, query, candidates)
+						server.WithPgResult(rows, err, func() {
+							for rows.Next() {
+								var id server.Id
+								server.Raise(rows.Scan(&id))
+								if got[id] {
+									t.Fatal("duplicate exclusion")
+								}
+								got[id] = true
 							}
-							got[id] = true
+						})
+						if got[outside] {
+							t.Fatal("query widened the requested population")
 						}
-					})
-					if got[outside] {
-						t.Fatal("query widened the requested population")
-					}
-					wanted := 0
-					for i, fixture := range providers {
-						want := len(candidates) > 1 && fixture.excluded
-						if want {
-							wanted++
+						wanted := 0
+						for i, fixture := range providers {
+							want := len(candidates) > 1 && (fixture.excluded || witnessRequired && fixture.unchecked)
+							if want {
+								wanted++
+							}
+							if got[ids[i]] != want {
+								t.Fatalf("%s (witness required %t): got exclusion=%t want=%t", fixture.name, witnessRequired, got[ids[i]], want)
+							}
 						}
-						if got[ids[i]] != want {
-							t.Fatalf("%s: got exclusion=%t want=%t", fixture.name, got[ids[i]], want)
+						if len(got) != wanted {
+							t.Fatal("unknown exclusion population")
 						}
-					}
-					if len(got) != wanted {
-						t.Fatal("unknown exclusion population")
 					}
 				}
 			}
@@ -204,8 +227,8 @@ func TestProviderHardExclusionsQueryPlanIsCandidateBounded(t *testing.T) {
 				`INSERT INTO provider_zero_carry SELECT lpad(to_hex(n),32,'0')::uuid,(now() AT TIME ZONE 'UTC') + CASE WHEN n%2=0 THEN interval '1 hour' ELSE interval '-1 hour' END FROM generate_series(1,125000,113) AS n`,
 				`ANALYZE network_client_location_reliability`, `ANALYZE client_connection_reliability_score`,
 				`ANALYZE provider_egress_health`, `ANALYZE provider_egress_url_security`, `ANALYZE provider_zero_carry`,
-				`PREPARE hard_exclusion_original(uuid[]) AS ` + hardExclusionUnscopedSqlForTest(),
-				`PREPARE hard_exclusion_bounded(uuid[]) AS ` + providerHardExclusionsSql(),
+				`PREPARE hard_exclusion_original(uuid[]) AS ` + hardExclusionUnscopedSqlForTest(true),
+				`PREPARE hard_exclusion_bounded(uuid[]) AS ` + providerHardExclusionsSql(true),
 			} {
 				server.RaisePgResult(tx.Exec(ctx, query))
 			}

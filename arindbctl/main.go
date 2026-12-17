@@ -72,13 +72,17 @@ func (self commandDependencies) clock() time.Time {
 // Exercises the complete publication path with explicit command-owned I/O.
 func runCommandWithDependencies(ctx context.Context, args []string, output io.Writer, dependencies commandDependencies) error {
 	if len(args) == 0 {
-		return errors.New("usage: arindbctl {update|refresh|geolite2 refresh|arin refresh|build|augment-subscribers|audit-subscriber-catalog|refresh-subscriber-evidence|validate-database|canary-baseline} [flags]")
+		return errors.New("usage: arindbctl {update|refresh|geolite2 refresh|arin refresh|build|augment-subscribers|audit-subscriber-catalog|refresh-subscriber-evidence|validate-database|canary-baseline|supply-change} [flags]")
 	}
 	command := args[0]
 	args = args[1:]
 	// a read-only answer for the release runner; it publishes nothing
 	if command == "canary-baseline" {
 		return runCanaryBaseline(args, output, dependencies.clock())
+	}
+	// the supply gate's measure of a new build; it publishes nothing
+	if command == "supply-change" {
+		return runSupplyChange(args, output)
 	}
 	if command == "geolite2" || command == "arin" {
 		if len(args) == 0 || args[0] != "refresh" {

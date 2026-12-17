@@ -16,6 +16,7 @@ package oauth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,9 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/urnetwork/server"
 )
@@ -54,9 +57,60 @@ const (
 	cimdMaxRedirects  = 3
 )
 
+// The widths of the oauth_client columns (db_migrations.go), in characters.
+// Metadata that does not fit is refused as the client's mistake: postgres
+// would refuse the row, and the request would fail as a server error.
+const (
+	maxClientIdLength        = 1024
+	maxClientNameLength      = 256
+	maxClientUriLength       = 1024
+	maxApplicationTypeLength = 16
+	maxScopeLength           = 1024
+	// oauth_authorization_code.redirect_uri
+	maxRedirectUriLength = 1024
+)
+
+// Reports whether a value can be stored in, or compared with, a postgres text
+// column of the width: valid utf-8 with no NUL, which postgres text cannot
+// hold, and no more characters than the width.
+func storableText(value string, maxLength int) bool {
+	return utf8.ValidString(value) &&
+		!strings.ContainsRune(value, 0) &&
+		utf8.RuneCountInString(value) <= maxLength
+}
+
+// Refuses a client whose metadata its oauth_client row cannot hold.
+func checkClientStorable(client *Client) error {
+	for _, field := range []struct {
+		name      string
+		value     string
+		maxLength int
+	}{
+		{"client_id", client.ClientId, maxClientIdLength},
+		{"client_name", client.ClientName, maxClientNameLength},
+		{"client_uri", client.ClientUri, maxClientUriLength},
+		{"logo_uri", client.LogoUri, maxClientUriLength},
+		{"application_type", client.ApplicationType, maxApplicationTypeLength},
+		{"scope", FormatScope(client.Scopes), maxScopeLength},
+	} {
+		if !storableText(field.value, field.maxLength) {
+			return fmt.Errorf("%w: %s is too long or holds a character that cannot be stored", ErrInvalidClientMeta, field.name)
+		}
+	}
+	return nil
+}
+
 // Allows the integration tests to point a client id at a loopback document.
 // Production leaves this false; see the ssrf note in the file header.
 var cimdAllowPrivateTargets = false
+
+// Lets the tests trust their own https document server. Production leaves this
+// nil, which verifies a document host against the system roots.
+var cimdTlsClientConfig *tls.Config
+
+// The resolver the document fetch looks up and dials a host's addresses with.
+// Production leaves the default; a test answers from its own dns server.
+var cimdResolver = net.DefaultResolver
 
 type Client struct {
 	ClientId        string
@@ -67,6 +121,31 @@ type Client struct {
 	ApplicationType string
 	RedirectUris    []string
 	Scopes          []string
+	// the sha-256 hash of a confidential client's secret; nil for a public
+	// client (client_auth.go)
+	SecretHash []byte
+}
+
+// A confidential client authenticates at the token endpoint with a secret.
+func (self *Client) Confidential() bool {
+	return 0 < len(self.SecretHash)
+}
+
+// The scope a request without one is granted (rfc 6749 3.3): what the client
+// registered, else the mcp resource's scopes, with a refresh token.
+func (self *Client) DefaultScopes() []string {
+	if scopes := FilterSupportedScopes(self.Scopes); 0 < len(scopes) {
+		return scopes
+	}
+	return append(McpResourceScopes(), ScopeOfflineAccess)
+}
+
+// The token endpoint auth method the client registered.
+func (self *Client) TokenEndpointAuthMethod() string {
+	if self.Confidential() {
+		return TokenEndpointAuthSecretBasic
+	}
+	return TokenEndpointAuthNone
 }
 
 // Reports whether a redirect uri was registered by this client, and is one this
@@ -137,6 +216,12 @@ func isLoopbackHost(host string) bool {
 // document url and is fetched (or served from the cached row); anything else
 // must already be registered.
 func GetClient(ctx context.Context, clientId string) (*Client, error) {
+	// no client holds an id its row could not: one postgres cannot compare
+	// with a stored id (a NUL, invalid utf-8) is the client's mistake, not a
+	// failed query
+	if !storableText(clientId, maxClientIdLength) {
+		return nil, fmt.Errorf("%w: the client_id cannot be stored", ErrUnknownClient)
+	}
 	// preregistered in code, never stored (urcli.go)
 	if clientId == UrcliClientId {
 		return urcliClient(), nil
@@ -181,7 +266,8 @@ func getCimdClient(ctx context.Context, clientId string) (*Client, error) {
 	client, err := fetchCimdDocument(ctx, clientId)
 	if err != nil {
 		// fall back to a stale cached copy rather than failing an
-		// authorization because the client's document host is briefly down
+		// authorization because the client's document host is briefly down,
+		// or the caller is over its fetch limit
 		if cached := loadClient(ctx, clientId); cached != nil && cached.ClientType == ClientTypeCimd {
 			return cached, nil
 		}
@@ -202,6 +288,10 @@ type clientMetadataDocument struct {
 	RedirectUris    []string `json:"redirect_uris"`
 	Scope           string   `json:"scope"`
 	GrantTypes      []string `json:"grant_types"`
+	// rfc 7591: none (the default), client_secret_basic or
+	// client_secret_post. Only a registered client may be confidential: a cimd
+	// document is public by construction.
+	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
 }
 
 func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
@@ -211,6 +301,10 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 	}
 	if err := validateCimdUrl(documentUrl); err != nil {
 		return nil, err
+	}
+	// a fetch is metered against the caller that caused it (rate_limit.go)
+	if !allowCimdFetch(ctx) {
+		return nil, ErrCimdFetchLimited
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, cimdFetchTimeout)
@@ -234,7 +328,9 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, cimdMaxBodyBytes+1))
 	if err != nil {
-		return nil, err
+		// the document host broke off the body, as much the client's
+		// document failing as a refused connection above
+		return nil, fmt.Errorf("%w: %s", ErrInvalidClientMeta, err)
 	}
 	if cimdMaxBodyBytes < len(body) {
 		return nil, fmt.Errorf("%w: document too large", ErrInvalidClientMeta)
@@ -263,7 +359,7 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 		return nil, err
 	}
 
-	return &Client{
+	client := &Client{
 		ClientId:        clientId,
 		ClientType:      ClientTypeCimd,
 		ClientName:      document.ClientName,
@@ -272,14 +368,24 @@ func fetchCimdDocument(ctx context.Context, clientId string) (*Client, error) {
 		ApplicationType: applicationType,
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
-	}, nil
+	}
+	if err := checkClientStorable(client); err != nil {
+		return nil, err
+	}
+	// a document names its client as it likes (client_trust.go)
+	if err := checkClientName(client); err != nil {
+		return nil, err
+	}
+	return client, nil
 }
 
 // Registers a client dynamically (rfc 7591). Deprecated by the spec in favor
 // of cimd, kept for clients that do not support it.
-func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Client, error) {
+//
+// A confidential client gets a secret, returned here once and never again.
+func RegisterClient(ctx context.Context, document *clientMetadataDocument) (client *Client, secret string, err error) {
 	if len(document.RedirectUris) == 0 {
-		return nil, fmt.Errorf("%w: no redirect_uris", ErrInvalidClientMeta)
+		return nil, "", fmt.Errorf("%w: no redirect_uris", ErrInvalidClientMeta)
 	}
 
 	applicationType := document.ApplicationType
@@ -288,10 +394,27 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Cli
 	}
 
 	if err := validateRedirectUris(document.RedirectUris, applicationType); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
-	client := &Client{
+	var secretHash []byte
+	switch document.TokenEndpointAuthMethod {
+	case "", TokenEndpointAuthNone:
+	case TokenEndpointAuthSecretBasic, TokenEndpointAuthSecretPost:
+		// a native app cannot keep a secret (rfc 8252 8.5)
+		if applicationType != ApplicationTypeWeb {
+			return nil, "", fmt.Errorf("%w: a native client cannot be confidential", ErrInvalidClientMeta)
+		}
+		secret, err = newOpaqueToken()
+		if err != nil {
+			return nil, "", err
+		}
+		secretHash = tokenHash(secret)
+	default:
+		return nil, "", fmt.Errorf("%w: unsupported token_endpoint_auth_method", ErrInvalidClientMeta)
+	}
+
+	client = &Client{
 		// opaque: a dynamically registered id must not be confusable with a
 		// cimd url
 		ClientId:        fmt.Sprintf("urn_client_%s", server.NewId()),
@@ -302,10 +425,18 @@ func RegisterClient(ctx context.Context, document *clientMetadataDocument) (*Cli
 		ApplicationType: applicationType,
 		RedirectUris:    document.RedirectUris,
 		Scopes:          ParseScope(document.Scope),
+		SecretHash:      secretHash,
+	}
+	if err := checkClientStorable(client); err != nil {
+		return nil, "", err
+	}
+	// open registration: anyone may send any name (client_trust.go)
+	if err := checkClientName(client); err != nil {
+		return nil, "", err
 	}
 
 	saveClient(ctx, client, time.Time{})
-	return client, nil
+	return client, secret, nil
 }
 
 // A native client may register a loopback redirect or a private-use scheme; a
@@ -362,36 +493,92 @@ func validateCimdUrl(documentUrl *url.URL) error {
 	return nil
 }
 
+// Reports whether an address is a public internet host a client id metadata
+// document may be fetched from. An ipv4-mapped address is judged as the ipv4
+// address it carries.
 func publicAddr(addr netip.Addr) bool {
-	return !addr.IsLoopback() &&
-		!addr.IsPrivate() &&
-		!addr.IsLinkLocalUnicast() &&
-		!addr.IsLinkLocalMulticast() &&
-		!addr.IsMulticast() &&
-		!addr.IsUnspecified()
+	addr = addr.Unmap()
+	// global unicast leaves out loopback, link-local, multicast, unspecified
+	// and the ipv4 broadcast address
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
 
-// The dialer re-checks the resolved address, which closes the dns rebinding
-// gap that a url-only check leaves open: a hostname that passes validation can
-// still resolve to a private address.
+// Global unicast ranges that are not public internet hosts (the iana
+// special-purpose registries), or that carry an ipv4 address a host
+// translates or tunnels to. The documentation ranges are left out: nothing is
+// reached at one.
+var nonPublicPrefixes = []netip.Prefix{
+	// "this network"
+	netip.MustParsePrefix("0.0.0.0/8"),
+	// shared address space: carrier-grade nat, and the overlay networks that
+	// number hosts from it
+	netip.MustParsePrefix("100.64.0.0/10"),
+	// ietf protocol assignments
+	netip.MustParsePrefix("192.0.0.0/24"),
+	// benchmarking
+	netip.MustParsePrefix("198.18.0.0/15"),
+	// reserved
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// ipv4-compatible (deprecated): carries an ipv4 address
+	netip.MustParsePrefix("::/96"),
+	// nat64, well-known and local-use: carries an ipv4 address
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	// discard-only
+	netip.MustParsePrefix("100::/64"),
+	// ietf protocol assignments, teredo among them
+	netip.MustParsePrefix("2001::/23"),
+	// 6to4: carries an ipv4 address
+	netip.MustParsePrefix("2002::/16"),
+	// site-local (deprecated)
+	netip.MustParsePrefix("fec0::/10"),
+}
+
+// The fetch's connections are checked at the address each one is made to,
+// after the dialer has resolved the name: a check of an earlier lookup of the
+// name would pass a host whose next answer is private (dns rebinding). An
+// earlier lookup still refuses, with its reason, a host that names any
+// private address.
 func cimdHttpClient() *http.Client {
 	dialer := server.NewDialer(cimdFetchTimeout)
+	dialer.Resolver = cimdResolver
+	if !cimdAllowPrivateTargets {
+		dialer.ControlContext = func(ctx context.Context, network string, address string, c syscall.RawConn) error {
+			addrPort, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if !publicAddr(addrPort.Addr()) {
+				return fmt.Errorf("refusing a connection to the private address %s", addrPort.Addr())
+			}
+			return nil
+		}
+	}
 
 	return &http.Client{
 		Timeout: cimdFetchTimeout,
 		Transport: &http.Transport{
+			TLSClientConfig: cimdTlsClientConfig,
 			DialContext: func(ctx context.Context, network string, addr string) (net.Conn, error) {
 				host, _, err := net.SplitHostPort(addr)
 				if err != nil {
 					return nil, err
 				}
 				if !cimdAllowPrivateTargets {
-					ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+					ips, err := cimdResolver.LookupNetIP(ctx, "ip", host)
 					if err != nil {
 						return nil, err
 					}
 					for _, ip := range ips {
-						if !publicAddr(ip.Unmap()) {
+						if !publicAddr(ip) {
 							return nil, fmt.Errorf("refusing a private address for %s", host)
 						}
 					}
@@ -422,7 +609,8 @@ func loadClient(ctx context.Context, clientId string) *Client {
 				logo_uri,
 				application_type,
 				redirect_uris_json,
-				scope
+				scope,
+				client_secret_hash
 			FROM oauth_client
 			WHERE client_id = $1
 			`,
@@ -438,6 +626,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					applicationType  string
 					redirectUrisJson string
 					scope            *string
+					secretHash       []byte
 				)
 				server.Raise(result.Scan(
 					&clientType,
@@ -447,6 +636,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					&applicationType,
 					&redirectUrisJson,
 					&scope,
+					&secretHash,
 				))
 
 				redirectUris := []string{}
@@ -457,6 +647,7 @@ func loadClient(ctx context.Context, clientId string) *Client {
 					ClientType:      clientType,
 					ApplicationType: applicationType,
 					RedirectUris:    redirectUris,
+					SecretHash:      secretHash,
 				}
 				if clientName != nil {
 					client.ClientName = *clientName
@@ -530,9 +721,10 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 				scope,
 				create_time,
 				update_time,
-				metadata_expire_time
+				metadata_expire_time,
+				client_secret_hash
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11)
 			ON CONFLICT (client_id) DO UPDATE
 			SET
 				client_type = $2,
@@ -543,7 +735,8 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 				redirect_uris_json = $7,
 				scope = $8,
 				update_time = $9,
-				metadata_expire_time = $10
+				metadata_expire_time = $10,
+				client_secret_hash = $11
 			`,
 			client.ClientId,
 			client.ClientType,
@@ -555,6 +748,7 @@ func saveClient(ctx context.Context, client *Client, metadataExpireTime time.Tim
 			FormatScope(client.Scopes),
 			server.NowUtc(),
 			expireTime,
+			client.SecretHash,
 		))
 	})
 }
@@ -744,5 +938,13 @@ func CanonicalResource(resource string) (string, error) {
 		return "", fmt.Errorf("resource must not have a fragment")
 	}
 	resourceUrl.Path = strings.TrimSuffix(resourceUrl.Path, "/")
-	return resourceUrl.String(), nil
+	canonical := resourceUrl.String()
+	// the width of the code's and the refresh token's resource column
+	if !storableText(canonical, maxResourceLength) {
+		return "", fmt.Errorf("resource is too long")
+	}
+	return canonical, nil
 }
+
+// oauth_authorization_code.resource and oauth_refresh_token.resource
+const maxResourceLength = 1024

@@ -145,8 +145,8 @@ func testTransferEscrowReadback(t *testing.T, missing bool, requested ByteCount)
 			observer.require(t, 1, 0)
 			return
 		}
-		if got == nil || got.TransferByteCount != requested || got.Priority != want.Priority || len(got.Balances) != 1 || got.Balances[0] == nil || got.Balances[0].BalanceId != fixture.balanceId || got.Balances[0].BalanceByteCount != requested {
-			t.Fatal("escrow readback lost its exact committed amount, priority or grant anchor")
+		if got == nil || got.TransferByteCount != requested || len(got.Balances) != 1 || got.Balances[0] == nil || got.Balances[0].BalanceId != fixture.balanceId || got.Balances[0].BalanceByteCount != requested {
+			t.Fatal("escrow readback lost its exact committed amount or grant anchor")
 		}
 		observer.require(t, 2, 0)
 		if Testing_NetEscrowByteCount(ctx, fixture.balanceId) != requested {

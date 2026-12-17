@@ -21,6 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/ethclient"
 
 	"github.com/urfoundation/sn/stabi"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -168,12 +169,22 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	if closeBlock < startBlock {
 		return nil, fmt.Errorf("head exclusion block window [%d,%d] is invalid", startBlock, closeBlock)
 	}
-	if err := stSyncFleetBoundEvents(ctx, cfg, client, closeBlock); err != nil {
-		return nil, err
-	}
-	bound, err := model.GetStFleetBoundClientIds(ctx, cfg.DeploymentKey(), epoch, closeBlock)
-	if err != nil {
-		return nil, err
+	var bound [][16]byte
+	if shadow := stLedgerV2ShadowOf(ctx); shadow != nil {
+		// a shadow close mirrors nothing: the logs past the mirror's
+		// checkpoint are read into memory (st_ledger_v2_shadow_close.go)
+		var err error
+		if bound, err = shadow.fleetBoundClientIds(ctx, cfg, client, epoch, closeBlock); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := stSyncFleetBoundEvents(ctx, cfg, client, closeBlock); err != nil {
+			return nil, err
+		}
+		var err error
+		if bound, err = model.GetStFleetBoundClientIds(ctx, cfg.DeploymentKey(), epoch, closeBlock); err != nil {
+			return nil, err
+		}
 	}
 	covered := make(map[[16]byte]bool, len(bound))
 	for _, clientId := range bound {
@@ -188,7 +199,17 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	// an empty candidate set still proves the boundaries final
 	bindings, err := client.BindingsAt(ctx, candidates, epoch, startBlock, closeBlock)
 	if err != nil {
-		return nil, fmt.Errorf("bindingAt batch: %w", err)
+		// past the commit window's midpoint, a row whose two answers fail a
+		// row-level invariant takes the validators' semantics and is recorded
+		// (st_ledger_v2_quarantine.go)
+		if quarantine := stLedgerV2QuarantineOf(ctx); quarantine != nil && stLedgerV2Quarantinable(err) {
+			if answers, ok := client.(stLedgerV2BindingAnswers); ok {
+				bindings, err = quarantine.bindings(ctx, answers, candidates, epoch, startBlock, closeBlock)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("bindingAt batch: %w", err)
+		}
 	}
 	if len(bindings) != len(candidates) {
 		return nil, fmt.Errorf("bindingAt batch returned %d rows for %d clients", len(bindings), len(candidates))
@@ -196,7 +217,9 @@ func stHeadExcludedClients(ctx context.Context, cfg *StConfig, client StClient, 
 	excluded := map[[16]byte]*StFleetBindingState{}
 	for index, binding := range bindings {
 		if binding == nil {
-			return nil, fmt.Errorf("bindingAt batch row %d for %x is nil", index, candidates[index])
+			// the client in its canonical form, which the logs' scrubber
+			// hashes, as everywhere else an error names one
+			return nil, fmt.Errorf("bindingAt batch row %d for %s is nil", index, server.Id(candidates[index]))
 		}
 		if binding.Active {
 			excluded[candidates[index]] = binding

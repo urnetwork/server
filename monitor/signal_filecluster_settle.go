@@ -1,6 +1,6 @@
 package monitor
 
-// Signal filecluster-settle implements SIGNALS.md §29.3 (EVSB-M3-01; §19.6's settle and clocks rows, §19.10's
+// Signal filecluster-settle implements SIGNALS.md §30.3 (EVSB-M3-01; §19.6's settle and clocks rows, §19.10's
 // held-key and clock rows, D-OPS-20, D-OPS-9, FS-50). Every 30 s one Mimir query reads:
 //
 //   - each MinIO host's oldest held key, urnetwork_filecluster_held_key_oldest_seconds, which the fork exports
@@ -29,14 +29,14 @@ import (
 
 func NewFileClusterSettleSignal() Signal {
 	return &signalAdapter{
-		number: "29.3", key: "filecluster-settle", name: "File-cluster held keys and clocks",
+		number: "30.3", key: "filecluster-settle", name: "File-cluster held keys and clocks",
 		probe: fileClusterSettleProbe{},
 	}
 }
 
 const fileClusterSettleProbeId = "filecluster/settle"
 
-// SIGNALS.md §29.3's classes.
+// SIGNALS.md §30.3's classes.
 const (
 	fileClusterSettleClassKeyHeld      = "filecluster-key-held"
 	fileClusterSettleClassClockOffset  = "filecluster-clock-offset"
@@ -227,7 +227,7 @@ func (self fileClusterSettleProbe) settleFinding(settings *SidecarStorageSetting
 		frame:    frame,
 		symptom:  symptom,
 		observed: observed,
-		playbook: "SIGNALS.md §29.3; §19.10's held-key and clock rows (DESIGN.md)",
+		playbook: "SIGNALS.md §30.3; §19.10's held-key and clock rows (DESIGN.md)",
 	}
 	switch class {
 	case fileClusterSettleClassKeyHeld:

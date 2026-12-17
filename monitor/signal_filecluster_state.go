@@ -1,6 +1,6 @@
 package monitor
 
-// Signal filecluster-state implements SIGNALS.md §29.1 (EVSB-M3-01; §19.6's protection states, D-OPS-14, D-OPS-9,
+// Signal filecluster-state implements SIGNALS.md §30.1 (EVSB-M3-01; §19.6's protection states, D-OPS-14, D-OPS-9,
 // FS-50; g0-recheck-1-s11-degraded-write-debt, decided by the owner). Every 30 s it reads each file cluster's
 // admin info and derives each erasure set's state by §19.6's table:
 //
@@ -45,14 +45,14 @@ import (
 
 func NewFileClusterStateSignal() Signal {
 	return &signalAdapter{
-		number: "29.1", key: "filecluster-state", name: "File-cluster protection states",
+		number: "30.1", key: "filecluster-state", name: "File-cluster protection states",
 		probe: newFileClusterStateProbe(),
 	}
 }
 
 const fileClusterStateProbeId = "filecluster/state"
 
-// SIGNALS.md §29.1's classes.
+// SIGNALS.md §30.1's classes.
 const (
 	fileClusterStateClassAtRisk       = "filecluster-set-at-risk"
 	fileClusterStateClassDegraded     = "filecluster-set-degraded"
@@ -399,7 +399,7 @@ func (self *fileClusterStateProbe) stateFinding(settings *SidecarStorageSettings
 		frame:    frame,
 		symptom:  symptom,
 		observed: observed,
-		playbook: "SIGNALS.md §29.1; §19.10's file cluster row (DESIGN.md)",
+		playbook: "SIGNALS.md §30.1; §19.10's file cluster row (DESIGN.md)",
 	}
 	switch class {
 	case fileClusterStateClassAtRisk:

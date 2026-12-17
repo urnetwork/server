@@ -966,3 +966,40 @@ func TestRedeemedBalanceMoveEquivalentToAFreshRedeem(t *testing.T) {
 		}
 	})
 }
+
+// Only an unsettled escrow is a use of the balance: a settled escrow that paid
+// nothing left the balance's bytes as they were, and its count needed an index
+// of every escrow by balance (transfer_escrow_balance_contract), which no
+// other reader uses. An unsettled one still refuses the move (the refusals
+// above), and so does one that paid, through the bytes it spent.
+func TestRedeemedBalanceMoveCountsOnlyUnsettledEscrows(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		f := newRedeemedBalanceMoveFixture(t, ctx, true, true)
+		redeemedBalanceMoveTestExec(
+			ctx,
+			`
+				INSERT INTO transfer_escrow (contract_id, balance_id, balance_byte_count, settled, settle_time, payout_byte_count)
+				VALUES ($1, $2, 1024, true, now() AT TIME ZONE 'UTC', 0)
+			`,
+			server.NewId(),
+			f.balanceId,
+		)
+		plan, err := PlanRedeemedBalanceMove(ctx, f.balanceId, f.targetNetworkId)
+		if err != nil || plan.State != RedeemedBalanceMoveStateMove || plan.EscrowCount != 0 {
+			t.Fatal("a settled escrow that paid nothing refused the move", err, plan)
+		}
+
+		redeemedBalanceMoveTestExec(
+			ctx,
+			`INSERT INTO transfer_escrow (contract_id, balance_id, balance_byte_count) VALUES ($1, $2, 1024)`,
+			server.NewId(),
+			f.balanceId,
+		)
+		plan, err = PlanRedeemedBalanceMove(ctx, f.balanceId, f.targetNetworkId)
+		if err != nil || plan.State != RedeemedBalanceMoveStateRefused || plan.EscrowCount != 1 ||
+			!redeemedBalanceMoveTestHasRefusal(plan, "the balance is used") {
+			t.Fatal("an unsettled escrow did not refuse the move", err, plan)
+		}
+	})
+}

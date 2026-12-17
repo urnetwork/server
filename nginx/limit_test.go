@@ -984,8 +984,8 @@ func TestLimitIdentityStateIsBounded(t *testing.T) {
 	settings := DefaultLimitSettings()
 	settings.MaxIdentityStates = 2
 	limits, clock := newTestFrontLimits(t, settings)
-	// an identity: one request a minute, with no cap in flight; the address's
-	// ceiling: eleven at once
+	// an identity: one request a minute and the address's burst of one, two
+	// at once, with no cap in flight; the address's ceiling: eleven at once
 	limitInterface := newTestIdentityLimitInterface("eth1", 1, 1, 0, 1, 0, 10)
 	addr := netip.MustParseAddr("198.51.100.7")
 	identityA := newTestLimitIdentity(1)
@@ -995,8 +995,10 @@ func TestLimitIdentityStateIsBounded(t *testing.T) {
 	release, _, _ := limits.acquireRequest(limitInterface, addr, nil, identityA)
 	release()
 	clock.advance(time.Second)
-	release, _, _ = limits.acquireRequest(limitInterface, addr, nil, identityB)
-	release()
+	for range 2 {
+		release, _, _ = limits.acquireRequest(limitInterface, addr, nil, identityB)
+		release()
+	}
 	clock.advance(time.Second)
 	// A is the least recently used: C replaces it
 	release, outcome, _ := limits.acquireRequest(limitInterface, addr, nil, identityC)

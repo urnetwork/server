@@ -70,7 +70,8 @@ func SetClientPublicKey(
 
 // RemoveClientPublicKey deletes the entry, called from
 // `RemoveDisconnectedNetworkClients` so a reaped client_id doesn't leave its key
-// behind. Safe to call when no entry exists.
+// behind. The post-quantum key's hash goes with it. Safe to call when no entry
+// exists.
 func RemoveClientPublicKey(
 	ctx context.Context,
 	clientId server.Id,
@@ -78,5 +79,6 @@ func RemoveClientPublicKey(
 	retireStClientKeyHistory(ctx, clientId)
 	server.Redis(ctx, func(r server.RedisClient) {
 		server.Raise(r.Del(ctx, clientPublicKeyRedisKey(clientId)).Err())
+		server.Raise(r.Del(ctx, clientPostQuantumKeyRedisKey(clientId)).Err())
 	})
 }

@@ -7,10 +7,11 @@ package server
 //
 // Unused since 2026-11-21. The owner decided a proxied or bridged address
 // counts the same as an owned one, so judging a provider by its probed exit
-// and the SN25 exit rule that read this record were reverted. Migrations are
-// append-only and Main applied this one, so the table, its migration and the
-// monitor's contract stay; nothing reads or writes it. The rows written before
-// the revert stay too, kept on account deletion as every row is.
+// and the SN25 exit rule that read this record were reverted, and nothing read
+// or wrote it since. Migrations are append-only and Main applied this one, so
+// it stays; the table and the rows written before the revert are dropped by
+// the migration below (owner 2026-12-12, probed egresses: "the unused
+// provider_egress_exit_day table dropped").
 const providerEgressExitDaySchemaSql = `
 	CREATE TABLE IF NOT EXISTS provider_egress_exit_day (
 		day date NOT NULL,
@@ -28,4 +29,18 @@ const providerEgressExitDaySchemaSql = `
 // contract.
 func ProviderEgressExitDayMigrationVersion() int {
 	return sqlMigrationVersion(providerEgressExitDaySchemaSql)
+}
+
+// Drops the record. No release since 2026-11-21 reads or writes it, so the
+// running release is unaffected; the drop waits at most two seconds for the
+// table's lock, and a rerun after a lock timeout drops it then.
+const providerEgressExitDayDropSql = `
+	SET LOCAL lock_timeout = '2s';
+	DROP TABLE IF EXISTS provider_egress_exit_day;
+`
+
+// The position of the migration that drops the record, for the monitor's
+// contract.
+func ProviderEgressExitDayDropMigrationVersion() int {
+	return sqlMigrationVersion(providerEgressExitDayDropSql)
 }

@@ -20,11 +20,24 @@
 //
 // Each phase fills like a legacy request, within its pool: the requested
 // mode's natives, then the other mode's natives at the backfill offset,
-// then the Online union at twice the offset; an Online request draws the
-// pool's Online members uniformly, and force_minimum the pool's forced
-// records. A phase never redraws a provider an earlier phase or a name
+// then the Online union at twice the offset (a request that excludes the
+// Quality pool, network_client_location_quality_pool.go, borrows no Quality
+// native, so its speed request goes from Speed to the Online union); an
+// Online request draws the pool's Online members uniformly, and
+// force_minimum the pool's forced records. A force_minimum phase whose
+// forced records answered nothing
+// takes the online fallback: the pool's Online members drawn uniformly, as
+// an Online request draws them, at twice the offset (owner decision
+// 2026-12-06). A phase never redraws a provider an earlier phase or a name
 // answered. The location fallback climbs only while every pool the level
-// read was published without an admitted provider.
+// read was published without an admitted provider, so a level whose Online
+// members answer is not climbed past.
+//
+// Once every level and fill has drawn, a request that names its window and
+// still leaves the window's open slots uncovered for want of distinct payout
+// parties draws its shortfall: second exits of the parties it holds one of,
+// from the level's pools in their order (provider_payout_diversity.go,
+// drawShortfall). Legacy mode has none.
 //
 // This is the legacy body of FindProviders2 per pool. Legacy mode is left
 // exactly as it was, at the cost of the duplication; a fix to one is checked
@@ -492,12 +505,14 @@ func init() {
 	prometheus.MustRegister(findProviders2SelectRequests, findProviders2SelectAnswered, findProviders2SelectOverflow, findProviders2SelectIpv6Need, findProviders2PostQuantumRequests)
 }
 
-// Counts a request's post-quantum fields.
+// Counts a request's post-quantum fields, as the request set them: a lookup
+// the modern rule alone requires modern providers of counts in neither
+// (findProviders2WithModernRule).
 func recordFindProviders2PostQuantumRequest(findProviders2 *FindProviders2Args) {
 	if findProviders2.PostQuantumEncryption {
 		findProviders2PostQuantumRequests.WithLabelValues("post_quantum_encryption").Inc()
 	}
-	if findProviders2.RequireModernProvider {
+	if findProviders2RequestedModernProvider(findProviders2) {
 		findProviders2PostQuantumRequests.WithLabelValues("require_modern_provider").Inc()
 	}
 }
@@ -542,27 +557,36 @@ func readFindProviders2PostQuantumEncryption(session *session.ClientSession, pos
 	return capableClientIds, nil
 }
 
-// The named providers a require_modern_provider request may answer: once
-// the marker is set, members of {provider_modern} (§12.4); before it, those
-// modern by their evidence of the last seven days
-// (readProviderModernClientIds), network-only ones by the same evidence.
-//
-// Either way a named provider in the caller's own network is answered too,
-// modern or not (owner, 2026-11-24). The probe cannot reach a device that
-// provides only to its network, so the caller's own devices would never
-// count, and a client in post-quantum mode could not connect to them. The
-// caller's window client still requires a sealed end-to-end session with
-// the device (connect EncryptionModeRequired), so a device that cannot seal
-// costs a failed dial, never plaintext. Only the providers the modern check
-// refused read their network, and a request without a jwt has no network.
-func readFindProviders2NamedModern(session *session.ClientSession, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
-	var modernClientIds map[server.Id]bool
-	var err error
+// The ids among clientIds that are modern at now, as a lookup decides a
+// provider it does not draw from the score index: once the post-quantum
+// marker is set, members of {provider_modern}, the export's own decision
+// (§12.4), each within its proof's deadline; before it, those modern by their
+// evidence of the last seven days (readProviderModernClientIds), network-only
+// ones by the same evidence. A provider a request names is decided so
+// (readFindProviders2NamedModern), and so is each provider the carrier list
+// counts (readProviderCarrierRowsFromDb). An error is the caller's: no
+// provider is modern without the read.
+func readProviderLookupModernClientIds(ctx context.Context, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
 	if !postQuantumReady {
-		modernClientIds, err = readProviderModernClientIds(session.Ctx, clientIds, now)
-	} else {
-		modernClientIds, err = readProviderPostQuantumSet(session.Ctx, providerPostQuantumModernKey, clientIds, now)
+		return readProviderModernClientIds(ctx, clientIds, now)
 	}
+	return readProviderPostQuantumSet(ctx, providerPostQuantumModernKey, clientIds, now)
+}
+
+// The named providers a require_modern_provider request may answer: those
+// modern as a lookup decides a provider it does not draw from the index
+// (readProviderLookupModernClientIds).
+//
+// A named provider in the caller's own network is answered too, modern or
+// not (owner, 2026-11-24). The probe cannot reach a device that provides
+// only to its network, so the caller's own devices would never count, and a
+// client in post-quantum mode could not connect to them. The caller's window
+// client still requires a sealed end-to-end session with the device (connect
+// EncryptionModeRequired), so a device that cannot seal costs a failed dial,
+// never plaintext. Only the providers the modern check refused read their
+// network, and a request without a jwt has no network.
+func readFindProviders2NamedModern(session *session.ClientSession, postQuantumReady bool, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
+	modernClientIds, err := readProviderLookupModernClientIds(session.Ctx, postQuantumReady, clientIds, now)
 	if err != nil {
 		return nil, err
 	}
@@ -664,6 +688,34 @@ type findProviders2SelectAnswer struct {
 	modern   bool
 	overflow bool
 	need     bool
+	// drawn by the online fallback of a force_minimum pool whose forced
+	// records answered nothing
+	fallback bool
+}
+
+// A pool a level's draws drew from, kept for the window's shortfall
+// (provider_payout_diversity.go, drawShortfall): its candidates, its draw,
+// and how an exit of it is answered, in its band.
+type findProviders2ShortfallPool struct {
+	candidateClientScores map[server.Id]*ClientScore
+	draw                  func(map[server.Id]*ClientScore, int) []server.Id
+	answer                func(server.Id)
+}
+
+// The window's open slots on the protocol axis (D11.2): the target_count the
+// request sends less its held_count, which the window's shortfall fills
+// (provider_payout_diversity.go, drawShortfall). A request that sends no
+// target has none: the target it defaults to is no window's.
+func findProviders2WindowOpenCount(findProviders2 *FindProviders2Args) int {
+	selectArgs := findProviders2.Select
+	if selectArgs == nil || selectArgs.TargetCount == nil {
+		return 0
+	}
+	heldCount := 0
+	if selectArgs.HeldCount != nil {
+		heldCount = *selectArgs.HeldCount
+	}
+	return max(0, *selectArgs.TargetCount-heldCount)
 }
 
 // FindProviders2 for a request with select (§6.2).
@@ -697,6 +749,11 @@ func findProviders2WithSelect(
 	findProviders2SelectRequests.WithLabelValues(metricRankMode, selection.ip, selection.protocol).Inc()
 	callerCountryCode := ""
 	postQuantumReady, err := findProviders2PostQuantumReady(findProviders2, session)
+	if err != nil {
+		return nil, err
+	}
+	// FindProviders2 refused a carrier id it cannot read before this
+	carrierAsn, err := parseFindProviders2Carrier(findProviders2.Carrier)
 	if err != nil {
 		return nil, err
 	}
@@ -742,6 +799,17 @@ func findProviders2WithSelect(
 	// Named providers precede discovery results, pass the common gates and
 	// carry the labels of the named-provider sets (§6.4).
 	namedClientIds := map[server.Id]bool{}
+	// the caller the session names, which the request filter reads, as in
+	// legacy mode
+	var callerNetworkId server.Id
+	if session.ByJwt != nil {
+		callerNetworkId = session.ByJwt.NetworkId
+	}
+	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
+	// window, kept by every draw of the answer as in legacy mode
+	// (provider_payout_diversity.go); the rule alone also knows a caller the
+	// route verified, as in legacy mode
+	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, findProviders2PayoutCallerNetworkId(session), namedClientIds)
 	appendSpecProviders := func(hardExcludedClientIds map[server.Id]bool) error {
 		answeredClientIds := []server.Id{}
 		for _, clientId := range specClientIds {
@@ -772,12 +840,10 @@ func findProviders2WithSelect(
 		partition := findProviders2PartitionMode(requestSettings, findProviders2.RequireModernProvider)
 		modernFirst := partition != clientScorePartitionOff
 		modernPriorityIncomplete := false
-		var count int
-		if findProviders2.ForceCount {
-			count = findProviders2.Count
-		} else {
-			count = max(findProviders2.Count, 20)
-		}
+		// the block of legacy mode, except for a need fill, which asks for
+		// exactly what its window lacks: a block would take the parties its
+		// round's main fill draws from (findProviders2NeedFill)
+		count := findProviders2DiscoveryCount(findProviders2, requestSettings)
 		observation.requestedCount = count
 		loadCount := findProviders2LoadCount(count, len(excludeFinalDestinations()))
 		backfillTierOffset := requestSettings.BackfillTierOffset
@@ -807,29 +873,51 @@ func findProviders2WithSelect(
 		// the US, which fills what it leaves
 		// (network_client_location_best_available.go)
 		bestAvailable := newFindProviders2BestAvailable(findProviders2.Specs, ipInfo.CountryCode, countryLocations, bestAvailableUsCountries)
+		// the carrier filter's targets, as in legacy mode
+		carrierTargetLocationIds := maps.Clone(locationIds)
 		locationIds = bestAvailable.firstLocationIds(locationIds)
-
-		var callerNetworkId server.Id
-		if session.ByJwt != nil {
-			callerNetworkId = session.ByJwt.NetworkId
+		maps.Copy(carrierTargetLocationIds, locationIds)
+		carrierFilter, err := newFindProviders2CarrierFilter(session.Ctx, carrierAsn, carrierTargetLocationIds, locationGroupIds, specClientIds, requestTime)
+		if err != nil {
+			return nil, err
 		}
 
 		var fallback *findProviders2LocationFallback
 		match := LocationType("")
 		// the discovered providers of the request and how each was answered:
-		// a level the location fallback climbs from answered none, and a
-		// best-available US fill keeps those of the caller's country, so every
-		// count below is of the whole answer
+		// a level the location fallback climbs from for want of supply
+		// answered none, and a best-available US fill and a level the payout
+		// rule left short keep theirs, so every count below is of the whole
+		// answer
 		clientIdAnswers := map[server.Id]*findProviders2SelectAnswer{}
 		for {
+			payoutRule.enterLevel()
 			// what the level knows of each candidate, shared by its phases
 			drawPools := make(findProviders2DrawPools, 0, 3)
+			// the pools the level's phases drew from, in their order, for the
+			// window's shortfall
+			shortfallPools := []findProviders2ShortfallPool{}
 			hardExcludedClientIds := map[server.Id]bool{}
 			qualityExcludedClientIds := map[server.Id]bool{}
 			offlineClientIds := map[server.Id]bool{}
 			incapableClientIds := map[server.Id]bool{}
 			exclusionReadClientIds := map[server.Id]bool{}
 			qualityReadClientIds := map[server.Id]bool{}
+			// the candidates the request's exit class refused, among
+			// incapableClientIds: a union read counts no row of theirs toward
+			// its row allowance (clientScoreCursor.allowanceReadCount)
+			exitClassRefusedClientIds := map[server.Id]bool{}
+			// counts the rows of a cursor's last read, before filterPool, that
+			// the exit class refused
+			noteExitClassRefused := func(cursor *clientScoreCursor, scores map[server.Id]*ClientScore) {
+				refused := 0
+				for clientId := range scores {
+					if exitClassRefusedClientIds[clientId] {
+						refused += 1
+					}
+				}
+				cursor.noteExitClassRefused(refused)
+			}
 			filterTime := requestTime
 			evidence := findProviders2Evidence(requestSettings, findProviders2.ForceMinimum, filterTime)
 			validation := &providerQualityValidation{parent: session.Ctx}
@@ -922,10 +1010,15 @@ func findProviders2WithSelect(
 					})
 				}
 				// the residential lock, as in legacy mode (proxy_exit_class_model.go)
-				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				exitClassRefused := map[server.Id]bool{}
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, exitClassRefused, exclusionReadClientIds, requestTime)
 				if err != nil {
 					return err
 				}
+				maps.Copy(incapableClientIds, exitClassRefused)
+				maps.Copy(exitClassRefusedClientIds, exitClassRefused)
+				// the carrier filter, as in legacy mode (provider_carrier_model.go)
+				candidateClientIds = carrierFilter.drop(candidateClientIds, incapableClientIds, exclusionReadClientIds)
 				excluded, err := getProviderHardExclusions(session.Ctx, candidateClientIds)
 				if err != nil {
 					return err
@@ -1170,14 +1263,8 @@ func findProviders2WithSelect(
 					if native && cursor.nativeOnly {
 						additionalRows = loadCount
 					} else {
-						phaseReadCount := cursor.readCount
-						if modernFirst {
-							if modernPhase {
-								phaseReadCount = cursor.modernReadCount
-							} else {
-								phaseReadCount = cursor.readCount - cursor.modernReadCount
-							}
-						}
+						// of the rows the request's exit class admits
+						phaseReadCount := cursor.allowanceReadCount(modernFirst, modernPhase)
 						discardedRows := max(0, phaseReadCount-uniqueCount(modernPhase))
 						limit := findProviders2RefillLoadCount(quota, len(excludeFinalDestinations()), discardedRows)
 						additionalRows = limit - phaseReadCount
@@ -1211,6 +1298,7 @@ func findProviders2WithSelect(
 					if err := readExclusions(requestFilter, extraScores, mode, native, nil); err != nil {
 						return err
 					}
+					noteExitClassRefused(cursor, extraScores)
 					filterPool(requestFilter, extraScores, mode, knownHardExclusions)
 					if native && cursor.nativeOnly {
 						retainNativeClientScores(extraScores, mode)
@@ -1353,6 +1441,7 @@ func findProviders2WithSelect(
 				if err := readNamed(requestFilter, clientScores); err != nil {
 					return answered, err
 				}
+				noteExitClassRefused(primaryCursor, clientScores)
 				filterPool(requestFilter, clientScores, rankMode, hardExcludedClientIds)
 				if primaryCursor != nil && primaryCursor.nativeOnly {
 					retainNativeClientScores(clientScores, rankMode)
@@ -1370,82 +1459,187 @@ func findProviders2WithSelect(
 					}
 				}
 				phaseNativeClientScores = nativeClientScores
-				var clientIds []server.Id
 				drawPools.record(nativeClientScores, n, rankMode)
-				if rankMode == RankModeOnline {
-					clientIds = selectOnlineUniformly(nativeClientScores, n)
-				} else {
-					clientIds = selectProviders(nativeClientScores, rankMode, n)
+				// every draw for the answer keeps the payout rule
+				// (provider_payout_diversity.go)
+				selectNative := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+					if rankMode == RankModeOnline {
+						return selectOnlineUniformly(candidateClientScores, n)
+					}
+					return selectProviders(candidateClientScores, rankMode, n)
 				}
-				for _, clientId := range clientIds {
+				answerNative := func(clientId server.Id) {
 					clientScore := clientScores[clientId]
 					answer(clientScore, rankMode, clientScore.Tiers[rankMode], "native")
 				}
+				for _, clientId := range payoutRule.draw(providers, nativeClientScores, n, selectNative) {
+					answerNative(clientId)
+				}
+				shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: nativeClientScores, draw: selectNative, answer: answerNative})
 				if !need && !overflow {
 					mainClientScores = clientScores
 				}
 
 				otherRankMode, ok := backfillRankMode(rankMode)
-				if !ok || findProviders2.ForceMinimum || n <= answered {
+				if !ok || n <= answered {
 					return answered, nil
 				}
 				remainingCount := func() int {
 					return n - answered
 				}
-				observation.enter("load_backfill")
-				observation.load.privateSource = "alternate_legacy"
-				otherClientScores, otherCursor, err := loadFindProviders2PoolPreferred(requestSettings.NativeReaderEnabled, false, otherRankMode, read, readFacets)
-				if err != nil {
-					if session.Ctx.Err() != nil {
+
+				// The online fallback (owner decision 2026-12-06): a force_minimum
+				// pool whose forced records answered nothing, the one answer that
+				// read no online member, is answered as an Online request draws:
+				// the pool's online members of the non-forced union pages, the
+				// Online bucket's source first, every member equally likely, in
+				// the Online band at twice the offset. Both modes' pages are read,
+				// as the Online union reads them, since each is a sample of the
+				// target. The pool's classes, every hard exclusion, liveness,
+				// capability refusal and request filter hold as in the Online
+				// union, and a tcp request is never widened to dualproto classes.
+				// A request without force_minimum whose natives and borrowed
+				// natives answered nothing already reads these members, in the
+				// Online union below, and is unchanged.
+				onlineFallback := func() error {
+					answeredClientScores := map[server.Id]*ClientScore{}
+					for _, provider := range providers {
+						answeredClientScores[provider.ClientId] = &ClientScore{ClientId: provider.ClientId}
+					}
+					onlineClientScores := map[server.Id]*ClientScore{}
+					sourceRankModes := []RankMode{onlineClientScoreSourceRankMode}
+					if sourceOtherRankMode, ok := backfillRankMode(onlineClientScoreSourceRankMode); ok {
+						sourceRankModes = append(sourceRankModes, sourceOtherRankMode)
+					}
+					for _, sourceRankMode := range sourceRankModes {
+						observation.enter("load_backfill")
+						observation.load.privateSource = "online_legacy"
+						pool, cursor, err := loadFindProviders2PoolUnion(false, sourceRankMode, read, newFindProviders2PoolFacets(classes, false))
+						if err != nil {
+							if session.Ctx.Err() != nil {
+								return err
+							}
+							observation.backfillUnavailable = true
+							if cursor != nil {
+								cursor.sourceIncomplete = true
+							}
+						}
+						if pool == nil {
+							pool = map[server.Id]*ClientScore{}
+						}
+						observation.loaded += len(pool)
+						if err := readExclusions(requestFilter, pool, RankModeOnline, false, nil); err != nil {
+							return err
+						}
+						noteExitClassRefused(cursor, pool)
+						filterPool(requestFilter, pool, RankModeOnline, hardExcludedClientIds)
+						priorScores := maps.Clone(answeredClientScores)
+						maps.Copy(priorScores, onlineClientScores)
+						if err := refillPool(requestFilter, n-answered+len(priorScores), pool, priorScores, RankModeOnline, cursor, hardExcludedClientIds, true, false); err != nil {
+							return err
+						}
+						for clientId, clientScore := range pool {
+							if clientScore.Online && answeredClientScores[clientId] == nil && onlineClientScores[clientId] == nil && !offlineClientIds[clientId] {
+								onlineClientScores[clientId] = clientScore
+							}
+						}
+					}
+					observation.enter("select")
+					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
+					answerFallback := func(clientId server.Id) {
+						clientScore := onlineClientScores[clientId]
+						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
+						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+						clientIdAnswers[clientScore.ClientId].fallback = true
+					}
+					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
+						answerFallback(clientId)
+					}
+					shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: onlineClientScores, draw: selectOnlineUniformly, answer: answerFallback})
+					return nil
+				}
+				if findProviders2.ForceMinimum {
+					// force_minimum borrows from no other bucket, and falls back
+					// to online only when its forced pool answered nothing. A
+					// best-available request's caller's country leaves that to
+					// the US fill, as it leaves the Online union.
+					if answered == 0 && !bestAvailable.homeLevel() {
+						if err := onlineFallback(); err != nil {
+							return answered, err
+						}
+					}
+					return answered, nil
+				}
+
+				// the other bucket's natives, unless they are the Quality pool the
+				// request excludes (findProviders2BorrowsNatives): a speed request
+				// without it goes from its own natives to the Online union
+				otherClientScores := map[server.Id]*ClientScore{}
+				var otherCursor *clientScoreCursor
+				pastCutoffClientScores := map[server.Id]*ClientScore{}
+				if findProviders2BorrowsNatives(findProviders2, otherRankMode) {
+					observation.enter("load_backfill")
+					observation.load.privateSource = "alternate_legacy"
+					var err error
+					otherClientScores, otherCursor, err = loadFindProviders2PoolPreferred(requestSettings.NativeReaderEnabled, false, otherRankMode, read, readFacets)
+					if err != nil {
+						if session.Ctx.Err() != nil {
+							return answered, err
+						}
+						observation.backfillUnavailable = true
+						if otherCursor != nil {
+							otherCursor.sourceIncomplete = true
+						}
+					}
+					if otherClientScores == nil {
+						otherClientScores = map[server.Id]*ClientScore{}
+					}
+					observation.loaded += len(otherClientScores)
+					if err := readExclusions(requestFilter, otherClientScores, otherRankMode, true, nil); err != nil {
 						return answered, err
 					}
-					observation.backfillUnavailable = true
-					if otherCursor != nil {
-						otherCursor.sourceIncomplete = true
+					noteExitClassRefused(otherCursor, otherClientScores)
+					filterPool(requestFilter, otherClientScores, otherRankMode, hardExcludedClientIds)
+					if otherCursor != nil && otherCursor.nativeOnly {
+						retainNativeClientScores(otherClientScores, otherRankMode)
 					}
-				}
-				if otherClientScores == nil {
-					otherClientScores = map[server.Id]*ClientScore{}
-				}
-				observation.loaded += len(otherClientScores)
-				if err := readExclusions(requestFilter, otherClientScores, otherRankMode, true, nil); err != nil {
-					return answered, err
-				}
-				filterPool(requestFilter, otherClientScores, otherRankMode, hardExcludedClientIds)
-				if otherCursor != nil && otherCursor.nativeOnly {
-					retainNativeClientScores(otherClientScores, otherRankMode)
-				}
-				if err := refillPool(requestFilter, n, otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
-					return answered, err
-				}
-				observation.backfillClientScores = otherClientScores
-				observation.enter("select")
+					if err := refillPool(requestFilter, n, otherClientScores, nativeClientScores, otherRankMode, otherCursor, hardExcludedClientIds, true, true); err != nil {
+						return answered, err
+					}
+					observation.backfillClientScores = otherClientScores
+					observation.enter("select")
 
-				// the other bucket's natives, Quality borrowing only Speed
-				// natives within its cutoffs
-				borrowableClientScores := map[server.Id]*ClientScore{}
-				pastCutoffClientScores := map[server.Id]*ClientScore{}
-				for clientId, clientScore := range otherClientScores {
-					if !clientScore.PassesMinimums[otherRankMode] ||
-						(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
-						continue
+					// Quality borrows only the Speed natives within its cutoffs
+					borrowableClientScores := map[server.Id]*ClientScore{}
+					for clientId, clientScore := range otherClientScores {
+						if !clientScore.PassesMinimums[otherRankMode] ||
+							(otherRankMode == RankModeQuality && !qualityReadClientIds[clientId]) {
+							continue
+						}
+						if _, native := nativeClientScores[clientId]; native {
+							continue
+						}
+						if clientIdAnswers[clientId] != nil {
+							continue
+						}
+						if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
+							pastCutoffClientScores[clientId] = clientScore
+							continue
+						}
+						borrowableClientScores[clientId] = clientScore
 					}
-					if _, native := nativeClientScores[clientId]; native {
-						continue
+					drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
+					selectOther := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+						return selectProviders(candidateClientScores, otherRankMode, n)
 					}
-					if clientIdAnswers[clientId] != nil {
-						continue
+					answerBorrowed := func(clientId server.Id) {
+						clientScore := otherClientScores[clientId]
+						answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
 					}
-					if rankMode == RankModeQuality && ClientScoreCutoffTier <= clientScore.Tiers[RankModeQuality] {
-						pastCutoffClientScores[clientId] = clientScore
-						continue
+					for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), selectOther) {
+						answerBorrowed(clientId)
 					}
-					borrowableClientScores[clientId] = clientScore
-				}
-				drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
-				for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
-					clientScore := otherClientScores[clientId]
-					answer(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, "borrowed")
+					shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: borrowableClientScores, draw: selectOther, answer: answerBorrowed})
 				}
 				// a best-available request's caller's country lends no Online
 				// provider: the US fill draws the rest first
@@ -1489,6 +1683,7 @@ func findProviders2WithSelect(
 						if err := readExclusions(requestFilter, pool, source.mode, false, nil); err != nil {
 							return answered, err
 						}
+						noteExitClassRefused(cursor, pool)
 						filterPool(requestFilter, pool, source.mode, hardExcludedClientIds)
 					}
 					priorScores := maps.Clone(answeredClientScores)
@@ -1508,11 +1703,15 @@ func findProviders2WithSelect(
 					}
 				}
 				drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-				for _, clientId := range selectOnline(onlineClientScores, remainingCount()) {
+				answerOnline := func(clientId server.Id) {
 					clientScore := onlineClientScores[clientId]
 					findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 					answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
 				}
+				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
+					answerOnline(clientId)
+				}
+				shortfallPools = append(shortfallPools, findProviders2ShortfallPool{candidateClientScores: onlineClientScores, draw: selectOnline, answer: answerOnline})
 				return answered, nil
 			}
 
@@ -1595,6 +1794,25 @@ func findProviders2WithSelect(
 			}
 			discovered := discoveredCount(allDiscovered)
 
+			// Climbs a level for the exits the payout rule kept out of a level
+			// it left short, as in legacy mode (provider_payout_diversity.go).
+			// The answers persist, and the next level draws only that many
+			// more; a level short for want of supply alone stays as it was.
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if shortfall := payoutRule.levelShortfall(count - discovered); 0 < shortfall {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						count = discovered + shortfall
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						specClientIds = nil
+						continue
+					}
+				}
+			}
+
 			// Best available's US fill: the caller's own country answered
 			// fewer discovered providers than count, so the US draws the rest
 			// as one more level. The answers persist, so its draws count every
@@ -1616,6 +1834,31 @@ func findProviders2WithSelect(
 					continue
 				}
 			}
+
+			// The window's shortfall (provider_payout_diversity.go,
+			// drawShortfall): with every level and fill drawn, distinct parties
+			// ran out before the window's open slots were covered. A party the
+			// window and the answer hold one exit of may give one more for each
+			// slot left, from the level's pools in the order they drew, past
+			// any candidate the level has since refused.
+			if short := min(findProviders2WindowOpenCount(findProviders2), count) - len(providers); 0 < short && payoutRule.shortfallAllowed() {
+				for _, pool := range shortfallPools {
+					if short <= 0 {
+						break
+					}
+					candidateClientScores := map[server.Id]*ClientScore{}
+					for clientId, clientScore := range pool.candidateClientScores {
+						if !hardExcludedClientIds[clientId] && !incapableClientIds[clientId] && !offlineClientIds[clientId] {
+							candidateClientScores[clientId] = clientScore
+						}
+					}
+					for _, clientId := range payoutRule.drawShortfall(providers, candidateClientScores, short, pool.draw) {
+						pool.answer(clientId)
+						short -= 1
+					}
+				}
+				discovered = discoveredCount(allDiscovered)
+			}
 			if fallback != nil {
 				fallback.record(observation.targetKind, match, 0 < discovered)
 			}
@@ -1633,6 +1876,9 @@ func findProviders2WithSelect(
 				chosenClientIds = append(chosenClientIds, provider.ClientId)
 				if answer.band != "native" {
 					borrowedCount++
+				}
+				if answer.fallback {
+					observation.onlineFallback = true
 				}
 				if answer.overflow {
 					overflowCount++
@@ -1670,7 +1916,6 @@ func findProviders2WithSelect(
 					findProviders2,
 					rankMode,
 					count,
-					ipInfo.CountryCode,
 					float64(loadDuration.Nanoseconds())/1e6,
 					mainClientScores,
 					chosenClientIds,
@@ -1718,6 +1963,10 @@ func findProviders2WithSelect(
 		}
 	}
 
+	// the payout rule over the finished answer, for any provider no draw
+	// answered, as in legacy mode (provider_payout_diversity.go)
+	providers = payoutRule.limit(providers)
+
 	if 0 < len(providers) {
 		observation.enter("record_matches")
 		providerClientIds := make([]server.Id, 0, len(providers))
@@ -1738,6 +1987,8 @@ func findProviders2WithSelect(
 	result := &FindProviders2Result{
 		Providers: providers,
 		Select:    selection.echo(),
+		// applied to every discovered provider, as in legacy mode
+		Carrier: findProviders2.Carrier,
 	}
 	recordFindProviders2Outcome(findProviders2, callerCountryCode, len(result.Providers))
 	observation.complete(len(result.Providers))

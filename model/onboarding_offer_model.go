@@ -29,6 +29,10 @@ const (
 	OnboardingOfferSurfaceFinalScreen = "final_screen"
 	OnboardingOfferSurfaceEmailLink   = "email_link"
 	OnboardingOfferSurfaceAccount     = "account"
+	// the moment a free account runs out of today's free data: the apps offer
+	// Pro there, the welcome offer first (owner 2026-12-15, the out-of-data
+	// upsell's D2)
+	OnboardingOfferSurfaceOutOfData = "out_of_data"
 )
 
 // Offer states, as reported by OnboardingOfferState.

@@ -523,6 +523,80 @@ func DefaultGates(healthUrl string, latency *Latencies, promUrl string) []Gate {
 	}
 }
 
+// The load MinIO's host may carry while a removal runs, read from Mimir.
+// Baselines over 24 h on 2026-12-08, with the move running at 200 objects a
+// second: no 5xx; at most 0.3% of GET, HEAD and PUT slower than 100 ms (p99 of
+// 2-minute windows); CPU busy 0.16 (at most 0.20); iowait under 0.01.
+type MinioLoadGateSettings struct {
+	// the MinIO host's label in Mimir
+	Host string
+	// the window every rate is read over
+	Window time.Duration
+	// MinIO's 5xx answers a second
+	Max5xxPerSecond float64
+	// the share of GET, HEAD and PUT requests slower than SlowBucket (the le
+	// label of MinIO's TTFB histogram bucket, in seconds)
+	MaxSlowShare float64
+	SlowBucket   string
+	// the host's CPU busy share and iowait share
+	MaxHostBusy   float64
+	MaxHostIowait float64
+}
+
+func DefaultMinioLoadGateSettings() MinioLoadGateSettings {
+	return MinioLoadGateSettings{
+		Host:            "by-us-fmt-5-edge-5",
+		Window:          2 * time.Minute,
+		Max5xxPerSecond: 0.5,
+		MaxSlowShare:    0.01,
+		SlowBucket:      "0.100",
+		MaxHostBusy:     0.35,
+		MaxHostIowait:   0.05,
+	}
+}
+
+// Gates that close while MinIO answers errors or slowly, or its host is busy:
+// pauses that follow MinIO's own state, whatever the removal's share of it.
+func MinioLoadGates(promUrl string, settings MinioLoadGateSettings) []Gate {
+	window := fmt.Sprintf("[%ds]", int(settings.Window.Seconds()))
+	host := fmt.Sprintf("host=%q", settings.Host)
+	requests := `job="minio",name=~"GetObject|HeadObject|PutObject"`
+	ttfb := func(le string) string {
+		return fmt.Sprintf(`sum(rate(minio_api_requests_ttfb_seconds_distribution{%s,le=%q}%s))`, requests, le, window)
+	}
+	share := func(value float64) string { return fmt.Sprintf("%.4f", value) }
+	return []Gate{
+		&PromGate{
+			Label:  "minio 5xx",
+			Url:    promUrl,
+			Query:  fmt.Sprintf(`sum(rate(minio_api_requests_5xx_errors_total{job="minio"}%s))`, window),
+			Max:    settings.Max5xxPerSecond,
+			Format: func(value float64) string { return fmt.Sprintf("%.2f/s", value) },
+		},
+		&PromGate{
+			Label:  "minio slow requests",
+			Url:    promUrl,
+			Query:  fmt.Sprintf(`(%s - %s) / clamp_min(%s, 1)`, ttfb("+Inf"), ttfb(settings.SlowBucket), ttfb("+Inf")),
+			Max:    settings.MaxSlowShare,
+			Format: share,
+		},
+		&PromGate{
+			Label:  settings.Host + " busy",
+			Url:    promUrl,
+			Query:  fmt.Sprintf(`sum(rate(node_cpu_seconds_total{%s,mode=~"user|system|softirq|irq|nice|steal"}%s)) / count(node_cpu_seconds_total{%s,mode="idle"})`, host, window, host),
+			Max:    settings.MaxHostBusy,
+			Format: share,
+		},
+		&PromGate{
+			Label:  settings.Host + " iowait",
+			Url:    promUrl,
+			Query:  fmt.Sprintf(`sum(rate(node_cpu_seconds_total{%s,mode="iowait"}%s)) / count(node_cpu_seconds_total{%s,mode="idle"})`, host, window, host),
+			Max:    settings.MaxHostIowait,
+			Format: share,
+		},
+	}
+}
+
 // The validator's progress as its health exporter on snow publishes it to
 // Mimir from progress.json every minute (xops files/sn-validator-health/
 // health.py): the newest intent's native epoch and status (1 pending, 2

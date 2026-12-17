@@ -127,13 +127,6 @@ func TestCreateTransferEscrowReservedGrantsDoNotAffectPriorityOrMirrors(t *testi
 				if err != nil {
 					t.Fatalf("%s: %v", test.name, err)
 				}
-				wantPriority := Priority(UnpaidPriority)
-				if test.paid {
-					wantPriority = PaidPriority
-				}
-				if escrow.Priority != wantPriority {
-					t.Errorf("%s: priority = %d, want %d", test.name, escrow.Priority, wantPriority)
-				}
 				wantBalanceIdByteCounts := map[server.Id]ByteCount{
 					balances[2].BalanceId: 1024, balances[3].BalanceId: 512,
 				}
@@ -155,11 +148,12 @@ func TestCreateTransferEscrowReservedGrantsDoNotAffectPriorityOrMirrors(t *testi
 						for result.Next() {
 							var balanceId server.Id
 							var byteCount ByteCount
-							var priority Priority
+							var priority int
 							server.Raise(result.Scan(&balanceId, &byteCount, &priority))
 							gotBalanceIdByteCounts[balanceId] = byteCount
-							if priority != wantPriority {
-								t.Errorf("%s: stored priority = %d, want %d", test.name, priority, wantPriority)
+							// no contract records the payer's paid status
+							if priority != retiredContractPriority {
+								t.Errorf("%s: stored priority = %d, want none", test.name, priority)
 							}
 						}
 					})
@@ -211,7 +205,7 @@ func TestCreateTransferEscrowReservedGrantsDoNotAffectPriorityOrMirrors(t *testi
 }
 
 // Zero-byte contracts remain valid without grants, or keep the earliest
-// grant's zero-byte anchor and priority even when its mirror is fully reserved.
+// grant's zero-byte anchor even when its mirror is fully reserved.
 func TestCreateTransferEscrowZeroByteCompatibility(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -255,13 +249,9 @@ func TestCreateTransferEscrowZeroByteCompatibility(t *testing.T) {
 					t.Fatalf("%s companion=%t: %v", test.name, companion, err)
 				}
 				wantBalanceCount := min(test.balances, 1)
-				wantPriority := Priority(UnpaidPriority)
-				if test.paid {
-					wantPriority = PaidPriority
-				}
-				if len(escrow.Balances) != wantBalanceCount || escrow.Priority != wantPriority || escrow.TransferByteCount != 0 {
-					t.Fatalf("%s companion=%t: balances=%d priority=%d bytes=%d", test.name, companion,
-						len(escrow.Balances), escrow.Priority, escrow.TransferByteCount)
+				if len(escrow.Balances) != wantBalanceCount || escrow.TransferByteCount != 0 {
+					t.Fatalf("%s companion=%t: balances=%d bytes=%d", test.name, companion,
+						len(escrow.Balances), escrow.TransferByteCount)
 				}
 				if 0 < wantBalanceCount && (escrow.Balances[0].BalanceId != firstBalanceId || escrow.Balances[0].BalanceByteCount != 0) {
 					t.Fatalf("%s companion=%t: zero-byte anchor did not retain the earliest grant", test.name, companion)
