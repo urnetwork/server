@@ -473,7 +473,7 @@
           "legendFormat": "{{mirror}} {{route}}"
         }
       ],
-      "description": "1 when the route's last check fetched a bundle that verified under the root keys and was fresh. A route is a mirror's url resolved as usual (dns) or one configured dial address (ipv4, ipv6), dialed directly with the url's host as the TLS server name: the DNS-independent route a client takes. Mirrors are labeled by their configured name, never an address."
+      "description": "1 when the route's last check fetched a bundle that verified under the root keys and was fresh. A route is a mirror's url resolved as usual (dns) or one configured dial address (ipv4, ipv6), dialed directly with the url's host as the TLS server name: the DNS-independent route a client takes. Mirrors are labeled by their configured name, never an address. No line at all means the publisher checked no route: the seed configuration lists no mirror, or its mirror list did not parse (the taskworker logs \"the seed mirrors are not checked\"); a route's series exist only once it was checked."
     },
     {
       "id": 11,
