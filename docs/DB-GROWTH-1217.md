@@ -339,6 +339,14 @@ All four scale with contracts, with their row counts per contract fixed (§3).
   day-size growth) drops 11% or 22%.
 - **Risk.** It shrinks the slack of the SN25 amended epochs, which fail on an archived contract with
   bytes. **Owner decision.**
+- **Decided** (owner, 12-17 ~07:35Z): "16 days, after epoch 10".
+  - The horizon alone had kept those epochs' contracts; nothing in the reaper read the SN floor.
+  - The reaper now holds its horizon to the SN floor (§6), up to 18 days
+    (`model.ContractHorizonSnHold`), before every batch, and the contract days' retirement follows.
+    So `horizonDays 16` can be set at any time: it applies by itself once epochs 9 and 10 are
+    recorded (root 10, about 12-20), and again after any missed epoch's covering root.
+  - The first return is days 12-03 and 12-04, about 450 GiB. It grows to about 660 GiB as the larger
+    December days reach the horizon.
 
 ### L7: sweep payment indexes
 
