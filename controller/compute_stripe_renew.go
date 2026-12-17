@@ -31,13 +31,14 @@ package controller
 //	                                       proration, so the tier replaces Pro and no one pays for Pro twice (§48.6)
 //	invoice.paid of a tier                 the tier's month's grant as a kind-2 lot, its market_ref the invoice's
 //	                                       PaymentIntent (ComputeMonthlyGrant), an upgrade's prorated invoice the new
-//	                                       tier's grant less the old tier's unused part (ComputeTierPlanChange); then
-//	                                       the period's Pro through Pro's cycle chain (ComputeTierGrantPro); a closed
-//	                                       account's refunded and its tier cancelled
-//	invoice.payment_failed of a plan       the billing contacts told (ComputeMonthlyPaymentFailed); Stripe's billing
-//	                                       retry follows
+//	                                       tier's grant less the old tier's unused part (ComputeTierPlanChange), and
+//	                                       the invoice's period recorded in compute_tier; then the period's Pro through
+//	                                       Pro's cycle chain (ComputeTierGrantPro); a closed account's refunded and its
+//	                                       tier cancelled
+//	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
+//	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
-//	customer.subscription.deleted          monthly off (ComputeMonthlyEnded)
+//	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
 //
 // A plan's invoice names compute by its subscription's metadata, which Stripe snapshots onto it
 // (parent.subscription_details), never by amount; Pro's subscriptions carry none of compute's, so neither reaches the
@@ -184,9 +185,14 @@ func computeStripeTierMetadata(request *sidecarcontroller.ComputeStripeTierReque
 	}
 }
 
+// The product of tier as the ledger's settings sell it (their TierPlans, QD-702), false for a tier they do not.
+func (self *ComputeServerStripe) tierProduct(tier sidecar.ComputeTier) (*sidecar.ComputeStoreProduct, bool) {
+	return sidecar.ComputeStoreProductOfTier(sidecarcontroller.ComputeTierProductSettings(self.deps.Ledger), tier)
+}
+
 // See sidecarcontroller.ComputeStripeRenew (and the file header).
 func (self *ComputeServerStripe) TierCheckout(ctx context.Context, request *sidecarcontroller.ComputeStripeTierRequest) (*sidecarcontroller.ComputeStripeTierAnswer, error) {
-	product, ok := sidecar.ComputeStoreProductOfTier(nil, request.Tier)
+	product, ok := self.tierProduct(request.Tier)
 	if !ok || product.ProductId != request.ProductId || product.PriceNanoUsd != request.PriceNanoUsd || request.PriceNanoUsd%computeStripeNanoUsdPerCent != 0 {
 		return nil, fmt.Errorf("%w: a tier is sold at its one price, to the cent", sidecarcontroller.ErrComputeCheckoutArgs)
 	}
@@ -266,7 +272,7 @@ func (self *ComputeServerStripe) tierChange(ctx context.Context, client *stripe.
 	if !ok {
 		return nil, fmt.Errorf("compute stripe: %s names no tier", request.ReplacesSubscriptionId)
 	}
-	fromProduct, ok := sidecar.ComputeStoreProductOfTier(nil, from)
+	fromProduct, ok := self.tierProduct(from)
 	if !ok || from == product.Tier {
 		return nil, fmt.Errorf("compute stripe: %s holds %s already, or a tier no longer sold", request.ReplacesSubscriptionId, from.Name())
 	}
@@ -429,7 +435,7 @@ func computeStripeRenewalOf(ledger *sidecarmodel.ComputeLedgerSettings, metadata
 		if !ok {
 			return nil, fmt.Errorf("compute stripe: a tier's word")
 		}
-		if _, ok := sidecar.ComputeStoreProductOfTier(nil, tier); !ok {
+		if _, ok := sidecar.ComputeStoreProductOfTier(sidecarcontroller.ComputeTierProductSettings(ledger), tier); !ok {
 			return nil, fmt.Errorf("compute stripe: a tier no longer sold")
 		}
 		parsed.tier = tier
@@ -502,7 +508,7 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		case "invoice.paid":
 			return true, self.monthlyPaid(ctx, invoice, subscriptionId)
 		case "invoice.payment_failed":
-			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, subscriptionId, invoice.Id)
+			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
 		}
 		return true, nil
 	case "customer.subscription.deleted":
@@ -517,7 +523,7 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 		if !self.deps.Active() {
 			return true, errComputeStripeInactive
 		}
-		return true, sidecarcontroller.ComputeMonthlyEnded(self.deps.Env(), ctx, subscription.Id)
+		return true, sidecarcontroller.ComputeMonthlyEnded(self.deps.Env(), ctx, self.deps.Ledger, subscription.Id)
 	}
 	return false, nil
 }
@@ -688,7 +694,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		glog.Errorf("[compute]stripe invoice %s names no tier of ours\n", invoice.Id)
 		return nil
 	}
-	product, _ := sidecar.ComputeStoreProductOfTier(nil, renewal.tier)
+	product, _ := self.tierProduct(renewal.tier)
 	upgrade := invoice.BillingReason == computeStripeBillingReasonUpdate
 	if !upgrade && invoice.Subtotal < product.PriceNanoUsd/computeStripeNanoUsdPerCent {
 		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseMismatch)
@@ -733,6 +739,7 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 	}
 	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
 		NetworkId: renewal.networkId, PaymentIntentId: intentId, Tier: renewal.tier, AmountNanoUsd: amount, PayerHash: payerHash,
+		SubscriptionId: subscriptionId, PeriodStart: periodStart, PeriodEnd: periodEnd,
 		GrantSettings: self.deps.TierGrant, EnclavePrice: self.deps.TierEnclavePrice,
 	})
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
@@ -761,16 +768,16 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 // What an upgrade's prorated invoice credits: the new tier's grant less the old tier's for the part of the month,
 // ending periodEnd, from the change on (ComputeTierPlanChange).
 func (self *ComputeServerStripe) tierUpgradeGrant(env operator.Env, ctx context.Context, renewal *computeStripeRenewal, periodEnd time.Time) (int64, error) {
-	product, _ := sidecar.ComputeStoreProductOfTier(nil, renewal.tier)
-	fromProduct, ok := sidecar.ComputeStoreProductOfTier(nil, renewal.from)
+	product, _ := self.tierProduct(renewal.tier)
+	fromProduct, ok := self.tierProduct(renewal.from)
 	if !ok {
 		return 0, nil
 	}
-	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, self.deps.TierGrant, self.deps.TierEnclavePrice, product)
+	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, self.deps.Ledger, self.deps.TierGrant, self.deps.TierEnclavePrice, product)
 	if err != nil {
 		return 0, err
 	}
-	fromGrant, err := sidecarcontroller.ComputeTierGrant(env, ctx, self.deps.TierGrant, self.deps.TierEnclavePrice, fromProduct)
+	fromGrant, err := sidecarcontroller.ComputeTierGrant(env, ctx, self.deps.Ledger, self.deps.TierGrant, self.deps.TierEnclavePrice, fromProduct)
 	if err != nil {
 		return 0, err
 	}
