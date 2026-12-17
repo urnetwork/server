@@ -1158,6 +1158,12 @@ func X402Purchase(
 	purchase *X402PurchaseArgs,
 	resource string,
 ) (*X402PurchaseResult, error) {
+	return x402Purchase(ctx, networkId, payment, purchase, resource, nil)
+}
+
+// The device's purchase observes the last point before funds might move.
+// A failed verify can release its budget. A lost settlement answer cannot.
+func x402Purchase(ctx context.Context, networkId server.Id, payment string, purchase *X402PurchaseArgs, resource string, beforeSettlement func()) (*X402PurchaseResult, error) {
 	c := X402()
 	if !c.Enabled {
 		return nil, fmt.Errorf("x402 is not enabled")
@@ -1213,6 +1219,9 @@ func X402Purchase(
 		}
 	}
 
+	if beforeSettlement != nil {
+		beforeSettlement()
+	}
 	settleResponse, err := x402Settle(ctx, prepared)
 	if err != nil {
 		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
@@ -1938,6 +1947,16 @@ const x402PurchaseResource = "/x402/purchase"
 // No payment                         -> 402 + terms for the requested sku
 // PAYMENT-SIGNATURE or X-PAYMENT     -> verify, settle, grant, 200 + receipt header
 func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
+	x402PurchaseHandler(w, r, false)
+}
+
+// A separate computation-only entry under the device credential (QD-1940).
+func X402ComputeCreditsHandler(w http.ResponseWriter, r *http.Request) {
+	x402PurchaseHandler(w, r, true)
+}
+
+// Both entries quote and settle the same /x402/purchase resource.
+func x402PurchaseHandler(w http.ResponseWriter, r *http.Request, device bool) {
 	if !X402Enabled() {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
@@ -1960,7 +1979,12 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not read body.", http.StatusBadRequest)
 		return
 	}
-	if 0 < len(body) {
+	if device {
+		if !x402ComputeDeviceBody(body, purchase) {
+			http.Error(w, "Compute credits require only sku_id and quantity.", http.StatusBadRequest)
+			return
+		}
+	} else if 0 < len(body) {
 		if err := json.Unmarshal(body, purchase); err != nil {
 			http.Error(w, "Could not parse body.", http.StatusBadRequest)
 			return
@@ -1969,6 +1993,17 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	if purchase.SkuId == "" {
 		http.Error(w, "sku_id is required.", http.StatusBadRequest)
 		return
+	}
+
+	if device {
+		if clientSession.ByJwt.ClientId == nil || !clientSession.ByJwt.StrictExp {
+			http.Error(w, "A device credential is required.", http.StatusForbidden)
+			return
+		}
+		if !x402ComputeDeviceArgs(purchase, r.Header) {
+			http.Error(w, "Only compute credits are sold here.", http.StatusBadRequest)
+			return
+		}
 	}
 
 	payment, err := x402PresentedPayment(r.Header)
@@ -2001,18 +2036,18 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 
 	// nothing is verified or settled for a guest network
 	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
+	guestRefusal := X402RefuseGuest(clientSession)
+	if guestRefusal != nil && !device {
+		writeX402PurchaseError(w, guestRefusal)
 		return
 	}
 
-	result, err := X402Purchase(
-		clientSession.Ctx,
-		clientSession.ByJwt.NetworkId,
-		payment,
-		purchase,
-		x402PurchaseResource,
-	)
+	var result *X402PurchaseResult
+	if device {
+		result, err = x402ComputeDevicePurchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, *clientSession.ByJwt.ClientId, payment, purchase, guestRefusal)
+	} else {
+		result, err = X402Purchase(clientSession.Ctx, clientSession.ByJwt.NetworkId, payment, purchase, x402PurchaseResource)
+	}
 	if err != nil {
 		glog.Errorf("[x402]purchase failed: %s\n", err)
 		writeX402PurchaseError(w, err)

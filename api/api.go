@@ -409,6 +409,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// vault/<env>/x402.yml.
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
+		router.NewRoute("POST", "/compute/credits/x402", handlers.X402ComputeCredits),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),
 		router.NewRoute("GET", "/device/share-code/([^/]+)/qr.png", handlers.DeviceShareCodeQR),

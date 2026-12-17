@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
@@ -110,5 +111,97 @@ func TestX402ComputeCreditsCreditOnceOnTheLedger(t *testing.T) {
 			t.Fatalf("past the daily load: %v", err)
 		}
 		connect.AssertEqual(t, len(setup.facilitator.receivedOn("/verify")), verified)
+	})
+}
+
+// A device can present only its own, unspent count. A concurrent repeat
+// reaches no facilitator, and a payment refused at verify releases its count.
+func TestX402ComputeDeviceRequiresOneMatchingBudgetCount(t *testing.T) {
+	setup := newX402V2TestSetup(t)
+	testX402ComputeListed(t, setup, true)
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		store := newTestComputeStoreEnv(tb)
+		previous := x402ComputeDeps
+		x402ComputeDeps = store.deps
+		tb.Cleanup(func() { x402ComputeDeps = previous })
+		testComputeSpendableOnce.Do(func() {
+			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+		})
+		ctx := store.ctx
+		networkId, _, _ := cryptoDbTestNetwork(tb, ctx, "x402device")
+		testComputeSpendableSale.open(networkId)
+		payment := testX402ComputePayment(tb, 5)
+		ledger := sidecarmodel.DefaultComputeLedgerSettings()
+		clientId, sidecarId, agentId := server.NewId(), server.NewId(), server.NewId()
+		budgets := func(ctx context.Context, subjects *sidecarcontroller.ComputeBudgetSubjects) ([]*sidecarmodel.ComputeBudgetLine, error) {
+			return sidecarmodel.ComputeDefaultBudgetLines(ledger, &sidecarmodel.ComputeBudgetCaller{SidecarId: subjects.SidecarId, AgentId: subjects.AgentId})
+		}
+		lines, err := budgets(ctx, &sidecarcontroller.ComputeBudgetSubjects{SidecarId: sidecarId, AgentId: &agentId})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		take := func(signature string) server.Id {
+			tb.Helper()
+			if _, err := sidecarcontroller.ComputeRebuild(store.env, ctx, ledger, networkId, budgets); err != nil {
+				tb.Fatal(err)
+			}
+			topupId := sidecar.ComputeX402TopupId(networkId, signature)
+			answer, err := sidecarmodel.ComputeX402Topup(store.env, ctx, ledger, &sidecarmodel.ComputeX402TopupRequest{
+				NetworkId: networkId, ClientId: clientId, SidecarId: sidecarId, AgentId: agentId, TopupId: topupId, Quantity: 1, Lines: lines,
+			})
+			if err != nil || answer.Outcome != sidecarmodel.ComputeHoldTaken {
+				tb.Fatalf("budget count %+v %v", answer, err)
+			}
+			return topupId
+		}
+		ask := &X402PurchaseArgs{SkuId: X402SkuComputeCredits, Quantity: 1}
+		assertRefusal := func(client server.Id, signature string, quantity int64) {
+			tb.Helper()
+			_, err := x402ComputeDevicePurchase(ctx, networkId, client, signature, &X402PurchaseArgs{SkuId: X402SkuComputeCredits, Quantity: quantity}, nil)
+			var refusal *X402PaymentError
+			if !errors.As(err, &refusal) || refusal.Status != http.StatusForbidden {
+				tb.Fatalf("wrong approval accepted or wrong refusal %v", err)
+			}
+		}
+		assertRefusal(clientId, payment, 1)
+		bad := take("malformed")
+		if _, err := x402ComputeDevicePurchase(ctx, networkId, clientId, "malformed", ask, nil); err == nil {
+			tb.Fatal("malformed payment succeeded")
+		}
+		if op, err := sidecarmodel.ComputeOpGet(store.env, ctx, networkId, bad); err != nil || op.State != sidecarmodel.ComputeOpStateVoid {
+			tb.Fatalf("rejection kept its budget %v %v", op, err)
+		}
+		guest := take("guest")
+		if _, err := x402ComputeDevicePurchase(ctx, networkId, clientId, "guest", ask, &X402PaymentError{Status: http.StatusForbidden}); err == nil {
+			tb.Fatal("guest accepted")
+		}
+		if op, err := sidecarmodel.ComputeOpGet(store.env, ctx, networkId, guest); err != nil || op.State != sidecarmodel.ComputeOpStateVoid {
+			tb.Fatalf("guest refusal kept its budget %v %v", op, err)
+		}
+		paid := take(payment)
+		assertRefusal(server.NewId(), payment, 1)
+		assertRefusal(clientId, payment, 2)
+		assertRefusal(clientId, "different", 1)
+		if len(setup.facilitator.receivedOn("/verify")) != 0 {
+			tb.Fatal("unapproved request reached verify")
+		}
+		results := make(chan error, 2)
+		for range cap(results) {
+			go func() {
+				_, err := x402ComputeDevicePurchase(ctx, networkId, clientId, payment, ask, nil)
+				results <- err
+			}()
+		}
+		first, second := <-results, <-results
+		if (first == nil) == (second == nil) {
+			tb.Fatalf("want one success, got %v and %v", first, second)
+		}
+		assertRefusal(clientId, payment, 1)
+		if len(setup.facilitator.receivedOn("/settle")) != 1 || store.credited(networkId) != 5 {
+			tb.Fatal("one payment must settle and credit once")
+		}
+		if op, err := sidecarmodel.ComputeOpGet(store.env, ctx, networkId, paid); err != nil || op.State != sidecarmodel.ComputeOpStateApplied {
+			tb.Fatalf("a replay undid the budget %v %v", op, err)
+		}
 	})
 }

@@ -276,11 +276,18 @@ new invoices and re-quotes only.
 
 ### Compute credits over x402 (`POST /x402/purchase`, sku `compute_credits`)
 
-Entry 23 §48.8 (Q-TIER-5) and the answer to tier-credits-card-crypto's x402 question (QD-1892): an agent tops up its
-own network by x402, from a wallet it holds, in $5 steps within its daily budget. The agent's sidecar carries the
-payment: its broker counts the top-up against the agent's day budget, and the sidecar presents the signed payment to
-server's x402 purchase under the network's credential. Server's half is built (controller/x402_compute.go); the
-sidecar's half, the agent's route and the broker's count, is not yet, so no agent reaches the sku today.
+An agent can buy credits for its own network from its wallet in $5 steps (QD-1892, QD-1904, QD-1940).
+Send `{"quantity":1}` to the device gateway's `POST /v1/ur/compute/credits` under the agent's grant.
+An unsigned request returns the 402 terms for the requested number of steps. Retry with the v2
+`Payment-Signature` header. The signed resource stays `/x402/purchase`.
+
+The gateway requests a budget debit at `POST /v1/budget/topup` using a payment-derived id. A refusal names
+the budget line. Kind 8 counts to the same limits as calls and is excluded from balance and spend.
+The device presents the payment to `POST /compute/credits/x402`. Its credential cannot use general
+payment routes. Only the exact fields `sku_id` (`compute_credits`) and `quantity` (1 to 20) are accepted.
+Before verification the payee consumes one unused approval for the payment, client, network, UTC day and
+amount. A replay or mismatch returns 403. A confirmed refusal before settlement releases the debit.
+Once settlement has been attempted the debit stands, even when the outcome is uncertain.
 
 The sku is in `/x402/skus` and sold only when `x402.yml` lists `compute_credits` under `skus` (its `price_usd` is not
 read: the price is the steps') and the binary links the compute ledger (MG-C1). The catalog quotes one step, with

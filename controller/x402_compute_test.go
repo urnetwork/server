@@ -181,3 +181,53 @@ func TestX402ComputeSettledNotGrantedIsSweptOnce(t *testing.T) {
 	connect.AssertEqual(t, again.Credited, 0)
 	connect.AssertEqual(t, calls, callsBefore+1)
 }
+
+// The device entry keeps the general payment handler's other products,
+// receipt addresses, networks and legacy header off the device route.
+func TestX402ComputeDeviceArguments(t *testing.T) {
+	one := &X402PurchaseArgs{SkuId: X402SkuComputeCredits, Quantity: 1}
+	if !x402ComputeDeviceArgs(one, nil) {
+		t.Fatal("valid quote refused")
+	}
+	for _, purchase := range []*X402PurchaseArgs{
+		{SkuId: "other", Quantity: 1},
+		{SkuId: X402SkuComputeCredits, Quantity: 0},
+		{SkuId: X402SkuComputeCredits, Quantity: 21},
+		{SkuId: X402SkuComputeCredits, Quantity: 1, Email: "test@example.invalid"},
+		{SkuId: X402SkuComputeCredits, Quantity: 1, Network: "other"},
+	} {
+		if x402ComputeDeviceArgs(purchase, nil) {
+			t.Errorf("device could quote %+v", purchase)
+		}
+	}
+	for _, header := range []http.Header{{"X-Payment": {"legacy"}}, {"Payment-Signature": {"first", "second"}}} {
+		if x402ComputeDeviceArgs(one, header) {
+			t.Fatal("ambiguous payment was accepted")
+		}
+	}
+}
+
+// A device can name only the compute product and quantity, each once.
+func TestX402ComputeDeviceBody(t *testing.T) {
+	for _, body := range []string{
+		`{"sku_id":"compute_credits","quantity":1}`,
+		`{"quantity":1, "sku_id":"compute_credits"}`,
+	} {
+		purchase := &X402PurchaseArgs{}
+		if !x402ComputeDeviceBody([]byte(body), purchase) || purchase.SkuId != X402SkuComputeCredits || purchase.Quantity != 1 {
+			t.Fatalf("did not read %q", body)
+		}
+	}
+	for _, body := range []string{
+		`{"sku_id":"compute_credits","quantity":1,"quantity":2}`,
+		`{"sku_id":"compute_credits","quantity":1,"network_id":"other"}`,
+		`{"sku_id":"compute_credits","quantity":1,"email":""}`,
+		`{"sku_id":"compute_credits","quantity":1}{}`,
+		`{"sku_id":"compute_credits"}`,
+		`{"quantity":1}`,
+	} {
+		if x402ComputeDeviceBody([]byte(body), &X402PurchaseArgs{}) {
+			t.Fatalf("accepted %q", body)
+		}
+	}
+}

@@ -22,6 +22,7 @@ import (
 var computeApiRouteKeys = []string{
 	"GET /compute/balance",
 	"POST /compute/checkout",
+	"POST /compute/credits/x402",
 	"GET /compute/auto-renew",
 	"POST /compute/auto-renew",
 	"GET /compute/charges",

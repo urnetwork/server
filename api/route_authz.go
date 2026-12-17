@@ -556,6 +556,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	// network credential, the owner's sign-in, counting to the owner, and a sidecar's token reads the balance alone
 	"GET /compute/balance":       routeAccessClient,
 	"POST /compute/checkout":     routeAccessClient,
+	"POST /compute/credits/x402": routeAccessClient,
 	"GET /compute/auto-renew":    routeAccessClient,
 	"POST /compute/auto-renew":   routeAccessClient,
 	"GET /compute/charges":       routeAccessClient,
@@ -686,6 +687,7 @@ var strictExpRoutes = map[string]bool{
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":       true,
 	"POST /compute/checkout":     true,
+	"POST /compute/credits/x402": true,
 	"GET /compute/auto-renew":    true,
 	"POST /compute/auto-renew":   true,
 	"GET /compute/charges":       true,

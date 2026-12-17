@@ -24,18 +24,21 @@ package controller
 //
 // QD-1892 (option 1) puts the agent's side at its sidecar: the agent signs with a wallet it holds, its sidecar's broker
 // counts the top-up against the agent's day budget (§16.4), and the sidecar presents the payment here under the
-// network's credential. This file is that payee's half. The sidecar's half, the agent's route and the broker's count,
-// is not built here (tier-credits-card-crypto's report); until it is, no agent reaches this sku, since an agent holds
-// no network credential. Like the crypto invoice, the rail credits whichever network's credential paid, within that
-// network's daily load and cap. Refunds are credits, never coins (§48.8).
+// network's credential. The strict_exp gate allows only the narrower
+// /compute/credits/x402 entry (QD-1940), where the payee checks the broker's
+// budget count before touching the facilitator. Refunds are credits (§48.8).
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
@@ -293,4 +296,84 @@ func x402ComputeLotSweepRun(ctx context.Context, result *X402ComputeLotSweepResu
 		}
 		result.Credited += 1
 	}
+}
+
+// Accept exactly the two purchase fields a device can supply, in either
+// order. In particular an extra email, even if empty, has no place here.
+func x402ComputeDeviceBody(body []byte, purchase *X402PurchaseArgs) bool {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	sku, quantity := false, false
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		switch key {
+		case "sku_id":
+			if sku || decoder.Decode(&purchase.SkuId) != nil {
+				return false
+			}
+			sku = true
+		case "quantity":
+			if quantity || decoder.Decode(&purchase.Quantity) != nil {
+				return false
+			}
+			quantity = true
+		default:
+			return false
+		}
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
+		return false
+	}
+	_, err := decoder.Token()
+	return sku && quantity && err == io.EOF
+}
+
+// The device's only sku and payment header. No receipt email or network
+// selector is carried on this entry. The v2 signature names its own chain.
+func x402ComputeDeviceArgs(purchase *X402PurchaseArgs, header http.Header) bool {
+	if purchase.SkuId != X402SkuComputeCredits || purchase.Email != "" || purchase.Network != "" || len(header.Values("X-Payment")) != 0 || len(header.Values("Payment-Signature")) > 1 {
+		return false
+	}
+	_, ok := cryptoComputeAmountNanoUsd(x402ComputeDepsFilled().Ledger, purchase.Quantity)
+	return ok
+}
+
+// Only the server that claimed the payment can know that no transfer was
+// attempted. In particular an HTTP 402 can mean a broadcast still pending,
+// and a concurrent request must never undo a successful first request.
+func x402ComputeDevicePurchase(ctx context.Context, networkId, clientId server.Id, payment string, purchase *X402PurchaseArgs, guestRefusal error) (*X402PurchaseResult, error) {
+	deps := x402ComputeDepsFilled()
+	if !deps.Active() {
+		return nil, &X402PaymentError{Status: http.StatusServiceUnavailable, Message: "Compute credits are unavailable."}
+	}
+	amount, ok := cryptoComputeAmountNanoUsd(deps.Ledger, purchase.Quantity)
+	if !ok || payment == "" || purchase.SkuId != X402SkuComputeCredits || purchase.Email != "" || purchase.Network != "" {
+		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: "Invalid device purchase."}
+	}
+	env := deps.Env()
+	topupId := sidecar.ComputeX402TopupId(networkId, payment)
+	claimed, err := sidecarmodel.ComputeX402TopupClaim(env, ctx, networkId, clientId, topupId, amount)
+	if err != nil {
+		return nil, &X402PaymentError{Status: http.StatusServiceUnavailable, Message: "Budget unavailable."}
+	}
+	if !claimed {
+		return nil, &X402PaymentError{Status: http.StatusForbidden, Message: "A matching unused budget approval is required."}
+	}
+	settling := false
+	var result *X402PurchaseResult
+	err = guestRefusal
+	if err == nil {
+		result, err = x402Purchase(ctx, networkId, payment, purchase, x402PurchaseResource, func() { settling = true })
+	}
+	if err != nil && !settling {
+		if voidErr := sidecarmodel.ComputeX402TopupVoid(env, ctx, networkId, topupId); voidErr != nil {
+			return nil, &X402PaymentError{Status: http.StatusServiceUnavailable, Message: "Budget unavailable."}
+		}
+	}
+	return result, err
 }
