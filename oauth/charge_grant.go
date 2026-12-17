@@ -19,9 +19,14 @@ package oauth
 //	          a check is dropped: the sign-in goes on without it, and remembers no accept_charge
 //	listed    GET /oauth/charge-grants: the sites the caller signed in to, each with its grant and this month's bytes
 //	revoked   POST /oauth/charge-grant-revoke: one grant by its id, or a site by its origin (model.RevokeTlsChargeGrants)
+//	ended     POST /oauth/endpoint-charges-end: the endpoint's own network ends every visitor's grant at one of its
+//	          endpoints, at a BR5 visitors-pay Off cutover (model.EndTlsEndpointChargeGrants; the owner's answer to
+//	          tls-signin-br5-off-cutover-authority, QD-1868)
 //
-// Both routes answer a person about its own sign-ins alone, under its own network credential: an API key and an
-// unsigned identity present no person, as they mint no edge login (edgeAuthorizingUser). Nothing here logs a token, a
+// The first two routes answer a person about its own sign-ins alone, under its own network credential: an API key and
+// an unsigned identity present no person, as they mint no edge login (edgeAuthorizingUser). The third answers the
+// network that published the endpoint, under its network credential, never a client's: the publishing device's person
+// calls it once the Off re-file is current, and calling it again is always safe. Nothing here logs a token, a
 // grant, an email, a hash or an address (I-7, I-13).
 
 import (
@@ -404,6 +409,55 @@ func chargeGrantSites(ctx context.Context, userId server.Id, networkId server.Id
 		})
 	}
 	return result
+}
+
+// POST /oauth/endpoint-charges-end: one endpoint of the caller's network, the host its visitors' SNI names and the
+// port.
+type EndEndpointChargesArgs struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
+type EndEndpointChargesResult struct {
+	// the endpoint's grants not past their expiry, each stopped at the edge by now
+	GrantIds []server.Id `json:"grant_ids"`
+}
+
+// The messages of POST /oauth/endpoint-charges-end's refusals.
+const (
+	endpointChargesCallerMessage   = "Ending an endpoint's charges takes the network's own credential."
+	endpointChargesEndpointMessage = "The host and port are not an endpoint's."
+)
+
+// POST /oauth/endpoint-charges-end (see the file header): every grant at the caller's network's endpoint is revoked,
+// each with its mark set before the answer, and each visitor's remembered sign-in is left as it is. 403 for a client
+// token, 400 for a host or port no origin takes, 503 until every mark is set or without MG5.
+func EndEndpointCharges(args *EndEndpointChargesArgs, clientSession *session.ClientSession) (*EndEndpointChargesResult, error) {
+	if clientSession == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil || clientSession.UnsignedIdentity {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, endpointChargesCallerMessage)
+	}
+	if !server.SidecarMg5Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, chargeGrantUnavailableMessage)
+	}
+	if args.Port < 1 || 65535 < args.Port {
+		return nil, fmt.Errorf("%d %s", http.StatusBadRequest, endpointChargesEndpointMessage)
+	}
+	host, port, ok := chargeGrantOriginEndpoint(model.TlsChargeGrantOrigin(args.Host, args.Port))
+	if !ok || host != args.Host || port != args.Port {
+		return nil, fmt.Errorf("%d %s", http.StatusBadRequest, endpointChargesEndpointMessage)
+	}
+	ended, err := model.EndTlsEndpointChargeGrants(clientSession.Ctx, &model.EndTlsEndpointChargeGrantsArgs{
+		EndpointNetworkId: clientSession.ByJwt.NetworkId,
+		Host:              host,
+		Port:              port,
+	})
+	switch {
+	case errors.Is(err, model.ErrTlsChargeGrantUnmarked):
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, chargeGrantUnmarkedMessage)
+	case err != nil:
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, chargeGrantUnavailableMessage)
+	}
+	return &EndEndpointChargesResult{GrantIds: ended.GrantIds}, nil
 }
 
 // POST /oauth/charge-grant-revoke (see the file header).
