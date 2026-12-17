@@ -465,6 +465,7 @@ var installComputeAutoRenewOnce sync.Once
 func InstallComputeAutoRenew() {
 	installComputeAutoRenewOnce.Do(func() {
 		InstallComputeLedgerSecrets()
+		sidecarcontroller.RegisterComputeTierEnclavePrice(computeServerTierEnclavePrice{})
 		sidecarcontroller.RegisterComputeStripeRenew(computeStripeProcess())
 		sidecarcontroller.RegisterComputeAutoRenewPayers(ComputeServerPayers{})
 	})
