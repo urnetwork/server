@@ -12440,6 +12440,20 @@ var migrations = []any{
 	// acceptance, under a five-second lock bound. Apply before, or with, the
 	// api that stops sending it; the nightly's migrate does.
 	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
+
+	// The index diet (db_index_diet_migrations.go): transfer_escrow_balance_contract
+	// (v594), the full (balance_id, contract_id) index of transfer_escrow, 11
+	// to 16 GB a day on Main and read by no insert, settle or reconcile plan:
+	// every reader by balance reads unsettled escrows through
+	// transfer_escrow_unsettled_balance_contract, readers by contract use the
+	// primary key, and the balance move's use count, its last reader, counts
+	// unsettled escrows (model TestTransferEscrowIndexesAllUsed). Main's
+	// transfer_escrow is partitioned, so the operator dropped it first with
+	// bringyourctl db drop-escrow-balance-index (owner 2026-12-16, "Tonight in
+	// a quiet minute"); this records the drop, so the schema audit never
+	// recreates it, and is a no-op there. Merged only after that drop: on a
+	// partitioned table that still had it, the concurrent drop would fail.
+	escrowBalanceIndexDropMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

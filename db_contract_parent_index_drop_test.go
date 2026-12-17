@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,20 @@ import (
 
 func testContractIndexExists(t testing.TB, ctx context.Context, index string) bool {
 	return testContractPartitionScalar[bool](t, ctx, `SELECT to_regclass($1) IS NOT NULL`, "public."+index)
+}
+
+// The index diet's migration drops transfer_escrow_balance_contract from a
+// migrated database (IndexDietEscrowBalanceIndexDrop); Main's partitioned
+// transfer_escrow had it until the operator's drop. This builds it on the
+// partitioned parent and every leaf, as Main had it.
+func testCreateEscrowBalanceContractIndex(t testing.TB, ctx context.Context) {
+	t.Helper()
+	MaintenanceDb(ctx, func(conn PgConn) {
+		RaisePgResult(conn.Exec(ctx, `CREATE INDEX IF NOT EXISTS `+TransferEscrowBalanceContractIndex+` ON transfer_escrow (balance_id, contract_id)`))
+	}, OptReadWrite(), OptNoRetry())
+	if !testContractIndexExists(t, ctx, TransferEscrowBalanceContractIndex) {
+		t.Fatalf("%s was not built", TransferEscrowBalanceContractIndex)
+	}
 }
 
 func testContractParentIndexDropSettings() *ContractParentIndexDropSettings {
@@ -30,6 +45,7 @@ func TestContractParentIndexDropWaitsOutAnAutovacuum(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		Testing_PartitionContracts(ctx)
+		testCreateEscrowBalanceContractIndex(t, ctx)
 		leaf := ContractPartitionName("transfer_escrow", ContractPartitionDayStart(NowUtc()))
 
 		scopes := 0
@@ -65,6 +81,7 @@ func TestContractParentIndexDropGivesUpItsLockWait(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		Testing_PartitionContracts(ctx)
+		testCreateEscrowBalanceContractIndex(t, ctx)
 
 		writer, err := AcquireMaintenanceDbConn(ctx)
 		Raise(err)
@@ -113,6 +130,7 @@ func TestContractParentIndexDropRefusesAConstraintIndex(t *testing.T) {
 	DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		Testing_PartitionContracts(ctx)
+		testCreateEscrowBalanceContractIndex(t, ctx)
 		settings := testContractParentIndexDropSettings()
 		_, err := dropContractParentIndex(ctx, "transfer_escrow", "transfer_escrow_pkey", false, settings, t.Logf)
 		connect.AssertEqual(t, err != nil, true)
@@ -122,5 +140,35 @@ func TestContractParentIndexDropRefusesAConstraintIndex(t *testing.T) {
 		connect.AssertEqual(t, err != nil, true)
 		connect.AssertEqual(t, testContractIndexExists(t, ctx, "transfer_escrow_pkey"), true)
 		connect.AssertEqual(t, testContractIndexExists(t, ctx, TransferEscrowBalanceContractIndex), true)
+	})
+}
+
+// Once the operator has dropped transfer_escrow_balance_contract from Main's
+// partitioned transfer_escrow (bringyourctl db drop-escrow-balance-index), the
+// schema audit must not report it missing, or its fix would build it again on
+// every leaf under a SHARE lock. Before the index diet's migration recorded
+// the drop, the migrations still created it: the audit reported it missing and
+// its fix recreated it.
+func TestEscrowBalanceContractIndexDropIsNotRecreatedByTheAudit(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		if !IsContractPartitioned(ctx) {
+			Testing_PartitionContracts(ctx)
+		}
+		testCreateEscrowBalanceContractIndex(t, ctx)
+		settings := testContractParentIndexDropSettings()
+		report, err := DropTransferEscrowBalanceContractIndex(ctx, false, settings, t.Logf)
+		Raise(err)
+		connect.AssertEqual(t, report.Dropped, true)
+
+		audit := AuditSchema(ctx)
+		if slices.Contains(audit.Diff.missingIdx, TransferEscrowBalanceContractIndex) {
+			t.Fatalf("the audit reports the dropped %s missing:\n%s", TransferEscrowBalanceContractIndex, audit.Diff.Report())
+		}
+		for _, statement := range audit.Diff.FixStatements() {
+			if strings.Contains(statement, TransferEscrowBalanceContractIndex) {
+				t.Fatalf("the audit's fix would recreate %s: %s", TransferEscrowBalanceContractIndex, statement)
+			}
+		}
 	})
 }
