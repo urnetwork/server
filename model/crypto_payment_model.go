@@ -2707,7 +2707,9 @@ func cryptoIntentFinalSql(alias string, finalBefore string) string {
 // and USDC's. The steps are unlinkCryptoPaymentIntentInTx's. At most limit
 // invoices, oldest credit first.
 func UnlinkFinalCryptoPaymentIntents(ctx context.Context, asset string, limit int, now time.Time) (unlinked int) {
+	var afterCommit []func()
 	server.Tx(ctx, func(tx server.PgTx) {
+		afterCommit = nil
 		unlinked = 0
 		rows := []*cryptoUnlinkRow{}
 		result, err := tx.Query(
@@ -2734,10 +2736,15 @@ func UnlinkFinalCryptoPaymentIntents(ctx context.Context, asset string, limit in
 			}
 		})
 		for _, row := range rows {
-			unlinkCryptoPaymentIntentInTx(tx, ctx, row, now)
+			if finish := unlinkCryptoPaymentIntentInTx(tx, ctx, row, now); finish != nil {
+				afterCommit = append(afterCommit, finish)
+			}
 			unlinked += 1
 		}
 	}, server.TxReadCommitted)
+	for _, finish := range afterCommit {
+		finish()
+	}
 	return
 }
 
@@ -2767,7 +2774,9 @@ func UnlinkFinalCryptoPaymentIntents(ctx context.Context, asset string, limit in
 // Each invoice's steps are unlinkCryptoPaymentIntentInTx's. One batch per
 // call, oldest first; the caller repeats while a batch comes back full.
 func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int, now time.Time) (unlinked int) {
+	var afterCommit []func()
 	server.Tx(ctx, func(tx server.PgTx) {
+		afterCommit = nil
 		unlinked = 0
 		rows := []*cryptoUnlinkRow{}
 		result, err := tx.Query(
@@ -2809,7 +2818,9 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			}
 		})
 		for _, row := range rows {
-			unlinkCryptoPaymentIntentInTx(tx, ctx, row, now)
+			if finish := unlinkCryptoPaymentIntentInTx(tx, ctx, row, now); finish != nil {
+				afterCommit = append(afterCommit, finish)
+			}
 			unlinked += 1
 		}
 		// the data codes whose buyers no longer need to read them
@@ -2827,6 +2838,9 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 			cryptoPaymentUnlinkAllStores,
 		))
 	}, server.TxReadCommitted)
+	for _, finish := range afterCommit {
+		finish()
+	}
 	return
 }
 
@@ -2880,11 +2894,11 @@ func UnlinkCryptoPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 // for accounting and for the scanner, which still knows every address an
 // invoice was given. Someone with database access could still correlate an
 // amount and a day with a subscription record; the launch notes say so.
-func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cryptoUnlinkRow, now time.Time) {
+func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cryptoUnlinkRow, now time.Time) (finish func()) {
 	credited := row.creditedAt != nil
 	keys := CryptoInvoiceUnlinkKeys(row.intentId, row.refundSecret)
 	if row.item == cryptoItemComputeCredits && server.SidecarMgC1Linked() {
-		unlinkCryptoComputeLotInTx(tx, ctx, row.intentId, keys)
+		finish = unlinkCryptoComputeLotInTx(tx, ctx, row.intentId, keys, now)
 	}
 	if row.networkId != nil {
 		market, transactionId := cryptoPaymentRenewalHandle(row.asset, row.intentId, row.solanaReference)
@@ -3099,6 +3113,7 @@ func unlinkCryptoPaymentIntentInTx(tx server.PgTx, ctx context.Context, row *cry
 		refundHash,
 		credited,
 	))
+	return
 }
 
 // The crypto invoice item of a gift order (controller giftCryptoItem).
