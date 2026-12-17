@@ -1469,8 +1469,10 @@ func TestInfrastructureDashboardsCoverServiceAndHostSignals(t *testing.T) {
 			},
 		},
 		{
-			name:        "subtensor.json",
-			diskMatcher: `mountpoint="/"`,
+			name: "subtensor.json",
+			// the data pool that holds the archive's database; the root
+			// filesystem holds no chain data
+			diskMatcher: `mountpoint="/mnt/sn"`,
 			serviceMetrics: []string{
 				"substrate_block_height",
 				"substrate_sub_libp2p_peers_count",
