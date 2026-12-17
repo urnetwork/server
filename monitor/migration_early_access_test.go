@@ -68,6 +68,7 @@ func TestMigrationsEarlyAccessPublishedSchemaAndFaults(t *testing.T) {
 		{name: "run mode rule absent", sql: `ALTER TABLE early_access_run DROP CONSTRAINT early_access_run_mode_check`},
 		{name: "run count rule absent", sql: `ALTER TABLE early_access_run DROP CONSTRAINT early_access_run_count_check`},
 		{name: "run count without its default", sql: `ALTER TABLE early_access_run ALTER COLUMN admitted_fifo_count DROP DEFAULT`},
+		{name: "manual count without its default", sql: `ALTER TABLE early_access_run ALTER COLUMN admitted_manual_count DROP DEFAULT`},
 		{name: "run digest widened", sql: `ALTER TABLE early_access_run ALTER COLUMN config_digest TYPE varchar(128)`},
 		{name: "run finish required", sql: `ALTER TABLE early_access_run ALTER COLUMN finish_time SET NOT NULL`},
 		{name: "pause absent", sql: `DROP TABLE early_access_state`},
