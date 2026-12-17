@@ -391,7 +391,7 @@ func readUserMail6Review(ctx context.Context, t testing.TB, approvals *userCalen
 			decision.Decision.GetDecision() != uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE) ||
 			decision.Decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) ||
 			!slices.Equal(decision.Decision.GetSelected(), []uint32{0}) ||
-			decision.Verify(bridge.SignedKeyAlgEd25519, state.IdentityKey(phoneId)) != nil {
+			decision.Verify(bridge.SignedKeyAlgDouble, state.IdentityKey(phoneId)) != nil {
 			t.Fatalf("the review did not bind one verified phone decision to the exact request: %v", err)
 		}
 		decisionEntry = entry

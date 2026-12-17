@@ -563,7 +563,7 @@ func verifyUserEnc4ReadReceipt(ctx context.Context, t testing.TB, cleo *sidecart
 		defer clear(entry.Salt)
 		signed := &bridge.Signed{}
 		if proto.Unmarshal(entry.Signed, signed) != nil || !bytes.Equal(signed.GetSignerId(), indexerId.Bytes()) ||
-			bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgEd25519, indexerKey) != nil {
+			bridge.VerifySigned(signed, sidecar.RecordEntryPurpose, bridge.SignedType_SIGNED_RECORD_HEADER, bridge.SignedKeyAlgDouble, indexerKey) != nil {
 			return errors.New("the read receipt's signed record was not authentic")
 		}
 		header, err := sidecar.ParseStoredRecordHeader(signed.GetBody())
