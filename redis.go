@@ -239,8 +239,9 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 		authority := redisKeys.RequireString("authority")
 		password := localEvaluationCredential("EVALUATION_REDIS_PASSWORD", redisKeys.RequireString("password"))
 		// every pooled socket counts its deadlines in the timer census
-		// (redis_timer_census.go)
-		dialContext := redisTimerCensusDialer(redisPoolDialer(
+		// (redis_timer_census.go) and takes the replies this process was
+		// late to read (redis_late_read.go)
+		dialContext := redisSocketDialer(redisPoolDialer(
 			currentTestEnvDialGuard(),
 			authority,
 			redisNodeRoutes(LanHosts(), Routes()),
