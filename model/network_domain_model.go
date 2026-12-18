@@ -1,8 +1,8 @@
 package model
 
-// §7.6's verified domains (R-TEAM-4, R-TEAM-12; §2.8 api-3; TEAM-M6-06): a team
+// §7.6's verified domains (R-TEAM-4, R-TEAM-12; §2.8 api-3; TEAM-M6-06): a network
 // proves a DNS domain by publishing a TXT record, and POST /auth/sso-discover
-// then routes that domain's sign-ins to the team's IdP.
+// then routes that domain's sign-ins to the team's IdP when it has one.
 //
 //	add       POST /network/domain-add makes the row and answers the record to
 //	          publish: TXT _urnetwork-challenge.<domain>, its value the row's
@@ -31,8 +31,8 @@ package model
 //	          unknown domain, an unverified one and a verified one whose team
 //	          has no IdP answer alike: nothing
 //
-// The routes are the team's Owner's (the role gate asks RolePermissionOwner,
-// and each checks the caller's membership itself), Team only (§7.5), and each
+// The role gate asks RolePermissionOwner and each route checks the network
+// owner or a current Owner membership, on every plan (§48.4). Each
 // change writes an admin event in its own transaction (§7.11). A new domain,
 // and its verification, owe Owners and Admins the network authority notice
 // (§7.8). An admin event names no domain: network_domain has no id, and an
@@ -79,6 +79,10 @@ type NetworkDomainSettings struct {
 	// The most domains one network holds, verified or not: 20, a company's
 	// brands. Non-positive holds none.
 	DomainLimit int
+	// DNS name bound, leaving room for the verification label.
+	DomainMaxLength int
+	// Maximum bytes in a single DNS label.
+	LabelMaxLength int
 	// The least time between two lookups one row asks for through
 	// domain-verify: 10 s, so a caller cannot turn the route into a stream of
 	// lookups. Non-positive bounds nothing.
@@ -95,6 +99,8 @@ func DefaultNetworkDomainSettings() *NetworkDomainSettings {
 		RecheckInterval:   24 * time.Hour,
 		DropAfter:         7 * 24 * time.Hour,
 		DomainLimit:       20,
+		DomainMaxLength:   253 - len(NetworkDomainChallengeLabel) - 1,
+		LabelMaxLength:    63,
 		VerifyInterval:    10 * time.Second,
 		LookupTimeout:     10 * time.Second,
 		RecheckBatchCount: 500,
@@ -103,10 +109,6 @@ func DefaultNetworkDomainSettings() *NetworkDomainSettings {
 
 // The label a domain's challenge is published under (§7.6).
 const NetworkDomainChallengeLabel = "_urnetwork-challenge"
-
-// The longest domain a challenge name still fits a DNS name with, and
-// network_domain.domain's width.
-const networkDomainMaxLength = 253 - len(NetworkDomainChallengeLabel) - 1
 
 // Looks TXT records up for domain verification. The process's resolver is
 // injected (SetNetworkDomainResolver), so tests and a deployment with its own
@@ -148,18 +150,16 @@ func currentNetworkDomainResolver() NetworkDomainResolver {
 // What the domain routes depend on apart from the database, so tests can
 // replace it.
 type networkDomains struct {
-	settings        *NetworkDomainSettings
-	now             func() time.Time
-	requireTeamTier func(ctx context.Context, networkId server.Id) error
-	resolver        func() NetworkDomainResolver
+	settings *NetworkDomainSettings
+	now      func() time.Time
+	resolver func() NetworkDomainResolver
 }
 
 func newNetworkDomains() *networkDomains {
 	return &networkDomains{
-		settings:        DefaultNetworkDomainSettings(),
-		now:             server.NowUtc,
-		requireTeamTier: RequireTeamTier,
-		resolver:        currentNetworkDomainResolver,
+		settings: DefaultNetworkDomainSettings(),
+		now:      server.NowUtc,
+		resolver: currentNetworkDomainResolver,
 	}
 }
 
@@ -168,9 +168,14 @@ func newNetworkDomains() *networkDomains {
 // that is not a number, so no address passes for one. An internationalized
 // domain goes in its xn-- form.
 func NormalizeNetworkDomain(domain string) (string, error) {
+	return normalizeNetworkDomain(domain, DefaultNetworkDomainSettings())
+}
+
+// Checks the full challenge name and each component against the DNS bounds.
+func normalizeNetworkDomain(domain string, settings *NetworkDomainSettings) (string, error) {
 	invalid := errors.New("The domain is not a DNS domain name.")
 	domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
-	if domain == "" || networkDomainMaxLength < len(domain) {
+	if domain == "" || settings.DomainMaxLength < len(domain) {
 		return "", invalid
 	}
 	labels := strings.Split(domain, ".")
@@ -178,7 +183,7 @@ func NormalizeNetworkDomain(domain string) (string, error) {
 		return "", invalid
 	}
 	for _, label := range labels {
-		if label == "" || 63 < len(label) || label[0] == '-' || label[len(label)-1] == '-' {
+		if label == "" || settings.LabelMaxLength < len(label) || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", invalid
 		}
 		for i := 0; i < len(label); i += 1 {
@@ -335,6 +340,24 @@ func teamCallerPermitsWithQuery(ctx context.Context, query server.PgCanQuery, cl
 	return caller != nil && !caller.Pending && caller.Role.Permits(permission)
 }
 
+// Domains use owner authority on every plan. Do not extend the personal owner path to team administration.
+// A team needs a live Owner membership even when the caller created the network before conversion.
+func domainOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
+	caller := clientSession.ByJwt
+	if caller == nil || caller.ClientId != nil {
+		return false
+	}
+	var personalOwner bool
+	server.Raise(tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM network
+			WHERE network_id = $1 AND admin_user_id = $2
+			  AND NOT EXISTS (SELECT 1 FROM network_team WHERE network_id = $1)
+		)
+	`, caller.NetworkId, caller.UserId).Scan(&personalOwner))
+	return personalOwner || teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner)
+}
+
 // The actions and target of a domain's admin events. The target carries no id.
 const (
 	AdminEventActionDomainAdd    = "domain.add"
@@ -390,7 +413,7 @@ func networkDomainStateOf(networkDomain *NetworkDomain) *NetworkDomainState {
 	}
 }
 
-const networkDomainsRefusedMessage = "Only the team's Owners may change its domains."
+const networkDomainsRefusedMessage = "Only network owners may change their domains."
 
 func init() {
 	// `ur admin domains` (TEAM-M6-08): a one-command admin token reaches each
@@ -401,7 +424,7 @@ func init() {
 }
 
 // The checks every domain route makes before its own work: MG6, a network
-// credential, an admin token's all scope, the team tier, and a domain that
+// credential, an admin token's all scope and a domain that
 // parses. A nil result and error pass.
 func (self *networkDomains) admit(args *NetworkDomainArgs, clientSession *session.ClientSession) (domain string, result *NetworkDomainResult, returnErr error) {
 	if !server.SidecarMg6Linked() {
@@ -414,10 +437,7 @@ func (self *networkDomains) admit(args *NetworkDomainArgs, clientSession *sessio
 	if err := requireAdminCommandTeamScope(clientSession); err != nil {
 		return "", nil, err
 	}
-	if err := self.requireTeamTier(clientSession.Ctx, byJwt.NetworkId); err != nil {
-		return "", nil, err
-	}
-	domain, err := NormalizeNetworkDomain(args.Domain)
+	domain, err := normalizeNetworkDomain(args.Domain, self.settings)
 	if err != nil {
 		return "", &NetworkDomainResult{Error: &NetworkDomainError{Message: err.Error()}}, nil
 	}
@@ -434,8 +454,8 @@ func lockNetworkDomainInTx(ctx context.Context, tx server.PgTx, domain string) {
 	))
 }
 
-// POST /network/domain-add (§7.6): adds the domain to the caller's team,
-// unverified, and answers the TXT record that proves it. A domain the team
+// POST /network/domain-add (§7.6): adds the domain to the caller's network,
+// unverified, and answers the TXT record that proves it. A domain the network
 // already holds answers its record again.
 func AddNetworkDomain(args *NetworkDomainArgs, clientSession *session.ClientSession) (*NetworkDomainResult, error) {
 	return newNetworkDomains().add(args, clientSession)
@@ -458,7 +478,7 @@ func (self *networkDomains) add(args *NetworkDomainArgs, clientSession *session.
 	var replayErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		refused, answer, replayErr = false, nil, nil
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner) {
+		if !domainOwnerInTx(ctx, tx, clientSession) {
 			refused = true
 			return
 		}
@@ -581,7 +601,7 @@ func (self *networkDomains) verify(args *NetworkDomainArgs, clientSession *sessi
 	var networkDomain *NetworkDomain
 	server.Tx(ctx, func(tx server.PgTx) {
 		refused, answer, replayErr, networkDomain = false, nil, nil, nil
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner) {
+		if !domainOwnerInTx(ctx, tx, clientSession) {
 			refused = true
 			return
 		}
@@ -720,7 +740,7 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 	var replayErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		refused, answer, replayErr = false, nil, nil
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner) {
+		if !domainOwnerInTx(ctx, tx, clientSession) {
 			refused = true
 			return
 		}
