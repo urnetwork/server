@@ -25,8 +25,19 @@ import (
 	"github.com/urnetwork/server/oauth"
 )
 
-// Registers all tools with the mcp server.
+// Registers all tools with the mcp server: the whole catalog where its gate
+// is on (catalog.go), else providerLocations; and fetch, until Bot launch.
 func registerTools(mcpServer *mcpsdk.Server) {
+	if McpCatalogListed() {
+		registerCatalogTools(mcpServer)
+	} else {
+		registerProviderLocations(mcpServer)
+	}
+	registerFetch(mcpServer)
+}
+
+// Registers providerLocations as the server listed it before the catalog.
+func registerProviderLocations(mcpServer *mcpsdk.Server) {
 	// the connectors directory requires a title and the applicable
 	// read-only/destructive annotation on every tool
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
@@ -40,7 +51,11 @@ func registerTools(mcpServer *mcpsdk.Server) {
 			OpenWorldHint:  boolPtr(false),
 		},
 	}, getProviderLocations)
+}
 
+// Registers fetch, which is no catalog row: it runs on this server and
+// retires at Bot launch (sidecar DESIGN-SECOND-PASS.md entry 30 item 2).
+func registerFetch(mcpServer *mcpsdk.Server) {
 	// fetch is not read-only: it provisions a billed egress client, and it
 	// issues whatever method the caller asks for. It is additive rather than
 	// destructive (it creates clients, never removes anything), and its world
