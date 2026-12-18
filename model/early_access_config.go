@@ -50,7 +50,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/urnetwork/glog"
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server"
@@ -317,12 +316,12 @@ func parseEarlyAccessProgram(program string, programYaml *earlyAccessProgramYaml
 func loadEarlyAccessConfig(read func() ([]byte, error), settings *EarlyAccessSettings) *EarlyAccessConfig {
 	data, err := read()
 	if err != nil {
-		glog.Infof("[early_access]%s is not present; no early access program is open. err = %s\n", EarlyAccessConfigFileName, err)
+		settings.logger().Infof("[early_access] %s is absent: %v", EarlyAccessConfigFileName, err)
 		return &EarlyAccessConfig{programs: map[string]*EarlyAccessProgramConfig{}}
 	}
 	config, err := ParseEarlyAccessConfig(data, settings)
 	if err != nil {
-		glog.Errorf("[early_access]%s has problems; the programs they name are absent. err = %s\n", EarlyAccessConfigFileName, err)
+		settings.logger().Errorf("[early_access] skipped invalid programs in %s: %v", EarlyAccessConfigFileName, err)
 	}
 	return config
 }
