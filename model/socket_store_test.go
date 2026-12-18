@@ -2,7 +2,7 @@ package model
 
 // T3 for the sockets store (SOCK-M5-04) on the private test Redis: sidecartest.RunSocketStoreSuite,
 // which also holds the Lua pick to PickSocketListeners pick for pick, then what only a real Redis shows:
-// one script per Find, field ttls, trimming, pair ttls, and every key in a §2.8 row. The test Redis is
+// one script per Pick, field ttls, trimming, pair ttls, and every key in a §2.8 row. The test Redis is
 // one node, so §22.4's three-master run waits on T3's cluster (TEST-M1-08); the slot rule is checked on
 // every script's keys in socket_store_crossslot_test.go.
 
@@ -96,7 +96,8 @@ func TestSocketStorePassesItsSuite(t *testing.T) {
 	})
 }
 
-// §22.5: a Find is one script on its group, whatever reports it carries, and no other command.
+// §22.5 and QD-2052. Pick applies the verified reports and selects listeners in one group script.
+// The full Find, including its lease read, is counted in socketshost.
 func TestSocketStorePickIsOneScript(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.Run(t, func(t testing.TB) {
@@ -106,13 +107,14 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 		networkId := testSocketStoreId()
 		listenerId := testSocketStoreId()
 		registration := testSocketStoreRegistration()
+		ticketKey := bytes.Repeat([]byte{0x3a}, sidecar.SocketTicketKeyByteCount)
 		// two listeners, since the half-group cap lets no report exclude the only one
 		other := testSocketStoreRegistration()
 		other.NameToken = registration.NameToken
 		otherListenId := testSocketStoreId()
 		other.ListenId = &otherListenId
 		for _, page := range []*socketsservice.SocketStorePage{
-			{NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, Registrations: []*sidecar.SocketRegistration{registration}},
+			{NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, Registrations: []*sidecar.SocketRegistration{registration}, TicketKeys: [][]byte{ticketKey}},
 			{NetworkId: networkId, ListenerClientId: testSocketStoreId(), SetVersion: 1, Registrations: []*sidecar.SocketRegistration{other}},
 		} {
 			if _, err := store.ApplyPage(ctx, page); err != nil {
@@ -128,7 +130,7 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 			NameKey:         registration.NameKey(),
 			DialerClientId:  testSocketStoreId(),
 			DialerNetworkId: networkId,
-			Reports:         []*socketsservice.SocketStoreReport{{ListenerClientId: listenerId, ListenId: *registration.ListenId}},
+			Reports:         []*socketsservice.SocketStoreReport{{ListenerClientId: listenerId, ListenId: *registration.ListenId, TicketKey: ticketKey}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +139,7 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 			t.Fatalf("pick %+v", pick)
 		}
 		if len(scripts) != 1 || scripts[0] != "pick" {
-			t.Fatalf("a Find ran %v", scripts)
+			t.Fatalf("a Pick ran %v", scripts)
 		}
 	})
 }
