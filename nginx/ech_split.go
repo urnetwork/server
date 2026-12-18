@@ -812,10 +812,14 @@ func (self *EchSplitter) openSecond(message []byte, opened *echSplitOpened) ([]b
 	return inner.raw, true
 }
 
-func closeWrite(conn any) {
+// Half-closes conn, or closes it when it can't half-close (the bootstrap's
+// pipe), so the far side sees the end.
+func closeWrite(conn net.Conn) {
 	if closer, ok := conn.(interface{ CloseWrite() error }); ok {
 		closer.CloseWrite()
+		return
 	}
+	conn.Close()
 }
 
 // What readTlsClientHelloRecords read: every byte (for a replay), the
@@ -1252,6 +1256,8 @@ type EchSplitTlsEdgeRoute struct {
 	roots   []string
 	extra   func(name string) bool
 	dialer  net.Dialer
+	// the on-demand start (ech_split_bootstrap.go), nil while off
+	bootstrap *mcpBootstrapFront
 }
 
 func NewEchSplitTlsEdgeRoute(address string, roots []string, extra func(name string) bool) *EchSplitTlsEdgeRoute {
@@ -1275,7 +1281,17 @@ func (self *EchSplitTlsEdgeRoute) EnclaveEndpoint(name string) bool {
 	return self.extra != nil && self.extra(name)
 }
 
+// Dials tlsedge for name, or, for an MCP enclave name whose enclave is not
+// running while the on-demand start is on, the front's own bootstrap, which
+// answers payment only (ech_split_bootstrap.go).
 func (self *EchSplitTlsEdgeRoute) Dial(ctx context.Context, name string) (net.Conn, error) {
+	if self.bootstrap != nil {
+		if label := McpEnclaveNetworkLabel(name, self.roots); label != "" {
+			if running, err := self.bootstrap.bootstrap.Running(ctx, label); err == nil && !running {
+				return self.bootstrap.dial(ctx, label), nil
+			}
+		}
+	}
 	return self.dialer.DialContext(ctx, "tcp", self.address)
 }
 
