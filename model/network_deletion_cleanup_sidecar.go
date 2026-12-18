@@ -183,6 +183,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// network's rows stay, so a subscription still live keeps the reference that cancels it, and they are owed
 	{table: "compute_tier", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_paygo", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	{table: "compute_paygo_setup", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	{table: "compute_paygo_usage", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 }
 
 // The sidecar's tables of the groups the binary links that end as end.

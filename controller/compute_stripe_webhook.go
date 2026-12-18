@@ -112,7 +112,12 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 		}
 		return true, &StripeWebhookResult{}, nil
 	}
-	// auto-renew's top-ups and monthly plan first, told apart by their compute_renewal metadata
+	// A Team invoice keeps going to the seat and transfer handlers after
+	// the compute item has been processed.
+	if handled, err := self.paygoWebhook(ctx, event, object); handled || err != nil {
+		return answer(err)
+	}
+	// The remaining top-ups and monthly plans carry compute_renewal metadata.
 	// (compute_stripe_renew.go; BAL-M12-11)
 	if handled, err := self.renewWebhook(ctx, event, object); handled {
 		return answer(err)
@@ -262,7 +267,7 @@ func (self *ComputeServerStripe) priceMatches(ctx context.Context, client *strip
 		}
 		line := lines[0]
 		return line.Quantity == 1 && line.Price != nil && line.Price.Product != nil &&
-			line.Price.Product.ID == config.ProductId && line.Price.UnitAmount == purchase.packCredits*computeStripeCentsPerCredit, nil
+			line.Price.Product.ID == config.ProductId && line.Price.UnitAmount == purchase.credits*computeStripeCentsPerCredit, nil
 	}
 	return false, nil
 }
@@ -298,7 +303,7 @@ func (self *ComputeServerStripe) authorized(ctx context.Context, intentId string
 		// no ledger to check or credit against: the card is never charged
 		return refuse(ComputeAlarmPurchaseRefused)
 	}
-	if intent.Currency != stripe.Currency(computeStripeCurrency) || intent.AmountCapturable < purchase.packCredits*computeStripeCentsPerCredit {
+	if intent.Currency != stripe.Currency(computeStripeCurrency) || intent.AmountCapturable < purchase.credits*computeStripeCentsPerCredit {
 		return refuse(ComputeAlarmPurchaseMismatch)
 	}
 	priced, err := self.priceMatches(ctx, client, intentId, purchase)

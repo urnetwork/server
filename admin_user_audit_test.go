@@ -165,6 +165,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/network_client_remove_signed.go": {
 		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
 	},
+	"model/network_domain_model.go": {
+		"domainOwnerInTx": {count: 1, class: adminUserIdMember, why: "only a personal network accepts its owner of record, a team requires a current Owner membership"},
+	},
 	"model/network_grant_target_model.go": {
 		"LiveNetworkRefusal": {count: 1, class: adminUserIdNetwork, why: "a rejected user id can suggest the network it owns, never one it joined as a member"},
 	},

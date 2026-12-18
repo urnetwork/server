@@ -43,6 +43,11 @@ import (
 
 const userPayPackCredits = 25
 
+// The store legs buy Compute Mini (DESIGN-SECOND-PASS entry 23, §48.5; PAY-1 as the entry changes it, whose whole new
+// text is the integration test developer's): each period is a subscription lot of its 5 compute credits on this
+// stack, whose catalog prices no cpu-1, so the mail enclave's month fails closed to none.
+const userPayStoreTierCredits = 5
+
 const (
 	userPayAppleReportPath = "/subscription/verify-apple-transaction"
 	userPayPlayReportPath  = "/subscription/verify-play-purchase"
@@ -169,7 +174,7 @@ func TestE2eUserPay1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		productId := sidecar.ComputeStoreProductId(false, userPayPackCredits)
+		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 		storeSettings := computetest.DefaultFakeStoresSettings()
 		app, play := storeSettings.AppStore, storeSettings.Play
 		defer handlers.Testing_InstallAppleComputeVerifier(world.markets.AppStore.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productId)()
@@ -182,17 +187,19 @@ func TestE2eUserPay1(t *testing.T) {
 			if err != nil {
 				t.Fatalf("packs in market %d: %v", market, err)
 			}
-			wantProduct := productId
-			if market == sidecar.ComputeMarketStripe {
-				wantProduct = ""
+			if market == sidecar.ComputeMarketStripe && !slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
+				return pack.Market == market && !pack.Monthly && pack.Credits == userPayPackCredits && pack.ProductId == ""
+			}) {
+				t.Fatalf("Stripe did not offer its %d-credit pack", userPayPackCredits)
 			}
 			if !slices.ContainsFunc(packs, func(pack *sidecar.ComputePack) bool {
-				return pack.Market == market && !pack.Monthly && pack.Credits == userPayPackCredits && pack.ProductId == wantProduct
+				return pack.Market == market && pack.Monthly && pack.Tier == sidecar.ComputeTierMini && pack.ProductId == productId
 			}) {
-				t.Fatalf("market %d did not offer its %d-credit pack", market, userPayPackCredits)
+				t.Fatalf("market %d did not offer Compute Mini", market)
 			}
 		}
 		const packAmount = userPayPackCredits * computeLedgerCredit
+		const storeAmount = userPayStoreTierCredits * computeLedgerCredit
 		intentId, stripeLot := world.purchase(ctx, dana, &sidecar.ComputeCheckoutArgs{PackCredits: userPayPackCredits})
 		world.checkCharge(intentId, packAmount, 0)
 		buyUserPayStorePacks(ctx, world, team, cleo, productId)
@@ -201,7 +208,7 @@ func TestE2eUserPay1(t *testing.T) {
 			t.Fatalf("purchases changed the separate network's compute account: before %+v, after %+v, %v", beforeCleoCompute, afterCleoCompute, err)
 		}
 		balance, err := dana.Balance(ctx)
-		if err != nil || balance == nil || balance.AvailableNanoUsd != 3*packAmount || balance.HeldNanoUsd != 0 {
+		if err != nil || balance == nil || balance.AvailableNanoUsd != packAmount+2*storeAmount || balance.HeldNanoUsd != 0 {
 			t.Fatalf("balance after three purchases: %+v, %v", balance, err)
 		}
 		checkStatementNames(userPay1AfterPurchases)
@@ -219,7 +226,7 @@ func TestE2eUserPay1(t *testing.T) {
 
 		const total = danaInference + cleoInference + cleoSearch + danaEgress
 		balance, err = dana.Balance(ctx)
-		if err != nil || balance == nil || balance.BalanceNanoUsd != 3*packAmount-total ||
+		if err != nil || balance == nil || balance.BalanceNanoUsd != packAmount+2*storeAmount-total ||
 			balance.AvailableNanoUsd != balance.BalanceNanoUsd || balance.HeldNanoUsd != 0 || balance.PromoNanoUsd != 0 {
 			t.Fatalf("balance after the four charges: %+v, %v", balance, err)
 		}
@@ -234,7 +241,7 @@ func TestE2eUserPay1(t *testing.T) {
 		readUserPaySpend(ctx, t, cleoClient, map[sidecar.Id]userPayCharge{
 			cleoCall.OpKey: want[cleoCall.OpKey], searchId: want[searchId],
 		})
-		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, balance.BalanceNanoUsd)
+		checkUserPayStatements(ctx, world, dana, charges, deviceNames, stripeLot.CreateTime, packAmount, storeAmount, balance.BalanceNanoUsd)
 		checkStatementNames(userPay1AfterStatement)
 		checkUserPayChargeback(ctx, world, danaDevice, dana, intentId, stripeLot, balance.BalanceNanoUsd-packAmount)
 		checkStatementNames(userPay1AfterChargeback)
@@ -265,8 +272,8 @@ func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture
 	appleReport := newUserPayAppleReport(world, team.NetworkId, productId)
 	play := world.markets.Play
 	playSettings := computetest.DefaultFakeStoresSettings().Play
-	purchaseToken, err := play.BuyConsumable(&computetest.FakePlayPurchase{
-		ProductId: productId, ObfuscatedAccountId: team.NetworkId.String(),
+	purchaseToken, err := play.Subscribe(&computetest.FakePlayPurchase{
+		ProductId: productId, BasePlanId: "monthly", ObfuscatedAccountId: team.NetworkId.String(),
 	})
 	if err != nil {
 		world.t.Fatal(err)
@@ -279,9 +286,9 @@ func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture
 		notices                      *computetest.FakeStoreNotifications
 	}
 	for _, paid := range []purchase{
-		{userPayAppleReportPath, "/apple/notification", "ONE_TIME_CHARGE", "app_store", sdk.SidecarComputeFinalizeFinish,
+		{userPayAppleReportPath, "/apple/notification", "SUBSCRIBED/INITIAL_BUY", "app_store", sdk.SidecarComputeFinalizeFinish,
 			appleReport, world.markets.AppStore.Notifications()},
-		{userPayPlayReportPath, "/pay/play", "oneTimeProductNotification.1", "google_play", sdk.SidecarComputeFinalizeNone,
+		{userPayPlayReportPath, "/pay/play", fmt.Sprintf("subscriptionNotification.%d", computetest.FakePlaySubscriptionPurchased), "google_play", sdk.SidecarComputeFinalizeAcknowledge,
 			&controller.VerifyPlayPurchaseArgs{PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: purchaseToken}, play.Notifications()},
 	} {
 		notice := paid.notices.Last(paid.noticeType)
@@ -324,8 +331,8 @@ func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture
 		}
 		reportWithSdk(paid.report, paid.market, paid.finalize)
 	}
-	if consumed := play.ConsumeCount(); consumed != 1 {
-		world.t.Fatalf("Play recorded %d successful consumes for one pack", consumed)
+	if consumed := play.ConsumeCount(); consumed != 0 {
+		world.t.Fatalf("Play recorded %d consumes for a subscription", consumed)
 	}
 }
 
@@ -391,12 +398,6 @@ func newUserPaySdkReporter(ctx context.Context, world *computeLedgerStripeFixtur
 	world.t.Cleanup(func() { closeSdk(device.CloseAndWait) })
 	return func(proof any, market string, finalize string) {
 		world.t.Helper()
-		if play, ok := proof.(*controller.VerifyPlayPurchaseArgs); ok {
-			proof = struct {
-				*controller.VerifyPlayPurchaseArgs
-				Consumable bool `json:"consumable"`
-			}{play, true}
-		}
 		encoded, err := json.Marshal(proof)
 		if err != nil {
 			world.t.Fatal(err)
@@ -422,8 +423,9 @@ func newUserPaySdkReporter(ctx context.Context, world *computeLedgerStripeFixtur
 func newUserPayAppleReport(world *computeLedgerStripeFixture, networkId server.Id, productId string) *controller.VerifyAppleTransactionArgs {
 	world.t.Helper()
 	apple := world.markets.AppStore
-	transaction, err := apple.BuyConsumable(&computetest.FakeApplePurchase{
-		ProductId: productId, Payer: "dana-app-store", AppAccountToken: networkId.String(), Price: 25_000,
+	transaction, err := apple.Subscribe(&computetest.FakeApplePurchase{
+		ProductId: productId, SubscriptionGroupId: "urnetwork_pro", Payer: "dana-app-store", AppAccountToken: networkId.String(),
+		Price: 14_990,
 	})
 	if err != nil {
 		world.t.Fatal(err)
@@ -699,7 +701,7 @@ func readUserPaySpend(ctx context.Context, t *testing.T, client *sidecar.Compute
 }
 
 func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, charges []*sidecar.ComputeChargeViewRow,
-	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount int64, balance int64) {
+	deviceNames map[sidecar.Id]string, purchaseTime time.Time, packAmount int64, storeAmount int64, balance int64) {
 	world.t.Helper()
 	months := map[string]bool{purchaseTime.UTC().Format("2006-01"): true}
 	type lineKey struct {
@@ -721,9 +723,14 @@ func checkUserPayStatements(ctx context.Context, world *computeLedgerStripeFixtu
 			world.t.Fatalf("statement for %s: %+v, %v", month, statement, err)
 		}
 		for _, lot := range statement.Lots {
-			if seenMarkets[lot.Market] || lot.Kind != sidecar.ComputeLotKindPurchase ||
-				lot.AmountNanoUsd != packAmount || lot.RemainingNanoUsd < 0 || lot.RemainingNanoUsd > packAmount || lot.ReversedTime != nil {
-				world.t.Fatalf("unexpected purchase lot: %+v", lot)
+			// Stripe's pack a purchase lot; each store's Compute Mini period a subscription grant
+			wantKind, wantAmount := sidecar.ComputeLotKindPurchase, packAmount
+			if lot.Market != sidecar.ComputeMarketStripe {
+				wantKind, wantAmount = sidecar.ComputeLotKindSubscription, storeAmount
+			}
+			if seenMarkets[lot.Market] || lot.Kind != wantKind ||
+				lot.AmountNanoUsd != wantAmount || lot.RemainingNanoUsd < 0 || lot.RemainingNanoUsd > wantAmount || lot.ReversedTime != nil {
+				world.t.Fatalf("unexpected lot: %+v", lot)
 			}
 			seenMarkets[lot.Market] = true
 			credited += lot.AmountNanoUsd

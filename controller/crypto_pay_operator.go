@@ -311,4 +311,5 @@ func cryptoOperatorRefund(clientSession *session.ClientSession, target CryptoRef
 		Received:        committed.Received,
 		Gift:            committed.Gift,
 	}, nil
+
 }

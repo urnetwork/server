@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -164,15 +165,34 @@ func (self *computeT3Enclave) launch() *computeservice.EnclaveLaunchRequest {
 	self.t3.t.Helper()
 	ref := computeservice.EnclaveIncarnation{NetworkId: self.networkId, EnclaveId: sidecar.NewEnclaveId(), Incarnation: 1}
 	role := protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS
-	return &computeservice.EnclaveLaunchRequest{
+	request := &computeservice.EnclaveLaunchRequest{
 		NetworkId: self.networkId, SidecarId: self.sidecarId, Role: role,
 		PricePerHourNanoUsd: computeT3EnclavePricePerHourNanoUsd,
 		Authorization: &computeservice.EnclaveAuthorization{
-			ApprovalId: server.NewId(), EffectKey: sha256.Sum256(append([]byte("t3 effect "), ref.EnclaveId.Bytes()...)),
+			ApprovalId: server.NewId(),
 		},
 		Shape: &computeservice.ComputeProviderShape{ShapeId: computeT3EnclaveShapeId, Label: sidecar.ComputeLabelNone},
 		Spec:  self.launchSpec(ref, self.sidecarId, role),
 	}
+	self.approveLaunch(request)
+	return request
+}
+
+// Resolve the month once at approval and bind those bytes to this effect.
+func (self *computeT3Enclave) approveLaunch(request *computeservice.EnclaveLaunchRequest) {
+	self.t3.t.Helper()
+	fields := &protocol.EnclaveFields{EnclaveId: request.Spec.EnclaveId.Bytes(), Incarnation: request.Spec.Incarnation,
+		Provider: sidecar.EnclaveProviderCathedral, Shape: request.Shape.ShapeId, PricePerHour: uint64(request.PricePerHourNanoUsd)}
+	if err := sidecar.SetEnclaveReserveChoice(fields, request.ReserveMonth, request.Role == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, request.Kept); err != nil {
+		self.t3.t.Fatal(err)
+	}
+	stored, err := sidecartest.EnclaveLaunchApproval(request.NetworkId, fields, request.Role)
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	request.ApprovedAction = stored.Bytes
+	approvalId := request.Authorization.ApprovalId
+	request.Authorization.EffectKey = sidecar.ApprovalEffectKey(approvalId, stored.ActionId(approvalId))
 }
 
 func (self *computeT3Enclave) launchSpec(ref computeservice.EnclaveIncarnation, sidecarId server.Id, role protocol.EnclaveRole) *computeservice.ComputeVmSpec {

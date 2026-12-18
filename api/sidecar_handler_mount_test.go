@@ -87,7 +87,7 @@ func TestComputeApiRoutesAreMountedOnce(t *testing.T) {
 		if routeAccessKey(mounted[i]) != key {
 			t.Errorf("the mount's route %d is %s, the frame's %s", i, routeAccessKey(mounted[i]), key)
 		}
-		if !slices.Contains(computeApiRouteKeys, key) {
+		if key != "POST /compute/paygo" && !slices.Contains(computeApiRouteKeys, key) {
 			t.Errorf("%s is no route route_authz_compute_test.go names", key)
 		}
 	}
@@ -225,7 +225,7 @@ func TestComputeApiMountAnswersUnavailableWithoutTheLedger(t *testing.T) {
 	byKey := computeApiRoutesByKey(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	for _, key := range computeApiRouteKeys {
+	for _, key := range append(slices.Clone(computeApiRouteKeys), "POST /compute/paygo") {
 		method, path, _ := strings.Cut(key, " ")
 		for _, authorization := range []string{"", "Bearer not-a-token"} {
 			r := httptest.NewRequest(method, path, strings.NewReader(`{}`))
@@ -239,7 +239,11 @@ func TestComputeApiMountAnswersUnavailableWithoutTheLedger(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || code != computeApiRefusalUnavailable || retryAfterMs != 60000 || retryAfter != "60" {
 				t.Errorf("%s with %q: %d %s %d %q", key, authorization, w.Code, code, retryAfterMs, retryAfter)
 			}
-			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
+			cache := "no-store"
+			if path == "/compute/tiers" {
+				cache = "private, no-store"
+			}
+			if w.Header().Get("Cache-Control") != cache || w.Header().Get("Content-Type") != "application/json" {
 				t.Errorf("%s: headers %v", key, w.Header())
 			}
 		}
@@ -328,4 +332,28 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			t.Errorf("a body past its bound: %s", code)
 		}
 	})
+}
+
+// An API key and a client cannot manufacture a signed-in setup. The web
+// payer comes from the verified credential even on a personal network.
+func TestComputeApiPaygoWebOrigin(t *testing.T) {
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	jwt := session.NewByJwt(server.NewId(), server.NewId(), "paygo", false, false)
+	client := session.Testing_CreateClientSession(context.Background(), jwt)
+	defer client.Cancel()
+	for _, test := range []struct {
+		origin []string
+		apiKey bool
+		want   bool
+	}{
+		{nil, false, false}, {[]string{"https://example.org"}, false, false}, {[]string{"https://ur.io", "https://ur.io"}, false, false},
+		{[]string{"https://ur.io"}, true, false}, {[]string{"https://ur.io"}, false, true},
+	} {
+		client.ApiKeyAuthenticated = test.apiKey
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, Role: bridge.MemberRole_MEMBER_ROLE_OWNER, NetworkId: jwt.NetworkId}
+		mount.paygoWebCaller(client, caller, http.Header{"Origin": test.origin})
+		if caller.WebSignedIn != test.want || test.want && (caller.MemberId == nil || *caller.MemberId != jwt.UserId) {
+			t.Fatalf("setup rights %+v %+v", test, caller)
+		}
+	}
 }

@@ -100,7 +100,7 @@ func TestComputeCheckoutT3ClosedUntilSalesOpen(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		clocked, stripe := newComputeT3Checkout(t3)
 		networkId := server.NewId()
-		request := &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), PackCredits: 25}
+		request := &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), Credits: 25}
 		if answer := clocked.checkout(stripe, request); answer.Refusal != controller.ComputeCheckoutRefusalSalesClosed || stripe.count() != 0 {
 			t3.t.Fatalf("closed sales: %+v, %d sessions", answer, stripe.count())
 		}
@@ -110,7 +110,7 @@ func TestComputeCheckoutT3ClosedUntilSalesOpen(t *testing.T) {
 			t3.t.Fatalf("open sales: %+v, %d sessions", answer, stripe.count())
 		}
 		made := stripe.last()
-		if made.AmountNanoUsd != computeT3Usd(25) || made.PackCredits != 25 || made.SaveCard || made.AutoRenew != 0 || made.MemberId != request.MemberId {
+		if made.AmountNanoUsd != computeT3Usd(25) || made.Credits != 25 || made.SaveCard || made.AutoRenew != 0 || made.MemberId != request.MemberId {
 			t3.t.Fatalf("the session asked: %+v", made)
 		}
 	})
@@ -124,7 +124,7 @@ func TestComputeCheckoutT3RefusedPastTheNetworksLimits(t *testing.T) {
 		networkId := server.NewId()
 		computeT3SpendableSale.open(networkId)
 		clocked.purchase(networkId, computeT3Usd(90), nil)
-		answer := clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), PackCredits: 25})
+		answer := clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), Credits: 25})
 		if answer.Refusal != controller.ComputeCheckoutRefusalDailyLimit || stripe.count() != 0 {
 			t3.t.Fatalf("past the new account's day: %+v", answer)
 		}
@@ -135,12 +135,12 @@ func TestComputeCheckoutT3RefusedPastTheNetworksLimits(t *testing.T) {
 			clocked.purchase(capped, computeT3Usd(1_400), nil)
 			clocked.clock.Advance(24 * time.Hour)
 		}
-		answer = clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: capped, MemberId: server.NewId(), PackCredits: 100})
+		answer = clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: capped, MemberId: server.NewId(), Credits: 100})
 		if answer.Refusal != "" {
 			t3.t.Fatalf("an established network under its cap: %+v", answer)
 		}
 		clocked.purchase(capped, computeT3Usd(150), nil)
-		answer = clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: capped, MemberId: server.NewId(), PackCredits: 100})
+		answer = clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: capped, MemberId: server.NewId(), Credits: 100})
 		if answer.Refusal != controller.ComputeCheckoutRefusalBalanceCap {
 			t3.t.Fatalf("past the cap: %+v", answer)
 		}
@@ -156,29 +156,27 @@ func TestComputeCheckoutT3AsksThreeDSecureAndSavesCardsOnlyWhenTold(t *testing.T
 		memberId := server.NewId()
 		computeT3SpendableSale.open(networkId)
 		for _, c := range []struct {
-			pack         int64
-			threshold    bool
+			pack int64
+
 			threeDSecure bool
 		}{
 			{pack: 100, threeDSecure: true},
-			{pack: 50, threshold: true},
+			{pack: 50},
 			{pack: 10},
 		} {
-			request := &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: c.pack}
-			if c.threshold {
-				request.AutoRenew = model.ComputeAutoRenewModeThreshold
-			}
+			request := &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: c.pack}
+
 			if answer := clocked.checkout(stripe, request); answer.Refusal != "" {
 				t3.t.Fatalf("pack %d: %+v", c.pack, answer)
 			}
 			made := stripe.last()
-			if made.ThreeDSecure != c.threeDSecure || made.SaveCard != c.threshold {
+			if made.ThreeDSecure != c.threeDSecure || made.SaveCard {
 				t3.t.Errorf("pack %d: 3-D Secure %t, card saved %t", c.pack, made.ThreeDSecure, made.SaveCard)
 			}
 		}
 		clocked.purchase(networkId, computeT3Usd(10), nil)
 		clocked.clock.Advance(clocked.settings.NewAccountWindow + 24*time.Hour)
-		if answer := clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 100}); answer.Refusal != "" || stripe.last().ThreeDSecure {
+		if answer := clocked.checkout(stripe, &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 100}); answer.Refusal != "" || stripe.last().ThreeDSecure {
 			t3.t.Fatalf("a later purchase of $100: %+v, 3-D Secure %t", answer, stripe.last().ThreeDSecure)
 		}
 	})

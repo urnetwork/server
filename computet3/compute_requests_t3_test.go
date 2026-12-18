@@ -1,0 +1,99 @@
+//go:build sidecar_pending
+
+package computet3
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/handler"
+	"github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+)
+
+// TIER-13. A role change without a new device changes visibility. An
+// upgrade clears covered requests without clearing the others or waiting
+// for the requesting app. Each remaining field expires on its own clock.
+func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		now := time.Date(2027, time.January, 13, 12, 0, 0, 0, time.UTC)
+		n := newComputeT3Clocked(t3, now)
+		network, device, member := server.NewId(), server.NewId(), server.NewId()
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER}
+		post := func(body string) error {
+			_, err := handler.ComputeRequestHandler(n.env, t3.ctx, caller, &handler.ComputeApiRequest{Body: []byte(body)})
+			return err
+		}
+		for _, input := range []string{`{"action":"body of my email"}`, `{"action":"model","prompt":"private"}`, `{"action":"model","member_id":"owner"}`} {
+			if post(input) == nil {
+				t.Fatal("accepted work or a forged identity")
+			}
+		}
+		for _, input := range []string{`{"action":"model"}`, `{"action":"enclave"}`, `{"action":"model"}`} {
+			if err := post(input); err != nil {
+				t.Fatal(err)
+			}
+		}
+		public, err := handler.ComputePublicTiersOf(n.env, t3.ctx, &model.ComputePriceList{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := func(role bridge.MemberRole, size int) *sidecar.ComputeTiers {
+			t.Helper()
+			caller.Role = role
+			result, err := handler.ComputePrivateTiersOf(n.env, t3.ctx, caller, public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := &sidecar.ComputeTiers{}
+			if err := json.Unmarshal(data, answer); err != nil {
+				t.Fatal(err)
+			}
+			if len(answer.Requests) != size {
+				t.Fatalf("role %v received %d requests, want %d", role, len(answer.Requests), size)
+			}
+			return answer
+		}
+		read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0)
+		read(bridge.MemberRole_MEMBER_ROLE_OWNER, 2)
+		read(bridge.MemberRole_MEMBER_ROLE_ADMIN, 0)
+		read(bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 2)
+		db, err := n.env.Db()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.Tx(t3.ctx, func(tx operator.DbTx) error {
+			return model.ComputeTierPutInTx(n.env, t3.ctx, tx, &model.ComputeTier{
+				NetworkId: network, Tier: model.ComputeTierLevelMini, Market: model.ComputeMarketStripe,
+				MarketRef: "sub_request", PeriodStart: now, PeriodEnd: now.AddDate(0, 1, 0), State: model.ComputeTierStateActive,
+			}, now)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := read(bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 1)
+		request := answer.Requests[0]
+		if request.MemberId != member.String() || request.Action != "model" || request.Plan != "pro" || answer.Period.Tier != "mini" {
+			t.Fatal("wrong member, action or suggested plan")
+		}
+		n.clock.AdvanceTo(now.Add(time.Hour))
+		caller.Role = bridge.MemberRole_MEMBER_ROLE_MEMBER
+		if err := post(`{"action":"search"}`); err != nil {
+			t.Fatal(err)
+		}
+		n.clock.AdvanceTo(now.Add(7 * 24 * time.Hour))
+		if read(bridge.MemberRole_MEMBER_ROLE_OWNER, 1).Requests[0].Action != "search" {
+			t.Fatal("refreshing a second field retained the first")
+		}
+		n.clock.AdvanceTo(now.Add(7*24*time.Hour + time.Hour))
+		read(bridge.MemberRole_MEMBER_ROLE_OWNER, 0)
+	})
+}

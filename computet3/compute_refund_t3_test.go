@@ -19,6 +19,7 @@ import (
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 
@@ -85,10 +86,10 @@ func (self *computeT3Renewing) lot(kind model.ComputeLotKind, market model.Compu
 }
 
 // Reports networkId's store subscription to auto-renew, as a store's path does.
-func (self *computeT3Renewing) storeReport(market model.ComputeMarket, storeRef string, replaces string, credits int64, renews bool) *controller.ComputeStoreSubscriptionAnswer {
+func (self *computeT3Renewing) storeReport(market model.ComputeMarket, storeRef string, replaces string, nextTier sidecar.ComputeTier, renews bool) *controller.ComputeStoreSubscriptionAnswer {
 	self.t3.t.Helper()
 	answer, err := controller.ComputeMonthlyStoreReport(self.env, self.t3.ctx, self.settings, &controller.ComputeStoreSubscriptionReport{
-		NetworkId: self.networkId, Market: market, StoreRef: storeRef, ReplacesStoreRef: replaces, Credits: credits, Renews: renews,
+		NetworkId: self.networkId, Market: market, StoreRef: storeRef, ReplacesStoreRef: replaces, NextTier: nextTier, Renews: renews,
 	})
 	if err != nil {
 		self.t3.t.Fatal(err)
@@ -437,7 +438,7 @@ func TestClosureRefundsWithinNinetyDaysAndForfeitsTheRest(t *testing.T) {
 		refunding.saveCard(0, 0, 0)
 		subscriptionId := "sub_t3_close_" + refunding.networkId.String()
 		if err := controller.ComputeMonthlySubscribed(refunding.env, t3.ctx, refunding.settings, &controller.ComputeMonthlySubscription{
-			NetworkId: refunding.networkId, PayerMemberId: refunding.payerId, Credits: 10,
+			NetworkId: refunding.networkId, PayerMemberId: refunding.payerId, Tier: sidecar.ComputeTierMini,
 			StripeCustomerId: "cus_t3_" + refunding.payerId.String(), StripeSubscriptionId: subscriptionId,
 		}); err != nil {
 			t.Fatal(err)
@@ -508,7 +509,7 @@ func TestClosureWaitsOnStoreSubscriptionsItWasNotHanded(t *testing.T) {
 		old := refunding.lot(model.ComputeLotKindSubscription, model.ComputeMarketAppStore, computeT3Usd(10))
 		t3.mustExec(`UPDATE compute_lot SET create_time = create_time - interval '100 days' WHERE lot_id = $1`, old.LotId)
 		token := "token-t3-close-" + refunding.networkId.String()
-		if answer := refunding.storeReport(model.ComputeMarketGooglePlay, token, "", 25, true); !answer.Recorded {
+		if answer := refunding.storeReport(model.ComputeMarketGooglePlay, token, "", sidecar.ComputeTierPro, true); !answer.Recorded {
 			t.Fatalf("the Play plan: %+v", answer)
 		}
 		read, err := controller.ComputeStoreSubscriptionsOf(refunding.env, t3.ctx, refunding.settings, refunding.networkId)
@@ -551,7 +552,7 @@ func TestClosureWaitsOnStoreSubscriptionsItWasNotHanded(t *testing.T) {
 		if state := refunding.state(); state.Monthly.On {
 			t.Fatalf("the plan after the closure: %+v", state.Monthly)
 		}
-		if answer := refunding.storeReport(model.ComputeMarketGooglePlay, token, "", 25, true); !answer.Closed || answer.Recorded {
+		if answer := refunding.storeReport(model.ComputeMarketGooglePlay, token, "", sidecar.ComputeTierPro, true); !answer.Closed || answer.Recorded {
 			t.Fatalf("a report after the closure: %+v", answer)
 		}
 		// a retry closes again with the same read

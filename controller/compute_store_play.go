@@ -1,19 +1,21 @@
 package controller
 
-// ComputePlayStore (DESIGN-COMPUTE §9.5, §9.11, §9.12, §14.3, D-BAL-8; BAL-M12-10): Google Play's compute.* products,
-// whose purchases reach the server two ways, each read back from the Android Publisher API before anything is
-// credited, so neither the app's report nor a push is trusted for what was bought:
+// ComputePlayStore (DESIGN-COMPUTE §9.5, §9.11, §9.12, §14.3, §48.5, §48.6, D-BAL-8, D-TIER-2, D-TIER-12, D-TIER-18;
+// BAL-M12-10): Google Play's compute.* products, the three compute tiers, subscriptions in URnetwork Pro's own
+// subscription, whose purchases reach the server two ways, each read back from the Android Publisher API before
+// anything is credited, so neither the app's report nor a push is trusted for what was bought:
 //
 //	the app's report   POST api/subscription/verify-play-purchase with a compute.* product (VerifyPlayPurchase routes
-//	                   it here after its rate limit): a consumable read through purchases.products, credited once by
-//	                   its order id, then consumed (purchases.products.consume) at once, well inside the three days
-//	                   after which Play refunds a purchase never acknowledged, and never before the credit commits; a
-//	                   subscription read through subscriptionsv2, each period credited once by its own order id and
-//	                   then acknowledged; a pending purchase answers pending, which the app reports again
-//	the RTDNs          PlayWebhook routes compute's here: oneTimeProductNotification (a consumable purchased),
-//	                   subscriptionNotification (SUBSCRIPTION_PURCHASED, SUBSCRIPTION_RENEWED, SUBSCRIPTION_RECOVERED
-//	                   and SUBSCRIPTION_RESTARTED credit the period whose order they name; SUBSCRIPTION_REVOKED reverses
-//	                   it), and voidedPurchaseNotification, which reverses the lot of a compute order
+//	                   it here after its rate limit): a subscription read through subscriptionsv2, each period credited
+//	                   its tier's month's grant once by its own order id and then acknowledged; a pending purchase
+//	                   answers pending, which the app reports again; no compute product is a one-time product (§48.7)
+//	the RTDNs          PlayWebhook routes compute's here: subscriptionNotification (SUBSCRIPTION_PURCHASED,
+//	                   SUBSCRIPTION_RENEWED, SUBSCRIPTION_RECOVERED and SUBSCRIPTION_RESTARTED credit the period whose
+//	                   order they name; SUBSCRIPTION_REVOKED reverses it), voidedPurchaseNotification, which reverses
+//	                   the lot of a compute order, and a oneTimeProductNotification of the family, acknowledged
+//	Pro                each credited period, and each report of one, grants Pro for the period through Pro's cycle
+//	                   chain (computeStoreGrantPro, market compute_tier), once by its order id; a revoked or voided
+//	                   period's Pro ends with its lot
 //	the plan           each period's credit, and every other subscription notification (cancelled, on hold, in grace,
 //	                   paused, expired, revoked), reported to auto-renew by its purchase token as subscriptionsv2 answers
 //	                   it (sidecar/controller's ComputeMonthlyStoreReport): its plan, whether Play bills it again and the
@@ -21,9 +23,10 @@ package controller
 //	                   (compute_store_close.go)
 //
 // A subscription is credited by each period's order id, never its purchase token, which renewals share: a key on the
-// token would credit a subscription once ever. A replacement (its linkedPurchaseToken) grants the new plan's credits
-// less the old plan's for the part of its period Play gives back (computeStorePlanChange), the old subscription read
-// from subscriptionsv2 by the linked token.
+// token would credit a subscription once ever. A replacement (its linkedPurchaseToken), an upgrade Play prorates,
+// grants the new tier's grant less the old tier's for the part of its period Play gives back (computeStorePlanChange),
+// the old subscription read from subscriptionsv2 by the linked token; one replacing Pro's subscription, whose product is
+// none of compute's, grants the whole.
 //
 // The network is the one the obfuscated account id names, which the app sets at purchase, as a subscription payment id
 // or a plain network id, as Pro's purchases resolve it. A purchase naming none binds as Pro's do (play_purchase_binding,
@@ -34,12 +37,10 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"sync"
 	"time"
 
@@ -120,18 +121,17 @@ var computePlayStoreProcess = sync.OnceValue(func() *ComputePlayStore {
 
 // Play's words the paths read: identifiers of its API.
 const (
-	// purchases.products' purchaseState and consumptionState, and purchaseType's license test.
-	computePlayPurchased      = 0
-	computePlayPending        = 2
-	computePlayConsumed       = 1
-	computePlayPurchaseTest   = 0
 	computePlayAcknowledged   = "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
 	computePlayStateActive    = "SUBSCRIPTION_STATE_ACTIVE"
 	computePlayStatePending   = "SUBSCRIPTION_STATE_PENDING"
 	computePlayStateGrace     = "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"
 	computePlayStateCancelled = "SUBSCRIPTION_STATE_CANCELED"
-	// RTDN's types: a one-time product purchased; a subscription recovered, renewed, purchased, restarted or revoked.
-	computePlayOneTimePurchased       = 1
+	computePlayStateOnHold    = "SUBSCRIPTION_STATE_ON_HOLD"
+	computePlayStatePaused    = "SUBSCRIPTION_STATE_PAUSED"
+	computePlayStateExpired   = "SUBSCRIPTION_STATE_EXPIRED"
+	// A pending purchase the buyer cancelled before paying.
+	computePlayStatePendingCancelled = "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED"
+	// RTDN's types: a subscription recovered, renewed, purchased, restarted or revoked.
 	computePlaySubscriptionRecovered  = 1
 	computePlaySubscriptionRenewed    = 2
 	computePlaySubscriptionPurchased  = 4
@@ -141,16 +141,6 @@ const (
 	// What a binding made by a compute purchase records as its offer: an identifier.
 	computePlayBindingOffer = "compute"
 )
-
-// purchases.products' answer, the fields the paths read.
-type computePlayProductPurchase struct {
-	PurchaseTimeMillis          string `json:"purchaseTimeMillis"`
-	PurchaseState               *int   `json:"purchaseState"`
-	ConsumptionState            *int   `json:"consumptionState"`
-	OrderId                     string `json:"orderId"`
-	ObfuscatedExternalAccountId string `json:"obfuscatedExternalAccountId"`
-	PurchaseType                *int   `json:"purchaseType"`
-}
 
 // subscriptionsv2's answer, the fields the paths read beside Pro's PlaySubscription.
 type computePlaySubscription struct {
@@ -185,16 +175,6 @@ func computePlayGone(err error) bool {
 	return false
 }
 
-// A consumable's purchase as purchases.products holds it.
-func (self *ComputePlayStore) product(ctx context.Context, productId string, purchaseToken string) (*computePlayProductPurchase, error) {
-	return server.HttpGetRequireStatusOk[*computePlayProductPurchase](
-		ctx,
-		self.url(fmt.Sprintf("purchases/products/%s/tokens/%s", url.PathEscape(productId), url.PathEscape(purchaseToken))),
-		func(header http.Header) { self.api.AuthHeader(ctx, header) },
-		server.ResponseJsonObject[*computePlayProductPurchase],
-	)
-}
-
 // A subscription as subscriptionsv2 holds it.
 func (self *ComputePlayStore) subscription(ctx context.Context, purchaseToken string) (*computePlaySubscription, error) {
 	return server.HttpGetRequireStatusOk[*computePlaySubscription](
@@ -208,48 +188,6 @@ func (self *ComputePlayStore) subscription(ctx context.Context, purchaseToken st
 // A POST to path with no body, answered 2xx.
 func (self *ComputePlayStore) post(ctx context.Context, path string) error {
 	_, err := server.HttpPostRawRequireStatusOk(ctx, self.url(path), []byte{}, func(header http.Header) { self.api.AuthHeader(ctx, header) })
-	return err
-}
-
-// Consumes a consumable's purchase (purchases.products.consume): what tells Play the credit is given, and only after
-// its commit. ComputePlayConsume.
-func (self *ComputePlayStore) ComputePlayConsume(ctx context.Context, productId string, purchaseToken string) error {
-	if err := self.post(ctx, fmt.Sprintf("purchases/products/%s/tokens/%s:consume", url.PathEscape(productId), url.PathEscape(purchaseToken))); err != nil {
-		return fmt.Errorf("compute play: the consume of %s: %w", productId, err)
-	}
-	return nil
-}
-
-// A second consumer can get a purchase-state error after the first consumes
-// the order. Confirm the committed order's state with Play before accepting
-// that result. Preserve the original consume error if the check fails.
-func (self *ComputePlayStore) consumeCommittedProduct(ctx context.Context, productId string, purchaseToken string, orderId string) error {
-	err := self.ComputePlayConsume(ctx, productId, purchaseToken)
-	var status *server.HttpStatusError
-	if !errors.As(err, &status) || status.StatusCode != http.StatusBadRequest {
-		return err
-	}
-	var failure struct {
-		Error struct {
-			Code   int
-			Status string
-			Errors []struct{ Reason string }
-		}
-	}
-	if json.Unmarshal([]byte(status.ResponseBody), &failure) != nil || failure.Error.Code != http.StatusBadRequest {
-		return err
-	}
-	if failure.Error.Status != "FAILED_PRECONDITION" && !slices.ContainsFunc(failure.Error.Errors, func(detail struct{ Reason string }) bool {
-		return detail.Reason == "invalidPurchaseState"
-	}) {
-		return err
-	}
-	current, lookupErr := self.product(ctx, productId, purchaseToken)
-	if lookupErr == nil && current != nil && current.OrderId == orderId &&
-		current.PurchaseState != nil && *current.PurchaseState == computePlayPurchased &&
-		current.ConsumptionState != nil && *current.ConsumptionState == computePlayConsumed {
-		return nil
-	}
 	return err
 }
 
@@ -350,65 +288,6 @@ type computePlayOutcome struct {
 	credited bool
 }
 
-// Credits a consumable's purchase, then consumes it (see the file header). reporter is the reporting network, nil for
-// a notification.
-func (self *ComputePlayStore) consumable(ctx context.Context, product *sidecar.ComputeStoreProduct, purchaseToken string, reporter *server.Id) (*computePlayOutcome, error) {
-	purchase, err := self.product(ctx, product.ProductId, purchaseToken)
-	if computePlayGone(err) {
-		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if purchase.PurchaseState == nil || purchase.OrderId == "" {
-		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
-	}
-	switch *purchase.PurchaseState {
-	case computePlayPurchased:
-	case computePlayPending:
-		return &computePlayOutcome{status: VerifyPurchaseStatusPending}, nil
-	default:
-		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
-	}
-	if purchase.PurchaseType != nil && *purchase.PurchaseType == computePlayPurchaseTest && !self.settings.TestCredit {
-		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
-	}
-	networkId, err := self.networkOf(ctx, purchase.ObfuscatedExternalAccountId, purchaseToken, "", reporter)
-	if err != nil {
-		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
-	}
-	if networkId == nil {
-		// nothing names its network until the app's report binds it: Pub/Sub delivers it again
-		return nil, errors.New("compute play: a purchase no account id or binding names")
-	}
-	if reporter != nil && *networkId != *reporter {
-		return &computePlayOutcome{status: VerifyPurchaseStatusWrongNetwork}, nil
-	}
-	answer, err := ComputeStoreCredit(self.deps.Env(), ctx, &self.deps, &ComputeStorePurchase{
-		Market:        sidecarmodel.ComputeMarketGooglePlay,
-		NetworkId:     *networkId,
-		MarketRef:     purchase.OrderId,
-		Product:       product,
-		AmountNanoUsd: product.Credits * sidecarmodel.ComputeCreditNanoUsd,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if answer.Gone {
-		return self.gone(ctx, purchase.OrderId, networkId)
-	}
-	// the credit committed: only now is the purchase consumed
-	if purchase.ConsumptionState == nil || *purchase.ConsumptionState != computePlayConsumed {
-		if err := self.consumeCommittedProduct(ctx, product.ProductId, purchaseToken, purchase.OrderId); err != nil {
-			return nil, err
-		}
-	}
-	if answer.Credited {
-		return &computePlayOutcome{status: VerifyPurchaseStatusCredited, credited: true}, nil
-	}
-	return &computePlayOutcome{status: VerifyPurchaseStatusAlreadyCredited}, nil
-}
-
 // A gone network's purchase: refunded through Play, and recorded for support where the refund fails.
 func (self *ComputePlayStore) gone(ctx context.Context, orderId string, networkId *server.Id) (*computePlayOutcome, error) {
 	if err := self.refund(ctx, orderId); err != nil {
@@ -427,10 +306,14 @@ func computePlayPeriodOrderId(sub *computePlaySubscription) string {
 	return sub.LatestOrderId
 }
 
-// What a subscription's current period credits: its plan's credits, or, for a replacement's first period, the
-// difference from the plan its linked token held (see the file header).
+// What a subscription's current period credits: its tier's month's grant, or, for a replacement's first period, the
+// difference from the tier its linked token held (see the file header).
 func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.ComputeStoreProduct, sub *computePlaySubscription, orderId string) (int64, error) {
-	full := product.Credits * sidecarmodel.ComputeCreditNanoUsd
+	env := self.deps.Env()
+	full, err := computeStoreTierGrant(env, ctx, &self.deps, product)
+	if err != nil {
+		return 0, err
+	}
 	if sub.LinkedPurchaseToken == "" || computePlayRenewalOrder(orderId) {
 		return full, nil
 	}
@@ -448,15 +331,34 @@ func (self *ComputePlayStore) periodGrant(ctx context.Context, product *sidecar.
 	if len(old.LineItems) == 0 || old.LineItems[0] == nil {
 		return full, nil
 	}
-	oldProduct, ok := sidecar.ComputeStoreProductOf(self.deps.Products, old.LineItems[0].ProductId)
-	if !ok || !oldProduct.Monthly {
+	oldProduct, ok := sidecar.ComputeStoreProductOf(self.deps.products, old.LineItems[0].ProductId)
+	if !ok {
+		// Pro's subscription, or no tier sold: nothing of a grant to give back
 		return full, nil
 	}
 	oldEnd, err := old.LineItems[0].ParseExpiryTime()
 	if err != nil {
 		return 0, fmt.Errorf("compute play: the replaced plan's expiry: %w", err)
 	}
-	return computeStorePlanChange(product.Credits, oldProduct.Credits, oldEnd.AddDate(0, -1, 0), oldEnd, start), nil
+	oldGrant, err := computeStoreTierGrant(env, ctx, &self.deps, oldProduct)
+	if err != nil {
+		return 0, err
+	}
+	return computeStorePlanChange(full, oldGrant, oldEnd.AddDate(0, -1, 0), oldEnd, start), nil
+}
+
+// The paid period of sub's current line item: from a month before its expiry, or the subscription's start where that
+// is later, to its expiry.
+func computePlayPaidPeriod(sub *computePlaySubscription) (time.Time, time.Time, error) {
+	paidEnd, err := sub.LineItems[0].ParseExpiryTime()
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("compute play: the period's expiry: %w", err)
+	}
+	start := paidEnd.AddDate(0, -1, 0)
+	if subscriptionStart, err := time.Parse(time.RFC3339, sub.StartTime); err == nil && start.Before(subscriptionStart) && subscriptionStart.Before(paidEnd) {
+		start = subscriptionStart
+	}
+	return start, paidEnd, nil
 }
 
 // Whether orderId is a renewal's: Play suffixes a subscription's renewal orders with ..<n>.
@@ -482,7 +384,7 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if len(sub.LineItems) == 0 || sub.LineItems[0] == nil {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, sub.LineItems[0].ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, sub.LineItems[0].ProductId)
 	if !ok || !product.Monthly {
 		return &computePlayOutcome{status: VerifyPurchaseStatusInvalid}, nil
 	}
@@ -528,6 +430,18 @@ func (self *ComputePlayStore) period(ctx context.Context, purchaseToken string, 
 	if answer.Gone {
 		return self.gone(ctx, orderId, networkId)
 	}
+	// the period's Pro, after its grant, once by its order id
+	periodStart, paidEnd, err := computePlayPaidPeriod(sub)
+	if err != nil {
+		return nil, err
+	}
+	err = computeStoreGrantPro(ctx, &self.deps, &ComputeTierProPeriod{
+		NetworkId: *networkId, Tier: product.Tier, StartTime: periodStart, PaidEndTime: paidEnd,
+		TransactionId: orderId, PurchaseToken: purchaseToken,
+	})
+	if err != nil {
+		return nil, err
+	}
 	if err := self.acknowledge(ctx, product.ProductId, purchaseToken, sub); err != nil {
 		return nil, err
 	}
@@ -558,10 +472,18 @@ func computePlayAccountIdOf(sub *computePlaySubscription) string {
 // (playSubscriptionRenews, as the deletion's cancellation reads it) and the subscription it replaced, its linked token,
 // so a replacement moves the plan's row along its chain.
 func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.Id, purchaseToken string, sub *computePlaySubscription, product *sidecar.ComputeStoreProduct) error {
-	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeStoreSubscriptionReport{
+	renews := playSubscriptionRenews(&sub.PlaySubscription)
+	report := &sidecarcontroller.ComputeStoreSubscriptionReport{
 		NetworkId: networkId, Market: sidecarmodel.ComputeMarketGooglePlay, StoreRef: purchaseToken, ReplacesStoreRef: sub.LinkedPurchaseToken,
-		Credits: product.Credits, Renews: playSubscriptionRenews(&sub.PlaySubscription),
-	})
+		NextTier: product.Tier, Renews: renews, State: computePlayTierState(sub.SubscriptionState, renews),
+	}
+	if report.State != sidecarmodel.ComputeTierStateEnded && sub.SubscriptionState != computePlayStatePending {
+		// the period its line item paid for; a pending purchase has paid none
+		if start, paidEnd, err := computePlayPaidPeriod(sub); err == nil {
+			report.Tier, report.PeriodStart, report.PeriodEnd = product.Tier, start, paidEnd
+		}
+	}
+	answer, err := sidecarcontroller.ComputeMonthlyStoreReport(self.deps.Env(), ctx, self.deps.Ledger, report)
 	if err != nil {
 		return fmt.Errorf("compute play: the plan's report: %w", err)
 	}
@@ -570,6 +492,25 @@ func (self *ComputePlayStore) reportPlan(ctx context.Context, networkId server.I
 		glog.Infof("[compute]play: a Play compute subscription of %s renews beside its other monthly plan, unrecorded\n", networkId)
 	}
 	return nil
+}
+
+// A compute subscription's state as subscriptionsv2 holds it (§48.17): in grace or on hold, Play's billing retry;
+// cancelled, or paused (a reading: §48.17 names no paused state, and a paused subscription keeps its paid period and
+// bills nothing until it resumes), ending at its period's end; expired, revoked or its pending purchase cancelled,
+// ended; else active while it renews and ending where it does not.
+func computePlayTierState(subscriptionState string, renews bool) sidecarmodel.ComputeTierState {
+	switch subscriptionState {
+	case computePlayStateGrace, computePlayStateOnHold:
+		return sidecarmodel.ComputeTierStateRetry
+	case computePlayStateCancelled, computePlayStatePaused:
+		return sidecarmodel.ComputeTierStateEnding
+	case computePlayStateExpired, computePlayStatePendingCancelled:
+		return sidecarmodel.ComputeTierStateEnded
+	}
+	if renews {
+		return sidecarmodel.ComputeTierStateActive
+	}
+	return sidecarmodel.ComputeTierStateEnding
 }
 
 // A subscription's change of renewal (cancelled, on hold, in grace, paused, expired and the like), reported to
@@ -593,7 +534,7 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 	if len(sub.LineItems) == 0 || sub.LineItems[0] == nil {
 		return nil
 	}
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, sub.LineItems[0].ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, sub.LineItems[0].ProductId)
 	if !ok || !product.Monthly || (sub.TestPurchase != nil && !self.settings.TestCredit) {
 		return nil
 	}
@@ -611,18 +552,15 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 
 // The app's report of a compute purchase (see the file header), from clientSession's network.
 func (self *ComputePlayStore) VerifyPurchase(args *VerifyPlayPurchaseArgs, clientSession *session.ClientSession) (*VerifyStorePurchaseResult, error) {
-	product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, args.ProductId)
+	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, args.ProductId)
 	if !ok {
 		return NewVerifyStorePurchaseInvalid(), nil
 	}
-	reporter := clientSession.ByJwt.NetworkId
-	var outcome *computePlayOutcome
-	var err error
-	if product.Monthly {
-		outcome, err = self.period(clientSession.Ctx, args.PurchaseToken, &reporter)
-	} else {
-		outcome, err = self.consumable(clientSession.Ctx, product, args.PurchaseToken, &reporter)
+	if !product.Monthly {
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
+	reporter := clientSession.ByJwt.NetworkId
+	outcome, err := self.period(clientSession.Ctx, args.PurchaseToken, &reporter)
 	if err != nil {
 		return nil, err
 	}
@@ -635,15 +573,13 @@ func (self *ComputePlayStore) Rtdn(ctx context.Context, message *PlayRtdnMessage
 	switch {
 	case message.OneTimeProductNotification != nil:
 		notification := message.OneTimeProductNotification
-		product, ok := sidecar.ComputeStoreProductOf(self.deps.Products, notification.Sku)
+		product, ok := sidecar.ComputeStoreProductOf(self.deps.products, notification.Sku)
 		if !ok {
 			return sidecar.ComputeStoreProductFamilyOf(notification.Sku), nil
 		}
-		if notification.NotificationType != computePlayOneTimePurchased || product.Monthly {
-			return true, nil
-		}
-		_, err := self.consumable(ctx, product, notification.PurchaseToken, nil)
-		return true, err
+		// every compute product is a subscription: a one-time notice of one is no purchase of ours to credit
+		glog.Infof("[compute]play: a one-time notice of the subscription %s, acknowledged\n", product.ProductId)
+		return true, nil
 	case message.SubscriptionNotification != nil:
 		notification := message.SubscriptionNotification
 		if !sidecar.ComputeStoreProductFamilyOf(notification.SubscriptionId) {
@@ -670,8 +606,10 @@ func (self *ComputePlayStore) Rtdn(ctx context.Context, message *PlayRtdnMessage
 			// no compute lot: Pro's, or a compute order never credited
 			return false, nil
 		}
-		_, err = ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketGooglePlay, notification.OrderId)
-		return true, err
+		if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketGooglePlay, notification.OrderId); err != nil {
+			return true, err
+		}
+		return true, computeStoreEndPro(ctx, notification.OrderId)
 	}
 	return false, nil
 }
@@ -691,6 +629,9 @@ func (self *ComputePlayStore) revoked(ctx context.Context, purchaseToken string)
 		return nil
 	}
 	if _, err := ComputeStoreReverse(self.deps.Env(), ctx, &self.deps, sidecarmodel.ComputeMarketGooglePlay, orderId); err != nil {
+		return err
+	}
+	if err := computeStoreEndPro(ctx, orderId); err != nil {
 		return err
 	}
 	// a revoked subscription renews nothing more

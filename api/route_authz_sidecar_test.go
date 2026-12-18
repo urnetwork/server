@@ -257,8 +257,11 @@ var sidecarAllowlist = []string{
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
-	"GET /compute/auto-renew",
-	"POST /compute/auto-renew",
+	"POST /compute/credits/x402",
+	"POST /compute/credits/crypto",
+	"GET /compute/tiers",
+	"POST /compute/request",
+	"GET /compute/paygo",
 	"GET /compute/charges",
 	"GET /compute/statement",
 	"GET /compute/spend",
@@ -291,10 +294,14 @@ var sidecarRouteFamilies = []string{
 }
 
 // The routes under those families whose own class keeps them refused (§7.4).
+// Classify by method as well as path. A device can read paygo, but only
+// the signed-in web account can set it up.
 var sidecarRouteFamilyRefusals = []string{
-	"/sidecar/availability",
-	"/smtp/appeal",
-	"/mail/direct-mx",
+	"GET /sidecar/availability",
+	"POST /smtp/appeal",
+	"POST /mail/direct-mx",
+	"DELETE /mail/direct-mx",
+	"POST /compute/paygo",
 }
 
 func strictExpProofStub(t *testing.T) {
@@ -373,7 +380,7 @@ func TestSidecarTokenRoutes(t *testing.T) {
 				t.Errorf("%s: strict_exp gate = %t, on the allowlist = %t", key, route.RefusesStrictExpCredentials(), strictExpRoutes[key])
 			}
 			for _, family := range sidecarRouteFamilies {
-				if strings.HasPrefix(route.Pattern(), family) && !strictExpRoutes[key] && !slices.Contains(sidecarRouteFamilyRefusals, route.Pattern()) {
+				if strings.HasPrefix(route.Pattern(), family) && !strictExpRoutes[key] && !slices.Contains(sidecarRouteFamilyRefusals, key) {
 					t.Errorf("%s is under §7.4's sidecar family %s and off the allowlist", key, family)
 				}
 			}
