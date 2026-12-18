@@ -210,9 +210,9 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-provider-balance-low",
-		row:            "a compute provider balance under its page line, or unreadable",
+		row:            "a gamma balance under 3 days, a manual account under 5 days, an unreadable balance or a Chutes hold shortfall",
 		firstMilestone: "M12",
-		action:         "sidecarctl compute payout status; gamma's top-up, or a prepaid account paid and recorded with sidecarctl compute payout record",
+		action:         computeProviderBalanceAction,
 	},
 	{
 		class:          "compute-chain-stopped",
@@ -222,9 +222,9 @@ var pageClasses = []pageClass{
 	},
 	{
 		class:          "compute-gamma-unknown-spend",
-		row:            "an unknown GammaSpent from our hotkeys",
+		row:            "an unexplained finalized gamma wallet movement",
 		firstMilestone: "M12",
-		action:         "the deposit's cap is 0: pause the provider in the treasury, rotate K_P and reconcile the provider's VM list",
+		action:         computeGammaUnknownSpendAction,
 	},
 	{
 		class:          "compute-policy-expiring",

@@ -52659,14 +52659,9 @@ Classes:
   minutes.
 - `compute-attestation-failures` **PAGE**: attestation failures above 5% of a
   provider's attestations for 10 minutes.
-- `compute-provider-balance-low` **PAGE**: `compute_provider_balance` pages
-  for a provider: its balance is under its method's page line of its forecast
-  (gamma 3 days, a prepaid account 5; QD-1776), or it could not be read after
-  the check's tries. The page names the top-up target (gamma 7 days, prepaid
-  14): gamma's top-up, or a card, TAO or USDC payment recorded with `sidecarctl
-  compute payout record`.
+- `compute-provider-balance-low` **PAGE** when a gamma balance covers under 3 days, a manual account covers under 5 days, the provider balance check exhausts its reads, or Chutes cannot cover a hold. Check `sidecarctl compute payout status`. Use `sidecarctl compute treasury topup` to reach 7 days for gamma. Fund a manual account to 14 days under the agreed terms and record each payment once with `sidecarctl compute payout record`. Chutes USDC requires the separate K-112 approval. A failed hold starts no transfer.
 - `compute-chain-stopped` **PAGE** when a payment stop stands, the isolated signer has not acknowledged the decision, or the hourly count check cannot read a wallet after its configured attempts. An unreadable chain alone leaves the operator decision unchanged. Read `sidecarctl compute chains status`, compare the finalized counts with recorded transactions, and investigate the signer's own stop independently. Two different operators must sign the same incident to resume payments.
-- `compute-gamma-unknown-spend` **PAGE**: `compute_gamma_watch`'s alarm.
+- `compute-gamma-unknown-spend` **PAGE** retains the legacy `gamma_unknown_spend` alarm for an unexplained finalized gamma wallet movement. Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure. The current hourly wallet check pages through `compute-chain-stopped`.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.

@@ -3,6 +3,7 @@ package monitor
 // SIGNALS.md §33.2 (CSRV-M12-06): each provider page at its line and not below it, each provider its own target.
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,22 @@ func TestComputeChainStopPages(t *testing.T) {
 	result, ok := computeTestFindings(findings, "compute-chain-stopped")["compute"]
 	if !ok || result.healthy || result.unobservable {
 		t.Fatalf("chain stop page %+v", result)
+	}
+}
+
+// A historical alarm still pages the rota, without assuming an automatic cap change took place.
+func TestComputeGammaUnknownSpendPage(t *testing.T) {
+	findings := computeFamilyJudge(computeProvidersFamily(), computeTestSettings("providers"), []*sidecarStorageSample{
+		computeTestLive(), computeTestSample("compute-gamma-unknown-spend", "alarms", 1, nil),
+	})
+	legacy, ok := computeTestFindings(findings, "compute-gamma-unknown-spend")["compute"]
+	row, listed := pageClassOf("compute-gamma-unknown-spend")
+	if !ok || legacy.healthy || legacy.unobservable || !listed || row.action != legacy.action ||
+		!strings.Contains(row.action, "two-operator") || strings.Contains(row.action, "cap is 0") {
+		t.Fatalf("gamma action %+v, page %+v", legacy, row)
+	}
+	balance, ok := pageClassOf("compute-provider-balance-low")
+	if !ok || !strings.Contains(balance.row, "Chutes") || !strings.Contains(balance.action, "7 days") || !strings.Contains(balance.action, "14 days") {
+		t.Fatalf("provider balance procedure %+v", balance)
 	}
 }
