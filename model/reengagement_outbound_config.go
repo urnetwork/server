@@ -55,6 +55,10 @@ import (
 
 // The `outbound` section of reengagement.yml.
 type ReengagementOutboundConfig struct {
+	// QD-2107. Only "open" accepts requests. Set "launched" or "cancelled"
+	// on the api and taskworker to end collection and erase all requests.
+	// The setting never enables delivery or changes a campaign.
+	TeamLaunchNotice string `yaml:"team_launch_notice"`
 	// the stream's Brevo template ids, template -> variant -> locale, kept
 	// apart from the program's own `brevo.templates`, which
 	// mmm/reengagement's write-config replaces whole. reply_to and

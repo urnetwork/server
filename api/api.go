@@ -322,6 +322,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/friends/apply", handlers.FriendsApply),
 
 		router.NewRoute("POST", "/preferences/set-preferences", handlers.AccountPreferencesSet),
+		router.NewRoute("POST", "/team-launch/notice", handlers.TeamLaunchNotice),
 		router.NewRoute("GET", "/preferences", handlers.AccountPreferencesGet),
 		router.NewRoute("POST", "/preferences/confirm-email", handlers.ProductUpdatesEmailConfirm),
 		// the account Settings switch for the epoch earnings email, which its

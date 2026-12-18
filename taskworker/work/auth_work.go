@@ -50,6 +50,7 @@ func RemoveExpiredAuthCodes(
 	authCodeCount := model.RemoveExpiredAuthCodes(ctx, minTime)
 	glog.Infof("[authw]removed %d auth codes.\n", authCodeCount)
 	model.RemoveExpiredVerifyCodes(ctx, minTime)
+	model.ClearEndedTeamLaunchNotices(ctx)
 
 	attemptCount := model.RemoveExpiredAccountActionAttempts(ctx, now.Add(-model.AccountActionAttemptRetention))
 	// the budgets keyed by an address hash keep their attempts only for
