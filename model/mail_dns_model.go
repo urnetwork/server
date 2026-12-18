@@ -15,12 +15,18 @@ type MailRecords struct {
 }
 
 type MailDomain struct {
-	Domain  string        `json:"domain"`
-	Kind    string        `json:"kind"`
-	Prompt  string        `json:"prompt"`
-	Device  string        `json:"device"`
-	Checked int64         `json:"checked"`
-	Records []*MailRecord `json:"records"`
+	Departed   int64               `json:"departed,omitempty"`
+	Management string              `json:"management,omitempty"`
+	Stage      string              `json:"stage,omitempty"`
+	Since      int64               `json:"since,omitempty"`
+	Hold       string              `json:"hold,omitempty"`
+	History    []*MailRecordChange `json:"history,omitempty"`
+	Domain     string              `json:"domain"`
+	Kind       string              `json:"kind"`
+	Prompt     string              `json:"prompt"`
+	Device     string              `json:"device"`
+	Checked    int64               `json:"checked"`
+	Records    []*MailRecord       `json:"records"`
 }
 
 type MailRecord struct {

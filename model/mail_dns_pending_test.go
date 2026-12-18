@@ -125,6 +125,31 @@ func TestMailDnsVerifiedTeamConsentAndSourceIsolation(t *testing.T) {
 		if err != nil || len(change.Records) != 1 || change.Records[0].Type != "CNAME" {
 			t.Fatalf("management %+v %v", change, err)
 		}
+		for _, entry := range []struct {
+			who   *session.ClientSession
+			admin bool
+		}{{owner, true}, {newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleMember, false), false}} {
+			answer, err := GetMailRecords(entry.who, false, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var visible *MailDomain
+			for _, zone := range answer.Domains {
+				if zone.Domain == domain {
+					visible = zone
+				}
+			}
+			if visible == nil {
+				t.Fatal("verified custom domain not visible")
+			}
+			if entry.admin {
+				if visible.Management != "managed" || visible.Stage != "quarantine" || visible.Since <= 0 || len(visible.History) != 1 || visible.History[0].Action != "manage.quarantine" {
+					t.Fatal("current management or history missing")
+				}
+			} else if visible.Management != "" || visible.Stage != "" || visible.Since != 0 || visible.Hold != "" || len(visible.History) > 0 {
+				t.Fatal("managed detail disclosed to a member")
+			}
+		}
 		target := change.Records[0].Want
 		served := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: target, Type: dns.TypeTXT}]
 		if len(served.Rdata) != 1 || !strings.Contains(served.Rdata[0], "p=quarantine") || !strings.Contains(served.Rdata[0], "sp=reject") || !strings.Contains(served.Rdata[0], "@rpt.report.example") {
@@ -308,6 +333,47 @@ func TestMailDnsSourceRetention(t *testing.T) {
 				if count != 1 {
 					t.Errorf("source rows at %v for %s = %d, want 1", day, id, count)
 				}
+			}
+		})
+	})
+}
+
+// The durable log remains private. B21 gets only the most recent thirty days on records it can still see.
+func TestMailDnsAuditHistoryRetainsRepeatedRepairs(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		key := mailDnsKey{domain: strings.TrimSuffix(apex, "."), owner: apex, rrtype: "MX"}
+		target := mailDnsAuditTarget(networkId, key)
+		snapshot := func() *MailRecords {
+			return &MailRecords{Domains: []*MailDomain{{Domain: key.domain, Kind: "label", Records: []*MailRecord{{Owner: key.owner, Type: key.rrtype}}}}}
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			for i := 0; i < 2; i++ {
+				mailDnsTargetEvent(ctx, tx, networkId, "repair", &target, nil)
+			}
+			mailDnsEvent(ctx, tx, networkId, "repair", nil)
+			other := mailDnsAuditTarget(server.NewId(), key)
+			mailDnsTargetEvent(ctx, tx, networkId, "repair", &other, nil)
+			now := server.NowUtc().Add(time.Second)
+			current := snapshot()
+			current.recentChanges(ctx, tx, networkId, false, now)
+			if rows := current.Domains[0].History; len(rows) != 2 || rows[0].Time < rows[1].Time || rows[0].Action != "repair" || rows[0].Owner != key.owner {
+				t.Fatal("misattributed recent events")
+			}
+			expired := snapshot()
+			expired.recentChanges(ctx, tx, networkId, true, now.AddDate(0, 0, 31))
+			if len(expired.Domains[0].History) != 0 {
+				t.Fatal("old event exposed")
+			}
+			legacy := snapshot()
+			row := legacy.Domains[0].Records[0]
+			row.FixedBy = "server"
+			row.Fixed = now.AddDate(0, 0, 30).UnixMilli()
+			legacy.recentChanges(ctx, tx, networkId, false, now.AddDate(0, 0, 31))
+			if len(legacy.Domains[0].History) != 1 || legacy.Domains[0].History[0].Time != row.Fixed {
+				t.Fatal("legacy repair proof was lost")
 			}
 		})
 	})

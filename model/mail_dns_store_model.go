@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,12 +69,17 @@ func (self *mailDnsCheck) store(ctx context.Context, tx server.PgTx, networkId s
 }
 
 func mailDnsEvent(ctx context.Context, tx server.PgTx, networkId server.Id, action string, clientSession *session.ClientSession) {
+	mailDnsTargetEvent(ctx, tx, networkId, action, nil, clientSession)
+}
+
+// Only a record-level change binds an opaque target. A setup request or alarm stays unattributed.
+func mailDnsTargetEvent(ctx context.Context, tx server.PgTx, networkId server.Id, action string, target *server.Id, clientSession *session.ClientSession) {
 	event := &AdminEvent{
 		NetworkId: networkId, ActorKind: AdminEventActorSystem, Action: "mail.records." + action,
-		TargetKind: AdminEventTargetDomain, Result: AdminEventResultOk,
+		TargetKind: AdminEventTargetDomain, TargetId: target, Result: AdminEventResultOk,
 	}
 	if clientSession != nil {
-		event = NewSessionAdminEvent(clientSession, event.Action, event.TargetKind, nil)
+		event = NewSessionAdminEvent(clientSession, event.Action, event.TargetKind, target)
 	}
 	AddAdminEventInTx(ctx, tx, event)
 }
@@ -104,6 +110,10 @@ func mailDnsDisplay(rows []*mailDnsCheck, admin bool, settings *MailDnsSettings)
 			answer.Domains = append(answer.Domains, current)
 		}
 		prompt := row.prompt(settings, admin)
+		if row.departTime != nil {
+			current.Departed = row.departTime.UnixMilli()
+			prompt = "hidden"
+		}
 		if priority[prompt] > priority[current.Prompt] {
 			current.Prompt = prompt
 		}
@@ -135,7 +145,14 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 			return
 		}
 		rows := mailDnsRows(ctx, tx, networkId)
+		rows = slices.DeleteFunc(rows, func(row *mailDnsCheck) bool {
+			return row.departTime != nil && !row.departTime.After(now.AddDate(0, 0, -90))
+		})
 		answer = mailDnsDisplay(rows, admin, settings)
+		if admin {
+			answer.managedDetails(ctx, tx, networkId)
+		}
+		answer.recentChanges(ctx, tx, networkId, admin, now)
 		stale := len(rows) == 0
 		for _, row := range rows {
 			stale = stale || now.Sub(row.lastCheck) > settings.StaleAfter

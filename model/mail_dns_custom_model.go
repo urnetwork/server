@@ -177,7 +177,7 @@ func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSessi
 					UPDATE network_domain SET dmarc_management = 'managed', dmarc_floor = $3, dmarc_step = $3,
 						dmarc_since = $4, dmarc_hold = NULL WHERE network_id = $1 AND domain = $2
 				`, networkId, domain, step, now))
-				mailDnsEvent(ctx, tx, networkId, "manage", clientSession)
+				custom.transition(ctx, tx, "manage", step, "CNAME", clientSession)
 			} else {
 				if custom.management == "off" {
 					panic(dnsWriteRefusal{err: ErrMailDnsRefused})
@@ -190,7 +190,7 @@ func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSessi
 					UPDATE network_domain SET dmarc_management = 'leaving', dmarc_since = $3, dmarc_hold = NULL
 					WHERE network_id = $1 AND domain = $2
 				`, networkId, domain, now))
-				mailDnsEvent(ctx, tx, networkId, "leave", clientSession)
+				custom.transition(ctx, tx, "leave", custom.step, "TXT", clientSession)
 			}
 			change := &mailDnsCheck{MailRecord: *record, domain: domain, kind: "custom", lastCheck: now, fixedTime: &now}
 			if custom.dmarc != nil {
@@ -400,7 +400,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 		}
 		if observed.Have != "" {
 			self.beginDrain(ctx, tx, now)
-			mailDnsEvent(ctx, tx, self.networkId, "cname.changed", nil)
+			self.transition(ctx, tx, "changed", self.step, "CNAME", nil)
 			return nil
 		}
 		if observed.firstFail != nil && !now.Before(observed.firstFail.AddDate(0, 0, 90)) {
@@ -410,7 +410,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 			server.RaisePgResult(tx.Exec(ctx, `
 				UPDATE network_domain SET dmarc_hold = 'removed' WHERE network_id = $1 AND domain = $2
 			`, self.networkId, self.domain))
-			mailDnsEvent(ctx, tx, self.networkId, "cname.removed", nil)
+			self.transition(ctx, tx, "removed", self.step, "CNAME", nil)
 		}
 		return nil
 	}
@@ -428,9 +428,13 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 				UPDATE network_domain SET dmarc_hold = NULLIF($3,'') WHERE network_id = $1 AND domain = $2
 			`, self.networkId, self.domain, hold))
 			if hold != "" {
-				mailDnsEvent(ctx, tx, self.networkId, "hold", nil)
+				cause := "reports"
+				if strings.HasPrefix(hold, "unsigned ") {
+					cause = "unsigned"
+				}
+				self.transition(ctx, tx, cause, self.step, "CNAME", nil)
 			} else {
-				mailDnsEvent(ctx, tx, self.networkId, "resume", nil)
+				self.transition(ctx, tx, "resume", self.step, "CNAME", nil)
 			}
 		}
 		return nil
@@ -446,7 +450,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 		UPDATE network_domain SET dmarc_floor = $3, dmarc_step = $3, dmarc_since = $4, dmarc_hold = NULL
 		WHERE network_id = $1 AND domain = $2
 	`, self.networkId, self.domain, step, now))
-	mailDnsEvent(ctx, tx, self.networkId, "step", nil)
+	self.transition(ctx, tx, "step", step, "CNAME", nil)
 	return nil
 }
 
@@ -465,7 +469,7 @@ func (self *mailDnsCustom) endManagement(ctx context.Context, tx server.PgTx) er
 		UPDATE network_domain SET dmarc_management = 'off', dmarc_hold = NULL, dmarc_since = NULL
 		WHERE network_id = $1 AND domain = $2
 	`, self.networkId, self.domain))
-	mailDnsEvent(ctx, tx, self.networkId, "stop", nil)
+	self.transition(ctx, tx, "stop", self.step, "TXT", nil)
 	return nil
 }
 
