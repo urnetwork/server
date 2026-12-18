@@ -24,6 +24,13 @@ package controller
 //	         api's waking writer; 200 with each item's result in the order asked: 200, 403, or 503 for an item
 //	         whose hint was not written, which the holder's next push or the subscriber's resync covers
 //
+// A mail receiver's wake for a closed app paired with it (§15.4's paired mail; QD-1684; sidecar's
+// mail_remote_wake.go) comes here as one more item in this form: EVS_HEAD_CHANGED on the member's mailbox topic,
+// evs:<mailbox repo>, for the paired device's sidecar, as the owner decided on 2026-12-08 (question
+// storage-mail-paired-wake-kind), which dropped a MAIL_RECEIVED kind. So the route takes no new kind or field, api
+// learns only that a repo moved, nothing of the mail, and the per-item refusals and the rate hold for it as for every
+// other item; the push sender wakes the app through the evs wake class.
+//
 // Dark until M8, as POST /sidecar/wake is: while MG1 is not in the binary or sidecar.yml's wake switch is off the
 // handler answers 503 with Retry-After before it reads the body. A check that cannot run refuses: the caller's
 // binding or the targets unread, or the rate uncounted, is 503 for the call, and nothing is hinted unverified or
