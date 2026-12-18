@@ -125,3 +125,14 @@ DAY-1	TestE2eUserDay1	P1	-	default	-
 DAY-2	TestE2eUserDay2	P2	-	default	-
 DAY-3	TestE2eUserDay3	P2	-	default	-
 DAY-4	TestE2eUserDay4	P1	-	default	-
+TEEP-1	TestE2eUserTeep1	P0	-	default	Partner P, after its gate
+TEEP-2	TestE2eUserTeep2	P0	-	default	-
+TEEP-3	TestE2eUserTeep3	P1	-	default	-
+TEEP-4	TestE2eUserTeep4	P0	-	default	Partner P's staging endpoint, after its answers
+TEEP-5	TestE2eUserTeep5	P1	-	default	-
+TEEP-6	TestE2eUserTeep6	P1	-	default	-
+TEEP-7	TestE2eUserTeep7	P1	-	default	-
+TEEP-8	TestE2eUserTeep8	P1	-	default	-
+TEEP-9	TestE2eUserTeep9	P0	-	default	-
+TEEP-10	TestE2eUserTeep10	P0	-	default	-
+TEEP-11	TestE2eUserTeep11	P1	-	default	Chutes, after its gate

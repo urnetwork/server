@@ -839,6 +839,22 @@ tables:
       exposure_time: compute-7
       published_time: compute-7
       version: compute-7
+  # One-use instance grants and settlement receipts under compute-1 (QD-1966).
+  compute_tee_grant:
+    group: MG-C2
+    columns:
+      admission_digest: compute-1
+      decision: compute-1
+      dispatched: compute-1
+      expires: compute-1
+      finished: compute-1
+      issued: compute-1
+      key_digest: compute-1
+      lookup_id: compute-1
+      nonce_digest: compute-1
+      op_key: compute-1
+      operation: compute-1
+      request_digest: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, GAMMA's part (GAMMA-M12-01; CONTRACTS C-49), registered from sidecar/model's
   # compute_gamma_schema.go: compute-7's provider balances and reconciliation's reviews, gamma's top-up steps, and the
   # recorded payment, as the owner's QD-1636 to QD-1638 leave the treasury
