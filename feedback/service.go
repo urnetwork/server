@@ -79,6 +79,8 @@ var (
 	// FB section 10.3's enumerated fields
 	feedbackComponentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	feedbackCodePattern      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	// Automatic reports identify an agent with a keyed 128-bit reference.
+	feedbackAgentRefPattern = regexp.MustCompile(`^a_[0-9a-f]{32}$`)
 	// the device's support log version format (sidecar's supportLogVersionPattern)
 	feedbackVersionPattern  = regexp.MustCompile(`^v?[0-9]{1,6}(\.[0-9]{1,6}){0,3}([+-][0-9a-f]{1,16})?$`)
 	feedbackPlatformPattern = regexp.MustCompile(`^[a-z0-9_]{1,16}$`)
@@ -551,14 +553,41 @@ type feedbackReportClient struct {
 	HarnessVersion string `json:"harness_version,omitempty"`
 }
 
-// Who sends a report: the person, or an agent by its registered name and where it runs, as the device's
-// SupportBodySender writes it.
+// A person, the network's indexer or an opaque agent reference. A registered
+// name and location belong only to the separate conversation message tiers.
 type feedbackReportSender struct {
 	Person   bool   `json:"person,omitempty"`
 	Agent    string `json:"agent,omitempty"`
 	Where    string `json:"where,omitempty"`
 	Tainted  bool   `json:"tainted,omitempty"`
 	Approved string `json:"approved,omitempty"`
+}
+
+// Only the device registry defines reportable pairs. A valid spelling alone
+// would allow an arbitrary string to enter triage or the stored fingerprint.
+func (self *feedbackReportFields) declared() bool {
+	name := self.Component + "." + self.Code
+	for _, code := range sidecar.SupportLogCodes() {
+		if code.String() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// QD-2080 leaves the automatic grant and keyed derivation to the device.
+// The service checks its wire shape and binds the sender class to the token.
+func (self *feedbackReportSender) allowed(caller *FeedbackCaller) bool {
+	switch {
+	case caller.MemberId == nil:
+		return !self.Person && self.Agent == "indexer" && self.Where == "enclave"
+	case self.Where != "":
+		return false
+	case self.Person:
+		return !caller.Tagged && self.Agent == ""
+	default:
+		return feedbackAgentRefPattern.MatchString(self.Agent)
+	}
 }
 
 // The report a post carries, checked.
@@ -598,7 +627,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.registry"}
 	case !feedbackComponentPattern.MatchString(report.Component):
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.component"}
-	case !feedbackCodePattern.MatchString(report.Code):
+	case !feedbackCodePattern.MatchString(report.Code) || !report.declared():
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.code"}
 	case !slices.Contains(feedbackSeverities, report.Severity):
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.severity"}
@@ -626,7 +655,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		sender = &feedbackReportSender{}
 	}
 	switch {
-	case sender.Person && (sender.Agent != "" || caller.Tagged):
+	case !sender.allowed(caller):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender"}
 	case !feedbackPlainField(sender.Agent, self.settings.AgentNameMaxLength):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.agent"}
@@ -634,13 +663,11 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.where"}
 	case !slices.Contains(feedbackApprovers, sender.Approved):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.approved"}
-	case !sender.Person && sender.Agent == "":
-		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender"}
 	}
 	stored, err := json.Marshal(&struct {
 		Report *feedbackReportFields `json:"report"`
 		Client *feedbackReportClient `json:"client"`
-	}{report, client})
+	}{Report: report, Client: client})
 	if err != nil {
 		return nil, &feedbackInvalid{Code: "invalid_report"}
 	}

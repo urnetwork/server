@@ -1303,7 +1303,7 @@ func feedbackCountMessagesInTx(ctx context.Context, tx server.PgTx, networkId se
 	return count
 }
 
-// New enumerated reports' fingerprints after since: an agent's by name, or the network's with agent "".
+// New enumerated reports' fingerprints after since: an agent's by reference, or the network's with agent "".
 func feedbackCountFingerprintsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, agent string, since time.Time) *feedbackCount {
 	count := &feedbackCount{}
 	server.Raise(tx.QueryRow(ctx,
