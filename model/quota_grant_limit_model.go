@@ -122,10 +122,16 @@ func CheckGrantActivationLimits(ctx context.Context, networkId server.Id, state 
 	if err != nil {
 		return fmt.Errorf("the network's standing: %w", err)
 	}
-	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, limit, !standingBinds)
+	remaining, customCount := limit, int64(0)
+	if limit >= 0 {
+		customCount = dnsCustomHostCount(ctx, networkId)
+		remaining = max(0, limit-customCount)
+	}
+	refusal := sidecar.AclCheckTlsEndpoints(acl, ask, timeMs, remaining, !standingBinds)
 	if refusal == nil {
 		return nil
 	}
+	refusal.Limit, refusal.Used = limit, refusal.Used+customCount
 	if !standingBinds {
 		refusal.Upgrade = quotaRefusalUpgrade(tier, sidecar.AclTlsEndpointsLimitKey, refusal.Used, networkSidecarLimitHasRow(ctx, nil, networkId, sidecar.AclTlsEndpointsLimitKey))
 	}
