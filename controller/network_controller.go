@@ -301,30 +301,31 @@ type NetworkRemoveResult struct {
 	Error *NetworkRemoveResultError `json:"error,omitempty"`
 }
 
-// POST /auth/network-delete (handlers.RemoveNetwork). The caller's account is
-// refused while it is the last Owner of a team, before any store step
-// (network_remove_providers.go).
+// POST /auth/network-delete always removes the caller's own account. A
+// Team sign-in alone can never select that Team for deletion (QD-2014).
 func NetworkRemove(clientSession *session.ClientSession) (*NetworkRemoveResult, error) {
-	// Only the admin's sign-in deletes the account. A client token carries the
-	// admin's user id too, and every device of the network keeps one, so the
-	// admin check alone let any one device delete the account. The router
-	// refuses a client token on the route first (api/route_authz.go).
-	if clientSession.ByJwt == nil || clientSession.ByJwt.ClientId != nil {
-		return nil, fmt.Errorf("403 Could not remove network")
-	}
-	// Authorize before the provider call. RemoveNetwork repeats this check while
-	// holding the deletion row lock, but moving Stripe cancellation ahead of
-	// deletion must not let a non-admin cancel the network's subscription.
-	network := model.GetNetwork(clientSession)
-	if network == nil || network.AdminUserId == nil || *network.AdminUserId != clientSession.ByJwt.UserId {
-		return nil, fmt.Errorf("403 Could not remove network")
-	}
+	return removePreparedAccount(clientSession, model.PrepareAccountRemoval(clientSession), defaultNetworkRemoveSteps)
+}
 
-	// Provider cancellation is the fail-closed prerequisite for deleting the
-	// local owner. Each confirmed cancellation closes only its own renewal, so
-	// partial progress is retryable and any remaining failure leaves the
-	// network and its authentication context intact.
-	return networkRemoveWithSteps(clientSession, &defaultNetworkRemoveSteps)
+// POST /network/team-delete requires the Owner's explicit Team confirmation.
+func DeleteNetworkTeam(args *model.DeleteNetworkTeamArgs, clientSession *session.ClientSession) (*NetworkRemoveResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, fmt.Errorf("503 Teams are not available.")
+	}
+	result, err := removePreparedAccount(clientSession, model.PrepareTeamRemoval(clientSession, args), defaultNetworkRemoveSteps)
+	if result != nil && result.Error != nil {
+		// A Team store refusal must never direct an Owner to delete their
+		// own account, which is a separate action on a separate route.
+		switch result.Error.Message {
+		case networkRemoveAppleRenewingMessage:
+			result.Error.Message = "Cancel the Team's subscription in the App Store, then delete the Team."
+		case networkRemoveGammaChargeInFlightMessage:
+			result.Error.Message = "A Gamma payment for the Team is still being processed. Please try again in a few minutes."
+		case networkRemoveStoreRenewalChangedMessage:
+			result.Error.Message = "The Team's subscription changed. Please try again."
+		}
+	}
+	return result, err
 }
 
 type GetNetworkReliabilityResult struct {

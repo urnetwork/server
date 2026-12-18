@@ -1,6 +1,10 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/urnetwork/server/controller"
@@ -50,8 +54,19 @@ func RemoveNetworkClients(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RemoveNetworkClients, w, r)
 }
 
+// Legacy clients send no body, null or an empty object. A Team confirmation
+// or any supplied target here must never turn into a self-account deletion.
 func RemoveNetwork(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(controller.NetworkRemove, w, r)
+	router.WrapRequireAuth(func(clientSession *session.ClientSession) (*controller.NetworkRemoveResult, error) {
+		if r.Body != nil {
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, router.JsonRequestMaxByteCount()))
+			var fields map[string]json.RawMessage
+			if err != nil || (len(bytes.TrimSpace(body)) > 0 && (json.Unmarshal(body, &fields) != nil || len(fields) != 0)) {
+				return nil, fmt.Errorf("400 Account deletion takes no target.")
+			}
+		}
+		return controller.NetworkRemove(clientSession)
+	}, w, r)
 }
 
 // A request with `client_id` reads that device alone, and one with `limit` or

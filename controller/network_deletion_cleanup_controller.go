@@ -47,6 +47,10 @@ func ScheduleRemoveDeletedNetworkDataInTx(
 ) {
 	clientSession := session.NewLocalClientSession(ctx, "", nil)
 	defer clientSession.Cancel()
+	key := task.RunOnce("remove_deleted_network_data", deletedNetwork.NetworkId)
+	if deletedNetwork.UserOnly {
+		key = task.RunOnce("remove_deleted_user_data", deletedNetwork.UserIds)
+	}
 	task.ScheduleTaskInTx(
 		tx,
 		RemoveDeletedNetworkData,
@@ -54,7 +58,7 @@ func ScheduleRemoveDeletedNetworkDataInTx(
 			DeletedNetwork: deletedNetwork,
 		},
 		clientSession,
-		task.RunOnce("remove_deleted_network_data", deletedNetwork.NetworkId),
+		key,
 		task.RunAt(runAt),
 		task.MaxTime(model.DefaultDeletedNetworkCleanupSettings().TaskMaxTime),
 	)

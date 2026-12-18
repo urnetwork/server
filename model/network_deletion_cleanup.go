@@ -89,6 +89,9 @@ import (
 // A deleted network and the users it had, as the deletion hands them to the
 // cleanup.
 type DeletedNetwork struct {
+	// A self-deletion with no personal network only cleans up this user's
+	// rows. No network, client or device is a target of this cleanup.
+	UserOnly  bool      `json:"user_only,omitempty"`
 	NetworkId server.Id `json:"network_id"`
 	// the network's users at its deletion; their own rows go once their user
 	// rows are gone
@@ -478,6 +481,24 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 	return tables
 }
 
+// A self-account deletion can outlive its memberships. Match codes by
+// user even after those rows have gone. HeldNetworkIds is the same snapshot
+// used by the rest of this cleanup pass.
+func deletedUserAuthCodesHeld(ctx context.Context, userIds []server.Id, held map[server.Id]bool) (found bool) {
+	if len(userIds) == 0 || len(held) == 0 {
+		return false
+	}
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		server.Raise(tx.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM auth_code
+				WHERE user_id = ANY($1) AND network_id = ANY($2)
+			)
+		`, userIds, slices.Collect(maps.Keys(held))).Scan(&found))
+	}, server.TxReadCommitted, server.OptReadOnly())
+	return
+}
+
 // The roles of the network's auth codes go before the codes. Small: auth_code
 // has no network-leading index.
 const deletedNetworkAuthCodeRoleSql = `
@@ -808,6 +829,25 @@ func RemoveDeletedNetworkData(
 		cleanupResult.More = true
 		return
 	}
+	heldNetworks := HeldNetworkIds(ctx, now)
+	// A member's auth codes may name a Team that remains in service. A
+	// user-keyed sweep must honor its hold as well as the account's.
+	userCodesHeld := deletedUserAuthCodesHeld(ctx, deletedNetwork.UserIds, heldNetworks)
+	if deletedNetwork.UserOnly {
+		for budgetLeft() {
+			if !removeDeletedNetworkRows(ctx, nil, deletedNetwork.UserIds, userCodesHeld, settings, cleanupResult) {
+				if userCodesHeld {
+					checkTime := now.UTC().Add(settings.HoldCheckInterval)
+					cleanupResult.NextClientDueTime = &checkTime
+				} else {
+					cleanupResult.Complete = true
+				}
+				return
+			}
+		}
+		cleanupResult.More = true
+		return
+	}
 	// a network that exists is not touched; every transaction below checks
 	// again before it deletes
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -818,7 +858,7 @@ func RemoveDeletedNetworkData(
 		return
 	}
 
-	held := HeldNetworkIds(ctx, now)[networkId]
+	held := heldNetworks[networkId] || userCodesHeld
 
 	// the network's and its users' own rows; the users the deletion handed
 	// over, and those the network's rows name, found before those rows go

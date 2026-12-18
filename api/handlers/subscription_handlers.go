@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/urnetwork/glog"
@@ -23,11 +24,29 @@ func SubscriptionBalance(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(impl, w, r)
 }
 
+// The self-account warning must never show a Team's subscriptions or open
+// its billing portal (QD-2022). Authentication has already adopted a token
+// issued before an in-place conversion as the first Owner's membership.
+func checkAccountDeletionStoreRequest(r *http.Request, clientSession *session.ClientSession) error {
+	if r.URL.Query().Get("account_deletion") != "true" {
+		return nil
+	}
+	if clientSession.ByJwt == nil || clientSession.ByJwt.MemberId != nil || !model.PrepareAccountRemoval(clientSession).PersonalSignIn() {
+		return fmt.Errorf("403 Review subscriptions from your personal network.")
+	}
+	return nil
+}
+
 // SubscriptionDetails lists every store billing the caller's network with the
 // paid-through date, the store's auto-renew state and the control that stops
 // it (the "Manage subscription" screen).
 func SubscriptionDetails(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(controller.SubscriptionDetails, w, r)
+	router.WrapRequireAuth(func(clientSession *session.ClientSession) (*controller.SubscriptionDetailsResult, error) {
+		if err := checkAccountDeletionStoreRequest(r, clientSession); err != nil {
+			return nil, err
+		}
+		return controller.SubscriptionDetails(clientSession)
+	}, w, r)
 }
 
 // SubscriptionCancel lets the Stripe subscription run out at the end of the
@@ -227,5 +246,10 @@ func PayDataSolanaStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func StripeCreateCustomerPortal(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputRequireAuth(controller.StripeCreateCustomerPortal, w, r)
+	router.WrapWithInputRequireAuth(func(args *controller.StripeCreateCustomerPortalArgs, clientSession *session.ClientSession) (*controller.StripeCreateCustomerPortalResult, error) {
+		if err := checkAccountDeletionStoreRequest(r, clientSession); err != nil {
+			return nil, err
+		}
+		return controller.StripeCreateCustomerPortal(args, clientSession)
+	}, w, r)
 }

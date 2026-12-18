@@ -379,6 +379,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/auth-key-revoke":                 routeAccessNetwork,  // revokes an auth key
 	"POST /network/enroll":                          routeAccessPublic,   // an auth key in the body is its credential (§7.8)
 	"POST /network/team-create":                     routeAccessNetwork,  // makes a team network, its caller the first Owner (§7.5)
+	"POST /network/team-delete":                     routeAccessNetwork,  // an Owner's signed-in, confirmed deletion of that Team
 	"GET /network/members":                          routeAccessNetwork,  // a team's members (§7.5), Owners and Admins by the role gate
 	"POST /network/member-remove":                   routeAccessNetwork,  // denies a team's member at once (§7.10), Owners and Admins by the role gate
 	"GET /network/scim-changes":                     routeAccessNetwork,  // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate

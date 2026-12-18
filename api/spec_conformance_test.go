@@ -235,6 +235,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-keys", rt(model.CreateAuthKeyArgs{}), rt(model.CreateAuthKeyResult{})},
 		{"POST", "/network/auth-key-revoke", rt(model.RevokeAuthKeyArgs{}), rt(model.RevokeAuthKeyResult{})},
 		{"POST", "/network/team-create", rt(model.CreateNetworkTeamArgs{}), rt(model.CreateNetworkTeamResult{})},
+		{"POST", "/network/team-delete", rt(model.DeleteNetworkTeamArgs{}), rt(controller.NetworkRemoveResult{})},
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},

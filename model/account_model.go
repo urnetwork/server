@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"maps"
-
 	// "github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -295,6 +293,20 @@ func RemoveNetworkWithRemovals(
 	adminUserId *server.Id,
 	storeSnapshot *RemoveNetworkStoreSnapshot,
 	scheduleRemovalsInTx ScheduleNetworkRemovalsInTx,
+) *RemoveNetworkResult {
+	return removeNetworkWithAuthority(ctx, networkId, adminUserId, storeSnapshot, scheduleRemovalsInTx, nil)
+}
+
+// The operator path retains its explicit network and optional admin check.
+// A signed-in request also repeats its own authorization under the removal
+// lock, including the Owner membership for an explicit Team deletion.
+func removeNetworkWithAuthority(
+	ctx context.Context,
+	networkId server.Id,
+	adminUserId *server.Id,
+	storeSnapshot *RemoveNetworkStoreSnapshot,
+	scheduleRemovalsInTx ScheduleNetworkRemovalsInTx,
+	authority *AccountRemoval,
 ) (removal *RemoveNetworkResult) {
 	var posts []server.PostFunction
 	retirementId := server.NewId()
@@ -315,14 +327,17 @@ func RemoveNetworkWithRemovals(
 			removal.Outcome = RemoveNetworkNotFound
 			return
 		}
-		userIds := map[server.Id]bool{networkAdminUserId: true}
+		if authority != nil && !authority.stillAuthorizedInTx(ctx, tx) {
+			removal.Outcome = RemoveNetworkNotFound
+			return
+		}
 
 		// §7.5's last Owner, before the refusals the store steps answer and
 		// before anything is deleted. The users' memberships and their teams'
 		// live Owners stay locked to the commit, so no member removal, deletion
 		// or role change moves an Owner under the check, and ReadCommitted lets a
 		// check that waited read what the winner committed.
-		if lastOwnerTeam := lockLastOwnerTeamInTx(ctx, tx, slices.Collect(maps.Keys(userIds)), networkId); lastOwnerTeam != nil {
+		if lastOwnerTeam := lockLastOwnerTeamInTx(ctx, tx, []server.Id{networkAdminUserId}, networkId); lastOwnerTeam != nil {
 			removal.Outcome = RemoveNetworkLastTeamOwner
 			removal.LastOwnerTeam = lastOwnerTeam
 			return
@@ -377,95 +392,7 @@ func RemoveNetworkWithRemovals(
 			return
 		}
 
-		userAuths := map[string]bool{}
-
-		server.CreateTempTableInTx(ctx, tx, "temp_user_id(user_id uuid)", slices.Collect(maps.Keys(userIds))...)
-
-		result, err = tx.Query(
-			ctx,
-			`
-			SELECT
-				user_auth
-			FROM network_user_auth_password
-			INNER JOIN temp_user_id ON temp_user_id.user_id = network_user_auth_password.user_id
-
-			UNION ALL
-
-			SELECT
-				user_auth
-			FROM network_user_auth_sso
-			INNER JOIN temp_user_id ON temp_user_id.user_id = network_user_auth_sso.user_id
-			`,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var userAuth string
-				server.Raise(result.Scan(&userAuth))
-				userAuths[userAuth] = true
-			}
-		})
-
-		// a held network's deletion reads as done, its in-scope rows copied
-		// into each live hold first, with no refusal, hint or admin event
-		// (§21.9, plan-ABUSE-hold-deletions #1)
-		copyHeldNetworkRowsBeforeRemovalInTx(ctx, tx, networkId, slices.Collect(maps.Keys(userIds)), server.NowUtc())
-
-		// queued while the addresses still exist, in the removal's transaction
-		if scheduleRemovalsInTx != nil {
-			deletedNetwork := &DeletedNetwork{
-				NetworkId: networkId,
-				UserIds:   slices.SortedFunc(maps.Keys(userIds), func(a server.Id, b server.Id) int { return a.Cmp(b) }),
-			}
-			scheduleRemovalsInTx(tx, deletedNetwork, userAuths)
-		}
-
-		server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-			for userId, _ := range userIds {
-				batch.Queue(
-					`
-						DELETE FROM network_user
-						WHERE user_id = $1
-					`,
-					userId,
-				)
-
-				// (cascade) delete network_user_auth_wallet
-				batch.Queue(
-					`
-						DELETE FROM network_user_auth_wallet
-						WHERE user_id = $1
-					`,
-					userId,
-				)
-
-				// (cascade) delete network_user_auth_password
-				batch.Queue(
-					`
-						DELETE FROM network_user_auth_password
-						WHERE user_id = $1
-					`,
-					userId,
-				)
-
-				// (cascade) delete network_user_auth_sso
-				batch.Queue(
-					`
-						DELETE FROM network_user_auth_sso
-						WHERE user_id = $1
-					`,
-					userId,
-				)
-
-				// (cascade) delete network_user_auth_seedphrase
-				batch.Queue(
-					`
-						DELETE FROM network_user_auth_seedphrase
-						WHERE user_id = $1
-					`,
-					userId,
-				)
-			}
-		})
+		userAuths := removeAccountUserInTx(ctx, tx, networkId, networkAdminUserId, scheduleRemovalsInTx)
 
 		// the biller's automatic gamma charges end with the account, as the
 		// store steps cancel a store subscription; the on-chain deposit is the
@@ -520,13 +447,8 @@ func RemoveNetworkWithRemovals(
 			// §8.11's invites the network filed go with it; one it was
 			// invited by holds no id of it until a claim binds a share
 			removeNetworkAclSharesInTx(ctx, tx, networkId)
-			// §7.5's Team rows go with a team network, and the removed users'
-			// memberships in other teams and IdP identities with them (§2.8
-			// api-1, api-3)
+			// A Team's own members keep their accounts (QD-1722).
 			removeNetworkTeamInTx(ctx, tx, networkId)
-			for userId := range userIds {
-				removeNetworkMembershipsOfUserInTx(ctx, tx, userId)
-			}
 			// §20.9's subscription rows live until their network is deleted
 			// (§2.8 api-13)
 			removeNetworkTeamSubscriptionsInTx(ctx, tx, networkId)

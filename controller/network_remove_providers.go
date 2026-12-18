@@ -86,9 +86,6 @@ type networkRemoveSteps struct {
 }
 
 var defaultNetworkRemoveSteps = networkRemoveSteps{
-	lastOwnerTeam: func(clientSession *session.ClientSession) *model.LastOwnerTeam {
-		return model.GetLastOwnerTeam(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId)
-	},
 	storeSnapshot: func(clientSession *session.ClientSession) *model.RemoveNetworkStoreSnapshot {
 		return model.GetRemoveNetworkStoreSnapshot(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 	},
@@ -98,14 +95,27 @@ var defaultNetworkRemoveSteps = networkRemoveSteps{
 	computeStores:        networkRemoveComputeStores,
 	computeAppleRenewing: networkRemoveComputeAppleRenewing,
 	closeCompute:         networkRemoveCloseCompute,
-	removeNetwork: func(clientSession *session.ClientSession, storeSnapshot *model.RemoveNetworkStoreSnapshot) *model.RemoveNetworkResult {
-		return RemoveNetworkAndContacts(
-			clientSession,
-			clientSession.ByJwt.NetworkId,
-			&clientSession.ByJwt.UserId,
-			storeSnapshot,
-		)
-	},
+}
+
+// Bind the store steps to the preflight's target. A person with no network
+// of their own skips every provider, including the Team's compute balance.
+func removePreparedAccount(clientSession *session.ClientSession, removal *model.AccountRemoval, steps networkRemoveSteps) (*NetworkRemoveResult, error) {
+	if removal == nil {
+		return nil, fmt.Errorf("403 Could not remove network")
+	}
+	steps.lastOwnerTeam = func(*session.ClientSession) *model.LastOwnerTeam {
+		return removal.LastOwnerTeam(clientSession.Ctx)
+	}
+	steps.removeNetwork = func(scoped *session.ClientSession, snapshot *model.RemoveNetworkStoreSnapshot) *model.RemoveNetworkResult {
+		return removal.Remove(scoped.Ctx, snapshot, scheduleAccountRemovals(scoped))
+	}
+	if scoped := removal.StoreSession(clientSession); scoped != nil {
+		return networkRemoveWithSteps(scoped, &steps)
+	}
+	if last := steps.lastOwnerTeam(clientSession); last != nil {
+		return networkRemoveLastTeamOwnerError(last), nil
+	}
+	return networkRemovalAnswer(clientSession, steps.removeNetwork(clientSession, nil))
 }
 
 // RemoveNetworkAndContacts removes the network and its users
@@ -131,21 +141,29 @@ func RemoveNetworkAndContacts(
 		networkId,
 		adminUserId,
 		storeSnapshot,
-		func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
-			for userAuth, _ := range userAuths {
-				ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
-			}
+		scheduleAccountRemovals(clientSession),
+	)
+}
+
+// The operator and signed-in paths schedule the same cleanup. A user-only
+// removal has no network marketing preferences to delete.
+func scheduleAccountRemovals(clientSession *session.ClientSession) model.ScheduleNetworkRemovalsInTx {
+	return func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
+		for userAuth, _ := range userAuths {
+			ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
+		}
+		if !deletedNetwork.UserOnly {
 			// the product-updates addresses of a network with no email login,
 			// with their consent records: deleted with the network, and their
 			// Brevo contacts with them
-			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, networkId) {
+			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, deletedNetwork.NetworkId) {
 				if !userAuths[email] {
 					ScheduleRemoveProductUpdates(clientSession, email, tx)
 				}
 			}
-			ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
-		},
-	)
+		}
+		ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
+	}
 }
 
 func networkRemoveError(message string) *NetworkRemoveResult {
@@ -255,7 +273,11 @@ func networkRemoveWithSteps(
 		}
 	}
 
-	removal := steps.removeNetwork(clientSession, storeSnapshot)
+	return networkRemovalAnswer(clientSession, steps.removeNetwork(clientSession, storeSnapshot))
+}
+
+// Translate the final locked decision, including a concurrent change.
+func networkRemovalAnswer(clientSession *session.ClientSession, removal *model.RemoveNetworkResult) (*NetworkRemoveResult, error) {
 	switch removal.Outcome {
 	case model.RemoveNetworkRemoved:
 		return &NetworkRemoveResult{}, nil
