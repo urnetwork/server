@@ -90,10 +90,12 @@ const earlyAccessBasisPointsWhole = 10000
 // letter. Its length bound is EarlyAccessSettings.ProgramMaxLength.
 var earlyAccessProgramPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// Decode only the program map at the document root.
 type earlyAccessYaml struct {
 	Programs map[string]*earlyAccessProgramYaml `yaml:"programs"`
 }
 
+// Keep the unvalidated file values separate from the runtime settings.
 type earlyAccessProgramYaml struct {
 	Mode           string               `yaml:"mode"`
 	DailyAdmit     int                  `yaml:"daily_admit"`
@@ -104,6 +106,7 @@ type earlyAccessProgramYaml struct {
 	Links          earlyAccessLinksYaml `yaml:"links"`
 }
 
+// The optional member links accepted by the config reader.
 type earlyAccessLinksYaml struct {
 	Testflight string `yaml:"testflight"`
 	Play       string `yaml:"play"`
@@ -214,6 +217,7 @@ func ParseEarlyAccessConfig(data []byte, settings *EarlyAccessSettings) (*EarlyA
 	return config, errors.Join(problems...)
 }
 
+// Validate one program before computing the digest used for confirmation.
 func parseEarlyAccessProgram(program string, programYaml *earlyAccessProgramYaml, settings *EarlyAccessSettings) (*EarlyAccessProgramConfig, error) {
 	if !earlyAccessProgramPattern.MatchString(program) || settings.ProgramMaxLength < len(program) {
 		return nil, fmt.Errorf("the key is not a lower-case identifier of at most %d characters", settings.ProgramMaxLength)

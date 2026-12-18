@@ -78,6 +78,8 @@ var (
 	ErrEarlyAccessAdmitPath     = errors.New("early access: the admit path is none of daily_fifo, daily_random and manual")
 	// a daily path admits only a network on the list
 	ErrEarlyAccessNotWaitlisted = errors.New("early access: the network is not on the program's waitlist")
+	// Only the daily draw can admit an account from the queue.
+	errEarlyAccessWaitlisted = errors.New("early access: manual admission requires a network outside the waitlist")
 )
 
 // The waitlist's and the pause's tunables.
@@ -305,15 +307,10 @@ func LeaveNetworkEarlyAccess(ctx context.Context, networkId server.Id, program s
 // Admits the network to the program in the caller's transaction, and answers
 // its row and whether this call admitted it. A member stays as it is.
 //
-// A daily path (daily_fifo or daily_random) admits only a waitlisted row, and
-// records runDate, the UTC day of the run; a network not on the list is
-// refused with ErrEarlyAccessNotWaitlisted. A hand admission (manual) admits a
-// waitlisted row, keeping its request time, or a network not on the list,
-// which then has no request time, and records no run date. Hand admissions
-// are never on the list, so they move no one but the network itself. The
-// daily job takes its rows FOR UPDATE SKIP LOCKED before it calls this; the
-// row lock here makes one admission of a row win.
-func AdmitNetworkEarlyAccessInTx(
+// The daily draw and the confirmed operator action hold the program lock.
+// The draw alone can move a waiting row. A hand admission can only insert a
+// new member, without a request time or run date (QD-1994).
+func admitNetworkEarlyAccessInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
@@ -380,11 +377,11 @@ func AdmitNetworkEarlyAccessInTx(
 		// already a member
 		return access, false, nil
 	}
-	var admitRunDate *time.Time
-	if admitPath != EarlyAccessAdmitPathManual {
-		day := time.Date(runDate.Year(), runDate.Month(), runDate.Day(), 0, 0, 0, 0, time.UTC)
-		admitRunDate = &day
+	if admitPath == EarlyAccessAdmitPathManual {
+		return nil, false, errEarlyAccessWaitlisted
 	}
+	day := runDate.UTC()
+	admitRunDate := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -401,7 +398,7 @@ func AdmitNetworkEarlyAccessInTx(
 	access.State = EarlyAccessStateAdmitted
 	access.AdmitTime = &admitTime
 	access.AdmitPath = admitPath
-	access.AdmitRunDate = admitRunDate
+	access.AdmitRunDate = &admitRunDate
 	return access, true, nil
 }
 
@@ -626,6 +623,7 @@ type earlyAccessCacheEntry[V any] struct {
 	generation uint64
 }
 
+// A cache owns its program entries and uses the caller's read bounds.
 func newEarlyAccessCache[V any](
 	label string,
 	ttl time.Duration,

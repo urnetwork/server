@@ -26,8 +26,8 @@ package server
 // network_early_access: a waitlisted row has its request time and nothing of
 // an admission. An admitted row has its admit time and path; the daily paths
 // carry the UTC day of the run that admitted it, and a hand admission carries
-// none and may have no request time, since a network admitted by hand was
-// never on the list. The index serves the daily job's first-come order and
+// none and has no request time, since the account must be outside the
+// waitlist (QD-1994). The index serves the daily job's first-come order and
 // each waiting network's place in it, a range count on (program, state,
 // request_time, network_id).
 //
@@ -71,6 +71,7 @@ const earlyAccessSchemaSql = `
 						admit_time IS NOT NULL AND
 						admit_path IS NOT NULL AND
 						admit_path = 'manual' AND
+						request_time IS NULL AND
 						admit_run_date IS NULL
 					)
 				)
