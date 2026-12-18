@@ -21,6 +21,13 @@ this local replacement to the checked-out fork's immutable module revision when
 preparing published modules.
 These compile checks do not run integration fixtures.
 
+The nightly builder does not read the lock: it builds each sibling's main head
+and tags every repository it versions `v<release>`. The source check refuses a
+lock that pins a tagged sibling older than the head the newest nightly of this
+server's lineage built, so that a hand build from the lock never rolls a nightly
+back. After a nightly, bump the lock to those heads: each sibling's `v<release>`
+tag less the builder's version commits (subject `<release>`).
+
 The service build and SN import checks compile against the locked commits
 wherever the sibling checkouts stand. A checkout that is clean at its locked
 commit is used in place; any other sibling's locked commit is exported from its

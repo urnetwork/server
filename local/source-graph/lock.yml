@@ -4,13 +4,20 @@
 # complete source revisions makes one server commit select one reproducible
 # graph. Bump the refs together after compiling the service commands. The tests
 # in this directory read the refs from here.
+#
+# The nightly builder does not read this file: it builds each sibling's main
+# head and tags each repository v<release> on a version commit. Keep every
+# tagged sibling at or past the head the newest nightly of this server's
+# lineage built, the tag's commit less the version commits, so that a hand
+# build from this lock never rolls a nightly back. After a nightly, bump the
+# refs to those heads.
 go: 1.27.5
 siblings:
   # Connect's tracked sctp/ directory supplies the SCTP fork from the same
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: d87698a5d3c6eaf7f70054fd129987fb795332bc
+    ref: 60f2bb8bcb8390d0816807f4a04067d80b11401b
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
@@ -21,7 +28,7 @@ siblings:
     ref: e4773a4579a56a710f4a90b68580d2e82263b114
   - repository: urnetwork/sdk
     path: sdk
-    ref: 46004b9864cf90b3e59492d75a90f371dc28a960
+    ref: 3a33d062a12584014d70dbc54f016d018022e1c1
   - repository: urnetwork/proxy
     path: proxy
     ref: fbc51b4dacff560ee81423b87e3cdfd365b6c404
@@ -33,10 +40,10 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: 594f1fd9723bfa5adfd0328642bb8ed9637ba990
+    ref: 84d1d30e49f5001e216fc7ae778e708ec563f94f
   - repository: urfoundation/sn
     path: sn
-    ref: df02aecf41c360c53437d44cf8ada7080e296599
+    ref: 36236dccfa411641d4648e2fdb30dede8226dd58
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
