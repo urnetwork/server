@@ -20,7 +20,7 @@
 //	DELETE /v1/entries/{id}              the item's bodies and attachments removed, its id and status kept (FB
 //	                                     section 10.4)
 //
-// Every route answers 401 without a feedback token (token.go), and 404 alike for missing and not-yours (FB section
+// Every customer route answers 401 without a feedback token (token.go), and 404 alike for missing and not-yours (FB section
 // 11). Each post is filed in the thread of the token's member, a tagged sidecar's in its sponsor's (§28.11); who
 // the sender is comes from the token, never the body. Each committed event hints the support topic, {product, entry,
 // seq} and never content, to each of the member's sidecars and a tagged sender's own (FB section 7, §28.9), after the
@@ -117,6 +117,8 @@ type FeedbackBlobs interface {
 type FeedbackServiceDeps struct {
 	// Verifies feedback tokens: the block's ServiceHost's, over the svc- set it mounts. Required.
 	Authenticator sidecar.Authenticator
+	// The operator credential's digest. Absent in deployments without human triage.
+	TriageDigest []byte
 	// The rows. nil: NewFeedbackStore, on the process's main pool.
 	Store *FeedbackStore
 	// Attachments' bytes. nil: every attachment answers 503, failing closed.
@@ -185,6 +187,11 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 	mux.HandleFunc("GET /v1/entries/{id}/status", self.route(self.serveStatus))
 	mux.HandleFunc("DELETE /v1/entries/{id}", self.route(self.serveDelete))
 	mux.HandleFunc("GET /v1/events", self.route(self.serveEvents))
+	mux.HandleFunc("GET /v1/triage/entries", self.triageRoute(self.serveTriageList))
+	mux.HandleFunc("GET /v1/triage/entries/{id}", self.triageRoute(self.serveTriageShow))
+	mux.HandleFunc("POST /v1/triage/entries/{id}/status", self.triageRoute(self.serveTriageWrite))
+	mux.HandleFunc("POST /v1/triage/entries/{id}/notes", self.triageRoute(self.serveTriageWrite))
+	mux.HandleFunc("POST /v1/triage/pause", self.triageRoute(self.serveTriagePause))
 	self.handler = mux
 	return self, nil
 }
@@ -306,6 +313,8 @@ func (self *FeedbackService) writeStoreError(writer http.ResponseWriter, err err
 		self.writeLimitError(writer, err)
 	case errors.Is(err, errFeedbackNotFound):
 		feedbackWriteError(writer, http.StatusNotFound, "not_found", nil)
+	case errors.Is(err, errFeedbackPaused):
+		feedbackWriteError(writer, http.StatusForbidden, "support_paused", nil)
 	case errors.Is(err, errFeedbackAttachment):
 		feedbackWriteError(writer, http.StatusUnprocessableEntity, "attachment_not_declared", nil)
 	default:

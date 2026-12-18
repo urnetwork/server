@@ -31,6 +31,8 @@ type hostDeps struct {
 	Host *sidecar.ServiceHost
 	// Attachments' bytes; nil until ops names the bucket, so every attachment answers 503.
 	Blobs feedback.FeedbackBlobs
+	// The optional mounted digest for the independent triage credential.
+	TriageDigest []byte
 }
 
 // Resolves sidecars to their current clients for the support topic's hints, straight from sidecar_identity_binding
@@ -90,7 +92,7 @@ func runSweeps(ctx context.Context, service *feedback.FeedbackService, settings 
 			return
 		case <-clock.After(settings.SweepInterval):
 		}
-		if !server.SidecarMgF1Linked() {
+		if !server.SidecarFeedbackTriageLinked() {
 			continue
 		}
 		sweep, err := service.Sweep(ctx)
@@ -124,11 +126,12 @@ func newHostEngine(ctx context.Context, settings *feedback.FeedbackSettings, dep
 	}
 	service, err := feedback.NewFeedbackService(ctx, settings, &feedback.FeedbackServiceDeps{
 		Authenticator: host.Authenticator,
+		TriageDigest:  deps.TriageDigest,
 		Blobs:         deps.Blobs,
 		Redis:         host.Redis,
 		Push:          push,
 		Clock:         host.Clock,
-		Ready:         server.SidecarMgF1Linked,
+		Ready:         server.SidecarFeedbackTriageLinked,
 	})
 	if err != nil {
 		return nil, err
@@ -161,6 +164,7 @@ func runHost(ctx context.Context, settings *feedback.FeedbackSettings, deps *hos
 		Postgres:       true,
 		Groups: []*sidecarhost.RunGroup{
 			{Name: "MG-F1", Linked: server.SidecarMgF1Linked},
+			{Name: "support triage", Linked: server.SidecarFeedbackTriageLinked},
 		},
 	})
 }

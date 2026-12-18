@@ -103,6 +103,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := CodeMigrationVersion(sidecarMgF1MigrationId); got != head+offset {
 		t.Fatalf("MG-F1's marker is at version %d, not %d", got, head+offset)
 	}
+	for _, migration := range sidecarFeedbackTriageMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the feedback triage follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarFeedbackTriageMigrationId); got != head+offset {
+		t.Fatalf("feedback triage marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -135,6 +149,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("abuse flagger attribution", sidecarAbuseFlaggerAttributionMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("feedback triage", sidecarFeedbackTriageMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {

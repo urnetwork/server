@@ -16,3 +16,14 @@ var sidecarMgF1Linked = sidecarGroupLinked(sidecarMgF1MigrationId)
 func SidecarMgF1Linked() bool {
 	return sidecarMgF1Linked()
 }
+
+// The triage follow-up adds attribution and sender pauses to MG-F1. The host
+// must link both before it accepts submissions or starts a retention sweep.
+const sidecarFeedbackTriageMigrationId = "sidecar_feedback_triage"
+
+var sidecarFeedbackTriageLinked = sidecarGroupLinked(sidecarFeedbackTriageMigrationId)
+
+// Submissions and network deletion consult pause state only on this schema.
+func SidecarFeedbackTriageLinked() bool {
+	return SidecarMgF1Linked() && sidecarFeedbackTriageLinked()
+}

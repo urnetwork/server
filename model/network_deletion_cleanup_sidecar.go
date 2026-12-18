@@ -74,6 +74,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "sidecar_identity", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_identity_binding", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "network_sidecar_limit", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	// A support pause cascades with its network, after a live hold has copied it.
+	{table: "feedback_pause", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_head", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_config_handback", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
@@ -164,7 +166,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_reserve", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	// FB section 10.4's retention (support-1): bodies and files 180 days after the item is final, bundles and
 	// client_refs 7 days, each by the feedback service's own sweep; the item's id and status stay
-	{table: "feedback_entry", linked: server.SidecarMgF1Linked, end: deletedNetworkSidecarRetained},
+	{table: "feedback_entry", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarRetained},
 
 	// 13 months, and 7 years (api-13, compute-2)
 	{table: "stripe_meter_report", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarFinancial},
@@ -224,6 +226,12 @@ var deletedNetworkHeldTables = map[string]bool{
 // credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 	tables := []*holdDeletionTable{
+		{
+			table:     "feedback_pause",
+			keyColumn: "network_id",
+			columns:   []string{"network_id", "agent", "author", "create_time"},
+			linked:    server.SidecarFeedbackTriageLinked,
+		},
 		{
 			table:     "network_dns_custom_host",
 			keyColumn: "network_id",

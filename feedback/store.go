@@ -278,6 +278,8 @@ type feedbackEventRow struct {
 	ClientRef       *string
 	Body            []byte
 	Note            *string
+	TriageAuthor    *string
+	TriageWriteId   *string
 	Time            time.Time
 }
 
@@ -306,9 +308,11 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 				client_ref,
 				body,
 				note,
+				triage_author,
+				triage_write_id,
 				create_time
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		`,
 		row.EntryId,
 		row.Seq,
@@ -328,6 +332,8 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 		row.ClientRef,
 		row.Body,
 		row.Note,
+		row.TriageAuthor,
+		row.TriageWriteId,
 		row.Time.UTC(),
 	))
 }
@@ -495,6 +501,9 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, limits *feedbackLim
 			answer = replayed
 			return nil
 		}
+		if err := feedbackPauseInTx(ctx, tx, caller.NetworkId, report.Agent); err != nil {
+			return err
+		}
 		var entryId int64
 		var seq int
 		var status string
@@ -646,6 +655,7 @@ type feedbackEntryHead struct {
 	Status          string
 	FixedIn         *string
 	FinalTime       *time.Time
+	CloseReason     *string
 	Seq             int
 	Body            []byte
 	BodyRemoved     bool
@@ -655,7 +665,7 @@ type feedbackEntryHead struct {
 func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, lock bool) (head *feedbackEntryHead, ok bool) {
 	query := `
 		SELECT entry_id, product, network_id, member_id, sender_sidecar_id, sender_tagged, tier, status, fixed_in,
-			final_time, seq, body, body_removed_time IS NOT NULL
+			final_time, close_reason, seq, body, body_removed_time IS NOT NULL
 		FROM feedback_entry
 		WHERE entry_id = $1
 	`
@@ -677,6 +687,7 @@ func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, loc
 				&head.Status,
 				&head.FixedIn,
 				&head.FinalTime,
+				&head.CloseReason,
 				&head.Seq,
 				&head.Body,
 				&head.BodyRemoved,
@@ -709,6 +720,10 @@ func feedbackCallerWrites(caller *FeedbackCaller, head *feedbackEntryHead) bool 
 // Appends the next event to a locked item, raising its seq and moving its status as row says; answers the event's
 // seq.
 func feedbackAppend(ctx context.Context, tx server.PgTx, head *feedbackEntryHead, row *feedbackEventRow) int {
+	// A follow-up, attachment or deletion carries a final item's reason forward.
+	if row.Status == head.Status && row.CloseReason == nil {
+		row.CloseReason = head.CloseReason
+	}
 	seq := head.Seq + 1
 	finalTime := head.FinalTime
 	if row.Final && finalTime == nil {
@@ -739,6 +754,7 @@ func feedbackAppend(ctx context.Context, tx server.PgTx, head *feedbackEntryHead
 	head.Seq = seq
 	head.Status = row.Status
 	head.FixedIn = row.FixedIn
+	head.CloseReason = row.CloseReason
 	head.FinalTime = finalTime
 	return seq
 }
@@ -857,11 +873,13 @@ func feedbackDeclared(body []byte, index int) (*feedbackDeclaredAttachment, bool
 
 // What an attachment's post brings.
 type feedbackAttachmentPost struct {
-	Caller      *FeedbackCaller
-	EntryId     int64
-	Key         string
-	ClientRef   string
-	Index       int
+	Caller    *FeedbackCaller
+	EntryId   int64
+	Key       string
+	ClientRef string
+	Index     int
+	// From the stored message, never the upload request.
+	Agent       string
 	ContentType string
 	ByteCount   int64
 	Sha256      []byte
@@ -900,6 +918,10 @@ func (self *FeedbackStore) AttachmentDeclared(ctx context.Context, post *feedbac
 		body, ok := feedbackMessageBody(ctx, tx, post.EntryId, post.Caller.SidecarId, post.ClientRef)
 		if !ok {
 			refusal = errFeedbackNotFound
+			return
+		}
+		post.Agent, refusal = feedbackAttachmentAgent(ctx, tx, post.Caller.NetworkId, body)
+		if refusal != nil {
 			return
 		}
 		declared, ok = feedbackDeclared(body, post.Index)
@@ -965,6 +987,9 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLi
 		// The sender may have deleted the item while the bucket write ran.
 		if head.BodyRemoved {
 			return errFeedbackNotFound
+		}
+		if err := feedbackPauseInTx(ctx, tx, post.Caller.NetworkId, post.Agent); err != nil {
+			return err
 		}
 		if kind == feedbackAttachmentBundle {
 			if err := limits.checkBundleInTx(ctx, tx, post.Caller.NetworkId, now); err != nil {
@@ -1101,7 +1126,8 @@ func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE feedback_event SET body = NULL, note = NULL WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL)`,
+		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL
+		 WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL OR triage_author IS NOT NULL OR triage_write_id IS NOT NULL)`,
 		entryId,
 	))
 	blobKeys := []string{}

@@ -78,6 +78,9 @@ func feedbackWindowRefusal(count *feedbackCount, maxCount int, window time.Durat
 
 // A message's limits: a person's in its member's thread, an agent's by name and its network's agents' together.
 func (self *feedbackLimits) checkMessageInTx(ctx context.Context, tx server.PgTx, caller *FeedbackCaller, person bool, agent string, now time.Time) error {
+	if err := feedbackPauseInTx(ctx, tx, caller.NetworkId, agent); err != nil {
+		return err
+	}
 	type window struct {
 		length   time.Duration
 		maxCount int

@@ -198,3 +198,27 @@ func sidecarMgF1FeedbackMigrations() []any {
 		`),
 	}
 }
+
+// QD-1996. Keep the existing marker and every earlier migration at its recorded version.
+// The new columns are nullable so older hosts continue to insert their events.
+func sidecarFeedbackTriageMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE feedback_event
+				ADD COLUMN triage_author varchar(128) NULL,
+				ADD COLUMN triage_write_id varchar(32) NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			CREATE TABLE feedback_pause (
+				network_id uuid NOT NULL REFERENCES network (network_id) ON DELETE CASCADE,
+				agent varchar(128) NOT NULL,
+				author varchar(128) NOT NULL,
+				create_time timestamp NOT NULL,
+				PRIMARY KEY (network_id, agent)
+			)
+		`),
+		newCodeMigration(sidecarFeedbackTriageMigrationId, func(ctx context.Context) {}),
+	}
+}
