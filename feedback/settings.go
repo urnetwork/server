@@ -85,6 +85,8 @@ type FeedbackSettings struct {
 	HintTimeout time.Duration
 	// How long a request's store work may take.
 	RequestTimeout time.Duration
+	// QD-076. The retry delay for new requests during a restore.
+	RestoreRetryAfter time.Duration
 }
 
 // The defaults.
@@ -131,7 +133,8 @@ func DefaultFeedbackSettings() *FeedbackSettings {
 		AgentNameMaxLength:    128,
 		AgentWhereMaxLength:   128,
 
-		HintTimeout:    5 * time.Second,
-		RequestTimeout: 30 * time.Second,
+		HintTimeout:       5 * time.Second,
+		RequestTimeout:    30 * time.Second,
+		RestoreRetryAfter: time.Minute,
 	}
 }

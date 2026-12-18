@@ -136,6 +136,8 @@ type FeedbackServiceDeps struct {
 	SourceAddress func(request *http.Request) (netip.Addr, bool)
 	// Whether the block's stores are ready: its group linked and reachable. nil: ready.
 	Ready func() bool
+	// The current recovery hold. The host supplies its own reader. A test may omit it.
+	RestoreHeld func(ctx context.Context) bool
 }
 
 // The service. NewFeedbackService makes one.
@@ -192,8 +194,30 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 	mux.HandleFunc("POST /v1/triage/entries/{id}/status", self.triageRoute(self.serveTriageWrite))
 	mux.HandleFunc("POST /v1/triage/entries/{id}/notes", self.triageRoute(self.serveTriageWrite))
 	mux.HandleFunc("POST /v1/triage/pause", self.triageRoute(self.serveTriagePause))
-	self.handler = mux
+	// /status belongs to sidecarhost. Everything mounted here, including an
+	// entry's status and triage, is protected data. Check before credentials,
+	// counters or routing. Requests already admitted can finish (QD-2005).
+	self.handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if self.restoreHeld(request.Context()) {
+			seconds := int64((self.settings.RestoreRetryAfter + time.Second - 1) / time.Second)
+			writer.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			writer.Header().Set("X-Content-Type-Options", "nosniff")
+			feedbackWriteError(writer, http.StatusServiceUnavailable, "unavailable", nil)
+			return
+		}
+		mux.ServeHTTP(writer, request)
+	})
 	return self, nil
+}
+
+// The host can enter and leave a recovery hold independently of readiness.
+func (self *FeedbackService) restoreHeld(ctx context.Context) bool {
+	if self.deps.RestoreHeld == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	return self.deps.RestoreHeld(ctx)
 }
 
 // See sidecar.Engine.
@@ -409,7 +433,7 @@ func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.
 		}
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
-	if decoder.More() {
+	if decoder.Decode(new(any)) != io.EOF {
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
 	switch {
@@ -549,7 +573,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		}
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
-	if decoder.More() {
+	if decoder.Decode(new(any)) != io.EOF {
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
 	switch {
@@ -991,12 +1015,16 @@ func (self *FeedbackService) removeBlobs(ctx context.Context, blobKeys []string)
 	defer cancel()
 	removed := []string{}
 	for _, blobKey := range blobKeys {
-		if cleanupCtx.Err() != nil {
+		if cleanupCtx.Err() != nil || self.restoreHeld(cleanupCtx) {
 			break
 		}
 		if err := self.deps.Blobs.Delete(cleanupCtx, blobKey); err == nil {
 			removed = append(removed, blobKey)
 		}
+	}
+	// A hold between deletes leaves the original work pending. Delete is idempotent.
+	if self.restoreHeld(cleanupCtx) {
+		return
 	}
 	if err := self.store.confirmRemovals(cleanupCtx, removed); err != nil {
 		glog.Errorf("[feedback]attachment cleanup confirmation failed\n")
@@ -1008,6 +1036,9 @@ func (self *FeedbackService) removeBlobs(ctx context.Context, blobKeys []string)
 
 // One retention pass (FB section 10.4): the store's rows, then the bytes they held.
 func (self *FeedbackService) Sweep(ctx context.Context) (*FeedbackSweepResult, error) {
+	if self.restoreHeld(ctx) {
+		return &FeedbackSweepResult{}, nil
+	}
 	sweep, err := self.store.Sweep(ctx, self.settings, self.now())
 	if err != nil {
 		return nil, err
@@ -1033,6 +1064,9 @@ func (self *FeedbackService) hint(target *feedbackHintTarget) {
 		defer self.hints.Done()
 		ctx, cancel := context.WithTimeout(self.ctx, self.settings.HintTimeout)
 		defer cancel()
+		if self.restoreHeld(ctx) {
+			return
+		}
 		if err := self.sendHint(ctx, target); err != nil {
 			glog.Infof("[feedback]hint for entry %d.%d not sent: %s\n", target.EntryId, target.Seq, feedbackErrorClass(err))
 		}
@@ -1067,6 +1101,9 @@ func (self *FeedbackService) sendHint(ctx context.Context, target *feedbackHintT
 	connectIds := make([]connect.Id, 0, len(sidecarIds))
 	for _, sidecarId := range sidecarIds {
 		connectIds = append(connectIds, connect.Id(sidecarId))
+	}
+	if self.restoreHeld(ctx) {
+		return nil
 	}
 	return self.deps.Push.HintSidecars(ctx, connectIds, hint)
 }

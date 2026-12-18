@@ -132,6 +132,8 @@ func newHostEngine(ctx context.Context, settings *feedback.FeedbackSettings, dep
 		Push:          push,
 		Clock:         host.Clock,
 		Ready:         server.SidecarFeedbackTriageLinked,
+		// Both a global hold and an unreconciled incident can change after readiness.
+		RestoreHeld: func(ctx context.Context) bool { return server.SidecarRecoveryHeld(ctx, hostService) },
 	})
 	if err != nil {
 		return nil, err
