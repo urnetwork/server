@@ -110,7 +110,7 @@ func (self *NetworkAclHead) GetVersion() uint64 {
 	return self.Version
 }
 
-// The head goes with its network.
+// Deleting the network's ACL head also removes its MG2 handback receipt.
 func TestNetworkAclHeadGoesWithItsNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -120,7 +120,20 @@ func TestNetworkAclHeadGoesWithItsNetwork(t *testing.T) {
 			t.Fatal(err)
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_config_handback (network_id, handback_id, base_version, base_chain)
+				VALUES ($1, $2, 1, $3)
+			`, networkId, server.NewId(), aclTestChain(networkId, 1, 0)))
 			removeNetworkAclHeadInTx(ctx, tx, networkId)
+		})
+		server.Db(ctx, func(conn server.PgConn) {
+			var kept bool
+			server.Raise(conn.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM network_config_handback WHERE network_id = $1)
+			`, networkId).Scan(&kept))
+			if kept {
+				t.Fatal("handback receipt outlived its ACL head")
+			}
 		})
 		if head, _ := GetNetworkAclHead(ctx, networkId); head != nil {
 			t.Fatalf("head kept: %+v", head)
