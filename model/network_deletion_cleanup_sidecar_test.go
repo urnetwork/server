@@ -165,7 +165,7 @@ var (
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
 		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
-		"compute_tier", "compute_paygo"}
+		"compute_tier", "compute_paygo", "compute_paygo_setup", "compute_paygo_usage"}
 )
 
 // An ACME account row of the network for domain, as POST /tls/custom-account's create writes it.
@@ -260,15 +260,37 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			int16(sidecarmodel.ComputeMarketAppStore),
 			int16(sidecarmodel.ComputeTierStateActive),
 		))
+		// A Stripe subscription names one network. Keep its private setup
+		// and usage alongside the public row until closure finishes.
+		suffix := networkId.String()
+		subscription := "sub_synthetic_" + suffix
+		customer := "cus_synthetic_" + suffix
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO compute_paygo (network_id, stripe_sub, threshold_nano_usd, bill_at_nano_usd, cap_nano_usd, period_start,
 					period_blocks_nano_usd, first_paid, state, update_time)
-				VALUES ($1, 'sub_synthetic_paygo', 5000000000, 50000000000, 200000000000, now(), 0, false, $2, now())
+				VALUES ($1, $3, 5000000000, 50000000000, 200000000000, now(), 5000000000, false, $2, now())
 			`,
 			networkId,
 			int16(sidecarmodel.ComputePaygoStateOn),
+			subscription,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_paygo_setup (network_id, setup_id, member_id, payer_hash, customer_id, item_id, anchor, team)
+				VALUES ($1, $2, $3, $4, $5, $6, now(), false)
+			`,
+			networkId, "seti_synthetic_"+suffix, server.NewId(), []byte("synthetic-payer"), customer, "si_synthetic_"+suffix,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_paygo_usage (reference, network_id, stripe_sub, customer_id, create_time, sent)
+				VALUES ($1, $2, $3, $4, now(), true)
+			`,
+			"block_synthetic_"+suffix, networkId, subscription, customer,
 		))
 	})
 }
