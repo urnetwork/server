@@ -52651,6 +52651,7 @@ The metrics:
   `urnetwork_compute_canary_gap_ratio{provider}`,
   `urnetwork_compute_margin_ratio{provider}` and
   `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
+- `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
@@ -52672,6 +52673,7 @@ Classes:
 - `compute-settlement-lag` **PAGE**, sustained 2 runs: settlement lag over 60 s.
 - `compute-op-stale` **PAGE**: an operation row open past 24 hours, or settled
   and unbooked past 60 s.
+- `compute-cache-day` **PAGE** per model when the daily share of input served from cache falls below 80% or drops at least ten percentage points below its prior seven-day median. The rollup reads fleet sums only. Check the model's latest bench report and template probe, then provider routing and cache lifetime.
 - `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
   (`rollup_day`, `rollup_total`) within the alarm window.
 - `compute-ledger-unobservable` (visibility).

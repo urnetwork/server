@@ -58,3 +58,17 @@ func TestComputeLedgerAlarms(t *testing.T) {
 	}
 
 }
+
+// Each model is its own target. Nothing identifies a device or network.
+func TestComputeCacheDayPagesEachAffectedModel(t *testing.T) {
+	findings := computeFamilyJudge(computeLedgerFamily(), computeTestSettings("ledger"), []*sidecarStorageSample{
+		computeTestLive(),
+		computeTestSample("compute-cache-day", "alarm", 1, map[string]string{"model": "test-code"}),
+		computeTestSample("compute-cache-day", "alarm", 1, map[string]string{"model": "test-research"}),
+		computeTestSample("compute-cache-day", "alarm", 0, map[string]string{"model": "test-chat"}),
+	})
+	pages := computeTestFindings(findings, "compute-cache-day")
+	if len(pages) != 3 || pages["test-code"].healthy || pages["test-research"].healthy || !pages["test-chat"].healthy {
+		t.Fatalf("model pages %+v", pages)
+	}
+}

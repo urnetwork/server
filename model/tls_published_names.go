@@ -288,6 +288,7 @@ type tlsPublishedNameKey struct {
 func tlsPublishedNamesOfNetwork(
 	ctx context.Context,
 	source TlsPublishedNamesSource,
+	liveSourcePointer *TlsLiveNamesSource,
 	network *tlsPublishedNamesNetwork,
 	now time.Time,
 	community bool,
@@ -310,7 +311,6 @@ func tlsPublishedNamesOfNetwork(
 	if !communityTier {
 		return names, nil
 	}
-	liveSourcePointer := tlsLiveNamesSource.Load()
 	if liveSourcePointer == nil {
 		return nil, ErrTlsPublishedNamesUnavailable
 	}
@@ -399,7 +399,7 @@ func ListTlsPublishedNamesWithSettings(
 		}
 		for _, network := range networks {
 			networkId := network.networkId
-			published, err := tlsPublishedNamesOfNetwork(ctx, source, network, now, community)
+			published, err := tlsPublishedNamesOfNetwork(ctx, source, tlsLiveNamesSource.Load(), network, now, community)
 			if err != nil {
 				return nil, nil, err
 			}
