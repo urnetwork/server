@@ -346,68 +346,105 @@ func TestComputeEnclaveMonthRenewalRollsBackAndRetries(t *testing.T) {
 	})
 }
 
-// An unaffordable next month leaves the balance available. A later purchase can fund
-// the new price once, unless the sponsor switched renewal off during the gap.
+// A purchase funds the next month once after a gap at the new price.
 func TestComputeEnclaveMonthTopUpAfterUnfundedRenewal(t *testing.T) {
-	for _, action := range []string{"renew", "cancel"} {
-		t.Run(action, func(t *testing.T) {
-			runComputeT3(t, func(t3 *computeT3) {
-				month := 720 * computeT3EnclavePricePerHourNanoUsd
-				fixture := newComputeT3Enclave(t3, 2*month)
-				request := fixture.launch()
-				request.Kept = true
-				fixture.approveLaunch(request)
-				if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
-					t3.t.Fatal(err)
+	testComputeEnclaveMonthTopUp(t, false)
+}
+
+// A sponsor who cancelled during the gap keeps the credit available.
+func TestComputeEnclaveMonthCancelledBeforeTopUp(t *testing.T) {
+	testComputeEnclaveMonthTopUp(t, true)
+}
+
+// An unaffordable next month leaves the balance available until new credit arrives.
+func testComputeEnclaveMonthTopUp(t *testing.T, cancel bool) {
+	t.Helper()
+	computeT3RenewRegister()
+	runComputeT3(t, func(t3 *computeT3) {
+		month := 720 * computeT3EnclavePricePerHourNanoUsd
+		fixture := newComputeT3Enclave(t3, 2*month)
+		request := fixture.launch()
+		request.Kept = true
+		fixture.approveLaunch(request)
+		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
+			t3.t.Fatal(err)
+		}
+		enclaveId := request.Spec.EnclaveId
+		first, err := controller.ComputeEnclaveReserveOpen(t3.env, t3.ctx, fixture.networkId, enclaveId)
+		if err != nil || first == nil || first.PeriodEnd == nil {
+			t3.t.Fatalf("missing initial month: %+v, %v", first, err)
+		}
+		t3.mustExec(`UPDATE compute_enclave SET price_per_hour_nano_usd = $3
+			WHERE network_id = $1 AND enclave_id = $2`, fixture.networkId, enclaveId, 3*computeT3EnclavePricePerHourNanoUsd)
+		// Check the warning boundary, then repeat the pass before the month ends.
+		clocked := newComputeT3Clocked(t3, first.PeriodEnd.Add(-3*24*time.Hour-time.Second))
+		run := func() *controller.ComputeEnclaveReserveRenewResult {
+			t3.t.Helper()
+			result, err := controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, clocked.settings)
+			if err != nil {
+				t3.t.Fatal(err)
+			}
+			return result
+		}
+		hints := computeT3Notifier.hintCount(fixture.networkId)
+		if result := run(); result.WarnedCount != 0 || computeT3Notifier.hintCount(fixture.networkId) != hints {
+			t3.t.Fatalf("early renewal warning: %+v", result)
+		}
+		clocked.clock.Advance(time.Second)
+		for range 2 {
+			if result := run(); result.WarnedCount != 1 || result.EndedCount != 0 {
+				t3.t.Fatalf("three-day renewal warning: %+v", result)
+			}
+		}
+		var notices []*controller.ComputeNotice
+		func() {
+			computeT3Notifier.stateLock.Lock()
+			defer computeT3Notifier.stateLock.Unlock()
+			for _, notice := range computeT3Notifier.notices[fixture.networkId] {
+				if notice.Kind == controller.ComputeNoticeMonthReserveDue {
+					notices = append(notices, notice)
 				}
-				enclaveId := request.Spec.EnclaveId
-				first, err := controller.ComputeEnclaveReserveOpen(t3.env, t3.ctx, fixture.networkId, enclaveId)
-				if err != nil || first == nil || first.PeriodEnd == nil {
-					t3.t.Fatalf("missing initial month: %+v, %v", first, err)
-				}
-				t3.mustExec(`UPDATE compute_enclave SET price_per_hour_nano_usd = $3
-					WHERE network_id = $1 AND enclave_id = $2`, fixture.networkId, enclaveId, 3*computeT3EnclavePricePerHourNanoUsd)
-				clocked := newComputeT3Clocked(t3, *first.PeriodEnd)
-				run := func() *controller.ComputeEnclaveReserveRenewResult {
-					t3.t.Helper()
-					result, err := controller.ComputeEnclaveReserveRenewRun(clocked.env, t3.ctx, clocked.settings)
-					if err != nil {
-						t3.t.Fatal(err)
-					}
-					return result
-				}
-				if result := run(); result.UnfundedCount != 1 || result.RenewedCount != 0 || result.EndedCount != 1 {
-					t3.t.Fatalf("unfunded: %+v", result)
-				}
-				if result := run(); result.UnfundedCount != 0 || result.RenewedCount != 0 || result.EndedCount != 0 {
-					t3.t.Fatalf("retry without new credit: %+v", result)
-				}
-				clocked.clock.Advance(time.Hour)
-				if action == "cancel" {
-					cancelled, err := controller.ComputeEnclaveReserveEnd(clocked.env, t3.ctx, clocked.settings, fixture.networkId, enclaveId)
-					if err != nil || cancelled.ReturnedNanoUsd != 0 {
-						t3.t.Fatalf("cancel: %+v, %v", cancelled, err)
-					}
-				}
-				clocked.purchase(fixture.networkId, computeT3Usd(10), nil)
-				result := run()
-				next, err := controller.ComputeEnclaveReserveOpen(clocked.env, t3.ctx, fixture.networkId, enclaveId)
-				if err != nil || result.EndedCount != 0 || result.UnfundedCount != 0 {
-					t3.t.Fatalf("after purchase: %+v, %v", result, err)
-				}
-				if action == "cancel" {
-					if next != nil || result.RenewedCount != 0 {
-						t3.t.Fatalf("cancelled renewal was funded: %+v, %+v", next, result)
-					}
-					return
-				}
-				if result.RenewedCount != 1 || next == nil || next.AmountNanoUsd != 3*month || !next.PeriodStart.Equal(clocked.clock.Now()) {
-					t3.t.Fatalf("renewal at the new price: %+v, %+v", next, result)
-				}
-				if replay := run(); replay.RenewedCount != 0 || replay.EndedCount != 0 {
-					t3.t.Fatalf("top-up replay: %+v", replay)
-				}
-			})
-		})
-	}
+			}
+		}()
+		if len(notices) != 1 || computeT3Notifier.hintCount(fixture.networkId) <= hints {
+			t3.t.Fatalf("expected one billing notice and device hints, got %d notices", len(notices))
+		}
+		notice := notices[0]
+		if notice.RetryTime == nil || !notice.RetryTime.Equal(*first.PeriodEnd) || notice.AmountNanoUsd != 3*month ||
+			notice.BalanceNanoUsd >= notice.AmountNanoUsd || len(notice.AtRiskEnclaveIds) != 1 || notice.AtRiskEnclaveIds[0] != enclaveId {
+			t3.t.Fatalf("incorrect renewal details: %+v", notice)
+		}
+		clocked.clock.AdvanceTo(*first.PeriodEnd)
+		if result := run(); result.UnfundedCount != 1 || result.RenewedCount != 0 || result.EndedCount != 1 {
+			t3.t.Fatalf("unfunded: %+v", result)
+		}
+		if result := run(); result.UnfundedCount != 0 || result.RenewedCount != 0 || result.EndedCount != 0 {
+			t3.t.Fatalf("retry without new credit: %+v", result)
+		}
+		clocked.clock.Advance(time.Hour)
+		if cancel {
+			cancelled, err := controller.ComputeEnclaveReserveEnd(clocked.env, t3.ctx, clocked.settings, fixture.networkId, enclaveId)
+			if err != nil || cancelled.ReturnedNanoUsd != 0 {
+				t3.t.Fatalf("cancel: %+v, %v", cancelled, err)
+			}
+		}
+		clocked.purchase(fixture.networkId, computeT3Usd(10), nil)
+		result := run()
+		next, err := controller.ComputeEnclaveReserveOpen(clocked.env, t3.ctx, fixture.networkId, enclaveId)
+		if err != nil || result.EndedCount != 0 || result.UnfundedCount != 0 {
+			t3.t.Fatalf("after purchase: %+v, %v", result, err)
+		}
+		if cancel {
+			if next != nil || result.RenewedCount != 0 {
+				t3.t.Fatalf("cancelled renewal was funded: %+v, %+v", next, result)
+			}
+			return
+		}
+		if result.RenewedCount != 1 || next == nil || next.AmountNanoUsd != 3*month || !next.PeriodStart.Equal(clocked.clock.Now()) {
+			t3.t.Fatalf("renewal at the new price: %+v, %+v", next, result)
+		}
+		if replay := run(); replay.RenewedCount != 0 || replay.EndedCount != 0 {
+			t3.t.Fatalf("top-up replay: %+v", replay)
+		}
+	})
 }
