@@ -51,6 +51,7 @@ Usage:
     bringyourctl db scrub-network-create-secrets [--after=<event_id>] [--through=<event_id>] [--batch=<n>] [--batch-pause=<duration>] [(--apply --expect=<digest>)]
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
+    bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
@@ -313,16 +314,25 @@ Options:
                    db usage-archive-export, set
                    the export control's mode: on drops exported, verified
                    weeks early, dry_run verifies them and keeps them, off
-                   drops nothing early from the next retention pass.
+                   drops nothing early from the next retention pass. With
+                   db contract-origin-unlink, set the unlink's mode: off,
+                   dry_run (reads and counts, changes nothing) or on, from
+                   its next batch.
     --max-rows-per-second=<n>  With db close-evidence-retention, set the
                    brake's rate: rows deleted a second, at most 5000; 0 stops
-                   the deletes.
+                   the deletes. With db contract-origin-unlink, the contracts
+                   read a second, at most 5000; 0 is off.
                    With db contract-legacy-export capture, the rows staged a
                    second (default 30000).
     --remove       With db close-evidence-retention, delete the brake, so the
                    code's default rate (1000 a second) applies. With db
                    usage-archive-export, delete the export control, so no
-                   week of the usage archive drops before its 52 weeks.
+                   week of the usage archive drops before its 52 weeks. With
+                   db contract-origin-unlink, delete the control, so the
+                   code's settings apply (mode off).
+    --age-days=<n> With db contract-origin-unlink, the window in whole days
+                   (14 to 91): a contract keeps its origin until this long
+                   past its creation and its close.
     --close-time-floor=<date>  With db usage-archive-export, the close time
                    floor (YYYY-MM-DD, UTC), or rolling for none: a week leaves
                    early only when it ends by the floor and every row closed
@@ -578,6 +588,8 @@ func main() {
 			dbKeyHistoryFloor(opts)
 		} else if closeEvidenceRetention, _ := opts.Bool("close-evidence-retention"); closeEvidenceRetention {
 			dbCloseEvidenceRetention(opts)
+		} else if contractOriginUnlink, _ := opts.Bool("contract-origin-unlink"); contractOriginUnlink {
+			dbContractOriginUnlink(opts)
 		} else if usageArchiveExport, _ := opts.Bool("usage-archive-export"); usageArchiveExport {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
@@ -1163,6 +1175,72 @@ func closeEvidenceRetentionBrakeChange(opts docopt.Opts) (fields map[string]stri
 	}
 	if remove && 0 < len(fields) {
 		return nil, false, errors.New("--remove deletes the brake; set fields without it")
+	}
+	return
+}
+
+// dbContractOriginUnlink prints the contract origin unlink's control
+// ({contract_origin_unlink}control, model.UnlinkContractOrigins) and the
+// effective control it narrows the code settings to, after setting its fields
+// with --mode, --max-rows-per-second and --age-days, or deleting it with
+// --remove. The taskworker reads the control before every batch, so a change
+// applies from the next batch; each run logs one [contract_origin_unlink] line
+// with its counts (dry_run included).
+func dbContractOriginUnlink(opts docopt.Opts) {
+	ctx := context.Background()
+	settings := model.DefaultContractOriginUnlinkSettings()
+	fields, remove, err := contractOriginUnlinkControlChange(opts, settings)
+	if err != nil {
+		panic(err)
+	}
+	if remove || 0 < len(fields) {
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if remove {
+			server.Raise(model.RemoveContractOriginUnlinkControl(writeCtx))
+		}
+		server.Raise(model.SetContractOriginUnlinkControl(writeCtx, fields))
+	}
+	stored, err := model.GetContractOriginUnlinkControlFields(ctx, settings)
+	server.Raise(err)
+	control := model.NarrowContractOriginUnlinkControl(stored, settings)
+	fmt.Printf(
+		"Contract origin unlink control: %v, mode %s at up to %g contracts a second, window %d days\n",
+		stored, control.Mode, control.MaxRowsPerSecond, int64(control.Age/(24*time.Hour)),
+	)
+}
+
+// The control fields and removal the options ask for. A mode other than off,
+// dry_run or on, a rate that is not a number of zero or more, an age outside
+// the floor and the code's longest age in whole days, and --remove with
+// fields are refused.
+func contractOriginUnlinkControlChange(opts docopt.Opts, settings *model.ContractOriginUnlinkSettings) (fields map[string]string, remove bool, err error) {
+	fields = map[string]string{}
+	remove, _ = opts.Bool("--remove")
+	if mode, _ := opts.String("--mode"); mode != "" {
+		if _, ok := model.ParseContractHorizonMode(mode); !ok || mode != strings.TrimSpace(mode) {
+			return nil, false, fmt.Errorf("--mode must be off, dry_run or on, not %q", mode)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMode] = mode
+	}
+	if rate, _ := opts.String("--max-rows-per-second"); rate != "" {
+		value, parseErr := strconv.ParseFloat(rate, 64)
+		if parseErr != nil || math.IsNaN(value) || value < 0 || settings.MaxRowsPerSecond < value {
+			return nil, false, fmt.Errorf("--max-rows-per-second must be a rate from 0 to %g, not %q", settings.MaxRowsPerSecond, rate)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMaxRowsPerSecond] = rate
+	}
+	if ageDays, _ := opts.String("--age-days"); ageDays != "" {
+		const day = 24 * time.Hour
+		minDays, maxDays := int64(model.ContractOriginUnlinkFloor/day), int64(settings.MaxAge/day)
+		value, parseErr := strconv.ParseInt(ageDays, 10, 64)
+		if parseErr != nil || value < minDays || maxDays < value {
+			return nil, false, fmt.Errorf("--age-days must be whole days from %d to %d, not %q", minDays, maxDays, ageDays)
+		}
+		fields[model.ContractOriginUnlinkControlFieldAgeDays] = ageDays
+	}
+	if remove && 0 < len(fields) {
+		return nil, false, errors.New("--remove deletes the control; set fields without it")
 	}
 	return
 }
