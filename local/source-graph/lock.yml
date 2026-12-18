@@ -6,11 +6,11 @@
 # in this directory read the refs from here.
 #
 # The nightly builder does not read this file: it builds each sibling's main
-# head and tags each repository v<release> on a version commit. Keep every
-# tagged sibling at or past the head the newest nightly of this server's
-# lineage built, the tag's commit less the version commits, so that a hand
-# build from this lock never rolls a nightly back. After a nightly, bump the
-# refs to those heads.
+# head and tags each repository v<release> on a version commit. After a
+# nightly, bump the refs to the heads it built, each tag's commit less the
+# version commits. A hand or hotfix build kit runs nightly-lock-check.sh with
+# the running nightly's tag first, so that a build from this lock never rolls
+# that nightly back.
 go: 1.27.5
 siblings:
   # Connect's tracked sctp/ directory supplies the SCTP fork from the same
