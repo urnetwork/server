@@ -283,7 +283,7 @@ func RequestNetworkEarlyAccess(
 			RequestTime: &requestTime,
 		}
 		joined = true
-	})
+	}, server.TxReadCommitted)
 	return
 }
 
@@ -520,6 +520,8 @@ func GetEarlyAccessPauseInTx(ctx context.Context, tx server.PgTx, program string
 }
 
 // Serialize changes to the program's queue and operational switches.
+// Writers must use read committed. The lock statement takes a snapshot
+// before it waits, so repeatable read could miss its predecessor's commit.
 func lockEarlyAccessProgramInTx(ctx context.Context, tx server.PgTx, program string) {
 	server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('early_access_request:' || $1, 0))`, program))
 }
@@ -582,7 +584,7 @@ func setEarlyAccessPause(ctx context.Context, program string, reason *string, no
 	server.Tx(ctx, func(tx server.PgTx) {
 		lockEarlyAccessProgramInTx(ctx, tx, program)
 		setEarlyAccessPauseInTx(ctx, tx, program, reason, now)
-	})
+	}, server.TxReadCommitted)
 	earlyAccessPauseCache.invalidate(program)
 }
 
