@@ -120,11 +120,12 @@ func TestRemoveNetwork(t *testing.T) {
 		 * Add Wallet Auth
 		 */
 
-		walletAuth := signedAcceptanceWalletChallenge(t, ctx, newSolanaAcceptanceWalletSigner(t))
+		walletAuth := signedAddWalletChallengeForTest(t, ctx, newSolanaAcceptanceWalletSigner(t), networkId)
 		err = addWalletAuth(
 			&AddWalletAuthArgs{
 				WalletAuth: walletAuth,
 				UserId:     userId,
+				NetworkId:  networkId,
 			},
 			ctx,
 		)

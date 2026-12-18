@@ -115,7 +115,8 @@ func (self *snWalletProviderScopeFixture) consent(t testing.TB, credential *sess
 	return &SnSetWalletArgs{ClientId: clientId, ColdkeySs58: self.address, Message: original.Message, Signature: "0x" + hex.EncodeToString(original.Signature[:])}, *statement, head
 }
 
-// Generic proof also starts at its actual public HTTP challenge endpoint. Its
+// Generic proof also starts at its actual HTTP challenge endpoint: a payout
+// wallet challenge, issued to the network with its owner's bearer. Its
 // validity is checked without consuming the nonce before the ownership attack.
 func (self *snWalletProviderScopeFixture) loginProof(t testing.TB, clientId *server.Id) (*SnSetWalletArgs, string) {
 	t.Helper()
@@ -124,11 +125,12 @@ func (self *snWalletProviderScopeFixture) loginProof(t testing.TB, clientId *ser
 			http.NotFound(w, r)
 			return
 		}
-		router.WrapWithInputNoAuth(AuthWalletChallenge, w, r)
+		router.WrapWithInputOptionalAuthWhen(AuthWalletChallengeWantsCaller, AuthWalletChallenge, w, r)
 	}))
 	t.Cleanup(endpoint.Close)
 	blockchain := model.TAO.String()
-	status, raw := walletMappingControllerPost(t, endpoint.URL, "/auth/wallet-challenge", "", AuthWalletChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain})
+	purpose := model.WalletAuthChallengePurposeSnWallet
+	status, raw := walletMappingControllerPost(t, endpoint.URL, "/auth/wallet-challenge", self.owner.Testing_Sign(), AuthWalletChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain, Purpose: &purpose})
 	var challenge AuthWalletChallengeResult
 	if status != http.StatusOK || json.Unmarshal(raw, &challenge) != nil || challenge.Error != nil || challenge.Challenge == "" || challenge.MessageTemplate == "" {
 		t.Fatal("actual generic wallet challenge failed", status, string(raw))

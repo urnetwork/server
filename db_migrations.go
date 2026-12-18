@@ -12475,6 +12475,13 @@ var migrations = []any{
 	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
 	// and the trigger on transfer_contract and its partitions keeps calling it.
 	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
