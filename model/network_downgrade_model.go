@@ -27,9 +27,8 @@ package model
 //   - dns_entries: the newest user RRsets past the limit are withheld through the journal with their rows kept
 //     (DnsWithholdOverQuotaInTx). The limit counts a network's RRsets in every root, so each root is given the
 //     share of the limit its oldest RRsets take, and the newest go whichever root holds them.
-//   - custom domains: Team only, so below team each active web host goes withheld (DnsWithholdCustomHostsInTx),
-//     and on team each comes back (DnsReleaseCustomHostsInTx). MX, TLSA and routing are never touched. A custom
-//     domain's mail From is smtpedge's From-domain gate, which this job does not drive.
+//   - Custom web hosts use the remaining DNS and TLS units on every plan. Keep the oldest first, preserving
+//     the mail routes, MX and TLSA. The SMTP gate checks verified domains independently.
 //   - tls_endpoints: the network's published (host, port) names are counted as its projection lists them
 //     (TlsPublishedNamesSource), and while they pass the limit, hosts that hold a standing name, one with no
 //     expiry, are killed with reason quota:downgrade, last in host order first, until the rest fit. A grant with
@@ -39,8 +38,7 @@ package model
 //     host no kill can name alone, a glob, is left: this job never kills every host of a network.
 //
 // dns_entries and tls_endpoints are limits, which ship dark: while enforce_sidecar_limits is off they read as no
-// limit, so nothing is withheld for them and what was is served again. The Team tier's own gate is never dark, so
-// custom hosts follow the tier whatever the switch says.
+// limit, so nothing is withheld for them and what was is served again. Custom hosts use the same switch.
 //
 // Every effect converges, so a rerun writes nothing and a killed pass is finished by the next: each root's zone,
 // the custom hosts and each host's kill commit on their own. A zone and the custom hosts take separate
@@ -345,7 +343,7 @@ func applyNetworkDowngrade(ctx context.Context, networkId server.Id, now time.Ti
 	if err := applyNetworkDowngradeDns(ctx, networkId, mode, networkDowngradeLimit(limits, DnsEntriesLimitKey), result); err != nil {
 		errs = append(errs, err)
 	}
-	if err := applyNetworkDowngradeCustomHosts(ctx, networkId, mode, tier, result); err != nil {
+	if err := applyNetworkDowngradeCustomHosts(ctx, networkId, mode, limits, now, result); err != nil {
 		errs = append(errs, err)
 	}
 	if err := applyNetworkDowngradeTls(ctx, networkId, mode, networkDowngradeLimit(limits, sidecar.AclTlsEndpointsLimitKey), now, result); err != nil {
@@ -489,49 +487,73 @@ func applyNetworkDowngradeDns(ctx context.Context, networkId server.Id, mode net
 	return errors.Join(errs...)
 }
 
-// Whether the network has a custom host row in state.
-func networkHasDnsCustomHostInState(ctx context.Context, networkId server.Id, state string) (exists bool) {
+// A custom host uses one unit of both quotas (D-TIER-26). Keep existing RRsets and published names first,
+// then the oldest mappings that still fit. Leave strict MX routes intact and allow pending checks to finish.
+func applyNetworkDowngradeCustomHosts(ctx context.Context, networkId server.Id, mode networkDowngradeMode, limits *ProSidecarLimits, now time.Time, result *ApplyNetworkDowngradesResult) error {
+	var rows []*DnsCustomHostRow
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(
-			ctx,
-			`SELECT EXISTS (SELECT 1 FROM network_dns_custom_host WHERE network_id = $1 AND state = $2)`,
-			networkId,
-			state,
-		).Scan(&exists))
+		rows = getNetworkDnsCustomHostsInTx(ctx, conn, networkId)
 	})
-	return
-}
-
-// Custom domains' effect, Team only: on team the withheld web hosts come back; below team, once the 14 days are
-// past, the active ones go withheld. A network below team that has left no tier is left alone.
-func applyNetworkDowngradeCustomHosts(ctx context.Context, networkId server.Id, mode networkDowngradeMode, tier NetworkTier, result *ApplyNetworkDowngradesResult) error {
-	switch {
-	case tier == NetworkTierTeam:
-		if !networkHasDnsCustomHostInState(ctx, networkId, DnsCustomHostStateWithheld) {
-			return nil
+	if len(rows) == 0 {
+		return nil
+	}
+	room := int64(len(rows))
+	if limit := networkDowngradeLimit(limits, DnsEntriesLimitKey); limit >= 0 {
+		records := max(0, DnsEntryCount(ctx, networkId)-int64(len(rows)))
+		room = min(room, max(0, limit-records))
+	}
+	if limit := networkDowngradeLimit(limits, sidecar.AclTlsEndpointsLimitKey); limit >= 0 && room > 0 {
+		publishedCount, err := dnsPublishedEndpointCount(ctx, networkId, now)
+		if err != nil {
+			return err
+		}
+		room = min(room, max(0, limit-publishedCount))
+	}
+	for _, row := range rows {
+		if row.StrictMx() || row.State == sidecar.DnsCustomHostStatePending {
+			room--
+		}
+	}
+	slices.SortFunc(rows, func(a, b *DnsCustomHostRow) int {
+		if order := a.CreateTime.Compare(b.CreateTime); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Host, b.Host)
+	})
+	withhold, release := []string{}, []string{}
+	for _, row := range rows {
+		if row.StrictMx() || row.State == sidecar.DnsCustomHostStatePending {
+			continue
+		}
+		if room > 0 {
+			room--
+			if row.State == DnsCustomHostStateWithheld {
+				release = append(release, row.Host)
+			}
+		} else if row.State == sidecar.DnsCustomHostStateActive && mode == networkDowngradeModeConverge {
+			withhold = append(withhold, row.Host)
+		}
+	}
+	for _, change := range []struct {
+		hosts    []string
+		from, to string
+		count    *int
+	}{
+		{hosts: withhold, from: sidecar.DnsCustomHostStateActive, to: DnsCustomHostStateWithheld, count: &result.CustomHostsWithheldCount},
+		{hosts: release, from: DnsCustomHostStateWithheld, to: sidecar.DnsCustomHostStateActive, count: &result.CustomHostsReleasedCount},
+	} {
+		if len(change.hosts) == 0 {
+			continue
 		}
 		var count int
 		var err error
 		server.Tx(ctx, func(tx server.PgTx) {
-			count, err = DnsReleaseCustomHostsInTx(ctx, tx, networkId)
+			count, err = dnsChangeCustomHostStatesInTx(ctx, tx, networkId, change.from, change.to, change.hosts)
 		}, server.TxReadCommitted)
 		if err != nil {
 			return err
 		}
-		result.CustomHostsReleasedCount += count
-	case mode == networkDowngradeModeConverge:
-		if !networkHasDnsCustomHostInState(ctx, networkId, sidecar.DnsCustomHostStateActive) {
-			return nil
-		}
-		var count int
-		var err error
-		server.Tx(ctx, func(tx server.PgTx) {
-			count, err = DnsWithholdCustomHostsInTx(ctx, tx, networkId)
-		}, server.TxReadCommitted)
-		if err != nil {
-			return err
-		}
-		result.CustomHostsWithheldCount += count
+		*change.count += count
 	}
 	return nil
 }
