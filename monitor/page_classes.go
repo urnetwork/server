@@ -215,6 +215,12 @@ var pageClasses = []pageClass{
 		action:         "sidecarctl compute payout status; gamma's top-up, or a prepaid account paid and recorded with sidecarctl compute payout record",
 	},
 	{
+		class:          "compute-chain-stopped",
+		row:            "a chain payment stop or an unreadable payment watch",
+		firstMilestone: "M12",
+		action:         "read sidecarctl compute chains status and the signer acknowledgment, reconcile the finalized wallet counts and the independent signer incident before two operators clear the stop",
+	},
+	{
 		class:          "compute-gamma-unknown-spend",
 		row:            "an unknown GammaSpent from our hotkeys",
 		firstMilestone: "M12",
