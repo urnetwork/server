@@ -988,6 +988,10 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLi
 		if head.BodyRemoved {
 			return errFeedbackNotFound
 		}
+		// A retention sweep can expire the message key while the bucket upload runs.
+		if _, ok := feedbackMessageBody(ctx, tx, post.EntryId, post.Caller.SidecarId, post.ClientRef); !ok {
+			return errFeedbackNotFound
+		}
 		if err := feedbackPauseInTx(ctx, tx, post.Caller.NetworkId, post.Agent); err != nil {
 			return err
 		}
@@ -1373,69 +1377,38 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 		}
 		sweep.BodyCount = len(entryIds)
 
-		result, err = tx.Query(
-			ctx,
-			`
-				UPDATE feedback_attachment
-				SET removed_time = $1
-				WHERE (entry_id, attachment_key) IN (
-					SELECT entry_id, attachment_key FROM feedback_attachment
-					WHERE attachment_kind = $2 AND removed_time IS NULL AND create_time < $3
-					LIMIT $4
-					FOR UPDATE SKIP LOCKED
-				)
-				RETURNING blob_key
-			`,
-			now.UTC(),
-			feedbackAttachmentBundle,
-			now.Add(-settings.BundleRetention).UTC(),
-			settings.SweepBatchMaxCount,
-		)
+		// Once a bundle expires the cleanup queue needs only its object key.
+		// Removed files retain a receipt only for the upload retry window.
+		// The event sequence remains, without any expired hash or size.
+		refBefore := now.Add(-settings.ClientRefRetention).UTC()
+		result, err = tx.Query(ctx, `
+			DELETE FROM feedback_attachment
+			WHERE (entry_id, attachment_key) IN (
+				SELECT entry_id, attachment_key FROM feedback_attachment
+				WHERE (attachment_kind = $1 AND create_time < $2)
+					OR (removed_time IS NOT NULL AND create_time < $4)
+				ORDER BY create_time
+				LIMIT $3 FOR UPDATE SKIP LOCKED
+			)
+			RETURNING blob_key, removed_time IS NULL
+		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var blobKey string
-				server.Raise(result.Scan(&blobKey))
-				sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
-				sweep.BundleCount += 1
+				var remove bool
+				server.Raise(result.Scan(&blobKey, &remove))
+				if remove {
+					sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
+					sweep.BundleCount++
+				}
 			}
 		})
 
 		feedbackQueueRemovalInTx(ctx, tx, sweep.BlobKeys, now)
 		sweep.BlobKeys = append(sweep.BlobKeys, pending...)
-		refBefore := now.Add(-settings.ClientRefRetention).UTC()
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE feedback_entry
-				SET client_ref = NULL
-				WHERE entry_id IN (
-					SELECT entry_id FROM feedback_entry
-					WHERE client_ref IS NOT NULL AND create_time < $1
-					LIMIT $2
-					FOR UPDATE SKIP LOCKED
-				)
-			`,
-			refBefore,
-			settings.SweepBatchMaxCount,
-		))
-		sweep.ClientRefCount = int(tag.RowsAffected())
-		tag = server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE feedback_event
-				SET client_ref = NULL
-				WHERE (entry_id, seq) IN (
-					SELECT entry_id, seq FROM feedback_event
-					WHERE client_ref IS NOT NULL AND create_time < $1
-					LIMIT $2
-					FOR UPDATE SKIP LOCKED
-				)
-			`,
-			refBefore,
-			settings.SweepBatchMaxCount,
-		))
-		sweep.ClientRefCount += int(tag.RowsAffected())
-		tag = server.RaisePgResult(tx.Exec(ctx, `
+		sweep.ClientRefCount = feedbackExpireReferencesInTx(ctx, tx, refBefore, settings.SweepBatchMaxCount, false)
+		sweep.ClientRefCount += feedbackExpireReferencesInTx(ctx, tx, refBefore, settings.SweepBatchMaxCount, true)
+		tag := server.RaisePgResult(tx.Exec(ctx, `
 			DELETE FROM feedback_coalesced_ref
 			WHERE (sender_sidecar_id, client_ref) IN (
 				SELECT sender_sidecar_id, client_ref FROM feedback_coalesced_ref

@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -134,6 +135,7 @@ type testFeedbackWorld struct {
 	service          *FeedbackService
 	server           *httptest.Server
 	triageCredential string
+	restoreHeld      atomic.Bool
 
 	stateLock sync.Mutex
 	// each member's sidecars, which the service hints
@@ -163,6 +165,7 @@ func newTestFeedbackWorld(t testing.TB, settings *FeedbackSettings, withBlobs bo
 	}
 	deps := &FeedbackServiceDeps{
 		Authenticator: world.auth,
+		RestoreHeld:   func(context.Context) bool { return world.restoreHeld.Load() },
 		Redis:         sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil),
 		Push:          world.push,
 		Clock:         clock,

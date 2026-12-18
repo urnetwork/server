@@ -35,17 +35,24 @@ func feedbackQueueRemovalInTx(ctx context.Context, tx server.PgTx, keys []string
 	server.RaisePgResult(tx.Exec(ctx, `
 		INSERT INTO feedback_blob_cleanup (blob_key, due_time, uploading)
 		SELECT object_key, $2, false FROM unnest($1::text[]) AS keys(object_key)
+		ON CONFLICT (blob_key) DO UPDATE SET uploading = false,
+			due_time = LEAST(feedback_blob_cleanup.due_time, EXCLUDED.due_time)
 	`, keys, now.UTC()))
 }
 
+// A restored cleanup receipt never authorizes removing a currently linked object.
 // Claim an expired batch in order. Give the next batch a turn if a bucket remains unavailable.
 func feedbackClaimRemovalsInTx(ctx context.Context, tx server.PgTx, settings *FeedbackSettings, now time.Time) []string {
 	result, err := tx.Query(ctx, `
 		UPDATE feedback_blob_cleanup
 		SET uploading = false, due_time = $3
 		WHERE blob_key IN (
-			SELECT blob_key FROM feedback_blob_cleanup
-			WHERE due_time <= $1 ORDER BY due_time, blob_key
+			SELECT pending.blob_key FROM feedback_blob_cleanup pending
+			WHERE pending.due_time <= $1 AND NOT EXISTS (
+				SELECT 1 FROM feedback_attachment linked
+				WHERE linked.blob_key = pending.blob_key AND linked.removed_time IS NULL
+			)
+			ORDER BY pending.due_time, pending.blob_key
 			LIMIT $2 FOR UPDATE SKIP LOCKED
 		)
 		RETURNING blob_key
