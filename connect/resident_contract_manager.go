@@ -73,9 +73,9 @@ func handleContractManagerDone(do func()) {
 	do()
 }
 
-// A positive lease stays fresh for ContractManagerCheckTimeout (30 s) and is
-// refreshed in the background at half of what is left of it; both are capped
-// by the lease's own deadline (activeContractEntry.deadline). A refused cold
+// A positive lease stays fresh for ContractManagerCheckTimeout (30 s), capped
+// by the lease's own deadline (activeContractEntry.deadline), and is refreshed
+// in the background halfway from its read to that deadline. A refused cold
 // check returns immediately, including when a read is in flight.
 func (self *residentContractManager) HasActiveContract(sourceId, destinationId server.Id) bool {
 	if self.ctx.Err() != nil {
