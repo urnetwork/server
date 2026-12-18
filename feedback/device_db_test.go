@@ -77,7 +77,8 @@ func TestFeedbackDevicePostsAndReadsANote(t *testing.T) {
 		settings.ServiceEnabled = true
 		client, err := sidecar.NewSupportClient(&sidecar.SupportClientArgs{
 			Host: core, Settings: settings, HttpClient: testDeviceTransport(t, world.service),
-			Store:   func() (sidecar.SidecarStore, error) { return core.LocalStore().Directory("feedback", "feedback") },
+			// The scoped writer and the device reader must share the enrolled support directory.
+			Store:   func() (sidecar.SidecarStore, error) { return core.LocalStore().Directory("support", "support") },
 			Sources: &sidecar.SupportSources{Policy: sources, Tokens: sources, Disclosures: sources, Network: sources},
 		})
 		if err != nil {
@@ -128,7 +129,7 @@ func TestFeedbackDevicePostsAndReadsANote(t *testing.T) {
 		tainted := false
 		read, err := client.Read(t.Context(), &sidecar.SupportReadArgs{Entry: entry, AgentName: "test-helper", After: 1, Taint: func(ctx context.Context) error { tainted = true; return nil }})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("read conversation: %v", err)
 		}
 		if !tainted || len(read.Messages) != 1 || !read.Messages[0].Reply || read.Messages[0].Text != note {
 			t.Fatal("device did not return exactly the support note through the taint gate")
