@@ -223,8 +223,9 @@ func TestClientRemovedRoutesReachOnlyTheProcessesThatNeedThem(t *testing.T) {
 	})
 }
 
-// A synthetic fleet: connect processes that read their own channel and, in
-// this build, the bucket channels; proxies that read the bucket channels.
+// A synthetic fleet: connect processes that read their own channel and, with
+// connectReadsBuckets (before build C), the bucket channels; proxies that read
+// the bucket channels.
 type clientRemovedTestFleet struct {
 	broker         *redisshardtest.Broker
 	flags          *clientRemovedTestFlags
@@ -233,7 +234,7 @@ type clientRemovedTestFleet struct {
 	proxies        []*clientRemovedTestListener
 }
 
-func newClientRemovedTestFleet(ctx context.Context, connectHeld [][]server.Id, proxyHeld [][]server.Id) *clientRemovedTestFleet {
+func newClientRemovedTestFleet(ctx context.Context, connectHeld [][]server.Id, proxyHeld [][]server.Id, connectReadsBuckets bool) *clientRemovedTestFleet {
 	fleet := &clientRemovedTestFleet{
 		broker: redisshardtest.NewBroker(),
 		flags:  newClientRemovedTestFlags(),
@@ -241,7 +242,7 @@ func newClientRemovedTestFleet(ctx context.Context, connectHeld [][]server.Id, p
 	for i, held := range connectHeld {
 		channel := ClientRemovedProcessChannel(fmt.Sprintf("synthetic-host-%d", i+1), "connect", "g1")
 		listener := newClientRemovedTestListener(held...)
-		listener.startProcess(ctx, fleet.broker, fleet.flags, channel, true)
+		listener.startProcess(ctx, fleet.broker, fleet.flags, channel, connectReadsBuckets)
 		fleet.connects = append(fleet.connects, listener)
 		fleet.connectChannel = append(fleet.connectChannel, channel)
 	}
@@ -307,7 +308,9 @@ func (self *clientRemovedTestFleet) count(receipts int, clientIds []server.Id) *
 // SetClientsRemoved sends) and with this build's routes: each proxy reads 6
 // notices instead of 14, and every client is closed where it is held, once,
 // as before. The connect processes read their clients' notices twice until
-// build C stops them reading the bucket channels.
+// build C stops them reading the bucket channels (connect's
+// exchangeClientRemovedNoticeSettings); then each reads its own clients'
+// alone, and the receipts are 36.
 func TestClientRemovedRoutesCountWhatEachProcessReads(t *testing.T) {
 	clientIds := clientRemovedTestIds(23, 14)
 	windows, devices, unconnected := clientIds[:8], clientIds[8:12], clientIds[12:]
@@ -326,17 +329,17 @@ func TestClientRemovedRoutesCountWhatEachProcessReads(t *testing.T) {
 	}
 	apiRemoved := append(slices.Clone(devices), unconnected...)
 
-	run := func(notices func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice) (count *clientRemovedTestFleetCount) {
+	run := func(connectReadsBuckets bool, notices func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice) (count *clientRemovedTestFleetCount) {
 		clientRemovedTestBubble(t, func(t *testing.T, ctx context.Context) {
-			fleet := newClientRemovedTestFleet(ctx, connectHeld, proxyHeld)
+			fleet := newClientRemovedTestFleet(ctx, connectHeld, proxyHeld, connectReadsBuckets)
 			count = fleet.count(fleet.send(ctx, notices(fleet, ctx)), clientIds)
 		})
 		return
 	}
-	before := run(func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
+	before := run(true, func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
 		return clientRemovedBucketNotices(clientIds)
 	})
-	after := run(func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
+	routed := func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
 		// what the removals' transactions read: each connected client's process
 		processChannels := map[server.Id][]string{}
 		for clientId, process := range processOf {
@@ -346,8 +349,10 @@ func TestClientRemovedRoutesCountWhatEachProcessReads(t *testing.T) {
 			clientRemovedRoutesOf(WithClientRemovedOwnRetirement(ctx), processChannels).notices(windows),
 			clientRemovedRoutesOf(ctx, processChannels).notices(apiRemoved)...,
 		)
-	})
-	t.Logf("receipts before %d after %d; a proxy reads %v -> %v, a connect process %v -> %v", before.receipts, after.receipts, before.proxyReads, after.proxyReads, before.connectReads, after.connectReads)
+	}
+	after := run(true, routed)
+	afterC := run(false, routed)
+	t.Logf("receipts before %d after %d after C %d; a proxy reads %v -> %v -> %v, a connect process %v -> %v -> %v", before.receipts, after.receipts, afterC.receipts, before.proxyReads, after.proxyReads, afterC.proxyReads, before.connectReads, after.connectReads, afterC.connectReads)
 
 	if !slices.Equal(before.proxyReads, []int{14, 14, 14, 14}) || !slices.Equal(before.connectReads, []int{14, 14, 14}) || before.receipts != 7*14 {
 		t.Fatalf("before: every process reads every removal: proxies %v, connect %v, %d receipts", before.proxyReads, before.connectReads, before.receipts)
@@ -364,8 +369,12 @@ func TestClientRemovedRoutesCountWhatEachProcessReads(t *testing.T) {
 	if after.receipts != 4*6+11+10+9 {
 		t.Fatalf("after: %d receipts, want %d", after.receipts, 4*6+11+10+9)
 	}
-	// what is held of each client closes once, where it is held, either way
-	for _, count := range []*clientRemovedTestFleetCount{before, after} {
+	// build C: connect reads its own channel alone
+	if !slices.Equal(afterC.proxyReads, []int{6, 6, 6, 6}) || !slices.Equal(afterC.connectReads, []int{3 + 2, 3 + 1, 2 + 1}) || afterC.receipts != 4*6+5+4+3 {
+		t.Fatalf("after C: the proxies read %v, the connect processes %v, %d receipts; want [6 6 6 6], [5 4 3] and 36", afterC.proxyReads, afterC.connectReads, afterC.receipts)
+	}
+	// what is held of each client closes once, where it is held, every way
+	for _, count := range []*clientRemovedTestFleetCount{before, after, afterC} {
 		if count.connectCloses != len(windows)+len(devices) || count.proxyCloses != len(devices) {
 			t.Fatalf("closed %d at connect and %d at the proxies, want %d and %d", count.connectCloses, count.proxyCloses, len(windows)+len(devices), len(devices))
 		}
