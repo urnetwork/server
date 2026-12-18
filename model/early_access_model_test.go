@@ -45,6 +45,7 @@ programs:
 	t.Cleanup(Testing_SetEarlyAccessConfig(config))
 }
 
+// Require a fresh waitlist row when arranging a queue.
 func earlyAccessTestRequest(t testing.TB, networkId server.Id, program string, now time.Time) *NetworkEarlyAccess {
 	t.Helper()
 	access, joined, err := RequestNetworkEarlyAccess(t.Context(), networkId, program, now)
@@ -54,13 +55,15 @@ func earlyAccessTestRequest(t testing.TB, networkId server.Id, program string, n
 	return access
 }
 
+// Apply one fixture admission with the same transaction lock as the draw.
 func earlyAccessTestAdmit(t testing.TB, networkId server.Id, program string, admitPath string, runDate time.Time, now time.Time) *NetworkEarlyAccess {
 	t.Helper()
 	var access *NetworkEarlyAccess
 	var admitted bool
 	var err error
 	server.Tx(t.Context(), func(tx server.PgTx) {
-		access, admitted, err = AdmitNetworkEarlyAccessInTx(t.Context(), tx, networkId, program, admitPath, runDate, now)
+		lockEarlyAccessProgramInTx(t.Context(), tx, program)
+		access, admitted, err = admitNetworkEarlyAccessInTx(t.Context(), tx, networkId, program, admitPath, runDate, now)
 	})
 	if err != nil || !admitted || !access.Admitted() {
 		t.Fatalf("admission of %s by %s = %+v, %t, %v", networkId, admitPath, access, admitted, err)
@@ -172,9 +175,8 @@ func TestEarlyAccessRequestRefusesAClosedProgram(t *testing.T) {
 	})
 }
 
-// The daily paths admit only a waiting network and record the run's day; a
-// hand admission takes a waiting network with its request time, or one never
-// on the list with none; a member stays as it is.
+// Only a daily draw may change a waiting row. Manual admissions leave
+// the queue intact. Repeating either admission preserves membership.
 func TestEarlyAccessAdmissions(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -190,7 +192,8 @@ func TestEarlyAccessAdmissions(t *testing.T) {
 
 		admitInTx := func(networkId server.Id, admitPath string) (access *NetworkEarlyAccess, admitted bool, err error) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				access, admitted, err = AdmitNetworkEarlyAccessInTx(ctx, tx, networkId, program, admitPath, runDate, now)
+				lockEarlyAccessProgramInTx(ctx, tx, program)
+				access, admitted, err = admitNetworkEarlyAccessInTx(ctx, tx, networkId, program, admitPath, runDate, now)
 			})
 			return
 		}
@@ -204,7 +207,9 @@ func TestEarlyAccessAdmissions(t *testing.T) {
 		}
 
 		// the random draw admits a waiting network and records its run's day
-		access := earlyAccessTestAdmit(t, waiting, program, EarlyAccessAdmitPathDailyRandom, runDate, now)
+		// The same instant shown as tomorrow locally still belongs to today's UTC run.
+		localDate := runDate.In(time.FixedZone("test", 10*60*60))
+		access := earlyAccessTestAdmit(t, waiting, program, EarlyAccessAdmitPathDailyRandom, localDate, now)
 		connect.AssertEqual(t, access.AdmitPath, EarlyAccessAdmitPathDailyRandom)
 		stored := GetNetworkEarlyAccess(ctx, waiting, program)
 		if !stored.Admitted() || !stored.RequestTime.Equal(*request.RequestTime) || !stored.AdmitTime.Equal(now) ||
@@ -227,11 +232,12 @@ func TestEarlyAccessAdmissions(t *testing.T) {
 		if _, admitted, err := admitInTx(stranger, EarlyAccessAdmitPathManual); err != nil || admitted {
 			t.Fatalf("a second hand admission = %t, %v", admitted, err)
 		}
-		// by hand: a waiting network keeps its request time
-		earlyAccessTestAdmit(t, handWaiting, program, EarlyAccessAdmitPathManual, runDate, now)
+		if _, added, err := admitInTx(handWaiting, EarlyAccessAdmitPathManual); added || !errors.Is(err, errEarlyAccessWaitlisted) {
+			t.Fatalf("a waiting network's manual admission = %t, %v", added, err)
+		}
 		stored = GetNetworkEarlyAccess(ctx, handWaiting, program)
-		if !stored.Admitted() || !stored.RequestTime.Equal(*handRequest.RequestTime) || stored.AdmitRunDate != nil {
-			t.Fatalf("the waiting network's hand admission = %+v", stored)
+		if stored.State != EarlyAccessStateWaitlisted || !stored.RequestTime.Equal(*handRequest.RequestTime) || stored.AdmitTime != nil || stored.AdmitRunDate != nil {
+			t.Fatalf("manual refusal changed the waiting row = %+v", stored)
 		}
 
 		// a member asking again stays a member; leaving deletes the membership
@@ -583,6 +589,8 @@ func TestEarlyAccessRequiresAdmissionPathAndPauseReason(t *testing.T) {
 				 VALUES (gen_random_uuid(),'test','admitted',now())`,
 				`INSERT INTO network_early_access(network_id,program,state,request_time,admit_time,admit_run_date)
 				 VALUES (gen_random_uuid(),'test','admitted',now(),now(),current_date)`,
+				`INSERT INTO network_early_access(network_id,program,state,request_time,admit_time,admit_path)
+				 VALUES (gen_random_uuid(),'test','admitted',now(),now(),'manual')`,
 				`INSERT INTO early_access_state(program,paused,update_time) VALUES ('test',true,now())`,
 			} {
 				_, err := conn.Exec(ctx, statement)

@@ -98,8 +98,12 @@ func TestEarlyAccessRoutesAndPlan(t *testing.T) {
 		action("request")
 		plan("waitlisted", 2, 2, false)
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, _, err := model.AdmitNetworkEarlyAccessInTx(ctx, tx, fixture.networkId, "sidecar", model.EarlyAccessAdmitPathManual, now, now)
-			server.Raise(err)
+			// Simulate the committed daily draw before the next plan read.
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_early_access
+				SET state='admitted', admit_time=$2, admit_path='daily_random', admit_run_date=$2::timestamp::date
+				WHERE network_id=$1 AND program='sidecar' AND state='waitlisted'
+			`, fixture.networkId, now))
 		})
 		plan("admitted", 0, 0, false)
 		action("leave")
