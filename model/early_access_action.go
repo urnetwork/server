@@ -75,13 +75,18 @@ func changeEarlyAccess(args *EarlyAccessArgs, clientSession *session.ClientSessi
 	}
 	if leave {
 		if access := LeaveNetworkEarlyAccess(ctx, networkId, program.Program); access != nil {
-			earlyAccessWaitingCache.invalidate(program.Program)
-			earlyAccessPauseCache.invalidate(program.Program)
+			from := "waitlist"
+			if access.Admitted() {
+				from = "beta"
+			}
+			earlyAccessLeaves.WithLabelValues(program.Program, from).Inc()
+			updateEarlyAccessWaiting(ctx, program.Program)
 		}
 	} else if _, joined, err := RequestNetworkEarlyAccess(ctx, networkId, program.Program, server.NowUtc()); err != nil {
 		return nil, err
 	} else if joined {
-		earlyAccessWaitingCache.invalidate(program.Program)
+		earlyAccessRequests.WithLabelValues(program.Program).Inc()
+		updateEarlyAccessWaiting(ctx, program.Program)
 	}
 	return &EarlyAccessResult{}, nil
 }

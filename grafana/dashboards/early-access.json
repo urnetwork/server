@@ -1,0 +1,152 @@
+{
+  "uid": "urnetwork-early-access",
+  "title": "urnetwork / early access",
+  "description": "Account-level changes aggregated by program. The scheduled draw contributes admissions only when committed in live mode.",
+  "tags": [
+    "urnetwork",
+    "early-access"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "label": "env",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "warp-mimir"
+        },
+        "query": "label_values(urnetwork_early_access_waiting, env)",
+        "definition": "label_values(urnetwork_early_access_waiting, env)",
+        "refresh": 2,
+        "sort": 1,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Waiting",
+      "description": "Most recent program observation across instances.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (program) (urnetwork_early_access_waiting{env=\"$env\",instance!=\"\"} and on (program,instance,service) topk by (program) (1, urnetwork_early_access_observed_seconds{env=\"$env\",instance!=\"\"}))",
+          "legendFormat": "{{program}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Requests per day",
+      "description": "New requests over 24 hours. Retries have no effect.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (program) (increase(urnetwork_early_access_requests_total{env=\"$env\",instance!=\"\"}[1d]))",
+          "legendFormat": "{{program}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Admissions per day",
+      "description": "Daily FIFO, daily random and manual admissions over 24 hours.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (program, path) (increase(urnetwork_early_access_admissions_total{env=\"$env\",instance!=\"\"}[1d]))",
+          "legendFormat": "{{program}} {{path}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Leaves per day",
+      "description": "From the waitlist or the beta over 24 hours.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (program, from) (increase(urnetwork_early_access_leaves_total{env=\"$env\",instance!=\"\"}[1d]))",
+          "legendFormat": "{{program}} {{from}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Mean days waiting",
+      "description": "Only admissions with a request time contribute.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (program, path) (increase(urnetwork_early_access_wait_days_sum{env=\"$env\",instance!=\"\"}[1d])) / sum by (program, path) (increase(urnetwork_early_access_wait_days_count{env=\"$env\",instance!=\"\"}[1d]))",
+          "legendFormat": "{{program}} {{path}}"
+        }
+      ]
+    }
+  ]
+}

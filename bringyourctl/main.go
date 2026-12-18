@@ -112,6 +112,10 @@ Usage:
     bringyourctl send auth-password-set --user_auth=<user_auth>
     bringyourctl send subscription-transfer-balance-code --user_auth=<user_auth>
     bringyourctl send payout-email --user_auth=<user_auth> --network_id=<network_id>
+    bringyourctl early-access pause --program=<program> --reason=<reason> [--dry-run | (--commit <digest>)]
+    bringyourctl early-access resume [--program=<program>] [--dry-run | (--commit <digest>)]
+    bringyourctl early-access run --date=<date> [--program=<program>] [(--commit <digest>)]
+    bringyourctl early-access admit --network=<network> --reason=<reason> [--program=<program>] [(--commit <digest>)]
     bringyourctl onboarding status --network_id=<network_id>
     bringyourctl onboarding preview --network_id=<network_id> --step=<step>
     bringyourctl onboarding send-test --email=<email> --template=<template> [--variant=<variant>] [--locale=<locale>]
@@ -745,6 +749,8 @@ func main() {
 		} else if winbackBackfill, _ := opts.Bool("winback-backfill"); winbackBackfill {
 			os.Exit(reengagementWinbackBackfillCommand(opts, os.Stdout))
 		}
+	} else if earlyAccess, _ := opts.Bool("early-access"); earlyAccess {
+		os.Exit(earlyAccessCommand(opts, os.Stdout, os.Stderr))
 	} else if onboarding_, _ := opts.Bool("onboarding"); onboarding_ {
 		if status, _ := opts.Bool("status"); status {
 			onboardingStatus(opts)
