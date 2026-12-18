@@ -243,6 +243,31 @@ func deriveTestLookupProvider(t testing.TB, ctx context.Context) (clientId serve
 	return clientId, connectionId, lookup
 }
 
+// A fresh probe in the derived place's country: a derived place across the
+// lookup's country border is listed only where a probe agrees (controller
+// derivedLocationRefusal), so a test that reads the derived place before its
+// row goes records one first.
+func deriveTestAgreeingProbe(t testing.TB, ctx context.Context, clientId server.Id, derived *model.Location) {
+	t.Helper()
+	if derived.CountryCode == "" {
+		t.Fatal("the derived place has no country")
+	}
+	model.SetProviderEgressLocation(ctx, &model.ProviderEgressLocation{
+		ClientId:    clientId,
+		LocationId:  derived.LocationId,
+		CountryCode: derived.CountryCode,
+		ObservedAt:  server.NowUtc(),
+	})
+}
+
+// Removes the client's probe, so the read path after the derived row goes
+// starts from the lookup.
+func deriveTestForgetProbe(ctx context.Context, clientId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM provider_egress_location WHERE client_id = $1`, clientId))
+	})
+}
+
 // The read path after a derived row goes: the lookup, and with a fresh
 // city-confident probe the probe, never the old derived place.
 func assertDeriveTestReadPathFallsBack(t testing.TB, ctx context.Context, clientId server.Id, connectionId server.Id, lookup *model.Location, derived *model.Location) {
@@ -297,9 +322,11 @@ func TestDeriveLocationsRemovesTheRowOfANodeWithNoPings(t *testing.T) {
 		model.ReplaceDerivedLocations(ctx, []*model.DerivedLocation{
 			deriveTestStaleRow(model.DerivedLocationNodeKindProvider, clientId, middle, now.Add(-8*time.Hour)),
 		})
+		deriveTestAgreeingProbe(t, ctx, clientId, middle)
 		connect.AssertEqual(t, controller.SetConnectionLocation(ctx, connectionId, deriveTestClientIp), nil)
 		cityLocationId, _ := deriveTestConnectionLocation(t, ctx, connectionId)
 		connect.AssertEqual(t, cityLocationId, middle.CityLocationId)
+		deriveTestForgetProbe(ctx, clientId)
 
 		result, err := deriveLocations(ctx, places, settings, DefaultDeriveLocationsSettings(), now)
 		if err != nil {
@@ -480,9 +507,11 @@ func TestRemoveExpiredPingsFallsBackTheReadPath(t *testing.T) {
 		model.ReplaceDerivedLocations(ctx, []*model.DerivedLocation{
 			deriveTestStaleRow(model.DerivedLocationNodeKindProvider, clientId, derived, server.NowUtc().Add(-(controller.DefaultExtenderPingReportSettings().Retention + time.Hour))),
 		})
+		deriveTestAgreeingProbe(t, ctx, clientId, derived)
 		connect.AssertEqual(t, controller.SetConnectionLocation(ctx, connectionId, deriveTestClientIp), nil)
 		cityLocationId, _ := deriveTestConnectionLocation(t, ctx, connectionId)
 		connect.AssertEqual(t, cityLocationId, derived.CityLocationId)
+		deriveTestForgetProbe(ctx, clientId)
 
 		result, err := RemoveExpiredPings(&RemoveExpiredPingsArgs{}, clientSession)
 		connect.AssertEqual(t, err, nil)
