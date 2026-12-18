@@ -61,6 +61,9 @@ func DecideEarlyAccess(ctx context.Context, operation EarlyAccessOperation, now 
 	var options []any
 	if preview {
 		options = append(options, server.OptReadOnly())
+	} else {
+		// Read the latest pause, queue and capacity after the program lock.
+		options = append(options, server.TxReadCommitted)
 	}
 	var decision *EarlyAccessDecision
 	var decisionErr error
