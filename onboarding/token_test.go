@@ -239,3 +239,36 @@ func TestReengagementTokens(t *testing.T) {
 	_, err := SignToken(key, &TokenClaims{NetworkId: server.Id{15: 7}, Step: "keep", FlowStep: "r9", ExpiresAt: now.Add(time.Hour).Unix()})
 	connect.AssertEqual(t, ErrTokenInvalid, err)
 }
+
+// Only a complete launch contract can choose a new manifest. Ordinary links
+// and previous launches continue to carry none of these fields.
+func TestTokenTeamLaunchContract(t *testing.T) {
+	key := bytes.Repeat([]byte("k"), 32)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	good := TokenClaims{
+		NetworkId: server.Id{15: 12}, Step: SlugFeedback, FlowStep: StepTm1, ExpiresAt: now.Add(time.Hour).Unix(),
+		AnswerVersion: TeamAnswerVersion, AnswerLocale: "zh-HK", TeamEpisode: 3,
+	}
+	token, err := SignToken(key, &good)
+	if err != nil || len(token) > MaxTokenLength {
+		t.Fatalf("new link %v", err)
+	}
+	if parsed, err := ParseToken([][]byte{key}, token, now); err != nil || *parsed != good {
+		t.Fatalf("parsed contract %+v %v", parsed, err)
+	}
+	for _, change := range []func(*TokenClaims){
+		func(c *TokenClaims) { c.AnswerVersion = "" },
+		func(c *TokenClaims) { c.AnswerVersion = "team-3" },
+		func(c *TokenClaims) { c.AnswerLocale = "" },
+		func(c *TokenClaims) { c.AnswerLocale = "unknown" },
+		func(c *TokenClaims) { c.TeamEpisode = 0 },
+		func(c *TokenClaims) { c.Step = SlugConnect },
+		func(c *TokenClaims) { c.FlowStep = StepTm2 },
+	} {
+		bad := good
+		change(&bad)
+		if _, err := SignToken(key, &bad); err == nil {
+			t.Errorf("signed %+v", bad)
+		}
+	}
+}

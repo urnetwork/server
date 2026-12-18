@@ -201,13 +201,13 @@ var ReengagementStreamValues = []string{"lapsed", "never_activated", "fix", "win
 // (reengagement.OutboundCampaigns).
 var ReengagementOutboundCampaignValues = []string{"team", "relaunch"}
 
-// ReengagementOutboundAnswerValues are team_1_launch's six one-tap answers
+// ReengagementOutboundAnswerValues are team_1_launch's current and earlier answers
 // (reengagement.OutboundAnswers).
-var ReengagementOutboundAnswerValues = []string{"machines", "domain", "agents", "files", "security", "other"}
+var ReengagementOutboundAnswerValues = []string{"machines", "domain", "agents", "files", "security", "other", "bill", "labs"}
 
-// ReengagementOutboundFollowUpValues are team_2_follow's five versions, one of
+// ReengagementOutboundFollowUpValues are team_2_follow's six versions, one of
 // which each answer picks (reengagement.OutboundFollowUp).
-var ReengagementOutboundFollowUpValues = []string{"ops", "dev", "product", "general", "security"}
+var ReengagementOutboundFollowUpValues = []string{"ops", "dev", "product", "general", "security", "labs"}
 
 // ReengagementCountrySourceValues are where an episode's mail policy outcomes
 // came from (reengagement.CountrySources): the onboarding row's kept outcomes

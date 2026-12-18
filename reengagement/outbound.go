@@ -81,14 +81,14 @@ const (
 	TemplateRelaunchBot    = "relaunch_2_bot"
 )
 
-// team_2_follow's five versions (§3's table): IT and operations, developers,
-// product, general and security.
+// Team follow-up versions. The labs version also has a separate reply.
 const (
 	VariantOps      = "ops"
 	VariantDev      = "dev"
 	VariantProduct  = "product"
 	VariantGeneral  = "general"
 	VariantSecurity = "security"
+	VariantLabs     = "labs"
 )
 
 // The template a step sends, or "" for a step that is
@@ -134,10 +134,12 @@ func OutboundFirstStep(campaign string) string {
 // A template's versions, one manifest each.
 func OutboundTemplateVariants(template string) []string {
 	switch template {
-	case TemplateTeamLaunch, TemplateTeamReply:
+	case TemplateTeamLaunch:
 		return []string{VariantDefault}
+	case TemplateTeamReply:
+		return []string{VariantDefault, VariantLabs}
 	case TemplateTeamFollow:
-		return []string{VariantOps, VariantDev, VariantProduct, VariantGeneral, VariantSecurity}
+		return []string{VariantOps, VariantDev, VariantProduct, VariantGeneral, VariantSecurity, VariantLabs}
 	case TemplateRelaunchBurner, TemplateRelaunchBot:
 		return []string{VariantLapsed}
 	}
@@ -151,7 +153,7 @@ func IsOutboundTemplate(template string) bool {
 
 // ----- the one-tap answers (Q-OB-14) -----
 
-// team_1_launch's six answers to "What would you put on it first?", as its
+// The answers from both team_1_launch manifests, as their
 // links carry them (https://ur.io/f/<token>?job=<answer>, the manifest's
 // job_url_*).
 const (
@@ -167,22 +169,57 @@ const (
 	AnswerSecurity = "security"
 	// Something else
 	AnswerOther = "other"
+	AnswerBill  = "bill"
+	AnswerLabs  = "labs"
 )
 
-// The six answers in the order of the email's links.
-func OutboundAnswers() []string {
-	return []string{AnswerMachines, AnswerDomain, AnswerAgents, AnswerFiles, AnswerSecurity, AnswerOther}
+// A signed launch's choices, in email order. An unknown version permits none.
+func LaunchAnswers(version string) []string {
+	switch version {
+	case "":
+		return []string{AnswerMachines, AnswerDomain, AnswerAgents, AnswerFiles, AnswerSecurity, AnswerOther}
+	case onboarding.TeamAnswerVersion:
+		return []string{AnswerBill, AnswerAgents, AnswerDomain, AnswerMachines, AnswerSecurity, AnswerLabs, AnswerOther}
+	}
+	return nil
 }
 
-// Whether answer is one of the six.
+// All stored choices, including earlier campaigns, for reporting and validation.
+func OutboundAnswers() []string {
+	return append(LaunchAnswers(""), AnswerBill, AnswerLabs)
+}
+
+// Whether the launch that minted the link offered this answer.
+func IsLaunchAnswer(version string, answer string) bool {
+	return slices.Contains(LaunchAnswers(version), answer)
+}
+
+// Whether a saved answer is known to either campaign.
 func IsOutboundAnswer(answer string) bool {
 	return slices.Contains(OutboundAnswers(), answer)
 }
 
-// An answer's words as team_1_launch shows them in English, for the support
-// inbox's note of a call asked (launch-plan-call-yes-route) and for logs; ""
-// for no answer of the six.
-func OutboundAnswerWords(answer string) string {
+// The English words that identify a saved answer in a call request.
+func OutboundAnswerWords(version string, answer string) string {
+	if !IsLaunchAnswer(version, answer) {
+		return ""
+	}
+	if version == onboarding.TeamAnswerVersion {
+		switch answer {
+		case AnswerBill:
+			return "My AI bill"
+		case AnswerAgents:
+			return "Agents that get stuck"
+		case AnswerDomain:
+			return "Getting my work online"
+		case AnswerMachines:
+			return "Reaching my machines"
+		case AnswerSecurity:
+			return "Keeping our data private"
+		case AnswerLabs:
+			return "Frontier labs taking our IP"
+		}
+	}
 	switch answer {
 	case AnswerMachines:
 		return "My machines"
@@ -213,6 +250,8 @@ func OutboundFollowUp(answer string) string {
 		return VariantDev
 	case AnswerAgents:
 		return VariantProduct
+	case AnswerLabs:
+		return VariantLabs
 	case AnswerSecurity:
 		return VariantSecurity
 	}
@@ -756,7 +795,11 @@ func DecideOutbound(step string, f Facts, s Schedule) Decision {
 		}
 		return mail(variant, StepTeamFollow, c.FollowAfterDays)
 	case StepTeamFollow:
-		variant, unconfirmed := pick(OutboundFollowUp(o.Answer), VariantGeneral)
+		fallback := VariantGeneral
+		if o.Answer == AnswerLabs {
+			fallback = "" // This reader requires the human-only mailbox.
+		}
+		variant, unconfirmed := pick(OutboundFollowUp(o.Answer), fallback)
 		if variant == "" {
 			return notLive(unconfirmed, StepTeamReply, c.ReplyAfterDays)
 		}
@@ -773,7 +816,11 @@ func DecideOutbound(step string, f Facts, s Schedule) Decision {
 		if o.Answer == "" {
 			return exit(ExitNoAnswer)
 		}
-		variant, unconfirmed := pick(VariantDefault, "")
+		want := VariantDefault
+		if o.Answer == AnswerLabs {
+			want = VariantLabs
+		}
+		variant, unconfirmed := pick(want, "")
 		if variant == "" {
 			return notLive(unconfirmed, "", 0)
 		}
@@ -837,6 +884,7 @@ func OutboundStepDay(step string, settings *OutboundSettings) int {
 // routes by the url's slug; the token keeps connect, a slug the click
 // endpoint knows.
 const (
+	OutboundSlugLabs   = "labs"
 	OutboundSlugTeam   = "team"
 	OutboundSlugCli    = "cli"
 	OutboundSlugBurner = "burner"
@@ -849,6 +897,8 @@ func OutboundCtaSlug(template string, variant string) string {
 	switch template {
 	case TemplateTeamFollow:
 		switch variant {
+		case VariantLabs:
+			return OutboundSlugLabs
 		case VariantDev:
 			return OutboundSlugCli
 		case VariantSecurity:
@@ -865,14 +915,14 @@ func OutboundCtaSlug(template string, variant string) string {
 
 // outboundParams are exactly an outbound template's manifest keys
 // (mmm/outbound/templates/<template>/<variant>/manifest.json) besides
-// company_line: team_1_launch's six answer links, which open the answer page
+// company_line: team_1_launch's answer links, which open the answer page
 // and save nothing; a button's link with the reader's token; and the IT and
 // operations version's link to the services page, opened on the team type.
 func outboundParams(p map[string]string, in ParamsInput) {
 	site := strings.TrimRight(in.SiteUrl, "/")
 	switch in.Template {
 	case TemplateTeamLaunch:
-		for _, answer := range OutboundAnswers() {
+		for _, answer := range LaunchAnswers(onboarding.TeamAnswerVersion) {
 			p["job_url_"+answer] = onboarding.FeedbackUrl(in.SiteUrl, in.Token, "job="+answer)
 		}
 	case TemplateTeamFollow, TemplateRelaunchBurner, TemplateRelaunchBot:

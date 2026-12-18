@@ -77,6 +77,8 @@ type ReengagementResultsRow struct {
 	AnswersFiles        *int `json:"answers_files"`
 	AnswersSecurity     *int `json:"answers_security"`
 	AnswersOther        *int `json:"answers_other"`
+	AnswersBill         *int `json:"answers_bill"`
+	AnswersLabs         *int `json:"answers_labs"`
 	BurnerAddress14d    *int `json:"burner_address_14d"`
 	BotReleased         *int `json:"bot_released"`
 }
@@ -90,7 +92,7 @@ type reengagementMeasureColumn struct {
 }
 
 // The outbound campaigns' columns, in the order the reads and the write name
-// them. The six answers are one measure.
+// them. The two new choices have a separate coverage bit.
 func reengagementMeasureColumns() []reengagementMeasureColumn {
 	return []reengagementMeasureColumn{
 		{measure: reengagement.MeasureReactivation90d, name: "reactivation_90d", count: func(r *ReengagementResultsRow) **int { return &r.Reactivation90d }},
@@ -103,6 +105,8 @@ func reengagementMeasureColumns() []reengagementMeasureColumn {
 		{measure: reengagement.MeasureAnswers, name: "answers_files", count: func(r *ReengagementResultsRow) **int { return &r.AnswersFiles }},
 		{measure: reengagement.MeasureAnswers, name: "answers_security", count: func(r *ReengagementResultsRow) **int { return &r.AnswersSecurity }},
 		{measure: reengagement.MeasureAnswers, name: "answers_other", count: func(r *ReengagementResultsRow) **int { return &r.AnswersOther }},
+		{measure: reengagement.MeasureBillAndLabs, name: "answers_bill", count: func(r *ReengagementResultsRow) **int { return &r.AnswersBill }},
+		{measure: reengagement.MeasureBillAndLabs, name: "answers_labs", count: func(r *ReengagementResultsRow) **int { return &r.AnswersLabs }},
 		{measure: reengagement.MeasureBotReleased, name: "bot_released", count: func(r *ReengagementResultsRow) **int { return &r.BotReleased }},
 	}
 }
@@ -182,6 +186,8 @@ func (r *ReengagementResultsRow) Add(o reengagement.EpisodeOutcomes) {
 	measure(reengagement.MeasureAnswers, &r.AnswersFiles, one(o.Answer == reengagement.AnswerFiles))
 	measure(reengagement.MeasureAnswers, &r.AnswersSecurity, one(o.Answer == reengagement.AnswerSecurity))
 	measure(reengagement.MeasureAnswers, &r.AnswersOther, one(o.Answer == reengagement.AnswerOther))
+	measure(reengagement.MeasureBillAndLabs, &r.AnswersBill, one(o.Answer == reengagement.AnswerBill))
+	measure(reengagement.MeasureBillAndLabs, &r.AnswersLabs, one(o.Answer == reengagement.AnswerLabs))
 	measure(reengagement.MeasureBotReleased, &r.BotReleased, one(o.BotReleased))
 }
 

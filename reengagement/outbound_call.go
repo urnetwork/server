@@ -57,10 +57,10 @@ type OutboundCallMessage struct {
 
 // Writes the email for a reader whose saved answer is `answer` ("" when none
 // is). Nothing else about the reader is in it.
-func NewOutboundCallMessage(answer string) *OutboundCallMessage {
+func NewOutboundCallMessage(version string, answer string) *OutboundCallMessage {
 	asked := "A reader of the Team launch email asked for a call about Team."
 	tapped := "They have not saved an answer."
-	if words := OutboundAnswerWords(answer); words != "" {
+	if words := OutboundAnswerWords(version, answer); words != "" {
 		tapped = "The answer they tapped: " + words
 	}
 	return &OutboundCallMessage{

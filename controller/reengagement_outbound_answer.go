@@ -3,7 +3,7 @@
 package controller
 
 // The outbound answer page's server side (QD-1482; mmm/outbound/PLAN.md §3's
-// one-tap answer, §9's call invite). team_1_launch's six answers are links to
+// one-tap answer, §9's call invite). team_1_launch's answers are links to
 // ur.io's answer page, https://ur.io/f/<token>?job=<answer>. Corporate mail
 // scanners follow every link in a message, so opening one saves nothing:
 //
@@ -81,17 +81,19 @@ func parseOutboundAnswerToken(token string, now time.Time) (claims *onboarding.T
 // What an outbound token's link stands for, for the answer page: the answer
 // `job` names, the follow-up it picks and whether an answer is saved. Saves
 // nothing, however often it is opened. A link with no answer still opens the
-// page; one that names an answer outside the six, or an answer on another
+// page; one that names an answer outside the signed version, or an answer on another
 // email's token, is refused.
 func outboundAnswerLink(ctx context.Context, claims *onboarding.TokenClaims, job string) *OnboardingFeedbackTokenResult {
 	launch := claims.FlowStep == reengagement.StepTeamLaunch
-	if job != "" && !(launch && reengagement.IsOutboundAnswer(job)) {
+	if job != "" && !(launch && reengagement.IsLaunchAnswer(claims.AnswerVersion, job)) {
 		return &OnboardingFeedbackTokenResult{Ok: false, Error: onboardingAnswerErrorInvalid}
 	}
 	result := &OnboardingFeedbackTokenResult{Ok: true, Step: onboarding.SlugFeedback}
 	if !launch {
 		return result
 	}
+	result.AnswerVersion = claims.AnswerVersion
+	result.Locale = claims.AnswerLocale
 	if job != "" {
 		result.Answer = job
 		result.FollowUp = reengagement.OutboundFollowUp(job)
@@ -115,6 +117,8 @@ type OnboardingAnswerResult struct {
 	Ok       bool   `json:"ok"`
 	Answer   string `json:"answer,omitempty"`
 	FollowUp string `json:"follow_up,omitempty"`
+	// The page may offer a separate call request for this answer now.
+	CallAvailable bool `json:"call_available,omitempty"`
 	// invalid | expired | ended
 	Error string `json:"error,omitempty"`
 }
@@ -134,16 +138,18 @@ func OnboardingAnswer(
 	if refusal != "" {
 		return &OnboardingAnswerResult{Ok: false, Error: refusal}, nil
 	}
-	if !reengagement.IsOutboundAnswer(args.Answer) {
+	if !reengagement.IsLaunchAnswer(claims.AnswerVersion, args.Answer) {
 		return &OnboardingAnswerResult{Ok: false, Error: onboardingAnswerErrorInvalid}, nil
 	}
-	if !model.SetNetworkOutboundAnswer(clientSession.Ctx, claims.NetworkId, args.Answer, now) {
+	if !model.SetLaunchAnswer(clientSession.Ctx, claims, args.Answer, now) {
 		return &OnboardingAnswerResult{Ok: false, Error: onboardingAnswerErrorEnded}, nil
 	}
+	_, available := outboundCallRoute(args.Answer)
 	return &OnboardingAnswerResult{
-		Ok:       true,
-		Answer:   args.Answer,
-		FollowUp: reengagement.OutboundFollowUp(args.Answer),
+		CallAvailable: available,
+		Ok:            true,
+		Answer:        args.Answer,
+		FollowUp:      reengagement.OutboundFollowUp(args.Answer),
 	}, nil
 }
 
@@ -152,6 +158,8 @@ func OnboardingAnswer(
 type OnboardingAnswerCallArgs struct {
 	// the launch email's token, from the answer link
 	Token string `json:"token"`
+	// Required on a versioned link. Confirmed against the saved answer under lock.
+	Answer string `json:"answer,omitempty"`
 }
 
 type OnboardingAnswerCallResult struct {
@@ -177,7 +185,10 @@ func OnboardingAnswerCall(
 		return &OnboardingAnswerCallResult{Ok: false, Error: refusal}, nil
 	}
 	ctx := clientSession.Ctx
-	if _, ok := outboundCallRoute(); !ok {
+	if (claims.AnswerVersion != "" || args.Answer != "") && !reengagement.IsLaunchAnswer(claims.AnswerVersion, args.Answer) {
+		return &OnboardingAnswerCallResult{Error: onboardingAnswerErrorInvalid}, nil
+	}
+	if _, ok := outboundCallRoute(args.Answer); !ok {
 		// no email could reach support now, so no yes is promised
 		return &OnboardingAnswerCallResult{Ok: false, Error: onboardingAnswerErrorUnavailable}, nil
 	}
@@ -186,19 +197,22 @@ func OnboardingAnswerCall(
 	defer owner.Cancel()
 	server.Tx(ctx, func(tx server.PgTx) {
 		var yes *model.OutboundCallYes
-		yes, refusal = model.AddNetworkOutboundCallInTx(tx, ctx, claims.NetworkId, now)
+		yes, refusal = model.AddNetworkOutboundCallInTx(tx, ctx, claims, args.Answer, now)
 		if yes != nil && yes.New {
 			scheduleOutboundCallEmailInTx(tx, owner, &OutboundCallEmailArgs{
-				NetworkId: claims.NetworkId,
-				Episode:   yes.Episode,
-				Answer:    yes.Answer,
-				AskedAt:   now,
+				NetworkId:     claims.NetworkId,
+				Episode:       yes.Episode,
+				Answer:        yes.Answer,
+				AnswerVersion: claims.AnswerVersion,
+				AskedAt:       now,
 			}, now)
 		}
 	}, server.TxReadCommitted)
 	switch refusal {
 	case "":
 		return &OnboardingAnswerCallResult{Ok: true}, nil
+	case model.OutboundCallChanged:
+		return &OnboardingAnswerCallResult{Error: onboardingAnswerErrorInvalid}, nil
 	case model.OutboundCallNoAddress:
 		return &OnboardingAnswerCallResult{Ok: false, Error: onboardingAnswerErrorUnavailable}, nil
 	}
@@ -211,7 +225,8 @@ type OutboundCallEmailArgs struct {
 	NetworkId server.Id `json:"network_id"`
 	Episode   int       `json:"episode"`
 	// the answer saved when the reader asked, "" when none was
-	Answer string `json:"answer,omitempty"`
+	Answer        string `json:"answer,omitempty"`
+	AnswerVersion string `json:"answer_version,omitempty"`
 	// when the reader asked
 	AskedAt time.Time `json:"asked_at"`
 }
@@ -255,7 +270,10 @@ func outboundCallEmailAt(args *OutboundCallEmailArgs, clientSession *session.Cli
 		glog.Warningf("[reengagement]a call yes of network %s is too old and is not sent\n", args.NetworkId)
 		return &OutboundCallEmailResult{Outcome: outboundCallDropped}, nil
 	}
-	route, ok := outboundCallRoute()
+	if (args.Answer != "" || args.AnswerVersion != "") && !reengagement.IsLaunchAnswer(args.AnswerVersion, args.Answer) {
+		return &OutboundCallEmailResult{Outcome: outboundCallDropped}, nil
+	}
+	route, ok := outboundCallRoute(args.Answer)
 	if !ok {
 		retryAt := now.Add(max(0, settings.HoldWait))
 		return &OutboundCallEmailResult{Outcome: outboundCallHeld, RetryAt: &retryAt}, nil
@@ -266,7 +284,7 @@ func outboundCallEmailAt(args *OutboundCallEmailArgs, clientSession *session.Cli
 		glog.Infof("[reengagement]a call yes of network %s is not sent: the reader has no email address any more\n", args.NetworkId)
 		return &OutboundCallEmailResult{Outcome: outboundCallDropped}, nil
 	}
-	if err := brevoSendOutboundCall(ctx, route, readerEmail, reengagement.NewOutboundCallMessage(args.Answer)); err != nil {
+	if err := brevoSendOutboundCall(ctx, route, readerEmail, reengagement.NewOutboundCallMessage(args.AnswerVersion, args.Answer)); err != nil {
 		return nil, err
 	}
 	return &OutboundCallEmailResult{Outcome: outboundCallSent}, nil
@@ -288,7 +306,7 @@ type outboundCallAddresses struct {
 
 // The call email's addresses, and whether it may leave now: the program is on
 // and both addresses are usable.
-func outboundCallRoute() (*outboundCallAddresses, bool) {
+func outboundCallRoute(answer string) (*outboundCallAddresses, bool) {
 	if !ReengagementEnabled() {
 		return nil, false
 	}
@@ -298,7 +316,11 @@ func outboundCallRoute() (*outboundCallAddresses, bool) {
 	if err != nil {
 		return nil, false
 	}
-	support, err := mail.ParseAddress(cfg.EffectiveOutboundSupportEmail())
+	dest := cfg.EffectiveOutboundSupportEmail()
+	if answer == reengagement.AnswerLabs {
+		dest = cfg.OutboundHumanMailbox()
+	}
+	support, err := mail.ParseAddress(dest)
 	if err != nil {
 		return nil, false
 	}

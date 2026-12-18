@@ -73,7 +73,7 @@ func TestOutboundStepStateNeedsAConfirmation(t *testing.T) {
 		t.Errorf("confirmed launch: %+v", state)
 	}
 	follow := cfg.OutboundVersions(reengagement.TemplateTeamFollow, now)
-	if len(follow) != 5 {
+	if len(follow) != 6 {
 		t.Fatalf("versions %v", follow)
 	}
 	if state := follow[reengagement.VariantGeneral]; state.Live() || !state.Unconfirmed() || !state.TemplateReady {

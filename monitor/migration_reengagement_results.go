@@ -59,3 +59,11 @@ var reengagementResultsOutboundMigrationContract = migrationCatalogValue(func() 
 			snMainnetMigrationColumn{name: "bot_released", kind: "integer", notNull: true, defaultExpression: "0"},
 			snMainnetMigrationColumn{name: "measured", kind: "integer", notNull: true, defaultExpression: "0"}))
 })
+
+// The two new Team choices are additive and have their own version.
+var reengagementResultsTeamAnswersMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(server.ReengagementResultsTeamAnswersMigrationVersion(), "Team bill and frontier labs answers",
+		snMainnetMigrationColumns("reengagement_results_daily",
+			snMainnetMigrationColumn{name: "answers_bill", kind: "integer", notNull: true, defaultExpression: "0"},
+			snMainnetMigrationColumn{name: "answers_labs", kind: "integer", notNull: true, defaultExpression: "0"}))
+})
