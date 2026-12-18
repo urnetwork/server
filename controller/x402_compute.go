@@ -1,5 +1,3 @@
-package controller
-
 // Compute credits over x402 (DESIGN-SECOND-PASS.md entry 23, §48.8 and §48.17, to become DESIGN-COMPUTE.md §48;
 // D-TIER-14, Q-TIER-5; the answer to .stack/questions/tier-credits-card-crypto-x402-agent-topup.md, QD-1892). The x402
 // rail sells one compute item, sku compute_credits, in the compute ledger's $5 steps, quantity 1 to 20 as the crypto
@@ -27,6 +25,8 @@ package controller
 // network's credential. The strict_exp gate allows only the narrower
 // /compute/credits/x402 entry (QD-1940), where the payee checks the broker's
 // budget count before touching the facilitator. Refunds are credits (§48.8).
+
+package controller
 
 import (
 	"bytes"

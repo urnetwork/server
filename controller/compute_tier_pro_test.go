@@ -1,11 +1,11 @@
-package controller
-
 // Pro through a compute tier on the private stack's PostgreSQL (DESIGN-COMPUTE §48.6; D-TIER-2, D-TIER-18; TIER-8's
 // server part; server/PRO-GRANT-CYCLE.md): each tier period writes a supporter renewal of market compute_tier with its
 // paid end and grants the cycle's Pro at once, once by its transaction id however often a store or Stripe reports it;
 // a second market's overlapping Pro keeps the chain's boundaries; the period's refund ends its Pro unless the network
 // still pays for Pro another way; and a gone network is no error. These touch Pro's tables alone, never compute's
 // ledger, so they run untagged.
+
+package controller
 
 import (
 	"context"
@@ -28,6 +28,7 @@ type computeTierProTestRenewal struct {
 	netRevenue    model.NanoCents
 }
 
+// Read the network's Pro renewals for this market in cycle order.
 func computeTierProTestRenewals(t testing.TB, ctx context.Context, networkId server.Id, market string) []computeTierProTestRenewal {
 	t.Helper()
 	renewals := []computeTierProTestRenewal{}

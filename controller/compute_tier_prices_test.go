@@ -1,3 +1,4 @@
+// Exercise renewal when the broker cannot open its price catalog.
 package controller
 
 import (
@@ -17,10 +18,12 @@ type testTierPricesUnavailable struct {
 	err error
 }
 
+// Simulate failure before the price lookup can read the ledger.
 func (self *testTierPricesUnavailable) Db() (operator.Db, error) {
 	return nil, self.err
 }
 
+// Defer renewal when prices cannot be read.
 func TestComputeTierPriceUnavailableDefersRenewal(t *testing.T) {
 	env := &testTierPricesUnavailable{err: errors.New("unavailable price store")}
 	if _, err := ComputeTierPriceListSource(env); !errors.Is(err, env.err) {

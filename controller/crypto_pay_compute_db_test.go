@@ -1,7 +1,5 @@
 //go:build sidecar_pending
 
-package controller
-
 // Compute credits on the crypto rail, on the private stack's PostgreSQL and Redis (crypto_pay_compute.go; entry 23
 // §48.8, D-TIER-14, TIER-6): an invoice credited by the scanner and the reconciler at once is one purchase lot, market
 // crypto, named by the invoice, and a third credit adds nothing; no new-account limit binds a crypto purchase while the
@@ -9,6 +7,8 @@ package controller
 // lot; and a payment gone from the chain at its final depth reverses the lot, the invoice held for review, an
 // operator's credit refused under the reversed reference. Under -tags sidecar_pending, since the ledger's tables are
 // MG-C1's.
+
+package controller
 
 import (
 	"context"

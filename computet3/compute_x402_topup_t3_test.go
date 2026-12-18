@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Exercise concurrent x402 top-ups and budget recovery after Redis loses its copy.
 package computet3
 
 import (

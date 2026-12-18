@@ -1,10 +1,10 @@
-package controller
-
 // The fake crypto rail (sidecar's computetest.FakeCryptoRail, INTEGRATION-SECOND-PASS.md section 4) is the coin side
 // server's real Monero client reads, wire for wire: the client's digest, the wallet's network check, a subaddress issued
 // and seen by the lookahead check, a payment in the pool then mined with its confirmations, the daemon's heights, a
 // reorg that mines the payment again at a new height (the rail's second read of one invoice), and a payment orphaned
 // out of the wallet, which the client reads as gone. What TIER-6 runs server's scanner and reconciler against.
+
+package controller
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// Use the Monero client against the local wallet to check the invoice flow.
 func TestCryptoComputeRailServesTheMoneroClient(t *testing.T) {
 	rail := computetest.NewFakeCryptoRail(nil, sidecartest.NewFakeClock(server.NowUtc()))
 	defer rail.Close()

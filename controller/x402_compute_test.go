@@ -1,11 +1,11 @@
-package controller
-
 // Compute credits over x402, hermetic (x402_compute.go; entry 23 §48.8, Q-TIER-5, QD-1892, TIER-6's "Also"): the sku is
 // in the catalog only where x402.yml lists it and the binary links the ledger; a purchase off the $5 steps, of an
 // unlisted sku or with no ledger is refused before the facilitator is asked; and a payment settled but not credited is
 // left by the reconciliation run to X402ComputeLotSweep, which credits it once. The fake facilitator and event table
 // are x402_v2_test.go's and x402_settled_not_granted_test.go's; the ledger's own credit is
 // x402_compute_db_test.go's, on the private stack.
+
+package controller
 
 import (
 	"context"
@@ -51,6 +51,7 @@ func testX402ComputeCatalogSku() *X402Sku {
 	return nil
 }
 
+// Require both a listed product and a linked compute service to sell credits.
 func TestX402ComputeCreditsSoldOnlyWhenListedAndLinked(t *testing.T) {
 	setup := newX402V2TestSetup(t)
 	testX402ComputeActive(t, true)
@@ -82,6 +83,7 @@ func TestX402ComputeCreditsSoldOnlyWhenListedAndLinked(t *testing.T) {
 	connect.AssertEqual(t, x402ComputeSkuForConfig(X402(), 21), (*X402Sku)(nil))
 }
 
+// Reject invalid purchases before sending a request to the facilitator.
 func TestX402ComputePurchaseRefusalsReachNoFacilitator(t *testing.T) {
 	setup := newX402V2TestSetup(t)
 	payment, _ := x402V2TestClientPayment(t)

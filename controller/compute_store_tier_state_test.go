@@ -1,8 +1,8 @@
-package controller
-
 // The state a store's answer gives compute_tier (DESIGN-COMPUTE §48.17: active, retry, ending, ended): a period in
 // the store's billing retry or grace is retry, a cancelled or paused one runs to its end as ending, an expired one is
 // ended, and any other reads as active where it renews.
+
+package controller
 
 import (
 	"testing"
@@ -10,6 +10,7 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
+// Keep retry, cancellation and expiration distinct when interpreting store replies.
 func TestComputeStoreTierStates(t *testing.T) {
 	for _, c := range []struct {
 		notificationType string

@@ -60,6 +60,7 @@ func (self *computeT3RenewFake) ChargeOffSession(ctx context.Context, charge *co
 	return answer, nil
 }
 
+// Record the requested tier and distinguish a subscription change from a new checkout.
 func (self *computeT3RenewFake) TierCheckout(ctx context.Context, request *controller.ComputeStripeTierRequest) (*controller.ComputeStripeTierAnswer, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -75,7 +76,8 @@ func (self *computeT3RenewFake) TierCheckout(ctx context.Context, request *contr
 // The test catalog's cheapest verified cpu-1, $0.006 an hour, so a tier's mail enclave month is $4.38 (§48.5).
 type computeT3TierEnclavePrice struct{}
 
-func (computeT3TierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx context.Context, shapeId string) (int64, bool, error) {
+// Offer the fixture price only for the cpu-1 shape.
+func (self computeT3TierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx context.Context, shapeId string) (int64, bool, error) {
 	return 6_000_000, shapeId == "cpu-1", nil
 }
 

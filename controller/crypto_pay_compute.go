@@ -1,5 +1,3 @@
-package controller
-
 // Compute credits on the crypto invoice rail (DESIGN-SECOND-PASS.md entry 23, §48.8 and §48.17, to become
 // DESIGN-COMPUTE.md §48; D-TIER-14, Q-TIER-4; §9.11 and §9.12 as its items 24 and 25 amend them). Pro's rail is
 // unchanged but for one item: POST /pay/crypto/intent with item_id compute_credits and quantity, the number of $5
@@ -29,6 +27,8 @@ package controller
 // Crypto buys credits only (Q-TIER-4): a compute tier renews by itself, which an invoice can't, so a plan or item naming
 // one is refused "credits only". Refunds are credits, never coins, but where the law requires one (Terms §16), which an
 // operator pays in the same coin as today. The lot keeps no sender: the rail's receipts stay the rail's.
+
+package controller
 
 import (
 	"context"

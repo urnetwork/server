@@ -1,3 +1,4 @@
+// Read the broker's compute prices for purchase and renewal decisions.
 package controller
 
 import (

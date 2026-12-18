@@ -1,9 +1,9 @@
-package controller
-
 // The compute credits item's refusals on POST /pay/crypto/intent that need no database (crypto_pay_compute.go; entry 23
 // §48.8, D-TIER-14, Q-TIER-4, TIER-6): a compute tier is refused "credits only", a quantity is refused beside any other
 // item and off the ledger's 1 to 20 steps, naming the $100 an invoice, the guest guard holds, and a binary that links
 // no compute ledger sells none. The ledger's own rules and the credit are crypto_pay_compute_db_test.go's.
+
+package controller
 
 import (
 	"strings"

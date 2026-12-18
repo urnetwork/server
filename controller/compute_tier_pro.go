@@ -1,5 +1,3 @@
-package controller
-
 // Pro through a compute tier (DESIGN-COMPUTE §48.6; D-TIER-2, D-TIER-18; R-TIER-3; server/PRO-GRANT-CYCLE.md;
 // entry 23 of DESIGN-SECOND-PASS.md until its fold): every compute tier includes Pro, so each paid period of Compute
 // Mini, Compute Pro or Compute Ultra, whichever of the App Store, Google Play and Stripe sold it, grants Pro for the
@@ -29,6 +27,8 @@ package controller
 // input and which makes the grant paid, so it funds a network's traffic before the daily free grant as a Pro
 // subscriber's does: the settings' Pro share, Pro's monthly price (a reading: §48.6 names no figure; the rest of the
 // tier's price is the compute ledger's).
+
+package controller
 
 import (
 	"context"

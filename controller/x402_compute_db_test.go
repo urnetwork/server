@@ -1,13 +1,13 @@
 //go:build sidecar_pending
 
-package controller
-
 // Compute credits over x402 on the private stack's PostgreSQL and Redis (x402_compute.go; entry 23 §48.8, Q-TIER-5,
 // QD-1892, TIER-6's "Also"): a $5 payment settled through the fake CDP facilitator is one purchase lot, market x402,
 // named by the settlement's transaction, credited to the caller's network; the agent's retry of the same payment, which
 // the facilitator settles to the same transaction, credits nothing more; sales closed and the $1,500 daily load refuse a
 // purchase before the facilitator is asked, while no new-account limit binds it. Under -tags sidecar_pending, since
 // the ledger's tables are MG-C1's.
+
+package controller
 
 import (
 	"context"
@@ -36,6 +36,7 @@ func testX402ComputePayment(t testing.TB, usd int64) string {
 	return x402V2TestPayment(t, payment)
 }
 
+// Replaying the same payment must credit the ledger once.
 func TestX402ComputeCreditsCreditOnceOnTheLedger(t *testing.T) {
 	setup := newX402V2TestSetup(t)
 	testX402ComputeListed(t, setup, true)

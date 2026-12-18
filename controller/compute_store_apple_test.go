@@ -75,6 +75,7 @@ type testComputeTierEnclavePrice struct {
 	hourNanoUsd int64
 }
 
+// Return the chosen hourly rate only for cpu-1.
 func (self testComputeTierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx context.Context, shapeId string) (int64, bool, error) {
 	return self.hourNanoUsd, shapeId == "cpu-1", nil
 }

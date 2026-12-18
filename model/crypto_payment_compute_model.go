@@ -1,11 +1,11 @@
-package model
-
 // The crypto rail's compute credits invoices against the compute ledger's lots (controller/crypto_pay_compute.go;
 // DESIGN-SECOND-PASS.md entry 23 §48.8): which credited invoices still owe their lot, and which invoices' lots a void
 // or a payment gone from the chain has yet to reverse. The lot is derived from the invoice's own state, so a credit
 // made where the ledger could not be written (a payment reconciliation run, which keeps one PostgreSQL session for its
 // whole run) is caught up by the next sweep, and a sweep that runs twice changes nothing. These read compute_lot, an
 // MG-C1 table: call them only where the binary links MG-C1 (server.SidecarMgC1Linked).
+
+package model
 
 import (
 	"context"

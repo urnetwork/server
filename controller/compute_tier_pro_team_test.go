@@ -1,10 +1,10 @@
 //go:build sidecar_pending
 
-package controller
-
 // A Team network's tier grants no Pro (DESIGN-COMPUTE §48.6: "In a Team network a tier's Pro grant changes
 // nothing"): a paid Team's tier period writes no compute_tier renewal and no supporter one, and the network stays on
 // the Team tier. Under -tags sidecar_pending, since a Team's tables are MG6's.
+
+package controller
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// Buying a compute tier must leave Team entitlements unchanged.
 func TestComputeTierGrantsATeamNoPro(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()

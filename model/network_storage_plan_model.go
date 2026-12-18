@@ -1,3 +1,4 @@
+// Resolve a network's storage plan and hosted quota from its active entitlements.
 package model
 
 import (
