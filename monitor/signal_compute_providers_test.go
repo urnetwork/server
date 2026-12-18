@@ -71,3 +71,16 @@ func TestComputeProviderSharesPageAtTheirLines(t *testing.T) {
 		t.Errorf("balance: %+v", balance)
 	}
 }
+
+// An operator alarm or an unreadable wallet check must page the compute rota.
+func TestComputeChainStopPages(t *testing.T) {
+	settings := computeTestSettings("providers")
+	findings := computeFamilyJudge(computeProvidersFamily(), settings, []*sidecarStorageSample{
+		computeTestLive(),
+		computeTestSample("compute-chain-stopped", "alarms", 1, nil),
+	})
+	result, ok := computeTestFindings(findings, "compute-chain-stopped")["compute"]
+	if !ok || result.healthy || result.unobservable {
+		t.Fatalf("chain stop page %+v", result)
+	}
+}

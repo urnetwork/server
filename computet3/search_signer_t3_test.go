@@ -304,3 +304,24 @@ func TestSearchSignerOnT3(t *testing.T) {
 		}
 	})
 }
+
+// Both a stop and a clear survive restarting the isolated signer. A stale update cannot roll either one back.
+func TestSearchSignerOperatorStopOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		world := newT3SearchSigner(t3)
+		defer world.base.Close()
+		for _, revision := range []int64{1, 2, 3} {
+			if answer, err := world.signer.OperatorStop(t3.ctx, revision); err != nil || answer.GetRevision() != revision {
+				t3.t.Fatalf("delivery %v %v", answer, err)
+			}
+			world.signer.Close()
+			world.start()
+			if answer, err := world.signer.OperatorStop(t3.ctx, revision-1); err != nil || answer.GetRevision() != revision || world.signer.Stopped() != (revision%2 != 0) {
+				t3.t.Fatalf("stale delivery %v %v", answer, err)
+			}
+			if held := t3.queryInt("SELECT revision FROM search_signer_operator_stop"); held != revision {
+				t3.t.Fatalf("isolated primary holds %d", held)
+			}
+		}
+	})
+}

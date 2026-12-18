@@ -52619,6 +52619,7 @@ The metrics:
   `urnetwork_compute_margin_ratio{provider}` and
   `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
+  `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
   `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
   `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
 
@@ -52664,6 +52665,7 @@ Classes:
   the check's tries. The page names the top-up target (gamma 7 days, prepaid
   14): gamma's top-up, or a card, TAO or USDC payment recorded with `sidecarctl
   compute payout record`.
+- `compute-chain-stopped` **PAGE** when a payment stop stands, the isolated signer has not acknowledged the decision, or the hourly count check cannot read a wallet after its configured attempts. An unreadable chain alone leaves the operator decision unchanged. Read `sidecarctl compute chains status`, compare the finalized counts with recorded transactions, and investigate the signer's own stop independently. Two different operators must sign the same incident to resume payments.
 - `compute-gamma-unknown-spend` **PAGE**: `compute_gamma_watch`'s alarm.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past

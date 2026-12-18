@@ -20,7 +20,7 @@ func TestComputePaymentMigrationVersions(t *testing.T) {
 		}
 		return
 	}
-	if len(contracts) != 7 {
+	if len(contracts) != 8 {
 		t.Fatalf("got %d payment migration contracts", len(contracts))
 	}
 	previous := 0
@@ -64,6 +64,7 @@ func TestComputePaymentMigrationDrift(t *testing.T) {
 			{id: "compute_direct_usd_request", sql: "ALTER TABLE compute_direct_usd_request DROP CONSTRAINT compute_direct_usd_request_provider_account_id_fkey"},
 			{id: "compute_direct_usd_request_reflect", sql: "DROP INDEX compute_direct_usd_request_reflect"},
 			{id: "compute_direct_usd_request_settle", sql: "DROP INDEX compute_direct_usd_request_settle"},
+			{id: "compute_chain_stop", sql: "ALTER TABLE compute_chain_stop ALTER revision DROP NOT NULL"},
 		} {
 			version := server.ComputePaymentMigrationVersion(fault.id)
 			contract := migrationCurrentSuffixTestContract(tb, version)

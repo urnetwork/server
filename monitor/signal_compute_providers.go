@@ -113,6 +113,12 @@ func computeProvidersFamily() *computeFamily {
 				action:  "sidecarctl compute payout status for its days left; top a gamma provider up to 7 days with sidecarctl compute treasury topup, or pay a prepaid account up to 14 days by card, TAO or USDC and record it with sidecarctl compute payout record",
 			},
 			computeAlarmRule(
+				"compute-chain-stopped",
+				[]string{"compute_chain_stopped", "compute_chain_watch_unreadable", "compute_chain_stop_delivery"},
+				"the payment stop stands, the signer has not acknowledged, or a wallet count cannot be verified",
+				"read sidecarctl compute chains status, inspect the signer and compare wallet counts with recorded transactions before authorizing a clear",
+			),
+			computeAlarmRule(
 				"compute-gamma-unknown-spend",
 				[]string{"gamma_unknown_spend"},
 				"a GammaSpent from our hotkeys that no spend the job submitted explains",

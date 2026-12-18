@@ -931,6 +931,22 @@ tables:
       settle_time: compute-1
       state: compute-1
       unit_id: compute-1
+  # One operator stop, two clears and the signer's answer (QD-1738, QD-1739).
+  compute_chain_stop:
+    group: MG-C2
+    columns:
+      first_by: compute-7
+      first_key: compute-7
+      first_time: compute-7
+      incident_id: compute-7
+      reason: compute-7
+      recorded_by: compute-7
+      revision: compute-7
+      second_by: compute-7
+      second_time: compute-7
+      set_time: compute-7
+      signer_revision: compute-7
+      singleton: compute-7
   # The directly paid provider account and the per-call holds it serves (QD-1797).
   compute_direct_usd_account:
     group: MG-C2
