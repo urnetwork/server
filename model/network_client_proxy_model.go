@@ -348,13 +348,30 @@ func GetProxyDeviceConnection(ctx context.Context, proxyId server.Id) (proxyDevi
 func CreateProxyDeviceConfig(ctx context.Context, proxyDeviceConfig *ProxyDeviceConfig) (returnErr error) {
 
 	var proxyDeviceConfigJson []byte
+	var networkId *server.Id
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		proxyDeviceConfigJson, returnErr = createProxyDeviceConfigInTx(ctx, tx, proxyDeviceConfig)
+		if returnErr != nil {
+			return
+		}
+		result, err := tx.Query(ctx, `SELECT network_id FROM network_client WHERE client_id = $1`, proxyDeviceConfig.ClientId)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				var id server.Id
+				server.Raise(result.Scan(&id))
+				networkId = &id
+			}
+		})
 	})
 
 	if returnErr != nil {
 		return returnErr
+	}
+
+	// the client is now one of its network's proxies
+	if networkId != nil {
+		bumpNetworkProxyListRevision(ctx, *networkId)
 	}
 
 	setProxyDeviceConfigMirror(ctx, proxyDeviceConfig.ProxyId, proxyDeviceConfigJson)

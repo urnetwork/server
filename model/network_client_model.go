@@ -1289,6 +1289,8 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			})
 
 			if proxyClient != nil {
+				// the next proxies list of the network lists the new proxy
+				bumpNetworkProxyListRevision(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
 				}
@@ -2846,6 +2848,11 @@ type ListNetworkClientsArgs struct {
 type networkClientListFilter struct {
 	clientId *server.Id
 
+	// the listed clients by id, in client id order: the proxies list's ids
+	// from its previous read at an unchanged revision (getNetworkProxyList).
+	// Each still passes every test of the list.
+	clientIds []server.Id
+
 	afterClientId *server.Id
 	limit         int
 }
@@ -2887,7 +2894,7 @@ func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSessio
 // recently, and the list carries the network's plan
 // (addProxyProFeaturesToClientList).
 func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
-	result, err := getNetworkClientList(clientSession, networkClientListProxies, nil)
+	result, err := getNetworkProxyList(clientSession)
 	if err != nil || result == nil {
 		return result, err
 	}
@@ -2998,6 +3005,12 @@ var networkClientListSessionSettings = []string{
 // read the settings they run under. Test only, and never set in production.
 var Testing_NetworkClientListSession func(ctx context.Context, query server.PgCanQuery)
 
+// Testing_NetworkClientListBaseRead, when set, runs on the client list's
+// session right after its first read, the listed clients (getNetworkClientList),
+// so a test can read what that read cost. Test only, and never set in
+// production.
+var Testing_NetworkClientListBaseRead func(ctx context.Context, query server.PgCanQuery)
+
 // Testing_NetworkClientListRowRead, when set, runs for each row the client
 // list's role and connection reads return (getNetworkClientList), before the
 // row is matched to a listed client, with the read ("roles" or "connections")
@@ -3029,7 +3042,12 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 	listArgs := []any{clientSession.ByJwt.NetworkId, ProvideModePublic}
 	listFilter := ""
 	if filter != nil {
-		if filter.clientId != nil {
+		if filter.clientIds != nil {
+			listFilter = ` AND
+					network_client.client_id = ANY($3::uuid[])
+				ORDER BY network_client.client_id`
+			listArgs = append(listArgs, filter.clientIds)
+		} else if filter.clientId != nil {
 			listFilter = ` AND
 					network_client.client_id = $3`
 			listArgs = append(listArgs, *filter.clientId)
@@ -3126,9 +3144,12 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 				listedClientInfos = append(listedClientInfos, clientInfo)
 			}
 		})
+		if Testing_NetworkClientListBaseRead != nil {
+			Testing_NetworkClientListBaseRead(clientSession.Ctx, tx)
+		}
 
 		var nextCursor *string
-		if filter != nil && filter.clientId == nil && filter.limit < len(listedClientInfos) {
+		if filter != nil && filter.clientIds == nil && filter.clientId == nil && filter.limit < len(listedClientInfos) {
 			listedClientInfos = listedClientInfos[:filter.limit]
 			encodedCursor := encodeIdListPageCursor(listedClientInfos[filter.limit-1].ClientId)
 			nextCursor = &encodedCursor
