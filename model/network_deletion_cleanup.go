@@ -481,22 +481,39 @@ func deletedNetworkDeletedTableNames() map[string]bool {
 	return tables
 }
 
-// A self-account deletion can outlive its memberships. Match codes by
-// user even after those rows have gone. HeldNetworkIds is the same snapshot
-// used by the rest of this cleanup pass.
-func deletedUserAuthCodesHeld(ctx context.Context, userIds []server.Id, held map[server.Id]bool) (found bool) {
-	if len(userIds) == 0 || len(held) == 0 {
-		return false
+// Scope the person's code cleanup to each issuing network and to the
+// time the code was created. The full-network hold rules stay separate.
+// An incomplete hold remains fail-closed as in scanLegalHold.
+const deletedUserCodeHeldSql = `
+	EXISTS (
+		SELECT 1 FROM abuse_legal_hold h
+		WHERE h.network_id = auth_code.network_id AND h.part = 0
+			AND (h.place_time IS NULL OR auth_code.create_time <= h.place_time)
+			AND (h.expire_time IS NULL OR %s < h.expire_time)
+	)
+`
+
+// Check after the bounded pass so a held code on a surviving Team
+// schedules another run without delaying personal device cleanup.
+func finishDeletedUserCleanup(ctx context.Context, userIds []server.Id, now time.Time, settings *DeletedNetworkCleanupSettings, result *DeletedNetworkCleanupResult) {
+	held := false
+	if server.SidecarMg5Linked() && len(userIds) != 0 {
+		server.MaintenanceTx(ctx, func(tx server.PgTx) {
+			server.Raise(tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM auth_code WHERE user_id = ANY($1)
+						AND NOT EXISTS (SELECT 1 FROM network_user WHERE network_user.user_id = auth_code.user_id)
+						AND `+fmt.Sprintf(deletedUserCodeHeldSql, "$2")+`
+				)
+			`, userIds, now.UTC()).Scan(&held))
+		}, server.TxReadCommitted, server.OptReadOnly())
 	}
-	server.MaintenanceTx(ctx, func(tx server.PgTx) {
-		server.Raise(tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM auth_code
-				WHERE user_id = ANY($1) AND network_id = ANY($2)
-			)
-		`, userIds, slices.Collect(maps.Keys(held))).Scan(&found))
-	}, server.TxReadCommitted, server.OptReadOnly())
-	return
+	if held {
+		checkTime := now.UTC().Add(settings.HoldCheckInterval)
+		result.NextClientDueTime = &checkTime
+		return
+	}
+	result.Complete = true
 }
 
 // The roles of the network's auth codes go before the codes. Small: auth_code
@@ -506,7 +523,7 @@ const deletedNetworkAuthCodeRoleSql = `
 	WHERE auth_code_role.auth_code_id IN (
 		SELECT auth_code.auth_code_id
 		FROM auth_code
-		WHERE auth_code.network_id = ANY($1) OR auth_code.user_id = ANY($3)
+		WHERE (auth_code.network_id = ANY($1) OR auth_code.user_id = ANY($3)) %s
 		LIMIT $2
 	)
 `
@@ -517,7 +534,7 @@ const deletedNetworkAuthCodeSql = `
 		SELECT auth_code.auth_code_id
 		FROM auth_code
 		WHERE
-			(auth_code.network_id = ANY($1) OR auth_code.user_id = ANY($3)) AND
+			(auth_code.network_id = ANY($1) OR auth_code.user_id = ANY($3)) %s AND
 			NOT EXISTS (
 				SELECT 1 FROM auth_code_role
 				WHERE auth_code_role.auth_code_id = auth_code.auth_code_id
@@ -829,19 +846,10 @@ func RemoveDeletedNetworkData(
 		cleanupResult.More = true
 		return
 	}
-	heldNetworks := HeldNetworkIds(ctx, now)
-	// A member's auth codes may name a Team that remains in service. A
-	// user-keyed sweep must honor its hold as well as the account's.
-	userCodesHeld := deletedUserAuthCodesHeld(ctx, deletedNetwork.UserIds, heldNetworks)
 	if deletedNetwork.UserOnly {
 		for budgetLeft() {
-			if !removeDeletedNetworkRows(ctx, nil, deletedNetwork.UserIds, userCodesHeld, settings, cleanupResult) {
-				if userCodesHeld {
-					checkTime := now.UTC().Add(settings.HoldCheckInterval)
-					cleanupResult.NextClientDueTime = &checkTime
-				} else {
-					cleanupResult.Complete = true
-				}
+			if !removeDeletedNetworkRows(ctx, nil, deletedNetwork.UserIds, false, now, settings, cleanupResult) {
+				finishDeletedUserCleanup(ctx, deletedNetwork.UserIds, now, settings, cleanupResult)
 				return
 			}
 		}
@@ -858,7 +866,7 @@ func RemoveDeletedNetworkData(
 		return
 	}
 
-	held := heldNetworks[networkId] || userCodesHeld
+	held := HeldNetworkIds(ctx, now)[networkId]
 
 	// the network's and its users' own rows; the users the deletion handed
 	// over, and those the network's rows name, found before those rows go
@@ -868,7 +876,7 @@ func RemoveDeletedNetworkData(
 			cleanupResult.More = true
 			return
 		}
-		full := removeDeletedNetworkRows(ctx, []server.Id{networkId}, userIds, held, settings, cleanupResult)
+		full := removeDeletedNetworkRows(ctx, []server.Id{networkId}, userIds, held, now, settings, cleanupResult)
 		if !full {
 			break
 		}
@@ -955,7 +963,7 @@ func RemoveDeletedNetworkData(
 		}
 	}
 
-	cleanupResult.Complete = true
+	finishDeletedUserCleanup(ctx, userIds, now, settings, cleanupResult)
 	return
 }
 
@@ -1024,13 +1032,14 @@ func RemoveDeletedNetworksRows(
 			countDeletedNetworkCleanupRows(table, count)
 		}
 	}()
-	heldNetworkIds := HeldNetworkIds(ctx, server.NowUtc())
+	now := server.NowUtc()
+	heldNetworkIds := HeldNetworkIds(ctx, now)
 	networkIds = slices.DeleteFunc(slices.Clone(networkIds), func(networkId server.Id) bool {
 		return heldNetworkIds[networkId]
 	})
 	userIds := deletedNetworkUserIds(ctx, networkIds)
 	for {
-		full := removeDeletedNetworkRows(ctx, networkIds, userIds, false, settings, cleanupResult)
+		full := removeDeletedNetworkRows(ctx, networkIds, userIds, false, now, settings, cleanupResult)
 		if !full || ctx.Err() != nil {
 			break
 		}
@@ -1093,6 +1102,7 @@ func removeDeletedNetworkRows(
 	networkIds []server.Id,
 	userIds []server.Id,
 	held bool,
+	now time.Time,
 	settings *DeletedNetworkCleanupSettings,
 	cleanupResult *DeletedNetworkCleanupResult,
 ) (full bool) {
@@ -1116,9 +1126,15 @@ func removeDeletedNetworkRows(
 		// results before tracks
 		networkIdStrings := idStrings(goneNetworkIds)
 		userIdStrings := idStrings(goneUserIds)
+		codeFilter := ""
+		codeArgs := []any{networkIdStrings, rowBatchCount, userIdStrings}
+		if server.SidecarMg5Linked() && len(goneUserIds) != 0 {
+			codeFilter = "AND NOT " + fmt.Sprintf(deletedUserCodeHeldSql, "$4")
+			codeArgs = append(codeArgs, now.UTC())
+		}
 		statements := []*deletedNetworkStatement{
-			{table: "auth_code_role", sql: deletedNetworkAuthCodeRoleSql, args: []any{networkIdStrings, rowBatchCount, userIdStrings}, limited: true},
-			{table: "auth_code", sql: deletedNetworkAuthCodeSql, args: []any{networkIdStrings, rowBatchCount, userIdStrings}, limited: true},
+			{table: "auth_code_role", sql: fmt.Sprintf(deletedNetworkAuthCodeRoleSql, codeFilter), args: codeArgs, limited: true},
+			{table: "auth_code", sql: fmt.Sprintf(deletedNetworkAuthCodeSql, codeFilter), args: codeArgs, limited: true},
 		}
 		if 0 < len(goneNetworkIds) {
 			statements = append(

@@ -180,10 +180,14 @@ func TestConvertedAccountRemovalRevokesOnlyThePerson(t *testing.T) {
 		}
 		// A code belonging to the person in a held Team outlives removal
 		// until the Team's hold expires. It cannot authenticate a gone user.
+		codeId := insertTestApiKeyAuthCode(t, ctx, network.networkId, network.userId, server.NewId())
 		now := server.NowUtc()
 		expires := now.AddDate(0, 0, 1)
-		testRetentionHold(t, ctx, network.networkId, now.AddDate(0, 0, -1), expires)
-		codeId := insertTestApiKeyAuthCode(t, ctx, network.networkId, network.userId, server.NewId())
+		testRetentionHold(t, ctx, network.networkId, now, expires)
+		lateId := insertTestApiKeyAuthCode(t, ctx, network.networkId, network.userId, server.NewId())
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE auth_code SET create_time = $2 WHERE auth_code_id = $1`, lateId, now.Add(time.Minute)))
+		})
 		var cleanup *DeletedNetwork
 		result := target.Remove(ctx, nil, func(tx server.PgTx, deleted *DeletedNetwork, addresses map[string]bool) {
 			cleanup = deleted
@@ -200,8 +204,11 @@ func TestConvertedAccountRemovalRevokesOnlyThePerson(t *testing.T) {
 		}
 		settings := DefaultDeletedNetworkCleanupSettings()
 		settings.RowBatchCount = 1
-		if run := RemoveDeletedNetworkData(ctx, cleanup, now, settings); run.Complete || run.NextClientDueTime == nil {
+		if run := RemoveDeletedNetworkData(ctx, cleanup, now.Add(2*time.Minute), settings); run.Complete || run.NextClientDueTime == nil {
 			t.Fatalf("account cleanup ignored the Team's hold: %+v", run)
+		}
+		if codes, roles := countTestAuthCodeRows(t, ctx, lateId); codes != 0 || roles != 0 {
+			t.Fatal("a Team hold kept a code created after placement")
 		}
 		if codes, roles := countTestAuthCodeRows(t, ctx, codeId); codes != 1 || roles != 1 {
 			t.Fatal("held authentication evidence was swept")
