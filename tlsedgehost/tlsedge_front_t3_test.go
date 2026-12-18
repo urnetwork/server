@@ -435,6 +435,8 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 		admission := sidecartest.NewAdmissionNet(t, tier)
 		t.Cleanup(admission.Close)
 		networkId := admission.NetworkId()
+		// The listener follows the hosted config log. Choose its tier before its first store lookup.
+		exchange.Fakes().Quota.SetLimits(connect.Id(networkId), &sidecar.QuotaLimits{Tier: "pro", Limits: map[string]int64{}})
 		device, err := exchange.AddSidecarIn("charge listener", networkId, nil)
 		if err != nil {
 			t.Fatal(err)
