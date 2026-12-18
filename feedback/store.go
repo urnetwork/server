@@ -698,23 +698,14 @@ func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, loc
 	return
 }
 
-// Whether the caller reads the item: a member's device its member's whole conversation (scope=member), any sender
-// its own items (§28.11); 404 alike for every other.
-func feedbackCallerReads(caller *FeedbackCaller, head *feedbackEntryHead) bool {
+// The route checks send or read permission. Every operation on someone
+// else's entry also requires explicit member scope, even for a partial grant.
+func feedbackCallerOwnsEntry(caller *FeedbackCaller, head *feedbackEntryHead) bool {
 	if head.SenderSidecarId == caller.SidecarId {
 		return true
 	}
 	return caller.MemberId != nil && head.MemberId != nil && *caller.MemberId == *head.MemberId &&
 		caller.Has(sidecar.AclFeedbackScopeReadMember)
-}
-
-// Whether the caller continues or deletes the item: its member's devices any item of their thread, a tagged sidecar
-// its own items alone.
-func feedbackCallerWrites(caller *FeedbackCaller, head *feedbackEntryHead) bool {
-	if head.SenderSidecarId == caller.SidecarId {
-		return true
-	}
-	return !caller.Tagged && caller.MemberId != nil && head.MemberId != nil && *caller.MemberId == *head.MemberId
 }
 
 // Appends the next event to a locked item, raising its seq and moving its status as row says; answers the event's
@@ -786,7 +777,7 @@ func (self *FeedbackStore) Followup(ctx context.Context, limits *feedbackLimits,
 			return nil
 		}
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, true)
-		if !ok || head.BodyRemoved || !feedbackCallerWrites(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
+		if !ok || head.BodyRemoved || !feedbackCallerOwnsEntry(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
 			return errFeedbackNotFound
 		}
 		if err := limits.checkMessageInTx(ctx, tx, caller, message.Person, message.Agent, now); err != nil {
@@ -893,7 +884,7 @@ func (self *FeedbackStore) AttachmentDeclared(ctx context.Context, post *feedbac
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		declared, replayed, refusal = nil, nil, nil
 		head, ok := feedbackEntryHeadOf(ctx, tx, post.EntryId, false)
-		if !ok || !feedbackCallerReads(post.Caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(post.Caller, head) {
 			refusal = errFeedbackNotFound
 			return
 		}
@@ -963,7 +954,7 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLi
 	returnErr = feedbackSubmissionTx(ctx, post.Caller.NetworkId, func(tx server.PgTx) error {
 		answer, target = nil, nil
 		head, ok := feedbackEntryHeadOf(ctx, tx, post.EntryId, true)
-		if !ok || !feedbackCallerReads(post.Caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(post.Caller, head) {
 			return errFeedbackNotFound
 		}
 		var seq int
@@ -1066,7 +1057,7 @@ func (self *FeedbackStore) Status(ctx context.Context, caller *FeedbackCaller, e
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		answer, missing = nil, false
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, false)
-		if !ok || !feedbackCallerReads(caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(caller, head) {
 			missing = true
 			return
 		}
@@ -1086,7 +1077,7 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		answer, blobKeys, target, missing = nil, []string{}, nil, false
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, true)
-		if !ok || !feedbackCallerWrites(caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(caller, head) {
 			missing = true
 			return
 		}

@@ -20,8 +20,8 @@ package feedback
 //	the thread       member_id: the device's member, or an enclave's or a tagged sidecar's sponsor (§28.11); none for
 //	                 the network's indexer enclave, whose token carries feedback:auto alone
 //	the scopes       feedback:send, feedback:auto, feedback:read:own (scope=mine) and feedback:read:member
-//	                 (scope=member); a tagged sidecar's token reads its own items alone, so feedback:read:own without
-//	                 feedback:read:member marks it tagged
+//	                 (scope=member); a tagged sidecar can omit feedback:read:own, so a send grant without
+//	                 feedback:read:member must keep the same restrictions
 //
 // A token whose scopes the exchange never mints together, or that names no member where its scopes file in a thread,
 // is refused 401 as well.
@@ -63,7 +63,7 @@ type FeedbackCaller struct {
 	SidecarId server.Id
 	// The member whose thread the caller files in and reads: nil for the indexer enclave, which files in none.
 	MemberId *server.Id
-	// A tagged sidecar, which reads its own items alone and whose posts are filed in its sponsor's thread.
+	// Apply the tagged sender restrictions to partial grants without member authority.
 	Tagged bool
 	// The feedback scopes the token carries.
 	scopes []string
@@ -139,6 +139,7 @@ func feedbackCallerOfPrincipal(principal *sidecar.Principal) (*FeedbackCaller, e
 	case caller.Has(sidecar.AclFeedbackScopeReadMember) && !caller.Has(sidecar.AclFeedbackScopeReadOwn):
 		return nil, fmt.Errorf("%w: scopes the exchange never mints together", errFeedbackUnauthorized)
 	}
-	caller.Tagged = caller.Has(sidecar.AclFeedbackScopeReadOwn) && !caller.Has(sidecar.AclFeedbackScopeReadMember)
+	caller.Tagged = !caller.Has(sidecar.AclFeedbackScopeReadMember) &&
+		(caller.Has(sidecar.AclFeedbackScopeSend) || caller.Has(sidecar.AclFeedbackScopeReadOwn))
 	return caller, nil
 }
