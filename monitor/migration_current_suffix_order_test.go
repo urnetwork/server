@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -56,5 +57,71 @@ func TestMigrationCurrentSuffixQueriesKeepThePublishedSuffix(t *testing.T) {
 	}
 	if migrationCurrentSuffixVersionQueries(published) != expressions {
 		t.Fatal("the published suffix changed its emitted expressions")
+	}
+}
+
+// Every registered version owns a contract. Pending versions can have gaps,
+// but their linked owners still have to occupy their exact artifact columns.
+func migrationSuffixOrderError(contracts, linked []snMainnetMigrationContract, registered, compiled int) error {
+	published := registered - migrationCurrentSuffixFirstVersion + 1
+	if published <= 0 || compiled < registered || len(contracts) != published+len(linked) {
+		return fmt.Errorf("suffix has %d contracts for %d registered and %d linked through %d", len(contracts), published, len(linked), compiled)
+	}
+	previous := migrationCurrentSuffixFirstVersion - 1
+	for index, contract := range contracts {
+		version := contract.artifact.requiredVersion
+		if version <= previous || compiled < version || contract.artifact.rowColumn != version-589 || contract.query == "" {
+			return fmt.Errorf("invalid suffix position %d at version %d after %d", index, version, previous)
+		}
+		if index < published {
+			if version != previous+1 {
+				return fmt.Errorf("registered suffix skipped version %d", previous+1)
+			}
+		} else if contract != linked[index-published] {
+			return fmt.Errorf("linked suffix contract changed at version %d", version)
+		}
+		previous = version
+	}
+	return nil
+}
+
+// A missing registered expression gets the same SQL placeholder as an
+// unmonitored pending step. Neither can grant live-schema authority.
+func TestMigrationSuffixRejectsMissingAndMisplacedContracts(t *testing.T) {
+	first := migrationCurrentSuffixFirstVersion
+	start := migrationCurrentSuffix(first, "first", "a")
+	middle := migrationCurrentSuffix(first+1, "middle", "b")
+	end := migrationCurrentSuffix(first+2, "last registered", "c")
+	step := migrationCurrentSuffix(first+4, "linked", "d")
+	next := migrationCurrentSuffix(first+6, "next linked", "e")
+	linked := []snMainnetMigrationContract{step, next}
+	check := func(contracts ...snMainnetMigrationContract) error {
+		return migrationSuffixOrderError(contracts, linked, first+2, first+7)
+	}
+	if err := check(start, middle, end, step, next); err != nil {
+		t.Fatal(err)
+	}
+	gap := []snMainnetMigrationContract{start, end, step, next}
+	if query := migrationCurrentSuffixVersionQueries(gap); query != "a,\ntrue,\nc,\ntrue,\nd,\ntrue,\ne" || migrationCatalogAuthorityHead(gap) != first {
+		t.Fatalf("the missing interior contract changed positions or gained authority: %q", query)
+	}
+	badRow := step
+	badRow.artifact.rowColumn++
+	badQuery := step
+	badQuery.query = "true"
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{name: "interior gap", err: check(gap...)},
+		{name: "registered reorder", err: check(start, end, middle, step, next)},
+		{name: "missing linked", err: check(start, middle, end, next)},
+		{name: "linked reorder", err: check(start, middle, end, next, step)},
+		{name: "wrong linked column", err: check(start, middle, end, badRow, next)},
+		{name: "wrong linked expression", err: check(start, middle, end, badQuery, next)},
+	} {
+		if test.err == nil {
+			t.Errorf("%s passed", test.name)
+		}
 	}
 }

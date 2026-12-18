@@ -50,6 +50,12 @@ const (
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 )
 
+// RegisteredMigrationCount counts the release migrations, including promoted
+// groups. A pending build also links the unregistered tail in MigrationCount.
+func RegisteredMigrationCount() int {
+	return MigrationCount() - len(sidecarPendingMigrations())
+}
+
 // Whether this binary links the group that the code migration id ends, asked once
 // and only after the migrations slice is built.
 func sidecarGroupLinked(id string) func() bool {

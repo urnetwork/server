@@ -225,7 +225,7 @@ var sidecarGroupRefusedConditions = map[string][]string{
 // The migrations below every pending group: main's and each registered
 // group's, which the release running when a pending group applies has applied.
 func sidecarGroupRegisteredMigrations() []any {
-	return migrations[:len(migrations)-len(sidecarPendingMigrations())]
+	return migrations[:RegisteredMigrationCount()]
 }
 
 // Each function a statement list creates, by lower-case name, as its text from
