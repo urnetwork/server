@@ -121,7 +121,8 @@ func TestDnsUserRecordAtAPublishedHostKeepsItsAddresses(t *testing.T) {
 		}
 		view, healthy = world.view(t, ctx)
 		requireDnsViewAnswer(t, view, healthy, web, dns.TypeA, dns.RcodeSuccess, testDnsCopyEdgeAddresses...)
-		requireDnsViewAnswer(t, view, healthy, web, dns.TypeTXT, dns.RcodeSuccess)
+		// No owner-specific TXT remains. The wildcard now supplies the no-sender policy (§15.9.1).
+		requireDnsViewAnswer(t, view, healthy, web, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 
 		shop := "shop." + world.apex
 		before = world.serial(t, ctx)
