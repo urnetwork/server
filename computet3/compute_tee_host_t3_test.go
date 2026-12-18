@@ -244,9 +244,13 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 		t.Fatal(err)
 	}
 	t.Cleanup(host.Close)
+	// Each attempt checks one authorization state. On a capacity refusal the
+	// client's retry timer would otherwise wait on the fixture's stopped clock.
+	clientSettings := sidecar.DefaultInferSettings()
+	clientSettings.ComputeServiceRetryCount = 0
 	client, err := sidecar.NewComputeTeeBrokerClientForTest(&sidecar.ComputeTeeBrokerClientTestArgs{
 		BaseUrl: "https://compute.example", HttpClient: &http.Client{Transport: &computeT3TeeForwarder{handler: host.Engine().Handler()}},
-		Token: token, Clock: clock, CatalogVersion: 1, Settings: sidecar.DefaultInferSettings()})
+		Token: token, Clock: clock, CatalogVersion: 1, Settings: clientSettings})
 	if err != nil {
 		t.Fatal(err)
 	}
