@@ -47,6 +47,7 @@ type testGraceWorld struct {
 	settings *DowngradeGraceDeleteSettings
 	// A credit-funded run can proceed even with the ordinary grace in observe.
 	storage *StorageSuspensionDeps
+	observe bool
 	paused  bool
 	// the evs.shred runs by repo
 	shredRuns map[sidecar.Id]int
@@ -116,7 +117,7 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 		Clock:     self.clock,
 		Sequencer: model.NewConfigLogSequencer(self.first, sequencerSettings, nil),
 		Mode: func() server.SidecarDowngradeGraceMode {
-			if self.storage != nil {
+			if self.observe {
 				return server.SidecarDowngradeGraceObserve
 			}
 			return server.SidecarDowngradeGraceOn

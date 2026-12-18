@@ -28,6 +28,7 @@ func newStorageSuspensionWorld(t testing.TB, age time.Duration) (*testGraceWorld
 	t.Helper()
 	ctx := t.Context()
 	world := newTestGraceWorld(t, ctx, true)
+	world.observe = true
 	world.storage = &StorageSuspensionDeps{
 		Host:   world.host.ServiceHost(),
 		Ledger: sidecarmodel.DefaultComputeLedgerSettings(),
@@ -231,6 +232,63 @@ func TestStorageSuspensionKeepsConfigLogAndTier(t *testing.T) {
 			})
 		})
 		world.assertArgsFixedPerOnceKey()
+	})
+}
+
+// With both policies enabled, expire a real grace first. The stale grace on
+// the other network cannot retire its hosted log or take the cluster slot.
+func TestStorageSuspensionSharesTheGraceSlot(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world, network, stateTime := newStorageSuspensionWorld(t, 31*24*time.Hour)
+		world.observe = false
+		world.settings = DefaultDowngradeGraceDeleteSettings()
+		world.settings.DuePageCount = 1
+		head := network.head()
+		start := network.states()
+		other := world.network("grace", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		world.start()
+		world.runDue()
+		other.assertMovedUnderItsDeletion(other.repoIds[0])
+		connect.AssertEqual(t, network.states(), start)
+		world.clock.Advance(20 * time.Second)
+		world.runDue()
+		world.clock.Advance(10 * time.Minute)
+		world.runDue()
+		world.nextLook()
+		connect.AssertEqual(t, other.head() == nil, true)
+		for _, repoId := range network.repoIds {
+			object, _ := world.repoObject(repoId)
+			connect.AssertEqual(t, object.GetState(), protocol.EvsRepoState_EVS_REPO_SHREDDING)
+			connect.AssertEqual(t, object.GetDeletionId(), model.StorageSuspensionDeletionId(network.networkId, stateTime).Bytes())
+		}
+		world.clock.Advance(20 * time.Second)
+		world.runDue()
+		world.clock.Advance(10 * time.Minute)
+		world.runDue()
+		world.nextLook()
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, network.head(), head)
+		connect.AssertEqual(t, network.objectsPending() == nil, true)
+		world.assertArgsFixedPerOnceKey()
+	})
+}
+
+// A suspension alone cannot authorize deletion of unrelated legacy storage.
+func TestStorageSuspensionRequiresCreditFunding(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		world, network, _ := newStorageSuspensionWorld(t, 31*24*time.Hour)
+		start := network.states()
+		server.Tx(world.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(world.ctx, `DELETE FROM compute_tier WHERE network_id=$1`, network.networkId))
+		})
+		due, err := model.StorageSuspensionDue(world.ctx, network.networkId, world.clock.Now(), world.storage.Ledger)
+		if err != nil || due != nil {
+			t.Fatalf("legacy store %v %v", due, err)
+		}
+		world.start()
+		world.runDue()
+		connect.AssertEqual(t, network.states(), start)
+		connect.AssertEqual(t, len(world.shredRuns), 0)
 	})
 }
 
