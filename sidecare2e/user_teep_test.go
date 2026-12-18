@@ -56,7 +56,7 @@ func TestE2eUserTeep5(t *testing.T) {
 
 // Paying the provider directly, checked request by request.
 func TestE2eUserTeep6(t *testing.T) {
-	t.Skip("TEEP-6 waits on " + userTeepBrokerWait + "; the direct-USD store and compute_direct_topup " +
+	t.Skip("TEEP-6 waits on " + userTeepBrokerWait + "; the stack installation of the direct-USD store and compute_direct_topup " +
 		"(teep-direct-usd-topup-job); a fake provider account; Chutes' USDC fallback on NewFakeBase after K-112")
 }
 
