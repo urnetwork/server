@@ -106,14 +106,21 @@ func TestEarlyAccessCommands(t *testing.T) {
 		if _, err := run("admit", "--network="+server.NewId().String(), "--reason=staff"); err == nil {
 			t.Fatal("deleted network eligible")
 		}
-		check(false, "admit", "--network="+waiting.String(), "--reason=tester")
+		if _, err := run("admit", "--network="+waiting.String(), "--reason=tester"); err == nil {
+			t.Fatal("manual admission offered to someone already waiting")
+		}
+		tester := server.NewId()
+		model.Testing_CreateNetwork(ctx, tester, "tester", server.NewId())
+		check(false, "admit", "--network="+tester.String(), "--reason=tester")
 		// Hand admissions after a completed dry run must preserve its
 		// original draw and finish time.
 		day, err := model.ReviewEarlyAccessDay(ctx, "sidecar", now, "")
 		if err != nil || !day.Finished || day.Manual != 2 || day.Fifo != 1 || day.Random != 0 {
 			t.Fatalf("daily counters after hand admissions: %+v %v", day, err)
 		}
-		if _, err := run("admit", "--network="+review.String(), "--reason=review"); err == nil {
+		another := server.NewId()
+		model.Testing_CreateNetwork(ctx, another, "another", server.NewId())
+		if _, err := run("admit", "--network="+another.String(), "--reason=review"); err == nil {
 			t.Fatal("capacity ignored")
 		}
 		defer model.Testing_SetEarlyAccessConfig(&model.EarlyAccessConfig{})()

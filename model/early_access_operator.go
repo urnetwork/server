@@ -98,6 +98,12 @@ func DecideEarlyAccess(ctx context.Context, operation EarlyAccessOperation, now 
 				decisionErr = errors.New("early access: already admitted")
 				return
 			}
+			// A manual admission must leave every place intact (QD-1994).
+			// Commit rechecks under the same program lock as a joining account.
+			if access != nil {
+				decisionErr = errEarlyAccessWaitlisted
+				return
+			}
 		}
 		decision.Digest = earlyAccessDigest(config.Digest(), operation, now.UTC().Format(time.DateOnly), pause, access)
 		if preview {
@@ -110,8 +116,11 @@ func DecideEarlyAccess(ctx context.Context, operation EarlyAccessOperation, now 
 		if operation.Action == "admit" {
 			var added bool
 			var err error
-			admitted, added, err = AdmitNetworkEarlyAccessInTx(ctx, tx, *operation.NetworkId, program, EarlyAccessAdmitPathManual, time.Time{}, now)
-			server.Raise(err)
+			admitted, added, err = admitNetworkEarlyAccessInTx(ctx, tx, *operation.NetworkId, program, EarlyAccessAdmitPathManual, time.Time{}, now)
+			if err != nil {
+				decisionErr = err
+				return
+			}
 			if !added {
 				panic("early access manual admission lost its locked row")
 			}
