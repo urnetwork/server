@@ -345,6 +345,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
 		"GET /oauth/charge-grants":                {path: "/oauth/charge-grants"},
 		"POST /oauth/charge-grant-revoke":         {path: "/oauth/charge-grant-revoke", body: map[string]any{"grant_id": server.NewId()}},
+		"POST /oauth/endpoint-charges-end":        {path: "/oauth/endpoint-charges-end", body: map[string]any{"host": "other.example", "port": 443}},
 		"POST /auth/network-refresh":              {path: "/auth/network-refresh"},
 		// the consent page's read and answer of a device authorization (§7.8), as POST /oauth/consent and /oauth/authorize
 		"POST /oauth/device_consent": {path: "/oauth/device_consent", body: map[string]any{"user_code": "ATTACKER"}},
