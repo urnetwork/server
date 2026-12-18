@@ -2108,8 +2108,9 @@ var Testing_DescendantWalkDeviceRead func(ctx context.Context)
 // A child copies its parent's device (AuthNetworkClient), and network_client
 // has no index on source_client_id, so each parent's children are read from
 // network_client_device_id: the parent's device, from the id readFrom gives
-// for the parent's descendantMinClientId on, or not at all. Nearly every
-// parent the walk sees is a retired window with no children, and a hosted
+// for the parent's descendantMinClientId on, or not at all; parents on one
+// device share one read of it. Nearly every parent the walk sees is a
+// retired window with no children, and a hosted
 // proxy's device holds every window it minted, active or retired and kept for
 // the reap; the whole device was read on every window retirement (2026-11-06,
 // edge-2 saturated). OFFSET 0 keeps the other conditions out of the device
@@ -2164,33 +2165,72 @@ func readActiveChildrenByParentInTx(
 		return nil, nil, nil
 	}
 
+	// Parents that share a device read it once, from the least of their
+	// bounds, and each child read is kept only for its own parent, on its
+	// parent's device, from its parent's bound on: the children are those a
+	// read per parent finds. A read per parent read a device once for every
+	// parent on it. On 2026-12-18 a revocation's cleanup chose 16 legacy
+	// children of one root on a device of about 24,000 clients, and each
+	// cleanup transaction read that device 48 times, past the maintenance
+	// stage's budget on every pass. MATERIALIZED keeps the device reads to
+	// one evaluation, whatever order the join with the parents takes.
+	deviceMinChildClientIds := map[server.Id]server.Id{}
+	readDeviceIds := []server.Id{}
+	for i, deviceId := range boundDeviceIds {
+		minChildClientId := minChildClientIds[i]
+		if deviceMinChildClientId, ok := deviceMinChildClientIds[deviceId]; !ok {
+			readDeviceIds = append(readDeviceIds, deviceId)
+			deviceMinChildClientIds[deviceId] = minChildClientId
+		} else if minChildClientId.Cmp(deviceMinChildClientId) < 0 {
+			deviceMinChildClientIds[deviceId] = minChildClientId
+		}
+	}
+	readMinChildClientIds := make([]server.Id, len(readDeviceIds))
+	for i, deviceId := range readDeviceIds {
+		readMinChildClientIds[i] = deviceMinChildClientIds[deviceId]
+	}
+
 	childClientIdsByParent = map[server.Id][]server.Id{}
 	result, err = tx.Query(
 		ctx,
 		`
-			SELECT parent.client_id, device_client.client_id
-			FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS parent(client_id, device_id, min_child_client_id)
-			CROSS JOIN LATERAL (
+			WITH device_client AS MATERIALIZED (
 				SELECT
-					network_client.client_id,
-					network_client.source_client_id,
-					network_client.network_id,
-					network_client.active
-				FROM network_client
+					read_client.device_id,
+					read_client.source_client_id,
+					read_client.client_id
+				FROM unnest($1::uuid[], $2::uuid[]) AS device(device_id, min_child_client_id)
+				CROSS JOIN LATERAL (
+					SELECT
+						network_client.client_id,
+						network_client.device_id,
+						network_client.source_client_id,
+						network_client.network_id,
+						network_client.active
+					FROM network_client
+					WHERE
+						network_client.device_id = device.device_id AND
+						network_client.client_id >= device.min_child_client_id
+					OFFSET 0
+				) AS read_client
 				WHERE
-					network_client.device_id = parent.device_id AND
-					network_client.client_id >= parent.min_child_client_id
-				OFFSET 0
-			) AS device_client
-			WHERE
-				device_client.source_client_id = parent.client_id AND
-				device_client.network_id = $4 AND
-				device_client.active
+					read_client.source_client_id IS NOT NULL AND
+					read_client.network_id = $3 AND
+					read_client.active
+			)
+			SELECT parent.client_id, device_client.client_id
+			FROM device_client
+			INNER JOIN unnest($4::uuid[], $5::uuid[], $6::uuid[]) AS parent(client_id, device_id, min_child_client_id) ON
+				parent.client_id = device_client.source_client_id AND
+				parent.device_id = device_client.device_id
+			WHERE device_client.client_id >= parent.min_child_client_id
 		`,
+		readDeviceIds,
+		readMinChildClientIds,
+		networkId,
 		readParentClientIds,
 		boundDeviceIds,
 		minChildClientIds,
-		networkId,
 	)
 	if err != nil {
 		return nil, nil, err

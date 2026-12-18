@@ -284,7 +284,8 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 	}
 	slices.Sort(lockedCallers)
 	reviewedCallers := []string{
-		"CleanupSessionOperation",
+		// a session revocation's cleanup transaction (CleanupSessionOperation)
+		"cleanupSessionOperationInTx",
 		// reviewed 2026-11-06: the proxy trim's active-only deactivateNetworkClientsInTx
 		"deactivateActiveNetworkClientsInTx",
 		// reviewed 2026-11-18: the account deletion cleanup (da2872676) locks
