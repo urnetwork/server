@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 )
@@ -165,8 +163,8 @@ func TestEarlyAccessKeyedRetriesAndConcurrentRequests(t *testing.T) {
 	})
 }
 
-// Park the first copy inside the route's idempotency policy. The second
-// releases it only once it observes the pending record.
+// Keep the real request at the queue lock until the retry observes the
+// pending key. Each copy must return the same success for a single attempt.
 func TestEarlyAccessInflightCopy(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -174,39 +172,21 @@ func TestEarlyAccessInflightCopy(t *testing.T) {
 		fixture := earlyAccessRoutes(t)
 		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-early-access-retry-test"))
 		const path = "/early-access/request"
-		entered, release := make(chan struct{}), make(chan struct{})
-		unblock := sync.OnceFunc(func() { close(release) })
-		defer unblock()
-		route := router.NewRoute(http.MethodPost, path, func(w http.ResponseWriter, r *http.Request) {
-			// The retry starts only after the first copy enters. Even if
-			// replay breaks, release the first handler before failing.
-			select {
-			case <-entered:
-				unblock()
-				t.Error("retry ran the handler a second time")
-				return
-			default:
-				close(entered)
-			}
-			<-release
-			handlers.EarlyAccessRequest(w, r)
-		})
-		fixture.router = router.NewRouter(ctx, applyRouteIdempotency([]*router.Route{route}))
 		key := server.NewId().String()
 		body := map[string]any{"program": "sidecar"}
-		first := make(chan *httptest.ResponseRecorder, 1)
-		go func() { first <- fixture.serveKeyed(ctx, path, fixture.root(), key, body) }()
-		select {
-		case <-entered:
-		case w := <-first:
-			t.Fatalf("first returned %d", w.Code)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		retry := fixture.serveKeyed(idempotencyTestHold(ctx, unblock), path, fixture.root(), key, body)
-		original := <-first
-		if retry.Code != http.StatusOK || retry.Body.String() != original.Body.String() || retry.Header().Get("Idempotent-Replayed") != "true" {
+		var original, retry *httptest.ResponseRecorder
+		groupDTestRunCopyInFlight(t, ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('early_access_request:sidecar',0))`))
+		}, func() {
+			original = fixture.serveKeyed(ctx, path, fixture.root(), key, body)
+		}, func(onPending func()) {
+			retry = fixture.serveKeyed(idempotencyTestHold(ctx, onPending), path, fixture.root(), key, body)
+		})
+		if original.Code != http.StatusOK || retry.Code != http.StatusOK || retry.Body.String() != original.Body.String() || retry.Header().Get("Idempotent-Replayed") != "true" {
 			t.Fatalf("repeat %d: %s", retry.Code, retry.Body.String())
+		}
+		if n := idempotencyTestCount(ctx, "SELECT count(*) FROM network_user_action_attempt WHERE user_id=$1 AND action='early_access_request'", fixture.networkId); n != 1 {
+			t.Fatalf("in-flight retry spent %d attempts", n)
 		}
 	})
 }
