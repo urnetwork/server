@@ -3660,6 +3660,7 @@
    "id": 65,
    "type": "timeseries",
    "title": "probe step time, p95",
+   "interval": "1m",
    "datasource": {
     "type": "prometheus",
     "uid": "warp-mimir"
@@ -3706,12 +3707,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "histogram_quantile(0.95, sum by (le, step) (rate(urnetwork_extender_activation_step_seconds_bucket{env=\"$env\",service=\"api\"}[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, step) (avg_over_time(env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s{env=\"$env\",service=\"api\"}[$__interval])))",
      "refId": "A",
      "legendFormat": "{{step}}"
     }
    ],
-   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s."
+   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s. Reads the recorded series env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step."
   },
   {
    "id": 66,

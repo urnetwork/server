@@ -261,21 +261,28 @@ func TestProvidersDashboardReadsNoUnpublishedFleetSnapshot(t *testing.T) {
 // other request labels, about 11,000 series on Main on 2026-12-17. A day of it
 // at the providers dashboard's default range timed out at Grafana's 30 s
 // limit; three hours answered in about 10 s. Without a recording rule, a panel
-// that reads it shows at most the last three hours.
+// that reads it shows at most the last three hours; one that reads its
+// recorded series follows the dashboard range
+// (TestHeavyPanelsReadTheirRecordedSeries).
 func TestProvidersFindProviders2OutcomesPanelIsTimeBounded(t *testing.T) {
 	const metric = "urnetwork_findproviders2_outcomes_total"
 	found := false
 	for _, panel := range auditDashboardPanels(t, "providers.json") {
 		reads := false
+		raw := false
 		for _, target := range auditPanelTargets(panel) {
 			if strings.Contains(target.Expr, metric) {
 				reads = true
+				raw = raw || !readsRecordedSeries(target.Expr)
 			}
 		}
 		if !reads {
 			continue
 		}
 		found = true
+		if !raw {
+			continue
+		}
 		timeFrom := auditPanelString(panel, "timeFrom")
 		window, err := time.ParseDuration(timeFrom)
 		if err != nil || window <= 0 || 3*time.Hour < window {
