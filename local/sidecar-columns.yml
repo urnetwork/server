@@ -960,6 +960,7 @@ tables:
       # steps of BAL's part
       storage_warned_lead_days: compute-3
       storage_warned_time: compute-3
+      storage_deleted_time: compute-3
       update_time: compute-3
       version: compute-3
   compute_lot:

@@ -45,6 +45,9 @@ type testGraceWorld struct {
 	wrap func(sidecar.BlobStore) sidecar.BlobStore
 	// the job's settings, nil for the defaults
 	settings *DowngradeGraceDeleteSettings
+	// A credit-funded run can proceed even with the ordinary grace in observe.
+	storage *StorageSuspensionDeps
+	paused  bool
 	// the evs.shred runs by repo
 	shredRuns map[sidecar.Id]int
 	runErrors []error
@@ -105,12 +108,17 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 		blobs = self.wrap(blobs)
 	}
 	return &DowngradeGraceDeleteDeps{
+		Storage:   self.storage,
+		Paused:    func() bool { return self.paused },
 		Blobs:     blobs,
 		Tasks:     self.host.Tasks,
 		Budget:    self.host.Budget,
 		Clock:     self.clock,
 		Sequencer: model.NewConfigLogSequencer(self.first, sequencerSettings, nil),
 		Mode: func() server.SidecarDowngradeGraceMode {
+			if self.storage != nil {
+				return server.SidecarDowngradeGraceObserve
+			}
 			return server.SidecarDowngradeGraceOn
 		},
 		Settings: self.settings,
