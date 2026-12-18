@@ -92,6 +92,11 @@ func requireFetchX402PaymentRequired(t *testing.T, result *mcpsdk.CallToolResult
 	if !result.IsError {
 		t.Fatal("a payment required result is not a tool error")
 	}
+	// the sdk sends no structured content for an error result, so the result
+	// carries its own (withStructuredOutput)
+	if result.StructuredContent != any(out) {
+		t.Fatalf("the result's structured content is %v, not the output", result.StructuredContent)
+	}
 	structured := fetchX402TestStructured(t, out)
 	if structured["x402Version"] != float64(2) {
 		t.Errorf("structured x402Version = %v, want 2", structured["x402Version"])
@@ -159,6 +164,10 @@ func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	result, out, _ = fetchUpgradeResult(&upgradeRequired{message: "Your plan's concurrent client limit is reached."})
 	if !result.IsError || out.X402Version != 0 || out.Accepts != nil || out.PaymentRequired != nil {
 		t.Errorf("a refusal without terms: %+v", out)
+	}
+	// its next_step reaches the client too
+	if result.StructuredContent != any(out) {
+		t.Errorf("a refusal without terms carries structured content %v, not the output", result.StructuredContent)
 	}
 	fetchX402TestStructured(t, out)
 }
