@@ -389,6 +389,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /mail/direct-mx":            {path: "/mail/direct-mx", body: map[string]any{"receivers": []any{map[string]any{"receiver_sidecar_id": server.NewId(), "address": "192.0.2.1"}}}},
 		"DELETE /mail/direct-mx":          {path: "/mail/direct-mx"},
 		"POST /smtp/appeal":               {path: "/smtp/appeal", body: map[string]any{"halt_id": server.NewId()}},
+		"POST /compute/paygo":             {path: "/compute/paygo", body: map[string]any{"on": true}},
 		"GET /auth/email-change":          {path: "/auth/email-change"},
 		"POST /auth/email-change":         {path: "/auth/email-change", body: map[string]any{"new_email": "attacker@example.com"}},
 		"POST /auth/email-change/confirm": {path: "/auth/email-change/confirm", body: map[string]any{"current_code": "000000", "new_code": "000000"}},
