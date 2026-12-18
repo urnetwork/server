@@ -1,4 +1,1266 @@
-# CPUOPT20: Main's CPU after the 12-14 to 12-16 updates, what the CPUOPT fixes delivered, and what could still be saved
+# CPUOPT20: Main's CPU after the CPUOPT updates of 12-14 to 12-17, what they delivered, and what could still be saved
+
+This paper has two rounds. Round 2 comes first. Round 1, published on 12-17, follows it unchanged.
+
+- **Round 1** measured the hour **N, 12-16 23:20Z to 12-17 00:20Z**, on the builds of 12-13 to 12-16. It sized round 1's
+  items, and the owner approved most of them on 12-15.
+- **Round 2** measures the hour **n2, 12-17 23:18Z to 12-18 00:18Z**, on the 12-17 nightly. With the 12-16 nightly
+  before it, that build carries every round-1 item approved as code. n2 is N's clock hour one day later, so N to n2
+  is the main comparison.
+
+# Round 2: after the 12-16 and 12-17 nightlies
+
+Nothing was changed on Main to make this report. The reads were:
+- Mimir: instant reads at each window's end, through one shared lock;
+- two 20 s `/proc` censuses of eleven hosts (no root), at 23:20Z and 23:51Z;
+- one 300 s read-only sample of PostgreSQL's statistics, 23:21–23:26Z;
+- **22 CPU profiles, none refused.** These are the first profiles since 12-03 for connect, the api, the taskworker and
+  gossip, and since 12-13 for the proxies. Each was 30 s, taken while the SN25 validator was idle and the host was
+  under 80% busy:
+  - connect: 7 CPU profiles and 1 allocation snapshot;
+  - proxy: 5 recordings;
+  - api: 3;
+  - taskworker: 2;
+  - gossip: 1;
+  - mcp: 1, with too few samples to use;
+  - whole host: 2 (edge-0 and a proxy host).
+
+**What runs in n2.** Every connect, api, taskworker, proxy, mcp and gossip process ran build 2026.12.17+1127213230
+(server e536a1a2e, connect ac5bd6a5), and each had run it for at least 63 minutes before n2 began. No process started
+inside n2. Two connect processes of the previous build were still waiting to be retired on one edge. They held no
+clients and no connections. The two nightlies added these:
+
+| Nightly | Live on Main | CPU items it carries |
+|---|---|---|
+| 12-16 (server 3b9b46cd7, connect e92fb15a) | 12-17 10:14Z (connect, proxy) to 14:55Z | round 1's approved code items:<br>• the stream-permission memory;<br>• connect's session hints, mint expiry, read deadline and census;<br>• removal notices build A (of 3);<br>• the score export by digest;<br>• the payout rule's draw cost and 15-minute group age;<br>• sharded hard exclusions (phase A);<br>• the window estimate's one ring read |
+| 12-17 (server e536a1a2e, connect ac5bd6a5) | 12-17 22:03–22:12Z | • api GOGC 400 under a 10 GiB limit;<br>• a late Redis reply keeps its connection;<br>• connect's library: the cold hold for hosted devices, an opening contract per pair, the pacing ring's small frame |
+
+**What else changed between N and n2.**
+- **A sixth services edge, edge-8,** went live on 12-17 at 15:06Z. Every connect, api and mcp block now has six
+  processes, so there are 30 of each; the taskworker has 12 and gossip 6. edge-8 runs no proxy and no Grafana stack.
+- **PgBouncer pools went from 22 to 12** on 12-17 at 12:24Z.
+- **Not live in n2:**
+  - the warp units' poll fix: it is installed on the hosts, and the units pick it up only when they restart, after
+    12-18 23:00Z;
+  - removal notices builds B and C: not merged;
+  - the cold hold in the proxies: the setting that turns it on missed the 12-17 nightly and ships with 12-18's.
+
+**Hosts.** Hosts appear as short labels (edge-0 to edge-8). The two proxy-only hosts are "proxy host 1" and "proxy
+host 2".
+
+## The short version
+
+- **Main ran on 310.2 busy cores in n2.** At the same clock hour a day earlier it was 339.0 (N), or 327.5 in N's first
+  half, before a monitoring audit. That is 17–29 cores (5–8.5%) less, though the new edge-8 adds 16.6 busy cores.
+  It is below 12-03's 322–330, the CPUOPT10 base, and far below the 413–440 of 12-13 and 12-14.
+- **Per unit of work, the main services are cheaper than in N:**
+  - connect: 4–7% (about 5–8 cores).
+  - api: 6%. GC alone saves 0.94 cores.
+  - proxy edges: 2% per device, and the 12-13 step is mostly gone (+8..+14% → +2..+5% at equal work). The proxy
+    hosts cost 6% more per device, because each process now carries fewer devices.
+  - taskworker: 5–10% per probe attempt.
+  - edge-2: 9% less CPU per commit (1.26 → 1.15 ms). At the same clock hour a day apart it is 6%, from the
+    smaller PgBouncer pools and the 12-16 items. The lock and buffer waits mostly went; the work per commit did not.
+  - Redis: 9% fewer requests (the stream-permission and session-hint reads) and 1.7 cores less. The cost per
+    request is flat.
+- **Load also fell.** connect carries 10% fewer exchange connections for 3% fewer clients, and contract closes fell 11%.
+  That fits the 12-17 connect library's cold hold and contract per pair: about 6 cores, inferred.
+- **Round 1's approved items delivered:**
+
+  | Item | Measured |
+  |---|---|
+  | Empty stream-permission reads | 11,804 a second → 0.26 |
+  | Session hints (quiet hours) | revision reads 5.6k → 1.5k a second |
+  | Mint expiry | 1,161 → 904 discarded `expire` events a process a second |
+  | Read deadline, timer census | set once per socket read; census off |
+  | Window estimate | 5.5% → 3.4% of edge proxy CPU |
+  | Score export | EVAL 61.0k → 27.7k a second |
+  | Hard-exclusion stage | proxy wall time −89%; api 29.4 → 7.8 ms a call |
+  | api GOGC 400 | GC 1.63 → 0.44 cores |
+
+  Two older items show in profiles for the first time: IpAssoc (6.5% → 0.6%) and the DoH chain cache (TLS dials 3.1%
+  → 0.03%).
+- **Not live, or not delivered:**
+  - Removal notices to the holding process need builds B and C. B can merge now: build A runs on every process.
+  - The warp units' poll goes live with the restarts after 12-18 23:00Z. It is now sized at 2.1–3.7 cores.
+  - The payout groups' 15-minute age is **partly** delivered: reads fell 16%.
+- **The largest new or open items:**
+  - Keep connect's packet allowance 30 s instead of 5 s: **4.5–7 cores** (owner: how long a pair may forward after its
+    last contract closes).
+  - Host settings:
+    - idle balancing: 3.5–5 (owner trial);
+    - NUMA balancing: 3–4 (owner trial);
+    - Mimir's processors: 2–3.
+  - Removal notices B and C: 1.6–3.3 all-in (Redis, softirq and every reader).
+  - connect's exchange deadlines with slack: 1–1.5.
+  - The api's weighted selection, reading each weight once: 0.8–1.3.
+  - gossip's runtime settings: 0.5–0.7.
+  - The data tier:
+    - the probe claim's hidden 15–17 ms a call: up to 1.0;
+    - the `expire` events connect throws away: 0.9–1.8;
+    - the proxies' network list: 0.5–0.9.
+- **To build now, with no owner decision:** about 7–12 cores, plus 2–4 in each client-surge hour. The warp restarts
+  (2.1–3.7) are already scheduled. Items for the owner to decide are worth about 15–22 cores. See "Recommendations".
+- **The busy hour does not change the ranking.**
+  - The 12-16 nightly's busy hour (12-17 17:30–19:30Z) ran within 1–3% of its afternoon hour per unit.
+  - The packet allowance is the same size then.
+  - The NUMA and idle-balancing items grow about 20% with busy.
+  - The 12-17 nightly has not yet had a busy hour.
+
+**A core** is one CPU core busy all the time. "Measured" means a counter or a profile share. "Inferred" means a model
+or an estimate from a share.
+
+## How it was measured
+
+| Window | Hours (Z) | Builds | Use |
+|---|---|---|---|
+| N (round 1) | 12-16 23:20 – 12-17 00:20 | 12-13 to 12-16 lines; 25 connect, 25 api | round 1's outputs, not re-read |
+| i16 | 12-16 19:50–20:50 | as N, no edge-8 | the same clock hour as i17 a day earlier |
+| b16, b17 | 12-16 and 12-17, 17:30–19:30 | b17: 12-16 nightly, edge-8 live | the busy hours |
+| i17 | 12-17 19:50–20:50 | 12-16 nightly, edge-8 live | splits the 12-16 nightly from the 12-17 one |
+| **n2** | **12-17 23:18 – 12-18 00:18** | **12-17 nightly, everywhere** | round 2's measured hour |
+
+- **The capture.** A waiter opened n2 by itself once every service had run the 12-17 build for an hour. It watched
+  process start times every minute; a start inside n2 would have voided it, and none came. Its gates refused nothing.
+  - Two fixes were needed first. Its readiness check expected five processes per block, but edge-8 made six. It also
+    counted the two drained connect processes still waiting to be retired. Both were changed before n2 opened.
+- **The reads.** The six service groups made about 190 Mimir queries in all, and no Loki query was needed. Every query
+  went through one lock, and none ran while n2 was open.
+- **The comparison.** Each group compares per unit of work, never raw cores across different hours:
+  - connect: exchange connections, residents, clients, frames;
+  - proxy: live devices, window clients, MB/s;
+  - api: requests and a work index priced by route;
+  - taskworker: probe attempts and commits;
+  - edge-2: commits;
+  - Redis: requests.
+
+## Before and after
+
+Busy cores by window (Mimir, `process_cpu_seconds_total` and `node_cpu_seconds_total`):
+- "All hosts" adds every host Mimir reads.
+- The edge-2, edge-5 + edge-6 and proxy-host columns are host busy.
+- N's second half carried a monitoring audit on the Grafana hosts.
+
+| Window | All hosts busy | connect | proxy | api | taskworker | gossip + mcp | edge-2 | edge-5 + edge-6 | proxy hosts | edge-8 host |
+|---|---|---|---|---|---|---|---|---|---|---|
+| N: 12-16 23:20 – 12-17 00:20 | 339.0 | 126.3 | 65.6 | 20.3 | 11.8 | 3.69 | 60.0 | 31.5 | 11.9 | – |
+| N, first half | 327.5 | 124.4 | 65.1 | 19.8 | 11.6 | 2.25 | 57.2 | 29.6 | 11.9 | – |
+| b16: 12-16 17:30–19:30 (busy) | 365.0 | 141.1 | 70.9 | 23.4 | 12.3 | 1.94 | 65.2 | 34.3 | 12.0 | – |
+| b17: 12-17 17:30–19:30 (busy) | 360.8 | 137.2 | 70.4 | 24.5 | 12.4 | 1.92 | 63.4 | 33.0 | 10.9 | 11.8 |
+| i16: 12-16 19:50–20:50 | 345.5 | 136.0 | 65.8 | 21.5 | 12.3 | 1.38 | 60.3 | 32.9 | 11.9 | – |
+| i17: 12-17 19:50–20:50 | 344.4 | 131.4 | 68.7 | 23.7 | 12.3 | 1.59 | 59.1 | 31.4 | 11.1 | 14.2 |
+| **n2: 12-17 23:18 – 12-18 00:18** | **310.2** | **113.6** | **62.8** | **18.8** | **11.4** | **2.65** | **55.8** | **29.2** | **10.5** | **16.6** |
+
+**Per unit of work, N → n2:**
+
+| Part | N | n2 | Unit | Change |
+|---|---|---|---|---|
+| connect | 126.3 cores | 113.6 | cost index against round 1's block models (S14 = 1.00) | 1.01–1.04 → 0.96–0.97 (−4 to −7%); without edge-8 0.98–0.99 |
+| connect load | 1,057k exchange connections, 259k clients | 948k, 252k | exchange connections per client | 4.08 → 3.76 |
+| proxy edges | 56.8 | 55.1 | cores per 1k live devices | 1.135 → 1.112 (−2.0%); equal-work step +8..+14% → +2..+5% |
+| proxy hosts | 8.7 | 7.7 | cores per 1k live devices | 0.542 → 0.574 (+6%: fewer devices per process) |
+| api | 20.25 | 18.77 | thousandths of a core per request a second; work index | 3.07 → 2.81; 1.01 → 0.94 |
+| api GC | 1.33 | 0.44 | cores | GOGC 400 |
+| taskworker | 11.84 (10 processes) | 11.45 (12) | cores per probe attempt a second (fit) | 0.126–0.129 → 0.119–0.123 |
+| gossip | 3.64 | 2.59 | goroutine wake-ups per peer a second | 1.38 → 0.99 (bursty; see its section) |
+| mcp | 0.050 (25) | 0.056 (30) | | nothing left to take |
+| edge-2 | 60.0 | 55.8 | ms of CPU per commit (user + system) | 1.26 → 1.15 (−9%) at 44.0k → 44.7k commits a second; at the same clock hour a day apart (i16 → i17) −6% |
+| Redis (48 nodes) | 26.9 cores, 200.3k requests a second | 25.2, 181.7k | µs of CPU a request | 134.5 → 138.7 (flat); pushes 76k → 84k a second |
+| the hosts' own work (seven Grafana hosts) | 13.45 (first half) | 13.03 | residual: host busy minus the Go services | flat; edge-8 adds 0.78 |
+
+**edge-8.** In n2 it carried:
+- 12% of connect's exchange connections on 12.5 cores, the cheapest host per unit (index 0.80–0.83);
+- 16% of api requests at 2.33 thousandths of a core per request a second (other edges 2.90).
+
+Its fixed per-process cost is about 0.46 cores for a connect process and 0.02–0.06 for an api process. So the sixth
+process per block costs about 2.7 cores in connect before any client, which its cheaper units more than pay back.
+
+## What round 1's items delivered
+
+| Round-1 item | Expected | Measured (N → i17 → n2) | Verdict |
+|---|---|---|---|
+| 1. Stop re-reading empty stream permissions | 1.4–2.3 | missing reads 11,804 → 0.25 → 0.26 a second; `AuthorizeStream` 1.75% of connect → 0.1%; connect's Redis pool hits 92.2k → 70.9k a second (with item 6) | **delivered** |
+| 2. Removal notices only to the holding process | 1.5–3.0 (all three builds) | build A live everywhere at no visible cost; every proxy still reads 393 notices a second, connect 393 a process | **not yet**: B and C not merged |
+| 3. The warp units' poll without `sudo` | 1.0–2.6 | installed, not restarted; edge-0 still spends 0.4–0.7 cores in `docker ps` and `sudo` | **not live**; re-sized 2.1–3.7 |
+| 4. api GOGC 400 | 0.9–1.1 | GC 1.63 → 0.44 cores (i17 → n2); 0.94 at n2's load, 1.0–1.1 busy; 30 of 30 processes; +2.1 GB a process, at most 5.3 GB | **delivered** |
+| 5. One timing read per window estimate | 0.8–0.95 | estimate 5.5% (12-03) → 3.4% of edge proxy CPU; −1% per device at the same clock hour | **delivered** |
+| 6. connect: session hints, mint expiry, read deadline, timer census | 1.5–1.9 | revision reads 5.6k → 1.5k a second (12–19k at surge peaks); `expire` events per process 1,161 → 904; deadline set once per socket read; census 3.8M changes a second → 0 | **delivered**; hints only partly in surges |
+| 7. The 12-13 step on the proxy edges | up to 5–8 | +8..+14% → +2..+5% at equal work: 1–3 cores left (n2's processes 2 h old, N's 40 h) | **mostly gone**; confirm at equal age |
+| 11. Score export by digest | 0.1–0.2 | EVAL 61.0k → 27.7k a second, EVALSHA 57.3k → 92.4k, no fallbacks; Redis script command time 5.74 → 5.64 s a second (below noise) | **delivered** |
+| 12. The payout rule's draw cost | 0.2–0.7 | the prune is gone from the profiles; the rule is 0.35 cores in the proxies | **delivered**, small |
+| Payout groups fresh for 15 min | – | proxy database reads −16%; api skips 44% → 51% | **partly** |
+| Hard exclusions sharded (phase A) | – | proxy stage 29.2 → 3.1 s of wall time a second; api 29.4 → 7.8 ms a call; its Redis node 1.10 → 0.58 cores | **delivered** |
+| A late Redis reply keeps its connection | reliability | connect pool timeouts 1.6 → 0.0 a second; 1.3 late replies taken a second | **delivered** |
+| CPUOPT10 #7 IpAssoc kept between passes (not measurable in round 1) | 1.2–2.2 | 6.5% → 0.6% of edge proxy CPU | **delivered**, more |
+| CPUOPT10 #18 DoH through the chain cache | 0.6–0.8 | proxy TLS dials 3.1% → 0.03% | **delivered** |
+| gossip processor cap (round 1 #9), taskworker GOGC 200 (#18) | 0.6–1.1, 0.3–0.45 | not built | open |
+
+## Where the CPU goes now
+
+| Part | Cores in n2 | Largest pieces (n2 profiles) |
+|---|---|---|
+| connect and its lb_alt front (30) | 113.6 | socket calls 26.5%, scheduler 20.3%, client goroutines 18.8%, exchange 17.7%, residents and forwards 15.8%, Redis client 8.6% (the packet allowance's lease read 2.3–2.7%), GC 3.2% |
+| proxy (70) | 62.8 | edges: scheduler 24.7%, system calls 21.1%, hosted windows 14.2%, send loops 11.4%, TLS 11.3%, **NUMA hinting faults 5.3%**, find-providers2 4.1% |
+| edge-2 (PostgreSQL and PgBouncer) | 55.8 | 21.9 s of statement time a second, about 19 backends on a CPU; contract close and create 4.4 s of it, network_client reads 1.55, the proxies' network list 1.0; PostgreSQL 38–46 and PgBouncer 7–8 cores in the censuses; a 9-minute index rebuild ran inside n2 |
+| Redis (48 nodes) | 25.2 | 181.7k requests a second; command time 8.5 cores (EVALSHA 4.07, EVAL 1.57), the rest I/O that follows requests and 84k pushes a second (39k of them removal notices nobody needs, 27k `expire` events connect drops) |
+| api (30) | 18.8 | `/connect/control` 26.7%, Redis client 17.4%, find-providers2 15.7% (its weighted selection 8.3%), scheduler and sysmon 22%, GC 2.3% |
+| the hosts' own work | 13.0 on the seven Grafana hosts, 0.8 on edge-8 | Mimir 5–8, the warp units' `docker ps` 2.1–3.7, newidle balancing 3.5–4.5% of edge busy |
+| taskworker (12) | 11.4 | probes 61–66% of a probing process (DoH handshakes 6–7%), score export 1.25–1.35 cores, debit flush 0.3 |
+| gossip (6), mcp (30) | 2.59, 0.06 | gossip: scheduler 26%, GC 19%, yamux receive 21% |
+| MinIO | 1.43 (N 0.86) | an operator's object-move batch, in hourly bursts of 2.3–2.7 cores |
+
+## All opportunities, ranked (round 2)
+
+This list joins the sections. An item that appears in two sections counts once, sized all-in. Effort: S, M or L (days,
+a week or two, a month or more).
+
+| # | Change | Cores saved at n2 (busy hour) | Sure? | Effort, risk | Status | Section |
+|---|---|---|---|---|---|---|
+| 1 | connect's packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured (2.7% of it, 31k reads a second); Redis inferred | S as a setting, M with the closing process dropping its own cache; medium | new; **owner**: how long a pair may forward after its last contract closes early | connect 1, data 5 |
+| 2 | Idle-balancing trial on one edge | 3.5–5 (4–6) | inferred from kernel shares (newidle 2.5–5.7% of edge service CPU) | S trial; wake-up latency | **owner**; open since CPUOPT10 | small 2 |
+| 3 | NUMA balancing off, one-edge trial | 3–4 (2.7–3.2 measured in the api and edge proxies; connect not profiled for it) | measured shares, net effect unknown | S trial; remote-node memory | **owner**; open since CPUOPT10 | small 3, proxy 1, api 3 |
+| 4 | Restart the warp units on the installed warpctl (no `sudo`, one engine listing a pass) | 2.1–3.7 | measured on edge-0, inferred elsewhere | S, low | **approved; restarts planned after 12-18 23:00Z** | small 1 |
+| 5 | Removal notices only to the holding process: build B now, C a nightly later | 1.6–3.3 all-in (Redis 1.3, softirq 0.8, the proxies' and connect's reads 1.0) | counted pushes and shares | M (built), medium | **approved**; B can merge now: build A runs on every process | data 1, proxy 2, connect 4 |
+| 6 | Mimir's processors: a core limit for the Grafana bundle, one edge first | 2–3 | inferred (Mimir follows CPU count, not pushes) | S trial; slower fan-out queries | open since round 1 | small 4 |
+| 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | new | connect 2 |
+| 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | new; **owner** (an operation gets half its budget at least, not all) | connect 3 |
+| 9 | api: the weighted selection reads each candidate's weight once | 0.8–1.3 (1.0–1.6) | measured share (3 recordings) | S, low: identical picks | new | api 1 |
+| 10 | GOMAXPROCS 2 on one edge proxy block | 1–2.5 | inferred (scheduler 24.7% of edge proxy CPU) | S trial | **owner** | proxy 6 |
+| 11 | The `expire` events connect throws away (27.1k a second): label them, then keep TTL refreshes off subscribed keys | 0.9–1.8 | counted pushes | S–M, low–medium | open since round 1 | data 3 |
+| 12 | gossip: GOMAXPROCS 8 and GOGC 400 in code, as the api | 0.5–0.7 (1–1.5 in a burst hour) | measured shares | S, low | open since round 1 (the cap) | twmg 1 |
+| 13 | The probe claim's 15–17 ms a call outside execution (planning, most likely) | up to 1.0 (edge-2) | measured gap, cause inferred | S to name, M to fix | new | data 2 |
+| 14 | Fewer api processes, 30 → 15–20 | 0.5–1.2 | inferred from sysmon | S | **owner** | api 2 |
+| 15 | gossip: name what wakes it per peer | about 1 on the daily mean, 2–4 in a burst | cost measured, cause not | M | open since round 1 | twmg 3 |
+| 16 | The proxy hosts' NIC link power state | about 1.0 | measured on one host | S | **owner**; only while they serve | small 6 |
+| 17 | The proxies' network list answers an unchanged list without a read | 0.5–0.9 (edge-2) | statement measured, saving inferred | M, low | new (calls +60% since N) | data 4 |
+| 18 | Score-page cache 64 → 256 MiB (edge proxies and the api) | 0.3–0.65 | cache full, measured; saving inferred | S, low; more memory | open since CPUOPT8 | proxy 3, api 4 |
+| 19 | One window estimate per send-loop turn | 0.5–1.0 | inferred | M, medium | open (CPUOPT10 #11, second half) | proxy 5 |
+| 20 | The contract-lease read without its prune (CPUOPT7 R1) | 0.7–1.1 (Redis), less after item 1 | inferred | M, medium; benchmark first | open | data 5 |
+| 21 | Probe tunnels' DoH: offer no P-384; share session tickets within a pass | 0.35–0.55 | measured share | S–M, low | new | twmg 2 |
+| 22 | taskworker GOGC 200 in code | 0.3–0.4 | inferred | S, low | open since round 1 | twmg 4 |
+| 23 | find-providers2 holds a thin answer before asking again | 0.3–1 | inferred | M, medium | open since round 1 | proxy 7 |
+| 24 | The blackhole detector's per-channel poll | 0.3–0.7 | inferred | M, medium | new | proxy 8 |
+| 25 | Alert rules on two Grafanas, not seven | 0.3–0.7 | inferred | S, low | open since round 1 | small 5 |
+| 26 | A fresh connect PGO profile from n2's profiles | 0–1.3 | inferred | S, low | open since CPUOPT10 #8 | connect 5 |
+| 27 | Score export: plain SET where no newer value can be overwritten | up to 1 (Redis) | inferred | M, medium | open since round 1 | twmg 5 |
+| 28 | Smaller: net-escrow partial passes (0.2–0.35); scripts still sent as text (0.1–0.3); api GOMAXPROCS 4 trial (0–0.5); client-key cache 128 MiB (0.1–0.15); the evidence retention's timeouts and pending_task's dead rows (checks); the rest of the PostgreSQL list (0.3–0.8) | 0.7–2.1 | mixed | S–M | open | data 6–10, api 5–6 |
+
+**Shipping, nothing to decide:** the cold hold in the proxies, with the 12-18 nightly: 0.3–0.8 cores (inferred).
+
+**Not approved (owner, 12-15), re-sized only:**
+- Handling a forwarded frame at once when nothing waits: 1.6–2.5.
+- Fewer, larger connect processes: 5–6 for 12 fewer (0.45 cores of fixed work a process).
+- Fewer, larger proxy processes on the edges: not re-measured.
+
+**Rejected by design (owner, 12-15):** one shared exchange link per pair of connect processes. It is not proposed again.
+
+**Not proposed:**
+- The probes' two contracts per attempt (about 0.7 cores plus PostgreSQL). They are how a provider admits probe
+  traffic and is paid for it: a design question for the owner.
+- A GOMAXPROCS cap for connect (the owner dropped it on 11-22).
+
+**Dropped:** fewer pushed Mimir series. edge-4's pushed samples doubled with no CPU change, so it is worth under 0.1 core.
+
+**Do not count twice:**
+- Item 5 includes the Redis and softirq parts and the reads in the proxies and connect.
+- Items 1 and 20 are the same Redis reads: item 1 removes 60–80% of them, which shrinks item 20.
+- Items 2, 3 and 10 overlap in the edge proxies' scheduler and fault time: trial them one at a time.
+- Items 12 and 15 overlap in gossip's GC.
+- Item 7 counts only in surge hours. A surge comes every 70–80 minutes and lasts 20–30.
+
+## Recommendations
+
+**Build now: small, low risk, no owner decision.** About 7–12 cores, plus 2–4 in each surge hour. Each change gets a
+test that fails before it, as connect/CODESTYLE.md asks.
+1. **Merge removal notices build B now, and build C one nightly later** (item 5, 1.6–3.3). Build A has run on every
+   connect and proxy process since the 12-16 nightly, which was B's gate.
+2. **api: read each weight once in the weighted selection** (item 9, 0.8–1.3). The picks stay identical. The test is
+   `TestWeightedSelectFuncReadsEachWeightOnce`.
+3. **connect: a larger key-event merge buffer, and a new listener reuses its group's last revision** (item 7, 2–4 in
+   each surge hour).
+4. **Label connect's dropped `expire` events by keyspace pattern, then move the TTL refreshes off subscribed keys**
+   (item 11, 0.9–1.8).
+5. **Set the runtime in code:** gossip GOMAXPROCS 8 and GOGC 400 (item 12, 0.5–0.7), and taskworker GOGC 200 (item 22,
+   0.3–0.4), as the api does since f58370d52.
+6. **Mimir: a core limit for the Grafana bundle on one edge**, then the rest (item 6, 2–3). Alert rules on two
+   Grafanas (item 25, 0.3–0.7).
+7. **Score-page cache to 256 MiB** on the edge proxies and the api, one block first (item 18, 0.3–0.65).
+8. **Probe tunnels' DoH:** no P-384, and shared tickets within a pass (item 21, 0.35–0.55).
+9. **Name the probe claim's hidden time** with one `EXPLAIN (SUMMARY)`, then fix it (item 13, up to 1.0).
+10. **Rebuild connect's PGO profile from n2's seven profiles** and A/B it on one block (item 26, 0–1.3).
+
+**Already scheduled.** Re-measure each at the same clock hour after it lands.
+- The warp unit restarts after 12-18 23:00Z (item 4, 2.1–3.7).
+- The cold hold in the proxies, with the 12-18 nightly (0.3–0.8).
+
+**Needs the owner.** About 15–22 cores.
+- **The packet allowance** (item 1, 4.5–7, the largest item):
+  - The question: how long may a pair keep forwarding, unpaid, after its last contract closes early? Today it is up
+    to 5 s.
+  - The proposal: 30 s, with the process that closes a contract dropping its own cached allowance at once.
+- **Host trials, one edge at a time:**
+  - NUMA balancing off (item 3, 3–4);
+  - idle balancing (item 2, 3.5–5);
+  - GOMAXPROCS 2 on one edge proxy block (item 10, 1–2.5);
+  - the proxy hosts' NIC power state while they still serve (item 16, about 1).
+- **connect's exchange deadlines with slack** (item 8, 1.0–1.5). An operation would be promised at least half its
+  timeout instead of all of it.
+- **Fewer api processes,** 30 → 15–20 (item 14, 0.5–1.2). The owner's "not now" on fewer connect processes does not
+  cover the api.
+- **Still not approved since 12-15,** re-sized only: the forwarded-frame fast path (1.6–2.5) and fewer, larger
+  connect processes (5–6).
+
+**Next measurements.**
+- 12-18 19:50–20:50Z: the proxies' step at equal process age.
+- The 12-18 busy hour: the first busy hour on the 12-17 build.
+- The hour after the 12-18 nightly: the cold hold.
+- A connect profile inside a client surge.
+
+## What round 2 did not check
+
+- **The busy hour on the 12-17 build.** The next one is 12-18 17:30–19:30Z. Busy-hour sizes come from b17 (12-16
+  nightly) and scale with busy.
+- **The proxies' 12-13 step at equal process age.** n2's proxies were 2 hours old, N's 40. The same clock hour on 12-18
+  (19:50–20:50Z, processes about 22 h old) settles it.
+- **The cold hold in the proxies.** It ships with the 12-18 nightly. Measure per device at the same clock hour after it.
+- **A profile inside a client surge.** One surge comes every 70–80 minutes, never on edge-8. The surge's own work and the
+  key-event cascade (connect item 2) are not separated.
+- **Coverage.**
+  - The profiles cover 7 of 30 connect processes, 3 of 30 api, 5 of 70 proxy, 2 of 12 taskworker and 1 of 6 gossip,
+    30 s each.
+  - mcp's recording caught 13 samples.
+  - The whole-host recordings keep only their top 4,000 stacks.
+  - Mimir's and Loki's frames are unresolved.
+- **Review.** The sections were written by separate measurements and have not been checked by a second person.
+
+## connect and its lb_alt front (round 2)
+
+### 1. The short version
+
+- **connect used 113.6 cores in n2, against 126.3 in N** (the same clock hour a day earlier), for 252k H1 clients, 449k residents, 948k exchange connections and 1.33M frames a second (N: 259k, 450k, 1,057k, 1.35M). **Per unit it is 4–7% cheaper** (cost index, S14 = 1.00, split-frame models: 1.01–1.04 → 0.96–0.97; 0.98–0.99 without edge-8), about 5–8 cores; the rest is load: 10% fewer exchange connections for 3% fewer clients, which fits the 12-17 cold hold (inferred).
+- **Round 1's connect items delivered.** Stream permissions: reads that find nothing 11,804 a second → 0.26, `AuthorizeStream` 1.75% of connect → 0.1%, Redis pool hits −23% (92.2k → 70.9k a second). Session hints: revision reads 5.6k → 1.5k a second. Mint expiry: 904 discarded `expire` events a process a second, S14's 905 (981–1,053 in afternoon hours). The read deadline is set once per socket read (0.50% of connect); the census is off; removal-notice build A costs nothing visible.
+- **The largest new item is the packet allowance.** `ReadContractHoleLease` is 2.7% of connect: one Redis script per forwarding pair every 2.5 s, 31k a second. A 30 s freshness would save about **4.5–7 cores** with Redis. It needs the owner's choice of how long a pair may keep forwarding after its last contract closes.
+- **A client surge comes every 70–80 minutes** (+50k H1 clients, +250k exchange connections for 20–30 min, never on edge-8): connect runs 15–20 cores higher at its 5-minute peak, key-event epochs end up to once a second fleet-wide, each process restarts a full resync of every listener, and revision reads climb back to 12–19k a second. One ended just as n2 began (23:03–23:23Z, peak 0.44 resubscriptions a second); n2 itself was quiet.
+- **edge-8 is the cheapest host per unit.** It carried 12% of the exchange connections on 12.5 cores, at an index of 0.80–0.83. A connect process costs about 0.45 cores before any client, so the 30 processes carry about 13.5 cores of fixed cost.
+
+### 2. How it was measured
+
+- **Windows:** N (round 1: 12-16 23:20Z–12-17 00:20Z, old builds, 25 processes); i17 (12-17 19:50–20:50Z) and b17 (17:30–18:30Z, the busy hour), the 12-16 nightly on all 30 processes; **n2: 12-17 23:18Z–12-18 00:18Z**, build 2026.12.17+1127213230 on every process for at least 67 min before it, marked clean by the waiter. No process started inside any of them.
+- **Reads:** 22 Mimir queries (tag r2-connect), instant at each window's end over 60 minutes; five of them range reads at 5-minute steps for the surges' shape (12-16 15:00–21:00Z; 12-17 15:00–21:00Z twice and 17:30–19:40Z; 12-17 22:48Z–12-18 00:18Z).
+- **Code:** server e536a1a2e, where the code sits under `v2026/` (file:line refers to that tree); connect ac5bd6a5; warp 9c94b3ef.
+- **lb_alt** is connect's own TLS/h3 front. Warp's `services/lbalt.go` describes "the lb_alt service, which only connect may be", which binds an lb interface in place of nginx. It is not the "alt" api host retired on 11-20.
+- **Profiles:** the waiter's 30 s CPU profiles, validator idle, host busy 0.45–0.60, none refused: edge-0 g2 23:18Z (7.0 cores; the only one holding a GC cycle), edge-7 g3 23:19Z (4.3), edge-1 g3 23:20Z (4.0), edge-1 g1 23:21Z (4.7), edge-3 g2 23:21Z (4.7), edge-0 beta 23:23Z (0.48), edge-4 g3 23:24Z (4.3); one allocation snapshot of edge-0 g2 (23:24Z). Shares are weighted by CPU over the six loaded blocks; the beta block is reported apart. They fall in the tail of the 23:03–23:23Z surge.
+- **Units:** as in round 1: H1 clients, residents, exchange connections (both ends), and frames over sockets plus frames handed over in process. The index is the actual cores divided by the cores that round 1's S14 block models predict.
+
+### 3. Before and after per unit of work
+
+| | N | b17 (busy) | i17 | **n2** |
+|---|---|---|---|---|
+| build; processes | 12-14/12-15; 25 | 12-16 nightly; 30 | 12-16 nightly; 30 | **12-17 nightly; 30** |
+| connect cores | 126.3 | 137.8 | 131.4 | **113.6** |
+| H1 clients; residents | 259k; 450k | 270k; 486k | 269k; 478k | **252k; 449k** |
+| exchange connections; per H1 client | 1,057k; 4.08 | 1,055k; 3.90 | 1,050k; 3.90 | **948k; 3.76** |
+| frames (k/s); in-process share | 1,354; 0.47 | 1,587; 0.52 | 1,563; 0.52 | **1,326; 0.53** |
+| contract closes /s | 1,368 | 1,525 | 1,503 | **1,219** |
+| cores per 1k exchange connections | 0.120 | 0.131 | 0.125 | **0.120** |
+| cores per 1k residents | 0.281 | 0.284 | 0.275 | **0.253** |
+| thousandths of a core per H1 client | 0.488 | 0.510 | 0.488 | **0.451** |
+| cores per million frames/s | 93.3 | 86.8 | 84.1 | **85.7** |
+| **cost index, split-frame models: all; without edge-8** | 1.01–1.04 | 1.01; 1.00 | 0.98; 0.99 | **0.96–0.97; 0.98–0.99** |
+| GC share; heap in use, RSS per process (GOGC 500) | 3.5%; 19.7, 27.9 GB | 3.3%; 16.6, 23.6 GB | 3.2%; 16.6, 23.5 GB | **3.2%; 14.3, 20.3 GB** |
+| goroutines per resident | 38.7 | 37.3 | 37.6 | **35.8** |
+| sched p99, worst block | 50 ms (edge-1 g3) | 41 ms (edge-1 g3) | 36 ms (edge-1 g3) | **29 ms (edge-1 g1)** |
+| Redis pool hits /s; per resident | 92.2k; 0.205 | 106.0k; 0.218 | 80.7k; 0.169 | **70.9k; 0.158** |
+| PostgreSQL checkouts per close | 9.0 | 9.2 | 9.3 | **11.1** |
+| allocation GB/s; mallocs M/s | 1.41; 13.7 | 1.56; 15.4 | 1.49; 14.6 | **1.35; 13.1** |
+
+- **N → n2, the same clock hour.** Per unit: −6.7% and −5.2% on the two split models; −4.3% and −3.3% without edge-8. The 12-16 nightly alone (N → i17) was −3 to −6%; the 12-17 nightly (i17 → n2) added −1 to −2%, a floor, since i17 is an afternoon hour and round 1 found those a few percent cheaper than night hours. Fewer exchange connections per client (4.08 → 3.76) and contract closes (−11%) are load the 12-17 connect library removed: at S14's 0.054 cores per 1k exchange connections about 6 cores (inferred; the cold hold d747fe34 and the opening contract per pair 73af21e6 cannot be separated).
+- **edge-8** cost 0.80–0.83 of the model in n2 (no proxy, no Grafana stack, scheduler p99 0.1 ms). n2's own block fit puts the fixed cost at 0.46 cores a process (0.41 at S14; the beta blocks 0.33–0.55), so its six processes add about 2.7 cores of fixed work, more than paid back by its cheaper units.
+- **edge-1** is still 12–14% over the fit. Its g1 and g4 blocks have a scheduler p99 of 27–29 ms (the hosts group's question).
+- **The busy hour on the 12-16 nightly** (b17) ran at an index of 1.01–1.03 against i17's 0.98 at nearly the same load. The two surges in it explain that difference (section 6, item 2).
+
+### 4. What round 1's items delivered (connect)
+
+| Item | Round-1 expected | Measured: N → i17 → n2 | Verdict |
+|---|---|---|---|
+| Stop re-reading empty stream permissions (c8006b85d) | 1.4–2.3 | missing reads 11,804 → 0.25 → 0.26/s; all reads 12.4k → 0.68k → 0.55k/s; `AuthorizeStream` 1.75% of connect (12-03) → 0.1% | **delivered**, more than the 90% expected |
+| Session hints every 5 min (a57e8a9e8) | 0.5–0.8 | revision reads 5.6k → 1.8k → 1.5k/s (51 a process); b17 8.2k/s; 12–19k in a surge's 5-min peaks; Redis time 9.4 → 1.2 s/s | **delivered** in quiet hours; **partly** in surges (item 2) |
+| Removal notices, build A (35662bcc5) | nothing until build C | received per process 379 → 409 → 393/s, 99.5% ignored; `check_read` only around resubscriptions (2.7/s in n2, 0 in i17); reader 0.24% of connect | **live, no cost**; builds B and C not merged |
+| Mint expiry hourly (b3bf81327) | about 0.35 | discarded `expire` events per process 1,161 → 1,053 → 904; S14 (sessions off) 905; b17 981 | **delivered** at night; afternoon hours carry 80–150 more a process |
+| Read deadline at a socket read (3da8d9f22) | 0.3–0.45 | counter gone with the census. In n2 the read deadline is set only from `exchangeIOCountingReader.Read` (0.50%); no set per buffered frame | **delivered** (by profile; the old cost was not profiled) |
+| Timer census off (7a88fabec) | about 0.3 | 3.8M changes/s → 0; census frames 0.07% of connect | **delivered** |
+| REDISPOOL2's note (pool hits −12% after 12-16) | — | 92.2k → 80.7k → 70.9k/s; the stream and revision reads explain the first step | explained |
+| 12-17: Redis late reply keeps its connection (27433ebc0) | reliability | 1.33 late replies taken a second; pool timeouts 1.6 → 0.0/s; wrapper 0.06% flat | **delivered**, negligible cost |
+| 12-17 connect library: cold hold, opening contract per pair, pacing ring (697cc28e) | load and memory | exchange connections per client −8%; closes −11%; heap per process −14%; goroutines per resident 37.6 → 35.8 | **seen as load** (about 6 cores), not separable |
+
+### 5. Where the CPU goes now
+
+Shares of connect CPU in n2 (six loaded blocks, weighted by CPU) beside CPUOPT10's ten profiles of 12-03. A row counts a sample when its stack holds a matching function anywhere, so rows overlap.
+
+| Part | 12-03 | n2 | n2 range | Largest pieces |
+|---|---|---|---|---|
+| scheduler (`findRunnable`) | 21.0 (18.8) | 20.3 (18.7) | 18.2–21.7 | `stealWork` 6.3; `futex` 3.9; beta block 30.4 |
+| socket calls | 25.3 | 26.5 | 22.7–29.0 | |
+| `select` | 8.4 | 8.0 | 7.6–8.6 | |
+| client goroutines (H1) | 17.5 | 18.8 | 17.6–20.3 | worker pool 18.7; `writeConnectH1UserReadyBatch` 6.6 |
+| exchange goroutines | 16.7 | 17.7 | 14.3–20.3 | `Framer.WriteBatchWithStorage` 11.4 (both sides) |
+| residents and forwards | 18.2 | 15.8 | 14.2–17.4 | `runClientForwardIngress` 4.1; the resident's connect client 3.5 |
+| front HTTP | 5.1 | 3.9 | | `net/http` serve 3.5 (10.2 counting the front's socket writes under client TLS) |
+| TLS handshakes; writes; reads | 3.1 | 2.2; 6.5; 5.1 | | |
+| Redis client | 9.4 | 8.6 | 6.7–10.6 | **contract-hole lease 2.3**; pool 6.4 (health checks 0.5); beta block 23 |
+| PostgreSQL: pgx; with our code | 2.6; 3.8 | 2.4; 3.2 | | `CloseContract` 2.0 |
+| QUIC | 3.2 | 1.8 | 1.2–2.0 | |
+| GC; allocation | 3.3; 4.5 | 3.2; 3.9 | GC 0–13.4 | GOGC 500: one cycle every 122 s a process |
+| gob | 1.12 | 0.0 | | typed records |
+| `timers.check`; `timers.adjust` | 3.1; | 2.8; 1.3 | | |
+| deadline sets (`exchangeDeadline.refresh`) | | 1.1 | | write 0.64, read 0.50 |
+
+- **Top frames of our own code**, cumulative: `ReadContractHoleLease` 2.7, `CloseContract` 2.0, session lease checks 0.9, `GetResidentForClient` 0.8, the key-event subscriber 0.5, stream hop listeners 0.4, the removal-notice reader 0.24, `AuthorizeStream` 0.1.
+- **Allocation** (edge-0 g2; bytes allocated and live heap): per-connection buffers, which follow connection churn: `addTransportWithEdge` 8.8% and 19%, `addForwardWithReceive` 7.0% and 16%, `bufio.NewReaderSize` 6.5% and 13%. `contractHoleKeys` (item 1's key text) is 1.3% of bytes.
+- **The beta block** (0.48 cores, about 600 clients) shows the fixed cost of a process: Redis client 23%, pubsub receive 13%, key-event subscriber 3.1%, removal notices 2.6%, scheduler 30%.
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 (busy hour) | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | Packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured; Redis inferred | S (a setting), medium; M with invalidation | new; **owner** (forwarding window after close) |
+| 2 | Surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 (2–4 in a surge hour) | inferred | S, low; M to find the dispatcher's stall | new |
+| 3 | Exchange deadlines with slack | 1.0–1.5 | profile share; saving inferred | S, low–medium | new; needs the connect owner's view |
+| 4 | Removal notices, builds B and C (connect's part) | about 0.55 | inferred | M, low–medium | approved; not merged |
+| 5 | A fresh PGO profile from n2's seven profiles | 0–1.3 | inferred | S, low | open since CPUOPT10 #8 |
+| — | Forwarded frame handled at once (`runClientForwardIngress` 4.1%) | 1.6–2.5 | inferred | M, medium | not approved (owner 12-15) |
+| — | Fewer, larger processes (fixed 0.45 a process, 30 now) | 5–6 for 12 fewer | fit | M, high | not approved (owner 12-15) |
+
+Not re-proposed: a GOMAXPROCS cap for connect (the scheduler is 20%; dropped by the owner on 11-22, CPUOPT7 R17), and one shared exchange link per pair, which stays **rejected by design** (owner 12-15).
+
+#### 1. Packet allowance: re-read the contract-hole lease less often (new)
+- **What.** Every forward asks `HasActiveContract` (connect/resident_contract_manager.go:74). A positive answer is cached for `ContractManagerCheckTimeout`, 5 s (connect/resident.go:843), and refreshed in the background at half of that, so each forwarding pair in each resident runs `model.ReadContractHoleLease` (model/subscription_contract_hole.go:109) every 2.5 s: one EVALSHA of a script with GET, two PTTL, ZCARD, TIME, ZREMRANGEBYSCORE and ZREVRANGE. The lease already carries its own deadline (`validUntil`: the Redis TTL, capped by the last member contract's deadline); the 5 s only bounds how long a pair keeps forwarding after its last contract closed early.
+- **Evidence.** n2: 31.0k reads a second (29.2k positive, 1.8k missing), plus 6.0k checks refused without a read; i17 35.9k reads. The profiles put the read at 2.7% of connect (3.1 cores, about 100 µs a read); it is 44% of connect's Redis pool hits.
+- **Saving.** A 30 s freshness (refresh at 15 s) removes 60–80% of the reads: connect 1.8–2.4, Redis 2.5–3.4 at round 1's 134.5 µs a request (inferred; the script is heavier than the average request), softirq 0.4–1.0: **about 4.5–7 cores**, about the same in the busy hour (allowance checks 44.8k in b17, 44.4k in i17).
+- **Risk.** Medium: a pair could keep forwarding, unpaid, up to 30 s instead of 5 s after its last contract closed early. The connect process that closes a contract already removes its hole member (2.3k removals a second come from connect); dropping the cached allowance there narrows the window for residents on that process, but a pair's other processes still need the timeout. The owner decides the window. Effort S for the setting, M with the invalidation.
+- **First failing test.** A resident forwarding on one pair for 60 s against a counting fake reader makes 24 reads today, and at most 4 after. A pair whose member is removed stops within the chosen window.
+
+#### 2. The surges' key-event epoch ends (new)
+- **What.** All keyspace events of a process go through one merge channel of 1,024 messages (redis.go:752, :809). When the dispatcher falls behind, the drain drops an event and ends the epoch (:902). The resubscription runs `resyncAll` (connect/key_event_subscriber.go:243): it re-reads every peer, hop and close listener and rechecks every session lease (a PostgreSQL read each), spread over 30 s (connect/resident.go:814), and kicks every session group's revision read (connect/session_notifications.go:145); a new resubscription cancels the running resync and starts it again. Separately, every new listener kicks its group's revision read (:79), even when no event arrived since the last read.
+- **Evidence.** 12-17 15:00–21:00Z had five surges, each +50k H1 clients and +250k exchange connections for 20–30 min, on every edge but edge-8. In each, merge drops and resubscriptions reached 0.7–1.1 a second fleet-wide: one per process every 30–40 s, shorter than the resync's spread, so the resync never finishes. Revision reads rose to 12–19k a second, Redis pool hits to 1.5–2 times the floor, and connect by 15–20 cores at the 5-minute peak. On 12-16, on round 1's builds, the same surges peaked at 0.2–0.3 resubscriptions a second; the one just before n2 (23:13Z) at 0.44; n2 averaged 0.005.
+- **Saving.** The surge's own work and the cascade are not separated: no profile was taken inside a surge. The busy hour's per-unit excess (b17 1.01–1.03 against i17 0.98) bounds the cascade at about 2–4 cores in a surge hour. In n2 it was about 0.
+- **Risk.** Low for a larger buffer (memory only; a drop still ends the epoch) and for reusing an unchanged revision. Effort S. Finding why the dispatcher stalls in a surge is M.
+- **First failing test.** A 10k-a-second event burst into a merge whose consumer pauses for 200 ms ends the epoch at 1,024 and does not with the larger buffer.
+
+#### 3. Exchange deadlines with slack (new)
+- **What.** `exchangeDeadline.refresh` (connect/resident.go:2923) reuses only an identical absolute deadline. So every `WriteMessage` (:3179, :3233) and every socket read (:3022) installs a new one: a `pollSetDeadline` and a runtime timer change each time.
+- **Evidence.** 1.14% of connect (write side 0.64, read side 0.50), plus part of `timers.adjust` (1.3%).
+- **Saving.** Refresh only when less than half the budget is left (WriteTimeout 30 s, ExchangeReadTimeout 15 s). Nearly every set goes: about 1.0–1.5 cores, inferred.
+- **Risk.** Low–medium: an operation is promised at least half its budget instead of all of it, which the code's comment rules out today. Effort S.
+- **First failing test.** 1,000 writes within 1 s on one socket set the deadline 1,000 times today, and once after.
+
+#### 4, 5: approved and open items
+- **Removal notices, builds B and C.** connect still reads 11.8k notices a second and ignores 99.5% of them. Round 1's 0.45 cores, scaled, is about 0.55 with Redis; it arrives with build C.
+- **A fresh PGO profile.** `cli/connect/default.pgo` is still 12-04's. n2's seven profiles of the running build are the input: rebuild it with `cli/pgoprofile` and A/B one block.
+
+### 7. Not checked
+
+- **A profile inside a surge.** Who the surge's clients are: they never reach edge-8, the one services edge with no proxy, which points at the proxies' hosted clients (inferred; for the proxy group). Their period is 70–80 minutes.
+- **The busy hour on the 12-17 nightly.** Only b17 was read, on the 12-16 nightly.
+- **The Redis side of item 1,** the script's own cost per call. That needs the data group's command statistics.
+- **edge-1's scheduler latency.**
+- **PostgreSQL checkouts per close**, up from 9.0 to 11.1 (the db group).
+
+## proxy (round 2)
+
+### 1. The short version
+
+- **The 70 proxies used 62.8 cores in n2** (edges 55.1, proxy hosts 7.7), against 65.6 in n (same clock hour) and 68.7
+  in i17. Per 1k live devices: edges 1.135 (n) -> 1.121 (i17) -> 1.112 (n2), -2.0%; proxy hosts 0.542 -> 0.574, +5.9%
+  (fewer devices per process).
+- **The 12-13 step on the edges is mostly gone**: at equal work +8..+14% (n), +6..+12% (i17), +2..+5% (n2), now 1-3
+  cores against round 1's 5-8. Caution: n2's processes were 2 h old (n 40 h).
+- **The 12-16 nightly's proxy items saved 0.6-1.6 cores** (i16 -> i17, same clock hour; expected 1.0-1.65): the window
+  estimate is 3.4% of edge own CPU (5.5% in CPUOPT10), and the hard-exclusion stage fell from 29.2 to 3.1 s/s of wall
+  time. Two older items show delivered in the profiles: IpAssoc 6.5% -> 0.6%, TLS dials 3.1% -> 0.03%.
+- **New: NUMA balancing costs the edge proxies 2.6 cores (3.0 busy hour)**: hinting page faults are 5.1-5.6% of edge own
+  CPU, 0% on both single-node proxy hosts. Largest item here; an owner setting.
+- **The cold hold (connect 44d306da) is not live in the proxies**: the proxy setting that turns it on (`UserTrafficCarried`,
+  server 1d94183b8, merged 8918d0a6b 18:47Z 12-17) missed the 12-17 nightly (server e536a1a2e). It ships 12-18.
+- **Every proxy still reads every removal notice** (393/s each, 1.1 cores over the 70). Build B (approved, not merged)
+  sends the proxies' own retirements, 201 of the 393, to connect only.
+
+### 2. How it was measured
+
+- **Windows (Z):** i16 12-16 19:50-20:50 (SVC1215); b17 12-17 18:30-19:30, busy hour, and i17 19:50-20:50 (12-16
+  nightly 2026.12.16+1126789500: server 3b9b46cd7, connect e92fb15a); **n2 12-17 23:18-12-18 00:18** (12-17 nightly
+  2026.12.17+1127213230: server e536a1a2e, connect ac5bd6a5, proxy c5853b9f). n and q12n from round 1's outputs. Go
+  1.27.5, GOMAXPROCS 4, GOGC 100 everywhere. Process age at the end: 2.1 h (n2), 10.4 h (i17), 40 h (n). No proxy on edge-8.
+- **Mimir**: 31 instant reads at each window's end over 60 min, none while n2 ran; no Loki.
+- **Profiles** (waiter lane B, 30 s perf at 99 Hz, validator idle, none refused): proxy host 1 g4 23:19Z (0.46 cores,
+  host 25% busy), edge-7 g4 23:21Z (1.17, 56%), proxy host 2 g5 23:25Z (0.45, 23%), edge-3 g5 23:26Z (0.91, 56%), edge-1
+  g3 23:31Z (1.24, 49%); a 20 s whole-host recording of proxy host 2. Shares are of own CPU (samples outside interrupt
+  work, 88-94%). GC is bursty in 30 s, so it comes from the runtime counter. Censuses: proxy host 1 4.09/4.35 cores,
+  proxy host 2 4.26/4.19 (23:20Z/23:51Z).
+- **Units**: per 1k live devices first (the cold hold will change window clients (wc) per device); per 1k wc; per MB/s
+  of user data; FindProviders2 (FP2) calls and candidates per call. Edges (5 x 10 blocks) apart from proxy hosts (2 x 10).
+
+### 3. Before and after per unit of work
+
+Edges / proxy hosts in each cell.
+
+| Window | Cores (edges / hosts) | Devices | MB/s | Per 1k dev | Equal-work fit | Per 1k wc | Per MB/s | GC share | MB/s alloc per process | FP2 calls/s per process | Candidates per call | MB alloc per FP2 call | wc per device |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| q12n 12-12 (no step) | 64.0 (52.2 / 11.8) | 70.1k | 33.6 | 1.070 / 0.554 | -2..-3 / -1..+1% | 0.489 / 0.206 | 1.92 / 1.83 | 4.7 / 5.3% | 18.9 / 30.5 | 2.81 / 4.20 | 287 / 275 | 6.73 / 7.25 | 2.19 / 2.69 |
+| n | 65.6 (56.8 / 8.7) | 66.2k | 26.1 | 1.135 / 0.542 | +8..+14 / -6..-14% | 0.589 / 0.193 | 2.65 / 1.88 | 5.6 / 7.9% | 27.9 / 37.2 | 4.61 / 5.45 | 596 / 838 | 6.06 / 6.81 | 1.92 / 2.81 |
+| i16 | 65.8 (56.9 / 8.9) | 67.0k | 29.2 | 1.132 / 0.535 | +8..+12 / -8..-13% | 0.581 / 0.194 | 2.38 / 1.69 | 5.7 / 7.8% | 27.9 / 37.3 | 4.51 / 5.56 | 699 / 844 | 6.18 / 6.72 | 1.95 / 2.76 |
+| b17 (busy) | 70.2 (62.2 / 8.0) | 68.7k | 44.4 | 1.147 / 0.557 | +6..+15 / -10..-15% | 0.579 / 0.200 | 1.62 / 1.35 | 6.2 / 7.6% | 31.7 / 33.5 | 5.09 / 5.09 | 746 / 835 | 6.23 / 6.58 | 1.98 / 2.78 |
+| i17 | 68.7 (60.5 / 8.2) | 68.7k | 38.9 | 1.121 / 0.559 | +6..+12 / -8..-13% | 0.566 / 0.205 | 1.82 / 1.47 | 6.0 / 7.5% | 31.5 / 34.0 | 4.81 / 4.79 | 783 / 914 | 6.54 / 7.11 | 1.98 / 2.72 |
+| **n2** | **62.8 (55.1 / 7.7)** | 63.0k | 34.6 | **1.112 / 0.574** | **+2..+5** / -10..-15% | 0.570 / 0.207 | 1.94 / 1.25 | 6.2 / 7.5% | 31.3 / 32.8 | 5.26 / 4.61 | 744 / 851 | 5.94 / 7.11 | 1.95 / 2.78 |
+
+The fit is round 1's no-bridge fit (hourly cores on work, 12-12 13Z-12-13 07Z; work = MB/s and wc, MB/s and
+devices, or wc alone), as actual over predicted.
+
+- **12-16 nightly** (i16 -> i17, same clock hour): edges -1.0% per device, -2.6% per wc (0.6-1.6 cores); proxy hosts
+  +4.5% per device (12% fewer devices with the DNS ramp, same fixed cost per process).
+- **12-17 nightly** (i17 -> n2): edges -0.8% per device, +0.7% per wc, fit -4 to -7 points. RSS per edge process 5.69
+  -> 4.60 GiB, heap 3.13 -> 2.55 GiB. Both are confounded by age (2 h against 10 h). FP2 calls per 1k devices on the
+  edges rose from 4.46 to 5.31 without the cold hold.
+- **Busy hour** (b17): within 2% of i17 per unit; the ranking holds.
+
+### 4. What round 1's items delivered
+
+| Item | Expected | Measured | Verdict |
+|---|---|---|---|
+| Window estimate reads the timing ring once (connect aea995c1) | 0.8-0.95 | estimate 5.5% of edge own CPU (CPUOPT10) -> 3.4%, ring 0.5%; 1.8 cores left | **delivered** (no same-build "before" profile) |
+| Payout-rule draw cost (server a5f5eb63b) | 0.1-0.4 | rule 0.5% edges / 1.1-1.3% hosts, 0.35 cores; pool copy 0.0%; MB allocated per candidate -5.5% (i16 -> i17) | **delivered**, small as expected |
+| Payout groups fresh 15 min (5983edfd8) | 0.1-0.3 | database reads 326 -> 274/s (i16 -> i17), 272 in n2 against 300 in n; fresh share 47% -> 59% | **partly**: a draw reads if any exit is stale |
+| Hard exclusions sharded, phase A (18144aab1) | (api item) | stage wall time 29.2 -> 3.1 s/s; 274k candidates/s from the copy, 0.01/s from the database; CPU 0.0-0.4%; copy checks 12.9/s and loads 0.2/s over 70 processes | **delivered** |
+| Cold hold (connect 44d306da) | "may cut a lot" | the proxy does not set it at e536a1a2e | **not live** (12-18 nightly) |
+| Removal notices, build A (35662bcc5) | no saving yet | 379 (n) -> 393 notices/s per process | as expected |
+| CPUOPT10 #7 IpAssoc (round 1: not measured) | 1.2-2.2 | 6.5% -> 0.6% edges; 4.2-4.5% -> 0.9-1.2% hosts | **delivered**, more |
+| CPUOPT10 #18 DoH via the chain cache, with connect's 12-11 dial changes | 0.6-0.8 | platform + net/http TLS dials 3.1% -> 0.03% (edges); DoH 0.5% | **delivered** |
+| The 12-13 step (owner approved a fix) | 5-8 | +2..+5%, 1-3 cores; FP2 costs 1-2 times as much per wc on an edge as on a host, while rows average 2.5 times | **mostly gone**; the rest unnamed |
+
+### 5. Where the CPU goes now
+
+n2 shares (3 edge captures: mean and range) beside CPUOPT10's 12-03; cores over the 70 from own CPU.
+
+| Share of own CPU | CPUOPT10 edges | n2 edges | CPUOPT10 hosts | n2 proxy host 1 / 2 | Cores n2 |
+|---|---|---|---|---|---|
+| Go scheduler, outside goroutines | 24.3% | 24.7% (22.7-28.0) | 10.8 / 10.1% | 17.5 / 16.3% | 13.2 |
+| ... futex; sysmon | 7.9%; 7.4% | 7.0%; 5.2% | 2.0 / 1.6%; 1.6 / 1.8% | 2.9 / 2.8%; 3.9 / 5.0% | 3.6; 2.9 |
+| kernel entry (syscalls, all) | - | 21.1% (19.4-23.1) | - | 15.4 / 16.3% | 11.4 |
+| hosted windows (connect multi client), all | - | 14.2% | - | 18.5 / 19.9% | 8.3 |
+| send loops; window estimate; pacing | 13.4%; 5.5%; - | 11.4%; 3.4%; 2.0% | 12.1 / 10.6%; 3.5 / 3.2% | 14.8 / 9.4%; 3.2 / 2.4%; 1.9 / 1.5% | 6.4; 1.8; 1.1 |
+| transports (H1/H3); TLS, all | 9.5%; 9.4% | 11.5%; 11.3% | 9.8 / 8.8%; 13.0 / 11.3% | 9.6 / 9.9%; 12.2 / 11.4% | 6.3; 6.4 |
+| receive loops; device packet loops | 6.1%; 4.9% | 6.0%; 5.0% | 6.2 / 5.5%; 4.3 / 4.1% | 5.9 / 6.9%; 7.1 / 7.9% | 3.4; 3.0 |
+| allocation (mallocgc); GC (runtime counter) | 5.1%; 2.6-3.3% | 5.6%; 6.2% | 5.6 / 5.5%; 8.2 / 9.6% | 5.5 / 4.9%; 7.5% | 3.1; 4.0 |
+| **page faults (NUMA hinting)** | 3.6% | **5.3% (5.1-5.6)** | 0.2 / 0.1% | **0.0 / 0.0%** | **2.6** |
+| Redis, all; PostgreSQL | 1.9% (other); 1.0% | 4.7%; 2.2% | 3.6 / 3.4%; 2.6% | 4.7 / 4.2%; 1.9 / 1.5% | 2.6; 1.2 |
+| FindProviders2 | 1.1% | 4.1% (2.9-5.5) | 2.6 / 1.9% | 5.4 / 6.7% | 2.4 |
+| ConnectControl; contract manager | 2.4%; - | 4.3%; 3.4% | 5.9 / 5.3% | 3.9 / 2.9%; 3.2 / 2.9% | 2.3; 1.9 |
+| gVisor TCP; detectBlackhole | 6.2%; 1.3% | 3.4%; 2.5% | 4.8 / 4.0%; 2.5% | 4.4 / 5.7%; 3.9 / 2.9% | 2.0; 1.5 |
+| removal notices; stack growth | 3.9%; - | 2.0%; 1.8% | 1.4 / 1.6% | 1.6 / 1.2%; 2.2 / 1.6% | 1.1; 1.0 |
+| IpAssoc; platform + net/http TLS dials | 6.5%; 3.1% | 0.6%; 0.03% | 4.2 / 4.5%; 6.4 / 5.3% | 0.9 / 1.2%; 0.0 / 0.1% | 0.35; 0.04 |
+| privacy NAT; log scrub | - | 0.4%; 0.0% | - | 1.0 / 0.8%; 0.0% | 0.26; 0 |
+
+- **Inside FP2** (edges / hosts): score-page loads 1.6-2.0% / 1.4% (page decode 0.7-1.1%), native pool 0.5-1.0% / 0.6%,
+  liveness 0.6-0.9% / 0.9-1.0%, payout rule 0.5% / 1.1-1.3%, hard exclusions 0.1% / 0.2-0.4%. The score-page cache
+  answers 58% (1,668 hits, 1,226 misses a second) and evicts 1,215 a second: its 64 MiB per process is full.
+- **Per wc** an edge block costs about 2.5 times a proxy-host block in nearly every row. Above that are futex (5-6
+  times), the scheduler (3.5 times), syscalls (3 times), and page faults, which exist only on the edges. FP2 is 1-2 times.
+- **Top self frames** (edge-7 g4): GC `tryDeferToSpanScan` 2.2%, `selectgo` 1.8%, kernel load balancing 1.7%, page
+  fault entry 1.1%, `measureEvidenceWithLock` 1.1%. Proxy host 2 whole host: proxies 60%, softirq on idle cores 13%.
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 (busy) | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | NUMA balancing off on the services edges, or each proxy block held to one node | 2.6 (3.0) in the edge proxies; more in other services | measured share | S setting / M pinning; low-medium | owner; open since CPUOPT10 |
+| 2 | Removal notices build B: the proxies' own retirements to connect only | 0.5, plus about 14k Redis pushes/s | share measured; half by counter | S (built), medium | approved; c4967d966 not merged; build A live everywhere |
+| 3 | Score-page cache 64 -> 256 MiB on the edge proxies | 0.2-0.4 of 0.5 decode, plus its allocation | cache full measured; saving inferred | S, low (+192 MiB a process) | new |
+| 4 | The cold hold live (server 8918d0a6b) | 0.3-0.8 | inferred | none: ships 12-18 | measure per device after the roll |
+| 5 | One window estimate per send-loop turn | 0.5-1.0 of 1.8 | inferred | M, medium | open (CPUOPT10 #11, second half) |
+| 6 | GOMAXPROCS 2 trial on one edge block | 1-2.5 of 8.0 scheduler on the edges | inferred | S, low | owner |
+| 7 | FP2: hold a thin answer before asking again | 0.3-1 of 2.4 | inferred | M, medium | open since round 1 |
+| 8 | The blackhole detector's per-channel poll | 0.3-0.7 of 1.5 | inferred | M, medium | new; count passes first |
+| 9 | Fewer, larger edge processes | not re-measured | - | M | owner: not now |
+
+1. **NUMA balancing** (off only on the DB and Redis hosts, round 1). On the two-node edges the kernel unmaps pages
+   (`task_numa_work` 0.1%) and the next touch faults (`do_numa_page` 2.2-2.4%; with the fault path 5.1-5.6%). The
+   faulting frames are the heap clear (`memclrNoHeapPointers` 1.0-1.4%), `memmove` and GC scanning: the cost follows
+   allocation, which the 12-13 nightly raised 48%. Risk: remote-node reads for unpinned 4-thread processes. Check on
+   one edge: `numa_hint_faults` (/proc/vmstat) about 0, page faults under 0.5%, cores per device down at equal work.
+2. **Build B.** Each proxy subscribes all 16 buckets (e536a1a2e `model/client_removed_notice.go:57`, `runReader` `:418`)
+   and acts only on its own devices (`proxy/proxy_client_removed.go:146`). B (9814da5c5) sends a hosted proxy's own
+   window-client retirement to connect alone: 201 of the 393 a second. Its test: that retirement reaches connect and no
+   proxy; an api removal reaches both.
+3. **Score-page cache** (`model/network_client_score_page_cache.go:32`). Evictions match misses, so it is full. Decode
+   is 0.7-1.1% of edge own CPU and `decodeClientScorePageTyped` a top allocation caller. Edges only: RSS at most 5.5 of
+   24 GiB (proxy host 2 reached 6.24 of 6.84 GiB at 40 h in round 1). Try one block for an hour first; test: a page
+   read twice within the bound decodes once.
+4. **Cold hold.** `coldHoldEnabled` (connect `ip_remote_multi_client_cold_hold.go:72`) needs `UserTrafficCarried`; at
+   e536a1a2e the proxy sets only `UserActivitySince` (`proxy/proxy_device.go:1621`). Cold devices' full windows are
+   about 8% of contracts (server 1d94183b8); FP2, ConnectControl and contracts are 6.7 cores. Verify per device at the
+   same clock hour after the roll; first exit is 1.84 s mean (1.52 in i17).
+5. **One estimate per turn** (connect `transfer.go:14638`, `:14656`; ring `:22197`, `transfer_rtt.go:446`). A repeat at
+   the same send time is not a pure duplicate on shared H1 services (`PacingHeldByteRate`). Test: a seeded multi-turn
+   run whose estimate fields and pacing state match old against new.
+6. **GOMAXPROCS 2.** Scheduler 16.4% of edge own CPU against 10-11% on the hosts (futex 7.0%, sysmon 5.2%, waits
+   127 µs). Compare one block per device with its neighbours for a day.
+7. **FP2 per device.** Calls per 1k devices on the edges 4.60 (n) -> 5.31 (n2), 744 candidates a call. Hold a window's
+   next refill after a short answer; test: a window short by k waits for the hold, a filled one keeps its schedule.
+8. **detectBlackhole.** Each channel polls every 1.25 s (`ip_remote_multi_client.go:400`, loop `:22961`);
+   `windowStatsInto` (`:24173`) is a third of it; idle channels park. 2.5% of edge own CPU (1.3% in CPUOPT10). Count
+   parked against evaluating passes before a longer poll for channels without unacknowledged sends.
+
+### 7. Not checked
+
+- **The step on equal-age processes**: i17's clock hour on 12-18 (12-17 build, about 22 h old) separates the nightly
+  from process age. **The cold hold**: not live until 12-18. **Same-build "before" profiles**: the estimate, payout and
+  IpAssoc verdicts use CPUOPT10's 12-03 shares. **NUMA in other services**: the edge-0 whole-host recording keeps only
+  its top 4,000 stacks. **Payout rows per read**: not counted (the data section's).
+
+## api (round 2)
+
+### 1. The short version
+
+- **GOGC 400 delivered what round 1 expected.** GC fell from 1.63 cores in i17 to 0.44 in n2: 0.21 → 0.066
+  thousandths of a core per request/s. That saves **0.94 cores at n2's load** (expected 0.9-1.1) and about 1.0-1.1 at
+  the busy hour. GC cycles fell from 1.89 to 0.47 a second. All 30 processes report GOGC 400 and a 10 GiB limit.
+  Memory rose 63 → 125 GB, about 2.1 GB a process (3.4-4.4 GB each, at most 5.3 GB).
+- **6% cheaper per unit of work:** work index 0.94 in n2 (i17 1.00, n 1.01), 18.77 cores for 6,672 requests a second.
+  GC explains 0.94 of the 1.28 cores saved; the other 0.34 came with quieter hosts and is not attributed.
+- **find-providers2 is now 15.7% of the api's CPU (5.6% on 12-03).** The sharded hard exclusions cut its wall time
+  from 93 to 58 ms a call, but not its CPU. The payout rule's draws take 9.2% (about 1.7 cores). Of that, 8.3% is
+  `connect.weightedSelectFuncWithEntropy`, which looks up two maps per candidate at every step of its scan. Reading
+  each weight once gives the same picks and saves **0.8-1.3 cores** (item 1, S, low).
+- **edge-8** carries 16% of api requests at 2.33 mc/rps, against 2.90 on the other edges (host 23% busy against
+  47-55%). Its 5 processes add a sixth to the api's per-process overhead.
+- **Still open:** fewer api processes (owner; sysmon alone costs 0.05-0.075 cores in each busy process), NUMA
+  balancing (owner; 2.8% of the api), a bigger score page cache (hits 35%, decodes 0.41 cores), and a bigger
+  client-key cache.
+
+### 2. How it was measured
+
+| Window | Hours (Z) | api build (server) | Processes | Notes |
+|---|---|---|---|---|
+| n (round 1) | 12-16 23:20 - 12-17 00:20 | 2026.12.16-outerwerld+1126560550 (a62a68d0c) | 25 | GOGC 100; round 1's outputs, not re-read |
+| b17 | 12-17 18:30-19:30 | 2026.12.16+1126789500 (3b9b46cd7) | 30 | the busy hour, edge-8 live |
+| i17 | 12-17 19:50-20:50 | same | 30 | started 10:13-14:54Z; GOGC 100 |
+| **n2** | **12-17 23:18 - 12-18 00:18** | **2026.12.17+1127213230 (e536a1a2e)** | **30** | started 22:01-22:10Z (68 min+ old at n2's start); window clean |
+
+- **Reads:** 34 Mimir instant queries (i17 11, b17 6, n2 11 at 00:25Z, and 6 for a 25-minute preview after the roll,
+  used only as a cross-check). Each is at its window's end over its length, aggregated in the query. No Loki. Cores
+  are the sum of `process_cpu_seconds_total` and match the waiter's fleet table (18.77).
+- **Profiles:** three 30 s perf recordings by the waiter, validator idle at each, none refused. edge-0 g4 at 23:21Z
+  (1.10 cores, host 60% busy, 4,338 samples); edge-3 g3 at 23:26Z (0.55, 55%, 2,884); edge-4 g2 at 23:31Z (0.74,
+  58%, 3,313). Shares are pooled over the 10,535 samples. No GC cycle fell inside a recording, so GC comes from Go's
+  CPU classes in Mimir. The census lists every Go service as `exe` (no api figure); the DB sample gave pool waits.
+- **Units:** requests a second (all routes); the work index, which prices each route at CPUOPT10's CPU per request
+  (C10p = 1.00; it reproduces round 1's 1.013 for n); GC per request; allocation per request.
+
+### 3. Before and after per unit of work
+
+| Window | Cores | Req/s | mc/rps | Work index | GC cores (share) | GC mc/rps | GC cycles/s | KB a request | Heap / next GC / RSS, GB | Sched µs |
+|---|---|---|---|---|---|---|---|---|---|---|
+| n | 20.25 | 6,592 | 3.07 | 1.01 | 1.33 (6.6%) | 0.20 | 1.82 | 173 | 24 / 34 / 45 | 18.9 |
+| b17 (busy) | 23.64 | 8,076 | 2.93 | 0.99 | 1.56 (6.6%) | 0.19 | 1.81 | 159 | 34 / 47 / 62 | 15.2 |
+| i17 | 23.65 | 7,890 | 3.00 | 1.00 | 1.63 (6.9%) | 0.21 | 1.89 | 174 | 34 / 48 / 63 | 15.1 |
+| **n2** | **18.77** | **6,672** | **2.81** | **0.94** | **0.44 (2.3%)** | **0.066** | **0.47** | 187 | 59 / 103 / 125 | 13.1 |
+
+- **GC:** core-seconds per cycle went 0.86 → 0.93, about the same mark work at a fourth of the cycles. Marking is
+  0.14 cores dedicated and 0.29 idle-time; assist is 0.002. The next-GC target is 3.1-3.7 GB a process, far below the
+  limit, so the limit never acts. Today's busy hour is barely busier than i17 (8,076 requests/s against 7,890), so
+  GOGC saves 1.0-1.1 cores there, not the 1.3-1.5 drawn from 12-16.
+- **edge-8, separated:**
+
+  | Window | edge-8 cores | Requests/s (share) | mc/rps | Host busy | Other edges' mc/rps | Their host busy |
+  |---|---|---|---|---|---|---|
+  | i17 | 2.40 | 1,181 (15%) | 2.03 | 20% | 3.17 | 55-70% |
+  | n2 | 2.43 | 1,040 (16%) | 2.33 | 23% | 2.90 | 47-55% |
+
+  Traffic is also more even: in n edge-3 and edge-4 carried 68%; in n2 edge-0 carries 25% and the others 13-16% each.
+- **Per-process fit** (cores = a + b × requests/s): n a = 0.060, b = 2.85 (R² 0.98). n2, all 30: a = 0.023,
+  b = 2.71 (R² 0.87). n2 without edge-8: a = 0.045, b = 2.70 (R² 0.90). The intercept is only a lower bound on a
+  process's fixed cost (item 2).
+- **Not CPU, for the DB section:** pool waits 24.1 s/s (n) → 4.0 (n2); empty-pool acquires 338 → 164 a second;
+  /connect/control's wall time 61 → 35 ms. Allocation per request rose 174 → 187 KB on the 12-17 build. That is not
+  attributed, and at GOGC 400 it costs little GC.
+
+### 4. What round 1's items delivered (api)
+
+| Item | Round-1 expected | Measured (n → i17 → n2) | Verdict |
+|---|---|---|---|
+| GOGC 400 + 10 GiB limit in code (f58370d52) | 0.9-1.1 (1.3-1.5 busy); +2 GB a process | GC 1.33 → 1.63 → 0.44 cores; 0.20 → 0.21 → 0.066 mc/rps; 30/30 at 400 and 10 GiB; RSS +2.1 GB a process | **delivered**: 0.94 at n2, 1.0-1.1 at the busy hour |
+| Payout rule's draw cost (a5f5eb63b) | 0.1-0.3 | `select` 41 → 32 → 33 ms a call; the prune does not show in the recordings | **delivered**; the selection inside the draw is item 1 |
+| Payout-group fresh age 15 min (5983edfd8) | api ~0.05 (DB side) | reads skipped 44% → 55% → 51% of 196-267 reads/s | **partly** |
+| Hard exclusions sharded, phase A (18144aab1) | 0.16 (CPUOPT10) | stage 29.4 → 7.8 ms a call (9.6 → 2.3 ms an entry); 108k checks/s from the copy, 4.6/s from the database; provider-set code 0.1% of CPU | **delivered** |
+| Redis late I/O keeps its connection (27433ebc0) | redial storms | api: 0.4 late replies/s; pool misses 5.7 → 5.4/s | not an api CPU item |
+| Removal notices build A; no traffic logs | none for the api | no logging frames in the recordings | not api CPU items |
+| Bigger score page cache (round-1 #4) | 0.2-0.4 | not built; hits 38% → 48% → 35%; decodes 604 → 891 → 824/s | open (item 4) |
+| find-providers2 stages (round-1 #5) | unsized (1-2 if a third to a half of `select` is CPU) | draws 9.2% of CPU (1.7 cores), 48% of `select`'s wall time | sized (item 1) |
+| Fewer api processes (owner) | 0.5-1.5 | 25 → 30 with edge-8 | open, owner (item 2) |
+
+### 5. Where the CPU goes now
+
+| Where the CPU goes | 12-03 (CPUOPT10, 18.5 cores) | n2 (3 recordings; cores at 18.77) |
+|---|---|---|
+| `/connect/control` | 25.3% | 26.7%, 5.0. Contract creates, escrow and Redis admission are 14.8%: 2.1 ms a create at 1,314/s, as on 12-03 |
+| find-providers2 | 5.6% (12.9 ms a call) | **15.7%, 2.9 (about 27 ms a call)**. Payout draws 9.2%, of which weighted selection 8.3%; score page decodes 2.2%; hard exclusions 0.1% |
+| Redis client | 15.0% | 17.4%, 3.3 (0.21 ms a round trip) |
+| scheduler; sysmon | 14.6%; 7.2% | 13.8%; 8.2% (1.5 cores; 0.05-0.075 in each busy process) |
+| PostgreSQL | 9.6% | 11.5% |
+| interrupts; page faults (of them, NUMA hinting) | 11.1%; 5.1% (4.2%) | 13.5%; 5.2% (2.8%, 0.53 cores) |
+| GC | 8.9% | **2.3% (Mimir)** |
+| HTTP read and write; JSON; JWT | 7.0%; 3.8%; 4.3% | about 10%; 4.7%; 4.0% |
+| allocation (`mallocgc`) | - | 7.8% |
+| client-key records; search | 4.5%; 4.6% | 1.5%; 1.6% |
+| ECDSA and P-384; SHA-256 | - | 3.4%; 1.9% |
+| argon2 (password login, seedphrase sign-up) | - | 2.0% (security; not an item) |
+| contract-origin messages; sessions | 6.7%; - | ~0 (1.6 deliveries/s); about 0.5% |
+
+**Top functions (self, pooled):** map lookups by string key 2.2% and by id 1.8% (mostly inside the weighted
+selection), return thunks 2.1%, kernel load balancing 1.8%, SHA-256 1.5%, the selection's weight closure 1.2%,
+`weightedSelectFuncWithEntropy` 1.1%, P-384 0.9%. The draw's share differs between the processes (15.6%, 0.7%, 5.4%):
+large pools come in bursts. The `select` stage's 3.59 s of wall time a second bounds it from above.
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 (busy) | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | Weighted selection reads each candidate's weight once | **0.8-1.3 (1.0-1.6)** | measured share (3 recordings) | S, low (same picks) | **new** |
+| 2 | Fewer api processes, 30 → 15-20 | 0.5-1.2 | inferred from measured sysmon | S, owner's choice | open since CPUOPT3 C#12, **owner** |
+| 3 | NUMA balancing off on one services edge (host setting) | 0.25-0.5 in the api | measured share | S trial | open since CPUOPT10, **owner** |
+| 4 | Score page cache 64 → 256 MiB a process | 0.1-0.25 (0.15-0.3) | inferred | S, low; +5.8 GB | open since CPUOPT8 §8.3 |
+| 5 | GOMAXPROCS 8 → 4, trial on one block | 0-0.5 | inferred (scheduler 13.8%) | S, low | open since CPUOPT10 |
+| 6 | Client-key record cache 32 → 128 MiB | 0.1-0.15 | inferred | S, low | open (round 1 #6) |
+
+**1. Read each weight once in the weighted selection.**
+- **What.** `selectClientScoresByWeight`'s weight function does two map lookups, `candidateClientScores[clientId]` and
+  the string-keyed `ScaledWeights[mode]` (`model/network_client_selection_evidence.go:197-200`, server e536a1a2e).
+  `weightedSelectFuncWithEntropy` (connect `util.go:633`, ac5bd6a5) calls it once per candidate for the sum, then at
+  every step of a random scan, about half the pool per pick. The payout rule runs up to 4 draws a level
+  (`model/egress_index.go:451`), each over the remaining pool.
+- **Change.** Fill a `[]float32` once per call and swap it with the values. The random calls are unchanged, so the
+  picks are identical.
+- **Evidence and saving.** The selection is 8.3% of the api's samples, about three quarters of it weight evaluation
+  (closure, map lookups, key compares). Saving: 0.8-1.3 cores at n2, 1.0-1.6 at the busy hour. The change also helps
+  the two other callers (`network_client_location_model.go:7883`, `network_client_location_select.go:1172`); the
+  proxies show only 0.1-0.35% here.
+- **Risk** low (pure reads). **Test:** `TestWeightedSelectFuncReadsEachWeightOnce` (connect): a counting weight
+  function, 2,000 values, n = 40, seeded source. It fails today (tens of thousands of calls) and must count 2,000. A
+  seeded test against a copy of today's loop keeps the order. Later (owner, it changes picks): a prefix-sum
+  selection would remove the O(n·m) scan.
+
+**2. Fewer api processes (owner).** Sysmon is 6.7-10% of each recorded process, 0.055-0.075 cores in each busy one,
+mostly its 20 µs sleeps: a busy process never lets it back off. With 30 processes now (edge-8 added 5), going to 15-20
+saves 0.5-1.2 cores; the fit's intercept (0.02-0.06 a process) is a lower bound. Each process holds 3.4-4.4 GB. The
+owner's "not now" on fewer connect processes does not cover this.
+
+**3. NUMA balancing off (owner, a host setting).** NUMA hinting faults are 2.8% of the api, 0.53 cores. About half of
+that would go in the api, and more across connect and proxy.
+
+**4. A bigger score page cache.** 64 MiB (`model/network_client_score_page_cache.go:32`), full at about 274 pages a
+process, 35% hits. Decodes are 2.2% of the api: 824 a second at about 0.5 ms, 0.41 cores. A larger cache removes only
+capacity misses; a rewritten page has a new checksum and the export encodes 586 pages a second, so a quarter to a
+half of the decode cost is counted. Test: hold 300 pages of 250 KB without an eviction (fails at 64 MiB).
+
+**5. GOMAXPROCS 4 (trial).** The scheduler takes 13.8% (`findRunnable`, spinning idle Ps, `stopm`) in processes
+doing 0.6-1.1 cores of work on 8 Ps. CPUOPT10 put it at 0-0.4. Measure one block's cores and `go_sched_latencies`.
+
+**6. A bigger client-key record cache.** 32 MiB (`model/st_client_key_record_cache.go:49`), 70% hits, 241 evictions
+a second. Its decodes are 1.5% of the api (4.5% on 12-03). 128 MiB saves 0.1-0.15 cores.
+
+### 7. Not checked
+
+- **Recording coverage:** 3 of 30 processes, 30 s each. Item 1's share varies 0.7-15.6% between them. No edge-8 or
+  beta process was recorded, and no GC cycle fell in a recording.
+- **Allocation by function:** there is no heap profile port, so the 174 → 187 KB rise is not attributed.
+- **Per-route CPU:** Mimir has wall time only.
+- **A busy hour on the 12-17 build:** none yet. Busy-hour sizes scale n2 by b17's requests.
+- **0.34 cores of the work index's drop:** not attributed (lower host busy, or the 12-17 nightly's other items).
+- **The payout-group skip:** why it stops at 51% at 15 minutes (30 per-process caches?) is not checked.
+
+## taskworker, mcp and gossip (round 2)
+
+### 1. The short version
+
+- **taskworker: 11.45 cores for 12 processes in n2** (n: 11.84 for 10; i17: 12.28 for 12). A probe attempt costs
+  0.119-0.123 cores per attempt a second, against 0.126-0.129 in n and 0.133 in i17 (5-10% less). edge-8's two
+  processes cost 0.50 and run almost no probes.
+- **These are the first taskworker recordings since 12-03.** Probes take 61-66% of a probing process: the path through
+  the provider 36-42%, TLS handshakes 9-11%, the in-process contract control 6%. **DoH handshakes in the probe
+  tunnels are 5.9-7.1%, of which P-384 arithmetic is 3.8-4.4%. That is about 0.7 cores; 0.35-0.55 can be saved.**
+- **gossip: 2.59 cores at 3,986 peers** in the same clock hour as n (3.64 at 3,971). Its recording shows the cost of
+  96 processors: scheduler 26% (stealing 9%), GC 19% (stack scans 14%, contention for GC work buffers 10%). **A
+  processor cap with GOGC 400 would save about 0.5-0.7 cores on the daily mean (2.49).**
+- **mcp: 0.056 cores for 30 processes** (n: 0.050 for 25). Its 30-s recording caught 13 samples.
+- **Delivered:** the score export by script digest. EVAL fell from 61.0k to 27.7k a second, EVALSHA rose from 57.3k
+  to 92.4k, with no text fallbacks; Redis time per script call moved little (48.5 → 46.9 µs). Nothing else in the two
+  nightlies was a CPU item for these services.
+
+### 2. How it was measured
+
+- **Windows**, read at their ends over 60 min: n (round 1, old builds); i17 12-17 19:50-20:50Z (the 12-16 nightly
+  +1126789500 on 12 taskworkers, 30 mcp, 6 gossip, edge-8 live); n2 12-17 23:18Z to 12-18 00:18Z (the 12-17 nightly
+  +1127213230 everywhere, rolled 22:01-22:12Z; it contains 00:00Z, as n did).
+- **Fits** at 5-minute steps: i17 over 16:50-20:50Z; n2 alone (156 process-steps) and 22:30Z-00:18Z (264). **Reads:**
+  29 Mimir queries, no Loki (15 in stage A, 14 for n2 from 00:27Z), none while the hour was open.
+- **Recordings** (the waiter's 30-s perf; validator idle; Mimir host busy 0.47-0.50): taskworker edge-0 g1 at 23:22Z
+  (1.55 cores in the capture, 5,294 samples) and edge-7 g2 at 23:27Z (2.02, 6,463); gossip edge-0 g1 at 23:23Z (0.70,
+  4,584); mcp edge-7 g1 at 23:28Z (13 samples, too few for shares).
+- **Units:** taskworker attempts (scored successes and errors), score-export encode seconds, debit-flush commits and
+  contract closes; gossip peers and goroutine wake-ups; mcp processes.
+
+### 3. Before and after, per unit of work
+
+| Window | tw cores (procs) | attempts/s (success) | tw cores per attempt/s (fit) | GC (cycles/s) | debit commits/s | tw closes/s | encode s/s | gossip cores | peers | wake-ups/peer/s | ms/wake-up | mcp (procs) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| n 12-16 23:20Z | 11.84 (10) | 62.1 (70%) | 0.126-0.129 | 0.88 (0.61) | 480 | 369 | 0.233 | 3.64 | 3,971 | 1.38 | 0.67 | 0.050 (25) |
+| i17 12-17 19:50Z | 12.28 (12) | 64.4 (69%) | 0.133 | 0.95 (0.57) | 585 | 357 | 0.230 | 1.52 | 4,148 | 0.54 | 0.61-0.68 | 0.063 (30) |
+| **n2 12-17 23:18Z** | **11.45 (12)** | **63.4 (73%)** | **0.119-0.123** | **0.81 (0.70)** | **583** | **330** | **0.214** | **2.59** | **3,986** | **0.99** | **0.64-0.66** | **0.056 (30)** |
+
+- **taskworker, whole service:** 0.191 cores per attempt a second in n and i17, 0.181 in n2, 0.173 without edge-8
+  (−9%). Per scored outcome (n2 fits, R² 0.96-0.98): a success 0.130-0.144, an error 0.077-0.093 (i17: 0.158-0.165,
+  0.067-0.078). The fall came with the 12-17 build, which carries connect ac5bd6a5 inside the probe client (the pacing
+  ring's small frame among others) and has younger heaps (74M objects against 80M); the two cannot be separated.
+- **edge-8's share** is a fixed per-process cost, not work: taskworker 0.50 (g1 held no probe and cost 0.16 for its
+  share of the debit flush, about 50 commits a second, and the small tasks); gossip 0.40 at 594 peers, the same per
+  peer as the others; mcp 0.011 for 5.
+- **gossip at 5-minute steps:** n2 opens on the tail of a burst that began at 22:55Z (6.2 cores at 23:00Z). It is
+  quiet from 23:33Z to 23:58Z (1.2-1.8 cores, 0.45-0.68 wake-ups per peer) and bursts at 00:03-00:18Z (3.1-3.8; n's
+  same burst 5.1-7.3), when peers fell from 4,056 to 3,882. Both n2 bursts began within 5 minutes of an SN25 epoch
+  boundary (22:51Z, 00:03Z), but i17's at 20:27Z brought none. From 11:45Z to 16:40Z on 12-17 it stayed at 2.9-5.8.
+- **24-h means to n2's end:** taskworker 12.20, gossip 2.49, mcp 0.059. The busy hour does not change the order: the
+  taskworker is flat (12.1 at 18:50Z), and gossip's bursts do not follow it.
+
+### 4. What round 1's items delivered (taskworker, mcp, gossip)
+
+| Item | Round-1 expected | Measured in n2 | Verdict |
+|---|---|---|---|
+| Score export by script digest (e994f6394; 12-16 nightly) | 0.1-0.2, mostly Redis | EVAL 61.0k → 27.7k/s, EVALSHA 57.3k → 92.4k/s, fallbacks 0; Redis script time per call 48.5 → 46.9 µs; all Redis command time 8.84 → 8.51 s/s | **delivered** on counters; the Redis CPU is in the data section |
+| Debit journal flushed in deadline turns (13c5a06cd; 12-16) | not a CPU item | wall time per commit 12.9 → 8.8 ms; recordings: debit flush 1.9-2.9% (≈0.3 cores, ≈0.5 ms a commit; CPUOPT10: 1.3 ms) | cheaper, not targeted |
+| Reaper SN hold (f7abf96a8; 12-17) | one extra read per batch | RemoveContractsPastHorizon 0.34 → 0.19 s/s; 24 h: 181 runs at 128 s (round 1: 152 at 314 s); rows deleted 9.1k/s (n 9.3k) | no cost seen |
+| gossip's patched yamux (7a4055f61; 12-17) | not sized | same clock hour: 3.64 → 2.59 cores, 1.38 → 0.99 wake-ups per peer, midnight burst 5.1-7.3 → 3.1-3.8; the 22:55Z burst still reached 6.2; no counter of dropped connections | **not separable** |
+| URL probe census ages out (9c5dbd1b7); fleet gauges retired (192db812b); probe mail ports (1abc3b8f4); shadow-close retry (37b9ecbad) | none | gauges and tests only; the retired producer had no caller | not CPU items |
+| gossip processor cap (round-1 #9) | 0.6-1.1 | GOMAXPROCS still 72-96 (456 over six) | **not built** |
+| taskworker GOGC 200 (round-1 #18) | 0.3-0.45 | GOGC 100 | **not built** |
+
+### 5. Where the CPU goes now
+
+| taskworker part | CPUOPT10 (6 recordings, 12-03) | n2: edge-0 g1 / edge-7 g2 | n2 fit |
+|---|---|---|---|
+| probes, all | 35-40% | 65.6% / 60.7% | 7.5-7.8 cores |
+| · path through the provider (send 11/11, platform link 9/8, multi-client 8/6, receive 7/6, gVisor 6/6) | – | 41.5 / 36.0 | |
+| · DoH TLS handshakes in the tunnels (P-384 part) | – | 5.9 (3.8) / 7.1 (4.4) | ≈0.7 |
+| · in-process contract control (create 3.1-3.3, close 1.4-1.7) | – | 6.4 / 6.1 | ≈0.7 |
+| · client set-up and other connect; URL-load handshakes | – | 8.2; 3.5 / 7.9; 3.6 | |
+| score export | 0-38% | 0 / 0 (no run in either 30 s) | 1.25-1.35 |
+| debit flush | 11.0% | 1.9 / 2.9 | ≈0.3 |
+| scheduler; sysmon | 11.7%; 5.5% | 12.4; 5.4 / 10.1; 3.5 | |
+| GC | 7.9% | 3.9 / 8.7 | 0.81 (Mimir, 7.1%) |
+| PostgreSQL; Redis clients (inclusive) | 18.8%; 7.4% | 5.9; 3.0 / 7.8; 3.3 | |
+| claiming tasks; metrics push | 3.2%; 0.6% | 0.1; 0.7 / 1.3; 0.3 | |
+
+The probes' share is higher than on 12-03 because probes now complete their loads (on 12-03, 87% failed early at DNS).
+The in-process control opens two paid contracts per attempt: 124-129 opens a second at 62-64 attempts in n and i17.
+
+| gossip part | CPUOPT10 (one recording, 0.45 cores) | n2 recording (0.70 cores) |
+|---|---|---|
+| scheduler, sysmon | 37% with sleeps | scheduler 26.1% (stealWork 9.1%), sysmon 6.0% |
+| GC | about 5% | 19.4%: stack scans 14.0%, work-buffer pops and pushes 10.2% (inclusive) |
+| inbound reads (yamux receive loop, with noise and websocket under it) | 10% each way | yamux 25.6% (receive loop 20.8% inclusive) |
+| pubsub | – | 14.5%: reading RPCs 11.4%, handling them 2.5%, validation 0.1%, heartbeat 0.2% |
+| handshakes | 10% | security 2.8%, upgrades 3.6% |
+
+mcp: 0.0019 cores a process, GC 0.0045 in all, 0.046 calls a second. There is nothing left to take.
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 (busy or burst hour) | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | gossip: GOMAXPROCS 8 and GOGC 400 in code | 0.5-0.7 (1-1.5 in a burst hour) | measured shares, inferred effect | S, low | cap open since round 1; GOGC new |
+| 2 | Probe tunnels' DoH: no P-384, session tickets shared within a pass | 0.35-0.55 | measured share, inferred effect | S-M, low | new |
+| 3 | gossip: name what wakes it per peer (the bursts) | about 1 on the daily mean, 2-4 in a burst hour | cost measured, cause not | M | open since round 1 |
+| 4 | taskworker GOGC 200 in code | 0.3-0.4 | inferred (GC 0.81, 0.70 cycles/s) | S, low; about +1.5-2 GB a process | open since round 1 |
+| 5 | Score export: plain SET where no newer value can be overwritten | up to about 1 Redis core | inferred | M, medium | open since round 1 (data section) |
+
+**1. gossip's runtime.** The hub runs with every processor of its host (72-96) and GOGC 100. Set GOMAXPROCS 8 (as mcp
+runs) and GOGC 400 at start unless the service sets them, in `cli/gossip/main.go:15` at e536a1a2e, following the api's
+ApplyRuntimeSettings (`api/runtime_settings.go:75`).
+- *Evidence:* stealWork 9.1% and GC work-buffer contention 10.2%, both growing with the processor count. GC is 0.55 of
+  2.59 cores at 1.46 cycles a second: 0.95 s per million heap objects, against the taskworker's 0.19 at 4 processors.
+  Stack scans of 5-6k goroutines are 14%.
+- *Saving and risk:* 20-28% of gossip, 0.5-0.7 cores, about +1 GB over six processes. Low risk: no process passed 1.3
+  cores in any 5-minute step. *First test:* the gossip command applies both settings unless the environment sets them;
+  it fails on today's main.
+
+**2. The probe tunnels' DoH handshakes.** Every tunnel builds its own DoH cache and a "race" cache
+(`qualityprobe/providertunnel/tunnel.go:740`; the DNS cache stays per probe on purpose), and each cache's HTTP client
+keeps its own TLS session cache (connect ac5bd6a5 `net_http_doh.go:642`). So every attempt pays full handshakes, and
+resolvers that settle on P-384 cost a P-384 key share, exchange and signature checks.
+- *Evidence:* handshakes are 5.9-7.1% of a probing process: key shares and exchange 3.3-3.7%, ECDSA 1.6-2.2%, x509
+  under 0.1% (the chain cache works).
+- *Change:* the in-tunnel resolver settings (`tunnel.go:556`) offer no P-384, and one ticket store is shared within a
+  pass; DNS answers stay per tunnel. A session cache supplied by the caller now bypasses the verified-chain cache, so
+  the store belongs in connect's DohSettings. *Saving:* 0.35-0.55.
+- *First test:* two tunnels of one pass against a fixture DoH server that prefers P-384; assert that the second
+  handshake resumes and that no P-384 share is offered.
+
+**3. What wakes gossip.** 0.64 ms per wake-up (R² 0.97). Inbound reads dominate (yamux receive loop 20.8%, pubsub RPC
+reads 11.4%); handling is 2.5% and validation 0.1%. The quiet floor is 0.45-0.7 wake-ups per peer a second; bursts
+reach 1.5-2.4 for 20 minutes to 5 hours. At the floor gossip would average about 1.5 cores, not 2.49.
+- *Next step:* counters on the hub (RPCs received by kind, connections opened and closed per minute), then a burst
+  recording. *Test:* a fixture of N members asserting RPCs handled per member a second.
+
+**4. taskworker GOGC 200.** GC is 0.81 cores at 0.70 cycles a second; half the cycles saves 0.3-0.4. Set it in
+`cli/taskworker/main.go:16` as the api does, with a main test as in item 1.
+
+**5. Score export Lua.** The export still runs a script for each of 39.6k cache writes a second. A plain `SET … PXAT`
+far from the deadline could replace it if nothing can then overwrite a newer value. The first test asserts that
+ordering.
+
+**Not proposed:** the probes' two contracts per attempt (6%, about 0.7 cores plus PostgreSQL; they are how a provider
+admits and is paid for probe traffic, a design question for the owner), and the rest of round-1 #3 (per-tunnel set-up,
+7-8%, which carries each probe's own identity by design).
+
+### 7. Not checked
+
+- mcp shares (13 samples); a gossip recording at a burst's start (the only one caught a burst's tail); the busy hour
+  after the 12-17 nightly; the yamux patch's effect on dropped connections (no counter).
+- Redis CPU per script, and the PostgreSQL side of the probes' contracts, the debit flush and the reaper (data
+  section).
+
+## Small services and the hosts' own work (round 2): lb units, warp units, monitoring, config-updater, web, app, kernel
+
+### 1. The short version
+
+- **The hosts' own work did not move.** On the seven Grafana hosts the residual (busy minus every Go service) was
+  13.03 cores in n2. It was 13.45 in n's first half, 13.47 in i17 and 13.75 in i16. On the five edges, the part that
+  does not follow packets was 7.0. It was 6.4-6.7 in n, i16 and i17, and n2's includes 0.45 from a one-off batch on
+  edge-0. edge-8 adds 0.78.
+- **Mimir's CPU does not follow the samples pushed into it.**
+  - Since 15:20Z 12-17 edge-4's front also takes edge-8's pushes. Its samples a second doubled (11.4k to 22.9k), but
+    neither its residual nor its Mimir rose: 0.96-0.98 cores in the n2 censuses, against 0.80-1.02 on the other edges.
+  - Each edge's Mimir costs 4-5 times a proxy host's (0.20-0.21) for the same ingester and rule share. The edges have
+    72-96 CPUs; the proxy hosts have 24.
+  - So "fewer pushed series" is worth under 0.1 core. A GOMAXPROCS trial is the lever: 2-3 cores, inferred.
+- **The warp unit poll costs more than round 1 thought, and the fix is not running yet.**
+  - edge-0's recording puts the `sudo docker ps` processes at 0.4-0.7 cores on that edge, 2.1-3.7 on the seven hosts
+    (round 1: 1.0-2.6).
+  - warp 321f971 was installed at 12:10Z 12-17. Units pick it up only after the restarts planned after 12-18 23:00Z.
+    Only edge-8's units run it now.
+- **Host settings, re-sized from n2's recordings:**
+  - idle (newidle) balancing: 3.5-4.5% of edge busy, 7-10 cores on the six edges, three quarters of it cgroup load updates;
+  - NUMA hint faults: 2.5-3.3% of the api's and edge proxies' CPU, 2.7-3.2 cores;
+  - proxy host 2's NIC driver: 0.85 of a core, 0.5 of it waiting in the receive interrupt.
+- **edge-5's MinIO bursts are an operator batch, not monitoring (db section).** The hourly HEAD/GET/DELETE bursts
+  (2.3-2.7 cores for about 40 minutes; base 0.3) come from an operator's batch that moves stored objects, run on edge-0. They add about
+  1 core to MinIO's 6-hour mean (1.27), and they end when the move does.
+
+### 2. How it was measured
+
+- **Windows.**
+  - n is round 1's hour.
+  - i16 is 12-16 19:50-20:50Z, before edge-8.
+  - b17 is 12-17 17:30-19:30Z, the busy hours.
+  - i17 is 12-17 19:50-20:50Z, on the 12-16 nightly with the Grafana bundle at warp 7bf8d02.
+  - **n2 is 12-17 23:18Z to 12-18 00:18Z**, on the 12-17 nightly. The Grafana bundle, at warp 9c94b3e, restarted at
+    22:03-22:12Z with the Mimir recording rules and a 2-minute bucket sync.
+- **Cores.**
+  - Sources: the waiter's cores_nx1217_2318Z and the lead's cores_i16, b17 and i17 (60 minutes to each window's end).
+  - Residual = host busy (every mode but idle and iowait) minus every Go service's process CPU.
+  - Packet-free = the residual minus 0.92 cores per million physical packets a second (a fit over 40 edge host-windows,
+    R² 0.13).
+- **Units.**
+  - Physical NIC packets a second.
+  - Samples pushed a second into each front: pushes a second times the largest push.
+  - Alert-rule queries a second, from the rule files at the running pin.
+- **Censuses.** The waiter's: 11 hosts at 23:20Z and 23:51Z, 20 s each.
+- **Recordings.**
+  - Whole host, 20 s at 99 Hz: edge-0 at 23:29:59Z (47.0 busy cores, 96 CPUs) and proxy host 2 at 23:30:41Z (4.3 busy,
+    24 CPUs).
+  - perf's frequency mode samples a mostly idle CPU about as often as a busy one. Comm counts are therefore scaled to the
+    host's busy (k 0.85 and 0.27). On edge-0 the non-service programs, scaled that way, still sum to 1.6 times the hour's
+    residual, so each is given as a range: scaled, and then fitted to the residual.
+  - The whole-host files keep only the top 4,000 stacks, which drops scattered kernel paths. The kernel shares come from
+    the 12 n2 service captures instead (api, proxy, taskworker, gossip; full stacks).
+  - Mimir's frames are unresolved.
+- **Reads.** 45 Mimir reads (tag r2-small; 27 history, 18 after n2), no Loki. Code read at warp 9c94b3e and 7bf8d02 and
+  server e536a1a2e; xops read only.
+
+### 3. Before and after per unit of work
+
+| Window | e0 | e1 | e3 | e4 | e7 | proxy host 1 | proxy host 2 | 7 hosts | 5 edges packet-free | edge-8 (packet-free) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| n, first half | 2.63 | 1.79 | 1.78 | 2.20 | 2.10 | 1.51 | 1.43 | 13.45 | 6.4 | - |
+| i16 (no edge-8) | 2.92 | 1.62 | 1.94 | 2.49 | 1.87 | 1.47 | 1.44 | 13.75 | 6.4 | - |
+| b17 (busy, 2 h) | 2.73 | 1.87 | 1.95 | 2.45 | 1.87 | 1.46 | 1.38 | 13.71 | 6.3 | 0.56 (0.35) |
+| i17 | 2.69 | 1.87 | 1.80 | 2.27 | 1.98 | 1.46 | 1.39 | 13.47 | 6.7 | 0.82 (0.43) |
+| **n2** | **2.72** | **1.87** | **1.86** | **1.90** | **1.85** | **1.45** | **1.38** | **13.03** | **7.0** (6.5 without the batch) | **0.78 (0.31)** |
+
+- **Per packet, n2 (n in brackets).**
+  - Softirq: 6.5-6.9 µs a packet on edge-0, 3, 4 and 7 (6.5-6.8); 9.4 on edge-1 (9.0); 7.4-7.7 on the proxy hosts (6.7).
+  - System time: 11.2-11.8 cores per million packets a second (10.0-10.9).
+  - The rises are fixed work over fewer packets (the proxy hosts carried 18% fewer).
+  - edge-8 costs 5.1 µs and 7.5 cores. It runs no proxy and has other NICs; every host runs a 6.8 kernel.
+- **Pushes.** 67.1k samples a second, none refused (n 62.6k, i17 74.1k): 10.4-11.6k per edge, edge-4 18.0k, proxy hosts
+  2.8k each.
+- **Alert rules.** Queries per Grafana: 233 at n's pin, 271 at i17's, 278 at n2's. That is 4.04 a second each and 28.3
+  on seven, plus n2's 10 recording rules (one ruler, each minute).
+- **Fluent Bit re-point (21:30Z).** The proxy hosts' residual stayed at 1.45 and 1.38: they had carried almost nothing.
+- **Busy hours.** b17 carried 13.71 cores at 20% more busy than n2. Settings sized as a share of busy grow with it.
+
+### 4. What round 1's items delivered (this group)
+
+| Item | Round-1 expected | Measured in n2 | Verdict |
+|---|---|---|---|
+| Warp unit poll without sudo, one Engine API listing a pass (warp 321f971) | 1.0-2.6 | installed 12:10Z, not restarted; edge-0 still runs docker CLI 0.33-0.52 and sudo 0.08-0.12; only edge-8's units run it | **not live**; re-sized 2.1-3.7 |
+| Mimir GOMAXPROCS trial; Mimir's own metrics | 1-3.5 | not done; census Mimir 5.6 (n 8.0), hour residual flat: read 5-8 | open; 2-3 |
+| Fewer pushed series | ~2, if Mimir followed samples | edge-4's samples doubled, its residual and Mimir did not rise | **not worth it** (<0.1) |
+| Alert rules on two Grafanas | 0.5-1 | not done; queries 233 -> 278 per Grafana | open; 0.3-0.7 |
+| One heavy reader at a time (practice) | 2-5 in bursts | only the waiter read in n2 (139 queries, 26 s); MinIO base 0.26-0.35 between bursts | holds |
+| NUMA balancing off | 2.8-3.0 | not applied; fault frames 2.5-3.3% of api and edge-proxy CPU | open, owner; 2.7-3.2 |
+| Idle-balancing trial | about 4.4 | not run; newidle 2.5-5.7% of service CPU on the edges | open, owner; 3.5-5 |
+| Proxy hosts' NIC power state | 1.0-1.3 | not applied; driver 0.85 of a core, 0.5 in the receive interrupt | open, owner |
+
+### 5. Where the CPU goes now
+
+**Censuses in n2 (mean of two rounds; cores):**
+
+| Host | Mimir | front | Grafana | Loki | docker | logging | warpctl (procs) | unlisted | residual (hour) |
+|---|---|---|---|---|---|---|---|---|---|
+| edge-0 | 0.96 | 0.21 | 0.06 | 0.07 | 0.09 | 0.08 | 0.03 (34) | 2.39 | 2.72 |
+| edge-1 | 1.68 (2.34, 1.02) | 0.23 | 0.06 | 0.07 | 0.06 | 0.05 | 0.03 (28-34) | 1.93 | 1.87 |
+| edge-3, 4, 7 | 0.81-0.97 | 0.19-0.27 | 0.05-0.06 | 0.08-0.12 | 0.06-0.13 | 0.05-0.13 | 0.02-0.03 (27-35) | 1.96-2.24 | 1.85-1.90 |
+| proxy hosts 1, 2 | 0.20-0.21 | 0.03 | 0.02-0.03 | 0.02-0.03 | 0.01 | 0.02 | 0.00 (4-8) | 1.03-1.05 | 1.38-1.45 |
+| **seven hosts (n)** | **5.6 (8.0)** | **1.17 (1.23)** | **0.34 (0.51)** | **0.47 (0.32)** | **0.43 (0.49)** | **0.40 (0.46)** | **0.14 (0.15)** | **12.8 (14.9)** | **13.03** |
+| edge-8 | - | - | - | - | 0.03 | 0.02 | 0.01 (18-19) | 1.20 | 0.78 |
+
+- **The lb units** are warpctl processes on lb_alt everywhere: no lb nginx. edge-8's one nginx (0.001 cores) is a
+  static-site container. web, app, ur.io and config-updater are below the census floor (about 0.002 cores).
+- **The data hosts' own programs:** fluent-bit 0.01 and kernel threads 0.05-0.52 (edge-2's disk encryption). The rest
+  is the db section's.
+- **On edge-0 (whole host, ranges as in section 2):**
+  - Mimir 0.67-1.06, front 0.17-0.27, Grafana with Loki 0.10-0.17. CPUOPT10's edge-4: 0.84, 0.18, 0.10.
+  - Poll children: docker CLI 0.33-0.52, sudo 0.08-0.12, dockerd, containerd and shims 0.08-0.13. CPUOPT10's edge-4:
+    docker 0.37, sudo 0.09.
+  - The object-move batch 0.42-0.66, logging 0.08-0.12, warpctl 0.03-0.05, lb commands 0.02-0.03.
+- **Kernel shares, n2 service captures on the edges (CPUOPT10 in brackets):** newidle 2.5-5.7% (3.8%), NUMA faults
+  2.5-3.3% (0.7-3%), conntrack/NAT 1.7-3.5% (4.2%), AppArmor 0.7-1.5% (1.45%). On the proxy hosts: newidle 0.6-0.75%,
+  NUMA 0.
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 (busy) | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | Restart the warp units on the installed warpctl (321f971) | 2.1-3.7 | measured on edge-0, inferred elsewhere | S, low | approved; restarts after 12-18 23:00Z |
+| 2 | Idle-balancing trial on one edge | 3.5-5 (4-6) | inferred from shares | S trial | owner; open since CPUOPT10 |
+| 3 | NUMA balancing off, one-edge trial | 2.7-3.2 direct (3.2-3.8) | measured shares, net unknown | S trial | owner; open since CPUOPT10 |
+| 4 | Mimir GOMAXPROCS (Grafana block core limit), then its own metrics | 2-3 | inferred | S trial; M | open since round 1 |
+| 5 | Alert rules on two Grafanas, not seven | 0.3-0.7 | inferred | S, low | open since round 1 |
+| 6 | Proxy hosts' NIC link power state | about 1.0 | measured on one host | S | owner; only while they serve |
+| 7 | Per-cgroup CPU and vmstat to Mimir; recordings on cpu-clock | 0 | - | S | open since round 1 |
+| - | Fewer pushed series / conntrack bypass / AppArmor off | <0.1 / 4-6 / 1.5-3 | measured / shares | - | dropped / declined / declined |
+
+1. **Warp unit poll.**
+   - What changes: every unit wakes every 5 s (warp 9c94b3e warpctl/run.go:48), and old units then run `sudo docker
+     ps`. The fix lists through the Engine API (run.go:661-690) and drops sudo as root (util.go:308).
+   - Evidence: about 39 units, so 7.8 passes a second at 50-85 ms each. dockerd's listing stays.
+   - Saving: 0.4-0.67 per edge and 0.06-0.2 per proxy host. edge-8 cannot confirm it: its packet-free residual is
+     lower than the other edges' by less than their Grafana bundle.
+   - Effort: host-by-host restarts outside freezes.
+   - Test and check: TestRunLoopListsItsContainersOncePerPassWithoutStartingAProcess fails on the old code; afterwards
+     a whole-host recording should show no sudo or docker comm.
+2. **Idle balancing.**
+   - What: newidle balance updates every cgroup's blocked load as a CPU goes idle (about 40 containers on 72-96 CPUs);
+     `update_blocked_averages` is 70-77% of it.
+   - Evidence: 2.9-5.7% of edge-0's whole host, 7-10 of the six edges' 212.6 busy cores.
+   - Change: a trial raising the migration-cost threshold, so that short idles skip the balance, could save half.
+   - Risk: wake-up latency (watch connect's p99).
+   - Test: an xops playbook test that only the trial host gets the value.
+3. **NUMA balancing.**
+   - Evidence: hint faults are 2.5-3.3% of the api's and edge proxies' captured CPU and 0.7-2.5% of the taskworker's.
+     Connect is counted at CPUOPT10's 0.7%. The whole-host top stacks miss them (0.01%).
+   - Risk: remote memory after the change, so it needs a trial.
+   - Change: `kernel.numa_balancing=0` on one edge through xops, with a playbook test for that host only.
+4. **Mimir's processors.**
+   - What: warp sets GOMAXPROCS only from a block's core limit (run.go:2434, config.go:3275), so Mimir sees every CPU.
+   - Evidence: per-host Mimir follows CPU count (edges 0.80-1.02, 24-CPU proxy hosts 0.20-0.21), not pushes (edge-4).
+   - Saving: halfway to the proxy hosts' level is 2-3 cores.
+   - Risk: slower fan-out queries (watch rule evaluation time).
+   - Test: a warp test that the bundle's children start with GOMAXPROCS under a core limit.
+5. **Rule evaluation.**
+   - What: every Grafana evaluates every rule (grafana/main.go:1857).
+   - Saving: five sevenths of each host's rule share, at most the proxy hosts' whole Mimir: 0.3-0.7.
+   - Choose edges, since the proxy hosts are retiring.
+   - Test: the grafana.ini render sets `execute_alerts = false` on exactly the other hosts.
+6. **NIC power state.** `rtl8127_rx_interrupt`'s own time (0.5 core) is reads waiting for the link to wake. About 1
+   core for both proxy hosts, only while they keep clients (xops nic_pcie_l1).
+7. **Measurement.** A textfile writer for per-cgroup CPU and /proc/vmstat, plus Mimir's /metrics, would size items
+   1-5 from history. Recording on `-e cpu-clock` would avoid perf's frequency-mode bias.
+
+### 7. Not checked
+
+- Mimir's and Loki's internals: unresolved frames, and no metrics of their own.
+- Whole-host recordings of edge-4 and edge-8.
+- Why the censuses' Mimir fell from 8.0 to 5.6 while the hour's residual did not. A 20 s sample of a bursty program,
+  the fresh bundle and the 2-minute bucket sync cannot be told apart.
+- The object-move batch's schedule and MinIO's side of it (db section).
+- The three other hosts Mimir reads, which run no Main service.
+
+## Data tier (round 2): PostgreSQL and PgBouncer (edge-2), Redis (edge-5, edge-6), MinIO
+
+### 1. The short version
+
+- **edge-2: 1.15 ms of user+system CPU per commit in n2, against 1.26 in n (-9%)**; 1.25 busy cores per 1,000 commits/s
+  (1.36), 55.8 cores at 44.7k commits/s (60.0 at 44.0k). Same clock hour a day apart: i16 1.17 -> i17 1.10 (-6%, about
+  3.5-4 cores): pool 12 and the 12-16 items. n2 carries a 9.4-minute REINDEX build, n a network_client vacuum.
+- **The waits went; the work per commit mostly did not.** Samples, n2 against n: buffer-content waits 4.17 -> 0.73
+  backends, ProcArray group updates 2.06 -> 1.13, WAL insert 0.57 -> 0.18; contract create 1.33 -> 1.09 ms a call;
+  buffer hits per commit 114 against 114; statements on a CPU 19.1 against 20.0 without the index build and a periodic read.
+- **Redis 25.2 cores at 181.7k requests/s (n 26.9 at 200.3k), 138.7 µs a request (134.5).** Delivered: empty
+  stream-permission reads 11.8k -> 0.26/s (MGET 20.1k -> 4.0k/s); the hard-exclusion SMISMEMBER 642 -> 12/s, its node
+  1.10 -> 0.58 cores and 35.5 -> 4.1 MB/s in; session revision scripts 5.6k -> 1.5k/s; EVAL 61.0k -> 27.7k/s as
+  EVALSHA 57.3k -> 92.4k/s. The fit's residual fell 2.15 -> 1.66. Pushes rose 76k -> 84k/s.
+- **Largest open items:** removal notices every process reads and drops (39.3k/s, 69 used; 1.6-3.3 cores; builds B
+  and C unmerged); the probe claim's 1.0 backend on a CPU outside its finished executions (15-17 ms a call); the
+  `expire` events connect drops (27.1k/s, 0.9-1.8); the proxies' network list (55 calls/s at 8.5k hits, up to 0.9).
+- **MinIO** 1.43 cores at 444 requests/s (n 0.86 at 204), 3.2 ms a request (4.2); the doubled requests are unattributed.
+
+### 2. How it was measured
+
+- Windows (Z): **n** 12-16 23:20-00:20 (round 1, reused); **i16** 12-16 19:50-20:50 (n's builds, pool 22, no edge-8);
+  **i17** 12-17 19:50-20:50 (12-16 nightly, edge-8, pool 12); **n2** 12-17 23:18-00:18 (12-17 nightly; closed clean).
+- 25 Mimir instant reads through the shared lock (i16 5, i17 10, n2 10 after it closed), no Loki; no PostgreSQL
+  session, Redis command or perf on the data hosts. The waiter's 300 s PostgreSQL sample (23:21:16-23:26:26Z, 200
+  activity samples) against n's (23:22-23:27Z) by statement class, offline; censuses of edge-2/5/6 at 23:20 and 23:51Z.
+- Other database work in n2: the REINDEX walker rebuilt one provide_key index (123.7 -> 9.6 GiB) 23:23-23:32Z; the
+  sample shows it as a statement with no text (2.0 working backends, 1.71 on a CPU). A periodic reliability read (5.6 s
+  a call, 0.8 on a CPU) ran in n2's sample, not n's. The 01:00Z export is outside n2.
+- Units: edge-2 per commit; statements per call and per commit; Redis per request, pushes = writes - reads, round 1's
+  fit (85 µs a request, 45 µs a script, 32 µs a push); MinIO per request.
+
+### 3. Before and after per unit of work
+
+| edge-2 (96 CPUs) | busy cores | commits/s | cores per 1k tx/s | ms u+s per commit | active ms per commit | PgBouncer waiting mean / max | acquire ms api / connect / proxy / taskworker |
+|---|---|---|---|---|---|---|---|
+| n | 60.0 | 43,965 | 1.36 | 1.26 | 0.78 | 10.7 / 1,074 | 1.94 / 5.21 / 1.43 / 1.91 |
+| i16 | 60.3 | 47,109 | 1.28 | 1.17 | 0.68 | 0.6 / 107 | 0.20 / 2.89 / 0.03 / 3.10 |
+| i17 | 59.1 | 49,081 | 1.20 | 1.10 | 0.59 | 3.2 / 581 | 0.27 / 2.50 / 0.04 / 2.15 |
+| **n2** | **55.8** | **44,715** | **1.25** | **1.15** | **0.60** | **4.1 / 967** | **0.33 / 2.15 / 0.35 / 1.78** |
+
+- n2 by 5 minutes: 1.16-1.31 ms busy per commit to 00:00Z (index build included), 1.24-1.42 after. Censuses: PostgreSQL
+  38.0 and 45.6 cores in 620-628 processes (n 39.5 in 920), PgBouncer 6.9 and 8.3 (6.6); idle in transaction 38.5 (57.1).
+
+| Redis (48 nodes) | cores | requests/s | µs a request | pushes/s | EVAL / EVALSHA k/s | in / out MB/s | fit residual | hard-exclusion node |
+|---|---|---|---|---|---|---|---|---|
+| n | 26.9 | 200.3k | 134.5 | 76.1k | 61.0 / 57.3 | 178 / 183 | +2.15 | 1.10 |
+| i16 | 28.9 | 216.3k | 133.6 | 82.3k | 61.9 / 60.7 | 189 / 202 | +2.36 | - |
+| i17 | 27.3 | 198.8k | 137.1 | 90.6k | 28.8 / 92.4 | 141 / 230 | +2.01 | 0.61 |
+| **n2** | **25.2** | **181.7k** | **138.7** | **83.9k** | **27.7 / 92.4** | **139 / 218** | **+1.66** | **0.58** |
+
+- Host busy edge-5 10.6 (n 11.0), edge-6 18.6 (20.5); Redis 0.56 cores per 1,000 commits/s (0.61). Pushes: removal
+  notices +3.3k/s, `expire` events -1.9k/s, +6k/s not named (writes - reads also counts replies written in parts).
+- **edge-8's share:** 30 connect processes, not 25: removal notices to connect 9.5k -> 11.8k/s (379 -> 393 a process).
+  Redis clients fell 169.5k -> 159.1k; nothing else in the data tier scales with the process count.
+
+### 4. What round 1's items delivered (n -> n2 unless named)
+
+| Item | Round-1 expected | Measured | Verdict |
+|---|---|---|---|
+| Stream permissions: remember "missing" 5 min, prune lapsed hops (c8006b85d) | 1.0-2.0 with connect | missing 11.8k -> 0.26/s; MGET 20.1k -> 4.0k/s; about 16k fewer requests/s, about 1.4 Redis cores by the fit | delivered |
+| Hard exclusions as shards with a per-process copy (18144aab1) | 0.3-0.6 and the busiest node | SMISMEMBER 642 -> 12/s (0.28 -> 0.00 cores of command time); node 1.10 -> 0.58; copies answer 383k candidates/s for 18 checks/s | delivered (about 0.5) |
+| Score export by digest (e994f6394) | 0.1-0.2 | EVAL 61.0k -> 27.7k/s, EVALSHA 57.3k -> 92.4k/s, 0 text fallbacks; input -39 MB/s, 31 of it the hard-exclusion node | delivered in calls; CPU below noise |
+| Session hints every 5 min (a57e8a9e8) | part of connect's 1.5-1.9 | revision scripts 5.6k -> 1.5k/s (about 0.5 Redis cores by the fit) | delivered (Redis side) |
+| Mint expiry hourly (b3bf81327) | some `expire` events | dropped `expire` events 29.0k -> 27.1k/s; PEXPIRE 46.1k -> 43.6k/s | not clearly seen (-7%) |
+| Payout fresh age 5 -> 15 min (5983edfd8) | 0.1-0.25 | PostgreSQL reads 410 -> 372/s (fresh 385 -> 502/s); payout statements 768 -> 642 calls/s, 0.37 -> 0.28 s/s | partly (-0.09 s/s) |
+| Removal notices build A (35662bcc5) | nothing yet | receipts 36.0k -> 39.3k/s (edge-8), 69 used | not live: B, C unmerged |
+| Redis late reply keeps its connection (27433ebc0) | fewer redials | 3.8 late replies kept/s; dials i17 -> n2: connect 15.8 -> 10.4/s, proxy 51 -> 51; accepts 132 -> 125/s | partly; CPU negligible |
+| PgBouncer pool 12 (12-17, not a CPUOPT item) | waits | waits above; acquire ms api 1.94 -> 0.33, connect 5.21 -> 2.15, proxy 1.43 -> 0.35 | delivered on waits; part of -6 to -9% |
+| Escrow balance index dropped (12-17 00:22Z) | writes | escrow insert 0.40 -> 0.26 ms, its WAL 1,224 -> 685 KB/s; the settle reads more (72 -> 160 hits, 0.46 -> 0.66 ms) | delivered, small net |
+| Round 1 item 7, the evidence retention's unexplained reads | check | its index 249.5k hits/s in n, under 20k in n2; but 2 runs ended on statement timeouts (0 in n), rows removed 2,408 -> 1,103/s | changed; timeouts new |
+
+### 5. Where the CPU goes now
+
+Statements by class, n2's sample against n's (same minutes of the hour; on CPU = client backends sampled with no wait):
+
+| Class | calls/s n2 (n) | exec s/s n2 (n) | ms a call n2 (n) | on CPU n2 (n) |
+|---|---|---|---|---|
+| contract close (outcome update) | 1,881 (1,954) | 2.54 (2.89) | 1.35 (1.48) | 0.8 (0.7) |
+| contract create | 1,723 (1,913) | 1.89 (2.55) | 1.09 (1.33) | 0.3 (0.5) |
+| network_client reads | 13,972 (14,268) | 1.55 (1.68) | 0.11 (0.12) | 1.3 (1.1) |
+| close: report evidence | 10,135 (10,606) | 1.15 (1.40) | 0.11 (0.13) | 0.6 (1.0) |
+| debit admission | 4,932 (5,163) | 1.04 (1.11) | 0.21 (0.22) | 0.8 (0.9) |
+| lists (proxies, roles, connections) | 134 (94) | 1.02 (1.10) | 7.6 (11.7) | 1.0 (0.9) |
+| close: other contract reads | 29,659 (31,332) | 0.78 (0.98) | 0.03 (0.03) | 1.9 (1.9) |
+| prober (with the probe claim) | 7,979 (8,353) | 0.76 (0.72) | 0.10 (0.09) | 2.0 (1.9) |
+| escrow insert / settle | 1,723 / 629 (1,913 / 493) | 0.44 / 0.42 (0.77 / 0.22) | 0.26 / 0.66 (0.40 / 0.46) | 0.1 / 0.3 (0.2 / 0.6) |
+| everything else (incl. connections, reaper, descendant walk, payout) | 34,868 (32,491) | 8.21 (6.88) | 0.24 (0.21) | 7.1 (5.9) |
+| the index build (no text) | - | - | - | 1.7 (0) |
+| **all** | **175,808 (172,920)** | **21.9 (22.6)** | | **21.6 (20.0)** |
+
+- Without the reliability read (0.8) and the index build (1.7): 19.1 backends on a CPU against 20.0, at 3% more
+  commits. Largest readers: network_client 977k hits/s (20%); the proxies' list (item 4); pending_task's heap 294k
+  hits/s against 61k at the same index scans (dead rows 17.7k against 3.2k).
+- Redis command time 8.5 of 25.2 cores (n 8.8 of 26.9): EVALSHA 4.07 (92.4k/s, 44.0 µs), EVAL 1.57 (27.7k/s, 56.6 µs),
+  SET 0.59, ZMSCORE 0.44, PEXPIRE 0.17, EXEC 0.15, GET 0.13; the other about 16.7 cores are I/O and event handling,
+  which follow requests and pushes. MinIO 2.2 cores at 23:20Z, 0.2 at 23:51Z (censuses).
+
+### 6. New and remaining opportunities
+
+| # | Change | Cores at n2 | Sure? | Effort, risk | Status |
+|---|---|---|---|---|---|
+| 1 | Removal notices only to the process that holds the client | 1.6-3.3 (Redis 1.3, softirq about 0.8, receivers) | counted pushes | M, medium | approved 12-15; build A live, B and C on branches |
+| 2 | The probe claim's 15-17 ms a call outside execution | up to 1.0 (edge-2) | measured gap, cause inferred | S to name, M to fix | new |
+| 3 | Keyspace `expire` events connect drops (27.1k/s) | 0.9-1.8 | counted pushes | S-M, low-medium | open since round 1 |
+| 4 | The proxies' network list: answer unchanged lists without a read | up to 0.5-0.9 (edge-2) | statement measured, saving inferred | M, low | new (calls +60% since n) |
+| 5 | Contract-lease read without its prune (R1; 29.2k positive reads/s) | 0.7-1.1 (Redis) | inferred | M, medium | open; benchmark first |
+| 6 | Net-escrow partial passes read only the balances they test | 0.2-0.35 | round 1's counters | S, low | open (in neither sample) |
+| 7 | Scripts still sent with their text (27.7k EVAL/s; sessions 2.9k/s, 2.4-5.3 KB each) | 0.1-0.3 | inferred | S, low | new; name the rest first |
+| 8 | Checks: evidence retention runs ending in statement timeouts; pending_task heap reads x4.8 at the same scans | 0.05-0.3 | counted | S to check | new |
+| 9 | The rest of the PostgreSQL list (descendant walk 0.68 s/s, probe-history aggregate 0.7 on a CPU, lazy BEGIN) | 0.3-0.8 | sample | M | open |
+
+File references are at the running server pin e536a1a2e (paths under `v2026/` in that commit).
+
+**1. Removal notices to holders.** Every connect and proxy process subscribes all 16 bucket channels
+(`model/client_removed_notice.go:79`, sent at :232-268, read at :390-437); build A's process channel (:88) has no
+sender yet. n2: proxies read 27.5k/s and used 15, connect 11.8k and 54. Saving 39.2k pushes/s: about 1.3 Redis cores,
+0.8 softirq, and the receivers' reads (the connect and proxy sections hold the same item; count it once). Risk: a lost
+notice leaves a device open until its idle timeout. Test: removing a client held by one process puts exactly one
+message on that process's channel and none on any other subscriber's.
+
+**2. The probe claim's hidden time.** Each claim is one statement of 1024/shards UNION ALL branches
+(`model/provider_url_probe_due.go:357`, slots :53; 256 branches at the default 4 shards). Both samples put more
+backends on a CPU than its finished executions explain: n2 1.30 against 0.26 s/s at 67.9 calls/s, n 1.11 against 0.16
+at 57.2, a steady 15-17 ms a call. pg_stat_statements counts neither planning (not tracked on Main) nor failed calls:
+most likely planning, else canceled claims. First check: one `EXPLAIN (SUMMARY)`, or the log for canceled claims. Then
+one reused plan or fewer slots a claim: up to 1.0 core. Test: the claim for the production shard count holds at most
+a fixed number of branches (or reuses one prepared plan).
+
+**3. `expire` events nobody reads.** connect subscribes keyspace patterns for sessions
+(`connect/session_notifications.go:34-36`), client close and recycle (`model/client_close_model.go:62`,
+`model/client_recycle_model.go:40`), peers (`model/peer_model.go:158`) and stream hops (`model/stream_model.go:187`),
+and drops `expire` events after Redis pushed them (`redis.go:753`, :883-884): 27.1k/s (n 29.0k). Saving about 0.9
+Redis cores, softirq, connect's drain. First label the counter by pattern; then set TTLs once at creation or on a
+companion key outside the patterns. Test: a TTL refresh of a subscribed key produces no message.
+
+**4. The proxies' network list.** `GET /network/proxies` (`model/network_client_model.go:2849`, query :2969) reads
+307 rows a call: 54.6 calls/s (34.3 in n), 16.4 ms and 8,480 hits a call (24.5, 12.6k), 463k hits/s (9%), 0.89 on a
+CPU. Answering an unchanged list from a per-network revision saves most of it if most calls repeat (the api section
+sees the callers). Test: a second read with no change to the network's proxies reads no rows.
+
+**5-9.** Lease read (R1): 29.2k positive reads/s; benchmark first. Net-escrow: `model/subscription_model.go:706`, as
+round 1. Text EVALs: sessions send scripts as text (`session/session_model.go:326`), 3.0 MB/s of mint and 3.7 MB/s of
+revision scripts; the other 24.8k EVAL/s are not named. Evidence retention: 2 statement-timeout stops in n2 (0 in n),
+each throwing its work away. pending_task: 5.5x n's dead rows; check its vacuum first.
+
+### 7. Not checked
+
+- Planning time (not tracked on Main), the PostgreSQL log, perf on the data hosts, per-process autovacuum CPU; which
+  scripts make the 24.8k non-session EVAL/s; the `expire` events by pattern; the 6k/s pushes not named; MinIO's requests.
+- The busy hour after the 12-17 nightly. Items 1 and 3 grow with clients there; the ranking does not change.
+
+# Round 1: Main's CPU after the 12-14 to 12-16 updates (N = 12-16 23:20Z to 12-17 00:20Z)
+
+Published 12-17 and kept as it was. Round 2 above compares against it.
 
 Measured on Main. The base is one quiet hour, **N: 12-16 23:20Z to 12-17 00:20Z**. Every service had run unchanged for at least an hour before it, and no process of connect, api, taskworker, proxy, mcp or gossip started inside it: a guard read the process start times every minute. The builds in N:
 
