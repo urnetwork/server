@@ -136,7 +136,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := strings.Index(string(catalog), "## 32. ")
+	start := strings.Index(string(catalog), "## 33. ")
 	if start < 0 {
 		t.Fatal("SIGNALS.md has no §33")
 	}
@@ -198,8 +198,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 26 {
-		t.Errorf("the families report %d page classes, §14.7 twenty-six", len(ruleClasses))
+	if len(ruleClasses) != 25 {
+		t.Errorf("the families report %d page classes, §14.7 has twenty-five after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {

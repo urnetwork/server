@@ -237,7 +237,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		},
 	}
 	if err := computeservice.SetComputeEngineTestDeps(deps, &computeservice.ComputeEngineTestDeps{
-		AdmissionChecks: []computeservice.ComputeAdmissionCheck{self.ledger.checkMismatch},
+		// The production broker asks the real ledger about the request's provider.
 	}); err != nil {
 		return err
 	}

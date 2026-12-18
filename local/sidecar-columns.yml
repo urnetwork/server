@@ -976,9 +976,11 @@ tables:
       absorbed_nano_usd: compute-1
       agent_id: compute-1
       amount_nano_usd: compute-1
+      binding_budget: compute-3
       catalog_id: compute-1
       charge_id: compute-1
       cost_nano_usd: compute-1
+      declared_id: compute-3
       enclave_id: compute-1
       end_time: compute-1
       kind: compute-1
@@ -1054,6 +1056,7 @@ tables:
     columns:
       agent_id: compute-1
       attempt: compute-1
+      binding_budget: compute-1
       catalog_id: compute-1
       catalog_version: compute-1
       costliest_nano_usd: compute-1
@@ -1088,6 +1091,23 @@ tables:
       review_ref: compute-1
       review_time: compute-1
       served_model: compute-1
+  # One question per network and provider. Its answer and pause change at a known revision (§44.7).
+  compute_overrun_question:
+    group: MG-C1
+    columns:
+      answer: compute-6
+      answer_time: compute-6
+      first_time: compute-6
+      latest_time: compute-6
+      network_id: compute-6
+      overrun_count: compute-6
+      overrun_nano_usd: compute-6
+      paused: compute-6
+      provider: compute-6
+      revision: compute-6
+      sidecar_id: compute-6
+      since_answer: compute-6
+      window_start: compute-6
   compute_auto_renew:
     group: MG-C1
     columns:

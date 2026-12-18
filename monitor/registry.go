@@ -143,6 +143,7 @@ func NewSignals() []Signal {
 		NewModernGateReadinessSignal(),
 		NewEgressTlsJudgeSignal(),
 		NewZeroCarryVerdictsSignal(),
+		NewInferenceOverrunsSignal(),
 		NewRedisMemorySignal(),
 		NewRedisBuffersSignal(),
 		NewKeyFamiliesSignal(),

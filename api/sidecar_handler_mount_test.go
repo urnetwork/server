@@ -298,6 +298,12 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 			{name: "network sign-in", authorization: self.root()},
 			{name: "network API key", authorization: "Bearer " + self.apiKey},
 		} {
+			// Provider questions require a verified member device even for an owner.
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				if w := serve(method, "/compute/overruns", credential.authorization, ""); w.Code != http.StatusForbidden {
+					t.Errorf("%s %s authorized provider questions: %d", credential.name, method, w.Code)
+				}
+			}
 			// Invalid input reaches validation only after the caller passes authorization.
 			for _, request := range []struct{ method, path, body string }{
 				{method: http.MethodGet, path: "/compute/balance?unexpected=1"},

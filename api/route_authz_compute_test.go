@@ -1,6 +1,6 @@
 package api
 
-// DESIGN-COMPUTE §14.3's api/compute routes' classification (CSRV-M12-04): eleven Client routes on the strict_exp
+// DESIGN-COMPUTE §14.3's api/compute routes' classification (CSRV-M12-04): thirteen Client routes on the strict_exp
 // allowlist and off the forwarding one, so a sidecar's token, the network's credential and any client token reach the
 // mount, which resolves and narrows the caller, while a forwarding client's token and a lag.dev guest's are refused
 // before it. Pure, as the other route table tests: tokens are signed with the local vault key and the handler is
@@ -25,6 +25,8 @@ var computeApiRouteKeys = []string{
 	"GET /compute/auto-renew",
 	"POST /compute/auto-renew",
 	"GET /compute/charges",
+	"GET /compute/overruns",
+	"POST /compute/overruns",
 	"GET /compute/statement",
 	"GET /compute/spend",
 	"POST /compute/refund",

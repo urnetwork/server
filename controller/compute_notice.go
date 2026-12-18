@@ -41,6 +41,7 @@ import (
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/pushservice"
 
 	"github.com/urnetwork/server"
@@ -73,6 +74,8 @@ var errComputeNoticeTx = errors.New("compute notice: the change's transaction is
 
 // Compute's notices and hints on the server (see the file header). Safe for concurrent use: it holds nothing.
 type ComputeServerNotifier struct {
+	// The compute host owns its verified cache. The api owns a separate one.
+	projection *sidecar.AclGateCache
 	// The page a notice links the person to, to add credit or save their card again: stripe.yml's compute.renew_url,
 	// read at each notice; "" links none, and the notice names the app's compute screen in words.
 	renewUrl func() string
@@ -204,7 +207,34 @@ func computeNoticeFailureReruns(ctx context.Context, failure any) (error, bool) 
 
 // See sidecarcontroller.ComputeNotifier (and the file header).
 func (self *ComputeServerNotifier) HintDevices(env operator.Env, ctx context.Context, networkId operator.Id) error {
-	clientIds := computeNoticeNetworkClientIds(ctx, networkId)
+	return computeHintClients(ctx, computeNoticeNetworkClientIds(ctx, networkId, nil))
+}
+
+// Resolve each active binding against the same verified role used for the
+// charge view. Community has no role projection and receives only a wake.
+func (self *ComputeServerNotifier) HintOverrun(env operator.Env, ctx context.Context, networkId operator.Id, memberId *operator.Id) error {
+	if model.GetNetworkLogLocalSettings().CommunityLocal && model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree {
+		return self.HintDevices(env, ctx, networkId)
+	}
+	cache := self.projection
+	if cache == nil {
+		cache = ApiAuthorizationCache()
+	}
+	if cache == nil {
+		return nil
+	}
+	state, err := handler.ComputeApiStateOf(sidecar.RequestAclGateSnapshot(cache, networkId))
+	if err != nil {
+		return err
+	}
+	return computeHintClients(ctx, computeNoticeNetworkClientIds(ctx, networkId, func(sidecarId server.Id) bool {
+		caller, err := handler.NewComputeApiSidecarCaller(state, networkId, sidecarId)
+		return err == nil && caller.ReceivesOverrun(memberId)
+	}))
+}
+
+// Publish the content-free topic to the selected current clients.
+func computeHintClients(ctx context.Context, clientIds []server.Id) error {
 	if len(clientIds) == 0 {
 		return nil
 	}
@@ -229,7 +259,7 @@ var computeHintWriter = sync.OnceValues(func() (*pushservice.HintWriter, error) 
 
 // Every current client of the network's active sidecars: each identity's newest binding (§5.15). None in a binary that
 // does not link MG1, or where the read fails, since a hint is lossy.
-func computeNoticeNetworkClientIds(ctx context.Context, networkId server.Id) []server.Id {
+func computeNoticeNetworkClientIds(ctx context.Context, networkId server.Id, eligible func(server.Id) bool) []server.Id {
 	clientIds := []server.Id{}
 	if !server.SidecarMg1Linked() {
 		return clientIds
@@ -239,7 +269,7 @@ func computeNoticeNetworkClientIds(ctx context.Context, networkId server.Id) []s
 			result, err := conn.Query(
 				ctx,
 				`
-					SELECT DISTINCT ON (sidecar_identity_binding.sidecar_id) sidecar_identity_binding.client_id
+					SELECT DISTINCT ON (sidecar_identity_binding.sidecar_id) sidecar_identity_binding.client_id, sidecar_identity_binding.sidecar_id
 					FROM sidecar_identity
 					INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
 					WHERE sidecar_identity.network_id = $1 AND sidecar_identity.status = $2
@@ -250,8 +280,11 @@ func computeNoticeNetworkClientIds(ctx context.Context, networkId server.Id) []s
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
-					var clientId server.Id
-					server.Raise(result.Scan(&clientId))
+					var clientId, sidecarId server.Id
+					server.Raise(result.Scan(&clientId, &sidecarId))
+					if eligible != nil && !eligible(sidecarId) {
+						continue
+					}
 					clientIds = append(clientIds, clientId)
 				}
 			})
@@ -266,6 +299,15 @@ var installComputeNoticesOnce sync.Once
 func InstallComputeNotices() {
 	installComputeNoticesOnce.Do(func() {
 		sidecarcontroller.RegisterComputeNotifier(NewComputeServerNotifier(nil))
+	})
+}
+
+// The compute host uses the cache it already watches for authorizations.
+func InstallComputeProviderNotices(cache *sidecar.AclGateCache) {
+	installComputeNoticesOnce.Do(func() {
+		notifier := NewComputeServerNotifier(nil)
+		notifier.projection = cache
+		sidecarcontroller.RegisterComputeNotifier(notifier)
 	})
 }
 

@@ -52,6 +52,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
@@ -459,6 +460,7 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 		owners.Close()
 		closeCache()
 	}
+	controller.InstallComputeProviderNotices(cache)
 	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
 }
 

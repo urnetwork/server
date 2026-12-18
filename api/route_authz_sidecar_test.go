@@ -260,6 +260,8 @@ var sidecarAllowlist = []string{
 	"GET /compute/auto-renew",
 	"POST /compute/auto-renew",
 	"GET /compute/charges",
+	"GET /compute/overruns",
+	"POST /compute/overruns",
 	"GET /compute/statement",
 	"GET /compute/spend",
 	"POST /compute/refund",

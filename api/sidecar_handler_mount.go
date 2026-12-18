@@ -1,6 +1,6 @@
 package api
 
-// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): §14.3's eleven api/compute rows,
+// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): the ledger and provider routes,
 // each a router.Route under the session's auth, served by the handler frame (sidecar/handler's compute_api.go,
 // BAL-M12-06), which checks the caller's rights (§9.10) and the request's shape before the route's handler runs, or
 // answers 501 not_built for a route no task has registered:
@@ -8,7 +8,8 @@ package api
 //	GET  /compute/balance         GET  /compute/charges         POST /compute/refund
 //	POST /compute/checkout        GET  /compute/statement       POST /compute/promo/redeem
 //	GET  /compute/auto-renew      GET  /compute/spend           GET  /compute/terms
-//	POST /compute/auto-renew                                    POST /compute/terms
+//	POST /compute/auto-renew      GET  /compute/overruns        POST /compute/terms
+//	                             POST /compute/overruns
 //
 // The model routes, GET /compute/models/{sha256}/..., are public and read no credential (compute_models_mount.go,
 // CSRV-M11-01), so they are not these.
@@ -186,6 +187,8 @@ func computeApiRoutes() []*router.Route {
 		router.NewRoute("GET", "/compute/auto-renew", mount.handler(http.MethodGet, "/compute/auto-renew")),
 		router.NewRoute("POST", "/compute/auto-renew", mount.handler(http.MethodPost, "/compute/auto-renew")),
 		router.NewRoute("GET", "/compute/charges", mount.handler(http.MethodGet, "/compute/charges")),
+		router.NewRoute("GET", "/compute/overruns", mount.handler(http.MethodGet, "/compute/overruns")),
+		router.NewRoute("POST", "/compute/overruns", mount.handler(http.MethodPost, "/compute/overruns")),
 		router.NewRoute("GET", "/compute/statement", mount.handler(http.MethodGet, "/compute/statement")),
 		router.NewRoute("GET", "/compute/spend", mount.handler(http.MethodGet, "/compute/spend")),
 		router.NewRoute("POST", "/compute/refund", mount.handler(http.MethodPost, "/compute/refund")),

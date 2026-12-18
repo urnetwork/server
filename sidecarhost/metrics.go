@@ -146,7 +146,21 @@ func (self *Metrics) Counter(name string, help string, labelNames ...string) sid
 	if declared := self.declaredWithLock(name, metricsCounter, labelNames); declared != nil {
 		return &metricsCounterVec{vec: declared.counter}
 	}
-	vec := prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, labelNames)
+	options := prometheus.CounterOpts{Name: name, Help: help}
+	// Keep the direct-inference series visible to the dashboard inventory.
+	switch name {
+	case "urnetwork_compute_direct_settled_total":
+		options = prometheus.CounterOpts{Namespace: "urnetwork", Subsystem: "compute", Name: "direct_settled_total", Help: help}
+	case "urnetwork_compute_direct_mismatches_total":
+		options = prometheus.CounterOpts{Namespace: "urnetwork", Subsystem: "compute", Name: "direct_mismatches_total", Help: help}
+	case "urnetwork_compute_direct_overruns_total":
+		options = prometheus.CounterOpts{Namespace: "urnetwork", Subsystem: "compute", Name: "direct_overruns_total", Help: help}
+	case "urnetwork_compute_direct_overrun_nano_usd_total":
+		options = prometheus.CounterOpts{Namespace: "urnetwork", Subsystem: "compute", Name: "direct_overrun_nano_usd_total", Help: help}
+	case "urnetwork_compute_direct_overrun_answers_total":
+		options = prometheus.CounterOpts{Namespace: "urnetwork", Subsystem: "compute", Name: "direct_overrun_answers_total", Help: help}
+	}
+	vec := prometheus.NewCounterVec(options, labelNames)
 	self.mustRegister(vec)
 	self.declared[name] = &metricsDeclared{kind: metricsCounter, labelNames: slices.Clone(labelNames), counter: vec}
 	return &metricsCounterVec{vec: vec}

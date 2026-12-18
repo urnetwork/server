@@ -366,8 +366,8 @@ func requireDirectBrokerError(t testing.TB, err error, code computeservice.Compu
 	}
 }
 
-// A mismatched model is paid and reported once. A second mismatch invokes
-// the direct-only fixture refusal while catalog and account APIs still work.
+// A mismatched model is paid and reported once. Only an overrun can
+// pause a provider. Two substitutions within their reservations leave it usable.
 func TestComputeDirectMismatchFlagged(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -391,10 +391,14 @@ func TestComputeDirectMismatchFlagged(t *testing.T) {
 				t.Fatalf("network has %d unique mismatches, want %d", got, sequence)
 			}
 		}
-		requireDirectInferError(t, callDirect(ctx, caller, directFixtureRequest()).err, sidecar.InferErrorModelRefused, "direct_mismatch")
-		if calls := world.provider.Calls(); len(calls) != 2 {
-			t.Fatalf("a third call reached the provider: %d", len(calls))
+		world.provider.Script(directFixtureTurn())
+		if result := callDirect(ctx, caller, directFixtureRequest()); result.err != nil {
+			t.Fatal(result.err)
 		}
+		if calls := world.provider.Calls(); len(calls) != 3 {
+			t.Fatalf("only %d calls reached the provider", len(calls))
+		}
+		world.settleReceipt(ctx, world.keptDirectCall(caller, 3))
 		if status, catalog := world.catalog(ctx, caller.device, worldBlockComputeLedger); status != http.StatusOK || catalog.GetVersion() != 1 {
 			t.Fatalf("the mismatch gate affected catalog: %d", status)
 		}
