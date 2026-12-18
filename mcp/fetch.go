@@ -867,13 +867,13 @@ func fetchUpgradeResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResult, *Fetc
 			Resources: []*FetchResourceEntry{},
 			NextStep:  "The network is at its plan's client limit. Reuse an existing signed_proxy_id, or upgrade the network's plan, then retry.",
 		}
-		return &mcpsdk.CallToolResult{
+		return withStructuredOutput(&mcpsdk.CallToolResult{
 			IsError: true,
 			Content: []mcpsdk.Content{
 				&mcpsdk.TextContent{Text: message},
 				&mcpsdk.TextContent{Text: out.NextStep},
 			},
-		}, out, nil
+		}, out), out, nil
 	}
 	result, out := fetchPaymentRequiredResult(upgrade.terms, message, fetchPayNextStep(upgrade.terms))
 	return result, out, nil
@@ -932,7 +932,21 @@ func fetchPaymentRequiredResult(terms *controller.X402Terms, message string, nex
 		&mcpsdk.TextContent{Text: message},
 		&mcpsdk.TextContent{Text: nextStep},
 	)
-	return &mcpsdk.CallToolResult{IsError: true, Content: contents}, out
+	return withStructuredOutput(&mcpsdk.CallToolResult{IsError: true, Content: contents}, out), out
+}
+
+// withStructuredOutput sets an error result's structured content to the
+// tool's output. The sdk sends none for an error result (go-sdk v1.9.0
+// toolForErr: "Skip for an error result too"), so since the dependency update
+// of 2026-12-01 the payment required result reached clients without the
+// structured content the x402 MCP transport puts its terms in
+// (specs/transports-v2/mcp.md, "Payment Required Signaling"): x402Version,
+// accepts, the v1 payment_required and next_step were gone, and only
+// content[0].text still carried the v2 terms. The sdk leaves a structured
+// content the handler set as it is.
+func withStructuredOutput(result *mcpsdk.CallToolResult, out *FetchResult) *mcpsdk.CallToolResult {
+	result.StructuredContent = out
+	return result
 }
 
 // fetchPaymentFailedResult answers a payment that bought nothing. A payment

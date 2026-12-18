@@ -214,6 +214,14 @@ top level of `structuredContent` (`x402Version`, `error`, `resource`,
 v1 terms stay in `payment_required` for callers that read them there. The
 resource is `mcp://tool/fetch`.
 
+The tool sets that `structuredContent` itself (`withStructuredOutput`). Since
+go-sdk v1.9.0 the SDK sends no structured content for an error result, so from
+the dependency update of 2026-12-01 until 2026-12-18 the payment required result
+went out without it: `x402Version`, `accepts`, `payment_required` and
+`next_step` were missing, and only `content[0].text` still carried the v2
+terms. The refusal without terms (x402 off) carries its `next_step` the same
+way.
+
 The agent signs the payment and repeats the identical call. An x402 MCP client
 sends the PaymentPayload in `_meta["x402/payment"]`; a caller following the
 tool's schema puts it in the `payment` argument instead, base64 as for the
@@ -254,6 +262,23 @@ discovery, image blocks, cookie threading (asserting the site sees the session
 with the jar and not without), auth enforcement, audience rejection, scope
 enforcement, and SSRF refusal.
 
+The x402 path has its own end-to-end test on the same stack,
+`TestFetchX402PaymentRequiredPayRetrySucceeds` (`fetch_x402_e2e_test.go`). A
+free network that holds its plan's one hosted proxy calls `fetch` for a
+location it has no fetch proxy for and is answered with the PaymentRequired;
+the test reads it as an x402 MCP client does, signs an EIP-3009
+`transferWithAuthorization` for the quoted accept with EIP-712, and repeats
+the identical call with the PaymentPayload in `_meta["x402/payment"]`. The
+payment settles, the network is granted a Pro month, `fetch` provisions a new
+proxy and returns the page through the provider, and the settlement is in
+`_meta["x402/payment-response"]`. The same payment presented again is refused
+with the terms. Everything stays on the machine: the payer key is generated
+for the test and holds nothing; the facilitator is an `httptest` server that
+recovers the EIP-712 signer and checks the authorization against the
+requirements, and answers a synthetic transaction without touching a chain;
+recording in Stripe is off. The test vault holds no `auth.yml`, so the test
+mints its token with a signer of its own (`oauth.Testing_InstallSigner`).
+
 **Provider egress blocks loopback and private ranges by default**
 (`connect/ip_security.go`, `isPublicUnicast`). Reaching a local test server
 requires disabling the security policy at *two* inspection points — the
@@ -275,6 +300,11 @@ the provider evaluates the reversed client policy.
   blob small and predictable.
 - **`McpResource` is a package var**, not config. A second environment would
   need it from config, and it must match what the load balancer serves.
-- **The x402 path has never executed end to end** — x402 is disabled in the
-  local vault, so the payment required → `_meta["x402/payment"]` retry is
-  pinned by unit tests (`fetch_x402_test.go`), not by a live payment.
+- **The x402 path has not taken a real payment.** It runs end to end against
+  a local facilitator (§9), not against CDP on a chain: x402 is disabled in
+  the local vault, and x402 quotes only Base and Solana mainnet, so there is
+  no testnet to pay on.
+- **The only thing `fetch` sells is a Pro month**, at pro.yml's price ($5
+  today). x402 clients refuse a payment over $1 unless their owner raises the
+  cap, and some cannot raise it, so a default client cannot pay here; the
+  terms' error and `next_step` say so. Whether to change that is open.
