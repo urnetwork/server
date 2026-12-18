@@ -1,12 +1,11 @@
 //go:build sidecar_pending
 
-package computet3
-
 // D-CACHE-25's served sums on the real store (DESIGN-SECOND-PASS.md entry 25 §50.11; CACHE-20's "the check reads sums
 // per model and the bill"): model.ComputeServedCachedTokenSums sums a month's kind 1 charges' cached tokens per provider
 // and catalog id across networks, leaving out refunds, other kinds, charges outside the month and charges that name no
 // model or provider; computeservice's check reads those sums against computetest's fake seller bill and confirms each
 // model's billed price.
+package computet3
 
 import (
 	"context"
@@ -23,6 +22,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Compare monthly charges across networks with the seller's per-model bill.
 func TestComputeServedCachedTokenSumsFeedTheCachedPriceCheck(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
