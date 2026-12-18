@@ -28,16 +28,15 @@ func TestResidentControlCloseStopsNextPacket(t *testing.T) {
 		exchange.residentProfileForTest = func(context.Context, server.Id) (server.Id, bool, model.NetworkPeerCategory, *model.NetworkPeer, bool) {
 			return server.Id{}, false, model.NetworkPeerCategory(0), nil, false
 		}
-		source, destination := server.NewId(), server.NewId()
-		contractId := insertResidentFallbackContract(ctx, source, destination)
-		// the member the contract's create publishes
-		server.Redis(ctx, func(client server.RedisClient) {
-			countKey := residentPacketHoleKey(source, destination)
-			memberKey := countKey[:len(countKey)-len(":count")] + ":members"
-			server.Raise(client.Set(ctx, countKey, "1", model.ContractHoleTtl).Err())
-			server.Raise(client.Do(ctx, "ZADD", memberKey, "+inf", contractId.String()).Err())
-			server.Raise(client.PExpire(ctx, memberKey, model.ContractHoleTtl).Err())
-		})
+		sourceNetworkId, source := server.NewId(), server.NewId()
+		destinationNetworkId, destination := server.NewId(), server.NewId()
+		model.Testing_CreateDevice(ctx, sourceNetworkId, server.NewId(), source, "", "")
+		model.Testing_CreateDevice(ctx, destinationNetworkId, server.NewId(), destination, "", "")
+		// the real create publishes the pair's member in Redis
+		contractId, err := model.CreateContractNoEscrow(ctx, sourceNetworkId, source, destinationNetworkId, destination, model.ByteCount(1024))
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		resident := NewResident(ctx, exchange, source, server.NewId(), server.NewId())
 		defer func() {
