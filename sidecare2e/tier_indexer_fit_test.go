@@ -1,0 +1,705 @@
+//go:build (darwin || linux) && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TIER-12 runs a real receiving device and its search daemon inside FakeEnclaveProvider.
+// The archive is seeded as signed index shards. New messages use the private world's
+// SMTP receiver and EVS. The requesting device uses the mobile settings and a separate
+// admission. The provider and server share one process, so its peak RSS includes both.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/mxedgeservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The release workload with five years of mail and the full burst.
+func TestE2eTier12(t *testing.T) {
+	runTierIndexer(t, 5*365, 100, 24)
+}
+
+// A quick path check for the same five distinct mailbox grants.
+func TestE2eTierIndexerPath(t *testing.T) {
+	runTierIndexer(t, 2, 5, 1)
+}
+
+// A received message and its deadline on the wall clock.
+type tierIndexerMessage struct {
+	subject   string
+	repo      sidecar.Id
+	delivered time.Time
+}
+
+// Each run owns its private stores, fixture clock and device identities.
+func runTierIndexer(t *testing.T, days, burst, hours int) {
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := defaultMailConcurrencySettings()
+		settings.NetworkCount = 1
+		settings.ClientsPerNetwork = 3
+		settings.CaseTimeout = time.Hour
+		settings.Aliases = []string{"inbox"}
+		settings.Groups = []string{"studio", "school", "orders", "news"}
+		// The indexer's quarter-volume cache must be disk backed. The other T3
+		// devices keep the same transient state as the stock mail world.
+		indexerRoot := t.TempDir()
+		local := DefaultWorldSettings()
+		local.NetworkCount = settings.NetworkCount
+		local.ClientsPerNetwork = settings.ClientsPerNetwork
+		local.Hosts.CaseTimeout = settings.CaseTimeout
+		local.T3 = sidecart3.DefaultT3WorldSettings()
+		local.T3.Sidecar.StoreBackendForDevice = func(name string) (sidecar.SidecarStoreBackend, error) {
+			if name != "acme-2" {
+				return nil, nil
+			}
+			return sidecar.NewSidecarOsBackend(indexerRoot)
+		}
+		local.SidecarYamlLines = append(local.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		world := NewWorld(t, local)
+		defer world.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), settings.CaseTimeout)
+		defer cancel()
+		// Buy hosted storage before the owner anchors its log. Community bootstrap
+		// would require an island store, which this paid network does not use.
+		account, err := world.T3().AddNetwork(ctx, "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldAgeNetwork(ctx, account.NetworkId, settings.NetworkAge); err != nil {
+			t.Fatal(err)
+		}
+		if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		network, err := world.addNetworkDevices(ctx, account, settings.ClientsPerNetwork, func(name string, settings *sidecar.SidecarSettings) {
+			if name == "acme-2" {
+				settings.Search.RemoteServe = true
+				settings.Search.CacheByteCount = (10 << 30) / 4
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), worldAclPolicy(settings.AclGrants...)); err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range network.Clients {
+			evs, err := client.EvsClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Sidecar().BindSearchWrites(evs); err != nil {
+				t.Fatal(err)
+			}
+		}
+		clock := sidecartest.NewFakeClock(time.Now().UTC())
+		provider, vm, mail := bootTierIndexer(ctx, t, clock, world, settings, network)
+		defer provider.Close()
+		if len(mail.Mailboxes) != 5 || mail.Receiver.Name != "acme-2" {
+			t.Fatalf("got %d mailboxes and receiver %s", len(mail.Mailboxes), mail.Receiver.Name)
+		}
+		seedTierIndexer(ctx, t, mail, days)
+		connectTierArchives(ctx, t, world, mail, settings)
+		stop := hostTierIndexer(ctx, t, network, mail.Receiver)
+		defer stop()
+		indexer := mail.Receiver.Sidecar()
+		cached := syncTierIndexer(ctx, t, indexer, mail)
+		if cached >= (10<<30)/4 {
+			t.Fatalf("archive of %d bytes exceeds cpu-1 cache", cached)
+		}
+		t.Logf("indexed %d historical messages in five mailboxes, %d archive bytes", days*100*5, cached)
+		phone, closePhone := openTierIndexerPhone(ctx, t, world, network, mail.Receiver)
+		defer closePhone()
+		messages := sendTierBurst(ctx, t, world, mail, settings, burst)
+		late := waitTierSearch(ctx, t, indexer, messages)
+		// The sender's clock supplies a day of hourly traffic. Service readiness,
+		// SMTP latency and all search deadlines are measured on the wall clock.
+		for hour := 0; hour < hours; hour++ {
+			clock.Advance(time.Hour)
+			message, err := sendTierMessage(ctx, world, mail, settings, burst+hour, clock.Now(), false)
+			if err != nil {
+				t.Fatalf("hour %d: %v", hour+1, err)
+			}
+			late = max(late, waitTierSearch(ctx, t, indexer, []*tierIndexerMessage{message}))
+			messages = append(messages, message)
+		}
+		requireTierRemote(ctx, t, phone, mail.Receiver, messages[0])
+		current, err := provider.VmStatus(ctx, vm.VmId)
+		if err != nil || current.State != computeservice.ComputeVmRunning {
+			t.Fatalf("indexer lost its VM: %+v, %v", current, err)
+		}
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+			t.Fatal(err)
+		}
+		peak := usage.Maxrss
+		if runtime.GOOS == "linux" {
+			peak *= 1024
+		}
+		t.Logf("TIER-12 days=%d burst=%d hourly=%d searchable=%d longest=%v peak RSS=%d", days, burst, hours, len(messages), late, peak)
+		if peak <= 0 || peak*5 >= 8<<30 {
+			t.Fatalf("cpu-1 requires peak RSS below 1.6 GiB, measured %d bytes", peak)
+		}
+	})
+}
+
+// The provider's boot callback starts the actual mail service for the named indexer.
+func bootTierIndexer(ctx context.Context, t testing.TB, clock *sidecartest.FakeClock, world *World, settings *mailConcurrencySettings, network *WorldNetwork) (*computetest.FakeEnclaveProvider, *computeservice.ComputeVm, *mailNetwork) {
+	t.Helper()
+	tee, err := computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: "tier fit", Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tee.Close)
+	type bootResult struct {
+		mail *mailNetwork
+		err  error
+	}
+	booted := make(chan bootResult, 1)
+	var bootstrap []byte
+	provider, err := computetest.NewFakeEnclaveProvider(&computetest.FakeEnclaveProviderArgs{
+		Tee: tee, Clock: clock, Seed: "tier fit",
+		Boot: func(guestCtx context.Context, guest *computetest.FakeEnclaveGuest) error {
+			if !bytes.Equal(guest.Bootstrap(), bootstrap) {
+				booted <- bootResult{err: computetest.ErrFakeEnclaveBootRefused}
+				return computetest.ErrFakeEnclaveBootRefused
+			}
+			setup, cancel := context.WithTimeout(guestCtx, settings.PhaseTimeout)
+			mail, err := setUpMailNetwork(setup, world, settings, network)
+			cancel()
+			booted <- bootResult{mail: mail, err: err}
+			if err != nil {
+				return err
+			}
+			<-guestCtx.Done()
+			return guestCtx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(provider.Close)
+	small := sidecar.EnclaveIndexerShapeFor(nil, 5)
+	large := sidecar.EnclaveIndexerShapeFor(nil, 8)
+	if small.StepUp || small.ShapeId != "cpu-1" || !large.StepUp || large.ShapeId != "cpu-2s" {
+		t.Fatalf("wrong indexer choices: %+v and %+v", small, large)
+	}
+	catalog, err := provider.Catalog(ctx)
+	if err != nil || catalog.GammaNanoUsd != model.ComputeCreditNanoUsd {
+		t.Fatalf("indexer catalog: %v", err)
+	}
+	ledger := model.DefaultComputeLedgerSettings()
+	price := func(id string, cpu, gib int64) int64 {
+		t.Helper()
+		for _, shape := range catalog.Shapes {
+			if shape.ShapeId != id {
+				continue
+			}
+			if shape.VcpuCount != cpu || shape.MemoryByteCount != gib<<30 || shape.DiskByteCount != 10<<30 {
+				t.Fatalf("bad resources: %+v", shape)
+			}
+			hour, err := model.ComputeRetailPrice(ledger, model.ComputePriceClassHour, shape.HourNanoGamma)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return hour * int64(ledger.TierEnclaveMonthTime/time.Hour)
+		}
+		t.Fatalf("missing %s", id)
+		return 0
+	}
+	base, upgrade := price(small.ShapeId, 1, 2), price(large.ShapeId, 2, 4)
+	if base != 4_380_000_000 || upgrade != 8_760_000_000 || upgrade-base > ledger.TierPlans[0].ComputeCredits*model.ComputeCreditNanoUsd {
+		t.Fatalf("month prices %d and %d do not fit the allowance", base, upgrade)
+	}
+	t.Logf("indexer quote cpu-1=%d, eight mailboxes cpu-2s=%d, from allowance=%d nano-USD", base, upgrade, upgrade-base)
+	const version = "computetest-1"
+	root := provider.Image(version).PayloadRootSha256()
+	id := sidecar.NewId()
+	bootstrap, err = sidecar.NewEnclaveBootstrap(&sidecar.EnclaveBootstrapArgs{
+		EnclaveId: id, Incarnation: 1, NetworkId: sidecar.Id(network.NetworkId),
+		Role: protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, ImageVersion: version, PayloadRootSha256: root[:],
+		BrokerUrl: "https://broker.example", SidecarId: network.Clients[2].Sidecar().Identity().SidecarId,
+	}, sidecar.DefaultEnclaveFormatSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sidecar.EnclaveBootstrapSha256(bootstrap)
+	token := sha256.Sum256(id.Bytes())
+	vm, err := provider.CreateVm(ctx, &computeservice.ComputeVmSpec{
+		ShapeId: small.ShapeId, EnclaveId: id, Incarnation: 1, ImageVersion: version,
+		Bootstrap: bootstrap, BootstrapSha256: digest[:], VmToken: token[:],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(provider.Settings().BootDelay)
+	select {
+	case result := <-booted:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		return provider, vm, result.mail
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+		return nil, nil, nil
+	}
+}
+
+// The historical archive ends before the two active windows. Each of its five
+// signed refs has one hundred paths a day with realistic MIME header fields.
+func seedTierIndexer(ctx context.Context, t testing.TB, mail *mailNetwork, days int) {
+	t.Helper()
+	writer, err := mail.Reader.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !writer.Format2Admitted() {
+		t.Fatal("indexing requires the verified writer's format-2 admission")
+	}
+	end := time.Now().UTC().Truncate(24 * time.Hour).Add(-90 * 24 * time.Hour)
+	start := end.Add(-time.Duration(days) * 24 * time.Hour)
+	for _, box := range mail.Mailboxes {
+		batches := make([]*sidecar.SearchTestMailBatch, 0, 4*days)
+		for day := range days {
+			for section := range 4 {
+				at := start.Add(time.Duration(4*day+section) * 6 * time.Hour)
+				message := fmt.Sprintf("From: archive%d@example.test\r\nTo: %s\r\nSubject: Project schedule %d %d\r\nDate: %s\r\n\r\nThe updated schedule for this morning lists the next workshop and delivery times for the project team.\r\n",
+					section, box.Addresses[0], day, section, at.Format(time.RFC1123Z))
+				batches = append(batches, &sidecar.SearchTestMailBatch{
+					First: at, Interval: 24 * time.Hour / 100, Count: 25, Message: []byte(message),
+				})
+			}
+		}
+		if err := sidecar.WriteSearchTestEvsMailArchive(ctx, writer.Repo(box.RepoId), sidecar.SearchTestBucketStartDay(end), batches); err != nil {
+			t.Fatalf("sign %s archive: %v", box.Name, err)
+		}
+		t.Logf("signed %d historical rows on %s", len(batches)*25, box.Name)
+	}
+}
+
+// Mail search can include a group only through the member's r/ references.
+// Deliver a separate setup message to each mailbox and wait for the receiving
+// member's joined view before measuring the burst.
+func connectTierArchives(ctx context.Context, t testing.TB, world *World, mail *mailNetwork, settings *mailConcurrencySettings) {
+	t.Helper()
+	waiting := make(map[sidecar.Id]string)
+	for i := range mail.Mailboxes {
+		message, err := sendTierMessage(ctx, world, mail, settings, 1000+i, time.Now(), true)
+		if err != nil {
+			t.Fatalf("setup message for %s: %v", mail.Mailboxes[i].Name, err)
+		}
+		waiting[message.repo] = message.subject
+	}
+	window, cancel := context.WithTimeout(ctx, settings.PhaseTimeout)
+	defer cancel()
+	for {
+		entries, err := mailListAll(window, mail.ReceiverMail, settings.ListPageCount)
+		if err == nil {
+			for _, entry := range entries {
+				if expected, ok := waiting[entry.RepoId]; ok && entry.Entry.GetSubject() == expected && !entry.Waiting {
+					delete(waiting, entry.RepoId)
+				}
+			}
+		}
+		if len(waiting) == 0 {
+			t.Log("the receiving member joined all five mailboxes")
+			return
+		}
+		select {
+		case <-window.Done():
+			t.Fatalf("%d mailboxes missing from the receiver's joined view: %v", len(waiting), err)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// The receiver signs both services into the network configuration. The installed
+// daemon answers remote requests from the same cached snapshots it searches locally.
+func hostTierIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, device *sidecart3.T3Device) func() {
+	t.Helper()
+	running := device.Sidecar()
+	running.BindMemberSearch(ctx, device.EvsClient)
+	running.SetSearchConditions(true, true, false)
+	running.SetSearchForeground(true)
+	directory, err := os.MkdirTemp("", "tier-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	settings := sidecar.DefaultSidecarSettings()
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: "tier", StateDirectory: directory, SocketPath: filepath.Join(directory, "s"), Home: directory,
+		Local: settings.LocalSettings, Version: sidecar.Version,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	closeDaemon := sync.OnceFunc(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close indexer: %v", err)
+		}
+	})
+	t.Cleanup(closeDaemon)
+	networkId := sidecar.Id(network.NetworkId)
+	if err := daemon.AddSidecar(networkId, running); err != nil {
+		t.Fatal(err)
+	}
+	budget, err := sidecar.NewSidecarRemoteBudget(settings.Search, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove, err := daemon.HostRemoteSearch(networkId, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	services := []protocol.IndexerService{protocol.IndexerService_INDEXER_SERVICE_MAIL, protocol.IndexerService_INDEXER_SERVICE_SEARCH}
+	if err := running.DesignateIndexer(ctx, protocol.IndexerScope_INDEXER_SCOPE_MEMBER, services, false,
+		device.Follower().CurrentConfigKey, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("designate indexer: %v", err)
+	}
+	config := device.Follower().Client()
+	if err := config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.Sync(ctx, config.Pin().GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		remove()
+		closeDaemon()
+	}
+}
+
+// All five archives must actually be held by the service before the burst.
+func syncTierIndexer(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar, mail *mailNetwork) int64 {
+	t.Helper()
+	ready, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	defer cancel()
+	var nextReport time.Time
+	for {
+		if err := indexer.RunSearchBackgroundSync(ready); err != nil {
+			t.Fatal(err)
+		}
+		var bytes int64
+		complete := 0
+		for _, box := range mail.Mailboxes {
+			status, err := indexer.GetSearchStatus(&box.RepoId)
+			if err != nil {
+				t.Fatalf("archive status for %s: %v", box.Name, err)
+			}
+			if !time.Now().Before(nextReport) {
+				t.Logf("archive status on %s: %+v", box.Name, status)
+			}
+			if status != nil && status.IndexOn && status.AllCachedByteCount > 0 && status.AllMissingByteCount == 0 {
+				complete++
+				bytes += status.AllCachedByteCount
+			}
+		}
+		if !time.Now().Before(nextReport) {
+			nextReport = time.Now().Add(time.Minute)
+		}
+		if complete == len(mail.Mailboxes) {
+			return bytes
+		}
+		select {
+		case <-ready.Done():
+			t.Fatalf("only %d of %d mailbox archives were held", complete, len(mail.Mailboxes))
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// The phone-side native core has a fresh enrollment and uses the production
+// remote requester. No public SDK endpoints or public DNS are involved.
+func openTierIndexerPhone(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, receiver *sidecart3.T3Device) (*sidecar.Sidecar, func()) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	authKey, err := network.OwnerAuthKey(window, 5*time.Minute, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := sidecar.DefaultSidecarSettings()
+	sidecar.ApplyMobileSidecarSearchSettings(settings.Search)
+	stack := world.T3()
+	device, err := sidecart3.StartT3Sidecar(ctx, stack.Net(), "cleo", stack.Api(), stack.Exchange(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(device.Close)
+	if err := device.EnrollOnline(window, &sidecar.SidecarEnrollCredential{AuthKey: authKey}); err != nil {
+		t.Fatal(err)
+	}
+	phone := device.Sidecar()
+	owner := network.Owner().Sidecar()
+	anchor, err := owner.Anchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := phone.TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
+	replica, err := phone.OpenMemberReplica(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := phone.Identity()
+	approval, err := owner.OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		SidecarId: identity.SidecarId, MemberId: network.MemberId(), IdentityPublicKey: identity.IdentityPublicKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.DecideApproval(window, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.ConfigFollower().WaitStanding(window); err != nil {
+		t.Fatal(err)
+	}
+	// The requester verifies every remote mail hit against its own mailbox
+	// flags and group references. It runs no receiving service.
+	mailSettings := sidecar.DefaultMailSettings()
+	mailSettings.Receive.Enabled = false
+	if _, err := phone.MailWith(mailSettings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phone.StartMail(); err != nil {
+		t.Fatal(err)
+	}
+	phone.SetSearchForeground(true)
+	phone.SetSearchConditions(true, false, false)
+	if err := phone.SetSearchRemote(sidecar.SearchRemoteOwn); err != nil {
+		t.Fatal(err)
+	}
+	choices := phone.GetSearchIndexers()
+	if len(choices) != 1 || choices[0].SidecarId != receiver.Sidecar().Identity().SidecarId {
+		t.Fatalf("the signed mail indexer was absent on the requesting device: %d choices", len(choices))
+	}
+	return phone, func() {
+		replica.Close()
+		device.Close()
+	}
+}
+
+// Only the setup mail waits for MX routing to settle. Every measured
+// arrival must complete on the first SMTP transaction.
+func sendTierMessage(ctx context.Context, world *World, mail *mailNetwork, settings *mailConcurrencySettings, sequence int, at time.Time, setup bool) (*tierIndexerMessage, error) {
+	box := mail.Mailboxes[sequence%len(mail.Mailboxes)]
+	to := box.Addresses[0]
+	sender := world.dnssec.sender
+	from := sender.Address(worldSenderAligned.String())
+	subject := fmt.Sprintf("orchardquartz parcel %04d", sequence)
+	if setup {
+		subject = fmt.Sprintf("Mailbox setup %04d", sequence)
+	}
+	body := "Delivery scheduled for " + at.UTC().Format(time.RFC3339)
+	messageId := fmt.Sprintf("tier-%d@%s", sequence, sender.Domain())
+	message, err := sender.Message(ctx, worldSenderAligned, from, to, subject, messageId, body)
+	if err != nil {
+		return nil, err
+	}
+	delivery := &WorldMailDelivery{Dns: mail.MailDns, From: from, To: []string{to}, Message: message}
+	options := *settings.Mail
+	source := sender.Source(worldSenderAligned)
+	options.SenderAddress = netip.AddrPortFrom(source.Addr(), source.Port()+uint16(sequence))
+	options.SenderHelo = sender.settings.MtaHost
+	deliver := world.DeliverMail
+	if setup {
+		deliver = world.AwaitMailDelivery
+	}
+	if err := deliver(ctx, delivery, &options); err != nil {
+		return nil, err
+	}
+	return &tierIndexerMessage{subject: subject, repo: box.RepoId, delivered: time.Now()}, nil
+}
+
+// Spread arrivals across the minute, allowing independent transactions to overlap.
+func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNetwork, settings *mailConcurrencySettings, count int) []*tierIndexerMessage {
+	t.Helper()
+	start := time.Now()
+	window, cancel := context.WithDeadline(ctx, start.Add(time.Minute))
+	defer cancel()
+	messages := make([]*tierIndexerMessage, count)
+	errs := make([]error, count)
+	// One private MTA uses the stock simultaneous-session limit for its /24.
+	// Time queued at the sender still counts against the one-minute deadline.
+	sessions := min(count, mxedgeservice.DefaultMxEdgeSettings().NetworkSenderSessionCount)
+	var group sync.WaitGroup
+	for session := range sessions {
+		group.Go(func() {
+			for i := session; i < count; i += sessions {
+				at := start.Add(time.Duration(i) * 550 * time.Millisecond)
+				select {
+				case <-window.Done():
+					errs[i] = window.Err()
+				case <-time.After(time.Until(at)):
+					messages[i], errs[i] = sendTierMessage(window, world, mail, settings, i, at, false)
+				}
+			}
+		})
+	}
+	group.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("delivery %d of %d failed on the first attempt: %v", i+1, count, err)
+		}
+		if messages[i].delivered.Sub(start) > time.Minute {
+			t.Fatalf("delivery %d exceeded the one-minute burst", i+1)
+		}
+	}
+	t.Logf("accepted %d first-attempt SMTP transactions in %v", count, time.Since(start))
+	return messages
+}
+
+// Track each subject on its own mailbox and measure when the indexer first returns it.
+func waitTierSearch(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar, messages []*tierIndexerMessage) time.Duration {
+	t.Helper()
+	waiting := make(map[string]*tierIndexerMessage)
+	var repos []sidecar.Id
+	first := messages[0].delivered
+	for _, message := range messages {
+		waiting[message.subject] = message
+		if !slices.Contains(repos, message.repo) {
+			repos = append(repos, message.repo)
+		}
+		if message.delivered.Before(first) {
+			first = message.delivered
+		}
+	}
+	window, cancel := context.WithDeadline(ctx, first.Add(10*time.Minute))
+	defer cancel()
+	var longest time.Duration
+	for {
+		if err := indexer.RunSearchBackgroundSync(window); err != nil {
+			t.Fatalf("sync with %d messages outstanding: %v", len(waiting), err)
+		}
+		hits := readTierSearch(window, t, indexer, &sidecar.SearchRequest{
+			Text: "orchardquartz", Repos: repos, Scope: sidecar.SearchLatest, Remote: sidecar.SearchRemoteOff,
+		})
+		for _, hit := range hits {
+			message := waiting[tierSearchSubject(hit)]
+			if message == nil {
+				continue
+			}
+			if message.repo != hit.Repo || hit.By != "" || hit.DocKind != int(sidecar.IndexDocMail) {
+				t.Fatal("message was answered outside its mailbox or local index")
+			}
+			elapsed := time.Since(message.delivered)
+			if elapsed > 10*time.Minute {
+				t.Fatalf("%s took %v to be searchable", message.subject, elapsed)
+			}
+			longest = max(longest, elapsed)
+			delete(waiting, message.subject)
+		}
+		if len(waiting) == 0 {
+			return longest
+		}
+		select {
+		case <-window.Done():
+			t.Fatalf("%d of %d messages missing after ten minutes", len(waiting), len(messages))
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// Read every page so a truncated response cannot masquerade as a complete index.
+func readTierSearch(ctx context.Context, t testing.TB, core *sidecar.Sidecar, request *sidecar.SearchRequest) []sidecar.SearchHit {
+	t.Helper()
+	stream, err := core.Search(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var hits []sidecar.SearchHit
+	for {
+		page, progress, done, err := stream.Next()
+		// A new deposit can replace the pinned mailbox while the readiness
+		// probe reads it. Discard every page and probe again on the same clock.
+		if errors.Is(err, sidecar.ErrSearchCursorExpired) && ctx.Err() == nil {
+			return nil
+		}
+		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
+			t.Fatalf("search failed or fell back: %v, %q", err, progress.FallbackReason)
+		}
+		hits = append(hits, page...)
+		if done {
+			return hits
+		}
+	}
+}
+
+// A search hit's subject is field 1.
+func tierSearchSubject(hit sidecar.SearchHit) string {
+	for _, field := range hit.Fields {
+		if field.Field == 1 {
+			return field.Text
+		}
+	}
+	return ""
+}
+
+// The requesting device must receive its result from the signed indexer.
+func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar, receiver *sidecart3.T3Device, message *tierIndexerMessage) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	choices := phone.GetSearchIndexers()
+	if len(choices) != 1 || choices[0].SidecarId != receiver.Sidecar().Identity().SidecarId || choices[0].Name == "" {
+		t.Fatal("indexer designation changed before search more")
+	}
+	client, err := phone.Mail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.Search(window, &sidecar.MailSearchArgs{Text: strings.Fields(message.subject)[0], More: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	var hits []sidecar.SearchHit
+	for {
+		page, progress, done, err := stream.Next()
+		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
+			t.Fatalf("search more failed: %v, %+v", err, progress)
+		}
+		hits = append(hits, page...)
+		if done {
+			if progress.Remote != sidecar.SearchRemoteStateAnswered || progress.RemoteBy == nil || *progress.RemoteBy != choices[0].SidecarId {
+				t.Fatalf("unexpected search more source: %+v", progress)
+			}
+			t.Logf("the named indexer returned %d mail hits", len(hits))
+			break
+		}
+	}
+	for _, hit := range hits {
+		if hit.By == choices[0].Name && hit.Repo == message.repo && hit.DocKind == int(sidecar.IndexDocMail) && tierSearchSubject(hit) == message.subject {
+			t.Log("search more returned the first burst message from the designated indexer")
+			return
+		}
+	}
+	t.Fatalf("none of %d hits identified the designated indexer's response", len(hits))
+}
