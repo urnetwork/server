@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,15 +180,33 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 	if merged[0].artifact.requiredVersion != 902 {
 		t.Fatal("ordering rewrote the merged list")
 	}
-	// a gap would shift every later row column as surely as a swap
-	artifacts := migrationCurrentSuffixArtifacts()
-	if len(artifacts) == 0 || artifacts[0].requiredVersion != 794 || artifacts[len(artifacts)-1].requiredVersion != server.MigrationCount() {
-		t.Fatalf("suffix artifacts do not run from 794 to the head %d", server.MigrationCount())
+	// Check the actual registered prefix and the pending contracts from
+	// their own registrations. A missing registration must remain visible.
+	contracts := migrationCurrentSuffixContracts()
+	registered := server.RegisteredMigrationCount()
+	linked := migrationCurrentSuffixContractsInVersionOrder(competitionSidecarSourceMigrationContracts())
+	linked = slices.DeleteFunc(linked, func(contract snMainnetMigrationContract) bool {
+		return contract.artifact.requiredVersion <= registered
+	})
+	if err := migrationSuffixOrderError(contracts, linked, registered, server.MigrationCount()); err != nil {
+		t.Fatal(err)
 	}
-	for index := 1; index < len(artifacts); index++ {
-		if artifacts[index].requiredVersion != artifacts[index-1].requiredVersion+1 {
-			t.Fatalf("suffix artifacts are not contiguous at %d: %d after %d", index, artifacts[index].requiredVersion, artifacts[index-1].requiredVersion)
+	artifacts := migrationCurrentSuffixArtifacts()
+	if len(artifacts) != len(contracts) {
+		t.Fatalf("suffix has %d artifacts for %d contracts", len(artifacts), len(contracts))
+	}
+	var expressions []string
+	for index, contract := range contracts {
+		if artifacts[index] != contract.artifact {
+			t.Fatalf("suffix artifact %d differs from its contract", index)
 		}
+		for migrationCurrentSuffixFirstVersion+len(expressions) < contract.artifact.requiredVersion {
+			expressions = append(expressions, "true")
+		}
+		expressions = append(expressions, contract.query)
+	}
+	if migrationCurrentSuffixArtifactQueries() != strings.Join(expressions, ",\n") {
+		t.Fatal("the emitted SQL changed a contract expression or a placeholder column")
 	}
 }
 
