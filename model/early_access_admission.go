@@ -94,6 +94,9 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 	var options []any
 	if preview {
 		options = append(options, server.OptReadOnly())
+	} else {
+		// Read the latest pause, queue and capacity after the program lock.
+		options = append(options, server.TxReadCommitted)
 	}
 	var result *EarlyAccessRun
 	var decisionErr error
