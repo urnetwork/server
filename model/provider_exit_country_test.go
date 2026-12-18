@@ -53,16 +53,7 @@ func TestRelocatedConnectionIsAnsweredForTheProbesCountryOnly(t *testing.T) {
 			ObservedAt:    server.NowUtc().Add(time.Second),
 		})
 		relocation := RelocateConnectionsToProbedEgress(ctx, moved.clientId)
-		if relocation == nil || len(relocation.Relocations) != 1 {
-			t.Fatalf("relocation %+v, want the one live connection moved", relocation)
-		}
-		connect.AssertEqual(t, relocation.Relocations[0].ConnectionId, moved.connectionId)
-		connect.AssertEqual(t, relocation.Relocations[0].FromCountryCode, "us")
-		connect.AssertEqual(t, relocation.Relocations[0].ToCountryCode, "ca")
-		connect.AssertEqual(t, relocation.Probe.Unstable(), false)
-		if again := RelocateConnectionsToProbedEgress(ctx, stay.clientId); again == nil || len(again.Relocations) != 0 {
-			t.Fatalf("a probe that agrees with its listing moved %+v", again)
-		}
+		stayRelocation := RelocateConnectionsToProbedEgress(ctx, stay.clientId)
 
 		egressTestPasses(ctx, t)
 		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed} {
@@ -77,6 +68,17 @@ func TestRelocatedConnectionIsAnsweredForTheProbesCountryOnly(t *testing.T) {
 			if !slices.Contains(ca, moved.clientId) {
 				t.Errorf("%s: the Canada answer %v does not hold the relocated provider", rankMode, ca)
 			}
+		}
+
+		if relocation == nil || len(relocation.Relocations) != 1 {
+			t.Fatalf("relocation %+v, want the one live connection moved", relocation)
+		}
+		connect.AssertEqual(t, relocation.Relocations[0].ConnectionId, moved.connectionId)
+		connect.AssertEqual(t, relocation.Relocations[0].FromCountryCode, "us")
+		connect.AssertEqual(t, relocation.Relocations[0].ToCountryCode, "ca")
+		connect.AssertEqual(t, relocation.Probe.Unstable(), false)
+		if stayRelocation == nil || len(stayRelocation.Relocations) != 0 {
+			t.Fatalf("a probe that agrees with its listing moved %+v", stayRelocation)
 		}
 	})
 }
