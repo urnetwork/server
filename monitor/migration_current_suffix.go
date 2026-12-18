@@ -1272,6 +1272,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the usage archive's capture leaves no copy of a zero-byte snapshot,
 		// versioned by its position
 		[]snMainnetMigrationContract{providerUsageArchiveZeroByteSkipMigrationContract()},
+		// agent sign-up, agent keys, per-key day usage, x402 purchases and x402
+		// Team periods, versioned by its position
+		[]snMainnetMigrationContract{agentAccountsMigrationContract()},
 	))
 })
 

@@ -253,6 +253,14 @@ func (self *deletedNetworkTable) countSql() string {
 var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "account_preferences", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "account_api_key", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	// an agent key's policy, the clients it opened and its day usage
+	// (agent_key_model.go, agent_usage_model.go); its x402 purchases stay,
+	// as every payment does
+	{table: "account_api_key_policy", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	{table: "account_api_key_client", keyColumn: "network_id", keyColumns: []string{"client_id"}},
+	{table: "account_api_key_usage_day", keyColumn: "network_id", keyColumns: []string{"network_id", "api_key_id", "day"}},
+	// an agent's own sign-up (network_agent_model.go)
+	{table: "network_agent", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "auth_code_redemption", keyColumn: "network_id", keyColumns: []string{"code_sha256", "request_id"}},
 	{table: "account_feedback", keyColumn: "network_id", keyColumns: []string{"feedback_id"}},

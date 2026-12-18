@@ -12475,6 +12475,13 @@ var migrations = []any{
 	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
 	// and the trigger on transfer_contract and its partitions keeps calling it.
 	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// Agents as customers (agent_accounts_schema.go; sidecar DESIGN-MCP.md
+	// §51.5, §51.8, §51.12; CO-148, CO-150): an agent's own sign-up, agent
+	// keys' policies, the clients they open, per-key day usage, every x402
+	// purchase by its settle transaction and x402 Team periods. New tables
+	// only, under a five-second lock bound; the running release writes none.
+	newSqlMigration(agentAccountsSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App
