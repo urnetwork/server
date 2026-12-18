@@ -32,6 +32,17 @@
 // Keys are only added while the process runs. A key the vault no longer lists
 // keeps verifying until restart and no longer signs.
 //
+// Pinning. A key path names every version of its file (`tls/<domain>/<domain>.key`
+// holds each `tls/<version>/<domain>/<domain>.key`, newest first), so a renewed
+// web certificate under it becomes a token key. A path that names one version
+// (`tls/<version>/<domain>/<domain>.key`) holds that version alone: listing
+// each held version this way pins the token keys, and a later certificate is a
+// web key only. A file is held once however many listed paths resolve to it.
+// A pinned version a host lacks holds nothing there, at first use and at every
+// reread, and never stops the host gaining keys under the other paths: a
+// reread that cannot resolve a path keeps the keys the read before held under
+// it, so what fails to resolve neither retires its keys nor blocks a gain.
+//
 // The keyring remembers the claims of the tokens it verified
 // (by_jwt_verified_cache.go). Installing a key set that no longer holds a key
 // the previous set held raises the removal generation, which ends every
@@ -270,8 +281,9 @@ func (self *byJwtKeyring) setKeys(keys *byJwtKeys) {
 // interval ago, and reports whether the keyring now holds a kid that seenKeys,
 // the caller's view, lacks. Rereads are serialized, so a caller refused by the
 // interval still sees the keys an earlier or concurrent reread gained. A reread
-// that cannot resolve a key path or read the shared secrets, or finds no key,
-// keeps the held keys.
+// that cannot read the key paths or the shared secrets, or finds no key, keeps
+// the held keys; one that cannot resolve a key path keeps the keys held under
+// that path and reads the others (readByJwtKeys).
 func (self *byJwtKeyring) reread(seenKeys *byJwtKeys) bool {
 	self.readLock.Lock()
 	defer self.readLock.Unlock()
@@ -435,6 +447,9 @@ type byJwtKeys struct {
 	// did not parse, so a reread reads only new and rewritten files
 	pathKeys              map[string]*byJwtKey
 	pathFailedModifyTimes map[string]time.Time
+	// the listed key files held under each key path, so a reread that cannot
+	// resolve the path keeps them
+	keyPathKeys map[string][]*byJwtKey
 	// raised whenever an installed set drops a key the set before it verified
 	// with (`byJwtKeyring.setKeys`); a verification remembered under an older
 	// generation no longer answers
@@ -529,11 +544,14 @@ func (self *byJwtKeys) privateKeysSigningFirst(signingKey *byJwtKey) []crypto.Pr
 
 // Reads the keys the vault lists, reusing every file that previous holds and
 // that was not modified since, and every shared secret it holds unchanged.
-// Every listed file is read, and one that cannot be read or parsed is skipped,
-// as is a shared secret that does not decode. The first read (previous nil)
-// skips a key path that cannot be resolved, or shared secrets that cannot be
-// read; a reread fails instead, so what failed to resolve does not retire its
-// keys. Fails when no key is listed.
+// Every listed file is read once, however many key paths resolve to it, and
+// one that cannot be read or parsed is skipped, as is a shared secret that
+// does not decode. A key path that cannot be resolved holds what previous held
+// under it: nothing at the first read (previous nil), and on a reread the keys
+// the read before held, so what failed to resolve does not retire its keys,
+// and a pinned version this host lacks does not stop it gaining keys under
+// the other paths. The first read skips shared secrets that cannot be read; a
+// reread fails instead. Fails when no key is listed.
 func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtKeys, error) {
 	keyPaths, err := settings.keyPaths()
 	if err != nil {
@@ -548,19 +566,46 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 		algorithmKeys:         map[string][]*byJwtKey{},
 		pathKeys:              map[string]*byJwtKey{},
 		pathFailedModifyTimes: map[string]time.Time{},
+		keyPathKeys:           map[string][]*byJwtKey{},
 	}
 	listedKeys := map[*byJwtKey]bool{}
+	// adds a listed key file under keyPath
+	listKey := func(keyPath string, key *byJwtKey) {
+		keys.keys = append(keys.keys, key)
+		keys.pathKeys[key.path] = key
+		keys.keyPathKeys[keyPath] = append(keys.keyPathKeys[keyPath], key)
+		listedKeys[key] = true
+	}
 	errs := []error{}
 	for _, keyPath := range keyPaths {
 		paths, err := settings.resourcePaths(keyPath)
 		if err != nil {
-			if previous != nil {
-				return nil, err
+			if previous == nil {
+				glog.Infof("[jwt]key path %s holds no key here. err = %s\n", keyPath, err)
+				errs = append(errs, err)
+				continue
 			}
-			errs = append(errs, err)
+			// a version this host never held stays silent: rereads are frequent
+			if heldKeys := previous.keyPathKeys[keyPath]; 0 < len(heldKeys) {
+				glog.Infof("[jwt]key path %s did not resolve; kept its %d held key(s). err = %s\n", keyPath, len(heldKeys), err)
+				for _, key := range heldKeys {
+					if _, ok := keys.pathKeys[key.path]; !ok {
+						listKey(keyPath, key)
+					}
+				}
+			}
 			continue
 		}
 		for _, path := range paths {
+			if _, ok := keys.pathKeys[path]; ok {
+				// an exact version path resolves to its file twice (as itself
+				// and as a version under its parent), and two listed paths can
+				// name one file
+				continue
+			}
+			if _, ok := keys.pathFailedModifyTimes[path]; ok {
+				continue
+			}
 			info, err := os.Stat(path)
 			if err != nil {
 				errs = append(errs, err)
@@ -569,9 +614,7 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			modifyTime := info.ModTime()
 			if previous != nil {
 				if key, ok := previous.pathKeys[path]; ok && key.modifyTime.Equal(modifyTime) {
-					keys.keys = append(keys.keys, key)
-					keys.pathKeys[path] = key
-					listedKeys[key] = true
+					listKey(keyPath, key)
 					continue
 				}
 				if failedModifyTime, ok := previous.pathFailedModifyTimes[path]; ok && failedModifyTime.Equal(modifyTime) {
@@ -605,9 +648,7 @@ func readByJwtKeys(settings *byJwtKeyringSettings, previous *byJwtKeys) (*byJwtK
 			} else {
 				glog.Errorf("[jwt]could not compute kid: %s\n", err)
 			}
-			keys.keys = append(keys.keys, key)
-			keys.pathKeys[path] = key
-			listedKeys[key] = true
+			listKey(keyPath, key)
 		}
 	}
 
@@ -714,6 +755,7 @@ func (self *byJwtKeys) withKeys(addedKeys ...*byJwtKey) *byJwtKeys {
 		algorithmKeys:         maps.Clone(self.algorithmKeys),
 		pathKeys:              self.pathKeys,
 		pathFailedModifyTimes: self.pathFailedModifyTimes,
+		keyPathKeys:           self.keyPathKeys,
 	}
 	for _, key := range addedKeys {
 		if _, ok := keys.kidKeys[key.kid]; !ok && key.kid != "" {
