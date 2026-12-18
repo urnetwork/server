@@ -165,6 +165,20 @@ func TestComputeGammaOpsOnT3(t *testing.T) {
 				t.Fatalf("the %s: %v", step.Kind, err)
 			}
 		}
+		// A withdrawal credits the coldkey without consuming its nonce. The mint and cap do, and
+		// the spend first appears at 112 as a hotkey transaction.
+		for _, check := range []struct {
+			key   byte
+			head  int64
+			count int64
+		}{
+			{key: 1, head: 100, count: 0}, {key: 1, head: 110, count: 2}, {key: 3, head: 110, count: 0}, {key: 3, head: 112, count: 1},
+		} {
+			count, err := model.ComputeGammaRecordedCount(t3.ctx, t3.db, [32]byte(key(check.key)), check.head)
+			if err != nil || count != check.count {
+				t.Fatalf("wallet count %+v got %d err %v", check, count, err)
+			}
+		}
 		ops, err := model.ComputeGammaOpsOfPayment(t3.env, t3.ctx, paymentId)
 		if err != nil || len(ops) != len(steps) {
 			t.Fatalf("the top-up's steps: %v, %v", ops, err)
