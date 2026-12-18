@@ -118,3 +118,42 @@ func TestEarlyAccessManualReviewInOpenModes(t *testing.T) {
 		}
 	})
 }
+
+// Neither a matching digest nor a stale transaction snapshot may admit
+// someone past a pause or the last place another account just consumed.
+func TestEarlyAccessOperatorReadsCommittedLimits(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		for _, limit := range []string{"pause", "capacity"} {
+			program, now, _ := earlyAccessDrawFixture(t, EarlyAccessModeDryRun, 1, 0, 1, 0)
+			reviewer := server.NewId()
+			Testing_CreateNetwork(ctx, reviewer, "review-after-"+limit, server.NewId())
+			op := EarlyAccessOperation{Action: "admit", Program: program, NetworkId: &reviewer, Reason: "review"}
+			preview, err := DecideEarlyAccess(ctx, op, now, true, "")
+			if err != nil || preview == nil || preview.Digest == "" {
+				t.Fatalf("review preview: %+v %v", preview, err)
+			}
+			var decision *EarlyAccessDecision
+			earlyAccessAfterProgramCommit(t, program, func(tx server.PgTx) {
+				if limit == "pause" {
+					reason := EarlyAccessPauseReasonReview
+					setEarlyAccessPauseInTx(ctx, tx, program, &reason, now)
+					return
+				}
+				// A member from an earlier UTC day fills the cap, with
+				// no write to the current day's aggregate to force a retry.
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_early_access (network_id, program, state, admit_time, admit_path)
+					VALUES ($1, $2, 'admitted', $3, 'manual')
+				`, server.NewId(), program, now.AddDate(0, 0, -1)))
+			}, func() {
+				decision, err = DecideEarlyAccess(ctx, op, now, false, preview.Digest)
+			})
+			if err == nil || decision != nil || GetNetworkEarlyAccess(ctx, reviewer, program) != nil {
+				t.Errorf("waiting operator missed the committed %s: %+v %v", limit, decision, err)
+			}
+		}
+	})
+}
