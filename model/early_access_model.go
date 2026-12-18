@@ -42,8 +42,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/urnetwork/glog"
-
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 )
 
@@ -84,6 +83,8 @@ var (
 
 // The waitlist's and the pause's tunables.
 type EarlyAccessSettings struct {
+	// Logger for config and cache failures. Nil uses the process logger.
+	Log connect.Logger
 	// The longest program key, in characters. The tables' program columns are
 	// varchar(32), so a change is a migration.
 	ProgramMaxLength int
@@ -104,6 +105,14 @@ type EarlyAccessSettings struct {
 	// when the clock does not pass it: PostgreSQL's timestamp resolution, the
 	// least step that still orders after.
 	RequestTimeStep time.Duration
+}
+
+// Resolve the process default at construction for an unconfigured owner.
+func (self *EarlyAccessSettings) logger() connect.Logger {
+	if self.Log != nil {
+		return self.Log
+	}
+	return connect.DefaultLogger()
 }
 
 // A new instance on every call.
@@ -602,6 +611,7 @@ func setEarlyAccessPauseInTx(ctx context.Context, tx server.PgTx, program string
 // called lands nothing. Safe for concurrent use; no state lock is held during
 // a read.
 type earlyAccessCache[V any] struct {
+	log           connect.Logger
 	ttl           time.Duration
 	readTimeout   time.Duration
 	retryInterval time.Duration
@@ -631,6 +641,7 @@ func newEarlyAccessCache[V any](
 	readValue func(ctx context.Context, key string) V,
 ) *earlyAccessCache[V] {
 	return &earlyAccessCache[V]{
+		log:           settings.logger(),
 		ttl:           ttl,
 		readTimeout:   settings.CacheReadTimeout,
 		retryInterval: settings.CacheRetryInterval,
@@ -679,13 +690,16 @@ func (self *earlyAccessCache[V]) load(ctx context.Context, key string, now time.
 		return
 	}()
 
+	if err != nil {
+		// Publish the failed refresh and release the lock before logging.
+		defer self.log.Warningf("[early_access] failed to refresh %s for %s: %v", self.label, key, err)
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if entry.generation == generation {
 		entry.reading = false
 	}
 	if err != nil {
-		glog.Warningf("[early_access]could not read the %s of %s; keeping what was read before. err = %s\n", self.label, key, err)
 		if entry.generation == generation {
 			if entry.kept {
 				// read again after the retry interval, not at once

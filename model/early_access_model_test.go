@@ -455,12 +455,32 @@ func TestEarlyAccessPauseIsKeptForItsTtl(t *testing.T) {
 	})
 }
 
+// Observe a failing cache without changing the process logger.
+type earlyAccessWarningLog struct {
+	connect.Logger
+	warn func()
+}
+
+// Let the test check the cache lock from inside its warning callback.
+func (self *earlyAccessWarningLog) Warningf(string, ...any) {
+	self.warn()
+}
+
 // The cache without a database: a failed first read answers unknown until the
 // retry interval, never a made-up value; a failed later read keeps what was
 // read; one read at a time while the others keep what is kept; a read under
 // way when the key is invalidated lands nothing.
 func TestEarlyAccessCacheFailsClosedAndCoalesces(t *testing.T) {
 	settings := DefaultEarlyAccessSettings()
+	warnings := 0
+	var cache *earlyAccessCache[int64]
+	settings.Log = &earlyAccessWarningLog{Logger: connect.NewNoopLogger(), warn: func() {
+		warnings++
+		if !cache.stateLock.TryLock() {
+			t.Fatal("warning held the cache lock")
+		}
+		cache.stateLock.Unlock()
+	}}
 	ttl := 60 * time.Second
 	var stateLock sync.Mutex
 	failing := true
@@ -469,7 +489,7 @@ func TestEarlyAccessCacheFailsClosedAndCoalesces(t *testing.T) {
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	block := false
-	cache := newEarlyAccessCache("synthetic count", ttl, settings, func(ctx context.Context, key string) int64 {
+	cache = newEarlyAccessCache("synthetic count", ttl, settings, func(ctx context.Context, key string) int64 {
 		stateLock.Lock()
 		readCount += 1
 		shouldFail, answer, shouldBlock := failing, value, block
@@ -509,6 +529,9 @@ func TestEarlyAccessCacheFailsClosedAndCoalesces(t *testing.T) {
 	}
 	if got, ok := cache.get(ctx, "p", t1.Add(settings.CacheRetryInterval-time.Second)); !ok || got != 7 || readCount != 3 {
 		t.Fatalf("within the retry interval after a failed refresh = %d, %t after %d reads", got, ok, readCount)
+	}
+	if warnings != 2 {
+		t.Fatalf("two failed reads generated %d warnings", warnings)
 	}
 
 	// one read at a time: the others keep the kept value while it runs
