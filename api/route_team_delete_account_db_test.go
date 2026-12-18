@@ -39,13 +39,14 @@ func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
 		for _, token := range []string{legacy, reminted} {
 			w := serveScimTokenRoute(apiRouter, http.MethodPost, "/auth/network-delete", token, "")
 			var response struct {
-				Error *struct {
+				DeletedNetworkId *server.Id `json:"deleted_network_id"`
+				Error            *struct {
 					Code            string    `json:"code"`
 					TeamNetworkId   server.Id `json:"team_network_id"`
 					TeamNetworkName string    `json:"team_network_name"`
 				} `json:"error"`
 			}
-			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Error == nil ||
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Error == nil || response.DeletedNetworkId != nil ||
 				response.Error.Code != "last_team_owner" || response.Error.TeamNetworkId != networkId || response.Error.TeamNetworkName != name {
 				t.Fatalf("self request did not identify the current last Owner's Team: %d %s", w.Code, w.Body.String())
 			}

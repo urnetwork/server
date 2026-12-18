@@ -298,7 +298,8 @@ type NetworkRemoveResultError struct {
 }
 
 type NetworkRemoveResult struct {
-	Error *NetworkRemoveResultError `json:"error,omitempty"`
+	Error            *NetworkRemoveResultError `json:"error,omitempty"`
+	DeletedNetworkId *server.Id                `json:"deleted_network_id,omitempty"`
 }
 
 // POST /auth/network-delete always removes the caller's own account. A

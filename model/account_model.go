@@ -146,6 +146,9 @@ const (
 // What RemoveNetworkWithStoreSnapshot did.
 type RemoveNetworkResult struct {
 	Outcome RemoveNetworkOutcome
+	// The personal network actually removed by a signed-in person's
+	// self-deletion. A Team deletion or a user alone has no such proof.
+	DeletedNetworkId *server.Id
 	// the removed users' sign-ins, for their product-update removals; set with
 	// RemoveNetworkRemoved
 	UserAuths map[string]bool
@@ -487,6 +490,11 @@ func removeNetworkWithAuthority(
 	}, server.TxReadCommitted)
 
 	if removal.Outcome == RemoveNetworkRemoved {
+		// Only the committed personal target may identify a local payout key
+		// for cleanup. The sign-in may name a surviving Team (QD-2063).
+		if authority != nil && !authority.team {
+			removal.DeletedNetworkId = &networkId
+		}
 		server.RunPosts(ctx, posts...)
 		// the networks stats series (ComputeStats) replays created/deleted
 		// events; creation is recorded in network_model.go, and without this

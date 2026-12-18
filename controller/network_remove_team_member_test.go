@@ -39,6 +39,10 @@ func TestNetworkRemoveTeamMemberDeletesOnlyTheirAccount(t *testing.T) {
 		if err != nil || result == nil || result.Error != nil {
 			t.Fatalf("member self-deletion was refused: %+v %v", result, err)
 		}
+		if result.DeletedNetworkId == nil || *result.DeletedNetworkId != member.networkId ||
+			*result.DeletedNetworkId == teamId || *result.DeletedNetworkId == otherId {
+			t.Fatalf("personal deletion named the wrong network: %+v", result)
+		}
 		if get, deleted := stripe.counts("in_synthetic_remove", "sub_synthetic_remove"); get != 1 || deleted != 1 {
 			t.Fatalf("personal billing calls %d/%d, want 1/1", get, deleted)
 		}

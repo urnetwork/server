@@ -60,12 +60,12 @@ func TestNetworkTeamDeleteConfirmedOwner(t *testing.T) {
 			t.Fatalf("unconfirmed calls reached Stripe %d/%d", get, deleted)
 		}
 		result, err := DeleteNetworkTeam(&confirmation, ownerSession)
-		if err != nil || result == nil || result.Error == nil || result.Error.Message != networkRemoveStripeFailedMessage ||
+		if err != nil || result == nil || result.Error == nil || result.DeletedNetworkId != nil || result.Error.Message != networkRemoveStripeFailedMessage ||
 			model.IsNetworkDeleted(ctx, owner.networkId) || model.GetNetworkTeam(ctx, owner.networkId) == nil {
 			t.Fatalf("store refusal: %+v %v", result, err)
 		}
 		result, err = DeleteNetworkTeam(&confirmation, ownerSession)
-		if err != nil || result == nil || result.Error != nil || !model.IsNetworkDeleted(ctx, owner.networkId) ||
+		if err != nil || result == nil || result.Error != nil || result.DeletedNetworkId != nil || !model.IsNetworkDeleted(ctx, owner.networkId) ||
 			model.GetNetworkTeam(ctx, owner.networkId) != nil || model.GetNetwork(admin.session) == nil {
 			t.Fatalf("confirmed removal: %+v %v", result, err)
 		}

@@ -304,7 +304,7 @@ func networkRemoveWithSteps(
 func networkRemovalAnswer(clientSession *session.ClientSession, removal *model.RemoveNetworkResult) (*NetworkRemoveResult, error) {
 	switch removal.Outcome {
 	case model.RemoveNetworkRemoved:
-		return &NetworkRemoveResult{}, nil
+		return &NetworkRemoveResult{DeletedNetworkId: removal.DeletedNetworkId}, nil
 	case model.RemoveNetworkLastTeamOwner:
 		// another Owner left the team, or lost the role, after the first check;
 		// the store steps ran (the file header)
