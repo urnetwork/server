@@ -839,6 +839,22 @@ tables:
       exposure_time: compute-7
       published_time: compute-7
       version: compute-7
+  # One-use instance grants and settlement receipts under compute-1 (QD-1966).
+  compute_tee_grant:
+    group: MG-C2
+    columns:
+      admission_digest: compute-1
+      decision: compute-1
+      dispatched: compute-1
+      expires: compute-1
+      finished: compute-1
+      issued: compute-1
+      key_digest: compute-1
+      lookup_id: compute-1
+      nonce_digest: compute-1
+      op_key: compute-1
+      operation: compute-1
+      request_digest: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, GAMMA's part (GAMMA-M12-01; CONTRACTS C-49), registered from sidecar/model's
   # compute_gamma_schema.go: compute-7's provider balances and reconciliation's reviews, gamma's top-up steps, and the
   # recorded payment, as the owner's QD-1636 to QD-1638 leave the treasury
@@ -915,6 +931,46 @@ tables:
       settle_time: compute-1
       state: compute-1
       unit_id: compute-1
+  # One operator stop, two clears and the signer's answer (QD-1738, QD-1739).
+  compute_chain_stop:
+    group: MG-C2
+    columns:
+      first_by: compute-7
+      first_key: compute-7
+      first_time: compute-7
+      incident_id: compute-7
+      reason: compute-7
+      recorded_by: compute-7
+      revision: compute-7
+      second_by: compute-7
+      second_time: compute-7
+      set_time: compute-7
+      signer_revision: compute-7
+      singleton: compute-7
+  # The directly paid provider account and the per-call holds it serves (QD-1797).
+  compute_direct_usd_account:
+    group: MG-C2
+    columns:
+      account_id: compute-7
+      balance_nano_usd: compute-7
+      balance_read_time: compute-7
+      held_nano_usd: compute-7
+      pause_payment_id: compute-7
+      pause_time: compute-7
+      provider: compute-7
+      unreflected_nano_usd: compute-7
+  compute_direct_usd_request:
+    group: MG-C2
+    columns:
+      account_id: compute-1
+      held_nano_usd: compute-1
+      hold_time: compute-1
+      provider: compute-1
+      reflected_time: compute-1
+      request_id: compute-1
+      served_nano_usd: compute-1
+      settle_time: compute-1
+      state: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11

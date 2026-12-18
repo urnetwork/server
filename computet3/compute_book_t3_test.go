@@ -17,6 +17,7 @@ import (
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 
@@ -500,6 +501,16 @@ func TestComputeLedgerProperties(t *testing.T) {
 // reverse draw order, as negative draws; settled back up; its day row net of it, its size in refunded and no count
 // added; and its row kept once booked, so a retry meets the claim.
 func TestComputeRefundBooksBackToItsDraws(t *testing.T) {
+	testComputeRefundBooksBackToItsDraws(t, false)
+}
+
+// An incident after settlement cannot prevent a refund or change the order in which it restores the lots.
+func TestPausedRefundWorks(t *testing.T) {
+	testComputeRefundBooksBackToItsDraws(t, true)
+}
+
+// Run the same booking, restoration and idempotency assertions with and without the paid admission stop.
+func testComputeRefundBooksBackToItsDraws(t *testing.T, paused bool) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		ledger := newComputeT3Ledger(t3)
@@ -511,6 +522,15 @@ func TestComputeRefundBooksBackToItsDraws(t *testing.T) {
 		chargeId := ledger.call(computeT3Usd(2), computeT3Usd(1.5))
 		ledger.book()
 		settledAfterCharge := ledger.account().SettledNanoUsd
+		if paused {
+			stop := computeservice.NewComputeChainStop(t3.db)
+			if _, err := stop.Set(t3.ctx, "test-operator", "refund during stop"); err != nil {
+				t.Fatal(err)
+			}
+			if stopped, err := stop.Standing(t3.ctx); !stopped || err != nil {
+				t.Fatalf("stop=%v err=%v", stopped, err)
+			}
+		}
 		agentId := ledger.agentId
 		catalogId := ledger.catalogId
 		write := func(at time.Time) *controller.ComputeWriteAnswer {
