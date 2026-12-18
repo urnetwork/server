@@ -49,6 +49,9 @@ func newTestDowngradeWorld(t testing.TB, ctx context.Context) *testDowngradeWorl
 	t.Cleanup(Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 2, "tls_endpoints": 1, "storage": 1 << 30}))
 	// a Community network's hosted storage is never limited (D-QUOTA-13): these exercise the limit's mechanics
 	t.Cleanup(Testing_SetCommunityStorageLimited(true))
+	// and the plan limits a fall reads before entry 23, as a binary without the compute ledger keeps them: under entry
+	// 23 a fallen Team's copies are on credits and bounded by the balance alone (network_storage_plan_model_test.go)
+	t.Cleanup(Testing_SetNetworkStoragePlanRules(false))
 	t.Cleanup(Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"dns_entries": 4, "tls_endpoints": 2, "storage": 10 << 30}))
 	t.Cleanup(Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"dns_entries": 100, "tls_endpoints": 10, "storage": 100 << 30}))
 	world := &testDowngradeWorld{testDnsCustomHostWorld: newTestDnsCustomHostWorld(t, ctx)}

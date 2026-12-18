@@ -179,6 +179,9 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 		t.Cleanup(testingSetTeamProConfig())
 		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
 		payments := testingGracePayments()
+		// a Team's iteration runs under the rules before entry 23, the only ones under which a fallen Team takes a grace
+		// (network_storage_plan_model_test.go holds that none starts under them); restored at the end whatever happens
+		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
 
 		// a payment that rolls back after its balance's write ends nothing
 		networkId, _ := testingGraceNetworkToRepay(t, ctx, payments[0])
@@ -195,6 +198,7 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 		connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
 
 		for _, payment := range payments {
+			restore := Testing_SetNetworkStoragePlanRules(!payment.team)
 			networkId, deps := testingGraceNetworkToRepay(t, ctx, payment)
 			var inPayment downgradeGraceRow
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -214,9 +218,16 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 			connect.AssertEqual(t, head.Version, uint64(testGraceHeadVersion))
 			connect.AssertEqual(t, NetworkDowngradeGraceOf(ctx, networkId) == nil, true)
 			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId) != NetworkTierFree, true)
-			// the pass's next step finds nothing left to clear, and starts nothing
-			connect.AssertEqual(t, testingGraceStep(ctx, server.NowUtc(), networkId, deps), downgradeGraceStepResult{})
-			connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			// Local Pro still holds hosted bytes. Only its new migration window can start now.
+			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			if payment.team {
+				connect.AssertEqual(t, step, downgradeGraceStepResult{})
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).endTime == nil, true)
+			} else {
+				connect.AssertEqual(t, step.started, 1)
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+			}
+			restore()
 		}
 	})
 }
@@ -230,7 +241,10 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 		t.Cleanup(testingSetTeamProConfig())
 		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
 		payments := testingGracePayments()
+		// a Team's iteration runs under the rules before entry 23, as above
+		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
 		for _, payment := range []*testingGracePayment{payments[0], payments[len(payments)-1]} {
+			restore := Testing_SetNetworkStoragePlanRules(!payment.team)
 			networkId, downgradeTime := server.Id{}, time.Time{}
 			if payment.team {
 				networkId, downgradeTime = testingFallenTeamNetwork(t, ctx)
@@ -274,8 +288,15 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 			connect.AssertEqual(t, finished, false)
 
 			step = testingGraceStep(ctx, server.NowUtc(), networkId, deps)
-			connect.AssertEqual(t, step, downgradeGraceStepResult{})
-			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			if payment.team {
+				connect.AssertEqual(t, step, downgradeGraceStepResult{})
+				connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			} else {
+				connect.AssertEqual(t, step.started, 1)
+				connect.AssertEqual(t, testingGraceRow(t, ctx, networkId).kind, NetworkDowngradeGraceKindChange)
+				connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
+			}
+			restore()
 		}
 	})
 }

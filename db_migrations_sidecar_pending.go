@@ -558,6 +558,12 @@ func sidecarMg2GraceWarningMigrations() []any {
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE network_quota_state ADD COLUMN grace_warned_time timestamp NULL
 		`),
+		// The Pro plan change has no balance fall to read. Its first pass remains the deletion key even when
+		// a late warning moves the end (QD-1933).
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_quota_state ADD COLUMN grace_change_time timestamp NULL
+		`),
 	}
 }
 

@@ -25,6 +25,11 @@ func (self *StorageGraceWarningTemplate) Chosen() bool {
 	return self.Kind == model.NetworkDowngradeGraceKindChosen
 }
 
+// Pro now keeps its data locally and the customer can move their existing copies with the migration wizard.
+func (self *StorageGraceWarningTemplate) PlanChange() bool {
+	return self.Kind == model.NetworkDowngradeGraceKindChange
+}
+
 // The deletion day, in UTC.
 func (self *StorageGraceWarningTemplate) DeletionDay() string {
 	return self.DeletionTime.UTC().Format("January 2, 2006")
