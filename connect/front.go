@@ -331,6 +331,9 @@ type frontServer struct {
 	routeTable        *nginx.RouteTable
 	certificateStore  *nginx.CertificateStore
 	settings          *FrontServerSettings
+	// the ECH split step ahead of TCP 443's TLS (nginx/ech_split.go), nil
+	// while its gate is closed
+	echSplitter *nginx.EchSplitter
 	// the route table's whodis tlds, as decode53 reads them
 	whodisTlds [][]byte
 	// every expected socket, in route table order, fixed at construction
@@ -391,6 +394,7 @@ func newFrontServer(load *frontLoad, settings *FrontServerSettings) (*frontServe
 		routeTable:        load.routeTable,
 		certificateStore:  load.certificateStore,
 		settings:          settings,
+		echSplitter:       nginx.NewEchSplitter(settings.EchSplit),
 		whodisTlds:        whodisTlds,
 		sockets:           sockets,
 		drainStarted:      make(chan struct{}),
