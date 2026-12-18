@@ -274,3 +274,41 @@ func TestMailDnsRepairRequiresAnOwnerOrAdministrator(t *testing.T) {
 		}
 	})
 }
+
+func testMailDnsSourceRow(ctx context.Context, tx server.PgTx, networkId server.Id, domain string, day time.Time) {
+	server.RaisePgResult(tx.Exec(ctx, `
+        INSERT INTO smtp_dmarc_source (
+            network_id, domain, day, reporter, source_prefix,
+            dmarc_pass, dkim_pass, spf_pass, override_reason, message_count
+        ) VALUES ($1,$2,$3,'reporter.example','203.0.113.0/24',false,false,false,'',12)
+    `, networkId, domain, smtpUtcDay(day)))
+}
+
+func TestMailDnsSourceRetention(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		networkId, heldId := server.NewId(), server.NewId()
+		cutoff := smtpUtcDay(now).AddDate(0, 0, -60)
+		past := cutoff.AddDate(0, 0, -1)
+		tlsTestPlaceHold(ctx, heldId, now.AddDate(-1, 0, 0), now.AddDate(1, 0, 0))
+		server.Tx(ctx, func(tx server.PgTx) {
+			testMailDnsSourceRow(ctx, tx, networkId, "domain.example", past)
+			testMailDnsSourceRow(ctx, tx, networkId, "domain.example", cutoff)
+			testMailDnsSourceRow(ctx, tx, heldId, "held.example", past)
+		})
+		result := RemoveExpiredSmtpRows(ctx, now, DefaultSmtpRetentionSettings())
+		if result.More || result.RemovedCounts[RetentionTableSmtpDmarcSource] != 1 {
+			t.Fatalf("source retention %+v", result)
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			for id, day := range map[server.Id]time.Time{networkId: cutoff, heldId: past} {
+				var count int
+				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM smtp_dmarc_source WHERE network_id=$1 AND day=$2`, id, day).Scan(&count))
+				if count != 1 {
+					t.Errorf("source rows at %v for %s = %d, want 1", day, id, count)
+				}
+			}
+		})
+	})
+}

@@ -78,7 +78,13 @@ func TestMailDnsRepairBreaker(t *testing.T) {
 		affected int
 		networks int
 		block    bool
-	}{{50, 51, false}, {51, 51, true}, {51, 10000, false}, {100, 10000, false}, {101, 10000, true}} {
+	}{
+		{affected: 50, networks: 51, block: false},
+		{affected: 51, networks: 51, block: true},
+		{affected: 51, networks: 10000, block: false},
+		{affected: 100, networks: 10000, block: false},
+		{affected: 101, networks: 10000, block: true},
+	} {
 		if got := mailDnsRepairBlocked(DefaultMailDnsSettings(), test.affected, test.networks); got != test.block {
 			t.Errorf("breaker %+v returned %t", test, got)
 		}
@@ -201,10 +207,10 @@ func TestMailDnsCustomSelectorFallback(t *testing.T) {
 		wantOwner string
 		wantType  string
 	}{
-		{"", false, "ur._domainkey.shop.example.", "NS"},
-		{"", true, "_domainkey.shop.example.", "NS"},
-		{"cname", false, "key.ur._domainkey.shop.example.", "CNAME"},
-		{"cname", true, "key._domainkey.shop.example.", "CNAME"},
+		{mode: "", legacy: false, wantOwner: "ur._domainkey.shop.example.", wantType: "NS"},
+		{mode: "", legacy: true, wantOwner: "_domainkey.shop.example.", wantType: "NS"},
+		{mode: "cname", legacy: false, wantOwner: "key.ur._domainkey.shop.example.", wantType: "CNAME"},
+		{mode: "cname", legacy: true, wantOwner: "key._domainkey.shop.example.", wantType: "CNAME"},
 	} {
 		zone := &mailDnsSnapshot{
 			root: "zone.example.", apex: "net.zone.example.",

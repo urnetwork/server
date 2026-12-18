@@ -23,7 +23,7 @@ type mailDnsTarget struct {
 }
 
 func (self *mailDnsTarget) id() mailDnsKey {
-	return mailDnsKey{self.Domain, self.Owner, self.Type}
+	return mailDnsKey{domain: self.Domain, owner: self.Owner, rrtype: self.Type}
 }
 
 func mailDnsValues(set *dnsservice.DnsRecordSet) string {

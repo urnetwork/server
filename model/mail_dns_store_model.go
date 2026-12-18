@@ -21,7 +21,7 @@ type mailDnsKey struct {
 }
 
 func (self *mailDnsCheck) id() mailDnsKey {
-	return mailDnsKey{self.domain, self.Owner, self.Type}
+	return mailDnsKey{domain: self.domain, owner: self.Owner, rrtype: self.Type}
 }
 
 func mailDnsRows(ctx context.Context, query server.PgCanQuery, networkId server.Id) []*mailDnsCheck {

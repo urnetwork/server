@@ -155,7 +155,7 @@ func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root str
 			if backfill {
 				server.RaisePgResult(tx.Exec(ctx, `
 					UPDATE network_dns_zone SET mail_records_backfilled = $3,
-						mail_records_due = coalesce(mail_records_due, $3 + (abs(hashtext(network_id::text)::bigint) % 86400) * interval '1 second')
+						mail_records_due = coalesce(mail_records_due, $3::timestamp + (abs(hashtext(network_id::text)::bigint) % 86400) * interval '1 second')
 					WHERE network_id = $1 AND root = $2
 				`, networkId, root, now))
 			} else {
@@ -259,7 +259,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		tag := server.RaisePgResult(tx.Exec(ctx, `
 			UPDATE network_dns_zone SET mail_records_due = CASE WHEN EXISTS (
 				SELECT 1 FROM network_domain d WHERE d.network_id = $1 AND d.mail_poll_until > $5
-			) THEN $6 ELSE $4 END WHERE network_id = $1 AND root = $2 AND version = $3
+			) THEN $6::timestamp ELSE $4::timestamp END WHERE network_id = $1 AND root = $2 AND version = $3
 		`, networkId, root, snapshot.version, due, now, now.Add(self.Settings.PollInterval)))
 		if tag.RowsAffected() == 0 {
 			return

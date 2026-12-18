@@ -94,7 +94,7 @@ func TestDnsScopeMtaStsVerifiedNetworkPublishesTheZonesAlone(t *testing.T) {
 			view, healthy := testDnsEdgeView(t, ctx, root)
 			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=STSv1; id=`+testMailDnsPolicyId(t, ctx, root, apex)+`"`)
 			for _, scopeApex := range []string{engApex, opsApex} {
-				requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess)
+				requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 				requireDnsViewAnswer(t, view, healthy, scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
 				requireDnsViewAnswer(t, view, healthy, "mx."+scopeApex, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
 				requireDnsViewAnswer(t, view, healthy, "b."+scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
@@ -253,7 +253,7 @@ func TestDnsMtaStsRefreshLeavesAWithheldScopesLeftoverToItsLift(t *testing.T) {
 			t.Fatalf("after the lift and a refresh _mta-sts %v, want %v", rows, want)
 		}
 		view, healthy := testDnsEdgeView(t, ctx, root)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
 	})
 }
