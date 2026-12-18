@@ -885,7 +885,7 @@ func TestX402PurchaseResentWithKeySettlesOnce(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(tb testing.TB) {
-		ctx := tb.Context()
+		ctx := router.Testing_WithIdempotencyPepper(tb.Context(), []byte("x402-local-replay-fixture"))
 		payment, settles, granted := controller.MoneyIdempotencyTestX402(t)
 		f := newMoneyRouteFixture(tb, ctx)
 		f.header = map[string]string{"PAYMENT-SIGNATURE": payment}

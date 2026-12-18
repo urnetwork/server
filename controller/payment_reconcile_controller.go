@@ -1306,6 +1306,12 @@ func RunPaymentReconciliationWithOptions(
 	if !locked {
 		return nil, ErrPaymentReconcileRunInProgress
 	}
+	// the run's lock and session are released: compute credits invoices the
+	// run credited or took back get their lots now (crypto_pay_compute.go),
+	// and so do x402 compute credits payments settled but not credited
+	// (x402_compute.go)
+	CryptoComputeLotSweep(clientSession.Ctx)
+	X402ComputeLotSweep(clientSession.Ctx)
 	return result, nil
 }
 
@@ -3589,6 +3595,12 @@ func reconcileX402(run *paymentReconcileRun, since time.Time) (bool, error) {
 
 	events := x402ListUnresolvedSettledNotGranted(run.connOwner, ctx, run.runSettings().RowLimit)
 	for _, event := range events {
+		if x402ComputeEvent(event) {
+			// the compute ledger takes connections of its own, which the
+			// run's pinned session may not: X402ComputeLotSweep credits it
+			// after the run releases its lock (x402_compute.go)
+			continue
+		}
 		if !run.spend(store) {
 			return false, nil
 		}
@@ -3974,6 +3986,7 @@ func cryptoReconcileVerify(
 		}
 	}
 	if run.runSettings().CryptoMaxOrphansPerRun < len(gone) {
+
 		run.record(store, model.PaymentReconcileActionError, nil, "", map[string]any{
 			"error": fmt.Sprintf(
 				"%d credited receipts are no longer shown by the wallet at once; nothing was ended or marked. A rebuilt or resyncing wallet looks like this: check it, and act only on what really left the chain",
@@ -3996,6 +4009,15 @@ func cryptoReconcileVerify(
 		goneTxIds := []string{}
 		goneByTx := map[string][]*vanished{}
 		for _, candidate := range gone {
+			// A compute lot is reversed on every chain before unlink (§48.8).
+			// Keep the wallet's disposition for all other purchases.
+			if id := candidate.receipt.IntentId; id != nil {
+				intent := model.GetCryptoPaymentIntentInConn(run.connOwner, ctx, *id)
+				if intent != nil && intent.Item == CryptoItemComputeCredits {
+					cryptoReconcileOrphan(run, asset, store, candidate.receipt, policy, candidate.reason)
+					continue
+				}
+			}
 			txId := candidate.receipt.TxId
 			if _, ok := goneByTx[txId]; !ok {
 				goneTxIds = append(goneTxIds, txId)
@@ -4125,6 +4147,11 @@ func cryptoReconcileOrphan(
 		run.record(store, model.PaymentReconcileActionWouldEnd, intent.NetworkId, evidence, details)
 		return
 	}
+
+	// a compute credits invoice's lot is reversed by the sweep after the run
+	// (CryptoComputeLotSweep), which reads the credit taken back below: the
+	// ledger takes connections of its own, which the run's pinned session
+	// may not (crypto_pay_compute.go)
 
 	market, transactionId := model.CryptoPaymentRenewalHandle(intent)
 	plan := slices.Contains(cryptoPayKnownPlans, intent.Item)

@@ -205,6 +205,19 @@ func (self *computeApiMount) route(method string, path string) *handler.ComputeA
 	panic("compute api: " + method + " " + path + " is no route of the frame's table")
 }
 
+// Payment header protocols need raw HTTP but still share the ledger gate
+// with the frame, before authentication and before any payment is handled.
+func computeApiWithLedger(next http.HandlerFunc) http.HandlerFunc {
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !computeApiLedgerLinked() {
+			mount.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: mount.settings.UnlinkedRetryAfter})
+			return
+		}
+		next(w, r)
+	}
+}
+
 // One route's handler (the file header's steps).
 func (self *computeApiMount) handler(method string, path string) http.HandlerFunc {
 	route := self.route(method, path)
