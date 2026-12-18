@@ -202,7 +202,7 @@ func runEarlyAccessDay(ctx context.Context, program string, now time.Time, sched
 		}
 		if config.Admits() {
 			for _, choice := range selections {
-				access, admitted, err := AdmitNetworkEarlyAccessInTx(ctx, tx, choice.NetworkId, program, choice.Path, now, now)
+				access, admitted, err := admitNetworkEarlyAccessInTx(ctx, tx, choice.NetworkId, program, choice.Path, now, now)
 				server.Raise(err)
 				if !admitted {
 					panic("locked early access request changed")
