@@ -123,8 +123,8 @@ func removePreparedAccount(clientSession *session.ClientSession, removal *model.
 // before the sign-in addresses are deleted, queues RemoveProductUpdates for
 // each of them, which deletes its Brevo contact, and the cleanup of
 // everything else the network leaves (RemoveDeletedNetworkData, owner
-// 2026-11-16). Both the account deletion (NetworkRemove) and the operator's
-// `bringyourctl network remove` go through it. Until the 2026-11-13 review the
+// 2026-11-16). The operator's `bringyourctl network remove` uses this path.
+// It shares its scheduler with the sign-in paths. Until the 2026-11-13 review the
 // operator path dropped the addresses and queued nothing, so the contact
 // stayed in Brevo, and the account deletion queued the removals in a second
 // transaction after the commit, which a crash in between could lose. Until

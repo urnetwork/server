@@ -1,8 +1,8 @@
 //go:build sidecar_pending
 
 // The real route table with a sign-in minted before conversion and the
-// membership token minted afterward. Every successful deletion here removes
-// a person with no billing network, so no provider is contacted.
+// membership token minted afterward. Only synthetic, unsubscribed accounts
+// are used. No provider is contacted.
 package api
 
 import (
@@ -81,6 +81,30 @@ func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
 			model.GetNetworkMemberOfUser(ctx, networkId, userId) != nil || model.GetNetworkMemberOfUser(ctx, networkId, otherId) == nil ||
 			len(model.GetNetworkSignInsOfUser(ctx, userId, server.NowUtc())) != 0 {
 			t.Fatal("self deletion changed the Team or created a replacement network for the deleted account")
+		}
+		// The surviving Owner separately confirms that same Team. The
+		// Team deletion spares this person's own account and network.
+		owner := model.ResolveNetworkSignIn(ctx, otherId, networkId, server.NowUtc())
+		if owner == nil || owner.MemberId == nil {
+			t.Fatal("the remaining Owner lost access")
+		}
+		token := "Bearer " + model.NewNetworkSignInByJwt(owner, false).Testing_Sign()
+		body := map[string]any{"network_id": networkId, "network_name": name, "member_id": *owner.MemberId}
+		key := server.NewId().String()
+		submit := func() *httptest.ResponseRecorder {
+			answer := httptest.NewRecorder()
+			apiRouter.ServeHTTP(answer, idempotencyTestRequest(ctx, "/network/team-delete", token, key, body))
+			return answer
+		}
+		if w := submit(); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
+			t.Fatalf("confirmed Owner request failed: %d %s", w.Code, w.Body.String())
+		}
+		if !model.IsNetworkDeleted(ctx, networkId) || model.GetNetworkTeam(ctx, networkId) != nil ||
+			len(model.GetNetworkSignInsOfUser(ctx, otherId, server.NowUtc())) != 1 {
+			t.Fatal("the Owner's separate deletion missed the Team or removed the Owner")
+		}
+		if w := submit(); w.Code == http.StatusOK || w.Header().Get(router.IdempotentReplayedHeader) != "" {
+			t.Fatal("a retired Team credential received a saved answer")
 		}
 	})
 }

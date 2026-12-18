@@ -3,10 +3,9 @@ package controller
 // The task that cleans up after an account deletion (owner 2026-11-16,
 // "clean up everything on account deletion"; model.RemoveDeletedNetworkData).
 // Every deletion path queues it in the deletion's own transaction
-// (RemoveNetworkAndContacts for the account deletion and `bringyourctl
-// network remove`, ScheduleDeletedNetworkCleanup for the lag.dev guest
-// expiry), so a deletion that commits always has its cleanup queued, and one
-// that does not queues nothing. One task per network, keyed by its id: a run
+// (scheduleAccountRemovals for a sign-in or operator, ScheduleDeletedNetworkCleanup
+// for lag.dev guest expiry), so a deletion that commits has its cleanup queued.
+// The task key names the network, or the person when it has none. A run
 // cleans as far as its budget allows and queues the next run, a minute later
 // while work is left, or when the network's first client becomes due for the
 // hard delete, until nothing is left. A failed run is retried after
