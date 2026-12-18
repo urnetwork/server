@@ -105,6 +105,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	// compute_storage's hourly sample of the hosted store (DESIGN-SECOND-PASS.md §48.11), where this binary links its
 	// tables
 	deps.StorageSampler = newComputeStorageSampler()
+	installComputeTeeRecoveryRun(deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
 	// compute_auto_renew's Stripe and payer check, and the billing notices compute_auto_renew and compute_suspend owe
 	// (BAL-M12-11, BAL-M12-12)
