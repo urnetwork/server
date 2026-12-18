@@ -71,7 +71,7 @@ func (self *testDomainResolver) LookupTxt(ctx context.Context, name string) ([]s
 	return self.txtValues[name], nil
 }
 
-// The domain routes over a fake clock and resolver, the tier check passed.
+// The domain routes over a fake clock and resolver.
 type testDomains struct {
 	*networkDomains
 	stateLock sync.Mutex
@@ -85,10 +85,9 @@ func newTestDomains() *testDomains {
 		resolver: newTestDomainResolver(),
 	}
 	self.networkDomains = &networkDomains{
-		settings:        DefaultNetworkDomainSettings(),
-		now:             self.nowTime,
-		requireTeamTier: func(ctx context.Context, networkId server.Id) error { return nil },
-		resolver:        func() NetworkDomainResolver { return self.resolver },
+		settings: DefaultNetworkDomainSettings(),
+		now:      self.nowTime,
+		resolver: func() NetworkDomainResolver { return self.resolver },
 	}
 	return self
 }
@@ -287,8 +286,8 @@ func TestNetworkDomainAddVerifyRemove(t *testing.T) {
 }
 
 // The domain routes are the Owner's: an Admin, a Member, a pending Owner, a
-// client token and a personal network's owner are refused 403 with nothing
-// written, a network outside the team tier gets the QuotaRefusal, and a
+// client token and an unrelated user are refused 403 with nothing
+// written. A personal owner can use the same TXT challenge and a
 // network holds at most its limit.
 func TestNetworkDomainRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -304,13 +303,15 @@ func TestNetworkDomainRefusals(t *testing.T) {
 		Testing_CreateNetwork(ctx, personalNetworkId, "personal-"+personalNetworkId.String(), personalUserId)
 		personalSession := session.NewLocalClientSession(ctx, "192.0.2.31:1", session.NewByJwt(personalNetworkId, personalUserId, "personal", false, false))
 		defer personalSession.Cancel()
+		otherSession := session.NewLocalClientSession(ctx, "192.0.2.32:1", session.NewByJwt(personalNetworkId, server.NewId(), "personal", false, false))
+		defer otherSession.Cancel()
 		for label, refusedSession := range map[string]*session.ClientSession{
 			"admin":         newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleAdmin, false),
 			"auditor":       newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleAuditor, false),
 			"member":        newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleMember, false),
 			"pending owner": newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleOwner, true),
 			"client token":  clientSession,
-			"personal":      personalSession,
+			"unrelated":     otherSession,
 		} {
 			for route, call := range map[string]func(*NetworkDomainArgs, *session.ClientSession) (*NetworkDomainResult, error){
 				"add": domains.add, "verify": domains.verify, "remove": domains.remove,
@@ -327,13 +328,19 @@ func TestNetworkDomainRefusals(t *testing.T) {
 		connect.AssertEqual(t, len(testAdminEventActions(ctx, networkId)), 0)
 		connect.AssertEqual(t, domains.resolver.lookupCount(), 0)
 
-		// outside the team tier, through the real tier check
-		outside := newTestDomains()
-		outside.requireTeamTier = RequireTeamTier
-		result, err := outside.add(args, ownerSession)
-		refusal := &QuotaRefusalError{}
-		if result != nil || !errors.As(err, &refusal) || !refusal.Refusal.Upgrade || refusal.Refusal.LimitKey != TeamTierLimitKey {
-			t.Fatalf("outside the tier answered %+v %v", result, err)
+		// The personal owner can register, verify and remove the domain without Team membership.
+		added, err := domains.add(args, personalSession)
+		if err != nil || added.Domain == nil || added.Domain.Verified {
+			t.Fatalf("personal owner add %+v %v", added, err)
+		}
+		domains.resolver.set(added.Domain.TxtName, added.Domain.TxtValue)
+		verified, err := domains.verify(args, personalSession)
+		if err != nil || verified.Domain == nil || !verified.Domain.Verified {
+			t.Fatalf("personal owner verify %+v %v", verified, err)
+		}
+		removed, err := domains.remove(args, personalSession)
+		if err != nil || !removed.Removed {
+			t.Fatalf("personal owner remove %+v %v", removed, err)
 		}
 
 		// the limit
