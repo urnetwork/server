@@ -37,7 +37,7 @@ func checkComputeOverrunFault(t testing.TB, ctx context.Context, tx server.PgTx,
 		t.Fatal(err)
 	}
 	version := artifact.requiredVersion
-	if len(probe.row) <= artifact.rowColumn || atoiRow(probe.row, 0) != version || probe.row[artifact.rowColumn] != "f" {
+	if len(probe.row) <= artifact.rowColumn || probe.row[0] != fmt.Sprint(version) || probe.row[artifact.rowColumn] != "f" {
 		t.Fatalf("the signal missed %s at version %d", artifact.name, version)
 	}
 	if version > migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()) {
