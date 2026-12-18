@@ -18,13 +18,13 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 
-	"github.com/stripe/stripe-go/v82"
-	"github.com/stripe/stripe-go/v82/coupon"
-	"github.com/stripe/stripe-go/v82/customer"
-	"github.com/stripe/stripe-go/v82/ephemeralkey"
-	"github.com/stripe/stripe-go/v82/paymentmethod"
-	"github.com/stripe/stripe-go/v82/price"
-	"github.com/stripe/stripe-go/v82/subscription"
+	"github.com/stripe/stripe-go/v85"
+	"github.com/stripe/stripe-go/v85/coupon"
+	"github.com/stripe/stripe-go/v85/customer"
+	"github.com/stripe/stripe-go/v85/ephemeralkey"
+	"github.com/stripe/stripe-go/v85/paymentmethod"
+	"github.com/stripe/stripe-go/v85/price"
+	"github.com/stripe/stripe-go/v85/subscription"
 )
 
 // Stripe for the onboarding program: the inline payment sheet (the non-Play
@@ -49,6 +49,10 @@ const (
 	stripeMetadataPaymentSheet = "payment_sheet"
 	stripePaymentSheetPending  = "pending"
 	stripePaymentSheetAttached = "attached"
+	// the provider idempotency key a keyed sheet request made its
+	// subscription with (provider_idempotency.go): a run of that request
+	// again does not cancel the subscription Stripe then answers it with
+	stripeMetadataIdempotencyKey = "idempotency_key"
 )
 
 // The default Stripe API version for the sheet's ephemeral key; the mobile SDKs
@@ -249,14 +253,35 @@ type StripePricesResult struct {
 	YearlyUsd      float64 `json:"yearly_usd"`
 	MonthlyUsd     float64 `json:"monthly_usd"`
 	PublishableKey string  `json:"publishable_key"`
+	// the free trial the yearly plan's subscription starts with, in days
+	// (stripePlanTrialDays), what the plan card promises before the purchase
+	// starts; 0 is no trial. The monthly plan has none.
+	YearlyTrialDays int `json:"yearly_trial_days"`
 	// the welcome-offer coupon, when the caller's offer is redeemable
 	OnboardingCouponId string           `json:"onboarding_coupon_id,omitempty"`
 	OfferEligible      bool             `json:"offer_eligible"`
 	Error              *OnboardingError `json:"error,omitempty"`
 }
 
+// stripePricesResult is the prices answer for a tier and its two price ids,
+// before the welcome offer: the tier's amounts, and the yearly plan's trial
+// as the payment sheet and Checkout start it.
+func stripePricesResult(tier *model.ProPriceTier, yearlyPriceId string, monthlyPriceId string, publishableKey string) *StripePricesResult {
+	return &StripePricesResult{
+		Tier:            tier.Name,
+		Currency:        model.PriceTierCurrency,
+		YearlyPriceId:   yearlyPriceId,
+		MonthlyPriceId:  monthlyPriceId,
+		YearlyUsd:       tier.YearlyUsd,
+		MonthlyUsd:      tier.MonthlyUsd,
+		PublishableKey:  publishableKey,
+		YearlyTrialDays: stripePlanTrialDays(model.PlanYearly),
+	}
+}
+
 // StripePrices returns the caller's tier's Stripe price ids: the tier the
-// payment sheet and Checkout charge, never the storefront country's.
+// payment sheet and Checkout charge, never the storefront country's, and the
+// yearly plan's free trial.
 func StripePrices(storefrontCountry string, clientSession *session.ClientSession) (*StripePricesResult, error) {
 	tier := ResolvePurchasePriceTier(clientSession, storefrontCountry)
 	stripe.Key = stripeApiToken()
@@ -270,15 +295,7 @@ func StripePrices(storefrontCountry string, clientSession *session.ClientSession
 		glog.Errorf("[stripe]no monthly price for tier %s: %s\n", tier.Tier.Name, err)
 		return &StripePricesResult{Error: &OnboardingError{Message: "Prices are not configured."}}, nil
 	}
-	result := &StripePricesResult{
-		Tier:           tier.Tier.Name,
-		Currency:       model.PriceTierCurrency,
-		YearlyPriceId:  yearly,
-		MonthlyPriceId: monthly,
-		YearlyUsd:      tier.Tier.YearlyUsd,
-		MonthlyUsd:     tier.Tier.MonthlyUsd,
-		PublishableKey: stripePublishableKey(),
-	}
+	result := stripePricesResult(tier.Tier, yearly, monthly, stripePublishableKey())
 	if couponId, offer := stripeOnboardingDiscount(clientSession, model.PlanYearly); offer != nil {
 		result.OnboardingCouponId = couponId
 		result.OfferEligible = couponId != ""
@@ -391,9 +408,15 @@ func StripePaymentSheet(
 		return stripePaymentSheetError(PurchaseErrorCodeAlreadySubscribed, refusal), nil
 	}
 
+	// a keyed request's subscription carries a key derived from the request's,
+	// so a run again under that key (its record lost) gets the same
+	// subscription rather than a second one (provider_idempotency.go)
+	subscriptionIdempotencyKey := providerIdempotencyKey(clientSession.Ctx, "subscription")
+
 	// a sheet the customer abandoned leaves a pending subscription behind; replace
-	// it rather than pile up another one
-	stripeCancelPendingPaymentSheetSubscriptions(customerId, networkId)
+	// it rather than pile up another one. Not the one this request made in an
+	// earlier run, which Stripe answers this run with.
+	stripeCancelPendingPaymentSheetSubscriptions(customerId, networkId, subscriptionIdempotencyKey)
 
 	couponId, offer := stripeOnboardingDiscount(clientSession, plan)
 	// the win-back offer: the monthly plan's first month, through the
@@ -415,10 +438,14 @@ func StripePaymentSheet(
 	if winbackOffer != nil {
 		metadata[stripeMetadataWinbackOffer] = winbackOffer.OfferId.String()
 	}
+	if subscriptionIdempotencyKey != "" {
+		metadata[stripeMetadataIdempotencyKey] = subscriptionIdempotencyKey
+	}
 	params := &stripe.SubscriptionParams{
 		Customer:        stripe.String(customerId),
 		Items:           []*stripe.SubscriptionItemsParams{{Price: stripe.String(priceId)}},
 		PaymentBehavior: stripe.String("default_incomplete"),
+		BillingMode:     stripeClassicBillingMode(),
 		PaymentSettings: &stripe.SubscriptionPaymentSettingsParams{
 			SaveDefaultPaymentMethod: stripe.String(string(stripe.SubscriptionPaymentSettingsSaveDefaultPaymentMethodOnSubscription)),
 		},
@@ -428,16 +455,16 @@ func StripePaymentSheet(
 			stripe.String("latest_invoice.confirmation_secret"),
 		},
 	}
-	trialDays := 0
-	if plan == model.PlanYearly {
+	// the yearly plan's trial, the number the prices answer promised
+	trialDays := stripePlanTrialDays(plan)
+	if 0 < trialDays {
 		// the trial collects its card through the subscription's
 		// pending_setup_intent, usage off_session (checked below), with
 		// request_three_d_secure left at Stripe's automatic: the bank's 3D
 		// Secure challenge happens in the sheet, while the customer is there,
 		// and covers the charge at the trial's end. The card's CVC check is
 		// read before the trial is credited (subscription_stripe_card_check.go).
-		trialDays = StripeSubscriptionTrialDays
-		params.TrialPeriodDays = stripe.Int64(StripeSubscriptionTrialDays)
+		params.TrialPeriodDays = stripe.Int64(int64(trialDays))
 		params.TrialSettings = &stripe.SubscriptionTrialSettingsParams{
 			EndBehavior: &stripe.SubscriptionTrialSettingsEndBehaviorParams{
 				MissingPaymentMethod: stripe.String("cancel"),
@@ -448,6 +475,9 @@ func StripePaymentSheet(
 		params.Discounts = []*stripe.SubscriptionDiscountParams{{Coupon: stripe.String(couponId)}}
 	} else if winbackOffer != nil {
 		params.Discounts = []*stripe.SubscriptionDiscountParams{{PromotionCode: stripe.String(winbackPromotionCodeId)}}
+	}
+	if subscriptionIdempotencyKey != "" {
+		params.SetIdempotencyKey(subscriptionIdempotencyKey)
 	}
 
 	sub, err := subscription.New(params)
@@ -462,10 +492,12 @@ func StripePaymentSheet(
 	if stripeVersion == "" {
 		stripeVersion = stripeEphemeralKeyDefaultVersion
 	}
-	ek, err := ephemeralkey.New(&stripe.EphemeralKeyParams{
+	ekParams := &stripe.EphemeralKeyParams{
 		Customer:      stripe.String(customerId),
 		StripeVersion: stripe.String(stripeVersion),
-	})
+	}
+	stripeSetIdempotencyKey(clientSession.Ctx, ekParams, "ephemeral-key")
+	ek, err := ephemeralkey.New(ekParams)
 	if err != nil {
 		glog.Errorf("[stripe]payment sheet: ephemeral key: %s\n", err)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
@@ -533,6 +565,9 @@ func stripeCustomerIdForSessionWithKey(ctx context.Context, clientSession *sessi
 	params := &stripe.CustomerParams{
 		Metadata: map[string]string{stripeMetadataNetworkId: clientSession.ByJwt.NetworkId.String()},
 	}
+	// one customer per network: a keyed request's run again (provider_idempotency.go),
+	// a concurrent purchase and a create whose response was lost all get the same one
+	// while Stripe keeps the key
 	params.Context = ctx
 	params.SetIdempotencyKey("network-customer/" + clientSession.ByJwt.NetworkId.String())
 	client := customer.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
@@ -550,8 +585,6 @@ func stripeCustomerIdForSessionWithKey(ctx context.Context, clientSession *sessi
 	return created.ID, nil
 }
 
-// stripeCancelPendingPaymentSheetSubscriptions cancels the customer's
-// subscriptions still waiting for a payment sheet to finish. Best effort.
 // shown when a network that already pays for Pro starts another purchase
 const stripeAlreadySubscribedMessage = "You already have an active Pro subscription, so no new payment was made. Manage your subscription from your account."
 
@@ -718,7 +751,9 @@ func stripeLastWindowSubscriptionBilling(ctx context.Context, networkId server.I
 	return stripeSubscriptionBilling(sub.Status)
 }
 
-func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId server.Id) {
+// Cancels the customer's subscriptions still waiting for a payment sheet to
+// finish, but the one made with keepIdempotencyKey ("" for none). Best effort.
+func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId server.Id, keepIdempotencyKey string) {
 	iter := subscription.List(&stripe.SubscriptionListParams{
 		Customer: stripe.String(customerId),
 		Status:   stripe.String("all"),
@@ -726,6 +761,10 @@ func stripeCancelPendingPaymentSheetSubscriptions(customerId string, networkId s
 	for iter.Next() {
 		sub := iter.Subscription()
 		if sub.Metadata[stripeMetadataPaymentSheet] != stripePaymentSheetPending {
+			continue
+		}
+		if keepIdempotencyKey != "" && sub.Metadata[stripeMetadataIdempotencyKey] == keepIdempotencyKey {
+			// made by an earlier run of the request asking now
 			continue
 		}
 		switch sub.Status {
@@ -812,9 +851,14 @@ func stripeHandleInvoicePaidWithOnboarding(
 
 // stripeCreditInvoiceWithOnboarding is stripeHandleInvoicePaidWithOnboarding,
 // with the card check's refusal for the purchase report: refusal is set, and
-// nothing is credited, when the invoice's trial was refused for its card, by
-// this call or an earlier one. A refusal with an error is still a refusal; the
-// error is a step of it to try again (the webhook's redelivery does).
+// nothing stays credited, when the invoice's trial was refused for its card,
+// by this call or another one. A $0 invoice of ours is credited only to be
+// checked once more: the subscription is read again after the credit, and a
+// refusal stamped meanwhile by a pass that raced this one ends the window the
+// credit wrote (stripeRevokeRefusedTrialCredit; the refusing pass reads the
+// ledger after its stamp, so one of the two always sees the other). A refusal
+// with an error is still a refusal; the error is a step of it to try again
+// (the webhook's redelivery does).
 func stripeCreditInvoiceWithOnboarding(
 	invoice *StripeEventInvoiceObject,
 	clientSession *session.ClientSession,
@@ -841,6 +885,12 @@ func stripeCreditInvoiceWithOnboarding(
 		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card; not credited\n", invoice.Id, sub.ID)
 		// the stamp names why: the gate leaves it on sub when it refuses
 		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
+	case stripeTrialCardRevoked:
+		glog.Infof("[stripe]invoice %s: the trial of subscription %s was refused for its card after its credit; the window ends\n", invoice.Id, sub.ID)
+		if revokeErr := stripeRevokeRefusedTrialCredit(ctx, sub, invoice.Id); revokeErr != nil {
+			err = errors.Join(err, revokeErr)
+		}
+		return stripeCardCheckRefusalError(sub.Metadata[stripeMetadataCardCheck]), err
 	}
 	if err != nil {
 		return nil, err
@@ -852,6 +902,19 @@ func stripeCreditInvoiceWithOnboarding(
 			return nil, err
 		}
 		return nil, err
+	}
+	if sub != nil && invoice.Total == 0 && sub.Metadata[stripeMetadataNetworkId] != "" {
+		// the credit is in: a refusal another pass stamped since ends it
+		read, err := subscription.Get(sub.ID, nil)
+		if err != nil {
+			// the credit stands until a later pass (a redelivery, the report)
+			// reads the stamp
+			return nil, fmt.Errorf("read subscription %s after the credit of invoice %s: %w", sub.ID, invoice.Id, err)
+		}
+		if stripeCardCheckRefused(read) {
+			glog.Infof("[stripe]invoice %s: the card of subscription %s was refused while its trial was credited; the window ends\n", invoice.Id, sub.ID)
+			return stripeCardCheckRefusalError(read.Metadata[stripeMetadataCardCheck]), stripeRevokeRefusedTrialCredit(ctx, read, invoice.Id)
+		}
 	}
 	// a Team subscription has no onboarding offer, trial or win-back
 	if sub != nil && !stripeTeamMarked(sub.Metadata) {
@@ -943,11 +1006,10 @@ func (self *stripeEventSubscriptionObject) plan() string {
 
 // stripeHandleSubscriptionDeleted writes trial.cancelled when a subscription
 // with a trial ends before (or at) the trial's end: the trial never became a
-// paid period. Always 200. It does not end Pro: each window ends on its own
-// (its period plus the grace of its invoice's payment), and the hourly
-// reconciler ends what the deletion takes away sooner (reconcileStripe): a
-// window no payment paid for once Stripe cancels it for non-payment, and a
-// requested cancel's window once its paid period is over.
+// paid period. Always 200. It does not end Pro: the same webhook ends a window
+// no payment paid for at once (stripeEndDeletedSubscriptionUnpaidWindows), and
+// the hourly reconciler ends a requested cancel's paid window once its paid
+// period is over (reconcileStripe).
 func stripeHandleSubscriptionDeleted(object json.RawMessage, clientSession *session.ClientSession) (*StripeWebhookResult, error) {
 	var sub stripeEventSubscriptionObject
 	if err := json.Unmarshal(object, &sub); err != nil {
@@ -1262,12 +1324,16 @@ type stripeFinalizeResult struct {
 // never the customer's default: the sheet puts its card there, and an older
 // default judged before the new card lands would refuse a good card. It is
 // attached once that card passed the card check, which also clears the
-// refusal of an earlier card; a card whose CVC check failed, or whose bank
-// declined its authorization (subscription_stripe_card_authorization.go), is
-// refused instead (stripeRefuseTrialCard), unless the trial was credited
-// before, whose window runs out as it is. Idempotent, so any of the three
-// webhooks, the purchase report and the abandoned-sheet sweep may run it:
-// they share one authorization of a card. stripe.Key must be set.
+// refusal of an earlier card; a card whose CVC check failed, whose bank
+// declined its authorization, or that no authorization could judge
+// (subscription_stripe_card_authorization.go), is refused instead
+// (stripeRefuseTrialCard), unless the trial was credited before the check,
+// whose window runs out as it is. A check that decided nothing (no answer in
+// time) leaves the sheet pending and sets Err. A credit that lands while the
+// card is refused ends again (stripeRevokeRefusedTrialCredit). Idempotent, so
+// any of the three webhooks, the purchase report and the abandoned-sheet
+// sweep may run it: they share the authorizations of a card. stripe.Key must
+// be set.
 func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, customerId string, countryCode string) *stripeFinalizeResult {
 	result := &stripeFinalizeResult{Refused: map[string]bool{}, RefusalReasons: map[string]string{}, Attached: map[string]bool{}}
 	networkId := model.GetStripeCustomerNetworkId(clientSession.Ctx, customerId)
@@ -1329,9 +1395,9 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			if stripeCardCvcFailed(card) {
 				refusal = stripeCardCheckCvcFailed
 			}
-			// a trial credited before (the reconcile once credited pending
-			// sheets) runs out as it is: never refused, and its card never
-			// authorized
+			// a trial credited before the check (the reconcile once credited
+			// pending sheets) runs out as it is: never refused, and its card
+			// never authorized
 			credited := false
 			if refusal != "" || card.Type == stripe.PaymentMethodTypeCard {
 				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
@@ -1339,9 +1405,17 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			if refusal != "" && credited {
 				continue
 			}
-			if refusal == "" && !credited && stripeTrialCardDeclined(sub, card, stripeCardCheckFlowPaymentSheet) {
-				// the card passed its CVC check, and its bank declined it
-				refusal = stripeCardCheckDeclined
+			if refusal == "" && !credited {
+				// the card passed its CVC check: only its bank's approval
+				// starts the trial
+				decided, err := stripeTrialCardRefusal(sub, card, stripeCardCheckFlowPaymentSheet)
+				if err != nil {
+					// nothing decided: the sheet stays pending, uncredited
+					glog.Errorf("[stripe]card check: %s\n", err)
+					result.Err = err
+					continue
+				}
+				refusal = decided
 			}
 			if refusal != "" {
 				result.Refused[sub.ID] = true
@@ -1349,6 +1423,16 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 				if err := stripeRefuseTrialCard(sub, card, refusal); err != nil {
 					glog.Errorf("[stripe]card check: %s\n", err)
 					result.Err = err
+				}
+				// a credit that raced the refusal: the ledger is read again now
+				// the stamp is on, and a window credited meanwhile ends
+				if sub.LatestInvoice != nil && sub.LatestInvoice.ID != "" {
+					if _, credited := stripeInvoiceLedgerNetworkIdFunc(clientSession.Ctx, sub.LatestInvoice.ID); credited {
+						if err := stripeRevokeRefusedTrialCredit(clientSession.Ctx, sub, sub.LatestInvoice.ID); err != nil {
+							glog.Errorf("[stripe]card check: %s\n", err)
+							result.Err = err
+						}
+					}
 				}
 				continue
 			}

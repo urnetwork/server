@@ -9,31 +9,32 @@ import (
 )
 
 // The activation history of an extender (connect/EXTENDER.md M1): one row per
-// activation, carrying where the activating address resolved to and the
-// privacy-preserving hash of that address, exactly what a provider's
-// connection row and its location row carry together.
+// activation, with its family, the country the activating address resolved
+// to and the run of the extender process that sent it, kept
+// NetworkExtenderActivationRetention (network_extender_history_retention.go).
 //
-// network_extender holds only the latest activation's location. This table is
-// the history, so a latency attestation (connect/DESIGNNOTES4.md §3) can later
-// be placed against where the extender was when it was measured, and so an
-// extender that moves is visible as a sequence rather than an overwrite.
+// network_extender holds the latest activation's place and its radius, which
+// the derive phase reads (GetNetworkExtenderGeneses). The history keeps the
+// country alone (owner 2026-12-12, "Match the readers"): what reads it are
+// capture the flag's census, by country, and the counts of proven hosts, runs
+// and restarts, by time and family. Rows written before 2026-12-12 also kept
+// the address hash and the city, region and radius, which the hourly extender
+// sweep clears (ClearKeptNetworkExtenderActivationPlaces).
 
 type NetworkExtenderActivationRecord struct {
 	ActivationId server.Id
 	ExtenderId   server.Id
 	ActivateTime time.Time
 	IpVersion    int
-	// nil when the activating address could not be read
-	ClientAddressHash []byte
 	// empty when the address resolved to no country
 	CountryCode       string
-	LocationId        *server.Id
-	CityLocationId    *server.Id
-	RegionLocationId  *server.Id
 	CountryLocationId *server.Id
-	// the lookup's accuracy radius in km (connect/GEOMAP.md §5.1); nil when
-	// it gave none, and on rows written before the column
-	AccuracyKm *float32
+	// the finer place and the lookup's radius a row written before 2026-12-12
+	// kept, until the sweep clears them; nil on every row written since
+	LocationId       *server.Id
+	CityLocationId   *server.Id
+	RegionLocationId *server.Id
+	AccuracyKm       *float32
 	// the run of the extender process that sent the activation
 	// (connect/EXTENDER.md G3); each nil when the extender sent none, sent it
 	// malformed, or predates it, and on rows written before the columns
@@ -42,7 +43,8 @@ type NetworkExtenderActivationRecord struct {
 	PreviousExit *string
 }
 
-// Writes the history row of one activation inside the activation transaction.
+// Writes the history row of one activation inside the activation transaction:
+// its country, and no address hash, finer place or radius.
 func insertNetworkExtenderActivationInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -58,30 +60,20 @@ func insertNetworkExtenderActivationInTx(
 			extender_id,
 			activate_time,
 			ip_version,
-			client_address_hash,
 			country_code,
-			location_id,
-			city_location_id,
-			region_location_id,
 			country_location_id,
-			accuracy_km,
 			run_id,
 			run_start_time,
 			previous_exit
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		`,
 		server.NewId(),
 		extenderId,
 		activateTime.UTC(),
 		activation.IpVersion,
-		activation.ClientAddressHash,
 		activation.CountryCode,
-		activation.LocationId,
-		activation.CityLocationId,
-		activation.RegionLocationId,
 		activation.CountryLocationId,
-		activation.AccuracyKm,
 		activation.RunId,
 		utcTimeOrNil(activation.RunStartTime),
 		activation.PreviousExit,
@@ -230,7 +222,6 @@ func GetNetworkExtenderActivations(
 				activation_id,
 				activate_time,
 				ip_version,
-				client_address_hash,
 				country_code,
 				location_id,
 				city_location_id,
@@ -254,7 +245,6 @@ func GetNetworkExtenderActivations(
 					&activation.ActivationId,
 					&activation.ActivateTime,
 					&activation.IpVersion,
-					&activation.ClientAddressHash,
 					&activation.CountryCode,
 					&activation.LocationId,
 					&activation.CityLocationId,

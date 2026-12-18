@@ -50,10 +50,36 @@ var cryptoListWatchedAddresses = func(ctx context.Context, asset string, now tim
 	return model.ListCryptoPaymentWatchedAddressesInConn(nil, ctx, asset, now, watchSince, limit)
 }
 
-// The pool's index of each given address of a coin. Replaceable only by
+// The pool's index of each given address of a coin, read on the session ctx
+// lends (cryptoWithSession), else on a connection of its own. The chain
+// readers read it inside a payment's read (Transaction). Replaceable only by
 // tests.
 var cryptoResolveAddresses = func(ctx context.Context, asset string, addresses []string) map[string]int64 {
-	return model.GetCryptoPaymentAddressIndexesInConn(nil, ctx, asset, addresses)
+	return model.GetCryptoPaymentAddressIndexesInConn(cryptoSessionOf(ctx), ctx, asset, addresses)
+}
+
+// The PostgreSQL session a caller lends the chain readers' own reads.
+type cryptoSessionKey struct{}
+
+// cryptoWithSession lends connOwner, a session the caller holds, to the
+// reads the chain readers make inside their calls with the returned context
+// (cryptoResolveAddresses): the reconcile run holds one session for its whole
+// pass, and a reader it calls must not take a second connection. The reads
+// run one at a time on the caller's goroutine, between the caller's own
+// transactions; a context that lends a session is never handed to work that
+// runs beside the caller. A nil connOwner lends nothing.
+func cryptoWithSession(ctx context.Context, connOwner server.PgConn) context.Context {
+	if connOwner == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, cryptoSessionKey{}, connOwner)
+}
+
+// The session ctx lends the chain readers' reads, or nil: a connection of
+// their own.
+func cryptoSessionOf(ctx context.Context) server.PgConn {
+	connOwner, _ := ctx.Value(cryptoSessionKey{}).(server.PgConn)
+	return connOwner
 }
 
 // The addresses a coin's stored receipts of one transaction were paid to.

@@ -49,6 +49,8 @@ type sdkBrowsingNative struct {
 	originCloses          [sdkBrowsingProviderCount]atomic.Uint64
 	// Explicit body-consumer fixtures leave encrypted socket reads unheld.
 	suppressOriginReadHoldForTest atomic.Bool
+	// Releases the application TUN's addresses from the device's tunnel NAT.
+	unmapTunnelNat func()
 }
 
 // The constructor creates no host interface or route; CreateTun uses gVisor.
@@ -63,7 +65,13 @@ func newSdkBrowsingNative(fixture *sdkBrowsingSetupFixture, scenario *sdkBrowsin
 	if err != nil {
 		return nil, err
 	}
-	path.appTun, self.path = appTun, path
+	// The device's tunnel NAT drops every packet from a source it does not
+	// hold, so a host maps its own TUN before the TUN's first packet.
+	unmapTunnelNat, err := fixture.device.MapTunnelNatAddresses(appTun.LocalAddresses())
+	if err != nil {
+		return nil, errors.Join(err, appTun.Close())
+	}
+	path.appTun, self.path, self.unmapTunnelNat = appTun, path, unmapTunnelNat
 	self.receiveUnsub = fixture.device.AddReceivePacketsCallback(func(_ clientconnect.TransferPath, _ protocol.ProvideMode, _ *clientconnect.IpPath, packets [][]byte) {
 		scenario.page1Timeline.received(packets)
 		_, _ = appTun.WriteBatch(packets)
@@ -76,6 +84,8 @@ func newSdkBrowsingNative(fixture *sdkBrowsingSetupFixture, scenario *sdkBrowsin
 // until returned once; its public result is an aggregate, not a per-packet mask.
 func (self *sdkBrowsingNative) run(resources tunResourceProfile) {
 	defer close(self.bridgeDone)
+	// The mapping is released after this producer's last send.
+	defer self.unmapTunnelNat()
 	packets := make([][]byte, max(1, resources.BatchSize))
 	returnPackets := func() {
 		for index, packet := range packets {

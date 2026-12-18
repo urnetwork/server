@@ -301,12 +301,12 @@ func TestDualStackTunnelResolverKeepsToOneFamilysServers(t *testing.T) {
 	stop := errors.New("synthetic stop at private TUN boundary")
 	originalTun, originalDualStackTun := createTun, createDualStackTun
 	t.Cleanup(func() { createTun, createDualStackTun = originalTun, originalDualStackTun })
-	createTun = func(_ context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createTun = func(_ context.Context, resolver *connect.DnsResolverSettings, _ providerDohResultCallback) (*connect.Tun, error) {
 		captured = resolver
 		dualStack.Store(false)
 		return nil, stop
 	}
-	createDualStackTun = func(_ context.Context, resolver *connect.DnsResolverSettings) (*connect.Tun, error) {
+	createDualStackTun = func(_ context.Context, resolver *connect.DnsResolverSettings, _ providerDohResultCallback) (*connect.Tun, error) {
 		captured = resolver
 		dualStack.Store(true)
 		return nil, stop
@@ -376,9 +376,9 @@ func TestDualStackTunnelRaceResolverKeepsToOneFamilysServers(t *testing.T) {
 		{connect.IpFamilyV4Only, true},
 	} {
 		var raced *connect.DnsResolverSettings
-		newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings) *connect.DohCache {
+		newRaceDohCache = func(tun *connect.Tun, resolver *connect.DnsResolverSettings, dohResult providerDohResultCallback) *connect.DohCache {
 			raced = resolver
-			return original(tun, resolver)
+			return original(tun, resolver, dohResult)
 		}
 		cfg := dummyOpenConfig()
 		cfg.ProviderIpFamily, cfg.ProviderCountry = c.family, "cn"

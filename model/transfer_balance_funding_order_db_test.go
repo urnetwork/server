@@ -2,8 +2,8 @@ package model
 
 // The funding order against the database (transfer_balance_funding_order.go):
 // a Pro network spends its paid cycle grant before the daily free grant on
-// every admission path, at paid priority, and settlement and the deadline close
-// charge its escrows in the same order, while a free network and a network whose
+// every admission path, and settlement and the deadline close charge its
+// escrows in the same order, while a free network and a network whose
 // Pro comes from an old data code keep the earliest-expiry order. Pro networks
 // get the daily free grant (owner, 2026-11-11: "pro should get the 1tib per
 // month plus the 30gb per day", the monthly amount later confirmed as pro.yml's
@@ -227,8 +227,8 @@ func testingProDailyGrantSweptBytes(t testing.TB, ctx context.Context, contractI
 
 // A Pro network spends its paid cycle grant before the daily free grant on
 // every admission path, so its traffic stays paid: the contract is reserved from
-// the cycle grant alone, at paid priority. By earliest expiry alone, the daily
-// grant, which ends first, funded it unpaid.
+// the cycle grant alone. By earliest expiry alone, the daily grant, which ends
+// first, funded it unpaid.
 func TestProNetworkFundsFromItsPaidCycleGrantBeforeTheDailyGrant(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -255,9 +255,9 @@ func TestProNetworkFundsFromItsPaidCycleGrantBeforeTheDailyGrant(t *testing.T) {
 					t.Fatalf("%s: %v", name, err)
 				}
 				allocations := proDailyGrantTestAllocations(escrow)
-				if len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib || escrow.Priority != PaidPriority {
-					t.Errorf("%s: drew cycle %d daily %d at priority %d, want 1 MiB of the paid cycle grant at paid priority",
-						name, allocations[cycleGrantId], allocations[dailyGrantId], escrow.Priority)
+				if len(allocations) != 1 || allocations[cycleGrantId] != 1*Mib {
+					t.Errorf("%s: drew cycle %d daily %d, want 1 MiB of the paid cycle grant",
+						name, allocations[cycleGrantId], allocations[dailyGrantId])
 				}
 			}
 		}
@@ -265,9 +265,8 @@ func TestProNetworkFundsFromItsPaidCycleGrantBeforeTheDailyGrant(t *testing.T) {
 }
 
 // A Pro network's zero-byte contract anchors on its paid cycle grant, the grant
-// that funds first, and so keeps paid priority. The zero escrow fallback's
-// priority, read in the same funding order, is paid too.
-func TestProNetworkZeroByteContractKeepsPaidPriority(t *testing.T) {
+// that funds first.
+func TestProNetworkZeroByteContractAnchorsOnItsCycleGrant(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		testingSetProData(t, 16*Mib)
@@ -280,18 +279,8 @@ func TestProNetworkZeroByteContractKeepsPaidPriority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != cycleGrantId || escrow.Balances[0].BalanceByteCount != 0 || escrow.Priority != PaidPriority {
-			t.Errorf("zero-byte anchor %+v at priority %d, want the paid cycle grant at paid priority", escrow.Balances, escrow.Priority)
-		}
-
-		for _, byteCount := range []ByteCount{0, 1 * Mib} {
-			var priority Priority
-			server.Tx(ctx, func(tx server.PgTx) {
-				priority = zeroEscrowContractPriorityInTx(ctx, tx, clients.payerNetworkId, byteCount, server.NowUtc())
-			})
-			if priority != PaidPriority {
-				t.Errorf("zero escrow priority for %d bytes is %d, want paid", byteCount, priority)
-			}
+		if len(escrow.Balances) != 1 || escrow.Balances[0].BalanceId != cycleGrantId || escrow.Balances[0].BalanceByteCount != 0 {
+			t.Errorf("zero-byte anchor %+v, want the paid cycle grant", escrow.Balances)
 		}
 	})
 }
@@ -315,9 +304,9 @@ func TestProNetworkContractAcrossBothGrantsChargesThePaidGrantFirst(t *testing.T
 		}
 		allocations := proDailyGrantTestAllocations(escrow)
 		kinds := proDailyGrantTestKinds(t, ctx, allocations)
-		if len(allocations) != 2 || allocations[cycleGrantId] != 3*Mib || kinds[GrantKindFree] != 1*Mib || escrow.Priority != (PaidPriority+UnpaidPriority)/2 {
-			t.Fatalf("reserved cycle %d daily %d (own daily grant %d) at priority %d, want the cycle grant's 3 MiB, then 1 MiB of the daily grant",
-				allocations[cycleGrantId], kinds[GrantKindFree], allocations[dailyGrantId], escrow.Priority)
+		if len(allocations) != 2 || allocations[cycleGrantId] != 3*Mib || kinds[GrantKindFree] != 1*Mib {
+			t.Fatalf("reserved cycle %d daily %d (own daily grant %d), want the cycle grant's 3 MiB, then 1 MiB of the daily grant",
+				allocations[cycleGrantId], kinds[GrantKindFree], allocations[dailyGrantId])
 		}
 
 		if err := CloseContract(ctx, escrow.ContractId, clients.payerId, 2*Mib, false); err != nil {
@@ -447,7 +436,7 @@ func TestSettlementChargesEscrowsInFundingOrder(t *testing.T) {
 
 // A free network is unchanged: its daily grant funds before a data pack it
 // bought, on every admission path, as earliest expiry ordered it, and its
-// zero-byte anchor and zero escrow priority stay unpaid.
+// zero-byte anchor stays on the daily grant.
 func TestFreeNetworkKeepsSpendingItsDailyGrantFirst(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -473,9 +462,9 @@ func TestFreeNetworkKeepsSpendingItsDailyGrantFirst(t *testing.T) {
 				}
 				allocations := proDailyGrantTestAllocations(escrow)
 				kinds := proDailyGrantTestKinds(t, ctx, allocations)
-				if len(allocations) != 1 || kinds[GrantKindFree] != 1*Mib || allocations[dataPackId] != 0 || escrow.Priority != UnpaidPriority {
-					t.Errorf("%s: drew daily %d (own daily grant %d) data pack %d at priority %d, want 1 MiB of the daily grant, unpaid",
-						name, kinds[GrantKindFree], allocations[dailyGrantId], allocations[dataPackId], escrow.Priority)
+				if len(allocations) != 1 || kinds[GrantKindFree] != 1*Mib || allocations[dataPackId] != 0 {
+					t.Errorf("%s: drew daily %d (own daily grant %d) data pack %d, want 1 MiB of the daily grant",
+						name, kinds[GrantKindFree], allocations[dailyGrantId], allocations[dataPackId])
 				}
 			}
 		}
@@ -488,15 +477,8 @@ func TestFreeNetworkKeepsSpendingItsDailyGrantFirst(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(escrow.Balances) != 1 || testingProDailyGrantBalance(t, ctx, escrow.Balances[0].BalanceId).grantKind != GrantKindFree || escrow.Priority != UnpaidPriority {
-			t.Errorf("zero-byte anchor %+v at priority %d, want the daily grant, unpaid", escrow.Balances, escrow.Priority)
-		}
-		var priority Priority
-		server.Tx(ctx, func(tx server.PgTx) {
-			priority = zeroEscrowContractPriorityInTx(ctx, tx, clients.payerNetworkId, 1*Mib, server.NowUtc())
-		})
-		if priority != UnpaidPriority {
-			t.Errorf("zero escrow priority %d, want unpaid", priority)
+		if len(escrow.Balances) != 1 || testingProDailyGrantBalance(t, ctx, escrow.Balances[0].BalanceId).grantKind != GrantKindFree {
+			t.Errorf("zero-byte anchor %+v, want the daily grant", escrow.Balances)
 		}
 	})
 }
@@ -531,9 +513,9 @@ func TestNetworkWithAnOldProDataCodeKeepsSpendingItsDailyGrantFirst(t *testing.T
 				}
 				allocations := proDailyGrantTestAllocations(escrow)
 				kinds := proDailyGrantTestKinds(t, ctx, allocations)
-				if len(allocations) != 1 || kinds[GrantKindFree] != 1*Mib || allocations[oldCodeId] != 0 || escrow.Priority != UnpaidPriority {
-					t.Errorf("%s: drew daily %d old code %d at priority %d, want 1 MiB of the daily grant, unpaid",
-						name, kinds[GrantKindFree], allocations[oldCodeId], escrow.Priority)
+				if len(allocations) != 1 || kinds[GrantKindFree] != 1*Mib || allocations[oldCodeId] != 0 {
+					t.Errorf("%s: drew daily %d old code %d, want 1 MiB of the daily grant",
+						name, kinds[GrantKindFree], allocations[oldCodeId])
 				}
 			}
 		}
@@ -546,8 +528,8 @@ func TestNetworkWithAnOldProDataCodeKeepsSpendingItsDailyGrantFirst(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(escrow.Balances) != 1 || testingProDailyGrantBalance(t, ctx, escrow.Balances[0].BalanceId).grantKind != GrantKindFree || escrow.Priority != UnpaidPriority {
-			t.Errorf("zero-byte anchor %+v at priority %d, want the daily grant, unpaid", escrow.Balances, escrow.Priority)
+		if len(escrow.Balances) != 1 || testingProDailyGrantBalance(t, ctx, escrow.Balances[0].BalanceId).grantKind != GrantKindFree {
+			t.Errorf("zero-byte anchor %+v, want the daily grant", escrow.Balances)
 		}
 	})
 }

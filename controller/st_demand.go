@@ -391,11 +391,42 @@ const (
 	// 8, so that no conversion started before the hold is still sending at the
 	// boundary.
 	stDemandSweepHoldLeadBlocks = 100
+	// stDepositBlockedRetryDelay spaces the attempts of a blocked deposit. No attempt
+	// can change its source epoch, but the first one after a signed price makes the
+	// epoch zero-price concludes the chain.
+	stDepositBlockedRetryDelay = 5 * time.Minute
 )
+
+// stDepositBlockedPrefix begins the reason of a blocked deposit, and tells its row
+// from every other failed one (StDepositBlocked, StEpochStepDepositMetrics).
+const stDepositBlockedPrefix = "blocked: "
 
 // stDepositSoon is a deposit waiting on something under way: it retries shortly.
 func stDepositSoon(reason string) *StPublishOutcome {
 	return &StPublishOutcome{Status: model.StPublishStatusFailed, Reason: reason, Retry: true, RetryAt: server.NowUtc().Add(stDepositSoonDelay)}
+}
+
+// stDepositBlocked is the outcome of a priced deposit whose source epoch has no usage
+// statement and never will, so its size cannot be known. Validators audit a deposit
+// against that statement too, so they give the pool no weight in the epoch whatever is
+// deposited. It sends nothing and keeps retrying: only a signed price that makes the
+// epoch zero-price ends the chain (epoch 8 after epoch 7's root missed its window).
+// Before 2026-12-14 this was the plain wait for a statement on its way, which wrote no
+// row and logged at Info, so epoch 10's deposit retried every minute for three days
+// with nothing recorded (incident 2026-12-11).
+func stDepositBlocked(sourceEpoch uint64, why string) *StPublishOutcome {
+	return &StPublishOutcome{
+		Status:  model.StPublishStatusFailed,
+		Reason:  fmt.Sprintf("%sepoch %d has no usage statement and never will (%s), so this deposit cannot be priced and validators give the pool no weight this epoch whatever is deposited; only a signed price that makes this epoch zero-price ends it", stDepositBlockedPrefix, sourceEpoch, why),
+		Retry:   true,
+		RetryAt: server.NowUtc().Add(stDepositBlockedRetryDelay),
+	}
+}
+
+// StDepositBlocked reports whether a deposit attempt's outcome is blocked
+// (stDepositBlocked).
+func StDepositBlocked(outcome *StPublishOutcome) bool {
+	return outcome != nil && outcome.Status == model.StPublishStatusFailed && strings.HasPrefix(outcome.Reason, stDepositBlockedPrefix)
 }
 
 // stDepositBelowMinimum is the terminal outcome of a deposit, or of what is left to

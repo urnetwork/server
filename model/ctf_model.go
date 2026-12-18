@@ -626,12 +626,23 @@ func GetCtfCensusExclusions(ctx context.Context, deploymentKey StDeploymentKey, 
 	return exclusions
 }
 
-// A census epoch a finalized CTF root covers: a finalized ledger the driver
-// recorded over it, or a finalized root of the CTF pool (no_id 2^32 + n) in
-// the v2 mirror at or after it. Roots cover consecutive epochs from the last
+// A census epoch covered for retention: one a finalized CTF root covers, or
+// one whose census was never committed (ctfNeverCommittedSql).
+//
+// A finalized root covers an epoch through a finalized ledger the driver
+// recorded over it, or a finalized root of the CTF pool (no_id 2^32 + n) in the
+// v2 mirror at or after it. Roots cover consecutive epochs from the last
 // finalized one, so a finalized root of epoch e means every epoch through e
 // was covered by a finalized root, or precedes the pool and never had a
-// committed census. The epoch column is named by the caller's alias.
+// committed census.
+//
+// A census never committed is an input of no root: its epoch has no draw and
+// every slot of it carries (sn CAPTURETHEFLAG.md §4.7). It used to be kept
+// until a finalized root covered it, which before capture the flag's launch is
+// never, so the members of every week collected before launch were kept for
+// good (owner decision, 2026-12-12: keep collecting before launch, and count a
+// week never committed as covered). The epoch column is named by the caller's
+// alias.
 func ctfFinalizedRootCoversSql(alias string) string {
 	return fmt.Sprintf(`(
 		EXISTS (
@@ -649,16 +660,49 @@ func ctfFinalizedRootCoversSql(alias string) string {
 				st_ledger_v2_root.no_id = %[1]s.no_id + 4294967296 AND
 				st_ledger_v2_root.status = 'finalized' AND
 				%[1]s.epoch <= st_ledger_v2_root.epoch
+		) OR %[2]s
+	)`, alias, ctfNeverCommittedSql(alias))
+}
+
+// How long after its epoch's end a census's commitment window has surely
+// closed. The driver commits within half the chain's 600-block window after
+// the end (about an hour), or records the census missed; a day leaves that
+// far behind.
+const CtfCommitWindowClosedAfter = 24 * time.Hour
+
+// A census epoch whose census was never committed and can no longer be: its
+// census ended more than CtfCommitWindowClosedAfter ago, and it has no
+// commitment that is committed, or that was built or sent and may be on chain.
+// A commitment missed or refused, or none at all, as while the capture the
+// flag driver is off before launch, is never committed. The epoch column is
+// named by the caller's alias.
+func ctfNeverCommittedSql(alias string) string {
+	return fmt.Sprintf(`(
+		NOT EXISTS (
+			SELECT 1 FROM ctf_census_commitment
+			WHERE
+				ctf_census_commitment.deployment_key = %[1]s.deployment_key AND
+				ctf_census_commitment.no_id = %[1]s.no_id AND
+				ctf_census_commitment.epoch = %[1]s.epoch AND
+				ctf_census_commitment.status IN ('pending', 'sent', 'committed')
+		) AND EXISTS (
+			SELECT 1 FROM ctf_census ended_census
+			WHERE
+				ended_census.deployment_key = %[1]s.deployment_key AND
+				ended_census.no_id = %[1]s.no_id AND
+				ended_census.epoch = %[1]s.epoch AND
+				ended_census.end_time < (now() AT TIME ZONE 'utc') - make_interval(secs => %[2]d)
 		)
-	)`, alias)
+	)`, alias, int64(CtfCommitWindowClosedAfter/time.Second))
 }
 
 // RemoveCtfCensusObjectsBefore deletes the stored objects of every census
-// before epoch that was published and whose epoch a finalized CTF root
-// covers. A committed census is a fixed input of every root that covers its
-// epoch until one is final (§5), so its objects are kept here, as well as in
-// the ledger object store, until then; a census no finalized root covers is
-// kept.
+// before epoch that is covered for retention (ctfFinalizedRootCoversSql): one
+// published whose epoch a finalized CTF root covers, or one never committed.
+// A committed census is a fixed input of every root that covers its epoch
+// until one is final (§5), so its objects are kept here, as well as in the
+// ledger object store, until then; a census no finalized root covers is kept,
+// unless it was never committed, when it is no root's input.
 func RemoveCtfCensusObjectsBefore(ctx context.Context, deploymentKey StDeploymentKey, noId uint64, epoch uint64) (removed int64) {
 	key := requireStDeploymentKey(deploymentKey)
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -672,7 +716,7 @@ func RemoveCtfCensusObjectsBefore(ctx context.Context, deploymentKey StDeploymen
 				ctf_census.deployment_key = ctf_census_object.deployment_key AND
 				ctf_census.no_id = ctf_census_object.no_id AND
 				ctf_census.epoch = ctf_census_object.epoch AND
-				ctf_census.published_time IS NOT NULL AND
+				(ctf_census.published_time IS NOT NULL OR `+ctfNeverCommittedSql("ctf_census")+`) AND
 				`+ctfFinalizedRootCoversSql("ctf_census")+`
 			`,
 			key, int64(noId), int64(epoch),
@@ -684,9 +728,10 @@ func RemoveCtfCensusObjectsBefore(ctx context.Context, deploymentKey StDeploymen
 }
 
 // RemoveCtfCensusMembersBefore deletes the census members of every epoch
-// before epoch that a finalized CTF root covers: the coldkeys a first build of
-// the epoch is paid from stay until then. The census, its pots and exclusions
-// stay.
+// before epoch that is covered for retention (ctfFinalizedRootCoversSql): the
+// coldkeys a first build of the epoch is paid from stay until a finalized root
+// covers it, and an epoch never committed pays nobody. The census, its pots
+// and exclusions stay.
 func RemoveCtfCensusMembersBefore(ctx context.Context, deploymentKey StDeploymentKey, noId uint64, epoch uint64) (removed int64) {
 	key := requireStDeploymentKey(deploymentKey)
 	server.MaintenanceTx(ctx, func(tx server.PgTx) {
@@ -699,6 +744,61 @@ func RemoveCtfCensusMembersBefore(ctx context.Context, deploymentKey StDeploymen
 				`+ctfFinalizedRootCoversSql("ctf_census_member")+`
 			`,
 			key, int64(noId), int64(epoch),
+		)
+		server.Raise(err)
+		removed = tag.RowsAffected()
+	})
+	return
+}
+
+// RemoveCtfDataAfterCensus is capture the flag's retention once an epoch's
+// census is built (controller stCtfCensusRetention): the presence samples of
+// that epoch and every one before go (owner 2026-12-12: presence deleted after
+// its census), since the census holds what it decided of every miner and an
+// earlier epoch whose census was never built has none to wait for; the
+// published census objects and the census members older than ctf.yml keeps
+// them, once a finalized root covers their epoch; and the census members of
+// deleted accounts as soon as one does.
+func RemoveCtfDataAfterCensus(ctx context.Context, deploymentKey StDeploymentKey, noId uint64, epoch uint64, settings *CtfDataConfig) {
+	before := func(keep uint64) uint64 {
+		if epoch+1 <= keep {
+			return 0
+		}
+		return epoch + 1 - keep
+	}
+	RemoveCtfPresenceBefore(ctx, deploymentKey, noId, epoch+1)
+	if keepFrom := before(settings.ObjectRetentionEpochs()); 0 < keepFrom {
+		RemoveCtfCensusObjectsBefore(ctx, deploymentKey, noId, keepFrom)
+	}
+	if keepFrom := before(settings.MemberRetentionEpochs()); 0 < keepFrom {
+		RemoveCtfCensusMembersBefore(ctx, deploymentKey, noId, keepFrom)
+	}
+	RemoveCoveredCtfCensusMembersOfDeletedNetworks(ctx, deploymentKey, noId)
+}
+
+// RemoveCoveredCtfCensusMembersOfDeletedNetworks deletes the census members
+// of every deleted account whose epoch a finalized CTF root covers (owner
+// 2026-12-12: deletion removes census rows at coverage). The account deletion
+// deletes those covered when it runs (removeDeletedNetworkCtfRows); the
+// weekly census retention takes the ones covered after. A member whose
+// network the census could not read stays its member retention.
+func RemoveCoveredCtfCensusMembersOfDeletedNetworks(ctx context.Context, deploymentKey StDeploymentKey, noId uint64) (removed int64) {
+	key := requireStDeploymentKey(deploymentKey)
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		tag, err := tx.Exec(
+			ctx,
+			`
+			DELETE FROM ctf_census_member
+			WHERE
+				ctf_census_member.deployment_key = $1 AND ctf_census_member.no_id = $2 AND
+				ctf_census_member.network_id IS NOT NULL AND
+				NOT EXISTS (
+					SELECT 1 FROM network
+					WHERE network.network_id = ctf_census_member.network_id
+				) AND
+				`+ctfFinalizedRootCoversSql("ctf_census_member")+`
+			`,
+			key, int64(noId),
 		)
 		server.Raise(err)
 		removed = tag.RowsAffected()
@@ -987,8 +1087,10 @@ type CtfAward struct {
 	// the pot share is a pending award
 	Deferred bool
 	// The network the award was won for, fixed when it is written
-	// (CreateCtfEpochResult) and read back; nil when it was not known. A
-	// network's wins are selected by it, so they outlive the client's rows.
+	// (CreateCtfEpochResult) and read back; nil when it was not known, and
+	// once the account is deleted, whose cleanup clears it (owner
+	// 2026-12-12). A network's wins are selected by it, so they outlive the
+	// client's rows.
 	NetworkId *server.Id
 }
 

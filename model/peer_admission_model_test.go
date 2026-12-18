@@ -372,7 +372,7 @@ func TestNetworkPeerGateKeepsItsExemptions(t *testing.T) {
 		testingSetProviderIntentState(t, ctx, networkId, overLimit, &ProviderIntentState{
 			Status:      ProviderIntentStatusOverLimit,
 			AttemptTime: now,
-			CheckTime:   now.Add(ProviderIntentAttemptAllowance),
+			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, time.Hour, now)
 		connect.AssertEqual(t, AdmitNetworkPeer(ctx, overLimit, true, time.Hour).Admitted, false)
 		connect.AssertEqual(t, GetNetworkConnectedCount(ctx, networkId), 1)

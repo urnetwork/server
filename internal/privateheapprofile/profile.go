@@ -49,13 +49,16 @@ type PoolClass struct {
 // Companion contains only fixed-size context; it must not walk residents,
 // sockets, queues or frames. Pool counters are accounting, not reachable heap.
 type Companion struct {
-	Available           bool                          `json:"available"`
-	ListenerReady       bool                          `json:"listener_ready"`
-	ServingActive       bool                          `json:"serving_active"`
-	PoolClassesComplete bool                          `json:"pool_classes_complete"`
-	PoolClasses         [4]PoolClass                  `json:"pool_classes"`
-	ResidentPayload     *ResidentPayloadSnapshot      `json:"resident_payload,omitempty"`
-	SDKPayload          *TransferPayloadOwnerSnapshot `json:"sdk_payload,omitempty"`
+	Available           bool `json:"available"`
+	ListenerReady       bool `json:"listener_ready"`
+	ServingActive       bool `json:"serving_active"`
+	PoolClassesComplete bool `json:"pool_classes_complete"`
+	// One entry per message pool size class, in the order and number the
+	// connect library defines them, which is fixed for a build. Empty unless
+	// the sample is complete.
+	PoolClasses     []PoolClass                   `json:"pool_classes"`
+	ResidentPayload *ResidentPayloadSnapshot      `json:"resident_payload,omitempty"`
+	SDKPayload      *TransferPayloadOwnerSnapshot `json:"sdk_payload,omitempty"`
 }
 
 type ResidentPayloadStage struct {

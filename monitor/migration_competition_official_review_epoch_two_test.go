@@ -60,7 +60,7 @@ func TestMigrationsEpochTwoOfficialReviewRetainsCompleteCustody(t *testing.T) {
 	}
 	old := server.CompetitionOfficialReviewBodiesSql()
 	bodies := server.CompetitionOfficialReviewEpochTwoBodiesSql()
-	expected := competitionSecondRecoveryMigrationContract.query
+	expected := competitionSecondRecoveryMigrationContract().query
 	for _, replacement := range []struct{ old, next string }{
 		{old: old.RequestAuthorized, next: bodies.RequestAuthorized}, {old: old.AuthorizationGuard, next: bodies.AuthorizationGuard},
 		{old: old.ReviewIdentityGuard, next: bodies.ReviewIdentityGuard}, {old: old.WinnerSourceAuthorized, next: bodies.WinnerSourceAuthorized},

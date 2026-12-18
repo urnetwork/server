@@ -213,6 +213,8 @@ func TestConnectionAnnounceMeasurementRegistrationOrdersPendingResponses(t *test
 		settings:        DefaultConnectionAnnounceSettings(),
 		testConfig:      V0TestConfig(),
 		measurementWake: make(chan struct{}, 1),
+		// only a provider's connection is measured (owner, 2026-12-10)
+		providing: true,
 	}
 	announce.settings.MaxLatencyCount = 1
 	first := &LatencyTest{TestId: server.NewId()}
@@ -354,6 +356,8 @@ func newMeasurementPublisherForTest() *measurementPublisherForTest {
 		settings: DefaultConnectionAnnounceSettings(), testConfig: V0TestConfig(),
 		measurementWake:     make(chan struct{}, 1),
 		measurementSnapshot: connectionMeasurements{connectionId: connectionId},
+		// only a provider's connection is measured (owner, 2026-12-10)
+		providing: true,
 	}
 	announce.beforeMeasurementWriteForTest = func() {
 		if fixture.writes.Add(1) == 1 {

@@ -1,6 +1,6 @@
 package monitor
 
-// SIGNALS.md §29.8 on fixture Mimir answers: the sweep's `deleted` share past 1% in a day warns and at 1% does not; a
+// SIGNALS.md §30.8 on fixture Mimir answers: the sweep's `deleted` share past 1% in a day warns and at 1% does not; a
 // drop job refused {verify} or {mismatch} pages at once and one refused {locked} does not; a job executing with no
 // scan or delete progress warns, and progress of either kind clears it; the purge's turn-on pass forgotten warns once
 // purge has read on for a day while observe's keeps stand with no turn-on DELETE, and stays quiet after a pass and

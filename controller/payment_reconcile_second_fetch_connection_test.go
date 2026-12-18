@@ -70,6 +70,12 @@ func TestPaymentReconcilePlaySecondFetchKeepsRetainedConnection(t *testing.T) {
 		}
 		prefix := fmt.Sprintf("/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/", playEnv.packageName)
 		endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			if request.Method == http.MethodGet && strings.HasSuffix(request.URL.Path, "/purchases/voidedpurchases") {
+				// the refund leg's listing: nothing voided
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte("{}"))
+				return
+			}
 			test := caseKVs[strings.TrimPrefix(request.URL.Path, prefix)]
 			if test == nil || request.Method != http.MethodGet {
 				t.Error("unexpected synthetic Play request", request.Method, request.URL.Path)

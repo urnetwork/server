@@ -39,7 +39,7 @@ func TestExtenderActivateHidesAnUnusableConfiguration(t *testing.T) {
 
 func TestExtenderReleaseHidesAnUnusableConfiguration(t *testing.T) {
 	installUnusableExtenderConfig(t)
-	result, err := ExtenderRelease(&ExtenderReleaseArgs{}, newExtenderConfigRefusalSession(t))
+	result, err := ExtenderRelease(&ExtenderReleaseArgs{KeepsReceipts: true}, newExtenderConfigRefusalSession(t))
 	if err != nil || result == nil || len(result.Records) != 0 || result.Error != "the extender root key is not readable" {
 		t.Fatalf("unusable configuration was not refused with its message alone: %+v %v", result, err)
 	}

@@ -13,12 +13,24 @@ import (
 	"github.com/urnetwork/connect/durablevolume"
 )
 
-// A forced alias reproduces Darwin's temporary-directory ancestry on any host.
-func TestDurableBlobFixtureResolvesTemporaryDirectoryAlias(t *testing.T) {
+// t.TempDir makes its directory 0777 less the umask: group-writable under the
+// common 0002, which the physical-ancestry walk refuses before it reaches any
+// path a test places beneath. The fixture's mount is normalized the same way.
+func durableBlobPrivateTempDir(t *testing.T) string {
+	t.Helper()
 	parent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return parent
+}
+
+// A forced alias reproduces Darwin's temporary-directory ancestry on any host.
+func TestDurableBlobFixtureResolvesTemporaryDirectoryAlias(t *testing.T) {
+	parent := durableBlobPrivateTempDir(t)
 	physical := filepath.Join(parent, "physical")
 	if err := os.Mkdir(physical, 0700); err != nil {
 		t.Fatal(err)
@@ -49,10 +61,7 @@ func TestDurableBlobFixtureResolvesTemporaryDirectoryAlias(t *testing.T) {
 // Production admission must still refuse an aliased declaration ancestor.
 func TestDurableLocalBlobConstructorRejectsDeclarationAlias(t *testing.T) {
 	fixture := newDurableBlobFixture(t)
-	parent, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	parent := durableBlobPrivateTempDir(t)
 	alias := filepath.Join(parent, "alias")
 	if err := os.Symlink(filepath.Dir(fixture.reference.Path), alias); err != nil {
 		t.Fatal(err)

@@ -50,7 +50,7 @@ func TestContractCloseOriginalHistoryCapacityKeepsObligation(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f, input, first, _ := originalCloseAvailabilityFixture(t)
-		previous := first.Registration
+		previous := protocol.ClientKeyRegistration(first.Registration)
 		domain, _ := input.Domain.Digest()
 		server.Tx(f.ctx, func(tx server.PgTx) {
 			for generation := uint64(2); generation <= MaxStClientKeyHistoryRegistrations+1; generation++ {

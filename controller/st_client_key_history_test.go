@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -37,6 +39,38 @@ type stClientKeyHistoryRPCFixture struct {
 	boundary protocol.ClientKeyEffectiveBoundary
 	root     common.Address
 	fault    string
+	// every block's own time; zero is one long past
+	blockTime time.Time
+	// the finalized blocks this endpoint has served, which it keeps answering for
+	served *stClientKeyServedBlocksTest
+}
+
+// The blocks one synthetic endpoint has finalized so far.
+type stClientKeyServedBlocksTest struct {
+	stateLock sync.Mutex
+	hashes    map[uint64][32]byte
+}
+
+func (self *stClientKeyServedBlocksTest) put(block uint64, hash [32]byte) {
+	if self == nil {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.hashes == nil {
+		self.hashes = map[uint64][32]byte{}
+	}
+	self.hashes[block] = hash
+}
+
+func (self *stClientKeyServedBlocksTest) get(block uint64) ([32]byte, bool) {
+	if self == nil {
+		return [32]byte{}, false
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	hash, ok := self.hashes[block]
+	return hash, ok
 }
 
 // The chain ID is an independent raw-RPC observation, never a caller verdict.
@@ -68,15 +102,25 @@ func (self *stClientKeyHistoryRPCFixture) GetBlockByNumber(_ context.Context, ta
 		return nil, errors.New("unexpected full block")
 	}
 	block, hash := self.boundary.Block, self.boundary.Hash
-	if tag == 0 {
+	if tag == 0 || tag > 0 && uint64(tag) > block {
 		return nil, nil
-	} else if tag != gethrpc.FinalizedBlockNumber && uint64(tag) != block {
-		return nil, errors.New("unknown fixture block")
+	} else if tag == gethrpc.FinalizedBlockNumber {
+		self.served.put(block, hash)
+	} else if uint64(tag) != block {
+		earlier, ok := self.served.get(uint64(tag))
+		if !ok {
+			return nil, errors.New("unknown fixture block")
+		}
+		block, hash = uint64(tag), earlier
 	}
 	if self.fault == "canonical" && tag != gethrpc.FinalizedBlockNumber && tag != 0 {
 		hash[1]++
 	}
-	return map[string]any{"number": hexutil.EncodeUint64(block), "hash": common.Hash(hash), "timestamp": "0x65000000"}, nil
+	timestamp := "0x65000000"
+	if !self.blockTime.IsZero() {
+		timestamp = hexutil.EncodeUint64(uint64(self.blockTime.Unix()))
+	}
+	return map[string]any{"number": hexutil.EncodeUint64(block), "hash": common.Hash(hash), "timestamp": timestamp}, nil
 }
 
 // Every authority field is encoded by the actual checked-in coordinator ABI.
@@ -179,7 +223,7 @@ func newStClientKeyHistoryControllerFixtureWithoutBlobStore(t testing.TB) (*stCl
 		t.Fatal(err)
 	}
 	domain := protocol.ClientKeyHistoryDomain{ChainID: 945, GenesisHash: [32]byte{1}, Netuid: 521, Coordinator: common.Address{2}, SettlementVault: common.Address{3}, DeploymentIDHash: sha256.Sum256([]byte("key-history-test")), PolicyHash: [32]byte{4}, NoID: 1}
-	fixture := &stClientKeyHistoryRPCFixture{domain: domain, boundary: protocol.ClientKeyEffectiveBoundary{Block: 100, Hash: [32]byte{5}}, root: crypto.PubkeyToAddress(root.PublicKey)}
+	fixture := &stClientKeyHistoryRPCFixture{domain: domain, boundary: protocol.ClientKeyEffectiveBoundary{Block: 100, Hash: [32]byte{5}}, root: crypto.PubkeyToAddress(root.PublicKey), served: &stClientKeyServedBlocksTest{}}
 	rpc := gethrpc.NewServer()
 	if err := rpc.RegisterName("eth", fixture); err != nil {
 		t.Fatal(err)

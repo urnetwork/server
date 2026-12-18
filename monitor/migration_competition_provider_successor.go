@@ -21,11 +21,13 @@ func competitionProviderSuccessorArtifactQuery(sourceAuthorized string) string {
 }
 
 // At 891 only the provider, winner review and scheduled round bodies change.
-var competitionMigration891ArtifactQuery = func() string {
+var competitionMigration891ArtifactQuery = migrationCatalogValue(func() string {
 	_, sourceAuthorized := server.CompetitionSourceRetirementBodiesSql()
 	return competitionProviderSuccessorArtifactQuery(sourceAuthorized)
-}()
+})
 
 // At 892 the source guard additionally admits only explicitly reviewed
 // repository patches; all the provider and unchanged guards stay required.
-var competitionMigration892ArtifactQuery = competitionProviderSuccessorArtifactQuery(server.CompetitionRepositoryPatchSourceBodySql())
+var competitionMigration892ArtifactQuery = migrationCatalogValue(func() string {
+	return competitionProviderSuccessorArtifactQuery(server.CompetitionRepositoryPatchSourceBodySql())
+})

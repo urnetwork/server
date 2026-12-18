@@ -1,6 +1,6 @@
 package monitor
 
-// Signal lb-map-stale implements SIGNALS.md §31.2 (OPS-M6-01; §13.4's custom-host map, W1, §19.8's M6 row,
+// Signal lb-map-stale implements SIGNALS.md §32.2 (OPS-M6-01; §13.4's custom-host map, W1, §19.8's M6 row,
 // D-OPS-9, R-OPS-11, FS-50, FS-122, owner decision 143): each minute it reads the map's state as the dns block
 // keeps it in Postgres (dns_custom_host_map's versions, dns_custom_host_map_applied's one row an lb interface,
 // and the versions network_dns_custom_host's active rows hold), through the monitor's read-only session, and
@@ -36,21 +36,21 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// SIGNALS.md §31.2's signal.
+// SIGNALS.md §32.2's signal.
 func NewLbMapStaleSignal() Signal {
 	return newLbMapStaleSignal(loadLbMapStaleSettings)
 }
 
 func newLbMapStaleSignal(settings func() (*LbMapStaleSettings, error)) Signal {
 	return &signalAdapter{
-		number: "31.2", key: "lb-map-stale", name: "lb interfaces' custom-host map",
+		number: "32.2", key: "lb-map-stale", name: "lb interfaces' custom-host map",
 		probe: lbMapStaleProbe{settings: settings, cadenceValue: DefaultLbMapStaleSettings().Cadence},
 	}
 }
 
 const lbMapStaleProbeId = "lb/map-stale"
 
-// SIGNALS.md §31.2's classes.
+// SIGNALS.md §32.2's classes.
 const (
 	lbMapClassStale        = "lb-map-stale"
 	lbMapClassHostPending  = "lb-map-host-pending"

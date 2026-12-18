@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,23 +53,38 @@ func sessionContains(members []string, sid server.Id) bool {
 // R-dark: while pro.yml enforce_session_cap is false no mint is ever refused
 // at a cap, live or retained. The pre-2026-11-18 script refused every
 // network's 1,001st live session, and every new session of a network holding
-// 10,000 retained ids, whatever any switch said.
+// 10,000 retained ids, whatever any switch said. The test sets its own dark
+// cap, a live cap the 1,001st mint goes over: left to the process, the cap is
+// the pro.yml of its config home (model's policy source, which this
+// package's external tests link), and config/all/pro.yml enforces it since
+// 2026-12-03.
 func TestSessionCapDarkNeverRefusesAMint(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetSessionCapPolicy(SessionCapPolicy{Live: 1000, Retained: DefaultNetworkSessionSettings().RetainedLimit, Enforce: false})()
 		ctx := t.Context()
 		now := server.NowUtc()
 		network := server.NewId()
+		var last *registeredSession
 		for i := 0; i < 1001; i++ {
-			if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now); err != nil {
+			registered, err := RegisterNetworkSession(ctx, sessionFixtureCredential(network, now), "password", nil, false, now)
+			if err != nil {
 				t.Fatalf("dark cap refused mint %d: %s", i+1, err)
 			}
+			last = registered
+		}
+		if last.Would != "live" {
+			t.Fatal("the 1,001st mint was not over the live cap", last.Would)
 		}
 		retained := server.NewId()
 		server.Raise(server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 			return r.Eval(ctx, `for i=1,10000 do redis.call('ZADD',KEYS[1],ARGV[1],'retained-'..i) end;return 1`, []string{SessionKey(retained, "held")}, now.Add(90*24*time.Hour).UnixMilli()).Err()
 		}))
-		if _, err := RegisterNetworkSession(ctx, sessionFixtureCredential(retained, now), "password", nil, false, now); err != nil {
+		registered, err := RegisterNetworkSession(ctx, sessionFixtureCredential(retained, now), "password", nil, false, now)
+		if err != nil {
 			t.Fatal("dark retained cap refused a mint", err)
+		}
+		if registered.Would != "retained" {
+			t.Fatal("the mint was not over the retained cap", registered.Would)
 		}
 	})
 }
@@ -94,7 +110,7 @@ func TestSessionCapDarkCountsWouldRefusals(t *testing.T) {
 		if err != nil || over.Would != "live" || !over.Created {
 			t.Fatal("dark cap refused or did not report", over, err)
 		}
-		overClient, err := registerNetworkSession(ctx, sessionClientFixtureCredential(network, now), MintKindApiKeyClient, nil, false, now, sessionExemptNo)
+		overClient, err := registerNetworkSession(ctx, sessionClientFixtureCredential(network, now), MintKindApiKeyClient, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, network))
 		if err != nil || overClient.Would != "live" {
 			t.Fatal("dark cap refused a client session", overClient, err)
 		}
@@ -171,7 +187,7 @@ func TestSessionCapExcludesProviderClientSessions(t *testing.T) {
 		providers := []*ByJwt{}
 		for i := 0; i < 3; i++ {
 			provider := sessionClientFixtureCredential(network, now)
-			if _, err := registerNetworkSession(ctx, provider, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+			if _, err := registerNetworkSession(ctx, provider, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, network)); err != nil {
 				t.Fatal("provider session refused", err)
 			}
 			providers = append(providers, provider)
@@ -186,7 +202,7 @@ func TestSessionCapExcludesProviderClientSessions(t *testing.T) {
 		}
 		// a provider session is admitted at the cap
 		late := sessionClientFixtureCredential(network, now)
-		if _, err := registerNetworkSession(ctx, late, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+		if _, err := registerNetworkSession(ctx, late, MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, network)); err != nil {
 			t.Fatal("a provider session was refused at the cap", err)
 		}
 		// a child's mint keeps the exemption its root decided
@@ -374,7 +390,7 @@ func TestSessionListPagesByKind(t *testing.T) {
 		network := actor.ByJwt.NetworkId
 		kinds := map[string]string{}
 		register := func(claims *ByJwt, kind string, exempt string) {
-			if _, err := registerNetworkSession(ctx, claims, kind, nil, false, now, exempt); err != nil {
+			if _, err := registerNetworkSession(ctx, claims, kind, nil, false, now, exempt, networkSessionCapPolicy(ctx, nil, network)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -587,7 +603,7 @@ func TestSessionLevelSampleObservesEveryLiveNetworkOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := registerNetworkSession(ctx, sessionClientFixtureCredential(providersOnly, now), MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour))); err != nil {
+		if _, err := registerNetworkSession(ctx, sessionClientFixtureCredential(providersOnly, now), MintKindApiKeyClient, nil, false, now, sessionExemptArg(now.Add(time.Hour)), networkSessionCapPolicy(ctx, nil, providersOnly)); err != nil {
 			t.Fatal(err)
 		}
 		revoked := sessionFixtureCredential(retainedOnly, now)
@@ -822,6 +838,7 @@ func TestSessionIndexRepairDrainsABacklogInOneStage(t *testing.T) {
 // than "Web", the device type it shares with the site. Each use kept only the
 // device type and app version.
 func TestSessionListShowsTheClientDistribution(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
@@ -887,7 +904,7 @@ func TestSessionClassIsTheMintScriptsClass(t *testing.T) {
 		}
 		for _, kind := range kinds {
 			for _, claims := range []*ByJwt{sessionFixtureCredential(network, now), sessionClientFixtureCredential(network, now)} {
-				registered, err := registerNetworkSession(ctx, claims, kind, nil, false, now, sessionExemptNo)
+				registered, err := registerNetworkSession(ctx, claims, kind, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, claims.NetworkId))
 				if err != nil {
 					t.Fatal(kind, err)
 				}
@@ -918,7 +935,7 @@ func TestSessionCapCountsAnEnrollmentWhileItsClientLives(t *testing.T) {
 		actor := recoverySessionActor(t)
 		network := actor.ByJwt.NetworkId
 		enrollment := sessionClientFixtureCredential(network, now)
-		registered, err := registerNetworkSession(ctx, enrollment, MintKindAuthKeyClient, nil, false, now, sessionExemptNo)
+		registered, err := registerNetworkSession(ctx, enrollment, MintKindAuthKeyClient, nil, false, now, sessionExemptNo, networkSessionCapPolicy(ctx, nil, enrollment.NetworkId))
 		if err != nil || registered.Class != ClientKindApiKey {
 			t.Fatal("the enrollment's mint", registered, err)
 		}
@@ -979,7 +996,7 @@ func TestSessionCapRecordsALifeExemptionUntilTheSessionsHorizon(t *testing.T) {
 		}
 		forLife := sessionExemptArg(ClientCapExemptForLife())
 		sidecar := sessionClientFixtureCredential(network, now)
-		if _, err := registerNetworkSession(ctx, sidecar, MintKindAuthKeyClient, nil, false, now, forLife); err != nil {
+		if _, err := registerNetworkSession(ctx, sidecar, MintKindAuthKeyClient, nil, false, now, forLife, networkSessionCapPolicy(ctx, nil, sidecar.NetworkId)); err != nil {
 			t.Fatal("a client exempt for its life was refused at the cap", err)
 		}
 		exemptEnd := func() int64 {
@@ -998,7 +1015,7 @@ func TestSessionCapRecordsALifeExemptionUntilTheSessionsHorizon(t *testing.T) {
 		// the client's next mint of its own session records the new horizon
 		renewed := sidecar.Renew()
 		renewed.ExpiresAt = gojwt.NewNumericDate(sidecar.ExpiresAt.Time.Add(time.Hour))
-		registered, err := registerNetworkSession(ctx, renewed, MintKindLegacy, nil, false, now, forLife)
+		registered, err := registerNetworkSession(ctx, renewed, MintKindLegacy, nil, false, now, forLife, networkSessionCapPolicy(ctx, nil, renewed.NetworkId))
 		if err != nil || registered.Class != ClientKindApiKey {
 			t.Fatal("the renewal", registered, err)
 		}

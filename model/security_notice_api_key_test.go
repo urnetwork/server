@@ -15,7 +15,9 @@ import (
 // Every statement in the server's source that creates or deletes an API key is
 // in CreateApiKey or DeleteApiKey, which owe the API key notice in their
 // transaction, in a team member's removal, which owes one notice for the keys
-// it deletes (endNetworkMemberApiKeysInTx, QD-1214), in RemoveExpiredApiKeys,
+// it deletes (endNetworkMemberApiKeysInTx, QD-1214), in the delete of every
+// key when a sign-in is claimed by its verified owner, which owes a notice for
+// each key (auth_verify_claim.go), in RemoveExpiredApiKeys,
 // whose expiry is no change anyone made and owes none (§7.8's expiry), or in
 // apikey.Testing_CreateApiKey, a test fixture. A new way to create or delete a
 // key must owe the notice too, and be counted here once it does.
@@ -27,8 +29,13 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 		"model/account_api_key_model.go": 4,
 		// a team member's removal
 		"model/network_member_deny_model.go": 1,
+		// the delete of every key when a sign-in is claimed by its verified
+		// owner, which owes a notice for each key
+		"model/auth_verify_claim.go": 1,
 		// Testing_CreateApiKey
 		"apikey/apikey.go": 1,
+		// the synthetic rows of the account deletion's test helper
+		"model/network_deletion_cleanup_testing.go": 1,
 	}
 	root := ".."
 	got := map[string]int{}

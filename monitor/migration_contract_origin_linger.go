@@ -21,18 +21,22 @@ const contractOriginLingerTriggerDefinition = `CREATE TRIGGER transfer_contract_
 
 // The published trigger: enabled, row level, after insert or the update of
 // its four columns, on the published function, with the published WHEN.
-var contractOriginLingerTriggerPresent = fmt.Sprintf(`EXISTS(SELECT 1 FROM pg_trigger t
+var contractOriginLingerTriggerPresent = migrationCatalogValue(func() string {
+	return fmt.Sprintf(`EXISTS(SELECT 1 FROM pg_trigger t
  WHERE t.tgrelid=to_regclass('public.transfer_contract') AND t.tgname=%s AND NOT t.tgisinternal
  AND t.tgenabled IN ('O','A') AND t.tgfoid=to_regprocedure('public.contract_origin_linger_capture()')
  AND NOT t.tgdeferrable AND NOT t.tginitdeferred AND t.tgnargs=0
  AND pg_get_triggerdef(t.oid)=%s)`,
-	snMainnetMigrationLiteral(server.ContractOriginLingerTriggerName),
-	snMainnetMigrationLiteral(contractOriginLingerTriggerDefinition))
+		snMainnetMigrationLiteral(server.ContractOriginLingerTriggerName),
+		snMainnetMigrationLiteral(contractOriginLingerTriggerDefinition))
+})
 
 // No trigger of the published name: the operator has not created it yet.
-var contractOriginLingerTriggerAbsent = fmt.Sprintf(`NOT EXISTS(SELECT 1 FROM pg_trigger t
+var contractOriginLingerTriggerAbsent = migrationCatalogValue(func() string {
+	return fmt.Sprintf(`NOT EXISTS(SELECT 1 FROM pg_trigger t
  WHERE t.tgrelid=to_regclass('public.transfer_contract') AND t.tgname=%s AND NOT t.tgisinternal)`,
-	snMainnetMigrationLiteral(server.ContractOriginLingerTriggerName))
+		snMainnetMigrationLiteral(server.ContractOriginLingerTriggerName))
+})
 
 // The side table's storage options: vacuum never truncates it, since the
 // truncation's exclusive lock would stall every close behind the trigger's
@@ -41,23 +45,25 @@ const contractOriginLingerStorageArtifactQuery = `EXISTS (SELECT 1 FROM pg_class
 		WHERE relation.oid = to_regclass('public.contract_origin_linger')
 		AND coalesce(relation.reloptions, ARRAY[]::text[]) @> ARRAY['vacuum_truncate=false','autovacuum_vacuum_scale_factor=0.01','autovacuum_vacuum_cost_delay=0','autovacuum_analyze_scale_factor=0.02']::text[])`
 
-var contractOriginLingerMigrationContract = migrationCurrentSuffix(
-	server.ContractOriginLingerMigrationVersion(),
-	"lingering origins' side table, state and capture",
-	migrationFp2Table("contract_origin_linger"),
-	snMainnetMigrationColumns("contract_origin_linger",
-		snMainnetMigrationColumn{name: "source_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "destination_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "contract_id", kind: "uuid", notNull: true},
-		snMainnetMigrationColumn{name: "prune_time", kind: "timestamp without time zone", notNull: true}),
-	snMainnetMigrationConstraints("contract_origin_linger", "PRIMARY KEY (source_id, destination_id, contract_id)"),
-	financialIndexArtifact("contract_origin_linger", "contract_origin_linger_prune_time", "prune_time"),
-	contractOriginLingerStorageArtifactQuery,
-	migrationFp2Table("contract_origin_linger_state"),
-	snMainnetMigrationColumns("contract_origin_linger_state",
-		snMainnetMigrationColumn{name: "singleton", kind: "boolean", notNull: true, defaultExpression: "true"},
-		snMainnetMigrationColumn{name: "complete_time", kind: "timestamp without time zone", notNull: true}),
-	snMainnetMigrationConstraints("contract_origin_linger_state", "PRIMARY KEY (singleton)", "CHECK (singleton)"),
-	snMainnetMigrationFunction("contract_origin_linger_capture()", "trigger", "plpgsql", "v", false, server.ContractOriginLingerCaptureBodySql()),
-	"("+contractOriginLingerTriggerAbsent+" OR "+contractOriginLingerTriggerPresent+")",
-)
+var contractOriginLingerMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.ContractOriginLingerMigrationVersion(),
+		"lingering origins' side table, state and capture",
+		migrationFp2Table("contract_origin_linger"),
+		snMainnetMigrationColumns("contract_origin_linger",
+			snMainnetMigrationColumn{name: "source_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "destination_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "contract_id", kind: "uuid", notNull: true},
+			snMainnetMigrationColumn{name: "prune_time", kind: "timestamp without time zone", notNull: true}),
+		snMainnetMigrationConstraints("contract_origin_linger", "PRIMARY KEY (source_id, destination_id, contract_id)"),
+		financialIndexArtifact("contract_origin_linger", "contract_origin_linger_prune_time", "prune_time"),
+		contractOriginLingerStorageArtifactQuery,
+		migrationFp2Table("contract_origin_linger_state"),
+		snMainnetMigrationColumns("contract_origin_linger_state",
+			snMainnetMigrationColumn{name: "singleton", kind: "boolean", notNull: true, defaultExpression: "true"},
+			snMainnetMigrationColumn{name: "complete_time", kind: "timestamp without time zone", notNull: true}),
+		snMainnetMigrationConstraints("contract_origin_linger_state", "PRIMARY KEY (singleton)", "CHECK (singleton)"),
+		snMainnetMigrationFunction("contract_origin_linger_capture()", "trigger", "plpgsql", "v", false, server.ContractOriginLingerCaptureBodySql()),
+		"("+contractOriginLingerTriggerAbsent()+" OR "+contractOriginLingerTriggerPresent()+")",
+	)
+})

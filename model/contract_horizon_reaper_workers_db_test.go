@@ -383,10 +383,11 @@ func TestContractHorizonWorkersHandOnEveryRangeThroughAFailedBatch(t *testing.T)
 }
 
 // Each range starts its own pass over once that pass reached the horizon a
-// rescan interval after it began, on its own schedule: the first range's pass
-// of eight days ago starts over and its new pass deletes the contract it kept
-// for a payment since discharged, while the second range's pass of a day ago
-// reads nothing behind its position until its own week is over.
+// rescan interval, a day, after it began, on its own schedule: the first
+// range's pass of two days ago starts over and its new pass deletes the
+// contract it kept because it closed past the horizon, once that close has
+// passed it, while the second range's pass of six hours ago reads nothing
+// behind its position until its own day is over.
 func TestContractHorizonWorkersRescanTheirOwnRanges(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -399,15 +400,12 @@ func TestContractHorizonWorkersRescanTheirOwnRanges(t *testing.T) {
 		settings.Workers = 2
 		// production's interval, which the test settings set aside
 		settings.RescanInterval = DefaultContractHorizonSettings().RescanInterval
+		horizon := settings.horizon()
 
-		// completed two days ago: it keeps its contracts as payment_recent for
-		// five more days
-		paymentId := insertHorizonTestPayment(t, ctx, f.destinationNetworkId, horizonTestPayment{
-			completed: true, completeTime: horizonTestPointer(now.Add(-2 * day))})
-		lowKept := newHorizonTestRangeContract(now.Add(-120*day), "settled", 0x10)
-		lowKept.paymentId = &paymentId
-		highKept := newHorizonTestRangeContract(now.Add(-120*day+time.Second), "settled", 0x90)
-		highKept.paymentId = &paymentId
+		// each closed six hours past the horizon: kept as recent_close until
+		// then
+		lowKept := closeHorizonTestContractLate(newHorizonTestRangeContract(now.Add(-120*day), "settled", 0x10), now, horizon)
+		highKept := closeHorizonTestContractLate(newHorizonTestRangeContract(now.Add(-120*day+time.Second), "settled", 0x90), now, horizon)
 		insertHorizonTestContracts(t, ctx, f, lowKept, highKept)
 		present := func(contract *horizonTestContract) bool {
 			rows, _ := countHorizonTestRows(t, ctx, contract.contractId)
@@ -415,41 +413,41 @@ func TestContractHorizonWorkersRescanTheirOwnRanges(t *testing.T) {
 		}
 
 		ranges := newContractHorizonRanges(2)
-		ranges[0].PassStartTime = now.Add(-8 * day)
-		ranges[1].PassStartTime = now.Add(-day)
+		ranges[0].PassStartTime = now.Add(-2 * day)
+		ranges[1].PassStartTime = now.Add(-6 * time.Hour)
 		report, next, err := RemoveContractsPastHorizon(ctx, now, horizonTestHandOn(t, ContractHorizonCursor{}.withRanges(ranges)), settings)
-		if err != nil || !report.CaughtUp || report.Protected[contractHorizonProtectedPaymentRecent] != 2 || report.Eligible != 0 {
+		if err != nil || !report.CaughtUp || report.Protected[contractHorizonProtectedRecentClose] != 2 || report.Eligible != 0 {
 			t.Fatalf("both ranges did not keep their contracts and reach the horizon: %+v, %v", report, err)
 		}
 		if next.Ranges[0].ContractId != (server.Id{}) || !next.Ranges[0].PassStartTime.Equal(now) || len(next.Ranges[0].SkippedReasonCounts) != 0 {
-			t.Fatalf("the first range's pass of eight days ago did not start over: %+v", next.Ranges[0])
+			t.Fatalf("the first range's pass of two days ago did not start over: %+v", next.Ranges[0])
 		}
-		if next.Ranges[1].ContractId != highKept.contractId || !next.Ranges[1].PassStartTime.Equal(now.Add(-day)) ||
-			next.Ranges[1].SkippedReasonCounts[contractHorizonProtectedPaymentRecent] != 1 {
-			t.Fatalf("the second range's pass of a day ago started over: %+v", next.Ranges[1])
+		if next.Ranges[1].ContractId != highKept.contractId || !next.Ranges[1].PassStartTime.Equal(now.Add(-6*time.Hour)) ||
+			next.Ranges[1].SkippedReasonCounts[contractHorizonProtectedRecentClose] != 1 {
+			t.Fatalf("the second range's pass of six hours ago started over: %+v", next.Ranges[1])
 		}
 
-		// the payment completed over a week ago by now
-		later := now.Add(5*day + time.Hour)
+		// both closes are past the horizon by now
+		later := now.Add(12 * time.Hour)
 		report, next, err = RemoveContractsPastHorizon(ctx, later, horizonTestHandOn(t, next), settings)
 		if err != nil || !report.CaughtUp || report.Eligible != 1 || present(lowKept) || !present(highKept) || report.Workers[1].Scanned != 0 {
 			t.Fatalf("the first range's new pass did not delete its contract, or the second read behind its position: %+v, %v", report, err)
 		}
-		if !next.Ranges[0].PassStartTime.Equal(now) || !next.Ranges[1].PassStartTime.Equal(now.Add(-day)) || next.Ranges[1].ContractId != highKept.contractId {
-			t.Fatalf("a range started over before its week: %+v", next.Ranges)
+		if !next.Ranges[0].PassStartTime.Equal(now) || !next.Ranges[1].PassStartTime.Equal(now.Add(-6*time.Hour)) || next.Ranges[1].ContractId != highKept.contractId {
+			t.Fatalf("a range started over before its day: %+v", next.Ranges)
 		}
 
-		// a week after the second range's pass began it starts over, and the
-		// first range's pass of six days ago does not
-		weekLater := now.Add(6*day + time.Hour)
-		report, next, err = RemoveContractsPastHorizon(ctx, weekLater, horizonTestHandOn(t, next), settings)
+		// a day after the second range's pass began it starts over, and the
+		// first range's pass of eighteen hours ago does not
+		dayLater := now.Add(18 * time.Hour)
+		report, next, err = RemoveContractsPastHorizon(ctx, dayLater, horizonTestHandOn(t, next), settings)
 		if err != nil || !report.CaughtUp || report.Eligible != 0 || !present(highKept) {
-			t.Fatalf("the run past the second range's week deleted early: %+v, %v", report, err)
+			t.Fatalf("the run past the second range's day deleted early: %+v, %v", report, err)
 		}
-		if next.Ranges[1].ContractId != (server.Id{}) || !next.Ranges[1].PassStartTime.Equal(weekLater) || !next.Ranges[0].PassStartTime.Equal(now) {
+		if next.Ranges[1].ContractId != (server.Id{}) || !next.Ranges[1].PassStartTime.Equal(dayLater) || !next.Ranges[0].PassStartTime.Equal(now) {
 			t.Fatalf("only the second range should have started over: %+v", next.Ranges)
 		}
-		report, _, err = RemoveContractsPastHorizon(ctx, weekLater, horizonTestHandOn(t, next), settings)
+		report, _, err = RemoveContractsPastHorizon(ctx, dayLater, horizonTestHandOn(t, next), settings)
 		if err != nil || report.Eligible != 1 || present(highKept) {
 			t.Fatalf("the second range's new pass did not delete its contract: %+v, %v", report, err)
 		}

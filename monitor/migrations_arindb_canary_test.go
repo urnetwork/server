@@ -26,16 +26,16 @@ func TestArindbCanaryGuardBodyIsThePublishedMigrationBody(t *testing.T) {
 // and their guard. Later appends do not change these published contracts.
 func TestArindbCanaryContractsKeepPublishedOrder(t *testing.T) {
 	rollupIndex := -1
-	for index, contract := range migrationCurrentSuffixContracts {
+	for index, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion == arindbCanaryRollupMigrationVersion {
 			rollupIndex = index
 			break
 		}
 	}
-	if rollupIndex < 0 || rollupIndex+1 >= len(migrationCurrentSuffixContracts) {
+	if rollupIndex < 0 || rollupIndex+1 >= len(migrationCurrentSuffixContracts()) {
 		t.Fatal("the published canary pair is absent from the suffix catalog")
 	}
-	rollup, location := migrationCurrentSuffixContracts[rollupIndex], migrationCurrentSuffixContracts[rollupIndex+1]
+	rollup, location := migrationCurrentSuffixContracts()[rollupIndex], migrationCurrentSuffixContracts()[rollupIndex+1]
 	if rollup.artifact.requiredVersion != arindbCanaryRollupMigrationVersion || location.artifact.requiredVersion != arindbCanaryLocationMigrationVersion ||
 		rollup.artifact.removedVersion != 0 || location.artifact.removedVersion != 0 || server.MigrationCount() < arindbCanaryLocationMigrationVersion {
 		t.Fatalf("canary contracts %+v and %+v at head %d", rollup.artifact, location.artifact, server.MigrationCount())

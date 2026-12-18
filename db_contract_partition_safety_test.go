@@ -262,7 +262,7 @@ func TestContractPartitionRetirementPreservesPaymentHolds(t *testing.T) {
 		}
 		for _, horizonCtx := range []context.Context{ctx, WithContractHorizon(ctx, ContractDayRetentionFloor)} {
 			report := &ContractPartitionReport{Blocked: map[string]string{}, Kept: map[string]int64{}}
-			retireExpiredContractDays(horizonCtx, now, settings, time.Now().Add(time.Minute), report)
+			retireExpiredContractDays(horizonCtx, now, settings, time.Now().Add(time.Minute), report, nil)
 			check(horizonCtx, report)
 		}
 		Tx(ctx, func(tx PgTx) {
@@ -271,7 +271,7 @@ func TestContractPartitionRetirementPreservesPaymentHolds(t *testing.T) {
 			}
 		})
 		report := &ContractPartitionReport{Blocked: map[string]string{}, Kept: map[string]int64{}}
-		retireExpiredContractDays(ctx, now, settings, time.Now().Add(time.Minute), report)
+		retireExpiredContractDays(ctx, now, settings, time.Now().Add(time.Minute), report, nil)
 		check(ctx, report)
 	})
 }
@@ -289,7 +289,7 @@ func TestContractPartitionDropPreservesPaymentHolds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := dropContractDayLeaves(ctx, c.day, leaves, settings); !errors.Is(err, errContractDayNotEmpty) {
+			if _, err := dropContractDayLeaves(ctx, c.day, leaves, settings, time.Now().Add(time.Minute)); !errors.Is(err, errContractDayNotEmpty) {
 				t.Errorf("%s: a day that holds rows was not refused: %v", c.name, err)
 			}
 			for _, table := range ContractPartitionTables {

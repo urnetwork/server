@@ -15,8 +15,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The network session store's limits. The live cap is pro.yml's max_sessions
-// (session_cap.go).
+// The network session store's limits. The live cap is pro.yml's max_sessions,
+// or an Embed network's client allowance when that is larger (session_cap.go).
 type NetworkSessionSettings struct {
 	// The most retained revocation markers of a network: revoked sessions
 	// whose horizon has not ended (held minus live). The default of the
@@ -56,6 +56,7 @@ var sessionErrorMessages = map[string]string{
 	"session_limit_reached":           "Too many active sessions. Sign out of sessions you no longer use in Account → Sessions, then try again.",
 	"session_retention_limit_reached": "Too many recently signed-out sessions. Try again later.",
 	teamSsoRequiredCode:               "This team signs in only through its IdP.",
+	"network_banned":                  "This account is suspended.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
@@ -89,7 +90,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required", teamSsoRequiredCode:
+	case "network_credential_required", teamSsoRequiredCode, "network_banned":
 		status = 403
 	case "invalid_request":
 		status = 400
@@ -128,7 +129,8 @@ type NetworkSession struct {
 type NetworkSessionCounts struct {
 	// every live session
 	Live int `json:"live"`
-	// the live sessions the session cap counts: all but the provider ones
+	// the live sessions the session cap counts: all but the provider ones and
+	// those a legacy token's first renewal started (Flag 4)
 	Capped int `json:"capped"`
 	// client sessions whose client is exempt from the client caps (a
 	// qualifying provider, or a top-level client that declares no egress)
@@ -139,7 +141,8 @@ type NetworkSessionCounts struct {
 	ApiKey      int `json:"api_key"`
 	Device      int `json:"device"`
 	Legacy      int `json:"legacy"`
-	// the session cap (pro.yml max_sessions), 0 for none, and whether a mint
+	// the network's session cap (pro.yml max_sessions, or the network's Embed
+	// client allowance when that is larger), 0 for none, and whether a mint
 	// over it is refused
 	Limit         int  `json:"limit"`
 	LimitEnforced bool `json:"limit_enforced"`
@@ -187,7 +190,7 @@ type SessionOperationResult struct {
 // target past deadline gives a moving deadline headroom, so the next refresh
 // waits until the deadline passes the target instead of following every call.
 //
-// The network's shared keys (sessionSharedKeys) are KEYS[1..11]:
+// The network's shared keys (sessionSharedKeys) are KEYS[1..12]:
 //
 //	1 z          live sessions, scored by acceptance horizon
 //	2 held       live and revoked-retained sessions, scored by retention
@@ -199,15 +202,18 @@ type SessionOperationResult struct {
 //	8 zh, 9 za, 10 zd, 11 zl  live client sessions of a hosted proxy, an API
 //	             key (or MCP, or auth key enrollment) client, an adopted
 //	             device and a per-client legacy lineage
+//	12 xu        live sessions a legacy token's first renewal started (Flag
+//	             4), which the cap never counts; never also in xz, so the cap
+//	             subtracts each excluded session once
 //
-// Every class index is a subset of z with z's scores, pruned with it. classify
-// is session_cap.go's sessionClass.
+// Every class index, and xu, is a subset of z with z's scores, pruned with it.
+// classify is session_cap.go's sessionClass.
 const sessionLuaCommon = `
 local now=tonumber(ARGV[1])
 local incarnation=ARGV[2]
 local redisclock=redis.call('TIME')
 local redisnow=tonumber(redisclock[1])*1000+math.floor(tonumber(redisclock[2])/1000)
-local SHARED=11
+local SHARED=12
 local function extend(key,deadline,target)
  local ttl=redis.call('PTTL',key)
  if ttl==-1 or (ttl>=0 and redisnow+ttl<deadline) then redis.call('PEXPIREAT',key,target or deadline) end
@@ -258,6 +264,11 @@ end
 // at a cap. While
 // ARGV[16] is not '1' a mint over a cap is admitted and reports the cap in
 // would (owner decision 6: the cap ships unenforced); nothing is ever evicted.
+// ARGV[17] '1' marks a legacy token's renewal (ByJwt.legacyRenewal): when it
+// starts the session, the session is admitted at any count and never counted
+// (Flag 4, owner 2026-11-20, "Renew it uncounted"). Its later mints keep it
+// uncounted (the session's uncounted field, and xu) while it is live.
+// ARGV[18] is the shared keys' headroom in milliseconds (sessionMintSettings).
 const sessionMintLua = sessionLuaCommon + `
 local sid=ARGV[3];local accept=tonumber(ARGV[4]);local retain=tonumber(ARGV[5]);local nominal=tonumber(ARGV[6]);local kind=ARGV[7];local created=ARGV[8];local origin=ARGV[9]
 local S,U,R,O=KEYS[SHARED+1],KEYS[SHARED+2],KEYS[SHARED+3],KEYS[SHARED+4]
@@ -273,9 +284,12 @@ if clientclass[class] then
  if ARGV[15]=='keep' then exemptuntil=tonumber(redis.call('ZSCORE',KEYS[5],sid)) or 0 else exemptuntil=tonumber(ARGV[15]) or 0 end
 end
 local exempt=exemptuntil>now
+local marked=redis.call('HGET',S,'uncounted')=='1'
+local legacyrenewal=ARGV[17]=='1' and not previous
+local uncounted=legacyrenewal or (previous and marked)
 local livecap=tonumber(ARGV[11]);local retainedcap=tonumber(ARGV[12]);local would=''
-if not previous and not exempt and livecap>0 and redis.call('ZCARD',KEYS[1])-redis.call('ZCARD',KEYS[5])>=livecap then would='live' end
-if would=='' and not reservation and retainedcap>0 and redis.call('ZCARD',KEYS[2])-redis.call('ZCARD',KEYS[1])>=retainedcap then would='retained' end
+if not previous and not exempt and not legacyrenewal and livecap>0 and redis.call('ZCARD',KEYS[1])-redis.call('ZCARD',KEYS[5])-redis.call('ZCARD',KEYS[12])>=livecap then would='live' end
+if would=='' and not reservation and not legacyrenewal and retainedcap>0 and redis.call('ZCARD',KEYS[2])-redis.call('ZCARD',KEYS[1])>=retainedcap then would='retained' end
 if would~='' and ARGV[16]=='1' then
  if would=='live' then return fail('session_limit_reached') end
  return fail('session_retention_limit_reached')
@@ -286,7 +300,14 @@ redis.call('HSETNX',S,'create_epoch',ARGV[13]);redis.call('HSETNX',S,'kind',kind
 local oldclass=redis.call('HGET',S,'class')
 if oldclass and oldclass~=class then unindex(sid) end
 index(sid,class,accept)
-if exempt then redis.call('ZADD',KEYS[5],math.min(exemptuntil,accept),sid) else redis.call('ZREM',KEYS[5],sid) end
+if uncounted then
+ redis.call('ZREM',KEYS[5],sid);redis.call('ZADD',KEYS[12],accept,sid)
+ if not marked then redis.call('HSET',S,'uncounted','1') end
+else
+ -- a session that left the live set and starts again is counted
+ if marked then redis.call('HDEL',S,'uncounted');redis.call('ZREM',KEYS[12],sid) end
+ if exempt then redis.call('ZADD',KEYS[5],math.min(exemptuntil,accept),sid) else redis.call('ZREM',KEYS[5],sid) end
+end
 redis.call('HSET',S,'class',class)
 if network then redis.call('HSET',S,'network','1') end
 local oldmint=tonumber(redis.call('HGET',S,'last_mint_time')) or 0
@@ -294,7 +315,7 @@ local oldnominal=tonumber(redis.call('HGET',S,'token_expire_time')) or 0
 redis.call('HSET',S,'last_mint_time',math.max(now,oldmint),'token_expire_time',math.max(nominal,oldnominal))
 extend(S,accept);extend(U,accept)
 if not previous then changed() end
-local generation,eid=revision();shared(retain)
+local generation,eid=revision();shared(retain,retain+tonumber(ARGV[18]))
 return cjson.encode({accept_until=accept,retain_until=retain,generation=generation,event_id=eid,created=(not previous),would=would,class=class})
 `
 
@@ -366,6 +387,7 @@ func sessionSharedKeys(networkId server.Id) []string {
 		SessionKey(networkId, "za"),
 		SessionKey(networkId, "zd"),
 		SessionKey(networkId, "zl"),
+		SessionKey(networkId, "xu"),
 	}
 }
 func sessionMemberKeys(networkId, sid server.Id) []string {
@@ -401,14 +423,38 @@ func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, er
 	return kind == NetworkSsoSessionKind, nil
 }
 
-// Registering before signing is required even while new session creation is dark.
-func RegisterNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time) (*registeredSession, error) {
-	return registerNetworkSession(ctx, credential, kind, origin, fenceOrigin, now, sessionExemptKeep)
+// How a mint keeps the network's shared session keys alive.
+type sessionMintSettings struct {
+	// How far past the mint's retention a mint sets the shared keys' expiry
+	// when it finds that expiry short of the retention. A mint that finds it
+	// at or past the retention leaves it. Every mint's retention moves with
+	// its token's expiry, so with no headroom nearly every mint refreshed the
+	// twelve keys, and each refresh of the event id key was a keyspace expire
+	// event that reached every connect process, which discards it: 7.7k a
+	// second once sessions were on (CPUOPT20 connect 5). 1h, as the inventory
+	// reads have (sessionInventorySettings): about one refresh an hour per
+	// network that mints steadily, and the keys outlive the latest retention
+	// by at most an hour more. Non-positive refreshes on every mint whose
+	// retention passes the expiry.
+	retentionHeadroom time.Duration
 }
 
-// exempt is the provider exemption the mint sets (sessionMintExemption). The
-// session cap's policy is read once per mint.
-func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time, exempt string) (*registeredSession, error) {
+func defaultSessionMintSettings() *sessionMintSettings {
+	return &sessionMintSettings{
+		retentionHeadroom: time.Hour,
+	}
+}
+
+// Registering before signing is required even while new session creation is dark.
+// The network's session cap is read on a pooled connection.
+func RegisterNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time) (*registeredSession, error) {
+	return registerNetworkSession(ctx, credential, kind, origin, fenceOrigin, now, sessionExemptKeep, networkSessionCapPolicy(ctx, nil, credential.NetworkId))
+}
+
+// exempt is the provider exemption the mint sets (sessionMintExemption), and
+// policy the network's session cap, read once per mint
+// (networkSessionCapPolicy).
+func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time, exempt string, policy SessionCapPolicy) (*registeredSession, error) {
 	if credential.SessionId == nil || credential.ExpiresAt == nil {
 		return nil, sessionError("invalid_request")
 	}
@@ -428,13 +474,17 @@ func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string,
 	if credential.ClientId == nil {
 		network = "1"
 	}
-	policy := currentSessionCapPolicy()
 	enforce := "0"
 	if policy.Enforce {
 		enforce = "1"
 	}
+	legacyRenewal := "0"
+	if credential.legacyRenewal() {
+		legacyRenewal = "1"
+	}
+	settings := defaultSessionMintSettings()
 	var result registeredSession
-	err := sessionEval(ctx, sessionMintLua, keys, []any{now.UnixMilli(), server.NewId().String(), credential.SessionId.String(), DeadlineMillis(credential.AcceptUntil()), DeadlineMillis(credential.AcceptUntil().Add(SessionRetentionMargin)), DeadlineMillis(credential.ExpiresAt.Time), kind, credential.CreateTime.UTC().Format(time.RFC3339Nano), originValue, fence, max(0, policy.Live), max(0, policy.Retained), credential.CreateTime.UTC().Format("2006-01-02T15:04:05.000000000Z"), network, exempt, enforce}, &result)
+	err := sessionEval(ctx, sessionMintLua, keys, []any{now.UnixMilli(), server.NewId().String(), credential.SessionId.String(), DeadlineMillis(credential.AcceptUntil()), DeadlineMillis(credential.AcceptUntil().Add(SessionRetentionMargin)), DeadlineMillis(credential.ExpiresAt.Time), kind, credential.CreateTime.UTC().Format(time.RFC3339Nano), originValue, fence, max(0, policy.Live), max(0, policy.Retained), credential.CreateTime.UTC().Format("2006-01-02T15:04:05.000000000Z"), network, exempt, enforce, legacyRenewal, max(0, settings.retentionHeadroom.Milliseconds())}, &result)
 	if err != nil {
 		// a refused mint is always of a new session, of the class its kind gives
 		observeSessionCap(true, sessionClass(kind, credential.ClientId == nil), sessionCapOfRefusal(err))
@@ -587,7 +637,7 @@ end
 for _,w in ipairs(walked) do table.insert(out,w) end
 local members=cjson.encode(out);if #out==0 then members='[]' end
 local counts={}
-for _,i in ipairs({1,5,6,7,8,9,10,11}) do table.insert(counts,redis.call('ZCOUNT',KEYS[i],'('..now,'+inf')) end
+for _,i in ipairs({1,5,6,7,8,9,10,11,12}) do table.insert(counts,redis.call('ZCOUNT',KEYS[i],'('..now,'+inf')) end
 return '{"members":'..members..',"next":'..nextcursor..',"generation":'..cjson.encode(generation)..',"event_id":'..eid..',"counts":'..cjson.encode(counts)..'}'
 `
 
@@ -808,7 +858,7 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 			}
 			return nil, err
 		}
-		policy := currentSessionCapPolicy()
+		policy := networkSessionCapPolicy(ctx, nil, networkId)
 		out := &NetworkSessionsResult{
 			Sessions:         []*NetworkSession{},
 			Generation:       snapshot.Generation,
@@ -837,6 +887,13 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 			if row.Used != "" {
 				var use SessionLastUsed
 				if json.Unmarshal([]byte(row.Used), &use) == nil {
+					// a use an earlier release recorded with its place is
+					// listed without it: a use keeps no place
+					// (LastUsedObservation). The keys stay, empty.
+					use.City = ""
+					use.Region = ""
+					use.Country = ""
+					use.CountryCode = ""
 					item.LastUsed = &use
 				}
 			}
@@ -886,15 +943,15 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 	return nil, ErrSessionStoreUnavailable
 }
 
-// The page script's counts: z, xz, zi, zco, zh, za, zd, zl.
+// The page script's counts: z, xz, zi, zco, zh, za, zd, zl, xu.
 func sessionCounts(counts []int, policy SessionCapPolicy) *NetworkSessionCounts {
 	out := &NetworkSessionCounts{Limit: max(0, policy.Live), LimitEnforced: policy.Enforce}
-	if len(counts) != 8 {
+	if len(counts) != 9 {
 		return out
 	}
 	out.Live = counts[0]
 	out.Provider = counts[1]
-	out.Capped = max(0, counts[0]-counts[1])
+	out.Capped = max(0, counts[0]-counts[1]-counts[8])
 	out.Signin = max(0, counts[2]-counts[3])
 	out.Code = counts[3]
 	out.HostedProxy = counts[4]
