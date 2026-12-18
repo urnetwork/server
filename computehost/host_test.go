@@ -248,6 +248,7 @@ func TestComputeBlockServesOnThePrivateStores(t *testing.T) {
 		t.Skip("this binary links neither MG-C1 nor MG-C2: TestComputeBlockReadyAfterItsGroups holds the block unready")
 	}
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		defer server.Testing_PushSidecarConfig("sidecar: {restore_hold: false}")()
 		ctx, cancel := context.WithCancel(tb.Context())
 		defer cancel()
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -300,6 +301,7 @@ func TestComputeBlockServesOnThePrivateStores(t *testing.T) {
 		if response.StatusCode != http.StatusUnauthorized || json.Unmarshal(body, refusal) != nil || refusal.Code != "unauthenticated" {
 			tb.Fatalf("a route with no token answered %d %s", response.StatusCode, body)
 		}
+		testComputeBlockRecovery(tb, ctx, base)
 		// the block's SIGTERM: drained, the engine closed, then what it built
 		cancel()
 		select {
