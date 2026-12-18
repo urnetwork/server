@@ -156,11 +156,11 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 	}
 }
 
-// QD-1621's nine tables: those the deletion's own transaction now deletes from, and those the closed compute account
+// The deletion removes the domain, mail and account rows in the first list. The closed compute account
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
 		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
@@ -295,7 +295,20 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 	})
 }
 
-// How many rows of the network each of QD-1621's nine tables holds.
+func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId server.Id, domain string) {
+	t.Helper()
+	now := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		check := &mailDnsCheck{
+			MailRecord: MailRecord{Owner: domain + ".", Type: "MX", State: "ok", Want: "10 mx.example.", Have: "10 mx.example."},
+			domain:     domain, kind: "custom", lastCheck: now, lastPass: &now,
+		}
+		check.store(ctx, tx, networkId)
+		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
+	})
+}
+
+// How many rows of the network each deletion table holds.
 func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId server.Id) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -309,7 +322,7 @@ func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId se
 	return counts
 }
 
-// A custom-host world holding rows in all nine tables: an active weak-mode host, which the map holds, a pending
+// A custom-host world holding rows in each deletion table: an active weak-mode host, which the map holds, a pending
 // strong-mode one, the ACME accounts of its verified domain and of a domain a removal before QD-1621 left behind, and
 // compute rows of an account in state.
 func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecarmodel.ComputeAccountState) (*testDnsCustomHostWorld, string) {
@@ -324,6 +337,7 @@ func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecar
 	}
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, "removed-"+world.domain)
+	addDeletedNetworkMailRows(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkComputeRows(t, ctx, world.networkId, state)
 	return world, weak
 }
@@ -341,7 +355,7 @@ func deletedNetworkCustomHostMap(t testing.TB, ctx context.Context, root string)
 	return customHostMap.Version, customHostMap.Hosts
 }
 
-// A deleted network's rows in the nine tables go in its deletion's own transaction (QD-1621): its custom hosts, the
+// A deleted network's rows in the deletion tables go in its deletion's own transaction (QD-1621): its custom hosts, the
 // active one leaving the custom-host map at a new version; its ACME accounts, its verified domain's and one a domain's
 // removal left; and its closed compute account's terms, auto-renew rows, operator's hold and mismatches. The closed
 // account, its lifetime total and its pruned sum stay under the rollup's retention (QD-1700).
@@ -355,6 +369,7 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 		liveId := server.NewId()
 		Testing_CreateNetwork(ctx, liveId, "live-"+liveId.String()[24:], server.NewId())
 		addDeletedNetworkTlsAccount(t, ctx, liveId, "live-"+world.domain)
+		addDeletedNetworkMailRows(t, ctx, liveId, "live-"+world.domain)
 		addDeletedNetworkComputeRows(t, ctx, liveId, sidecarmodel.ComputeAccountStateActive)
 		liveBefore := countDeletedNetworkOwedRows(t, ctx, liveId)
 

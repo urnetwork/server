@@ -50,6 +50,7 @@ func sidecarPendingMigrations() []any {
 		sidecarComputeProjectionRecoveryMigrations(),
 		sidecarAbuseFlaggerAttributionMigrations(),
 		sidecarComputeRollupMigrations(),
+		sidecarMg5MailDnsMigrations(),
 	)
 }
 
@@ -2425,5 +2426,94 @@ func sidecarComputeRollupMigrations() []any {
 			`CREATE INDEX CONCURRENTLY compute_op_network_state ON compute_op (network_id, state)`,
 			`CREATE INDEX compute_op_network_state ON compute_op (network_id, state)`,
 		),
+	}
+}
+
+// Append the MG5 mail tables and their MG6 domain state after the existing pending
+// tail. A new binary reads them only once both halves have applied (§15.9.1).
+func sidecarMg5MailDnsMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE mail_dns_check (
+				network_id uuid NOT NULL,
+				domain varchar(253) NOT NULL,
+				owner varchar(256) NOT NULL,
+				rrtype varchar(16) NOT NULL,
+				kind varchar(16) NOT NULL,
+				state varchar(16) NOT NULL,
+				reason varchar(64) NOT NULL,
+				want text NOT NULL,
+				have text NOT NULL,
+				first_fail_time timestamp NULL,
+				last_check_time timestamp NOT NULL,
+				last_pass_time timestamp NULL,
+				fail_count integer NOT NULL,
+				fixed_time timestamp NULL,
+				fixed_by varchar(8) NULL,
+				grace_until timestamp NULL,
+				cache_seconds integer NOT NULL DEFAULT 0,
+				depart_time timestamp NULL,
+				repair_kind varchar(32) NULL,
+				repair_pass timestamp NULL,
+				PRIMARY KEY (network_id, domain, owner, rrtype)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX mail_dns_check_depart ON mail_dns_check (depart_time, network_id, domain) WHERE depart_time IS NOT NULL
+		`),
+		newSqlMigration(`
+			CREATE INDEX mail_dns_check_repairs ON mail_dns_check (repair_pass, repair_kind, network_id) WHERE repair_kind IS NOT NULL
+		`),
+		newSqlMigration(`
+			CREATE TABLE smtp_dmarc_source (
+				network_id uuid NOT NULL,
+				domain varchar(253) NOT NULL,
+				day date NOT NULL,
+				reporter varchar(253) NOT NULL,
+				source_prefix cidr NOT NULL,
+				dmarc_pass boolean NOT NULL,
+				dkim_pass boolean NOT NULL,
+				spf_pass boolean NOT NULL,
+				override_reason varchar(32) NOT NULL,
+				message_count bigint NOT NULL CHECK (message_count > 0),
+				CHECK (masklen(source_prefix) = CASE family(source_prefix) WHEN 4 THEN 24 ELSE 48 END),
+				PRIMARY KEY (network_id, domain, day, reporter, source_prefix, dmarc_pass, dkim_pass, spf_pass, override_reason)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX smtp_dmarc_source_age ON smtp_dmarc_source (day, network_id)
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_domain
+				ADD COLUMN mail_delegation varchar(16) NULL,
+				ADD COLUMN mail_delegation_time timestamp NULL,
+				ADD COLUMN dns_provider_id varchar(253) NULL,
+				ADD COLUMN dmarc_management varchar(16) NULL,
+				ADD COLUMN dmarc_floor text NULL,
+				ADD COLUMN dmarc_step text NULL,
+				ADD COLUMN dmarc_since timestamp NULL,
+				ADD COLUMN dmarc_hold varchar(128) NULL,
+				ADD COLUMN mail_poll_until timestamp NULL
+		`),
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE network_dns_zone
+				ADD COLUMN mail_records_due timestamp NULL,
+				ADD COLUMN mail_records_request timestamp NULL,
+				ADD COLUMN mail_records_backfilled timestamp NULL,
+				ADD COLUMN mail_policy_change timestamp NULL
+		`),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS network_dns_zone_records_due`,
+			`CREATE INDEX CONCURRENTLY network_dns_zone_records_due ON network_dns_zone (mail_records_due, network_id, root)`,
+			`CREATE INDEX network_dns_zone_records_due ON network_dns_zone (mail_records_due, network_id, root)`,
+		),
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS network_dns_zone_records_backfill`,
+			`CREATE INDEX CONCURRENTLY network_dns_zone_records_backfill ON network_dns_zone (network_id, root) WHERE mail_records_backfilled IS NULL`,
+			`CREATE INDEX network_dns_zone_records_backfill ON network_dns_zone (network_id, root) WHERE mail_records_backfilled IS NULL`,
+		),
+		newCodeMigration(sidecarMailDnsMigrationId, func(ctx context.Context) {}),
 	}
 }

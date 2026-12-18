@@ -373,52 +373,57 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sn/evidence":                             routeAccessPublic,
 	"GET /sn/evidence/history":                      routeAccessPublic,
 	"GET /hello":                                    routeAccessPublic,
-	"POST /account/api-key":                         routeAccessNetwork,  // creates an API key = a full network credential (escalation)
-	"POST /account/api-key/remove":                  routeAccessNetwork,  // revokes an API key
-	"GET /account/api-keys":                         routeAccessNetwork,  // lists API keys
-	"GET /network/auth-keys":                        routeAccessNetwork,  // lists auth keys (Network until TEAM-M6-03's roles)
-	"POST /network/auth-keys":                       routeAccessNetwork,  // creates an auth key, which enrolls devices (escalation)
-	"POST /network/auth-key-revoke":                 routeAccessNetwork,  // revokes an auth key
-	"POST /network/enroll":                          routeAccessPublic,   // an auth key in the body is its credential (§7.8)
-	"POST /network/team-create":                     routeAccessNetwork,  // makes a team network, its caller the first Owner (§7.5)
-	"GET /network/members":                          routeAccessNetwork,  // a team's members (§7.5), Owners and Admins by the role gate
-	"POST /network/member-remove":                   routeAccessNetwork,  // denies a team's member at once (§7.10), Owners and Admins by the role gate
-	"GET /network/scim-changes":                     routeAccessNetwork,  // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate
-	"POST /network/scim-token":                      routeAccessNetwork,  // issues a team's SCIM bearer, a credential, or removes it (§7.6), the Owner's by its role gate
-	"GET /network/oauth-clients":                    routeAccessNetwork,  // a team's CI credentials (§7.8), Owners and Admins by the role gate
-	"POST /network/oauth-clients":                   routeAccessNetwork,  // a new CI credential, which mints keys (escalation), Owners and Admins by the role gate
-	"POST /network/oauth-client-revoke":             routeAccessNetwork,  // ends a CI credential (§7.8), Owners and Admins by the role gate
-	"POST /oauth/device_authorization":              routeAccessPublic,   // RFC 8628 for ur-cli: the OAuth protocol
-	"POST /oauth/device_consent":                    routeAccessNetwork,  // the consent page's read of a device authorization, as POST /oauth/consent
-	"POST /oauth/device_approve":                    routeAccessNetwork,  // the consent page's answer to a device authorization, as POST /oauth/authorize
-	"GET /scim/v2/([^/]+)/ServiceProviderConfig":    routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/ResourceTypes":            routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/Schemas":                  routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/Users":                    routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"POST /scim/v2/([^/]+)/Users":                   routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/Users/([^/]+)":            routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"PUT /scim/v2/([^/]+)/Users/([^/]+)":            routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"PATCH /scim/v2/([^/]+)/Users/([^/]+)":          routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"DELETE /scim/v2/([^/]+)/Users/([^/]+)":         routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/Groups":                   routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"POST /scim/v2/([^/]+)/Groups":                  routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"GET /scim/v2/([^/]+)/Groups/([^/]+)":           routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"PUT /scim/v2/([^/]+)/Groups/([^/]+)":           routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":         routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,   // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
-	"POST /network/member-invite":                   routeAccessNetwork,  // invites a person to a team (§7.5), Owners and Admins by the role gate
-	"POST /network/member-invite-accept":            routeAccessNetwork,  // a person joins a team from an invite with its own sign-in (§7.5)
-	"POST /auth/network-switch":                     routeAccessNetwork,  // a person's credential for another network it signs in to (§7.5)
-	"GET /account/networks":                         routeAccessNetwork,  // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
-	"GET /network/team-settings":                    routeAccessNetwork,  // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
-	"POST /network/team-checkout":                   routeAccessNetwork,  // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
-	"POST /network/idp":                             routeAccessNetwork,  // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
-	"GET /auth/sso/callback":                        routeAccessPublic,   // the state names its flow, taken once (§7.6)
-	"POST /network/domain-add":                      routeAccessNetwork,  // adds a team's domain to verify (§7.6), the Owner's by its role gate
-	"POST /network/domain-verify":                   routeAccessNetwork,  // looks a domain's TXT record up, which routes its sign-ins once found
-	"POST /network/domain-remove":                   routeAccessNetwork,  // removes a team's domain
-	"POST /auth/sso-discover":                       routeAccessPublic,   // an address's domain to its team's IdP; says nothing of other addresses (§7.6)
-	"GET /network/dns":                              routeAccessNetwork,  // the network's label, alias, records and quota (§12.8), the read roles by the role gate
+	"POST /account/api-key":                         routeAccessNetwork, // creates an API key = a full network credential (escalation)
+	"POST /account/api-key/remove":                  routeAccessNetwork, // revokes an API key
+	"GET /account/api-keys":                         routeAccessNetwork, // lists API keys
+	"GET /network/auth-keys":                        routeAccessNetwork, // lists auth keys (Network until TEAM-M6-03's roles)
+	"POST /network/auth-keys":                       routeAccessNetwork, // creates an auth key, which enrolls devices (escalation)
+	"POST /network/auth-key-revoke":                 routeAccessNetwork, // revokes an auth key
+	"POST /network/enroll":                          routeAccessPublic,  // an auth key in the body is its credential (§7.8)
+	"POST /network/team-create":                     routeAccessNetwork, // makes a team network, its caller the first Owner (§7.5)
+	"GET /network/members":                          routeAccessNetwork, // a team's members (§7.5), Owners and Admins by the role gate
+	"POST /network/member-remove":                   routeAccessNetwork, // denies a team's member at once (§7.10), Owners and Admins by the role gate
+	"GET /network/scim-changes":                     routeAccessNetwork, // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate
+	"POST /network/scim-token":                      routeAccessNetwork, // issues a team's SCIM bearer, a credential, or removes it (§7.6), the Owner's by its role gate
+	"GET /network/oauth-clients":                    routeAccessNetwork, // a team's CI credentials (§7.8), Owners and Admins by the role gate
+	"POST /network/oauth-clients":                   routeAccessNetwork, // a new CI credential, which mints keys (escalation), Owners and Admins by the role gate
+	"POST /network/oauth-client-revoke":             routeAccessNetwork, // ends a CI credential (§7.8), Owners and Admins by the role gate
+	"POST /oauth/device_authorization":              routeAccessPublic,  // RFC 8628 for ur-cli: the OAuth protocol
+	"POST /oauth/device_consent":                    routeAccessNetwork, // the consent page's read of a device authorization, as POST /oauth/consent
+	"POST /oauth/device_approve":                    routeAccessNetwork, // the consent page's answer to a device authorization, as POST /oauth/authorize
+	"GET /scim/v2/([^/]+)/ServiceProviderConfig":    routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/ResourceTypes":            routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/Schemas":                  routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/Users":                    routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"POST /scim/v2/([^/]+)/Users":                   routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/Users/([^/]+)":            routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"PUT /scim/v2/([^/]+)/Users/([^/]+)":            routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"PATCH /scim/v2/([^/]+)/Users/([^/]+)":          routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"DELETE /scim/v2/([^/]+)/Users/([^/]+)":         routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/Groups":                   routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"POST /scim/v2/([^/]+)/Groups":                  routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"GET /scim/v2/([^/]+)/Groups/([^/]+)":           routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"PUT /scim/v2/([^/]+)/Groups/([^/]+)":           routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":         routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
+	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
+	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
+	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
+	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
+	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
+	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
+	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
+	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
+	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
+	"POST /network/domain-verify":                   routeAccessNetwork, // looks a domain's TXT record up, which routes its sign-ins once found
+	"POST /network/domain-remove":                   routeAccessNetwork, // removes a team's domain
+	"POST /auth/sso-discover":                       routeAccessPublic,  // an address's domain to its team's IdP; says nothing of other addresses (§7.6)
+	"GET /network/dns":                              routeAccessNetwork, // the network's label, alias, records and quota (§12.8), the read roles by the role gate
+	"POST /network/dns/connect":                     routeAccessNetwork,
+	"POST /network/dns/dmarc-manage":                routeAccessNetwork,
+	"GET /mail/records":                             routeAccessClient,
+	"POST /mail/records/check":                      routeAccessClient,
+	"POST /mail/records/repair":                     routeAccessClient,
 	"POST /network/dns/records":                     routeAccessNetwork,  // writes the network's own records (§12.8), the DNS permission by the role gate
 	"POST /network/dns/label-reclaim":               routeAccessNetwork,  // re-binds a name after a restore (§12.8), the DNS permission by the role gate
 	"POST /network/dns/alias-claim":                 routeAccessNetwork,  // claims the network's name as its alias (§12.5), the DNS permission by the role gate
@@ -673,8 +678,11 @@ var strictExpRoutes = map[string]bool{
 	"POST /acl/invite":        true,
 	"POST /acl/accept-invite": true,
 	// §15.15's mail routes (MAIL-M7-22)
-	"POST /mail/enable": true,
-	"GET /mail/status":  true,
+	"GET /mail/records":         true,
+	"POST /mail/records/check":  true,
+	"POST /mail/records/repair": true,
+	"POST /mail/enable":         true,
+	"GET /mail/status":          true,
 	// §14.14's three Client routes (SMTP-M9-19); POST /smtp/appeal is an admin's and stays off
 	"POST /smtp/dkim-keys": true,
 	"GET /smtp/status":     true,

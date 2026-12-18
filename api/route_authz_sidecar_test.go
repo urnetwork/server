@@ -204,6 +204,9 @@ var sidecarAllowlist = []string{
 	// §16.6's cancel (MCP-M3-23)
 	"POST /approval/cancel",
 	// §15.15's mail routes (MAIL-M7-22)
+	"GET /mail/records",
+	"POST /mail/records/check",
+	"POST /mail/records/repair",
 	"POST /mail/enable",
 	"GET /mail/status",
 	// §14.14's Client routes (SMTP-M9-19)

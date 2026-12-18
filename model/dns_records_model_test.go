@@ -806,7 +806,7 @@ func TestNetworkDnsNamesOwedDkimCnamesUntilPublished(t *testing.T) {
 		if _, err := world.call(ctx, []string{smtpTestSelector()}, world.domain, nil); err != nil {
 			t.Fatal(err)
 		}
-		name := signer.selector + "._domainkey." + testSmtpCustomDomain
+		name := signer.selector + ".ur._domainkey." + testSmtpCustomDomain
 		owed := []sidecar.DnsDkimCname{{Name: name, Target: signer.selector + "._domainkey." + world.domain}}
 		if cnames := testNetworkDnsDkimCnames(t, ctx, world.root, world.networkId, testSmtpCustomDomain); !slices.Equal(cnames, owed) {
 			t.Fatalf("owed %+v, want %+v", cnames, owed)
@@ -847,7 +847,7 @@ func TestNetworkDnsNamesOwedDkimCnamesUntilPublished(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		owed = []sidecar.DnsDkimCname{{Name: next.selector + "._domainkey." + testSmtpCustomDomain, Target: next.selector + "._domainkey." + world.domain}}
+		owed = []sidecar.DnsDkimCname{{Name: next.selector + ".ur._domainkey." + testSmtpCustomDomain, Target: next.selector + "._domainkey." + world.domain}}
 		if cnames := testNetworkDnsDkimCnames(t, ctx, world.root, world.networkId, testSmtpCustomDomain); !slices.Equal(cnames, owed) {
 			t.Fatalf("after the rotation %+v, want %+v", cnames, owed)
 		}
@@ -875,7 +875,7 @@ func TestNetworkDnsOwedDkimCnamesUnlookedReadOwed(t *testing.T) {
 		if _, err := testSmtpPublishSigner(t, ctx, world.caller, signer); err != nil {
 			t.Fatal(err)
 		}
-		resolver.set(signer.selector+"._domainkey."+testSmtpCustomDomain, smtpDkimRecordValue(signer.publicKey(t)))
+		resolver.set(signer.selector+".ur._domainkey."+testSmtpCustomDomain, smtpDkimRecordValue(signer.publicKey(t)))
 		for _, adjust := range []func(settings *DnsRecordsSettings){
 			func(settings *DnsRecordsSettings) { settings.DkimCnameLookupMaxCount = 0 },
 			func(settings *DnsRecordsSettings) { settings.DkimCnameLookupTimeout = 0 },

@@ -289,7 +289,11 @@ func smtpAggregateLockKey(reporter string, reportId string) string {
 // whether it is stored at read committed, so two blocks taking the same
 // report at once store it once. ErrSmtpRowRefused for a report the table
 // cannot hold.
-func InsertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport) (inserted bool, returnErr error) {
+func InsertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport) (bool, error) {
+	return insertSmtpAggregate(ctx, report, server.Id{}, nil)
+}
+
+func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource) (inserted bool, returnErr error) {
 	if !server.SidecarMg5Linked() {
 		returnErr = ErrSmtpReportUnlinked
 		return
@@ -415,6 +419,16 @@ func InsertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggreg
 			successCounts,
 			failureCounts,
 		))
+		if server.SidecarMailDnsLinked() {
+			if len(sources) > 0 && report.Kind == smtpedgeservice.SmtpAggregateKindDmarc {
+				storeSmtpDmarcSourcesInTx(ctx, tx, report, tokenOwner, sources)
+			}
+			for _, count := range rows {
+				if count.FailureCount > 0 || count.DkimPassCount < count.MessageCount {
+					requestMailDnsSignalInTx(ctx, tx, server.Id(count.NetworkId), count.Domain)
+				}
+			}
+		}
 		inserted = true
 	}, server.TxReadCommitted)
 	return

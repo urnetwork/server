@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -470,7 +471,26 @@ func SetDnsRestoring(ctx context.Context, root string, restoring bool) error {
 		return ErrDnsUnlinked
 	}
 	var tag int64
+	var affected map[server.Id]bool
 	server.Tx(ctx, func(tx server.PgTx) {
+		affected = map[server.Id]bool{}
+		if !restoring && server.SidecarMailDnsLinked() {
+			var incidentId *server.Id
+			result, err := tx.Query(ctx, `SELECT restore_incident_id FROM dns_root WHERE root = $1 AND restoring FOR UPDATE`, root)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					server.Raise(result.Scan(&incidentId))
+				}
+			})
+			if incidentId != nil {
+				rows, _, _ := getDnsRestoreRowsInTx(ctx, tx, root)
+				for _, row := range rows {
+					if row.IncidentId == *incidentId && row.NetworkId != nil && (strings.Contains(row.Owner, "._domainkey.") || strings.HasPrefix(row.Owner, "_25._tcp.")) {
+						affected[*row.NetworkId] = true
+					}
+				}
+			}
+		}
 		tag = server.RaisePgResult(tx.Exec(
 			ctx,
 			`
@@ -486,6 +506,11 @@ func SetDnsRestoring(ctx context.Context, root string, restoring bool) error {
 	}, server.TxReadCommitted)
 	if tag == 0 {
 		return fmt.Errorf("%w: %s", dnsservice.ErrDnsRootUnknown, root)
+	}
+	for networkId := range affected {
+		if err := HintMailRecords(ctx, networkId, server.NowUtc()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

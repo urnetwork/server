@@ -91,7 +91,7 @@ func newTestSmtpCustomDomainSigner(t testing.TB, domain string) *testSmtpCustomD
 	return &testSmtpCustomDomainSigner{selector: smtpTestSelector(), domain: domain, key: key}
 }
 
-func (self *testSmtpCustomDomainSigner) DkimSelector() string { return self.selector }
+func (self *testSmtpCustomDomainSigner) DkimSelector() string { return self.selector + ".ur" }
 func (self *testSmtpCustomDomainSigner) DkimDomain() string   { return self.domain }
 func (self *testSmtpCustomDomainSigner) SignDkim(digest []byte) ([]byte, error) {
 	return rsa.SignPKCS1v15(nil, self.key, crypto.SHA256, digest)
@@ -268,10 +268,10 @@ func TestSmtpDkimKeysPublishUnderATeamCustomDomain(t *testing.T) {
 			t.Fatal("the selector's record is not at the network's apex")
 		}
 		view := testSmtpCustomDomainView(t, ctx, world.root)
-		if apexes := view.Delegated().Apexes(); !slices.Equal(apexes, []string{"_domainkey." + testSmtpCustomDomain + "."}) {
+		if apexes := view.Delegated().Apexes(); !slices.Equal(apexes, []string{"ur._domainkey." + testSmtpCustomDomain + "."}) {
 			t.Fatalf("delegated apexes %v", apexes)
 		}
-		rcode, text := testSmtpDelegatedAnswer(t, view, signer.selector+"._domainkey."+testSmtpCustomDomain)
+		rcode, text := testSmtpDelegatedAnswer(t, view, signer.selector+".ur._domainkey."+testSmtpCustomDomain)
 		if rcode != dns.RcodeSuccess || !strings.HasPrefix(text, "v=DKIM1") {
 			t.Fatalf("the selector under the delegated zone: %d %q", rcode, text)
 		}
@@ -316,7 +316,7 @@ func TestSmtpDkimKeysCustomDomainVerificationOnPersonalPlans(t *testing.T) {
 			}
 		}
 		// the verified name under the root is in no delegated row: a root is never delegated out of itself
-		if apexes := testSmtpCustomDomainView(t, ctx, world.root).Delegated().Apexes(); !slices.Equal(apexes, []string{"_domainkey." + testSmtpCustomDomain + "."}) {
+		if apexes := testSmtpCustomDomainView(t, ctx, world.root).Delegated().Apexes(); !slices.Equal(apexes, []string{"ur._domainkey." + testSmtpCustomDomain + "."}) {
 			t.Fatalf("delegated %v", apexes)
 		}
 	})
@@ -350,11 +350,11 @@ func TestSmtpCustomDomainDelegationAlignsOnlyTheNetworksSelectors(t *testing.T) 
 		}
 
 		view := testSmtpCustomDomainView(t, ctx, world.root)
-		rcode, ownerRecord := testSmtpDelegatedAnswer(t, view, owner.selector+"._domainkey."+testSmtpCustomDomain)
+		rcode, ownerRecord := testSmtpDelegatedAnswer(t, view, owner.selector+".ur._domainkey."+testSmtpCustomDomain)
 		if rcode != dns.RcodeSuccess || ownerRecord == "" {
 			t.Fatalf("the network's selector: %d", rcode)
 		}
-		if rcode, text := testSmtpDelegatedAnswer(t, view, intruder.selector+"._domainkey."+testSmtpCustomDomain); rcode != dns.RcodeNameError || text != "" {
+		if rcode, text := testSmtpDelegatedAnswer(t, view, intruder.selector+".ur._domainkey."+testSmtpCustomDomain); rcode != dns.RcodeNameError || text != "" {
 			t.Fatalf("another network's selector under the domain: %d %q", rcode, text)
 		}
 
@@ -362,7 +362,7 @@ func TestSmtpCustomDomainDelegationAlignsOnlyTheNetworksSelectors(t *testing.T) 
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		zone := sidecartest.NewFakeMailZone(clock)
 		zone.AddTxt("_dmarc."+testSmtpCustomDomain, testSmtpCustomDomainPolicy)
-		zone.AddTxt(owner.selector+"._domainkey."+testSmtpCustomDomain, ownerRecord)
+		zone.AddTxt(owner.selector+".ur._domainkey."+testSmtpCustomDomain, ownerRecord)
 		envelopeDomain := sidecar.SmtpEnvelopeDomain(world.domain, "")
 		zone.AddTxt(envelopeDomain, "v=spf1 ip4:192.0.2.0/24 -all")
 		mailSettings := sidecar.DefaultMailAuthSettings()
@@ -466,7 +466,7 @@ func TestSmtpCustomDomainRemovalWithdrawsTheDelegation(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_domain WHERE network_id = $1 AND domain = $2`, world.networkId, testSmtpCustomDomain))
 			SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, world.networkId)
 		}, server.TxReadCommitted)
-		if apexes := testSmtpCustomDomainView(t, ctx, world.root).Delegated().Apexes(); !slices.Equal(apexes, []string{"_domainkey.plain.example."}) {
+		if apexes := testSmtpCustomDomainView(t, ctx, world.root).Delegated().Apexes(); !slices.Equal(apexes, []string{"ur._domainkey.plain.example."}) {
 			t.Fatalf("after the removal %v", apexes)
 		}
 		// nothing more to withdraw: no write
@@ -488,7 +488,7 @@ func TestSmtpCustomDomainRemovalWithdrawsTheDelegation(t *testing.T) {
 			t.Fatal(err)
 		}
 		view := testSmtpCustomDomainView(t, ctx, world.root)
-		if rcode, text := testSmtpDelegatedAnswer(t, view, signer.selector+"._domainkey."+testSmtpCustomDomain); rcode != dns.RcodeSuccess || !strings.HasPrefix(text, "v=DKIM1") {
+		if rcode, text := testSmtpDelegatedAnswer(t, view, signer.selector+".ur._domainkey."+testSmtpCustomDomain); rcode != dns.RcodeSuccess || !strings.HasPrefix(text, "v=DKIM1") {
 			t.Fatalf("the next network's selector: %d %q", rcode, text)
 		}
 
@@ -507,7 +507,7 @@ func TestSmtpCustomDomainRemovalWithdrawsTheDelegation(t *testing.T) {
 		if GetNetworkDomain(ctx, nextCaller.NetworkId, testSmtpCustomDomain) != nil {
 			t.Fatal("the domain outlived its failed days")
 		}
-		if rcode, _ := testSmtpDelegatedAnswer(t, testSmtpCustomDomainView(t, ctx, world.root), signer.selector+"._domainkey."+testSmtpCustomDomain); rcode != -1 {
+		if rcode, _ := testSmtpDelegatedAnswer(t, testSmtpCustomDomainView(t, ctx, world.root), signer.selector+".ur._domainkey."+testSmtpCustomDomain); rcode != -1 {
 			t.Fatalf("a dropped domain is still delegated: %d", rcode)
 		}
 	})

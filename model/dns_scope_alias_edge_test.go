@@ -187,14 +187,14 @@ func TestSyncDnsEdgeZonesServesATeamScopesEdgeAndMail(t *testing.T) {
 		requireDnsViewAnswer(t, view, healthy, "maple-1234."+engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
 		requireDnsViewAnswer(t, view, healthy, "mx."+engApex, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
 		requireDnsViewAnswer(t, view, healthy, "mx."+engApex, dns.TypeAAAA, dns.RcodeSuccess, "2001:db8::2")
-		// no _mta-sts of the scope's own: the scope's * answers the name, with no TXT; the network's stands
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, testDnsMtaStsValue(apex))
+		// Only the network publishes a policy. The scope's wildcard supplies SPF.
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=STSv1; id=`+testMailDnsPolicyId(t, ctx, root, apex)+`"`)
 		// no grant spells a scope's @
 		requireDnsEdgeAddresses(t, view, healthy, engApex, false)
 		// ops publishes nothing: its set and its mail, no address
 		requireDnsViewAnswer(t, view, healthy, opsApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+opsApex)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+opsApex, dns.TypeTXT, dns.RcodeSuccess)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+opsApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsEdgeAddresses(t, view, healthy, "web."+opsApex, false)
 		// a scope host is its scope's, never the zone's *; dev, which the state does not list, takes no set
 		requireDnsEdgeAddresses(t, view, healthy, "web."+apex, false)
@@ -217,7 +217,7 @@ func TestSyncDnsEdgeZonesServesATeamScopesEdgeAndMail(t *testing.T) {
 		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, false)
 		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
 		requireDnsViewAnswer(t, view, healthy, "mx."+engApex, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 
 		// dns:* takes every host, a scope's too: the zone's * and both scopes' in three writes
 		synced, err = SyncDnsEdgeZones(ctx, networkId, root, testDnsEdgeZoneGrants(scopes, "*"))
@@ -531,9 +531,9 @@ func TestDnsSetMailRecordsTurnsEveryWrittenScope(t *testing.T) {
 			requireDnsViewAnswer(t, view, healthy, scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
 			requireDnsViewAnswer(t, view, healthy, "mx."+scopeApex, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
 			requireDnsViewAnswer(t, view, healthy, "b."+scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
-			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess)
+			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		}
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, testDnsMtaStsValue(apex))
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=STSv1; id=`+testMailDnsPolicyId(t, ctx, root, apex)+`"`)
 		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, true)
 		// the sync finds the scopes' mail at the zone's, and writes nothing
 		serial := testDnsRootSerial(t, ctx, root)
@@ -548,7 +548,7 @@ func TestDnsSetMailRecordsTurnsEveryWrittenScope(t *testing.T) {
 		view, healthy = testDnsEdgeView(t, ctx, root)
 		for _, scopeApex := range []string{engApex, opsApex} {
 			requireDnsViewAnswer(t, view, healthy, scopeApex, dns.TypeMX, dns.RcodeSuccess, "0 .")
-			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess)
+			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 			// no mail host of its own: mx.<scope> is any name under the scope's *
 			for _, line := range testDnsZoneLinesBelow(t, ctx, root, networkId, scopeApex) {
 				if strings.HasPrefix(line, "mx."+scopeApex+" ") || strings.HasPrefix(line, "b."+scopeApex+" ") {
@@ -631,10 +631,10 @@ func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
 		apex := GetNetworkLabel(ctx, networkId, root) + "." + root
 		view, healthy := testDnsEdgeView(t, ctx, root)
 		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, true)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, testDnsMtaStsValue(apex))
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=STSv1; id=`+testMailDnsPolicyId(t, ctx, root, apex)+`"`)
 		engApex := "eng." + apex
 		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, false)
 	})
 }

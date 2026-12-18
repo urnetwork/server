@@ -25,6 +25,7 @@ import (
 //	                   is reported each run, and holds back no other day
 //	smtp_complaint     13 months from arrival; sealed_report cleared at 30 days, the row kept (owner decision 78)
 //	smtp_dmarc_daily   13 months from the day it counts
+//	smtp_dmarc_source  60 days from the day it counts (§15.9.1)
 //	smtp_halt          13 months from its start
 //	smtp_dkim_key      a retired selector leaves DNS DkimRetiredKeepTimeout after its retirement, through §12's DKIM
 //	                   writers in one transaction with its row's state, and the row goes DkimRemovedRowRetention
@@ -36,7 +37,7 @@ import (
 // says.
 //
 // Nothing here reads or writes a table its group does not link: MG5's report tables, MG9's smtp_send, smtp_halt
-// and smtp_dkim_key.
+// and smtp_dkim_key, and the mail DNS group's masked source counts.
 
 // Tunables of the retention jobs.
 type SmtpRetentionSettings struct {
@@ -128,6 +129,16 @@ var removeExpiredSmtpDmarcDaysSql = `
 	)
 `
 
+// Only masked managed sources have the shorter retention. The global
+// aggregate row remains available for report deduplication.
+var removeExpiredDmarcSourcesSql = `
+	DELETE FROM smtp_dmarc_source WHERE ctid IN (
+		SELECT source.ctid FROM smtp_dmarc_source source
+		WHERE source.day < $1 AND ` + smtpRetentionNotHeld("source") + `
+		ORDER BY source.day LIMIT $3 FOR UPDATE SKIP LOCKED
+	)
+`
+
 // smtp_halt's rows past 13 months from their start.
 var removeExpiredSmtpHaltsSql = `
 	DELETE FROM smtp_halt
@@ -192,7 +203,8 @@ type SmtpRowRetentionResult struct {
 	More          bool
 }
 
-// Deletes the rows of smtp_complaint, smtp_dmarc_daily and smtp_halt past their 13 months at now, oldest first,
+// Removes masked source counts after 60 days and complaint, daily aggregate
+// and halt rows after 13 months. Processes each linked table oldest first,
 // in batches, skipping a held network. The MG5 tables need MG5 and smtp_halt MG9; a table whose group the binary
 // does not link is left alone.
 func RemoveExpiredSmtpRows(ctx context.Context, now time.Time, settings *SmtpRetentionSettings) *SmtpRowRetentionResult {
@@ -205,6 +217,7 @@ func RemoveExpiredSmtpRows(ctx context.Context, now time.Time, settings *SmtpRet
 	}
 	sweeps := []sweep{
 		{table: RetentionTableSmtpComplaint, sql: removeExpiredSmtpComplaintsSql, cutoff: smtpRetentionTimeCutoff(now, settings), linked: server.SidecarMg5Linked},
+		{table: RetentionTableSmtpDmarcSource, sql: removeExpiredDmarcSourcesSql, cutoff: smtpUtcDay(now).AddDate(0, 0, -60), linked: server.SidecarMailDnsLinked},
 		{table: RetentionTableSmtpDmarcDaily, sql: removeExpiredSmtpDmarcDaysSql, cutoff: smtpRetentionDayCutoff(now, settings), linked: server.SidecarMg5Linked},
 		{table: RetentionTableSmtpHalt, sql: removeExpiredSmtpHaltsSql, cutoff: smtpRetentionTimeCutoff(now, settings), linked: server.SidecarMg9Linked},
 	}
