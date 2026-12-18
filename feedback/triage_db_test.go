@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 )
 
@@ -144,13 +146,25 @@ func TestPauseRefusesTheSender(t *testing.T) {
 		if response := world.postMessage(sender, "", testFeedbackBody(testFeedbackClientRef(), "", "Person", "")); response.Status != http.StatusCreated {
 			t.Fatal("agent pause blocked the person")
 		}
+		pause.Agent = "a_" + testFeedbackClientRef()
+		if response := world.triage(credential, "pause", "", pause); response.Status != http.StatusOK {
+			t.Fatal("automatic sender pause failed")
+		}
+		report := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
+		report.Sender = &sidecar.SupportBodySender{Agent: pause.Agent}
+		refused(world.postReport(sender, report.ClientRef, report))
+		otherReport := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
+		otherReport.Sender = &sidecar.SupportBodySender{Agent: "a_" + testFeedbackClientRef()}
+		if response := world.postReport(sender, otherReport.ClientRef, otherReport); response.Status != http.StatusCreated {
+			t.Fatal("automatic sender pause blocked another sender")
+		}
 		pause.Agent = ""
 		if response := world.triage(credential, "pause", "", pause); response.Status != http.StatusOK {
 			t.Fatal("network pause failed")
 		}
 		refused(world.postMessage(sender, "", testFeedbackBody(testFeedbackClientRef(), "", "Person", "")))
 		ref := testFeedbackClientRef()
-		refused(world.postReport(sender, ref, testFeedbackReport(ref, "bridge", "timeout")))
+		refused(world.postReport(sender, ref, testFeedbackReport(ref, "support", "post_failed")))
 		other := world.device(server.NewId(), server.NewId())
 		if response := world.postMessage(other, "", testFeedbackBody(testFeedbackClientRef(), "", "Other", "assistant")); response.Status != http.StatusCreated {
 			t.Fatal("unrelated network was paused")
