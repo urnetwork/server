@@ -115,7 +115,7 @@ func feedbackMigrationContracts() []snMainnetMigrationContract {
 			migrationFp2Index("feedback_entry", "feedback_entry_thread", "product, member_id, entry_id", "(member_id IS NOT NULL)", false),
 			migrationFp2Index("feedback_entry", "feedback_entry_network_time", "network_id, create_time", "", false),
 			migrationFp2Index("feedback_entry", "feedback_entry_fingerprint", "network_id, fingerprint, entry_id", "(fingerprint IS NOT NULL)", false),
-			migrationFp2Index("feedback_entry", "feedback_entry_final_time", "final_time", "(final_time IS NOT NULL AND body_removed_time IS NULL)", false),
+			migrationFp2Index("feedback_entry", "feedback_entry_final_time", "final_time", "((final_time IS NOT NULL) AND (body_removed_time IS NULL))", false),
 			migrationFp2Index("feedback_entry", "feedback_entry_client_ref_time", "create_time", "(client_ref IS NOT NULL)", false),
 			migrationFp2Index("feedback_event", "feedback_event_thread", "product, member_id, thread_seq", "(member_id IS NOT NULL)", true),
 			migrationFp2Index("feedback_event", "feedback_event_client_ref", "sender_sidecar_id, client_ref", "(client_ref IS NOT NULL)", false),
