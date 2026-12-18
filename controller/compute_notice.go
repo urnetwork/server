@@ -329,7 +329,7 @@ func (self *ComputeNoticeTemplate) ForfeitedText() string {
 	return computeNoticeUsd(self.ForfeitedNanoUsd)
 }
 
-// When a failed top-up retries, in UTC; "" for none.
+// When a failed top-up retries or an enclave reserve renews in UTC. Empty when neither applies.
 func (self *ComputeNoticeTemplate) RetryText() string {
 	if self.RetryTime == nil {
 		return ""
@@ -402,6 +402,12 @@ func (self *ComputeNoticeTemplate) IsClosed() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeClosed)
 }
 
+// The amount needed to renew one enclave reserve exceeds the available balance.
+func (self *ComputeNoticeTemplate) IsMonthReserveDue() bool {
+	return self.Kind == string(sidecarcontroller.ComputeNoticeMonthReserveDue)
+}
+
+// The free balance is approaching its expiry date.
 func (self *ComputeNoticeTemplate) IsCreditExpiring() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeCreditExpiring)
 }
@@ -428,6 +434,8 @@ func (self *ComputeNoticeTemplate) Subject() string {
 		return "Compute is suspended on " + network
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "The compute balance of " + network + " is closed"
+	case sidecarcontroller.ComputeNoticeMonthReserveDue:
+		return "Add credit to renew an enclave reserve on " + network
 	case sidecarcontroller.ComputeNoticeCreditExpiring:
 		return "Compute credit on " + network + " expires on " + self.ExpireText()
 	}
@@ -455,6 +463,8 @@ func (self *ComputeNoticeTemplate) Headline() string {
 		return "Compute suspended"
 	case sidecarcontroller.ComputeNoticeClosed:
 		return "Compute balance closed"
+	case sidecarcontroller.ComputeNoticeMonthReserveDue:
+		return "Enclave reserve renewal"
 	case sidecarcontroller.ComputeNoticeCreditExpiring:
 		return "Credits expiring"
 	}

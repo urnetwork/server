@@ -266,6 +266,8 @@ var sidecarAllowlist = []string{
 	"POST /compute/promo/redeem",
 	"GET /compute/terms",
 	"POST /compute/terms",
+	"GET /compute/reserve",
+	"POST /compute/reserve",
 }
 
 // The route families §7.4 classifies sidecar. A route under one of these paths
