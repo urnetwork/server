@@ -18,8 +18,9 @@ package model
 // tombstone x, a pair floor ~f and the sweep's claim, each kept to the clock this store passes its scripts.
 //
 // h16 is the first 16 hex digits of SHA-256 of the name key, an edge name's bytes or a token path. Hash
-// tags are per group, never per network, so a network's groups spread over the cluster's slots. A Find is
-// one script on one group (§22.5). A page crosses slots, so it runs a script per group, pipelined, then
+// tags are per group, never per network, so a network's groups spread over the cluster's slots. A Find
+// uses one pick script on one group, preceded only for eligible failed tickets by a single read of their
+// lease keys on the same group (§22.5, QD-2052). A page crosses slots, so it runs a script per group, pipelined, then
 // commits the client's set and the listing, in the order that leaves a lease to expire rather than a set
 // entry naming a lease never written. Hash-field ttls are cleanup only: what a lease, share or report
 // means comes from the clock this store passes its scripts, which a test injects, and no keyspace event
@@ -27,8 +28,8 @@ package model
 //
 // These families stay out of the rdb bundles (D-OPS-16): they are named to the OPS track for its filter.
 //
-// Every call takes the deadline pool with no retry and no preflight, so a Find costs its one script and
-// a call that fails is answered unavailable and healed by the next. Safe for concurrent use.
+// Every call takes the deadline pool with no retry and no preflight. Failure to read a lease key drops
+// the report. Failure to pick answers unavailable. Safe for concurrent use.
 
 import (
 	"bytes"
@@ -1071,7 +1072,9 @@ func (self *SocketStore) pickArgs(request *socketsservice.SocketStorePickRequest
 	}
 	reports := make([]string, 0, len(request.Reports))
 	for _, report := range request.Reports {
-		reports = append(reports, socketHexId(report.ListenerClientId)+":"+socketHexId(report.ListenId))
+		if len(report.TicketKey) == sidecar.SocketTicketKeyByteCount {
+			reports = append(reports, socketHexId(report.ListenerClientId)+":"+socketHexId(report.ListenId)+":"+socketTicketKeyField(report.TicketKey))
+		}
 	}
 	holderHex := ""
 	if request.HolderSidecarId != nil {

@@ -402,7 +402,7 @@ return {"ok", int(first), int(redis.call("ZCARD", ix)), int(now + lease), prior,
 // KEYS: group, ix. ARGV: now_ms, dialer, dialer_network, protocol, min_version, alpns, first_draw,
 // second_draw, sample_count, ticket_lifetime_ms, clamp_floor, clamp_percent, ejection_step_ms,
 // ejection_max_ms, ejection_group_percent, reporter_window_ms, reporter_network_count, share_ttl_ms,
-// reports (listener:listen pairs, comma separated), affinity_key ("" for none), affinity_load_percent,
+// reports (listener:listen:ticket_key, comma separated), affinity_key ("" for none), affinity_load_percent,
 // server_name in hex ("" for none).
 //
 // A server name (DESIGN-DETAILS 17.2.10) is a custom host's or an alias's, which tlsedge resolved. A Find
@@ -531,7 +531,9 @@ for _, report in ipairs(reports) do
   local parts = split(report, ":")
   local listener = parts[1]
   local fields = redis.call("HMGET", group, "m:" .. listener, "r:" .. listener, "i:" .. listener, "e:" .. listener)
-  if fields[1] and redis.call("ZSCORE", ix, listener) and parse_m(fields[1]).listen == parts[2] then
+  -- QD-2052: A heartbeat can restore even the same listen under a new key after the lease read.
+  local lease = fields[1] and parse_m(fields[1])
+  if lease and lease.listen == parts[2] and lease.key ~= "" and lease.key == parts[3] and redis.call("ZSCORE", ix, listener) then
     local members = redis.call("ZRANGE", ix, 0, -1)
     local shares = parse_shares(fields[3])
     local share = shares[dialer] or {count = 0, start = 0, issues = {}}
