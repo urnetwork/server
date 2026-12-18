@@ -790,7 +790,7 @@ func TestNetworkDnsNamesOwedDkimCnamesUntilPublished(t *testing.T) {
 				world.networkId, testSmtpCustomDomain, strings.Repeat("a", 26),
 			))
 		})
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		resolver := newTestDomainResolver()
 		SetNetworkDomainResolver(resolver)
 		t.Cleanup(func() { SetNetworkDomainResolver(nil) })
@@ -867,7 +867,7 @@ func TestNetworkDnsOwedDkimCnamesUnlookedReadOwed(t *testing.T) {
 				world.networkId, testSmtpCustomDomain, strings.Repeat("b", 26),
 			))
 		})
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		resolver := newTestDomainResolver()
 		SetNetworkDomainResolver(resolver)
 		t.Cleanup(func() { SetNetworkDomainResolver(nil) })
