@@ -2,7 +2,7 @@
 
 package model
 
-// §12.8's custom hosts (dns_custom_host_model.go; DNS-M6-02, DNS-M7-03): refused without Team, off a verified
+// §12.8's custom hosts (dns_custom_host_model.go; DNS-M6-02, DNS-M7-03): on every plan, refused off a verified
 // domain or at an apex or system owner; strong mode pending and out of the map; weak mode only with its
 // disclosure; each of certs' verdicts at setup and later with its admin event; removal and a domain's removal
 // withdrawing rows; an owner's 65th host refused naming the limit; a verified domain's acme_token, fixed and
@@ -76,6 +76,7 @@ func testDnsNetworkDomain(t testing.TB, ctx context.Context, networkId server.Id
 func newTestDnsCustomHostWorld(t testing.TB, ctx context.Context) *testDnsCustomHostWorld {
 	t.Helper()
 	world := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+	t.Cleanup(Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil }))
 	testDnsSetTeam(t, map[server.Id]bool{world.networkId: true})
 	domain := "corp" + strings.ReplaceAll(world.networkId.String()[24:], "-", "") + ".example"
 	testDnsNetworkDomain(t, ctx, world.networkId, domain, true)
@@ -119,7 +120,7 @@ func testDnsAdminEventResults(ctx context.Context, networkId server.Id, action s
 	return results
 }
 
-// Refused, with nothing written: a network that is not a team, a host under no verified domain or under an
+// Refused, with nothing written: a host under no verified domain or under an
 // unverified one, the zone's apex as owner, * and a system owner, an owner outside the label's zone, a mode
 // that is neither, and a host under the root.
 func TestDnsCustomHostAddRefusals(t *testing.T) {
@@ -151,18 +152,90 @@ func TestDnsCustomHostAddRefusals(t *testing.T) {
 				t.Errorf("%s: %v, want %d", c.name, err, c.status)
 			}
 		}
-		notTeam := newTestDnsRecordsWorld(t, ctx, sidecar.AbuseStandingStandard, true)
-		testDnsNetworkDomain(t, ctx, notTeam.networkId, "solo"+world.domain, true)
-		_, err := AddDnsCustomHost(ctx, &DnsCustomHostRequest{
-			Root:      notTeam.root,
-			NetworkId: notTeam.networkId,
-			Add:       &sidecar.DnsCustomHostAddRequest{Host: "www.solo" + world.domain, Owner: "shop." + notTeam.apex},
-		})
-		if apiError := testDnsApiError(t, err); apiError.Status != http.StatusPaymentRequired || apiError.Refusal == nil || apiError.Refusal.LimitKey != TeamTierLimitKey {
-			t.Errorf("a network that is not a team: %v", apiError)
-		}
 		if rows := DnsCustomHostActiveRows(ctx); len(rows) != 0 || world.row(ctx, "www."+world.domain) != nil {
 			t.Errorf("a refusal left rows %+v", rows)
+		}
+	})
+}
+
+// A personal network can map a verified domain. Pending rows reserve both quotas exactly once, even at
+// capacity on a replay. Increasing just one limit cannot admit a new mapping while the other is full.
+func TestDnsCustomHostPersonalLimitsAndReplay(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsSetTeam(t, map[server.Id]bool{})
+		world.limits.set(DnsEntriesLimitKey, 1)
+		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 1)
+		first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
+		second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
+		for range 2 {
+			answer, err := world.add(ctx, first)
+			if err != nil || answer.CustomHost.State != sidecar.DnsCustomHostStatePending || DnsEntryCount(ctx, world.networkId) != 1 {
+				t.Fatalf("pending host after add: %+v, %v", answer, err)
+			}
+		}
+		// The test plan can buy more DNS entries. Its endpoint limit has no upgrade.
+		for _, want := range []struct {
+			status  int
+			refusal sidecar.QuotaRefusal
+		}{
+			{http.StatusPaymentRequired, sidecar.QuotaRefusal{LimitKey: DnsEntriesLimitKey, Limit: 1, Used: 1, Upgrade: true}},
+			{http.StatusTooManyRequests, sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: 1, Used: 1}},
+		} {
+			_, err := world.add(ctx, second)
+			e := testDnsApiError(t, err)
+			if e.Status != want.status || e.Refusal == nil || *e.Refusal != want.refusal || world.row(ctx, second.Host) != nil {
+				t.Fatalf("want %d %+v, got %d %+v", want.status, want.refusal, e.Status, e.Refusal)
+			}
+			world.limits.set(want.refusal.LimitKey, 2)
+		}
+		if _, err := world.add(ctx, second); err != nil || DnsEntryCount(ctx, world.networkId) != 2 {
+			t.Fatalf("second host with room in both limits: %v", err)
+		}
+	})
+}
+
+// Community's current listener takes one unit even without a hosted log. The pending mapping takes the other,
+// including at the listen gate. Replaying that mapping is safe during a listing outage, adding a new one is not.
+func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		testDnsScopeSource(t, world.networkId)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetEnforceSidecarLimits(true)()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 2})()
+		world.limits.set(sidecar.AclTlsEndpointsLimitKey, 2)
+		available := true
+		SetTlsLiveNamesSource(func(ctx context.Context, networkId server.Id) ([]string, error) {
+			if !available || networkId != world.networkId {
+				return nil, ErrTlsPublishedNamesUnavailable
+			}
+			return []string{"tls/443/shop", "tls/443/mta-sts"}, nil
+		})
+		defer SetTlsLiveNamesSource(nil)
+
+		first := &sidecar.DnsCustomHostAddRequest{Host: "first." + world.domain, Owner: "shop." + world.apex}
+		second := &sidecar.DnsCustomHostAddRequest{Host: "second." + world.domain, Owner: first.Owner}
+		if _, err := world.add(ctx, first); err != nil {
+			t.Fatal(err)
+		}
+		facts, err := GetTlsListenFacts(ctx, world.networkId, server.NowUtc())
+		if err != nil || facts.TlsEndpoints != 1 {
+			t.Fatalf("listen facts with one custom host: %+v, %v", facts, err)
+		}
+		_, err = world.add(ctx, second)
+		if e := testDnsApiError(t, err); e.Refusal == nil || e.Refusal.LimitKey != sidecar.AclTlsEndpointsLimitKey || e.Refusal.Used != 2 {
+			t.Fatalf("custom host past the shared limit: %+v", e)
+		}
+		available = false
+		if _, err := world.add(ctx, first); err != nil {
+			t.Fatalf("replay while unavailable: %v", err)
+		}
+		_, err = world.add(ctx, second)
+		if e := testDnsApiError(t, err); e.Status != http.StatusServiceUnavailable || world.row(ctx, second.Host) != nil {
+			t.Fatalf("second host during an outage: %+v", e)
 		}
 	})
 }

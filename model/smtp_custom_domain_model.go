@@ -1,13 +1,10 @@
 package model
 
-// §14.6's Team custom domains, their model half (SMTP-M9-34; R-SMTP-12, D-SMTP-15, D-SMTP-5, §20.7, owner decision
-// 420, QD-1080, QD-1129): a Team network's verified network_domain (§7.6) as the header From of its mail.
+// §14.6's custom domains, their model half (SMTP-M9-34; R-SMTP-12, D-SMTP-15, D-SMTP-5, §20.7, owner decision
+// 420, QD-1080, QD-1129): any network's verified network_domain (§7.6) as the header From of its mail.
 //
 //	gate         what smtpedge's send gate reads of a network's custom domains, loaded off every preamble's path with
-//	             the rest of its facts (GetSmtpGateFacts): its verified domains; when a network that left the team
-//	             tier stops sending From them, NetworkDowngradeTime plus §20.7's 14 days, the downgrade job's own
-//	             clock, so mail From is withheld beside the domain's web hosts (QD-840); and the domains in strict
-//	             mode (GetSmtpStrictCustomDomains)
+//	             the rest of its facts (GetSmtpGateFacts): its verified domains and those using strict mode.
 //	strict       a verified domain at or above an active strict-mode MX host the network maps (§12.8 step 4; QD-1129),
 //	             whose envelope is b.<domain>. The gate's feed and GET /mail/status must name the same set, since an
 //	             envelope the edge does not expect fails its part and cuts the connection, so both read it here
@@ -46,10 +43,6 @@ import (
 
 // Tunables of custom-domain mail.
 type SmtpCustomDomainSettings struct {
-	// How long after its downgrade a network that left the team tier still sends From its verified domains: §20.7's
-	// 14 days, the downgrade job's own grace (NetworkDowngradeSettings.DowngradeGrace), so its mail From and its
-	// web hosts are withheld together (owner decision 420).
-	DowngradeGrace time.Duration
 	// Whether strict mode's envelope is on: the gate's feed and GET /mail/status name the strict domains
 	// (QD-1129). On, since MAIL's bounce address follows the set GET /mail/status names. Both read it under the
 	// same settings, so turning it off empties the set at the edge and at the sender together, and every custom
@@ -59,26 +52,12 @@ type SmtpCustomDomainSettings struct {
 
 func DefaultSmtpCustomDomainSettings() *SmtpCustomDomainSettings {
 	return &SmtpCustomDomainSettings{
-		DowngradeGrace: DefaultNetworkDowngradeSettings().DowngradeGrace,
 		StrictEnvelope: true,
 	}
 }
 
-// The tier and the downgrade clock the custom-domain rows read, which tests replace.
-var (
-	smtpCustomDomainTierOf          = NetworkTierOf
-	smtpCustomDomainDowngradeTimeOf = NetworkDowngradeTime
-)
-
-// When the network stops sending From its verified domains off the team tier: its downgrade time plus the grace.
-// Zero while it has left no tier, which off the team tier sends From none (smtpedgeservice.SmtpCustomDomainSendable).
-func GetSmtpCustomDomainWithholdTime(ctx context.Context, networkId server.Id, settings *SmtpCustomDomainSettings) time.Time {
-	downgradeTime, _, left := smtpCustomDomainDowngradeTimeOf(ctx, networkId)
-	if !left {
-		return time.Time{}
-	}
-	return downgradeTime.Add(settings.DowngradeGrace)
-}
+// The plan the device and publishing route share with the gate.
+var smtpCustomDomainTierOf = NetworkTierOf
 
 // Whether domain, lowercase with no final dot, is at or below root, which a custom domain never is.
 func smtpCustomDomainUnderRoot(domain string, root string) bool {
@@ -123,10 +102,10 @@ func smtpCustomDomainSets(ctx context.Context, networkId server.Id, settings *Sm
 	return verified, smtpStrictCustomDomains(verified, hosts)
 }
 
-// Fills facts' custom-domain fields for the network: its verified domains, their withhold time and the strict ones.
+// Fills facts' custom-domain fields for the network: its verified domains, including the strict ones.
 func fillSmtpGateCustomDomainFacts(ctx context.Context, networkId server.Id, facts *smtpedgeservice.SmtpGateFacts, settings *SmtpCustomDomainSettings) {
 	facts.VerifiedDomains, facts.StrictDomains = smtpCustomDomainSets(ctx, networkId, settings)
-	facts.CustomDomainWithholdTime = GetSmtpCustomDomainWithholdTime(ctx, networkId, settings)
+	facts.CustomDomainWithholdTime = time.Time{}
 }
 
 // The custom domains POST /smtp/dkim-keys takes a selector under for the network at now: its verified domains
@@ -152,8 +131,7 @@ func GetSmtpDkimCustomDomains(ctx context.Context, networkId server.Id, root str
 // The entitlement the device, selector publisher and edge apply to a verified customer domain.
 func smtpMaySendFromCustomDomains(ctx context.Context, networkId server.Id, now time.Time, settings *SmtpCustomDomainSettings) bool {
 	tier := string(smtpCustomDomainTierOf(ctx, networkId))
-	withholdTime := GetSmtpCustomDomainWithholdTime(ctx, networkId, settings)
-	return smtpedgeservice.SmtpCustomDomainSendable(tier, withholdTime, now)
+	return smtpedgeservice.SmtpCustomDomainSendable(tier, time.Time{}, now)
 }
 
 // The network's verified domains whose _domainkey apex its delegated row in root can name, read in tx: those outside

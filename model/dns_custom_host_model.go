@@ -1,7 +1,7 @@
 package model
 
 // §12.8's custom domains (DNS-M6-02, DNS-M7-03; R-DNS-3, D-DNS-9, I-8, R-CTX-20; DESIGN-DETAILS 17.7):
-// network_dns_custom_host's rows and the routes that make and remove them, Team only.
+// network_dns_custom_host's rows and the routes that make and remove them on every plan (D-TIER-26).
 //
 //   - A custom host is <host>.<domain>, or an apex <domain>, of one of the network's verified domains
 //     (§7.6), mapped to a host owner of the network's zone, <host>.<label>.<root>: never the zone's apex,
@@ -30,7 +30,7 @@ package model
 //     DnsStrictMxHostRows lists it. Mapping one also moves the envelope of mail sent From each verified
 //     domain it stands at or under to b.<domain>, whether or not mail.strict is signed yet, and removing it
 //     moves the envelope back (QD-1129; GetSmtpStrictCustomDomains, which the gate and GET /mail/status read).
-//   - A custom host counts against no dns_entries (§20.7's only limit here is Team), and a network maps at
+//   - Each custom host consumes one dns_entries unit and one tls_endpoints unit. A network maps at
 //     most SocketsSettings.CertifiedNameMaxCount custom hosts to one owner, since a listener lists every
 //     custom host of its owner it is certified for (DESIGN-DETAILS 17.2.10).
 //   - Each removal, the route's and a domain's (DnsRemoveDomainCustomHostsInTx, which the domain's removal
@@ -52,6 +52,7 @@ import (
 
 	"github.com/miekg/dns"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/socketsservice"
 
@@ -94,7 +95,7 @@ func dnsCustomHostLinked() bool {
 	return server.SidecarMg2Linked() && server.SidecarMg5Linked() && server.SidecarMg6Linked()
 }
 
-// The Team check custom hosts and a direct MX ask (R-DNS-3), which tests replace.
+// The separate direct MX feature still requires Team. Custom host mapping has no tier gate.
 var dnsRequireTeamTierInTx = RequireTeamTierInTx
 
 // The most custom hosts one owner maps from: SocketsSettings.CertifiedNameMaxCount.
@@ -302,8 +303,17 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	var answer *sidecar.DnsCustomHostAnswer
 	var returnErr error
 	err = dnsCatchRefusal(func() {
+		// These readers use their own stores. Keep all their work outside the transaction.
+		facts := &dnsCustomHostFacts{standing: proSidecarLimitNone}
+		facts.scopes, _ = dnsNetworkScopeLabels(ctx, request.NetworkId)
+		if Pro().EnforceSidecarLimits {
+			facts.standing, _, facts.err = networkTlsEndpointsLimit(ctx, request.NetworkId, proSidecarLimitNone)
+			if facts.err == nil {
+				facts.published, facts.err = dnsPublishedEndpointCount(ctx, request.NetworkId, server.NowUtc())
+			}
+		}
 		server.Tx(ctx, func(tx server.PgTx) {
-			answer, returnErr = addDnsCustomHostInTx(ctx, tx, root, host, owner, mode, request)
+			answer, returnErr = addDnsCustomHostInTx(ctx, tx, root, host, owner, mode, request, facts)
 			if returnErr != nil {
 				panic(dnsWriteRefusal{err: returnErr})
 			}
@@ -315,11 +325,84 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	return answer, nil
 }
 
-func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host string, owner string, mode string, request *DnsCustomHostRequest) (*sidecar.DnsCustomHostAnswer, error) {
-	networkId := request.NetworkId
-	if err := dnsRequireTeamTierInTx(ctx, tx, networkId); err != nil {
+// Read once per add. The row and replay checks run before a failed read refuses a new mapping.
+type dnsCustomHostFacts struct {
+	scopes    []string
+	published int64
+	standing  int64
+	err       error
+}
+
+// The worker installs its gate projection. The API reads its own verified tip and the socket store's listing.
+func dnsApiPublishedNames(ctx context.Context, networkId server.Id, now time.Time) ([]*TlsPublishedName, error) {
+	sequencer, err := CurrentConfigLogSequencer()
+	if err != nil {
 		return nil, err
 	}
+	state, err := sequencer.CaughtUpState(ctx, networkId)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, ErrTlsPublishedNamesUnavailable
+	}
+	published, err := dnsEdgePublishedOfState(state, now)
+	if err != nil {
+		return nil, err
+	}
+	return TlsPublishedNamesOf(ctx, networkId, published.Names), nil
+}
+
+// The API's live Community registrations, including devices with no hosted configuration log.
+func dnsApiLiveNames(ctx context.Context, networkId server.Id) ([]string, error) {
+	return NewSocketStore(nil, nil).LiveTlsNames(ctx, connect.Id(networkId))
+}
+
+// The network's published (host, port) pairs. Each may appear once per served name, but counts once here.
+// Custom mappings are charged separately, and the system's mta-sts service has no quota cost.
+func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now time.Time) (int64, error) {
+	network := &tlsPublishedNamesNetwork{networkId: networkId, head: networkHasAclDocument(ctx, networkId)}
+	source := TlsPublishedNamesSource(dnsApiPublishedNames)
+	if installed := tlsPublishedNamesSource.Load(); installed != nil {
+		source = *installed
+	}
+	live := TlsLiveNamesSource(dnsApiLiveNames)
+	if installed := tlsLiveNamesSource.Load(); installed != nil {
+		live = *installed
+	}
+	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal)
+	if err != nil {
+		return 0, err
+	}
+	type endpoint struct {
+		host string
+		port int
+	}
+	endpoints := map[endpoint]bool{}
+	for _, name := range names {
+		if name != nil && (name.ExpireTime.IsZero() || now.Before(name.ExpireTime)) && !(name.Host == tlsDowngradeSystemHost && name.Port == tlsDowngradeSystemPort) {
+			endpoints[endpoint{host: name.Host, port: name.Port}] = true
+		}
+	}
+	return int64(len(endpoints)), nil
+}
+
+// Pending and withheld hosts retain their rows and count until removed. Active listeners and grants can use
+// only the remaining units.
+func dnsCustomHostCount(ctx context.Context, networkId server.Id) (count int64) {
+	if dnsCustomHostLinked() {
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM network_dns_custom_host WHERE network_id = $1`, networkId).Scan(&count))
+		})
+	}
+	return
+}
+
+// Allocate an owner and reserve capacity in both quotas. A replay of the same mapping consumes nothing.
+func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host string, owner string, mode string, request *DnsCustomHostRequest, facts *dnsCustomHostFacts) (*sidecar.DnsCustomHostAnswer, error) {
+	networkId := request.NetworkId
+	// Serialize with RRset writers before taking the label lock.
+	server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('dns_records:' || $1::uuid::text, 0))`, networkId))
 	label, err := EnsureNetworkLabelInTx(ctx, tx, networkId, root)
 	if err != nil {
 		return nil, err
@@ -330,7 +413,7 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 		return nil, dnsRecordsInvalid("%v", err)
 	}
 	// a Team scope's @ is no host owner: its CAA would govern the scope's device certificates (DNS-M6-06)
-	if scopeLabels, _ := dnsNetworkScopeLabels(ctx, networkId); slices.Contains(scopeLabels, hostLabel) ||
+	if slices.Contains(facts.scopes, hostLabel) ||
 		dnsScopeWritten(owner, getDnsZoneRowsInTx(ctx, tx, root, networkId)) {
 		return nil, dnsRecordsInvalid("the owner %s is a Team scope's apex", owner)
 	}
@@ -354,6 +437,37 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 			return &sidecar.DnsCustomHostAnswer{CustomHost: row.answer()}, nil
 		}
 		return nil, dnsRecordsError(http.StatusConflict, sidecar.DnsApiCodeRefused, "%s is mapped already; remove it first", host)
+	}
+	_, limits := currentDnsRecordsDeps()
+	for _, key := range []string{DnsEntriesLimitKey, sidecar.AclTlsEndpointsLimitKey} {
+		limit, enforced := limits.LimitInTx(ctx, tx, networkId, key)
+		if !enforced {
+			continue
+		}
+		standingBinds := false
+		if key == sidecar.AclTlsEndpointsLimitKey {
+			if facts.err != nil {
+				return nil, dnsRecordsUnavailable("the network's TLS endpoint usage or standing is unavailable")
+			}
+			if facts.standing >= 0 && (limit < 0 || facts.standing <= limit) {
+				limit, standingBinds = facts.standing, true
+			}
+		}
+		if limit == proSidecarLimitNone {
+			continue
+		}
+		var used int64
+		if key == DnsEntriesLimitKey {
+			used = DnsEntryCountInTx(ctx, tx, networkId)
+		} else {
+			server.Raise(tx.QueryRow(ctx, `SELECT count(*) FROM network_dns_custom_host WHERE network_id = $1`, networkId).Scan(&used))
+			used += facts.published
+		}
+		if limit <= used {
+			return nil, sidecar.NewDnsQuotaError(&sidecar.QuotaRefusal{
+				LimitKey: key, Limit: limit, Used: used, Upgrade: !standingBinds && limits.UpgradeInTx(ctx, tx, networkId, key, used),
+			})
+		}
 	}
 	ownerCount := 0
 	server.Raise(tx.QueryRow(
