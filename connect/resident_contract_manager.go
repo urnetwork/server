@@ -25,10 +25,14 @@ type residentContractManager struct {
 	stateLock       sync.Mutex
 	activeContracts map[model.TransferPair]*activeContractEntry
 	activeReads     map[model.TransferPair]bool
-	checkLimiters   map[model.TransferPair]*limiter
-	readContract    func(context.Context, server.Id, server.Id) residentContractAllowance
-	readsClosed     bool
-	readWorkers     sync.WaitGroup
+	// Pairs dropped (DropContract) while their read was in flight: that read
+	// may have seen the revoked member, so it publishes nothing. A subset of
+	// activeReads; nil until the first one.
+	droppedReads  map[model.TransferPair]bool
+	checkLimiters map[model.TransferPair]*limiter
+	readContract  func(context.Context, server.Id, server.Id) residentContractAllowance
+	readsClosed   bool
+	readWorkers   sync.WaitGroup
 	// Nil in production. Tests pause after the first clock sample and before
 	// taking the map lock, without relying on scheduling of a blocked mutex.
 	beforeCheckLockForTest func()
@@ -69,8 +73,10 @@ func handleContractManagerDone(do func()) {
 	do()
 }
 
-// Reuses the existing positive freshness window and half-window refresh. A
-// refused cold check returns immediately, including when a read is in flight.
+// A positive lease stays fresh for ContractManagerCheckTimeout (30 s) and is
+// refreshed in the background at half of what is left of it; both are capped
+// by the lease's own deadline (activeContractEntry.deadline). A refused cold
+// check returns immediately, including when a read is in flight.
 func (self *residentContractManager) HasActiveContract(sourceId, destinationId server.Id) bool {
 	if self.ctx.Err() != nil {
 		return false
@@ -163,13 +169,15 @@ func (self *residentContractManager) performActiveContractRead(pair model.Transf
 	}()
 	self.stateLock.Lock()
 	delete(self.activeReads, pair)
+	dropped := self.droppedReads[pair]
+	delete(self.droppedReads, pair)
 	now := time.Now()
 	active = allowance.active && now.Before(allowance.validUntil)
 	if self.ctx.Err() != nil {
 		active = false
 	}
 	if completed {
-		if active && self.settings.ContractManagerCheckTimeout > 0 {
+		if active && !dropped && self.settings.ContractManagerCheckTimeout > 0 {
 			self.activeContracts[pair] = &activeContractEntry{checkTime: now, validUntil: allowance.validUntil}
 		} else {
 			delete(self.activeContracts, pair)
@@ -180,6 +188,43 @@ func (self *residentContractManager) performActiveContractRead(pair model.Transf
 		panic(panicValue)
 	}
 	return active && time.Now().Before(allowance.validUntil)
+}
+
+// Drops the pair's cached allowance after this process revoked one of its
+// contracts (connect/resident.go dropContractAllowance), so the next packet
+// re-reads the lease rather than forwarding on the cache's remaining window.
+// That read is admitted at once: the pair's read spacing guards against
+// packet floods, and a revocation is a committed close, not a packet. A read
+// in flight may have seen the revoked member; it answers its own packet but
+// caches nothing.
+func (self *residentContractManager) DropContract(sourceId, destinationId server.Id) {
+	pair := model.NewUnorderedTransferPair(sourceId, destinationId)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	delete(self.activeContracts, pair)
+	delete(self.checkLimiters, pair)
+	if self.activeReads[pair] {
+		if self.droppedReads == nil {
+			self.droppedReads = map[model.TransferPair]bool{}
+		}
+		self.droppedReads[pair] = true
+	}
+}
+
+// The revocation listener on each resident controller's context: a close (or
+// other revocation) of the pair's contract that this process committed drops
+// the pair in each local resident of it, the source's and the destination's.
+// A resident on another process keeps its cache until its next refresh.
+func (self *Exchange) dropContractAllowance(sourceId, destinationId server.Id) {
+	residents := []*Resident{self.localResident(sourceId)}
+	if destinationId != sourceId {
+		residents = append(residents, self.localResident(destinationId))
+	}
+	for _, resident := range residents {
+		if resident != nil && resident.residentContractManager != nil {
+			resident.residentContractManager.DropContract(sourceId, destinationId)
+		}
+	}
 }
 
 // Closes read admission under the same lock as worker registration. The owner

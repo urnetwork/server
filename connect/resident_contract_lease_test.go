@@ -12,7 +12,7 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Source expiry is an independent ceiling even while the ordinary five-second
+// Source expiry is an independent ceiling even while the ordinary 30-second
 // cache and one-second retry interval would otherwise retain the result.
 func TestResidentContractLeaseExpiresBeforeOrdinaryCache(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

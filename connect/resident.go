@@ -639,6 +639,11 @@ type ExchangeSettings struct {
 
 	ForwardEnforceActiveContracts bool
 
+	// How long a positive contract-hole lease stays fresh for packet
+	// allowance, refreshed in the background at half of it, and never past
+	// the lease's own deadline (resident_contract_manager.go). A close this
+	// process applies drops the pair at once; a close elsewhere is seen at
+	// the next refresh. 30 s (owner, 2026-12-18; CPUOPT20.md §1), was 5 s.
 	ContractManagerCheckTimeout time.Duration
 	// Retained for settings compatibility only; ignored. Packet allowance is
 	// always Redis-only, even if a caller keeps this obsolete flag enabled.
@@ -840,7 +845,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
 		DrainStragglerSweepTimeout:   2 * time.Minute,
 
-		ContractManagerCheckTimeout: 5 * time.Second,
+		ContractManagerCheckTimeout: 30 * time.Second,
 
 		StreamPollTimeout: 60 * time.Second,
 
@@ -4929,8 +4934,13 @@ func newResidentDuringAdmission(
 		exchange.settings,
 	)
 
+	// a contract this resident's client closes drops the pair's cached packet
+	// allowance in this process's residents of it (dropContractAllowance)
 	residentController := newResidentController(
-		model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+		model.WithContractHoleRevocationListener(
+			model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+			exchange.dropContractAllowance,
+		),
 		clientId,
 		residentContractManager,
 		exchange.settings,
