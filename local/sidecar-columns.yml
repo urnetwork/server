@@ -527,6 +527,7 @@ tables:
       case_id: api-14
       category: api-14
       create_time: api-14
+      flagger_id: api-14
       kind: api-14
       mailed_time: api-14
       network_id: api-14
@@ -1070,6 +1071,7 @@ tables:
       op_key: compute-1
       outcome: compute-1
       price_read: compute-1
+      projection_dropped: compute-1
       provider: compute-1
       provider_ref: compute-1
       reserve_nano_usd: compute-1
