@@ -14,7 +14,6 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
@@ -34,6 +33,7 @@ type MailDnsManageArgs struct {
 type MailDnsChange struct {
 	Domain   string        `json:"domain"`
 	ApplyUrl string        `json:"apply_url,omitempty"`
+	Provider string        `json:"provider,omitempty"`
 	Records  []*MailRecord `json:"records"`
 }
 
@@ -41,6 +41,8 @@ type MailDnsChange struct {
 // signing key can enable the synchronous apply flow (K-113 and K-114).
 type MailDnsProvider struct {
 	Id         string
+	Name       string
+	Groups     []string
 	ApplyBase  string
 	SupportsNs bool
 }
@@ -127,8 +129,27 @@ func (self *mailDnsCustom) poll(ctx context.Context, tx server.PgTx, now time.Ti
 }
 
 func mailDnsAuthorizesChange(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
-	return teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionAdmin) &&
-		teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionPolicy)
+	who := clientSession.ByJwt
+	if who == nil || who.ClientId != nil || who.ApiKeyId != nil {
+		return false
+	}
+	member := getNetworkMemberOfUserWithQuery(ctx, tx, who.NetworkId, who.UserId)
+	if who.MemberId != nil {
+		return member != nil && member.MemberId == *who.MemberId && !member.Pending &&
+			member.Role.Permits(RolePermissionAdmin) && member.Role.Permits(RolePermissionPolicy)
+	}
+	if member != nil {
+		return false
+	}
+	// A personal Owner's credential cannot survive conversion into a Team.
+	var personal bool
+	server.Raise(tx.QueryRow(ctx, `
+        SELECT EXISTS (
+            SELECT 1 FROM network WHERE network_id=$1 AND admin_user_id=$2
+            AND NOT EXISTS (SELECT 1 FROM network_team WHERE network_id=$1)
+        )
+    `, who.NetworkId, who.UserId).Scan(&personal))
+	return personal
 }
 
 // Replay is a read of the same durable choice. Switching to managed publishes
@@ -281,14 +302,22 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 	}
 	answer := &MailDnsChange{Domain: domain, Records: []*MailRecord{}}
 	var provider *MailDnsProvider
-	if self != nil && self.Discover != nil && self.SigningKey != nil {
-		if discovered, err := self.Discover(ctx, "_domainconnect."+domain); err == nil {
-			provider = discovered
+	if self != nil && self.Discover != nil {
+		if discovered, err := self.Discover(ctx, "_domainconnect."+domain); err == nil && discovered != nil {
+			answer.Provider = discovered.Name
+			if self.SigningKey != nil && discovered.Id != "" && discovered.ApplyBase != "" &&
+				!slices.ContainsFunc(groups, func(group string) bool { return !slices.Contains(discovered.Groups, group) }) {
+				provider = discovered
+			}
 		}
 	}
 	strict := slices.Contains(GetSmtpStrictCustomDomains(ctx, networkId, DefaultSmtpCustomDomainSettings()), domain)
 	if strict && slices.Contains(groups, "mx") {
 		return nil, ErrMailDnsRefused
+	}
+	if strict && slices.Contains(groups, "delegate") {
+		// Strict mode's own mta-sts addresses must never acquire a template CNAME.
+		provider = nil
 	}
 	now := server.NowUtc()
 	err = dnsCatchRefusal(func() {
@@ -322,19 +351,17 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 				answer.Records = append(answer.Records, &row.MailRecord)
 			}
 			if provider == nil {
+				// Manual setup has the same checking window as browser consent.
+				if len(answer.Records) > 0 {
+					custom.poll(ctx, tx, now)
+				}
 				return
 			}
 			if slices.Contains(groups, "delegate") {
 				mode := "ns"
 				if !provider.SupportsNs {
 					mode = "cname"
-					domains := []sidecar.DnsCustomDomain{{Domain: domain}}
-					for _, selector := range getNetworkDnsDkimSelectorsInTx(ctx, tx, root, networkId, domains) {
-						answer.Records = append(answer.Records, &MailRecord{
-							Owner: dns.Fqdn(sidecar.SmtpDkimKeyName(selector.customSelector, domain)), Type: "CNAME",
-							Want: dns.Fqdn(sidecar.SmtpDkimKeyName(selector.selector, custom.apex)), State: "propagating", Reason: "waiting_for_dns",
-						})
-					}
+					// The next authoritative check lists the individual selector CNAMEs.
 				}
 				server.RaisePgResult(tx.Exec(ctx, `
 					UPDATE network_domain SET mail_delegation=$3,mail_delegation_time=NULL
@@ -345,6 +372,7 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 			if err != nil {
 				panic(dnsWriteRefusal{err: err})
 			}
+			answer.Records = []*MailRecord{}
 			answer.ApplyUrl = apply
 			server.RaisePgResult(tx.Exec(ctx, `
 				UPDATE network_domain SET dns_provider_id = $3 WHERE network_id = $1 AND domain = $2
