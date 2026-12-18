@@ -60,6 +60,9 @@ type networkRemoveSteps struct {
 	// reports whether any of the App Store subscriptions may still renew; an
 	// error counts as renewing
 	appleRenewing func(clientSession *session.ClientSession, originalTransactionIds []string) (bool, error)
+	// rechecks the sign-in after provider reads and before each
+	// cancellation or balance closure, only for signed-in requests
+	storeRefusal func(context.Context) *model.RemoveNetworkResult
 	// cancels and closes the network's Stripe subscriptions
 	unsubscribeStripe func(clientSession *session.ClientSession) error
 	// cancels the renewal of the Google Play subscriptions
@@ -103,6 +106,7 @@ func removePreparedAccount(clientSession *session.ClientSession, removal *model.
 	if removal == nil {
 		return nil, fmt.Errorf("403 Could not remove network")
 	}
+	steps.storeRefusal = removal.StoreRefusal
 	steps.lastOwnerTeam = func(*session.ClientSession) *model.LastOwnerTeam {
 		return removal.LastOwnerTeam(clientSession.Ctx)
 	}
@@ -242,16 +246,33 @@ func networkRemoveWithSteps(
 		}
 	}
 
+	recheck := func() *model.RemoveNetworkResult {
+		if steps.storeRefusal != nil {
+			return steps.storeRefusal(clientSession.Ctx)
+		}
+		return nil
+	}
+	if refusal := recheck(); refusal != nil {
+		return networkRemovalAnswer(clientSession, refusal)
+	}
 	if err := steps.unsubscribeStripe(clientSession); err != nil {
 		glog.Errorf("Failed to unsubscribe Stripe: %v", err)
 		return networkRemoveError(networkRemoveStripeFailedMessage), nil
 	}
 
+	if len(storeSnapshot.PlayPurchaseTokens) != 0 {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
+	}
 	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens); err != nil {
 		glog.Errorf("[network]remove failed to cancel Google Play: %v\n", err)
 		return networkRemoveError(networkRemovePlayFailedMessage), nil
 	}
 	if 0 < len(computeStores.GooglePlayPurchaseTokens) {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
 		if err := steps.cancelPlay(clientSession, computeStores.GooglePlayPurchaseTokens); err != nil {
 			glog.Errorf("[network]remove failed to cancel the compute Google Play subscription: %v\n", err)
 			return networkRemoveError(networkRemovePlayFailedMessage), nil
@@ -261,6 +282,9 @@ func networkRemoveWithSteps(
 	// the compute balance closed while its billing contacts still read, as the store steps run: a refusal of the
 	// removal after it leaves the account closed, which a deletion the caller asked for would have made anyway
 	if steps.closeCompute != nil {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
 		err := steps.closeCompute(clientSession, computeStores)
 		if errors.Is(err, sidecarcontroller.ErrComputeCloseStoresChanged) {
 			// a retry reads and checks the new store subscription

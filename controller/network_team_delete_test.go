@@ -94,6 +94,7 @@ func TestNetworkTeamDeletionRejectsDelegatedIdentities(t *testing.T) {
 		for _, change := range []func(*session.ClientSession){
 			func(s *session.ClientSession) { s.ApiKeyAuthenticated = true },
 			func(s *session.ClientSession) { keyId := server.NewId(); s.ByJwt.ApiKeyId = &keyId },
+			func(s *session.ClientSession) { keyId := server.NewId(); s.ApiKeyId = &keyId },
 			func(s *session.ClientSession) { s.UnsignedIdentity = true },
 			func(s *session.ClientSession) { s.OauthClient = &session.OauthClientUse{} },
 			func(s *session.ClientSession) { s.AdminCommand = &session.AdminCommandUse{} },
@@ -106,6 +107,55 @@ func TestNetworkTeamDeletionRejectsDelegatedIdentities(t *testing.T) {
 			_, err = NetworkRemove(caller)
 			requireRefusalAnswer(t, err, http.StatusForbidden, "Could not remove network")
 			caller.Cancel()
+		}
+	})
+}
+
+// A slow provider read leaves room for a Team demotion or a personal
+// network conversion. Neither can redirect a cancellation to the Team.
+func TestNetworkRemoveAuthorizationChangesDuringProviderChecks(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		owner := newLastOwnerRoutePerson(t, ctx, "change")
+		teamId, name := owner.createTeam(t, "changed-team")
+		other := newLastOwnerRoutePerson(t, ctx, "stays")
+		other.join(t, ctx, teamId, name, model.NetworkMemberRoleOwner)
+		memberId := owner.member.MemberId
+		signIn := model.ResolveNetworkSignIn(ctx, owner.userId, teamId, server.NowUtc())
+		actor := session.Testing_CreateClientSession(ctx, model.NewNetworkSignInByJwt(signIn, false))
+		team := model.PrepareTeamRemoval(actor, &model.DeleteNetworkTeamArgs{NetworkId: teamId, NetworkName: name, MemberId: memberId})
+		person := model.PrepareAccountRemoval(owner.session)
+		if team == nil || person == nil {
+			t.Fatal("preflight unexpectedly refused")
+		}
+		check := func(target *model.AccountRemoval, caller *session.ClientSession, change func()) {
+			fake := &networkRemoveStepsFake{}
+			steps := fake.steps()
+			steps.appleRenewing = func(*session.ClientSession, []string) (bool, error) {
+				change()
+				return false, nil
+			}
+			result, err := removePreparedAccount(caller, target, *steps)
+			requireRefusalAnswer(t, err, http.StatusForbidden, "Could not remove network")
+			if result != nil || len(fake.calls) != 1 || fake.calls[0] != "snapshot" {
+				t.Fatalf("the stale request reached a cancellation: %v", fake.calls)
+			}
+		}
+		check(team, actor, func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET role = $2 WHERE member_id = $1`, memberId, model.NetworkMemberRoleMember))
+			})
+		})
+		check(person, owner.session, func() {
+			converted, err := model.CreateNetworkTeam(&model.CreateNetworkTeamArgs{}, owner.session)
+			if err != nil || converted == nil || converted.Error != nil {
+				t.Fatalf("concurrent conversion failed: %+v %v", converted, err)
+			}
+		})
+		if model.GetNetworkTeam(ctx, owner.networkId) == nil || model.GetNetworkTeam(ctx, teamId) == nil {
+			t.Fatal("the stale confirmation removed a Team")
 		}
 	})
 }

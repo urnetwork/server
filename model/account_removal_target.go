@@ -47,7 +47,7 @@ func PrepareTeamRemoval(clientSession *session.ClientSession, args *DeleteNetwor
 func prepareRemoval(clientSession *session.ClientSession, confirmation *DeleteNetworkTeamArgs) (removal *AccountRemoval) {
 	byJwt := clientSession.ByJwt
 	if byJwt == nil || byJwt.ClientId != nil || byJwt.ApiKeyId != nil || byJwt.StrictExp || byJwt.LagGuest ||
-		clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity || clientSession.AdminCommand != nil || clientSession.OauthClient != nil {
+		clientSession.ApiKeyAuthenticated || clientSession.ApiKeyId != nil || clientSession.UnsignedIdentity || clientSession.AdminCommand != nil || clientSession.OauthClient != nil {
 		return nil
 	}
 	ctx := clientSession.Ctx
@@ -164,7 +164,8 @@ func (self *AccountRemoval) StoreSession(clientSession *session.ClientSession) *
 		return nil
 	}
 	if self.networkId == self.credential.NetworkId {
-		return clientSession
+		credential := self.credential
+		return clientSession.WithByJwt(&credential)
 	}
 	return clientSession.WithByJwt(&session.ByJwt{
 		NetworkId:   self.networkId,
@@ -179,6 +180,25 @@ func (self *AccountRemoval) LastOwnerTeam(ctx context.Context) *LastOwnerTeam {
 		return nil
 	}
 	return GetLastOwnerTeam(ctx, self.credential.UserId, self.networkId)
+}
+
+// A read from a store can outlast an Owner's authority or the network's
+// conversion. Recheck before a cancellation or balance closure. Never
+// hold a database transaction across an external request.
+func (self *AccountRemoval) StoreRefusal(ctx context.Context) (refusal *RemoveNetworkResult) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		refusal = nil
+		if !self.stillAuthorizedInTx(ctx, tx) {
+			refusal = &RemoveNetworkResult{Outcome: RemoveNetworkNotFound}
+			return
+		}
+		if !self.team {
+			if last := lockLastOwnerTeamInTx(ctx, tx, []server.Id{self.credential.UserId}, self.networkId); last != nil {
+				refusal = &RemoveNetworkResult{Outcome: RemoveNetworkLastTeamOwner, LastOwnerTeam: last}
+			}
+		}
+	}, server.TxReadCommitted)
+	return
 }
 
 // Apply the checked removal to exactly the target the store steps covered.

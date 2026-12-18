@@ -319,6 +319,12 @@ func DeleteNetworkTeam(args *model.DeleteNetworkTeamArgs, clientSession *session
 		switch result.Error.Message {
 		case networkRemoveAppleRenewingMessage:
 			result.Error.Message = "Cancel the Team's subscription in the App Store, then delete the Team."
+		case networkRemoveComputeAppleRenewingMessage:
+			result.Error.Message = "Cancel the Team's compute credit subscription in the App Store, then delete the Team."
+		case networkRemovePlayFailedMessage:
+			result.Error.Message = "Could not cancel the Team's Google Play subscription. Please try again."
+		case networkRemoveComputeFailedMessage:
+			result.Error.Message = "Could not close the Team's compute balance. Please try again."
 		case networkRemoveGammaChargeInFlightMessage:
 			result.Error.Message = "A Gamma payment for the Team is still being processed. Please try again in a few minutes."
 		case networkRemoveStoreRenewalChangedMessage:
