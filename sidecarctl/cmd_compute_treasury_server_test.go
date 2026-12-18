@@ -58,7 +58,7 @@ func TestComputeTopupSitting(t *testing.T) {
 				tb.Fatalf("different target or subnet %d %d", target, triple.Netuid)
 			}
 			return &computeservice.GammaPreparedStep{
-				Triple: triple, Kind: kind,
+				Triple: triple, Kind: kind, MintColdkey: computeservice.GammaAccountId(key(1)),
 				Quote: &computeservice.GammaMintQuote{Head: 10, FeedBlock: 7, ImpactBasisPoints: 90},
 				Spend: &computeservice.GammaSpend{Netuid: 53, Hotkey: triple.ApiKeyHotkey, Service: triple.ServiceHotkey, AmountUnits: 99},
 				Sign: func(ctx context.Context) (*model.ComputeGammaOp, error) {
