@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,8 +40,11 @@ type SidecarTaskArgs struct {
 	Args []byte `json:"args,omitempty"`
 }
 
-// A sidecar job returns nothing to the queue.
-type SidecarTaskResult struct{}
+// A continuation can advance its own cursor when the queue finishes the current owner.
+// Ordinary jobs still return the empty object.
+type SidecarTaskResult struct {
+	Continuation *sidecar.TaskRequest `json:"continuation,omitempty"`
+}
 
 // The tunables.
 type TasksSettings struct {
@@ -76,7 +80,7 @@ func NewTasks(settings *TasksSettings) *Tasks {
 	}
 	tasks.target = &sidecarTaskTarget{
 		tasks: tasks,
-		inner: task.NewTaskTarget(RunSidecarTask),
+		inner: task.NewTaskTargetWithPost(RunSidecarTask, finishSidecarTask),
 	}
 	return tasks
 }
@@ -107,6 +111,30 @@ func (self *Tasks) function(name string) sidecar.TaskFunction {
 // See sidecar.Tasks: queued durably under the once key (sidecar, name, OnceKey), so one OnceKey in two
 // jobs names two requests. A MaxTime under server/task's two minutes runs for two minutes.
 func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (returnErr error) {
+	if err := validateSidecarTask(request); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok && 0 < self.settings.ScheduleTimeout {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, self.settings.ScheduleTimeout)
+		defer cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	defer clientSession.Cancel()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			returnErr = recoveredError(recovered)
+		}
+	}()
+	task.ScheduleTask(RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
+	return nil
+}
+
+// The same checks apply to an independent request and a continuation.
+func validateSidecarTask(request *sidecar.TaskRequest) error {
 	if request == nil {
 		return errors.New("sidecarhost tasks: no request")
 	}
@@ -119,14 +147,11 @@ func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (
 	if request.MaxTime < 0 {
 		return fmt.Errorf("sidecarhost tasks: job %q with a max time of %v", request.Name, request.MaxTime)
 	}
-	if _, ok := ctx.Deadline(); !ok && 0 < self.settings.ScheduleTimeout {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, self.settings.ScheduleTimeout)
-		defer cancel()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	return nil
+}
+
+// Preserve the same once key and timing when a cursor advances in the finishing transaction.
+func sidecarTaskOptions(request *sidecar.TaskRequest) []any {
 	options := []any{task.RunOnce("sidecar", request.Name, request.OnceKey)}
 	if !request.RunAt.IsZero() {
 		options = append(options, task.RunAt(request.RunAt))
@@ -134,15 +159,7 @@ func (self *Tasks) Schedule(ctx context.Context, request *sidecar.TaskRequest) (
 	if 0 < request.MaxTime {
 		options = append(options, task.MaxTime(request.MaxTime))
 	}
-	clientSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-	defer clientSession.Cancel()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			returnErr = recoveredError(recovered)
-		}
-	}()
-	task.ScheduleTask(RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, options...)
-	return nil
+	return options
 }
 
 // What a task worker adds to claim and run this registry's jobs.
@@ -153,25 +170,77 @@ func (self *Tasks) Target() task.Target {
 // The registry a run dispatches to, carried in its context.
 type sidecarTasksKey struct{}
 
+// One callback owns one cursor. The callback returns the checkpoint to its target synchronously.
+type sidecarTaskRun struct {
+	tasks        *Tasks
+	onceKey      string
+	stateLock    sync.Mutex
+	continuation *sidecar.TaskRequest
+}
+
+// Call as the callback's last step. A first continuation uses its own key and is queued directly.
+// On that key, an ordinary Schedule would preserve the current args and replay the old cursor.
+// Hand the next cursor to the finishing transaction instead. An interrupted run retains the old one.
+func ScheduleContinuation(ctx context.Context, tasks sidecar.Tasks, request *sidecar.TaskRequest) error {
+	if err := validateSidecarTask(request); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	run, _ := ctx.Value(sidecarTasksKey{}).(*sidecarTaskRun)
+	if run == nil || run.tasks != tasks || run.onceKey != task.RunOnce("sidecar", request.Name, request.OnceKey).String() {
+		return tasks.Schedule(ctx, request)
+	}
+	run.stateLock.Lock()
+	defer run.stateLock.Unlock()
+	if run.continuation != nil {
+		return errors.New("sidecarhost tasks: two successors for one cursor")
+	}
+	next := *request
+	next.Args = slices.Clone(request.Args)
+	run.continuation = &next
+	return nil
+}
+
+// The queue has deleted the claimed row in tx. A concurrent wake can move this successor
+// earlier, but cannot replace the cursor. This handback never runs the next unit of work.
+func finishSidecarTask(args *SidecarTaskArgs, result *SidecarTaskResult, clientSession *session.ClientSession, tx server.PgTx) error {
+	if result == nil || result.Continuation == nil {
+		return nil
+	}
+	request := result.Continuation
+	if err := validateSidecarTask(request); err != nil {
+		return err
+	}
+	if request.Name != args.Name {
+		return errors.New("sidecarhost tasks: a continuation changed jobs")
+	}
+	task.ScheduleTaskInTx(tx, RunSidecarTask, &SidecarTaskArgs{Name: request.Name, Args: request.Args}, clientSession, sidecarTaskOptions(request)...)
+	return nil
+}
+
 // Every sidecar job's one function: it runs the function the job's name is bound to in the registry
 // whose Target claimed it, under the job's MaxTime. A name nothing bound fails the run, so a process
 // that claims a job it has no function for retries it on server/task's backoff rather than drop it.
 func RunSidecarTask(args *SidecarTaskArgs, clientSession *session.ClientSession) (*SidecarTaskResult, error) {
-	tasks, _ := clientSession.Ctx.Value(sidecarTasksKey{}).(*Tasks)
-	if tasks == nil {
+	run, _ := clientSession.Ctx.Value(sidecarTasksKey{}).(*sidecarTaskRun)
+	if run == nil {
 		return nil, errors.New("sidecarhost tasks: run outside a sidecar task target")
 	}
 	if args == nil || args.Name == "" {
 		return nil, errors.New("sidecarhost tasks: a job with no name")
 	}
-	function := tasks.function(args.Name)
+	function := run.tasks.function(args.Name)
 	if function == nil {
 		return nil, fmt.Errorf("sidecarhost tasks: no function for job %q in this process", args.Name)
 	}
 	if err := function(clientSession.Ctx, args.Args); err != nil {
 		return nil, err
 	}
-	return &SidecarTaskResult{}, nil
+	run.stateLock.Lock()
+	defer run.stateLock.Unlock()
+	return &SidecarTaskResult{Continuation: run.continuation}, nil
 }
 
 // server/task's target for RunSidecarTask, which puts its registry in each run's context.
@@ -192,7 +261,8 @@ func (self *sidecarTaskTarget) AlternateFunctionNames() []string {
 
 // See task.Target.
 func (self *sidecarTaskTarget) Run(ctx context.Context, claimed *task.Task) (any, func(server.PgTx) ([]server.PostFunction, error), error) {
-	return self.inner.Run(context.WithValue(ctx, sidecarTasksKey{}, self.tasks), claimed)
+	run := &sidecarTaskRun{tasks: self.tasks, onceKey: claimed.RunOnceKey}
+	return self.inner.Run(context.WithValue(ctx, sidecarTasksKey{}, run), claimed)
 }
 
 // See task.Target.

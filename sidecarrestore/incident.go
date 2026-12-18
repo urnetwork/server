@@ -376,22 +376,11 @@ func unescapeListField(field string) (string, error) {
 // Refuses a database the restore script did not load under incidentId: the script's comment on the database, the
 // one the env's pool reaches, must name it exactly.
 func CheckRestoreMarker(ctx context.Context, incidentId server.Id) (returnErr error) {
-	var comment string
-	if r := server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(
-				ctx,
-				`
-					SELECT coalesce(pg_catalog.shobj_description(d.oid, 'pg_database'), '')
-					FROM pg_catalog.pg_database AS d
-					WHERE d.datname = current_database()
-				`,
-			).Scan(&comment))
-		})
-	}); r != nil {
-		return fmt.Errorf("the restore marker could not be read: %v", r)
+	comment, err := server.SidecarRestoreComment(ctx)
+	if err != nil {
+		return err
 	}
-	if comment != RestoreMarker(incidentId) {
+	if server.SidecarRestoreIncident(comment) != incidentId.String() {
 		if comment == "" || !strings.HasPrefix(comment, "sidecar-restore ") {
 			return fmt.Errorf("%w: it carries no restore marker, so it is no database bringyour-pg-sidecar-restore.sh loaded", ErrIncidentMarker)
 		}

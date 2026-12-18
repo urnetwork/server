@@ -43,6 +43,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -173,6 +174,8 @@ func hostComputeSettings(settings *computeservice.ComputeEngineSettings) *comput
 // The engine as the block runs it, with what it owns. Safe for concurrent use.
 type Host struct {
 	engine *computeservice.ComputeEngine
+	// A request and the broker's own settlement loop both consult the host at admission.
+	recoveryHeld func(context.Context) bool
 	// what the engine honors no request without and the block was not given, each said once
 	missing []string
 	// what RunHost built for the engine, ended after it, in this order
@@ -195,7 +198,9 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	if deps == nil {
 		deps = &HostDeps{}
 	}
-	self := &Host{}
+	self := &Host{recoveryHeld: func(ctx context.Context) bool {
+		return server.SidecarRecoveryHeld(ctx, hostService)
+	}}
 	if deps.AuthState == nil {
 		self.missing = append(self.missing, "the newest verified authorization state, computeservice's ComputeAuthState over the block's AclGateCache (C-09)")
 	}
@@ -222,14 +227,15 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		regionLookup = hostRegionLookup{}
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, hostComputeSettings(settings.Compute), &computeservice.ComputeEngineDeps{
-		AuthState:       deps.AuthState,
-		Env:             deps.Env,
-		AdmissionsRedis: deps.AdmissionsRedis,
-		GroupLinked:     groupLinked,
-		SecretFile:      secretFile,
-		RegionLookup:    regionLookup,
-		ServiceLog:      serviceLog,
-		Log:             hostLogger{},
+		SearchRecoveryHeld: self.recoveryHeld,
+		AuthState:          deps.AuthState,
+		Env:                deps.Env,
+		AdmissionsRedis:    deps.AdmissionsRedis,
+		GroupLinked:        groupLinked,
+		SecretFile:         secretFile,
+		RegionLookup:       regionLookup,
+		ServiceLog:         serviceLog,
+		Log:                hostLogger{},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
@@ -290,7 +296,18 @@ func (self *Host) Ready() bool {
 
 // Every route, behind the engine's guard.
 func (self *Host) Handler() http.Handler {
-	return self.engine.Handler()
+	// sidecarhost serves GET /status separately. Readiness can stay latched across a restore.
+	// Check every new request before authentication, without changing a stream already admitted.
+	next := self.engine.Handler()
+	retryAfter := strconv.Itoa(int(server.DefaultSidecarConfigSettings().RereadInterval.Seconds()))
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if self.recoveryHeld == nil || self.recoveryHeld(request.Context()) {
+			w.Header().Set("Retry-After", retryAfter)
+			http.Error(w, router.RestoreHoldMessage, http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, request)
+	})
 }
 
 // The engine finishes what is in flight, within its own bound.
