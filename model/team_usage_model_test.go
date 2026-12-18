@@ -325,8 +325,7 @@ func TestRollupTeamServiceUsagePagesByNetwork(t *testing.T) {
 	})
 }
 
-// Storage overage is the day's stored bytes past the included limit, in whole GiB-days: none at the
-// limit exactly, and none at all while storage_gib_month is unset.
+// A retained legacy price must never meter storage a second time.
 func TestTeamStorageOverageAtTheLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -363,25 +362,14 @@ func TestTeamStorageOverageAtTheLimit(t *testing.T) {
 		connect.AssertEqual(t, found, false)
 
 		c.Team.overageStorageGibMonthUsd = 0.02
-		for _, vector := range []struct {
-			storedByteCount int64
-			overage         int64
-			value           int64
-		}{
-			{limit - 1, 0, 0},
-			{limit, 0, 0},
-			{limit + 1, 1, 0},
-			{limit + int64(Gib)/2 - 1, int64(Gib)/2 - 1, 0},
-			{limit + int64(Gib)/2, int64(Gib) / 2, 1},
-			{limit + 3*int64(Gib), 3 * int64(Gib), 3},
-		} {
-			networkId := newTeam(vector.storedByteCount)
+		for _, stored := range []int64{limit - 1, limit, limit + 1, limit + 3*int64(Gib)} {
+			networkId := newTeam(stored)
 			_, err := RollupTeamServiceUsage(ctx, day, nil, 100, pass)
 			connect.AssertEqual(t, err, nil)
-			overage, found := testingUsageQuantity(ctx, networkId, day, TeamMeterStorageOverage)
-			connect.AssertEqual(t, found, true)
-			connect.AssertEqual(t, overage, vector.overage)
-			connect.AssertEqual(t, testingMeterValues(ctx, networkId, day)[TeamMeterStorageOverage], []int64{vector.value})
+			_, found := testingUsageQuantity(ctx, networkId, day, TeamMeterStorageOverage)
+			connect.AssertEqual(t, found, false)
+			_, found = testingMeterValues(ctx, networkId, day)[TeamMeterStorageOverage]
+			connect.AssertEqual(t, found, false)
 		}
 		// the unpriced Team's day was written once and stays as it was
 		_, found = testingUsageQuantity(ctx, unpriced, day, TeamMeterStorageOverage)

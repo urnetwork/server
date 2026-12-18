@@ -276,14 +276,8 @@ func computeTeamUsageDayInTx(ctx context.Context, tx server.PgTx, networkId serv
 		)
 	}
 
-	_, usage.StoragePriced = Pro().Team.OverageStorageGibMonthUsd()
-	if usage.StoragePriced {
-		_, limits := networkSidecarLimitsWithTier(ctx, tx, networkId)
-		if limit := limits.Limit(quotaStorageLimitKey); limit != proSidecarLimitNone {
-			usage.StorageOverageByteCount = max(0, teamStoredByteCountInTx(ctx, tx, networkId, day)-limit)
-		}
-		usage.MeterValues[TeamMeterStorageOverage] = teamMeterUnits(usage.StorageOverageByteCount, settings.MeterUnitByteCount)
-	}
+	// The compute storage charge replaced the Team overage meter. Older
+	// usage rows remain readable for historical invoices.
 	return usage
 }
 
@@ -316,9 +310,6 @@ func rollupTeamUsageDayInTx(ctx context.Context, tx server.PgTx, networkId serve
 	insertTeamUsageRowInTx(ctx, tx, networkId, day, TeamMeterCreditRunning, usage.CreditRunningByteCount)
 	if usage.TransferPriced {
 		insertTeamUsageRowInTx(ctx, tx, networkId, day, TeamMeterTransferOverage, usage.TransferOverageByteCount)
-	}
-	if usage.StoragePriced {
-		insertTeamUsageRowInTx(ctx, tx, networkId, day, TeamMeterStorageOverage, usage.StorageOverageByteCount)
 	}
 	_, err := WriteStripeMeterRowsInTx(ctx, tx, networkId, day, usage.MeterValues, now)
 	server.Raise(err)

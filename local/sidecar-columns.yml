@@ -1232,6 +1232,31 @@ tables:
       stripe_sub: compute-6
       threshold_nano_usd: compute-6
       update_time: compute-6
+  # QD-1948 keeps the setup and invoice evidence private to the payer's ledger.
+  compute_paygo_setup:
+    group: MG-C1
+    columns:
+      anchor: compute-6
+      customer_id: compute-6
+      item_id: compute-6
+      member_id: compute-6
+      network_id: compute-6
+      payer_hash: compute-6
+      setup_id: compute-6
+      team: compute-6
+  compute_paygo_usage:
+    group: MG-C1
+    columns:
+      create_time: compute-6
+      customer_id: compute-6
+      failed: compute-6
+      final_failure: compute-6
+      invoice_id: compute-6
+      network_id: compute-6
+      paid: compute-6
+      reference: compute-6
+      sent: compute-6
+      stripe_sub: compute-6
   # an operator's suspension of a network's compute (DESIGN-COMPUTE §17.2; CARCH-M12-01), CARCH's part of MG-C1, under
   # compute-3 by the owner's answer QD-1438 (carch-m12-01-compute-hold-row)
   compute_abuse_hold:

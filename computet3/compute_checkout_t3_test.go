@@ -156,23 +156,21 @@ func TestComputeCheckoutT3AsksThreeDSecureAndSavesCardsOnlyWhenTold(t *testing.T
 		memberId := server.NewId()
 		computeT3SpendableSale.open(networkId)
 		for _, c := range []struct {
-			pack         int64
-			threshold    bool
+			pack int64
+
 			threeDSecure bool
 		}{
 			{pack: 100, threeDSecure: true},
-			{pack: 50, threshold: true},
+			{pack: 50},
 			{pack: 10},
 		} {
 			request := &controller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: c.pack}
-			if c.threshold {
-				request.AutoRenew = model.ComputeAutoRenewModeThreshold
-			}
+
 			if answer := clocked.checkout(stripe, request); answer.Refusal != "" {
 				t3.t.Fatalf("pack %d: %+v", c.pack, answer)
 			}
 			made := stripe.last()
-			if made.ThreeDSecure != c.threeDSecure || made.SaveCard != c.threshold {
+			if made.ThreeDSecure != c.threeDSecure || made.SaveCard {
 				t3.t.Errorf("pack %d: 3-D Secure %t, card saved %t", c.pack, made.ThreeDSecure, made.SaveCard)
 			}
 		}

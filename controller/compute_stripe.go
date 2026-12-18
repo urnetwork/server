@@ -114,6 +114,7 @@ func DefaultComputeStripeSettings() *ComputeStripeSettings {
 
 // The config compute's Checkout reads: its product and where Stripe sends the person back.
 type ComputeStripeConfig struct {
+	Paygo ComputeStripePaygoConfig
 	// The Stripe product every pack's line names: what tells a compute line from Pro's, whose products are its skus.
 	ProductId  string
 	SuccessUrl string
@@ -129,9 +130,10 @@ var ErrComputeStripeConfig = errors.New("compute stripe: no Stripe key or comput
 func computeStripeConfigFromResources() (*ComputeStripeConfig, error) {
 	var c struct {
 		Compute *struct {
-			ProductId  string `yaml:"product_id"`
-			SuccessUrl string `yaml:"success_url"`
-			CancelUrl  string `yaml:"cancel_url"`
+			Paygo      ComputeStripePaygoConfig `yaml:"paygo"`
+			ProductId  string                   `yaml:"product_id"`
+			SuccessUrl string                   `yaml:"success_url"`
+			CancelUrl  string                   `yaml:"cancel_url"`
 		} `yaml:"compute"`
 	}
 	resource, err := server.Config.SimpleResource("stripe.yml")
@@ -144,7 +146,7 @@ func computeStripeConfigFromResources() (*ComputeStripeConfig, error) {
 	if c.Compute == nil || strings.TrimSpace(c.Compute.ProductId) == "" {
 		return nil, fmt.Errorf("%w: stripe.yml names no compute.product_id", ErrComputeStripeConfig)
 	}
-	config := &ComputeStripeConfig{ProductId: strings.TrimSpace(c.Compute.ProductId), SuccessUrl: c.Compute.SuccessUrl, CancelUrl: c.Compute.CancelUrl}
+	config := &ComputeStripeConfig{Paygo: c.Compute.Paygo, ProductId: strings.TrimSpace(c.Compute.ProductId), SuccessUrl: c.Compute.SuccessUrl, CancelUrl: c.Compute.CancelUrl}
 	if config.SuccessUrl == "" || config.CancelUrl == "" {
 		urls := stripeCheckoutUrls()
 		config.SuccessUrl, config.CancelUrl = urls.SuccessUrl, urls.CancelUrl
@@ -168,11 +170,13 @@ func computeStripeKeyFromVault() (string, error) {
 // process's own: the vault's key, the config's block, operator's global Env, the vault's ledger keys, and active once
 // InstallComputeStripe ran in a binary that links MG-C1.
 type ComputeStripeDeps struct {
-	ApiKey  func() (string, error)
-	Config  func() (*ComputeStripeConfig, error)
-	Env     func() operator.Env
-	Secrets func() sidecarcontroller.ComputeLedgerSecrets
-	Ledger  *model.ComputeLedgerSettings
+	// Current Team billing and payer checks, replaceable by hermetic tests.
+	PaygoAccount func(ctx context.Context, networkId server.Id, memberId server.Id) (*ComputeStripePaygoAccount, error)
+	ApiKey       func() (string, error)
+	Config       func() (*ComputeStripeConfig, error)
+	Env          func() operator.Env
+	Secrets      func() sidecarcontroller.ComputeLedgerSecrets
+	Ledger       *model.ComputeLedgerSettings
 	// Whether compute's purchases run in this process: its compute routes mounted (InstallComputeStripe) in a binary
 	// that links MG-C1, the ledger's tables. Inactive, the webhook judges an event by its own metadata alone, reading
 	// no ledger table and asking Stripe nothing for another's event, and leaves compute's authorizations uncaptured.
