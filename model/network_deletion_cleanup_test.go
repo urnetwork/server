@@ -602,9 +602,10 @@ const (
 )
 
 // Every table that names a network, user, client or device and keeps its rows
-// when the account is deleted, with why. Every other such table is deleted
-// from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
-// checks the schema against both, so a new table must be classified.
+// when the account is deleted, with why. A contract's endpoints, source_id and
+// destination_id, name clients. Every other such table is deleted from
+// (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified checks
+// the schema against both, so a new table must be classified.
 var deletedNetworkKeptTables = map[string]string{
 	"account_balance":                  deletedNetworkKeepFinancial,
 	"account_payment":                  deletedNetworkKeepFinancial,
@@ -648,8 +649,16 @@ var deletedNetworkKeptTables = map[string]string{
 	"audit_extender_event":           deletedNetworkKeepSettlement,
 	"client_reliability":             deletedNetworkKeepSettlement,
 	"contract_close_report_evidence": deletedNetworkKeepSettlement,
-	"contract_extender":              deletedNetworkKeepSettlement,
-	"contract_participant":           deletedNetworkKeepSettlement,
+	// a contract's access paths (contract_hot_close_schema.go): copies of
+	// its transfer_contract columns, which stay, written by the capture in
+	// every transaction that changes the contract. A contract leaves the open
+	// set when its outcome is set and the close set when the reaper deletes
+	// it, so neither outlives the contract. Deleting from them would hide a
+	// contract from the readers that take its id from them.
+	"contract_close_set":   deletedNetworkKeepSettlement,
+	"contract_open_set":    deletedNetworkKeepSettlement,
+	"contract_extender":    deletedNetworkKeepSettlement,
+	"contract_participant": deletedNetworkKeepSettlement,
 	// a capture the flag award, the payout's record, without its link to
 	// the account, which the cleanup clears (deletedNetworkCtfAwardSql)
 	"ctf_award":                           deletedNetworkKeepSettlement,
@@ -661,6 +670,7 @@ var deletedNetworkKeptTables = map[string]string{
 	"provider_client_verdict":             deletedNetworkKeepSettlement,
 	"provider_work_owner":                 deletedNetworkKeepSettlement,
 	"provider_work_request":               deletedNetworkKeepSettlement,
+	"provider_work_reservation_original":  deletedNetworkKeepSettlement,
 	"provider_work_session_event":         deletedNetworkKeepSettlement,
 	"provider_work_session_head":          deletedNetworkKeepSettlement,
 	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
@@ -713,6 +723,10 @@ var deletedNetworkKeptTables = map[string]string{
 	// (provider_transfer_rollup.go)
 	"provider_transfer_day":        deletedNetworkKeepRetention,
 	"provider_transfer_unresolved": deletedNetworkKeepRetention,
+	// a closed contract's lingering origin, an access path the taskworker
+	// sweep deletes at the contract's deadline, its expiration or an hour
+	// after its creation (contract_origin_linger_schema.go)
+	"contract_origin_linger": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
 	// 30 days with its transition (VerifyOriginalRetention), deleted by the
@@ -751,10 +765,10 @@ var deletedNetworkBlobTables = map[string]string{
 }
 
 // Every table that names a network, user, client, device or extender, by a
-// column or inside a census blob, is either deleted from when its account is
-// deleted or kept for a stated reason, so a table added later cannot keep a
-// deleted account's rows unnoticed. Every table the classification names
-// exists.
+// column (a contract's source_id or destination_id names a client) or inside a
+// census blob, is either deleted from when its account is deleted or kept for
+// a stated reason, so a table added later cannot keep a deleted account's rows
+// unnoticed. Every table the classification names exists.
 func TestEveryAccountTableIsClassified(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -768,7 +782,10 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 				`
 					SELECT
 						c.relname,
-						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$')
+						bool_or(
+							a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$' OR
+							(a.attname IN ('source_id', 'destination_id') AND a.atttypid = 'uuid'::regtype)
+						)
 					FROM pg_class c
 					JOIN pg_namespace n ON n.oid = c.relnamespace
 					JOIN pg_attribute a ON a.attrelid = c.oid AND 0 < a.attnum AND NOT a.attisdropped
