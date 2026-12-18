@@ -15,6 +15,10 @@ package model
 // tests (network_downgrade_grace_pass_test.go) hold the same rules for a personal Pro network; these hold them for a
 // Team, through the helpers those tests define.
 //
+// These hold the rules before entry 23, which a binary without the compute ledger keeps: under entry 23 a fallen Team's
+// hosted copies stay on its balance, charged and reserved, and no grace starts (DESIGN-SECOND-PASS.md §48.11's "A fall
+// from a paid plan", Q-TIER-36; network_storage_plan_model_test.go holds that).
+//
 // The pass reads the tier and the fall at the database's clock, so each Team's last period ends, its day of grace
 // included, an hour before real now, and the pass's own now moves ahead of it. Under -tags sidecar_pending through
 // .stack/server-test.sh, since network_quota_state is MG2's and network_team and the Team grants MG6's.
@@ -43,11 +47,13 @@ const testTeamGraceEndReasonPaymentFailed = "payment_failed"
 // from, and no repo's name, which api cannot read.
 var testTeamGraceWarningFields = []string{"deletion_time", "from_tier", "hosted_byte_count", "kind", "lead_days"}
 
-// The settings and pro.yml numbers every Team grace test reads: fresh grace snapshots, Team's numbers, the escrow order
-// on so a Team's period writes its grant and its line, and a network name search in memory for team-create.
+// The settings and pro.yml numbers every Team grace test reads: fresh grace snapshots, the rules before entry 23,
+// Team's numbers, the escrow order on so a Team's period writes its grant and its line, and a network name search in
+// memory for team-create.
 func testingTeamGraceSetup(t testing.TB, ctx context.Context) {
 	t.Helper()
 	testingGraceSettings(t)
+	t.Cleanup(Testing_SetNetworkStoragePlanRules(false))
 	t.Cleanup(testingSetTeamProConfig())
 	t.Cleanup(Testing_SetEscrowDrawOrder(true))
 	_, restore := Testing_InMemoryNetworkNameSearch(ctx)

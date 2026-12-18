@@ -137,15 +137,17 @@ func GetNetworkQuotaState(ctx context.Context, networkId server.Id) (state *Netw
 	return
 }
 
-// The storage limit in bytes for a network of tier with limits, -1 for none: `storage`, or for Team,
-// storage_overage_max while storage_gib_month is priced, since storage past `storage` is then metered
-// up to it, and `storage` while it is unset (owner decision 122). A row that raises `storage` past
-// storage_overage_max raises the limit with it.
+// The storage limit in bytes for a network of tier with limits under the plans before entry 23, -1 for
+// none: `storage`, or for Team, storage_overage_max while storage_gib_month is priced, since storage past
+// `storage` is then metered up to it, and `storage` while it is unset (owner decision 122). A row that
+// raises `storage` past storage_overage_max raises the limit with it. It is every network's limit in a
+// binary that does not link the compute ledger, and the room a fallen network had while paying (a lapse's
+// mail deposits, D-QUOTA-19).
 //
 // Community's hosted storage is 0 and never over (D-QUOTA-13; owner decision 816): a free network answers none, so no
 // delta, nightly reconcile or downgrade job sets its storage_over, and a fall to Community shows on the over-limit list
 // only through its grace (network_downgrade_grace_model.go).
-func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig) int64 {
+func networkPlanStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig) int64 {
 	if tier == NetworkTierFree && !communityStorageLimited {
 		return proSidecarLimitNone
 	}
@@ -159,16 +161,41 @@ func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, te
 	return max(storage, int64(team.StorageOverageMax))
 }
 
+// The hosted store's storage limit in bytes for a network of tier with limits and hosting, -1 for none
+// (§20.7's limit row as entry 23 amends it; DESIGN-SECOND-PASS.md §48.11; network_storage_plan_model.go):
+// with nil hosting the plan's own limit (networkPlanStorageLimitByteCount); else a network whose hosted bytes
+// are on credits answers none, the balance's own bound in place of Team's pool and its 2 TiB refusal, and a
+// Pro network on none answers 0, its plan including no hosted storage, while Community keeps its none. A
+// network_sidecar_limit row for `storage` (hasRow) binds wherever a network may hold hosted bytes, as it did.
+func networkStorageLimitByteCount(tier NetworkTier, limits *ProSidecarLimits, team *ProTeamConfig, hosting *networkStorageHosting, hasRow bool) int64 {
+	if hosting == nil {
+		return networkPlanStorageLimitByteCount(tier, limits, team)
+	}
+	onCredits := networkStorageOnCreditsOf(tier, hosting)
+	switch {
+	case tier == NetworkTierFree && !onCredits:
+		return networkPlanStorageLimitByteCount(tier, limits, team)
+	case hasRow:
+		return limits.Limit(quotaStorageLimitKey)
+	case onCredits:
+		return proSidecarLimitNone
+	default:
+		return 0
+	}
+}
+
 // The network's storage limit in bytes, -1 for none, after its network_sidecar_limit rows.
 func NetworkStorageLimitByteCount(ctx context.Context, networkId server.Id) int64 {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-	return networkStorageLimitByteCount(tier, limits, &Pro().Team)
+	hasRow := networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey)
+	return networkStorageLimitByteCount(tier, limits, &Pro().Team, networkStorageHostingOf(ctx, networkId), hasRow)
 }
 
 // NetworkStorageLimitByteCount through the caller's transaction where the caches miss.
 func NetworkStorageLimitByteCountInTx(ctx context.Context, tx server.PgTx, networkId server.Id) int64 {
 	tier, limits := networkSidecarLimitsWithTier(ctx, tx, networkId)
-	return networkStorageLimitByteCount(tier, limits, &Pro().Team)
+	hasRow := networkSidecarLimitHasRow(ctx, tx, networkId, quotaStorageLimitKey)
+	return networkStorageLimitByteCount(tier, limits, &Pro().Team, networkStorageHostingInTx(ctx, tx, networkId), hasRow)
 }
 
 // Whether a count is at or past a limit, -1 being none.
@@ -512,8 +539,8 @@ func ClearSpentNetworks(ctx context.Context, now time.Time, after *server.Id) (r
 // higher tier lifts it (a row holds whatever the tier).
 func networkStorageRefusal(ctx context.Context, networkId server.Id, storedByteCount int64) *sidecar.QuotaRefusal {
 	tier, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
-	limitByteCount := networkStorageLimitByteCount(tier, limits, &Pro().Team)
 	hasRow := networkSidecarLimitHasRow(ctx, nil, networkId, quotaStorageLimitKey)
+	limitByteCount := networkStorageLimitByteCount(tier, limits, &Pro().Team, networkStorageHostingOf(ctx, networkId), hasRow)
 	return &sidecar.QuotaRefusal{
 		LimitKey: quotaStorageLimitKey,
 		Limit:    limitByteCount,
@@ -622,7 +649,9 @@ func GetQuotaOverLimit(ctx context.Context) (*sidecar.QuotaOverLimit, error) {
 
 // The over-limit list's grace map (§20.7; owner decision 816): every row with a grace end, whatever
 // enforce_sidecar_limits says, through the grace's partial index, kept only while NetworkTierOf reads the network
-// Community, so paying lifts it within the tier cache. A lapse's mail room reads the paid limit from the snapshot.
+// Community, so paying lifts it within the tier cache, and while its hosted bytes are on no credits (§48.11,
+// Q-TIER-36): a store charged on credits takes no grace, so one the pass has not yet cleared is left out. A lapse's
+// mail room reads the paid limit from the snapshot.
 func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGrace {
 	settings := networkQuotaStateSettings
 	type graceRow struct {
@@ -676,7 +705,9 @@ func getQuotaOverLimitGraces(ctx context.Context) map[server.Id]*sidecar.QuotaGr
 	}
 	graces := map[server.Id]*sidecar.QuotaGrace{}
 	for _, row := range rows {
-		if NetworkTierOf(ctx, row.networkId) != NetworkTierFree {
+		tier := NetworkTierOf(ctx, row.networkId)
+		change := tier == NetworkTierPro && row.kind != nil && *row.kind == NetworkDowngradeGraceKindChange
+		if (!change && tier != NetworkTierFree) || networkStorageOnCreditsOf(tier, networkStorageHostingOf(ctx, row.networkId)) {
 			continue
 		}
 		grace := &NetworkDowngradeGrace{NetworkId: row.networkId, EndTime: row.endTime.UTC(), StoredByteCount: row.storedByteCount}

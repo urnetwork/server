@@ -157,7 +157,9 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, paid.FromTier, NetworkTierPro)
 		connect.AssertEqual(t, paid.PaidStorageLimitByteCount, int64(2000))
 
-		// Team, lapsed, a lapse's kind set
+		// Team, lapsed, a lapse's kind set: under entry 23 its copies stay on its balance and no grace is listed
+		// (network_storage_plan_model_test.go); the mail room below is the rule before it, which a binary without the
+		// compute ledger keeps
 		teamNetwork := testingSidecarLimitNetwork(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, teamNetwork))
@@ -166,6 +168,9 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, NetworkTierOfFresh(ctx, teamNetwork), NetworkTierFree)
 		testingStartGrace(t, ctx, teamNetwork, NetworkDowngradeGraceKindLapse, end)
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, teamNetwork, 6000), nil)
+		_, listed := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
+		connect.AssertEqual(t, listed, false)
+		t.Cleanup(Testing_SetNetworkStoragePlanRules(false))
 		for _, c := range []struct {
 			price    float64
 			limit    int64
