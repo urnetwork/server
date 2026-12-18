@@ -130,11 +130,17 @@ func newComputeT3Enclave(t3 *computeT3, credit int64) *computeT3Enclave {
 	return fixture
 }
 
+// The synthetic provider accepts paid launches during the lifecycle checks.
+func (self *computeT3Enclave) Standing(ctx context.Context) (bool, error) {
+	return false, ctx.Err()
+}
+
+// The same stop reader applies to a replica taking over an incarnation.
 func (self *computeT3Enclave) newOrchestrator(clock sidecar.Clock) *computeservice.EnclaveOrchestrator {
 	self.t3.t.Helper()
 	orchestrator, err := computeservice.NewEnclaveOrchestrator(&computeservice.EnclaveOrchestratorArgs{
 		Env: self.t3.env, Redis: self.t3.redis, Provider: self.provider, FirstHold: self.accounting, Clock: clock,
-		Settings: self.enclaveSettings,
+		Settings: self.enclaveSettings, ChainStop: self,
 	})
 	if err != nil {
 		self.t3.t.Fatal(err)
