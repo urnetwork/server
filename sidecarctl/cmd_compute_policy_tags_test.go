@@ -1,3 +1,4 @@
+// A policy builder reads public measurements only through the owner input path.
 package main
 
 import (
@@ -8,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/urnetwork/sidecar/picker"
+	"github.com/urnetwork/sidecar"
 )
 
 // The operator can import a measured cell without touching the sitting's other changes.
@@ -16,29 +17,29 @@ import (
 func TestComputePolicyPickerTags(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	previous := world.publishFirst(t)
-	cell := picker.Measurement{
-		Task: picker.Files, Combination: "fixture", Bench: "test", Date: "2026-12-01",
-		Worker: picker.Setup{Provider: "fixture", Serving: "test", Quantization: "q4", Effort: "high", Strength: "strong"},
+	cell := sidecar.PickerMeasurement{
+		Task: sidecar.PickerFiles, Combination: "fixture", Bench: "test", Date: "2026-12-01",
+		Worker: sidecar.PickerSetup{Provider: "fixture", Serving: "test", Quantization: "q4", Effort: "high", Strength: "strong"},
 	}
-	results := picker.Results{Bench: cell.Bench}
-	for _, task := range picker.Tasks() {
-		for taskIndex := range picker.TaskCount {
+	results := sidecar.PickerResults{Bench: cell.Bench}
+	for _, task := range sidecar.PickerTasks() {
+		for taskIndex := range sidecar.DefaultPickerSettings().TaskCount {
 			id := fmt.Sprintf("%s-%d", task, taskIndex)
-			results.Commitments = append(results.Commitments, picker.Commitment{
+			results.Commitments = append(results.Commitments, sidecar.PickerCommitment{
 				Task: task, Id: id, Digest: fmt.Sprintf("%064x", len(results.Commitments)+1),
 			})
 			if task != cell.Task {
 				continue
 			}
-			for round := range picker.RoundCount {
-				cell.Trials = append(cell.Trials, picker.Trial{
+			for round := range sidecar.DefaultPickerSettings().RoundCount {
+				cell.Trials = append(cell.Trials, sidecar.PickerTrial{
 					TaskId: id, Round: int64(round + 1), BudgetNanoUsd: 1_000_000_000,
-					Counts: picker.Counts{Worker: picker.Usage{Tokens: picker.Classes{Fresh: 10}}, ElapsedMs: 25},
+					Counts: sidecar.PickerCounts{Worker: sidecar.PickerUsage{Tokens: sidecar.PickerClasses{Fresh: 10}}, ElapsedMs: 25},
 				})
 			}
 		}
 	}
-	results.Cells = []picker.Measurement{cell}
+	results.Cells = []sidecar.PickerMeasurement{cell}
 	document, err := json.Marshal(results)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +48,7 @@ func TestComputePolicyPickerTags(t *testing.T) {
 	path := filepath.Join(world.directory, "work-2.json")
 	out := world.must(t, "build", path, "--previous="+previous, "--tags="+tags)
 	var policy struct {
-		Tags picker.Results `json:"tags"`
+		Tags sidecar.PickerResults `json:"tags"`
 	}
 	if err := json.Unmarshal(testComputePolicyRead(t, path), &policy); err != nil {
 		t.Fatal(err)
