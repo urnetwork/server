@@ -32,8 +32,8 @@ package api
 //     role that membership's, an Owner for a personal network's own;
 //     - on Community (D-CACL-9; owner decision 816), a network whose tier is free while model's Community switch is
 //     on, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
-//     client with no member, role or consent, which reads the balance alone, and never 503 for a state api will not
-//     load; the network's own credential, the owner's sign-in, carries the Community mark, by which the frame lets it
+//     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
+//     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
 //     used for billing;
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
@@ -269,7 +269,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
 	}
 	if computeApiNetworkCommunity(ctx, networkId) {
-		// no admission of a Community network's sidecar is held here: its client, and no person's surface (D-CACL-9)
+		// Only the active binding is known here. Policy checks run locally on Community.
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)

@@ -139,7 +139,19 @@ func TestDirectOverrunQuestionSurvivesBookingAndRebuild(t *testing.T) {
 		if view := action(&member, http.MethodGet, "", http.StatusOK); view.CanAnswer || len(view.Overruns) != 0 || len(view.Providers) != 2 || !view.Providers[0].Open || view.Providers[0].Count != 0 {
 			t.Fatalf("other member view %+v", view)
 		}
+		// Without a membership projection the authenticated binding scopes charges.
+		community := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: direct.networkId, SidecarId: &direct.sidecarId, Community: true}
+		if view := action(community, http.MethodGet, "", http.StatusOK); !view.CanAnswer || len(view.Overruns) != 2 || view.Providers[0].Count != 2 {
+			t.Fatalf("Community caller's own overruns %+v", view)
+		}
+		community.SidecarId = &other
+		if view := action(community, http.MethodGet, "", http.StatusOK); len(view.Overruns) != 0 || view.Providers[0].Count != 0 || view.Providers[0].OverrunNanoUsd != 0 || view.Providers[0].State != "paused" {
+			t.Fatalf("another Community binding saw charges %+v", view)
+		}
 		const keep = `{"provider":"engy","revision":2,"answer":"keep"}`
+		community.Tagged = true
+		action(community, http.MethodGet, "", http.StatusForbidden)
+		action(community, http.MethodPost, keep, http.StatusForbidden)
 		action(&member, http.MethodPost, keep, http.StatusForbidden)
 		action(owner, http.MethodPost, keep, http.StatusOK)
 		action(owner, http.MethodPost, keep, http.StatusOK)
