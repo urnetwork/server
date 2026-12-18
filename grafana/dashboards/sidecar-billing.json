@@ -1,0 +1,174 @@
+{
+  "uid": "urnetwork-sidecar-billing",
+  "title": "urnetwork / sidecar quota and billing",
+  "description": "Authenticated fleet view for one environment. Hourly estimates include first observations of new label sets. Aggregated counts describe work performed and can include retries. Use the billing ledger for account balances. Worker gauges may retain earlier observations.",
+  "tags": ["urnetwork", "sidecar", "billing"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "templating": {"list": [
+    {"name": "env", "label": "env", "type": "query", "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "query": "label_values(go_goroutines, env)", "refresh": 2, "sort": 1, "multi": false, "includeAll": false}
+  ]},
+  "panels": [
+    {"id": 1, "type": "row", "title": "Quota enforcement", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "collapsed": false, "panels": []},
+    {
+      "id": 2, "type": "timeseries", "title": "Degraded quota checks",
+      "description": "Redis outages can let rate checks pass without counting. A stale over-limit read uses a previous list. A truncated answer omits networks beyond the size limit.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (service) (rate(urnetwork_quota_rate_fail_open_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{service}} · rate check passed"},
+        {"refId": "B", "expr": "sum by (service) (rate(urnetwork_quota_over_limit_stale_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{service}} · reused list"},
+        {"refId": "C", "expr": "sum by (service) (rate(urnetwork_quota_over_limit_truncated_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{service}} · list truncated"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Escrow protection · last hour",
+      "description": "The operator requested draw order off while team credit remained in its window. The gate stayed enabled. Investigate each increase.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (service) (increase(urnetwork_quota_escrow_draw_order_off_refused_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]))", "legendFormat": "{{service}} · refused"}
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Storage counter drift",
+      "description": "Magnitude of negative deltas beyond the recorded stored bytes. The counter clamps to zero until reconciliation.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 9},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (service) (rate(urnetwork_quota_stored_drift_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{service}} · clamped"}
+      ]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Reconciliation · last hour",
+      "description": "Compare repaired accounting fields with over-capacity findings by limit. The nightly check records these findings without refusing requests.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 9},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (field) ((increase(urnetwork_quota_reconcile_corrected_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_quota_reconcile_corrected_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_quota_reconcile_corrected_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "corrected · {{field}}"},
+        {"refId": "B", "expr": "sum by (limit_key) ((increase(urnetwork_quota_reconcile_over_limit_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_quota_reconcile_over_limit_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_quota_reconcile_over_limit_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "over · {{limit_key}}"}
+      ]
+    },
+    {"id": 6, "type": "row", "title": "Usage and service debits", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 17}, "collapsed": false, "panels": []},
+    {
+      "id": 7, "type": "timeseries", "title": "Unbilled usage",
+      "description": "Usage batches without an in-window balance and lease spending without a surviving reservation. Inspect the meter and the lost reservation path separately.",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (meter) (rate(urnetwork_quota_unbilled_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "batch · {{meter}}"},
+        {"refId": "B", "expr": "sum by (meter) (rate(urnetwork_quota_lease_unbilled_bytes_total{env=\"$env\",service!=\"\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "lease · {{meter}}"}
+      ]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Debit flushes",
+      "description": "Worker batch outcomes per second. A committed debit can still need Redis release. A busy result means the batch could not proceed.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 26},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (result) (rate(urnetwork_service_debit_flush_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "Oldest sampled debit",
+      "description": "Highest sampled age across shards for each journal state. Check pending rows and Redis release separately after ten minutes. A failed read can leave an earlier value.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 26},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (state) (urnetwork_service_debit_oldest_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{state}}"}
+      ]
+    },
+    {"id": 10, "type": "row", "title": "Downgrade and grace periods", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 34}, "collapsed": false, "panels": []},
+    {
+      "id": 11, "type": "timeseries", "title": "Downgrade effects · last hour",
+      "description": "Changes and unfinished work recorded by the daily downgrade job. One network can produce several effects.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (effect) ((increase(urnetwork_quota_downgrade_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_quota_downgrade_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_quota_downgrade_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{effect}}"}
+      ]
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "Grace warnings · last hour",
+      "description": "Warning outcomes by grace type and days of lead time. A missing recipient can delay deletion until the warning obligation is met.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (kind, lead, result) ((increase(urnetwork_downgrade_grace_warnings_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_downgrade_grace_warnings_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_downgrade_grace_warnings_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{kind}} · {{lead}} d · {{result}}"}
+      ]
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "Networks in grace",
+      "description": "Maximum by state across workers’ most recent passes. Each pass covers only the networks it examined. A queued deletion can remain visible through cleanup.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 43},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (state) (urnetwork_downgrade_grace_networks{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{state}}"}
+      ]
+    },
+    {
+      "id": 14, "type": "timeseries", "title": "Past grace and still waiting",
+      "description": "Maximum by reason over the latest worker samples. Check outstanding warning leads, the grace mode and failures to queue deletion. Counts reflect the sampled page.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 43},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (reason) (urnetwork_downgrade_grace_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{reason}}"}
+      ]
+    },
+    {"id": 15, "type": "row", "title": "Billing follow-up · last hour", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 51}, "collapsed": false, "panels": []},
+    {
+      "id": 16, "type": "timeseries", "title": "Stripe meter sends",
+      "description": "Worker send attempts by meter and outcome. An uncertain response leaves delivery unresolved. A lost claim ended before the sender recorded its result.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 52},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (meter, outcome) ((increase(urnetwork_stripe_meter_sends_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_stripe_meter_sends_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_stripe_meter_sends_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{meter}} · {{outcome}}"}
+      ]
+    },
+    {
+      "id": 17, "type": "timeseries", "title": "Unsent and near finalization",
+      "description": "Unsent outcomes by meter and reason. The distinct deadline series counts rows claimed within six hours of finalization and can overlap the unsent population.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 52},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (meter, reason) ((increase(urnetwork_stripe_meter_unsent_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_stripe_meter_unsent_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_stripe_meter_unsent_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{meter}} · {{reason}}"},
+        {"refId": "B", "expr": "sum(increase(urnetwork_stripe_meter_near_finalization_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))", "legendFormat": "claimed near finalization"}
+      ]
+    },
+    {
+      "id": 18, "type": "timeseries", "title": "Stripe meter audit",
+      "description": "Meter days compared with Stripe summaries. Check missing or differing summaries against the send outcomes above.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 60},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (meter, result) ((increase(urnetwork_stripe_meter_audit_days_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_stripe_meter_audit_days_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_stripe_meter_audit_days_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{meter}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 19, "type": "timeseries", "title": "Compute billing notices",
+      "description": "Balance notice obligations recorded for billing contacts. An owed notice still needs delivery. Check missing addresses and failed writes separately.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 60},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (kind, result) ((increase(urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{kind}} · {{result}}"}
+      ]
+    }
+  ]
+}
