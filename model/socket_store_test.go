@@ -2,7 +2,7 @@ package model
 
 // T3 for the sockets store (SOCK-M5-04) on the private test Redis: sidecartest.RunSocketStoreSuite,
 // which also holds the Lua pick to PickSocketListeners pick for pick, then what only a real Redis shows:
-// one script per Find, field ttls, trimming, pair ttls, and every key in a §2.8 row. The test Redis is
+// one script per Pick, field ttls, trimming, pair ttls, and every key in a §2.8 row. The test Redis is
 // one node, so §22.4's three-master run waits on T3's cluster (TEST-M1-08); the slot rule is checked on
 // every script's keys in socket_store_crossslot_test.go.
 
@@ -96,7 +96,8 @@ func TestSocketStorePassesItsSuite(t *testing.T) {
 	})
 }
 
-// §22.5: a Find is one script on its group, whatever reports it carries, and no other command.
+// §22.5 and QD-2052. Pick applies the verified reports and selects listeners in one group script.
+// The full Find, including its lease read, is counted in socketshost.
 func TestSocketStorePickIsOneScript(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.Run(t, func(t testing.TB) {
@@ -106,13 +107,14 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 		networkId := testSocketStoreId()
 		listenerId := testSocketStoreId()
 		registration := testSocketStoreRegistration()
+		ticketKey := bytes.Repeat([]byte{0x3a}, sidecar.SocketTicketKeyByteCount)
 		// two listeners, since the half-group cap lets no report exclude the only one
 		other := testSocketStoreRegistration()
 		other.NameToken = registration.NameToken
 		otherListenId := testSocketStoreId()
 		other.ListenId = &otherListenId
 		for _, page := range []*socketsservice.SocketStorePage{
-			{NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, Registrations: []*sidecar.SocketRegistration{registration}},
+			{NetworkId: networkId, ListenerClientId: listenerId, SetVersion: 1, Registrations: []*sidecar.SocketRegistration{registration}, TicketKeys: [][]byte{ticketKey}},
 			{NetworkId: networkId, ListenerClientId: testSocketStoreId(), SetVersion: 1, Registrations: []*sidecar.SocketRegistration{other}},
 		} {
 			if _, err := store.ApplyPage(ctx, page); err != nil {
@@ -128,7 +130,7 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 			NameKey:         registration.NameKey(),
 			DialerClientId:  testSocketStoreId(),
 			DialerNetworkId: networkId,
-			Reports:         []*socketsservice.SocketStoreReport{{ListenerClientId: listenerId, ListenId: *registration.ListenId}},
+			Reports:         []*socketsservice.SocketStoreReport{{ListenerClientId: listenerId, ListenId: *registration.ListenId, TicketKey: ticketKey}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +139,7 @@ func TestSocketStorePickIsOneScript(t *testing.T) {
 			t.Fatalf("pick %+v", pick)
 		}
 		if len(scripts) != 1 || scripts[0] != "pick" {
-			t.Fatalf("a Find ran %v", scripts)
+			t.Fatalf("a Pick ran %v", scripts)
 		}
 	})
 }
@@ -771,8 +773,8 @@ func TestSocketStoreRecordCarriesStoreGenesis(t *testing.T) {
 	if parsed, _, err := socketParseRegistrationRecord(twelve+lease, ""); err != nil || parsed.StoreGenesis != nil || parsed.CertifiedNames != nil {
 		t.Fatalf("a fifteen-field record: %+v %v", parsed, err)
 	}
-	if _, _, err := socketParseRegistrationRecord(record+";;extra", ""); err == nil {
-		t.Fatal("a twenty-field record parsed")
+	if _, _, err := socketParseRegistrationRecord(record+";;;extra", ""); err == nil {
+		t.Fatal("a twenty-one-field record parsed")
 	}
 }
 
@@ -838,10 +840,66 @@ func TestSocketStoreRecordCarriesTheStatedExpiry(t *testing.T) {
 	}
 }
 
-// What the group script writes for evs/store, read by Lua and Go alike: the stored m has nineteen fields; a Find naming
-// the holder is one script and picks it by the lease's sidecar, which the script's parse_m found past store_genesis and
-// the stated expiry; and the listeners page and ListListeners both read the genesis back. An old seventeen-field m
-// beside it still picks.
+// §9.8's record with the lease's ticket_key (owner decision 821, D-SOCK-23): twenty fields with the lease's three,
+// store_genesis, the stated expiry and then the key in hex, read back in Go beside every other field; an empty field
+// and a nineteen-field m from before keys were kept read none; and a key that is no 32 bytes of hex is refused.
+func TestSocketStoreRecordCarriesTheTicketKey(t *testing.T) {
+	listenId := testSocketStoreId()
+	sidecarId := testSocketStoreId()
+	stated := int64(1_767_323_045_000)
+	ticketKey := bytes.Repeat([]byte{0x5a}, sidecar.SocketTicketKeyByteCount)
+	registration := &sidecar.SocketRegistration{
+		Name:              "tls/443/blog",
+		ListenId:          &listenId,
+		Protocol:          "tls",
+		AppMode:           "http",
+		Weight:            100,
+		MaxStreams:        256,
+		Serving:           true,
+		Claim:             []byte("synthetic claim"),
+		GrantExpireMillis: stated,
+	}
+	lease := ";" + socketHexId(sidecarId) + ";7;3"
+	recordOf := func(keyField string) string {
+		return socketRegistrationRecord(registration) + ";" + socketStoreGenesisField(registration) + ";" +
+			socketStatedExpireField(registration) + ";" + keyField + lease
+	}
+	record := recordOf(socketTicketKeyField(ticketKey))
+	if fieldCount := len(strings.Split(record, ";")); fieldCount != 20 {
+		t.Fatalf("a record of %d fields", fieldCount)
+	}
+	parsed, _, err := socketParseRegistrationRecord(record, "")
+	if err != nil || parsed.GrantExpireMillis != stated || parsed.Name != registration.Name {
+		t.Fatalf("parsed %+v %v", parsed, err)
+	}
+	if parsedKey, err := socketParseTicketKey(record); err != nil || !bytes.Equal(parsedKey, ticketKey) {
+		t.Fatalf("the key %x, %v", parsedKey, err)
+	}
+	if parsedSidecarId, policyVersion, setVersion, err := socketParseLeaseRecord(record); err != nil ||
+		parsedSidecarId == nil || *parsedSidecarId != sidecarId || policyVersion != 7 || setVersion != 3 {
+		t.Fatalf("the lease fields: %v %d %d %v", parsedSidecarId, policyVersion, setVersion, err)
+	}
+	// none: an empty field, and a nineteen-field m from before keys were kept
+	nineteen := socketRegistrationRecord(registration) + ";" + socketStoreGenesisField(registration) + ";" + socketStatedExpireField(registration) + lease
+	for _, none := range []string{recordOf(""), nineteen} {
+		if parsedKey, err := socketParseTicketKey(none); err != nil || parsedKey != nil {
+			t.Fatalf("no key: %x, %v", parsedKey, err)
+		}
+		if parsedSidecarId, policyVersion, _, err := socketParseLeaseRecord(none); err != nil || parsedSidecarId == nil || *parsedSidecarId != sidecarId || policyVersion != 7 {
+			t.Fatalf("no key's lease: %v %v", parsedSidecarId, err)
+		}
+	}
+	for _, bad := range []string{"zz", hex.EncodeToString(ticketKey[:31]), hex.EncodeToString(append(bytes.Clone(ticketKey), 0x00))} {
+		if _, err := socketParseTicketKey(recordOf(bad)); err == nil {
+			t.Fatalf("a key field %q parsed", bad)
+		}
+	}
+}
+
+// What the group script writes for evs/store, read by Lua and Go alike: the stored m has twenty fields; a Find naming
+// the holder is one script and picks it by the lease's sidecar, which the script's parse_m found past store_genesis,
+// the stated expiry and the ticket_key; and the listeners page and ListListeners both read the genesis back. An old
+// seventeen-field m and an eighteen-field one beside it still pick.
 func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.Run(t, func(t testing.TB) {
@@ -882,22 +940,23 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if fieldCount := len(strings.Split(m, ";")); fieldCount != 19 {
+				if fieldCount := len(strings.Split(m, ";")); fieldCount != 20 {
 					t.Fatalf("a stored m of %d fields", fieldCount)
 				}
 			}
-			// the last holder's m as a seventeen-field m from before store_genesis and the stated expiry
+			// the last holder's m as a seventeen-field m from before store_genesis, the stated expiry and the ticket_key
 			field := "m:" + socketHexId(holders[2])
 			m, err := client.HGet(ctx, groupKeys[0], field).Result()
 			if err != nil {
 				t.Fatal(err)
 			}
 			fields := strings.Split(m, ";")
-			old := strings.Join(append(fields[:14:14], fields[16:]...), ";")
+			old := strings.Join(append(fields[:14:14], fields[17:]...), ";")
 			if err := client.HSet(ctx, groupKeys[0], field, old).Err(); err != nil {
 				t.Fatal(err)
 			}
-			// the middle holder's as an eighteen-field m from before the stated expiry, which keeps its genesis
+			// the middle holder's as an eighteen-field m from before the stated expiry and the ticket_key, which keeps
+			// its genesis
 			field = "m:" + socketHexId(holders[1])
 			if m, err = client.HGet(ctx, groupKeys[0], field).Result(); err != nil {
 				t.Fatal(err)
@@ -906,7 +965,7 @@ func TestSocketStoreStoreFindIsOneScript(t *testing.T) {
 			if fields[15] != "" {
 				t.Fatalf("an evs/store m states %q", fields[15])
 			}
-			if err := client.HSet(ctx, groupKeys[0], field, strings.Join(append(fields[:15:15], fields[16:]...), ";")).Err(); err != nil {
+			if err := client.HSet(ctx, groupKeys[0], field, strings.Join(append(fields[:15:15], fields[17:]...), ";")).Err(); err != nil {
 				t.Fatal(err)
 			}
 		})
