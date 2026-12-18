@@ -66,6 +66,7 @@ func newTestComputeJobRuntime(clock sidecar.Clock, linked func(group string) boo
 		tasks:    tasks,
 		clock:    clock,
 		linked:   linked,
+		held:     func(context.Context) bool { return false },
 		job: func(name string) *work.Job {
 			return jobs[name]
 		},

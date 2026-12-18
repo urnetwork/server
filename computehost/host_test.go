@@ -15,10 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -107,9 +109,21 @@ func TestComputeBlockReadyAfterItsGroups(t *testing.T) {
 	}
 }
 
+// Count catalog storage accesses without touching a real database.
+type hostCatalogProbe struct {
+	operator.Env
+	reads atomic.Int32
+}
+
+// Deny the catalog storage grant after recording the attempted read.
+func (self *hostCatalogProbe) Db() (operator.Db, error) {
+	self.reads.Add(1)
+	return nil, operator.ErrNotGranted
+}
+
 // §19.11's compute gate as each env's sidecar.yml writes it, and as a file with no compute line leaves it, answers
 // every route of a running engine 503 with the reread interval's Retry-After, the engine staying ready; opened to the
-// network, the same request reaches the guard's last step.
+// network, the same request reaches the installed catalog handler and its database check.
 func TestComputeGateClosedByDefault(t *testing.T) {
 	configText, err := os.ReadFile(filepath.Join("..", "..", "config", "main", "sidecar.yml"))
 	if err != nil {
@@ -130,24 +144,44 @@ func TestComputeGateClosedByDefault(t *testing.T) {
 	for _, text := range []string{"", string(configText), "sidecar:\n  compute: {enabled: true, networks: [" + networkId.String() + "], percent: 0}\n"} {
 		pop := server.Testing_PushSidecarConfig(text)
 		serviceHost.Gates = sidecarhost.NewGates(gatesCtx, nil)
-		host, err := NewHost(t.Context(), serviceHost, nil, &HostDeps{AuthState: hostTestAuthState{}, GroupLinked: allLinked})
+		catalog := &hostCatalogProbe{Env: operator.GlobalEnv()}
+		host, err := NewHost(t.Context(), serviceHost, nil, &HostDeps{AuthState: hostTestAuthState{}, GroupLinked: allLinked, Env: catalog})
 		if err != nil {
 			pop()
 			t.Fatal(err)
 		}
 		request := httptest.NewRequest(http.MethodGet, "http://compute.example/v1/catalog", nil)
+		// This gate fixture owns no primary. The private listener test exercises real recovery admission.
+		held := true
+		host.recoveryHeld = func(context.Context) bool { return held }
 		request.Header.Set("Authorization", "Bearer "+token)
+		handler := host.Handler()
+		blocked := httptest.NewRecorder()
+		handler.ServeHTTP(blocked, request.Clone(t.Context()))
+		if blocked.Code != http.StatusServiceUnavailable || blocked.Header().Get("Retry-After") != "60" ||
+			!strings.Contains(blocked.Body.String(), router.RestoreHoldMessage) || catalog.reads.Load() != 0 {
+			t.Errorf("%q: held request reached the gate or catalog: %d %s", text, blocked.Code, blocked.Body.String())
+		}
+		held = false
 		recorder := httptest.NewRecorder()
-		host.Handler().ServeHTTP(recorder, request)
-		opened := strings.Contains(text, "enabled: true")
-		switch {
-		case !host.Ready():
+		handler.ServeHTTP(recorder, request)
+		// The catalog route now exists. A missing database returns its short retry
+		// only after the gate lets the handler attempt exactly one read.
+		wantReads := int32(0)
+		wantRetry := "60"
+		if strings.Contains(text, "enabled: true") {
+			wantReads = 1
+			wantRetry = "1"
+		}
+		if !host.Ready() {
 			t.Errorf("%q: the engine is not ready", text)
-		case opened && (recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "not_built")):
-			t.Errorf("%q: an opened gate answered %d %s", text, recorder.Code, recorder.Body.String())
-		case !opened && (recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "60" ||
-			!strings.Contains(recorder.Body.String(), `"code":"unavailable"`)):
-			t.Errorf("%q: a closed gate answered %d %s, Retry-After %q", text, recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"))
+		}
+		if reads := catalog.reads.Load(); reads != wantReads {
+			t.Errorf("%q: catalog attempted %d reads, want %d", text, reads, wantReads)
+		}
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != wantRetry ||
+			!strings.Contains(recorder.Body.String(), `"code":"unavailable"`) {
+			t.Errorf("%q: got %d %s, Retry-After %q, want unavailable and %q", text, recorder.Code, recorder.Body.String(), recorder.Header().Get("Retry-After"), wantRetry)
 		}
 		host.Close()
 		pop()

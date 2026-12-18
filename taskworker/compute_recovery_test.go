@@ -199,8 +199,13 @@ func testComputeRecoveryQueue(t *testing.T, withHold bool) {
 					if err != nil || len(finished)+len(posts) != 0 || len(retry) != 1 || retry[0] != before.TaskId || count != len(runs) {
 						tb.Fatalf("held %s ran %q, finished %v retry %v posts %v (%v)", key, runs, finished, retry, posts, err)
 					}
-					if next := check(key, cursor); next.TaskId != before.TaskId {
-						tb.Fatalf("held %s replaced its pending owner", key)
+					if next := check(key, cursor); next.TaskId != before.TaskId || next.RescheduleError != errComputeJobRecovery.Error() {
+						tb.Fatalf("held %s lost its pending owner or recovery reason", key)
+					}
+					// EvalTasks has finished the callback. Clear only this private test owner's
+					// lease timestamp so the next wake need not wait for the next claim second.
+					if !task.ReleaseTask(ctx, before.TaskId) {
+						tb.Fatalf("held %s lost its lease row", key)
 					}
 				}
 				defer server.Testing_RereadSidecarConfig("sidecar: {restore_hold: false}")()

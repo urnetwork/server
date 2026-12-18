@@ -41,6 +41,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/sidecarhost"
 )
 
 // A run of a job whose area has not registered its logic: retried on the backoff, never dropped.
@@ -48,6 +49,9 @@ var errComputeJobNotBuilt = errors.New("the compute job's logic has not landed, 
 
 // A run of a job whose group this binary does not link.
 var errComputeJobGroupUnlinked = errors.New("this binary does not link the compute job's tables, so its runs wait")
+
+// A failed run remains pending with its original arguments under server/task's existing backoff.
+var errComputeJobRecovery = errors.New("compute jobs wait for recovery")
 
 // What startComputeJobs runs: a test replaces it.
 var startComputeJobs = startComputeJobsFromProcess
@@ -74,6 +78,7 @@ type computeJobRuntime struct {
 	tasks  sidecar.Tasks
 	clock  sidecar.Clock
 	linked func(group string) bool
+	held   func(context.Context) bool
 	// the job's registered logic, nil for none
 	job func(name string) *work.Job
 }
@@ -88,8 +93,14 @@ func newComputeJobRuntime(settings *work.ComputeJobSettings) *computeJobRuntime 
 		tasks:    sidecarTasks,
 		clock:    sidecar.RealClock{},
 		linked:   computeJobGroupLinked,
+		held:     func(ctx context.Context) bool { return server.SidecarRecoveryHeld(ctx, "compute") },
 		job:      work.RegisteredJob,
 	}
+}
+
+// Every admission reads the host anew, including the primary's independent quarantine.
+func (self *computeJobRuntime) recoveryHeld(ctx context.Context) bool {
+	return self.held == nil || ctx.Err() != nil || self.held(ctx)
 }
 
 // Binds each compute job's name once a process.
@@ -127,6 +138,7 @@ func (self *computeJobRuntime) register() {
 
 // Starts each linked job's schedule: its chain's first run, or its loops on lifetime until ctx ends.
 func (self *computeJobRuntime) start(ctx context.Context, lifetime *sync.WaitGroup) {
+	var chains []*sidecar.TaskRequest
 	for _, job := range work.ComputeJobDesign(self.settings) {
 		if !self.linked(job.Group) {
 			if glog.V(1) {
@@ -140,9 +152,7 @@ func (self *computeJobRuntime) start(ctx context.Context, lifetime *sync.WaitGro
 			if job.Cadence == work.ComputeJobCadenceDaily {
 				runAt = computeJobNextDaily(runAt, job.TimeOfDay)
 			}
-			if err := self.tasks.Schedule(ctx, self.chainRequest(job, runAt)); err != nil {
-				glog.Errorf("[computejobs]%s's chain did not start: %v\n", job.Name, err)
-			}
+			chains = append(chains, self.chainRequest(job, runAt))
 		case work.ComputeJobCadenceShardLoop, work.ComputeJobCadenceLoop:
 			if job.Interval <= 0 {
 				glog.Errorf("[computejobs]%s's loop has no interval, so it does not start\n", job.Name)
@@ -163,6 +173,34 @@ func (self *computeJobRuntime) start(ctx context.Context, lifetime *sync.WaitGro
 			})
 		}
 	}
+	if pending := self.startChains(ctx, chains); len(pending) != 0 {
+		// Keep the original due times, even across a UTC day. A release never skips yesterday's sweep.
+		lifetime.Go(func() {
+			for len(pending) != 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-self.clock.After(self.settings.ContinueRetryAfter):
+					pending = self.startChains(ctx, pending)
+				}
+			}
+		})
+	}
+}
+
+// Queue only the chains still missing a first link. A failed write is safe to retry under its once key.
+func (self *computeJobRuntime) startChains(ctx context.Context, requests []*sidecar.TaskRequest) []*sidecar.TaskRequest {
+	var pending []*sidecar.TaskRequest
+	for i, request := range requests {
+		if self.recoveryHeld(ctx) {
+			return append(pending, requests[i:]...)
+		}
+		if err := self.tasks.Schedule(ctx, request); err != nil {
+			glog.Errorf("[computejobs]%s's chain did not start: %v\n", request.Name, err)
+			pending = append(pending, request)
+		}
+	}
+	return pending
 }
 
 // The chain's run of job at runAt, once-keyed by its task name.
@@ -189,6 +227,9 @@ func (self *computeJobRuntime) taskFunction(job *work.ComputeJob) sidecar.TaskFu
 		if !self.linked(job.Group) {
 			return errComputeJobGroupUnlinked
 		}
+		if self.recoveryHeld(ctx) {
+			return errComputeJobRecovery
+		}
 		now := self.clock.Now()
 		if len(args) == 0 {
 			switch job.Cadence {
@@ -206,6 +247,10 @@ func (self *computeJobRuntime) taskFunction(job *work.ComputeJob) sidecar.TaskFu
 		if registered == nil {
 			return errComputeJobNotBuilt
 		}
+		// Dispatch may have waited for a queue write. Recheck before starting the unit itself.
+		if self.recoveryHeld(ctx) {
+			return errComputeJobRecovery
+		}
 		continueArgs, err := registered.Run(ctx, args)
 		if continueArgs == nil {
 			return err
@@ -215,7 +260,9 @@ func (self *computeJobRuntime) taskFunction(job *work.ComputeJob) sidecar.TaskFu
 			glog.Warningf("[computejobs]%s stopped partway, continuing in %v: %v\n", job.Name, self.settings.ContinueRetryAfter, err)
 			runAt = runAt.Add(self.settings.ContinueRetryAfter)
 		}
-		return self.tasks.Schedule(ctx, &sidecar.TaskRequest{
+		// Save admitted progress even if a hold arrived while this unit ran. Its next callback
+		// must pass admission again before it can do anything with the cursor.
+		return sidecarhost.ScheduleContinuation(ctx, self.tasks, &sidecar.TaskRequest{
 			Name:    taskName,
 			OnceKey: taskName + ".continue",
 			Args:    continueArgs,
@@ -235,6 +282,10 @@ func (self *computeJobRuntime) loop(ctx context.Context, job *work.ComputeJob, a
 				registered := self.job(job.Name)
 				if registered == nil {
 					returnErr = errComputeJobNotBuilt
+					return
+				}
+				if self.recoveryHeld(ctx) {
+					returnErr = errComputeJobRecovery
 					return
 				}
 				_, returnErr = registered.Run(ctx, args)
