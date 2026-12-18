@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/solana-foundation/solana-go/v2"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
@@ -74,18 +75,20 @@ const (
 	// the request's purpose for it, which the apps' wallet sessions and the
 	// apps' and ur.io's other wallet adds send (sdk BittensorWalletPurposeAdd)
 	WalletAuthChallengePurposeAddSignIn = "add"
+	// a Seeker or Saga token holder verify (POST /account/wallets/verify-seeker)
+	WalletAuthChallengePurposeSeeker = "seeker"
 )
 
 // The purpose a request names: a subnet wallet challenge for "connect", an
-// add challenge for "add", and a sign-in challenge for every other value (the
-// apps also name "login", "create" and "consent"), as before purposes were
-// kept.
+// add challenge for "add", a Seeker verify challenge for "seeker", and a
+// sign-in challenge for every other value (the apps also name "login",
+// "create" and "consent"), as before purposes were kept.
 func walletAuthChallengePurpose(requested *string) string {
 	if requested == nil {
 		return WalletAuthChallengePurposeSignIn
 	}
 	switch purpose := strings.TrimSpace(*requested); purpose {
-	case WalletAuthChallengePurposeSnWallet, WalletAuthChallengePurposeAddSignIn:
+	case WalletAuthChallengePurposeSnWallet, WalletAuthChallengePurposeAddSignIn, WalletAuthChallengePurposeSeeker:
 		return purpose
 	default:
 		return WalletAuthChallengePurposeSignIn
@@ -398,6 +401,35 @@ func parseWalletAuthChallengeMessage(message string) (challenge string, timestam
 		return "", 0, errors.New("invalid timestamp in message")
 	}
 	return challenge, timestamp, nil
+}
+
+// The purpose a message's challenge was issued for, and whether the message
+// is an issued challenge at all: a message that is not challenge text, or
+// names no challenge this server issued, reads no database row beyond the
+// lookup and reports false. Used or expired challenges still report their
+// purpose, so a replay is recognized as one.
+func WalletAuthChallengeIssuedPurpose(ctx context.Context, message string) (purpose string, issued bool) {
+	challengeValue, _, err := parseWalletAuthChallengeMessage(message)
+	if err != nil {
+		return "", false
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		var issuedPurpose *string
+		err := conn.QueryRow(
+			ctx,
+			`SELECT purpose FROM wallet_auth_challenge WHERE challenge_value = $1`,
+			challengeValue,
+		).Scan(&issuedPurpose)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		server.Raise(err)
+		issued = true
+		if issuedPurpose != nil {
+			purpose = *issuedPurpose
+		}
+	})
+	return
 }
 
 type UseWalletAuthChallengeArgs struct {
