@@ -9,9 +9,8 @@ import (
 )
 
 // §7.6's domain routes (TEAM-M6-06), each the network credential's and the
-// team's Owner's by the role gate (route_authz.go, route_permission.go). Each
-// answers 503 until the binary links MG6, and 402 with a QuotaRefusal outside
-// the team tier.
+// network owner's by the role gate (route_authz.go, route_permission.go). Each
+// answers 503 until the binary links MG6. All plans verify the same TXT challenge.
 
 // POST /network/domain-add: adds a domain to verify and answers its TXT
 // record.

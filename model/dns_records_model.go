@@ -822,7 +822,7 @@ func getNetworkVerifiedDomainsInTx(ctx context.Context, query server.PgCanQuery,
 	return domains
 }
 
-// §20's dns_entries count: the network's user RRsets in every root, one unit each (§12.7). System, DKIM, challenge,
+// The network's user RRsets and custom hosts in every root, one dns_entries unit each (§48.4). System, DKIM, challenge,
 // alias and edge records are free. Zero in a binary that does not link MG5.
 func DnsEntryCount(ctx context.Context, networkId server.Id) (count int64) {
 	if !server.SidecarMg5Linked() {
@@ -839,9 +839,13 @@ func DnsEntryCountInTx(ctx context.Context, query server.PgCanQuery, networkId s
 	if !server.SidecarMg5Linked() {
 		return 0
 	}
+	sql := `SELECT (SELECT count(*) FROM network_dns_record WHERE network_id = $1 AND kind = $2)`
+	if dnsCustomHostLinked() {
+		sql += ` + (SELECT count(*) FROM network_dns_custom_host WHERE network_id = $1)`
+	}
 	result, err := query.Query(
 		ctx,
-		`SELECT count(*) FROM network_dns_record WHERE network_id = $1 AND kind = $2`,
+		sql,
 		networkId,
 		string(dnsservice.DnsRecordKindUser),
 	)
