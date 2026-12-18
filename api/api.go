@@ -484,6 +484,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/account/api-key", handlers.CreateApiKey),
 		router.NewRoute("POST", "/account/api-key/remove", handlers.DeleteApiKey),
 		router.NewRoute("GET", "/account/api-keys", handlers.GetApiKeys),
+		// agent keys: one-switch revoke, caps and usage (sidecar DESIGN-MCP.md
+		// §51.5, §51.12)
+		router.NewRoute("POST", "/account/api-key/revoke", handlers.RevokeApiKey),
+		router.NewRoute("POST", "/account/api-key/policy", handlers.SetApiKeyPolicy),
+		router.NewRoute("GET", "/account/usage", handlers.GetApiKeyUsage),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),
 		router.NewRoute("POST", "/account/circle-wallet", handlers.CircleWebhook),

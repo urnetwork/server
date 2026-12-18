@@ -101,6 +101,12 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// an agent key's confidential client (agent_client_credentials.go)
+	if r.PostFormValue("grant_type") == GrantTypeClientCredentials {
+		AgentClientCredentialsHandler(w, r)
+		return
+	}
+
 	// a public client is identified by client_id; a confidential one must
 	// authenticate, by basic or by its secret in the body (client_auth.go).
 	// A metadata document its client id names is fetched for this caller.
@@ -152,7 +158,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		writeJson(w, http.StatusOK, response)
 
 	default:
-		writeOauthError(w, http.StatusBadRequest, "unsupported_grant_type", "Supported: authorization_code, refresh_token.")
+		writeOauthError(w, http.StatusBadRequest, "unsupported_grant_type", "Supported: authorization_code, refresh_token, client_credentials.")
 	}
 }
 

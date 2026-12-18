@@ -134,6 +134,67 @@ type NetworkCreateArgs struct {
 	// for the created network; a malformed value decodes as empty and never
 	// refuses the sign-up. Not in the network-create audit.
 	Acquisition *NetworkAcquisitionArgs `json:"acquisition,omitempty"`
+	// An agent's own sign-up, with no person (sidecar DESIGN-MCP.md §51.5;
+	// D-AG-2): by wallet_auth or a seedphrase, the network marked agent_only
+	// until a person attaches (network_agent_model.go).
+	Agent bool `json:"agent,omitempty"`
+	// A paid agent sign-up (Q-AG-3): an x402 payment for a sku, bought in the
+	// same flow. It settles before the network is created and is granted to
+	// it, and the sign-up skips the per-source limit under the paid sign-ups'
+	// own daily budget (controller/agent_signup.go).
+	AgentPayment *NetworkCreateAgentPayment `json:"agent_payment,omitempty"`
+
+	// the paid admission the controller sets for a paid agent sign-up: run in
+	// place of the per-source limit (networkCreateSourceAdmission)
+	agentPaidAdmission func(ctx context.Context) error
+}
+
+// A paid agent sign-up's x402 payment: the sku it buys, and the base64 x402
+// PaymentPayload (as a PAYMENT-SIGNATURE or X-PAYMENT header carries it).
+// Without the payment, the sign-up is answered 402 with the sku's terms.
+type NetworkCreateAgentPayment struct {
+	SkuId   string `json:"sku_id"`
+	Payment string `json:"payment,omitempty"`
+	// the x402 v1 name of the network the agent pays on, when its payment
+	// does not name one ("base", "solana")
+	Network string `json:"network,omitempty"`
+}
+
+// Sets the paid admission of a paid agent sign-up, which the controller runs
+// in place of the per-source limit once the sign-up's credentials are proven.
+func (self *NetworkCreateArgs) SetAgentPaidAdmission(admit func(ctx context.Context) error) {
+	self.agentPaidAdmission = admit
+}
+
+// The source budget a seedphrase or wallet sign-up spends: the per-source
+// limit, or for a paid agent sign-up its paid admission instead (Q-AG-3:
+// "free under the limit, paid skips it").
+func networkCreateSourceAdmission(
+	networkCreate *NetworkCreateArgs,
+	clientSession *session.ClientSession,
+	checkSourceLimit func(ctx context.Context, clientSession *session.ClientSession) error,
+) error {
+	if networkCreate.Agent && networkCreate.agentPaidAdmission != nil {
+		return networkCreate.agentPaidAdmission(clientSession.Ctx)
+	}
+	return checkSourceLimit(clientSession.Ctx, clientSession)
+}
+
+// Records an agent's sign-up after its network commits: agent_only, and paid
+// when its paid admission ran.
+func (self *networkCreateCommitted) recordAgent(networkCreate *NetworkCreateArgs, networkId server.Id) {
+	if !networkCreate.Agent {
+		return
+	}
+	paid := networkCreate.agentPaidAdmission != nil
+	self.run("the agent's sign-up", func(postSession *session.ClientSession) {
+		AddNetworkAgent(postSession.Ctx, networkId, paid, server.NowUtc())
+	})
+	if paid {
+		CountAgentSignup(AgentSignupResultPaid)
+	} else {
+		CountAgentSignup(AgentSignupResultFree)
+	}
 }
 
 type NetworkCreateResult struct {
@@ -151,6 +212,17 @@ type NetworkCreateResult struct {
 	// (`balance_code`), which the caller finishes after linking the sign-up's
 	// own referral code (FinishGiftRedemption).
 	GiftRedemption *GiftRedemption `json:"-"`
+	// a paid agent sign-up's purchase, by its settle transaction
+	AgentPurchase *NetworkCreateAgentPurchase `json:"agent_purchase,omitempty"`
+}
+
+// What a paid agent sign-up bought. Granted is false when the grant failed
+// after the payment settled: the reconciler grants it from its record.
+type NetworkCreateAgentPurchase struct {
+	SkuId       string `json:"sku_id"`
+	Transaction string `json:"transaction"`
+	Network     string `json:"network,omitempty"`
+	Granted     bool   `json:"granted"`
 }
 
 type NetworkCreateResultNetwork struct {
@@ -343,6 +415,25 @@ func networkCreateWithSeedphraseSettings(
 	userAuth, _ := NormalUserAuthV1(networkCreate.UserAuth)
 
 	seedphraseSignup := networkCreate.UserAuth == nil && networkCreate.AuthJwt == nil && networkCreate.WalletAuth == nil
+
+	// an agent signs up with its own wallet key or a seedphrase, never as a
+	// person's sign-in (DESIGN-MCP.md §51.5)
+	if networkCreate.Agent && !seedphraseSignup && networkCreate.WalletAuth == nil {
+		return &NetworkCreateResult{
+			Error: &NetworkCreateResultError{
+				Message:       "An agent signs up with wallet_auth or a seedphrase.",
+				refusalStatus: http.StatusBadRequest,
+			},
+		}, nil
+	}
+	if !networkCreate.Agent && networkCreate.AgentPayment != nil {
+		return &NetworkCreateResult{
+			Error: &NetworkCreateResultError{
+				Message:       "agent_payment is for an agent's sign-up (agent: true).",
+				refusalStatus: http.StatusBadRequest,
+			},
+		}, nil
+	}
 	// Orphan credential fields are not a request for a seedphrase account.
 	// Keep terms refusal precedence and reject before selecting that path or
 	// spending its independent daily budget.
@@ -366,8 +457,9 @@ func networkCreateWithSeedphraseSettings(
 		}
 
 		// the source's budgets: 5 seedphrase accounts per address bucket per
-		// day, and its /24 or /48 network's (network_create_source_limit.go)
-		if err := CheckNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+		// day, and its /24 or /48 network's (network_create_source_limit.go);
+		// a paid agent sign-up's paid admission instead
+		if err := networkCreateSourceAdmission(&networkCreate, clientSession, CheckNetworkCreateRateLimit); err != nil {
 			return nil, err
 		}
 
@@ -396,6 +488,7 @@ func networkCreateWithSeedphraseSettings(
 			committed.run("the audit", func(postSession *session.ClientSession) {
 				auditNetworkCreate(networkCreate, resultNetworkCreate.NetworkId, postSession)
 			})
+			committed.recordAgent(&networkCreate, resultNetworkCreate.NetworkId)
 
 			// Pro only with a gift code redeemed at sign-up
 			isPro := resultNetworkCreate.IsPro
@@ -765,7 +858,7 @@ func networkCreateWithSeedphraseSettings(
 		// does not hold a wallet sign-up: a created account clears its
 		// history. Checked once the challenge is proven, so a signature
 		// mistake spends no budget.
-		if err := CheckWalletNetworkCreateRateLimit(clientSession.Ctx, clientSession); err != nil {
+		if err := networkCreateSourceAdmission(&networkCreate, clientSession, CheckWalletNetworkCreateRateLimit); err != nil {
 			return nil, err
 		}
 
@@ -793,6 +886,7 @@ func networkCreateWithSeedphraseSettings(
 			committed.run("the auth attempt's success", func(postSession *session.ClientSession) {
 				SetUserAuthAttemptSuccess(postSession.Ctx, userAuthAttemptId, true)
 			})
+			committed.recordAgent(&networkCreate, networkCreateResult.NetworkId)
 
 			// the sign-in wallet of a Solana or Polygon sign-up is the
 			// network's first wallet

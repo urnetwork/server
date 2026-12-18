@@ -81,7 +81,7 @@ func x402PendingTestTransaction(n int) string {
 func x402PendingTestRecord(networkId server.Id, sku *X402Sku, network string, transaction string) {
 	x402RecordSettlementPending(
 		context.Background(),
-		networkId,
+		&networkId,
 		sku,
 		&x402PreparedPayment{
 			version: X402VersionV2,

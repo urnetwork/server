@@ -975,6 +975,8 @@ func RollupClientDataUsage(ctx context.Context, now time.Time) {
 	})
 
 	reapClientDataUsage(ctx, now)
+	// the agent keys' day rows, kept 400 days (agent_usage_model.go)
+	ReapApiKeyUsage(ctx, now, clientDataUsageReapLimit)
 }
 
 func drainClientDataUsageShard(ctx context.Context, blockNumber int64, shard int) {
@@ -1117,6 +1119,10 @@ func applyClientDataUsageShard(ctx context.Context, blockNumber int64, shard int
 			networkIds,
 			byteCounts,
 		))
+
+		// the bytes of the clients an agent key opened count to the key's
+		// day, once with the block (agent_usage_model.go; DESIGN-MCP.md §51.12)
+		addApiKeyClientBytesInTx(ctx, tx, blockStart, clientIds, byteCounts)
 
 		// the running total counts only blocks that started inside its period;
 		// a marker set for an earlier month never replaces a later one

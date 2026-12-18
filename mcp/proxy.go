@@ -95,7 +95,8 @@ func settleFetchPayment(clientSession *session.ClientSession, payment string) (*
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
-		&controller.X402PurchaseArgs{SkuId: controller.X402SkuProMonth},
+		// an agent key's token: the key's payment and spend caps hold it
+		&controller.X402PurchaseArgs{SkuId: controller.X402SkuProMonth, ApiKeyId: clientSession.ApiKeyId},
 		fetchX402Resource,
 	)
 }
