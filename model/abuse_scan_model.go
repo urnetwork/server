@@ -159,8 +159,9 @@ func ListAbuseScanNames(
 
 	if !cursor.Records {
 		published, publishedNext, err := ListTlsPublishedNamesWithSettings(ctx, cursor.Published, now, &TlsPublishedNamesSettings{
-			Limit:             settings.PublishedPageCount,
-			NetworkBatchCount: settings.PublishedNetworkBatchCount,
+			Limit:                settings.PublishedPageCount,
+			NetworkBatchCount:    settings.PublishedNetworkBatchCount,
+			IncludeProgramShares: true,
 		})
 		if err != nil {
 			return nil, nil, err

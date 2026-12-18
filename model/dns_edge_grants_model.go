@@ -67,6 +67,7 @@ import (
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 )
@@ -94,6 +95,8 @@ func DnsEdgeGrantsOfHosts(hosts []string, mailNetwork func() bool) DnsEdgeGrants
 			grants.Apex = true
 		case host == "" || strings.Contains(host, "."):
 			// a scope host, which its scope's set answers
+		case sidecar.ProgramShareLabelReserved(host):
+			// A historical grant cannot reserve a program page.
 		case host == dnsEdgeSystemPublishHost:
 			system = true
 		default:
@@ -124,6 +127,9 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 		wildcards[scope] = false
 	}
 	for _, host := range hosts {
+		if sidecar.ProgramShareLabelReserved(host) {
+			continue
+		}
 		if host == "*" {
 			for scope := range wildcards {
 				wildcards[scope] = true
@@ -141,6 +147,8 @@ func DnsEdgeScopeWildcardsOfHosts(hosts []string, scopeLabels []string) map[stri
 
 // What a network's verified state publishes, as the edge records read it.
 type DnsEdgePublished struct {
+	// Read from the same verified policy as Names. False if unread.
+	ProgramSharesAllowed bool
 	// The names its rules publish (sidecar.AclState.PublishedNames), each with the expiry the gates hold it to.
 	Names []*sidecar.AclPublishedName
 	// Its Team scope labels (sidecar.ConfigState.TeamScopeLabels).
@@ -152,6 +160,7 @@ func DnsEdgePublishedOf(acl *sidecar.AclState, config *sidecar.ConfigState, now 
 	published := &DnsEdgePublished{}
 	if acl != nil {
 		published.Names = acl.PublishedNames(now)
+		published.ProgramSharesAllowed = sidecar.ProgramsShareOfRows(acl.ComputeRows()) != protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF
 	}
 	if config != nil {
 		published.ScopeLabels = config.TeamScopeLabels()
@@ -196,6 +205,26 @@ func DnsEdgeZoneGrantsOf(published *DnsEdgePublished, now time.Time, mailNetwork
 		Network:        DnsEdgeGrantsOfHosts(hosts, mailNetwork),
 		ScopeWildcards: DnsEdgeScopeWildcardsOfHosts(hosts, scopeLabels),
 	}
+}
+
+// Hold the network and each Team wildcard in a verified network with
+// sharing enabled. Ordinary grants and apex addresses remain independent.
+func dnsEdgeVerifiedZoneGrants(published *DnsEdgePublished, now time.Time, mailNetwork func() bool, verified bool) *DnsEdgeZoneGrants {
+	grants := DnsEdgeZoneGrantsOf(published, now, mailNetwork)
+	if verified && published != nil && published.ProgramSharesAllowed {
+		grants.Network.Wildcard = true
+		for scope := range grants.ScopeWildcards {
+			grants.ScopeWildcards[scope] = true
+		}
+	}
+	return grants
+}
+
+// The tip writer and the scheduled pass take the same two facts. Read
+// verification outside the zone's write transaction.
+func dnsEdgeNetworkGrants(ctx context.Context, networkId server.Id, published *DnsEdgePublished, now time.Time) *DnsEdgeZoneGrants {
+	verified := published != nil && published.ProgramSharesAllowed && IsNetworkVerified(ctx, networkId)
+	return dnsEdgeVerifiedZoneGrants(published, now, func() bool { return GetMailNetwork(ctx, networkId) != nil }, verified)
 }
 
 // Whether a zone's state, nil for none, already answers grants: a zone whose flags are them, or no zone and no grant.
@@ -377,9 +406,7 @@ func syncDnsEdgeRecordsAtTip(ctx context.Context, sequencer *ConfigLogSequencer,
 			glog.Warningf("[dns]%s edge records wait for the pass, its grants unread: %v\n", networkId, err)
 			return
 		}
-		grants := DnsEdgeZoneGrantsOf(published, now, func() bool {
-			return GetMailNetwork(ctx, networkId) != nil
-		})
+		grants := dnsEdgeNetworkGrants(ctx, networkId, published, now)
 		synced, err := SyncDnsEdgeZones(ctx, networkId, root, grants)
 		switch {
 		case err == nil:
@@ -626,9 +653,7 @@ func ReconcileDnsEdgeRecords(
 				if err != nil {
 					return nil, err
 				}
-				grants = DnsEdgeZoneGrantsOf(published, now, func() bool {
-					return GetMailNetwork(ctx, networkId) != nil
-				})
+				grants = dnsEdgeNetworkGrants(ctx, networkId, published, now)
 			}
 			result.NetworkCount += 1
 			after = networkId

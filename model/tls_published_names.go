@@ -144,6 +144,9 @@ func SetTlsLiveNamesSource(source TlsLiveNamesSource) {
 
 // Tunables of the list.
 type TlsPublishedNamesSettings struct {
+	// The hourly published-names pass also reads live program-page
+	// listeners on networks with a hosted projection.
+	IncludeProgramShares bool
 	// The most names one page gives.
 	Limit int
 	// Networks read from network_acl_head at a time, and from dns_label's live
@@ -292,6 +295,7 @@ func tlsPublishedNamesOfNetwork(
 	network *tlsPublishedNamesNetwork,
 	now time.Time,
 	community bool,
+	includeProgramShares bool,
 ) ([]*TlsPublishedName, error) {
 	names := []*TlsPublishedName{}
 	if network.head {
@@ -301,14 +305,13 @@ func tlsPublishedNamesOfNetwork(
 		}
 		names = append(names, published...)
 	}
-	if !community {
-		return names, nil
-	}
 	communityTier := false
-	server.Db(ctx, func(conn server.PgConn) {
-		communityTier = isNetworkCommunityTierWithQuery(ctx, conn, network.networkId)
-	})
-	if !communityTier {
+	if community {
+		server.Db(ctx, func(conn server.PgConn) {
+			communityTier = isNetworkCommunityTierWithQuery(ctx, conn, network.networkId)
+		})
+	}
+	if !communityTier && !includeProgramShares {
 		return names, nil
 	}
 	if liveSourcePointer == nil {
@@ -317,6 +320,12 @@ func tlsPublishedNamesOfNetwork(
 	liveNames, err := (*liveSourcePointer)(ctx, network.networkId)
 	if err != nil {
 		return nil, err
+	}
+	if !communityTier {
+		liveNames = programShareLeases(liveNames)
+		if len(liveNames) == 0 {
+			return names, nil
+		}
 	}
 	granted := map[tlsPublishedNameKey]bool{}
 	for _, name := range names {
@@ -399,7 +408,7 @@ func ListTlsPublishedNamesWithSettings(
 		}
 		for _, network := range networks {
 			networkId := network.networkId
-			published, err := tlsPublishedNamesOfNetwork(ctx, source, tlsLiveNamesSource.Load(), network, now, community)
+			published, err := tlsPublishedNamesOfNetwork(ctx, source, tlsLiveNamesSource.Load(), network, now, community, settings.IncludeProgramShares)
 			if err != nil {
 				return nil, nil, err
 			}

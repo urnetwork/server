@@ -258,6 +258,15 @@ func ensureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId serve
 // of its own, which a refusal rolls back.
 func EnsureNetworkLabel(ctx context.Context, networkId server.Id, root string) (label string, returnErr error) {
 	returnErr = dnsCatchRefusal(func() {
+		// On a first need the verified grant writer can draw the label
+		// with the wildcard in its first set. It uses the in-transaction
+		// helper below, never this entry point. Read the projection before
+		// taking the label lock. The ordinary draw still covers a network
+		// with no share, no sequencer or a temporarily unreadable policy.
+		if server.SidecarMg2Linked() && server.SidecarMg5Linked() && configLogSequencer.Load() != nil &&
+			GetNetworkLabel(ctx, networkId, root) == "" {
+			SyncDnsEdgeRecordsInProcess(ctx, networkId, dnsLabelRoot(root))
+		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			var err error
 			label, err = EnsureNetworkLabelInTx(ctx, tx, networkId, root)

@@ -102,5 +102,8 @@ func (self *projectionEdgeLoginSource) EdgeEndpoint(ctx context.Context, network
 	if err != nil {
 		return nil, err
 	}
+	if sidecar.ProgramShareLabelReserved(host) {
+		return programShareEndpoint(snapshot, networkId, host, port, now), nil
+	}
 	return AclEdgeEndpointGrant(snapshot.Acl, host, port, now), nil
 }
