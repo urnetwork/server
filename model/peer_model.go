@@ -1830,7 +1830,10 @@ func updateNetworkPeerProvideModesAtMutationState(
 			end
 
 			redis.call('HSET', meta_key, member, updated_meta)
-			redis.call('SET', member_key, updated_meta, 'PX', member_ttl_ms)
+			-- The member exists with a ttl (refused above), so KEEPTTL keeps
+			-- exactly the expiry PTTL read. SET PX of that same ttl also sent
+			-- an expire event to every connect process, which discards it.
+			redis.call('SET', member_key, updated_meta, 'KEEPTTL')
 			redis.call('INCR', event_id_key)
 			redis.call('EXPIRE', meta_key, key_ttl_seconds)
 			redis.call('EXPIRE', connected_key, key_ttl_seconds)
