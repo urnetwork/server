@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Verify that the fleet alarm uses closed model days across networks.
 package computet3
 
 import (
