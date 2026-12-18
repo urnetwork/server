@@ -6,6 +6,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,12 @@ import (
 // A legacy empty request stays a self request. The last Owner refusal must
 // name the current Team, and the same person can leave once another owns it.
 func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
+	exerciseConvertedTeamSelfDeletion(t, nil)
+}
+
+// Once the caller has left, a separate Owner request can exercise the
+// provider checks with a private store fixture.
+func exerciseConvertedTeamSelfDeletion(t *testing.T, confirm func(testing.TB, context.Context, http.Handler, *model.NetworkSignIn)) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -85,29 +92,12 @@ func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
 			len(model.GetNetworkSignInsOfUser(ctx, userId, server.NowUtc())) != 0 {
 			t.Fatal("self deletion changed the Team or created a replacement network for the deleted account")
 		}
-		// The surviving Owner separately confirms that same Team. The
-		// Team deletion spares this person's own account and network.
 		owner := model.ResolveNetworkSignIn(ctx, otherId, networkId, server.NowUtc())
-		if owner == nil || owner.MemberId == nil {
+		if owner == nil || owner.MemberId == nil || owner.NetworkId != networkId || owner.NetworkName != name || owner.UserId != otherId {
 			t.Fatal("the remaining Owner lost access")
 		}
-		token := "Bearer " + model.NewNetworkSignInByJwt(owner, false).Testing_Sign()
-		body := map[string]any{"network_id": networkId, "network_name": name, "member_id": *owner.MemberId}
-		key := server.NewId().String()
-		submit := func() *httptest.ResponseRecorder {
-			answer := httptest.NewRecorder()
-			apiRouter.ServeHTTP(answer, idempotencyTestRequest(ctx, "/network/team-delete", token, key, body))
-			return answer
-		}
-		if w := submit(); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
-			t.Fatalf("confirmed Owner request failed: %d %s", w.Code, w.Body.String())
-		}
-		if !model.IsNetworkDeleted(ctx, networkId) || model.GetNetworkTeam(ctx, networkId) != nil ||
-			len(model.GetNetworkSignInsOfUser(ctx, otherId, server.NowUtc())) != 1 {
-			t.Fatal("the Owner's separate deletion missed the Team or removed the Owner")
-		}
-		if w := submit(); w.Code == http.StatusOK || w.Header().Get(router.IdempotentReplayedHeader) != "" {
-			t.Fatal("a retired Team credential received a saved answer")
+		if confirm != nil {
+			confirm(t, ctx, apiRouter, owner)
 		}
 	})
 }
