@@ -317,6 +317,12 @@ func fetchToolImpl(
 	if err != nil {
 		return fetchErrorResult(err.Error()), nil, nil
 	}
+	// a store's client pays nothing in the tool: its network's plan and
+	// balance pay (listing_safe.go)
+	listingSafe := listingSafeContext(ctx)
+	if listingSafe && payment != "" {
+		return fetchErrorResult(oauth.ListingSafeShortText), nil, nil
+	}
 	if payment != "" {
 		result, err := settleFetchPayment(clientSession, payment)
 		if err != nil {
@@ -358,6 +364,9 @@ func fetchToolImpl(
 		return fetchErrorResult(err.Error()), nil, nil
 	}
 	if upgrade != nil {
+		if listingSafe {
+			return listingSafeFetchShortResult(upgrade)
+		}
 		return fetchUpgradeResult(upgrade)
 	}
 

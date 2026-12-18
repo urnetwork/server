@@ -42,6 +42,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 )
 
 // X402Sku.Kind
@@ -596,4 +597,25 @@ func x402AgentPaymentCapNanoUsd(paymentCapNanoUsd *int64) int64 {
 		capNanoUsd = model.UsdToNanoCents(maxPaymentUsd)
 	}
 	return capNanoUsd
+}
+
+// ----- listing-safe clients -----
+
+// Whether a call's OAuth client is a curated store's (oauth/listing_safe.go):
+// it is shown no x402 terms, price or payment step, and its usage bills the
+// signed-in network. Track C's McpEnclaveBootstrap.PaymentRequired asks this
+// before it answers a short plan or balance at mcp.<net>.ur.network.
+func X402ListingSafeClient(clientId string) bool {
+	return oauth.ListingSafeClient(clientId)
+}
+
+// Answers a listing-safe client's call that the network's plan or balance
+// does not cover: 402 with the plain words and where to add balance, and no
+// terms, price or accepts, in place of WriteX402ComputeCreditRequired or the
+// Team month's terms.
+func WriteX402ListingSafeShort(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", x402TermsCacheControl)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusPaymentRequired)
+	fmt.Fprintf(w, `{"error":%q,"reason":"plan_or_balance_short"}`+"\n", oauth.ListingSafeShortText)
 }

@@ -27,6 +27,12 @@ import (
 
 // Registers all tools with the mcp server.
 func registerTools(mcpServer *mcpsdk.Server) {
+	registerToolsFor(mcpServer, false)
+}
+
+// Registers the tools, for a listing-safe client without x402: fetch's
+// description, input and output carry no payment (listing_safe.go).
+func registerToolsFor(mcpServer *mcpsdk.Server, listingSafe bool) {
 	// the connectors directory requires a title and the applicable
 	// read-only/destructive annotation on every tool
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
@@ -45,7 +51,7 @@ func registerTools(mcpServer *mcpsdk.Server) {
 	// issues whatever method the caller asks for. It is additive rather than
 	// destructive (it creates clients, never removes anything), and its world
 	// is open -- it reaches arbitrary sites.
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	fetch := &mcpsdk.Tool{
 		Name:  "fetch",
 		Title: "Fetch a URL from a location",
 		Annotations: &mcpsdk.ToolAnnotations{
@@ -70,7 +76,11 @@ State is threaded through you, the caller, and every result tells you exactly wh
 - payment_required appears when the network is at its plan's client limit and payment can settle it. Sign the payment it describes and call again with the same arguments plus payment set to the signed payment.
 
 Resource discovery is static: the HTML is parsed for references. Content that a page loads with JavaScript is not seen.`,
-	}, fetchTool)
+	}
+	if listingSafe {
+		listingSafeFetchTool(fetch)
+	}
+	mcpsdk.AddTool(mcpServer, fetch, fetchTool)
 }
 
 // The sdk takes optional annotation hints by pointer to distinguish unset

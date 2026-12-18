@@ -51,11 +51,21 @@ Discard these values when you move to an unrelated task; they expire on their ow
 
 // Creates the mcp server with middleware and tools registered.
 func newMcpServer() *mcpsdk.Server {
+	return newMcpServerFor(false)
+}
+
+// The server a listing-safe client is served (listing_safe.go), or every
+// other client's.
+func newMcpServerFor(listingSafe bool) *mcpsdk.Server {
+	instructions := McpInstructions
+	if listingSafe {
+		instructions = mcpListingSafeInstructions()
+	}
 	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "urnetwork-mcp",
 		Version: McpVersion,
 	}, &mcpsdk.ServerOptions{
-		Instructions: McpInstructions,
+		Instructions: instructions,
 	})
 
 	// recovery must be first (outermost), see middleware.go
@@ -65,15 +75,27 @@ func newMcpServer() *mcpsdk.Server {
 		createLoggingMiddleware(),
 	)
 
-	registerTools(mcpServer)
+	registerToolsFor(mcpServer, listingSafe)
 
 	return mcpServer
 }
 
 // Wraps the mcp server in a stateless streamable http handler.
 func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
+	return newMcpHandlerFuncFor(mcpServer, nil)
+}
+
+// The handler serving each request the server its client is served: the
+// listing-safe server to a store's OAuth client on the allowlist, the other
+// to everyone else (listing_safe.go). The access token is verified before
+// the server is chosen, so the choice reads the token's client. A nil
+// listing-safe server serves everyone the other.
+func newMcpHandlerFuncFor(mcpServer *mcpsdk.Server, listingSafeServer *mcpsdk.Server) http.HandlerFunc {
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(req *http.Request) *mcpsdk.Server {
+			if listingSafeServer != nil && listingSafeContext(req.Context()) {
+				return listingSafeServer
+			}
 			return mcpServer
 		},
 		&mcpsdk.StreamableHTTPOptions{
@@ -115,7 +137,7 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
 // which is mounted as a catch-all because the published endpoint is the root
 // of the mcp host (see docs/mcp).
 func Routes() []*router.Route {
-	mcpHandlerFunc := newMcpHandlerFunc(newMcpServer())
+	mcpHandlerFunc := newMcpHandlerFuncFor(newMcpServerFor(false), newMcpServerFor(true))
 
 	metadataHandler := protectedResourceMetadataHandler()
 

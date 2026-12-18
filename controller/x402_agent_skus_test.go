@@ -9,6 +9,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/oauth"
 )
 
 // The Team prices UI-16 sets (DESIGN §20.9): three seats for $10 a month, a
@@ -193,4 +194,18 @@ func TestX402ComputeCreditOfferFor(t *testing.T) {
 	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 	connect.AssertEqual(t, strings.Contains(w.Body.String(), `"reason":"paused"`), true)
 	connect.AssertEqual(t, strings.Contains(w.Body.String(), `"accepts":[]`), true)
+}
+
+// A listing-safe client's short answer names no terms, price or accepts.
+func TestWriteX402ListingSafeShort(t *testing.T) {
+	defer oauth.Testing_SetListingSafeClients("https://store.example/client.json")()
+	connect.AssertEqual(t, X402ListingSafeClient("https://store.example/client.json"), true)
+	connect.AssertEqual(t, X402ListingSafeClient("https://agent.example/client.json"), false)
+	w := httptest.NewRecorder()
+	WriteX402ListingSafeShort(w)
+	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+	for _, word := range []string{"x402", "accepts", "$", "USDC"} {
+		connect.AssertEqual(t, strings.Contains(w.Body.String(), word), false)
+	}
+	connect.AssertEqual(t, strings.Contains(w.Body.String(), "ur.io"), true)
 }
