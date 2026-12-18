@@ -92,6 +92,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"controller/config_log_controller.go": {
 		"configGenesisOwner": {count: 2, class: adminUserIdMember, why: "base 1's owner: a team's live Owner membership, never its owner of record, else the personal network's owner"},
 	},
+	"controller/email_unsubscribe.go": {
+		"emailUnsubscribePost": {count: 1, class: adminUserIdOwner, why: "unsubscribe uses the account's current mail address and schedules the account's product update sync"},
+	},
 	"controller/network_controller.go": {
 		"NetworkRemove": {count: 1, class: adminUserIdMember, why: "deletion is the owner's: refused to every team member until TEAM-M6-03's Owner permission"},
 	},
@@ -132,6 +135,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"AccountProductUpdatesUnsubscribeForEmail": {count: 1, class: adminUserIdOwner, why: "the account's mail preferences"},
 	},
 	"model/auth_code_session.go": {
+		"authCodeRefusal":      {count: 1, class: adminUserIdMember, why: "the refusal checks the same maker as login, the personal owner or the team's live member"},
 		"authCodeLoginSession": {count: 1, class: adminUserIdMember, why: "a code logs in as its maker: a personal network's owner, or in a team the maker's live membership, which the login names, never the owner of record (QD-1716)"},
 	},
 	"model/auth_model.go": {
@@ -148,6 +152,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/edge_client_model.go": {
 		"MintEdgeClient": {count: 1, class: adminUserIdOwner, why: "the platform's urnetwork-edge network that sidecar.yml names: its clients' jwts carry its account, as a prober's do"},
 	},
+	"model/email_unsubscribe_model.go": {
+		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
+	},
 	"model/lag_guest_model.go": {
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
 		"removeExpiredLagGuest": {count: 1, class: adminUserIdOwner, why: "a guest network's removal"},
@@ -157,6 +164,12 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/network_client_remove_signed.go": {
 		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
+	},
+	"model/network_domain_model.go": {
+		"domainOwnerInTx": {count: 1, class: adminUserIdMember, why: "only a personal network accepts its owner of record, a team requires a current Owner membership"},
+	},
+	"model/network_grant_target_model.go": {
+		"LiveNetworkRefusal": {count: 1, class: adminUserIdNetwork, why: "a rejected user id can suggest the network it owns, never one it joined as a member"},
 	},
 	"model/network_member_auth_model.go": {
 		"GetNetworkSignInsOfUser": {count: 1, class: adminUserIdNetwork, why: "the user's own network beside its memberships; a network converted into a team is among the memberships"},
@@ -182,6 +195,10 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"networkCreateSeedphrase":          {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 		"networkCreateUserAuth":            {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 		"networkCreateWalletAuth":          {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
+	},
+	"model/network_name_index_backfill.go": {
+		"ApplyNetworkNameIndexBackfill": {count: 1, class: adminUserIdOwner, why: "the backfill rechecks the owning account and its sign-in kind before indexing a name"},
+		"CensusNetworkNameIndex":        {count: 1, class: adminUserIdOwner, why: "the census classifies names by the owning account's presence and sign-in kind"},
 	},
 	"model/network_sign_in_model.go": {
 		"NetworkHasAnyAuthMethod": {count: 1, class: adminUserIdOwner, why: "main's guest purchase guard: whether the account a purchase is named for can sign in; a team's owner of record never does, so for a team it is whether one of its live Owners can, read from network_member"},
@@ -219,14 +236,19 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"BeginProberShard": {count: 1, class: adminUserIdOwner, why: "an internal prober network"},
 		"reapProberShard":  {count: 1, class: adminUserIdOwner, why: "an internal prober network"},
 	},
+	"model/product_updates_email.go": {
+		"GetAdminNetworkId":                    {count: 1, class: adminUserIdOwner, why: "the account whose confirmed product updates address the sync uses"},
+		"ProductUpdatesEmailAddressSuppressed": {count: 1, class: adminUserIdOwner, why: "the account's marketing suppression applies to its login address"},
+	},
 	"model/product_updates_model.go": {
-		"<decl>":                    {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"GetNetworkAdminUserIdInTx": {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"GetNetworkUserEmailsForProductUpdatesSync": {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"GetProductUpdateUserEmailsForUser":         {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"GetUserEmailsForProductUpdatesSync":        {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"ListMarketingSuppressedNetworkAdmins":      {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
-		"ListNoMarketingCountryNetworkAdmins":       {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"<decl>":                                  {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"GetNetworkAdminUserIdInTx":               {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"GetProductUpdateUserEmailsForUser":       {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"GetProductUpdatesInitialSyncUser":        {count: 1, class: adminUserIdOwner, why: "the owning account's mail preferences and onboarding determine eligibility"},
+		"ListMarketingSuppressedNetworkAdmins":    {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"ListNoMarketingCountryNetworkAdmins":     {count: 2, class: adminUserIdOwner, why: "the account's marketing mail"},
+		"ListProductUpdatesInitialSyncUserIds":    {count: 6, class: adminUserIdOwner, why: "the first sync enumerates eligible accounts and their login addresses"},
+		"SetProductUpdatesInitialSyncMarkersInTx": {count: 2, class: adminUserIdOwner, why: "the sync marks only networks and addresses still owned by the same account"},
 	},
 	"model/reengagement_model.go": {
 		"<decl>":                        {count: 1, class: adminUserIdOwner, why: "the account's reengagement mail"},
@@ -261,7 +283,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
-		"readRevocationRecordFacts":   {count: 1, class: adminUserIdMember, why: "an owner's record, in a team only a tagged lineage's client the state query took (QD-1194); a member credential never uses a record, and one adopted as a converted network's first Owner's membership names no admin user, so it projects none"},
+		"queryRevocationRecordFacts":  {count: 1, class: adminUserIdMember, why: "an owner's record covers only a tagged client on a team (QD-1194). Member credentials, including the converted network's first Owner, use the membership query"},
 	},
 	"session/session_mint.go": {
 		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},
