@@ -77,7 +77,7 @@ func TestFeedbackAutomaticReportsRequireRegisteredCodesAndOpaqueSenders(t *testi
 			{name: "wrong component", device: member, sender: person, code: "post_failed"},
 			{name: "sender name", device: member, sender: &sidecar.SupportBodySender{Agent: "helper"}},
 			{name: "short reference", device: member, sender: &sidecar.SupportBodySender{Agent: opaque[:len(opaque)-1]}},
-ame: "sender location", device: member, sender: &sidecar.SupportBodySender{Agent: opaque, Where: "local"}},
+			{name: "sender location", device: member, sender: &sidecar.SupportBodySender{Agent: opaque, Where: "local"}},
 			{name: "person location", device: member, sender: &sidecar.SupportBodySender{Person: true, Where: "local"}},
 			{name: "member as indexer", device: member, sender: index},
 			{name: "indexer as person", device: indexer, sender: person},
