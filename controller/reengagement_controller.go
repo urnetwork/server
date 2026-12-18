@@ -662,6 +662,10 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		companyLine = cfg.EffectiveOutboundCompanyLine()
 		replyTo = cfg.EffectiveOutboundReplyTo()
 		if decision.Variant == reengagement.VariantLabs {
+			// TemplateIdForReader may normally fall back to the default variant.
+			if brevo.Templates[decision.Template][decision.Variant][locale] != templateId {
+				return nil, fmt.Errorf("missing labs template")
+			}
 			replyTo = cfg.OutboundHumanMailbox()
 			if replyTo == "" {
 				return nil, fmt.Errorf("human-only reply mailbox unavailable")
@@ -750,7 +754,11 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 	cfg := model.Reengagement()
 	replyTo := plan.ReplyTo
 	if plan.Variant == reengagement.VariantLabs {
-		// Permissions can change after selection, including for a test send.
+		// Both the mailbox and the exact template can change after selection.
+		// Never allow the usual default variant here, even in a preview.
+		if plan.TemplateId <= 0 || cfg.Outbound.Brevo.Templates[plan.Template][plan.Variant][plan.Locale] != plan.TemplateId {
+			return "", fmt.Errorf("missing labs template")
+		}
 		replyTo = cfg.OutboundHumanMailbox()
 		if replyTo == "" {
 			return "", fmt.Errorf("human-only reply mailbox unavailable")

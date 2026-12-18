@@ -99,10 +99,30 @@ func TestOnboardingAnswerRoutes(t *testing.T) {
 			t.Errorf("%d call events", asked)
 		}
 
+		// The second launch contract is deliberately stricter. The browser
+		// shows the signed locale and must echo the saved choice separately.
+		current, err := onboarding.NewToken(&onboarding.TokenClaims{
+			NetworkId: networkId, Step: onboarding.SlugFeedback, FlowStep: onboarding.StepTm1,
+			ExpiresAt: now.Add(time.Hour).Unix(), AnswerVersion: onboarding.TeamAnswerVersion,
+			AnswerLocale: "ar", TeamEpisode: model.GetNetworkReengagement(ctx, networkId).Episode,
+		})
+		server.Raise(err)
+		token = current
+		currentBody := `{"token":"` + current + `","answer":"bill"}`
+		require(http.MethodGet, "/onboarding/feedback/"+current+"?job=bill", "",
+			`{"ok":true,"step":"feedback","answer":"bill","follow_up":"general","answer_saved":true,"answer_version":"team-2","locale":"ar"}`)
+		require(http.MethodPost, "/onboarding/answer/call", currentBody, `{"ok":false,"error":"invalid"}`)
+		require(http.MethodPost, "/onboarding/answer/call", `{"token":"`+current+`"}`, `{"ok":false,"error":"invalid"}`)
+		require(http.MethodPost, "/onboarding/answer", `{"token":"`+current+`","answer":"files"}`, `{"ok":false,"error":"invalid"}`)
+		requireSaved("wrong version or mismatched consent", "agents")
+		require(http.MethodPost, "/onboarding/answer", currentBody, `{"ok":true,"answer":"bill","follow_up":"general","call_available":true}`)
+		require(http.MethodPost, "/onboarding/answer/call", currentBody, `{"ok":true}`)
+		requireSaved("versioned press", "bill")
+
 		model.ExitNetworkReengagement(ctx, networkId, reengagement.ExitDone, now)
 		require(http.MethodPost, "/onboarding/answer", strings.Replace(answerBody, "agents", "files", 1), `{"ok":false,"error":"ended"}`)
 		require(http.MethodPost, "/onboarding/answer/call", callBody, `{"ok":false,"error":"ended"}`)
-		requireSaved("a press after the end", "agents")
+		requireSaved("a press after the end", "bill")
 
 		// past the address's budget each POST answers 429 and says when to retry
 		spent := `{"token":"` + tokenOf(onboarding.StepR2) + `","answer":"agents"}`

@@ -479,3 +479,15 @@ func TestListReengagementCohortEpisodesPaidPeriods(t *testing.T) {
 		}
 	})
 }
+
+// A row written by the six-choice release cannot establish a zero for the
+// two choices that were added later.
+func TestReengagementResultsRowLegacyAnswers(t *testing.T) {
+	row := &ReengagementResultsRow{}
+	row.Add(reengagement.EpisodeOutcomes{
+		Measured: reengagement.MeasureAnswers, Answer: reengagement.AnswerFiles,
+	})
+	if row.AnswersFiles == nil || *row.AnswersFiles != 1 || row.AnswersBill != nil || row.AnswersLabs != nil {
+		t.Fatalf("legacy counts %+v", row)
+	}
+}

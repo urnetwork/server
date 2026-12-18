@@ -337,9 +337,8 @@ func TestOutboundPressAfterTheEpisodeEndedSavesNothing(t *testing.T) {
 	})
 }
 
-// Only a launch email's own token is taken, and only the six answers: another
-// stream's token, another step's, a forged or an expired one, and an answer
-// outside the six save nothing.
+// A token from another step, a forged or expired token and a choice outside
+// the signed version save nothing.
 func TestOutboundPressRefusesOtherTokensAndAnswers(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -917,7 +916,10 @@ func TestOutboundLabsCallAndMailRequireHumanMailbox(t *testing.T) {
 			t.Fatalf("worker with mailbox removed %+v %v", got, err)
 		}
 		for _, template := range []string{reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply} {
-			plan := &ReengagementSendPlan{Template: template, Variant: "labs", ReplyTo: human}
+			plan := &ReengagementSendPlan{
+				Template: template, Variant: "labs", Locale: "en", ReplyTo: human,
+				TemplateId: ready.Outbound.Brevo.Templates[template]["labs"]["en"],
+			}
 			if _, err := brevoSendReengagementTemplate(f.ctx, "reader@example.org", plan); err == nil {
 				t.Errorf("sent %s after revocation", template)
 			}
@@ -936,6 +938,42 @@ func TestOutboundLabsCallAndMailRequireHumanMailbox(t *testing.T) {
 		if request["to"].([]any)[0].(map[string]any)["email"] != human || request["replyTo"].(map[string]any)["email"] != readerEmail ||
 			!strings.Contains(request["textContent"].(string), "Frontier labs taking our IP") {
 			t.Fatal("call did not reach its designated mailbox with the reader's reply address")
+		}
+	})
+}
+
+// A parent default template and a configured support reply-to cannot stand
+// in for either of the separate labs variants, even in a test send.
+func TestOutboundLabsRequiresExactTemplateAtDispatch(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		cfg := outboundTestConfig(outboundTeamTemplates()...)
+		cfg.Outbound.HumanReplyTo = "human@example.org"
+		f := newOutboundFixture(t, cfg)
+		for _, template := range []string{reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply} {
+			id := cfg.Outbound.Brevo.Templates[template]["labs"]["en"]
+			plan := &ReengagementSendPlan{
+				Template: template, Variant: "labs", Locale: "en", TemplateId: id,
+				ReplyTo: "support@ur.io",
+			}
+			if _, err := brevoSendReengagementTemplate(f.ctx, "reader@example.org", plan); err != nil {
+				t.Fatal(err)
+			}
+			plan.TemplateId++
+			if _, err := brevoSendReengagementTemplate(f.ctx, "reader@example.org", plan); err == nil {
+				t.Fatal("wrong template reached the mail provider")
+			}
+		}
+		f.stateLock.Lock()
+		defer f.stateLock.Unlock()
+		if len(f.sends) != 2 {
+			t.Fatalf("got %d sends", len(f.sends))
+		}
+		for _, send := range f.sends {
+			if send["replyTo"].(map[string]any)["email"] != cfg.Outbound.HumanReplyTo {
+				t.Fatal("ordinary reply address used for a labs email")
+			}
 		}
 	})
 }

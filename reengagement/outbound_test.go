@@ -505,6 +505,31 @@ func TestOutboundParamsMatchManifests(t *testing.T) {
 	if _, err := os.Stat(root); err != nil {
 		t.Skip("mmm/outbound/templates is not checked out next to server (set URNETWORK_MMM_ROOT)")
 	}
+	// This is the same catalog the standalone React page imports. Verify
+	// both launch versions against the server's current and historic labels.
+	catalog, err := os.ReadFile(filepath.Join(mmm, "ur.io", "react", "src", "pages", "standalone", "teamAnswerCopy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages map[string]struct {
+		Current map[string]string `json:"current"`
+		Legacy  map[string]string `json:"legacy"`
+	}
+	if err := json.Unmarshal(catalog, &pages); err != nil {
+		t.Fatal(err)
+	}
+	for locale, page := range pages {
+		for version, labels := range map[string]map[string]string{"": page.Legacy, onboarding.TeamAnswerVersion: page.Current} {
+			if len(labels) != len(LaunchAnswers(version)) {
+				t.Errorf("unexpected choices for %s %s", locale, version)
+			}
+			for _, answer := range LaunchAnswers(version) {
+				if labels[answer] == "" || (locale == "en" && labels[answer] != OutboundAnswerWords(version, answer)) {
+					t.Errorf("incorrect label %s %s %s", locale, version, answer)
+				}
+			}
+		}
+	}
 	for _, template := range []string{TemplateTeamLaunch, TemplateTeamFollow, TemplateTeamReply, TemplateRelaunchBurner, TemplateRelaunchBot} {
 		for _, variant := range OutboundTemplateVariants(template) {
 			data, err := os.ReadFile(filepath.Join(root, template, variant, "manifest.json"))
