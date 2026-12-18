@@ -229,3 +229,25 @@ func TestEarlyAccessAdmissionRollback(t *testing.T) {
 		}
 	})
 }
+
+// An operator's pause commits before the waiting worker acquires the
+// program lock. Its scheduled draw must see that pause on the first try.
+func TestEarlyAccessDrawReadsCommittedPause(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		program, now, ids := earlyAccessDrawFixture(t, EarlyAccessModeOn, 1, 0, 2, 1)
+		reason := EarlyAccessPauseReasonReview
+		var run *EarlyAccessRun
+		var err error
+		earlyAccessAfterProgramCommit(t, program, func(tx server.PgTx) {
+			setEarlyAccessPauseInTx(ctx, tx, program, &reason, now)
+		}, func() {
+			run, err = AdmitEarlyAccessDay(ctx, program, now)
+		})
+		if err != nil || run == nil || !run.Paused || run.Fifo != 0 || run.Random != 0 || GetNetworkEarlyAccess(ctx, ids[0], program).Admitted() {
+			t.Fatalf("waiting draw missed the committed pause: %+v %v", run, err)
+		}
+	})
+}
