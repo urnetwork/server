@@ -269,10 +269,15 @@ func (self *mailDnsCheck) applyGroup() string {
 	return "delegate"
 }
 
+// The complete set understood by the synchronous template.
+func mailDnsConnectGroups() []string {
+	return []string{"delegate", "mx", "dmarc", "managed"}
+}
+
 // A domain and a closed set of groups are the entire caller input. A URL
 // opens consent. Only an authoritative observation can complete the change.
 func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession *session.ClientSession, root string) (*MailDnsChange, error) {
-	if args == nil || len(args.Groups) == 0 || len(args.Groups) > 4 || !server.SidecarMailDnsLinked() {
+	if args == nil || len(args.Groups) == 0 || len(args.Groups) > len(mailDnsConnectGroups()) || !server.SidecarMailDnsLinked() {
 		return nil, ErrMailDnsRefused
 	}
 	domain, err := NormalizeNetworkDomain(args.Domain)
@@ -285,7 +290,7 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 		return nil, ErrMailDnsRefused
 	}
 	for _, group := range groups {
-		if !slices.Contains([]string{"delegate", "mx", "dmarc", "managed"}, group) {
+		if !slices.Contains(mailDnsConnectGroups(), group) {
 			return nil, ErrMailDnsRefused
 		}
 	}

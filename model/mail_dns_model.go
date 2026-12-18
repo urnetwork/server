@@ -52,6 +52,8 @@ type MailDnsSettings struct {
 	SecondRetry   time.Duration
 	Daily         time.Duration
 	RepairMinimum int
+	HistoryDays   int
+	DepartureDays int
 }
 
 func DefaultMailDnsSettings() *MailDnsSettings {
@@ -60,6 +62,7 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		NowInterval: time.Minute, PollInterval: 30 * time.Second, PollDuration: 10 * time.Minute,
 		GraceLimit: 24 * time.Hour, FirstRetry: time.Hour, SecondRetry: 6 * time.Hour,
 		Daily: 24 * time.Hour, RepairMinimum: 50,
+		HistoryDays: 30, DepartureDays: 90,
 	}
 }
 

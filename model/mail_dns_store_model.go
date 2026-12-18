@@ -146,7 +146,7 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 		}
 		rows := mailDnsRows(ctx, tx, networkId)
 		rows = slices.DeleteFunc(rows, func(row *mailDnsCheck) bool {
-			return row.departTime != nil && !row.departTime.After(now.AddDate(0, 0, -90))
+			return row.departTime != nil && !row.departTime.After(now.AddDate(0, 0, -settings.DepartureDays))
 		})
 		answer = mailDnsDisplay(rows, admin, settings)
 		if admin {

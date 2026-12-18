@@ -100,6 +100,11 @@ hosts:
 		}
 		return host, provider
 	}
+	limits := defaultMailDnsProviderSettings()
+	limits.limits.nameMaxBytes = len("Example DNS") - 1
+	if reader.loadConnectHost(limits, []byte(config), read) != nil || loads != 0 {
+		t.Fatal("provider display name bypassed the configured bound")
+	}
 	host, provider := discover(config)
 	if host.SigningKey == nil || loads != 1 || provider == nil || provider.Name != "Example DNS" ||
 		provider.Id != txt || !provider.SupportsNs || provider.ApplyBase != "https://consent.example" ||
