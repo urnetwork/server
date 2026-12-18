@@ -518,48 +518,6 @@ func net6DisclosureOn(t testing.TB, peer *itBridgeDevice, registry *sidecar.Comp
 	return acks, check
 }
 
-func net6SdkApp(t testing.TB, ctx context.Context, running *sidecar.Sidecar, methods []*sidecar.DaemonMethod) *sdk.Sidecar {
-	t.Helper()
-	directory, err := os.MkdirTemp("", "net6-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "dev-listeners"
-	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
-		Instance: instance, StateDirectory: directory, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance)),
-		Local:      sidecar.DefaultSidecarSettings().LocalSettings,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- daemon.Run() }()
-	t.Cleanup(func() {
-		daemon.Close()
-		if err := <-done; err != nil {
-			t.Errorf("close %s daemon: %v", instance, err)
-		}
-	})
-	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
-		t.Fatal(err)
-	}
-	for _, method := range methods {
-		if err := daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
-	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = instance, directory
-	app, err := sdk.NewSidecarRemote(nil, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
-	return app
-}
-
 func net6DisclosureView(t testing.TB, app *sdk.Sidecar) *sidecar.ComputeDisclosureView {
 	t.Helper()
 	raw, err := app.Disclosures()
