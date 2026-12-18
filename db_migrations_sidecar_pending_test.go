@@ -73,7 +73,11 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 			t.Fatalf("%s's marker is at version %d, not %d", group.name, got, head+offset)
 		}
 	}
-	for _, migration := range slices.Concat(sidecarComputeProjectionRecoveryMigrations(), sidecarAbuseFlaggerAttributionMigrations()) {
+	for _, migration := range slices.Concat(
+		sidecarComputeProjectionRecoveryMigrations(),
+		sidecarAbuseFlaggerAttributionMigrations(),
+		sidecarComputeRollupMigrations(),
+	) {
 		identity, err := migrationIdentity(migration)
 		if err != nil {
 			t.Fatal(err)
@@ -116,6 +120,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("abuse flagger attribution", sidecarAbuseFlaggerAttributionMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("compute rollup", sidecarComputeRollupMigrations()) {
 		t.Error(finding)
 	}
 }
@@ -184,6 +191,19 @@ func TestComputeProjectionRecoveryMigrationPreservesLegacyOperations(t *testing.
 		}
 		legacyAfter := insertLegacy(4)
 		MaintenanceDb(ctx, func(conn PgConn) {
+			var indexed bool
+			Raise(conn.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM pg_index
+					WHERE indrelid = 'compute_op'::regclass AND indexrelid = to_regclass('compute_op_network_state')
+						AND indisvalid AND indisready
+						AND pg_get_indexdef(indexrelid, 1, true) = 'network_id'
+						AND pg_get_indexdef(indexrelid, 2, true) = 'state'
+				)
+			`).Scan(&indexed))
+			if !indexed {
+				t.Error("the rollup cannot look up an account's open and settled operations by network and state")
+			}
 			for _, opKey := range []Id{applied, voided, legacyAfter} {
 				var pending bool
 				Raise(conn.QueryRow(ctx, `SELECT projection_dropped IS NULL FROM compute_op WHERE op_key = $1`, opKey).Scan(&pending))
