@@ -50,6 +50,12 @@ added. Local inference keeps working.
 {{.Network}} was deleted, so its compute balance is closed.
 {{.RefundedText}} of unspent purchased credit goes back to the card it was
 bought with; {{.ForfeitedText}} that could not be refunded is forfeited.
+{{- else if .IsMonthReserveDue}}
+An enclave on {{.Network}} needs {{.AmountText}} to reserve its next month
+at {{.RetryText}}. You have {{.BalanceText}} available.
+
+Add compute credit before then to keep the month reserved. Without a
+reserve, the enclave draws from your available balance.
 {{- else if .IsCreditExpiring}}
 {{.BalanceText}} of compute credit on {{.Network}} expires on {{.ExpireText}},
 a year after credit was last added to it.
