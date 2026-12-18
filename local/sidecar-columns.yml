@@ -904,7 +904,7 @@ tables:
       record_time: compute-7
       recorded_by: compute-7
       reference: compute-7
-  # the prepaid USDC account's newest balance and exposure under compute-7, and each call's reservation against it
+  # the prepaid USDC or Chutes gamma account's newest balance and exposure under compute-7, and each call's reservation against it
   # under compute-1, as the owner's answer QD-1793 (teep-m12b-chutes-usdc-durable-store) widens those rows
   compute_usdc_account:
     group: MG-C2
