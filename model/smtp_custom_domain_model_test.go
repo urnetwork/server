@@ -2,8 +2,8 @@
 
 package model
 
-// §14.6's Team custom domains, their model half, on a private database (SMTP-M9-34; D-SMTP-15, D-SMTP-5, §20.7,
-// QD-1080, QD-1129): the gate's facts carry a network's verified domains, their withhold time and, while strict mode's
+// §14.6's custom domains, their model half, on a private database (SMTP-M9-34; D-SMTP-15, D-SMTP-5, §20.7,
+// QD-1080, QD-1129): the gate's facts carry a network's verified domains, and, while strict mode's
 // envelope is on, as it is by default, the strict ones, which GET /mail/status names alike; POST /smtp/dkim-keys takes
 // a selector under a verified domain only while
 // the network may send From it, and writes the network's delegated _domainkey row with it; the delegated zone answers
@@ -46,36 +46,21 @@ const (
 // When the fixture's signatures are made: mox, whose verifier the checker links, reads x= against the wall clock.
 var testSmtpCustomDomainSignTime = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// Puts the custom-domain rows' tier and downgrade clock for the test: tier for every network, and the downgrade time
-// downgradeTime when left.
-func testSmtpCustomDomainClock(t testing.TB, tier NetworkTier, downgradeTime time.Time, left bool) {
+// Loads the plan the device and selector publisher see.
+func testSmtpCustomDomainTier(t testing.TB, tier NetworkTier) {
 	t.Helper()
-	previousTier, previousDowngrade := smtpCustomDomainTierOf, smtpCustomDomainDowngradeTimeOf
-	smtpCustomDomainTierOf = func(ctx context.Context, networkId server.Id) NetworkTier {
-		return tier
-	}
-	smtpCustomDomainDowngradeTimeOf = func(ctx context.Context, networkId server.Id) (time.Time, NetworkTier, bool) {
-		return downgradeTime, NetworkTierTeam, left
-	}
-	t.Cleanup(func() {
-		smtpCustomDomainTierOf, smtpCustomDomainDowngradeTimeOf = previousTier, previousDowngrade
-	})
+	previous := smtpCustomDomainTierOf
+	smtpCustomDomainTierOf = func(context.Context, server.Id) NetworkTier { return tier }
+	t.Cleanup(func() { smtpCustomDomainTierOf = previous })
 }
 
-// The status and selector publisher use the edge's same time boundary for a Team downgrade.
-func TestSmtpDeviceCustomFromUsesTheEdgeEntitlementClock(t *testing.T) {
-	settings := DefaultSmtpCustomDomainSettings()
-	network := server.NewId()
-	downgrade := time.Unix(1700000000, 0).UTC()
-	testSmtpCustomDomainClock(t, NetworkTierPro, downgrade, true)
-	cut := downgrade.Add(settings.DowngradeGrace)
-	if !smtpMaySendFromCustomDomains(t.Context(), network, cut.Add(-time.Nanosecond), settings) ||
-		smtpMaySendFromCustomDomains(t.Context(), network, cut, settings) {
-		t.Fatal("the sender did not stop at the edge's downgrade deadline")
-	}
-	testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
-	if !smtpMaySendFromCustomDomains(t.Context(), network, cut, settings) {
-		t.Fatal("a Team could not use its verified sending domain")
+// The device permits verified custom domains on all plans, and refuses unknown tiers.
+func TestSmtpDeviceCustomFromUsesTheEdgeEntitlement(t *testing.T) {
+	for _, tier := range []NetworkTier{NetworkTierFree, NetworkTierPro, NetworkTierTeam, ""} {
+		testSmtpCustomDomainTier(t, tier)
+		if smtpMaySendFromCustomDomains(t.Context(), server.NewId(), time.Time{}, DefaultSmtpCustomDomainSettings()) != (tier != "") {
+			t.Errorf("unexpected custom domain entitlement for %q", tier)
+		}
 	}
 }
 
@@ -191,8 +176,7 @@ func TestSmtpGateFactsCarryTheCustomDomains(t *testing.T) {
 				"mx1."+testSmtpCustomDomain, world.root, world.networkId, "mx."+world.apex, sidecar.DnsCustomHostStateActive, sidecar.DnsCustomHostModeStrong, server.NowUtc(),
 			))
 		})
-		downgradeTime := server.NowUtc().Add(-13 * 24 * time.Hour).Truncate(time.Millisecond)
-		testSmtpCustomDomainClock(t, NetworkTierPro, downgradeTime, true)
+		testSmtpCustomDomainTier(t, NetworkTierPro)
 
 		facts, err := GetSmtpGateFacts(ctx, world.networkId, world.root)
 		if err != nil {
@@ -204,8 +188,8 @@ func TestSmtpGateFactsCarryTheCustomDomains(t *testing.T) {
 		if !DefaultSmtpCustomDomainSettings().StrictEnvelope || !slices.Equal(facts.StrictDomains, []string{testSmtpCustomDomain}) {
 			t.Fatalf("strict %v", facts.StrictDomains)
 		}
-		if want := downgradeTime.Add(DefaultSmtpCustomDomainSettings().DowngradeGrace); !facts.CustomDomainWithholdTime.Equal(want) {
-			t.Fatalf("withhold at %v, want %v", facts.CustomDomainWithholdTime, want)
+		if !facts.CustomDomainWithholdTime.IsZero() {
+			t.Fatalf("unexpected withholding time %v", facts.CustomDomainWithholdTime)
 		}
 		status, err := GetMailStatus(ctx, world.networkId)
 		if err != nil {
@@ -233,8 +217,8 @@ func TestSmtpGateFactsCarryTheCustomDomains(t *testing.T) {
 			t.Fatalf("strict mode's envelope is off, yet GET /mail/status names %+v, %v", status, err)
 		}
 
-		// a network that left no tier carries no withhold time
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		// Team also has no withholding deadline.
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		facts, err = GetSmtpGateFacts(ctx, world.networkId, world.root)
 		if err != nil || !facts.CustomDomainWithholdTime.IsZero() {
 			t.Fatalf("facts %+v, %v", facts, err)
@@ -270,7 +254,7 @@ func TestSmtpDkimKeysPublishUnderATeamCustomDomain(t *testing.T) {
 		ctx := context.Background()
 		world := newSmtpApiWorld(t, ctx)
 		testSmtpVerifyDomain(ctx, world.networkId, testSmtpCustomDomain)
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		signer := newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)
 		result, err := testSmtpPublishSigner(t, ctx, world.caller, signer)
 		if err != nil || !slices.Equal(result.Published, []string{signer.selector}) {
@@ -299,8 +283,8 @@ func TestSmtpDkimKeysPublishUnderATeamCustomDomain(t *testing.T) {
 }
 
 // A selector under a custom domain is refused whole, writing nothing, for a domain the network has not verified, for
-// a verified name under the root, and past §20.7's 14 days off the team tier; inside them it is taken.
-func TestSmtpDkimKeysCustomDomainRefusedUnverifiedOrWithheld(t *testing.T) {
+// a verified name under the root, and accepted on both personal plans once verified.
+func TestSmtpDkimKeysCustomDomainVerificationOnPersonalPlans(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		world := newSmtpApiWorld(t, ctx)
@@ -321,20 +305,15 @@ func TestSmtpDkimKeysCustomDomainRefusedUnverifiedOrWithheld(t *testing.T) {
 			}
 		}
 
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		refused("pending.example")
 		refused(underRoot)
 
-		// left team 15 days ago
-		testSmtpCustomDomainClock(t, NetworkTierPro, server.NowUtc().Add(-15*24*time.Hour), true)
-		refused(testSmtpCustomDomain)
-		// a Pro network that never left a tier
-		testSmtpCustomDomainClock(t, NetworkTierPro, time.Time{}, false)
-		refused(testSmtpCustomDomain)
-		// left team 13 days ago: still sending
-		testSmtpCustomDomainClock(t, NetworkTierPro, server.NowUtc().Add(-13*24*time.Hour), true)
-		if _, err := testSmtpPublishSigner(t, ctx, world.caller, newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)); err != nil {
-			t.Fatalf("inside the 14 days: %v", err)
+		for _, tier := range []NetworkTier{NetworkTierPro, NetworkTierFree} {
+			testSmtpCustomDomainTier(t, tier)
+			if _, err := testSmtpPublishSigner(t, ctx, world.caller, newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)); err != nil {
+				t.Fatalf("custom selector on %s: %v", tier, err)
+			}
 		}
 		// the verified name under the root is in no delegated row: a root is never delegated out of itself
 		if apexes := testSmtpCustomDomainView(t, ctx, world.root).Delegated().Apexes(); !slices.Equal(apexes, []string{"_domainkey." + testSmtpCustomDomain + "."}) {
@@ -352,7 +331,7 @@ func TestSmtpCustomDomainDelegationAlignsOnlyTheNetworksSelectors(t *testing.T) 
 		ctx := context.Background()
 		world := newSmtpApiWorld(t, ctx)
 		testSmtpVerifyDomain(ctx, world.networkId, testSmtpCustomDomain)
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		owner := newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)
 		if _, err := testSmtpPublishSigner(t, ctx, world.caller, owner); err != nil {
 			t.Fatal(err)
@@ -457,7 +436,7 @@ func TestSmtpCustomDomainRemovalWithdrawsTheDelegation(t *testing.T) {
 		world := newSmtpApiWorld(t, ctx)
 		testSmtpVerifyDomain(ctx, world.networkId, testSmtpCustomDomain)
 		testSmtpVerifyDomain(ctx, world.networkId, "plain.example")
-		testSmtpCustomDomainClock(t, NetworkTierTeam, time.Time{}, false)
+		testSmtpCustomDomainTier(t, NetworkTierTeam)
 		if _, err := testSmtpPublishSigner(t, ctx, world.caller, newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)); err != nil {
 			t.Fatal(err)
 		}
