@@ -131,7 +131,9 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 		if err != nil {
 			return nil, fmt.Errorf("the network's standing: %w", err)
 		}
-		facts.TlsEndpoints = limit
+		if limit >= 0 {
+			facts.TlsEndpoints = max(0, limit-dnsCustomHostCount(ctx, networkId))
+		}
 	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {
 		if endTime := downgradeTime.Add(settings.DowngradeGrace); now.Before(endTime) {
