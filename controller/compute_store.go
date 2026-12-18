@@ -1,11 +1,12 @@
 package controller
 
-// The stores' compute purchases (DESIGN-COMPUTE §9.5, §9.11, §9.12, D-BAL-8; BAL-M12-09, BAL-M12-10): what the App
-// Store's and Google Play's compute paths share (compute_store_apple.go, compute_store_play.go).
+// The stores' compute purchases (DESIGN-COMPUTE §9.5, §9.11, §9.12, §48.5, §48.6, D-BAL-8, D-TIER-12, D-TIER-18;
+// BAL-M12-09, BAL-M12-10): what the App Store's and Google Play's compute paths share (compute_store_apple.go,
+// compute_store_play.go). Every compute product is a compute tier, a monthly subscription in Pro's group.
 //
 //	ComputeStoreCredit       the one place a store's compute purchase becomes a lot: the network checked to exist
 //	                         under the payment network lock's read, then sidecar/controller's ComputeCreditLot as a
-//	                         store purchase (kind purchase for a consumable, subscription for a month's grant; market
+//	                         store purchase (kind subscription, a tier's month's grant; market
 //	                         app_store or google_play; market_ref the App Store's transaction id or Play's order id,
 //	                         never the original transaction id or the purchase token, which renewals share), so a
 //	                         report and a notification of one purchase credit it once, whichever comes first. The
@@ -15,18 +16,22 @@ package controller
 //	                         App Store, where only Apple refunds, support answers it from the recorded event.
 //	ComputeStoreReverse      a store's refund, revocation or voided purchase reverses its lot (ComputeReverseLot), what
 //	                         it paid for staying charged, so the account may go negative (§9.12).
-//	computeStorePlanChange   §9.5's plan change taking effect at once: the new plan's credits less the old plan's for
-//	                         the part of its period the store gives back, so stepping through the plans in one sitting
-//	                         grants about the largest plan's credits, not their sum.
+//	computeStoreTierGrant    a tier's month's grant at this renewal (sidecar/controller's ComputeTierGrant): the mail
+//	                         enclave's month on the cheapest verified cpu-1 plus the tier's compute credits, the
+//	                         enclave's part failing closed to none until the catalog prices cpu-1
+//	computeStorePlanChange   §9.5's plan change taking effect at once (TIER-2): the new tier's grant less the old
+//	                         tier's for the part of its period the store gives back, so stepping through the tiers in
+//	                         one sitting grants about the largest tier's grant, not their sum.
+//	computeStoreGrantPro     each period of a tier grants Pro through Pro's cycle chain (ComputeTierGrantPro), so a
+//	                         tier includes Pro as D-TIER-2 has it; computeStoreEndPro ends it with the period's lot.
 //
-// A store's products are sidecar's ComputeStoreProducts, the compute.* family, which neither store path grants Pro
-// for, as Pro's products credit no compute.
+// A store's products are sidecar's ComputeStoreProducts, the compute.* family of the three tiers, each of which grants
+// Pro beside its month's grant; Pro's own products credit no compute.
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"math/big"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -42,15 +47,25 @@ import (
 // What one store path reads the ledger and the network from. A field left nil takes the process's own: operator's
 // global Env, the vault's ledger keys, the default settings, MG-C1 linked, and server's network table.
 type ComputeStoreDeps struct {
-	Env      func() operator.Env
-	Secrets  func() sidecarcontroller.ComputeLedgerSecrets
-	Ledger   *sidecarmodel.ComputeLedgerSettings
-	Products *sidecar.ComputeStoreProductSettings
+	Env     func() operator.Env
+	Secrets func() sidecarcontroller.ComputeLedgerSecrets
+	// The ledger's settings, whose TierPlans are the tiers the stores sell (QD-702).
+	Ledger *sidecarmodel.ComputeLedgerSettings
+	// A tier's grant, and the catalog's price of the enclave in it: nil takes the defaults and the registered price,
+	// which fails closed to the compute credits alone where none is registered.
+	TierGrant        *sidecarcontroller.ComputeTierGrantSettings
+	TierEnclavePrice sidecarcontroller.ComputeTierEnclavePrice
+	// What a tier's Pro records: nil takes the defaults.
+	TierPro *ComputeTierProSettings
 	// Whether this binary links MG-C1, the ledger's tables: false credits and reverses nothing, answering an error so
 	// the store or the app asks again.
 	Active func() bool
 	// Whether a network still exists, read under the payment network lock as Pro's credits read it.
 	NetworkExists func(ctx context.Context, networkId server.Id) (bool, error)
+
+	// The store products Ledger's TierPlans sell (sidecar/controller's ComputeTierProductSettings), made once with the
+	// deps.
+	products *sidecar.ComputeStoreProductSettings
 }
 
 // The deps with the process's own in every field left nil.
@@ -69,8 +84,12 @@ func computeStoreDepsOf(deps *ComputeStoreDeps) ComputeStoreDeps {
 	if filled.Ledger == nil {
 		filled.Ledger = sidecarmodel.DefaultComputeLedgerSettings()
 	}
-	if filled.Products == nil {
-		filled.Products = sidecar.DefaultComputeStoreProductSettings()
+	filled.products = sidecarcontroller.ComputeTierProductSettings(filled.Ledger)
+	if filled.TierGrant == nil {
+		filled.TierGrant = sidecarcontroller.DefaultComputeTierGrantSettings()
+	}
+	if filled.TierPro == nil {
+		filled.TierPro = DefaultComputeTierProSettings()
 	}
 	if filled.Active == nil {
 		filled.Active = server.SidecarMgC1Linked
@@ -110,7 +129,7 @@ type ComputeStorePurchase struct {
 	// The App Store's transaction id or Play's order id: new at every purchase and renewal.
 	MarketRef string
 	Product   *sidecar.ComputeStoreProduct
-	// What it credits: the product's credits, less an immediate plan change's give-back (computeStorePlanChange).
+	// What it credits: the tier's month's grant, less an immediate plan change's give-back (computeStorePlanChange).
 	AmountNanoUsd int64
 	// The App Store account's keyed hash (appTransactionId); nil for a Play purchase, which counts to its network alone.
 	PayerHash []byte
@@ -152,13 +171,12 @@ func ComputeStoreCredit(env operator.Env, ctx context.Context, deps *ComputeStor
 	if purchase.AmountNanoUsd <= 0 {
 		return &ComputeStoreCreditAnswer{Nothing: true}, nil
 	}
-	kind := sidecarmodel.ComputeLotKindPurchase
-	if purchase.Product.Monthly {
-		kind = sidecarmodel.ComputeLotKindSubscription
+	if !purchase.Product.Monthly {
+		return nil, fmt.Errorf("%w: every compute product is a tier, a monthly subscription", sidecarcontroller.ErrComputeLedgerArgs)
 	}
 	answer, err := sidecarcontroller.ComputeCreditLot(env, ctx, filled.Ledger, &sidecarcontroller.ComputeCreditRequest{
 		NetworkId:     purchase.NetworkId,
-		Kind:          kind,
+		Kind:          sidecarmodel.ComputeLotKindSubscription,
 		Market:        purchase.Market,
 		MarketRef:     purchase.MarketRef,
 		AmountNanoUsd: purchase.AmountNanoUsd,
@@ -183,21 +201,36 @@ func ComputeStoreReverse(env operator.Env, ctx context.Context, deps *ComputeSto
 	return sidecarcontroller.ComputeReverseLot(env, ctx, filled.Ledger, &sidecarcontroller.ComputeReverseRequest{Market: market, MarketRef: marketRef})
 }
 
-// What an immediate plan change credits (§9.5): the new plan's credits less the old plan's for the part of its
-// period, oldStart to oldEnd, that the change at changeTime gives back; nothing below zero. A change outside the old
-// period gives nothing back, and the new plan is credited whole.
-func computeStorePlanChange(newCredits int64, oldCredits int64, oldStart time.Time, oldEnd time.Time, changeTime time.Time) int64 {
-	full := newCredits * sidecarmodel.ComputeCreditNanoUsd
-	period := oldEnd.Sub(oldStart)
-	unused := oldEnd.Sub(changeTime)
-	if period <= 0 || unused <= 0 {
-		return full
+// A tier's month's grant at this renewal (see the file header).
+func computeStoreTierGrant(env operator.Env, ctx context.Context, deps *ComputeStoreDeps, product *sidecar.ComputeStoreProduct) (int64, error) {
+	grant, err := sidecarcontroller.ComputeTierGrant(env, ctx, deps.Ledger, deps.TierGrant, deps.TierEnclavePrice, product)
+	if err != nil {
+		return 0, err
 	}
-	unused = min(unused, period)
-	// the old plan's credits times the part given back, exactly: credits in nano-USD times nanoseconds passes int64
-	deduction := new(big.Int).Mul(big.NewInt(oldCredits*sidecarmodel.ComputeCreditNanoUsd), big.NewInt(int64(unused)))
-	deduction.Quo(deduction, big.NewInt(int64(period)))
-	return max(full-deduction.Int64(), 0)
+	if !grant.EnclavePriced {
+		glog.Infof("[compute]%s's grant is its compute credits alone: no verified seller's cpu-1 is in the catalog\n", product.Tier.Name())
+	}
+	return grant.GrantNanoUsd, nil
+}
+
+// What an immediate plan change credits (§9.5, TIER-2): the new tier's grant less the old tier's for the part of its
+// period, oldStart to oldEnd, that the change at changeTime gives back; nothing below zero. A change outside the old
+// period gives nothing back, and the new tier is credited whole.
+func computeStorePlanChange(newGrantNanoUsd int64, oldGrantNanoUsd int64, oldStart time.Time, oldEnd time.Time, changeTime time.Time) int64 {
+	return sidecarcontroller.ComputeTierPlanChange(newGrantNanoUsd, oldGrantNanoUsd, int64(oldEnd.Sub(oldStart)), int64(oldEnd.Sub(changeTime)))
+}
+
+// Grants Pro for a store's tier period (ComputeTierGrantPro), the store's grace past its end.
+func computeStoreGrantPro(ctx context.Context, deps *ComputeStoreDeps, period *ComputeTierProPeriod) error {
+	period.Grace = deps.TierPro.StoreGrace
+	_, err := ComputeTierGrantPro(ctx, deps.TierPro, period)
+	return err
+}
+
+// Ends the Pro of a store's refunded, revoked or voided tier period by its transaction id (ComputeTierEndPro).
+func computeStoreEndPro(ctx context.Context, transactionId string) error {
+	_, err := ComputeTierEndPro(ctx, transactionId)
+	return err
 }
 
 // Records, once per store object, a compute purchase no live network can be credited for, for support: the App

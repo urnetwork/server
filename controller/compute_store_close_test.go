@@ -46,7 +46,7 @@ func computeAppleTestStatuses(lasts ...*appleLastTransaction) *appleSubscription
 // answer with no compute subscription, or one that cannot be read, counts as renewing.
 func TestComputeAppleStatusesRenewingReadsComputeSubscriptionsAlone(t *testing.T) {
 	on, off := 1, 0
-	compute := sidecar.ComputeStoreProductId(true, 25)
+	compute := sidecar.ComputeStoreProductId(sidecar.ComputeTierPro)
 	malformed := computeAppleTestLast(t, 1, compute, &on)
 	malformed.SignedTransactionInfo = "not a jws"
 	for name, c := range map[string]struct {
@@ -81,7 +81,7 @@ func TestComputeAppleStatusesRenewingReadsComputeSubscriptionsAlone(t *testing.T
 // renewing.
 func TestComputeAppleSubscriptionsRenewingFailsClosed(t *testing.T) {
 	on, off := 1, 0
-	compute := sidecar.ComputeStoreProductId(true, 25)
+	compute := sidecar.ComputeStoreProductId(sidecar.ComputeTierPro)
 	asked := []string{}
 	lookup := func(ctx context.Context, transactionId string) (*appleSubscriptionStatusesResponse, error) {
 		asked = append(asked, transactionId)
