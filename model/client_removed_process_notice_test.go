@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -218,6 +219,245 @@ func TestClientRemovedRoutesReachOnlyTheProcessesThatNeedThem(t *testing.T) {
 		}
 		if reports := second.reported(device); len(reports) != 1 {
 			t.Fatalf("another connect process heard of an api removal %d times on the bucket channel, want once", len(reports))
+		}
+	})
+}
+
+// A synthetic fleet: connect processes that read their own channel and, in
+// this build, the bucket channels; proxies that read the bucket channels.
+type clientRemovedTestFleet struct {
+	broker         *redisshardtest.Broker
+	flags          *clientRemovedTestFlags
+	connects       []*clientRemovedTestListener
+	connectChannel []string
+	proxies        []*clientRemovedTestListener
+}
+
+func newClientRemovedTestFleet(ctx context.Context, connectHeld [][]server.Id, proxyHeld [][]server.Id) *clientRemovedTestFleet {
+	fleet := &clientRemovedTestFleet{
+		broker: redisshardtest.NewBroker(),
+		flags:  newClientRemovedTestFlags(),
+	}
+	for i, held := range connectHeld {
+		channel := ClientRemovedProcessChannel(fmt.Sprintf("synthetic-host-%d", i+1), "connect", "g1")
+		listener := newClientRemovedTestListener(held...)
+		listener.startProcess(ctx, fleet.broker, fleet.flags, channel, true)
+		fleet.connects = append(fleet.connects, listener)
+		fleet.connectChannel = append(fleet.connectChannel, channel)
+	}
+	for _, held := range proxyHeld {
+		listener := newClientRemovedTestListener(held...)
+		listener.start(ctx, fleet.broker, fleet.flags)
+		fleet.proxies = append(fleet.proxies, listener)
+	}
+	synctest.Wait()
+	return fleet
+}
+
+// Sends the notices as the sender's pipeline does, and returns the sockets
+// they reached: the receipts every process reads.
+func (self *clientRemovedTestFleet) send(ctx context.Context, notices []clientRemovedNotice) (receipts int) {
+	publish := clientRemovedTestBrokerPublish(self.broker)
+	publishClientRemovedNotices(ctx, notices, DefaultClientRemovedSendSettings(), func(ctx context.Context, notices []clientRemovedNotice) []clientRemovedPublication {
+		publications := publish(ctx, notices)
+		for _, publication := range publications {
+			receipts += int(publication.receiverCount)
+		}
+		return publications
+	})
+	synctest.Wait()
+	return
+}
+
+// What each process read and closed.
+type clientRemovedTestFleetCount struct {
+	receipts      int
+	connectReads  []int
+	proxyReads    []int
+	connectCloses int
+	proxyCloses   int
+}
+
+func (self *clientRemovedTestFleet) count(receipts int, clientIds []server.Id) *clientRemovedTestFleetCount {
+	count := &clientRemovedTestFleetCount{receipts: receipts}
+	for _, listener := range self.connects {
+		count.connectReads = append(count.connectReads, listener.reportCount())
+		for _, clientId := range clientIds {
+			count.connectCloses += listener.closeCount(clientId)
+		}
+	}
+	for _, listener := range self.proxies {
+		count.proxyReads = append(count.proxyReads, listener.reportCount())
+		for _, clientId := range clientIds {
+			count.proxyCloses += listener.closeCount(clientId)
+		}
+	}
+	return count
+}
+
+// Main 12-17 (CPUOPT20 item 5, n2): every removal went on the bucket channels,
+// which every proxy and every connect process reads, though only the processes
+// that hold the client act on it: the 70 proxies read 27.5k notices a second
+// and used 15. About half of all removals are a hosted proxy's retirements of
+// its own window clients, which no proxy holds. Over one synthetic fleet (3
+// connect processes, 4 proxies) and one mix of removals (8 window-client
+// retirements, 4 api removals of devices, 2 api removals of clients with no
+// connection), this counts what each process reads with the bucket notices the
+// senders sent before this build (clientRemovedBucketNotices, what
+// SetClientsRemoved sends) and with this build's routes: each proxy reads 6
+// notices instead of 14, and every client is closed where it is held, once,
+// as before. The connect processes read their clients' notices twice until
+// build C stops them reading the bucket channels.
+func TestClientRemovedRoutesCountWhatEachProcessReads(t *testing.T) {
+	clientIds := clientRemovedTestIds(23, 14)
+	windows, devices, unconnected := clientIds[:8], clientIds[8:12], clientIds[12:]
+	connectHeld := make([][]server.Id, 3)
+	proxyHeld := make([][]server.Id, 4)
+	processOf := map[server.Id]int{}
+	for i, clientId := range windows {
+		connectHeld[i%3] = append(connectHeld[i%3], clientId)
+		processOf[clientId] = i % 3
+	}
+	for i, clientId := range devices {
+		connectHeld[i%3] = append(connectHeld[i%3], clientId)
+		processOf[clientId] = i % 3
+		// a hosted device's client, held by a proxy
+		proxyHeld[i%4] = append(proxyHeld[i%4], clientId)
+	}
+	apiRemoved := append(slices.Clone(devices), unconnected...)
+
+	run := func(notices func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice) (count *clientRemovedTestFleetCount) {
+		clientRemovedTestBubble(t, func(t *testing.T, ctx context.Context) {
+			fleet := newClientRemovedTestFleet(ctx, connectHeld, proxyHeld)
+			count = fleet.count(fleet.send(ctx, notices(fleet, ctx)), clientIds)
+		})
+		return
+	}
+	before := run(func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
+		return clientRemovedBucketNotices(clientIds)
+	})
+	after := run(func(fleet *clientRemovedTestFleet, ctx context.Context) []clientRemovedNotice {
+		// what the removals' transactions read: each connected client's process
+		processChannels := map[server.Id][]string{}
+		for clientId, process := range processOf {
+			processChannels[clientId] = []string{fleet.connectChannel[process]}
+		}
+		return append(
+			clientRemovedRoutesOf(WithClientRemovedOwnRetirement(ctx), processChannels).notices(windows),
+			clientRemovedRoutesOf(ctx, processChannels).notices(apiRemoved)...,
+		)
+	})
+	t.Logf("receipts before %d after %d; a proxy reads %v -> %v, a connect process %v -> %v", before.receipts, after.receipts, before.proxyReads, after.proxyReads, before.connectReads, after.connectReads)
+
+	if !slices.Equal(before.proxyReads, []int{14, 14, 14, 14}) || !slices.Equal(before.connectReads, []int{14, 14, 14}) || before.receipts != 7*14 {
+		t.Fatalf("before: every process reads every removal: proxies %v, connect %v, %d receipts", before.proxyReads, before.connectReads, before.receipts)
+	}
+	// the proxies read the api removals alone
+	if !slices.Equal(after.proxyReads, []int{6, 6, 6, 6}) {
+		t.Fatalf("after: the proxies read %v notices, want the 6 api removals each", after.proxyReads)
+	}
+	// connect: the 6 api removals on the buckets, and on its own channel its
+	// windows' retirements and its devices' removals
+	if !slices.Equal(after.connectReads, []int{6 + 3 + 2, 6 + 3 + 1, 6 + 2 + 1}) {
+		t.Fatalf("after: the connect processes read %v notices, want [11 10 9]", after.connectReads)
+	}
+	if after.receipts != 4*6+11+10+9 {
+		t.Fatalf("after: %d receipts, want %d", after.receipts, 4*6+11+10+9)
+	}
+	// what is held of each client closes once, where it is held, either way
+	for _, count := range []*clientRemovedTestFleetCount{before, after} {
+		if count.connectCloses != len(windows)+len(devices) || count.proxyCloses != len(devices) {
+			t.Fatalf("closed %d at connect and %d at the proxies, want %d and %d", count.connectCloses, count.proxyCloses, len(windows)+len(devices), len(devices))
+		}
+	}
+}
+
+// A removal's routes are the connect processes its client is connected to as
+// the removal's transaction reads them, so they follow the client through the
+// churn of processes. With the routes alone (a window-client retirement, which
+// has no bucket notice): a client that moved is closed by the process it moved
+// to and not heard of by the one it left; a client connected to two processes
+// during a reconnect is closed by both; a process that restarted under the same
+// host, service and block reads its predecessor's channel; a removal sent while
+// no process read the channel is found by the next process's first check; and
+// a route to a process that is gone reaches no one, fails nothing, and does not
+// hold back the other routes.
+func TestClientRemovedRoutesFollowTheClientAcrossConnectProcesses(t *testing.T) {
+	clientRemovedTestBubble(t, func(t *testing.T, ctx context.Context) {
+		broker := redisshardtest.NewBroker()
+		flags := newClientRemovedTestFlags()
+		clientIds := clientRemovedTestIds(24, 5)
+		moved, reconnecting, restarted, missed, stale := clientIds[0], clientIds[1], clientIds[2], clientIds[3], clientIds[4]
+		channels := []string{
+			ClientRemovedProcessChannel("synthetic-host-1", "connect", "g1"),
+			ClientRemovedProcessChannel("synthetic-host-2", "connect", "g1"),
+			ClientRemovedProcessChannel("synthetic-host-3", "connect", "g1"),
+		}
+		type process struct {
+			listener *clientRemovedTestListener
+			stop     context.CancelFunc
+		}
+		start := func(channel string, held ...server.Id) *process {
+			processCtx, stop := context.WithCancel(ctx)
+			listener := newClientRemovedTestListener(held...)
+			listener.startProcess(processCtx, broker, flags, channel, false)
+			synctest.Wait()
+			return &process{listener: listener, stop: stop}
+		}
+		exit := func(p *process) {
+			p.stop()
+			<-p.listener.notices.Done()
+			synctest.Wait()
+		}
+		send := func(processChannels map[server.Id][]string, clientIds ...server.Id) {
+			flags.set(clientIds...)
+			publishClientRemovedNotices(ctx, clientRemovedRoutesOf(WithClientRemovedOwnRetirement(ctx), processChannels).notices(clientIds), DefaultClientRemovedSendSettings(), clientRemovedTestBrokerPublish(broker))
+			synctest.Wait()
+		}
+		closedByNotice := func(p *process, clientId server.Id) bool {
+			return slices.Equal(p.listener.reported(clientId), []ClientRemovedTrigger{ClientRemovedTriggerNotice}) && p.listener.closeCount(clientId) == 1
+		}
+
+		// moved from the first process to the second
+		first, second := start(channels[0], reconnecting), start(channels[1], moved, reconnecting)
+		send(map[server.Id][]string{moved: {channels[1]}}, moved)
+		if !closedByNotice(second, moved) || first.listener.reportCount() != 0 {
+			t.Fatalf("a moved client: its process heard %v, the process it left %d reports", second.listener.reported(moved), first.listener.reportCount())
+		}
+
+		// connected to two processes during a reconnect
+		send(map[server.Id][]string{reconnecting: {channels[0], channels[1]}}, reconnecting)
+		if !closedByNotice(first, reconnecting) || !closedByNotice(second, reconnecting) {
+			t.Fatalf("a reconnecting client: closed %d and %d times", first.listener.closeCount(reconnecting), second.listener.closeCount(reconnecting))
+		}
+
+		// the second process restarts under its host, service and block
+		exit(second)
+		secondAgain := start(channels[1], restarted, stale)
+		send(map[server.Id][]string{restarted: {channels[1]}}, restarted)
+		if !closedByNotice(secondAgain, restarted) || len(second.listener.reported(restarted)) != 0 {
+			t.Fatalf("after a restart: the new process heard %v, the old one %v", secondAgain.listener.reported(restarted), second.listener.reported(restarted))
+		}
+
+		// the first process exits; a removal is sent before its successor reads
+		exit(first)
+		send(map[server.Id][]string{missed: {channels[0]}}, missed)
+		firstAgain := start(channels[0], missed)
+		if reports := firstAgain.listener.reported(missed); !slices.Equal(reports, []ClientRemovedTrigger{ClientRemovedTriggerCheck}) || firstAgain.listener.closeCount(missed) != 1 {
+			t.Fatalf("a removal sent while no process read the channel was heard of by %v, want the first check", reports)
+		}
+
+		// a route to a process that is gone (the third), beside a live one
+		failedBefore := clientRemovedTestCount(clientRemovedSendFailedCounter)
+		send(map[server.Id][]string{stale: {channels[2], channels[1]}}, stale)
+		if !closedByNotice(secondAgain, stale) {
+			t.Fatalf("a route beside a gone process's: heard %v", secondAgain.listener.reported(stale))
+		}
+		if failed := clientRemovedTestCount(clientRemovedSendFailedCounter) - failedBefore; failed != 0 {
+			t.Fatalf("a route to a gone process counted %v failed sends", failed)
+		}
+		if count := broker.Subscribers(channels[2]); count != 0 {
+			t.Fatalf("the gone process's channel has %d subscribers", count)
 		}
 	})
 }
