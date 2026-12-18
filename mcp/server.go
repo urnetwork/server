@@ -49,8 +49,15 @@ This server keeps no session state between calls. Anything that must persist is 
 
 Discard these values when you move to an unrelated task; they expire on their own.`
 
-// Creates the mcp server with middleware and tools registered.
+// Creates the mcp server with middleware and tools registered, the enclave
+// tools on the defaults: every agent gate closed.
 func newMcpServer() *mcpsdk.Server {
+	return newMcpServerWith(DefaultMcpEnclaveDependencies())
+}
+
+// Creates the mcp server with middleware and tools registered, the enclave
+// tools on deps.
+func newMcpServerWith(deps *McpEnclaveDependencies) *mcpsdk.Server {
 	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "urnetwork-mcp",
 		Version: McpVersion,
@@ -66,12 +73,20 @@ func newMcpServer() *mcpsdk.Server {
 	)
 
 	registerTools(mcpServer)
+	registerEnclaveTools(mcpServer, deps)
 
 	return mcpServer
 }
 
-// Wraps the mcp server in a stateless streamable http handler.
+// Wraps the mcp server in a stateless streamable http handler, on the
+// default enclave dependencies: no handoff.
 func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
+	return newMcpHandlerFuncWith(mcpServer, DefaultMcpEnclaveDependencies())
+}
+
+// Wraps the mcp server in a stateless streamable http handler, answering
+// with the handoff while the network's MCP enclave runs (enclave_handoff.go).
+func newMcpHandlerFuncWith(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies) http.HandlerFunc {
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(req *http.Request) *mcpsdk.Server {
 			return mcpServer
@@ -93,7 +108,7 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
 	// every mcp request must present an access token minted for this resource
 	// (IDP.md §10). The middleware emits the 401 and the WWW-Authenticate
 	// challenge that points a client at the authorization server.
-	authorizedHandler := requireAccessToken(mcpHandler)
+	authorizedHandler := requireAccessToken(withEnclaveHandoff(deps, mcpHandler))
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if mcpMaxRequestBodyBytes < r.ContentLength {
@@ -115,7 +130,14 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server) http.HandlerFunc {
 // which is mounted as a catch-all because the published endpoint is the root
 // of the mcp host (see docs/mcp).
 func Routes() []*router.Route {
-	mcpHandlerFunc := newMcpHandlerFunc(newMcpServer())
+	return RoutesWith(DefaultMcpEnclaveDependencies())
+}
+
+// The service's routes on the given enclave dependencies: the plain front
+// at /front (closed while G-MCP-front is), and the handoff at the root.
+func RoutesWith(deps *McpEnclaveDependencies) []*router.Route {
+	mcpHandlerFunc := newMcpHandlerFuncWith(newMcpServerWith(deps), deps)
+	plainFrontHandler := plainFrontHandlerFunc(deps)
 
 	metadataHandler := protectedResourceMetadataHandler()
 
@@ -126,6 +148,7 @@ func Routes() []*router.Route {
 		// authenticated catch-all
 		router.NewRoute("GET", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
 		router.NewRoute("OPTIONS", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
+		router.NewRoute("*", PlainFrontPath+"(/.*)?", plainFrontHandler),
 		router.NewRoute("*", ".*", mcpHandlerFunc),
 	}
 }
@@ -140,5 +163,18 @@ func HttpServerOptions() server.HttpServerOptions {
 		IdleTimeout:           5 * time.Minute,
 		ShutdownTimeout:       60 * time.Second,
 		KeepaliveDrainTimeout: 10 * time.Second,
+	}
+}
+
+// The plain front behind the access token check and the body limit.
+func plainFrontHandlerFunc(deps *McpEnclaveDependencies) http.HandlerFunc {
+	authorizedHandler := requireAccessToken(newPlainFrontHandler(deps))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if mcpMaxRequestBodyBytes < r.ContentLength {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxRequestBodyBytes)
+		authorizedHandler.ServeHTTP(w, r)
 	}
 }
