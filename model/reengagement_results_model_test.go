@@ -50,7 +50,7 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 		"reactivation_14d", "trial_to_paid_35d",
 		// the outbound campaigns' measures (QD-1493), after them
 		"reactivation_90d", "teams_21d", "cli_two_devices_21d", "teammates_invited_21d",
-		"answers_machines", "answers_domain", "answers_agents", "answers_files", "answers_security", "answers_other",
+		"answers_machines", "answers_domain", "answers_agents", "answers_files", "answers_security", "answers_other", "answers_bill", "answers_labs",
 		"burner_address_14d", "bot_released",
 	}
 	if !slices.Equal(names, want) {
@@ -79,7 +79,7 @@ func TestReengagementResultsRowJsonContract(t *testing.T) {
 	row.Add(reengagement.EpisodeOutcomes{})
 	for _, answer := range reengagement.OutboundAnswers() {
 		if answer != reengagement.AnswerAgents {
-			row.Add(reengagement.EpisodeOutcomes{Measured: reengagement.MeasureAnswers, Answer: answer})
+			row.Add(reengagement.EpisodeOutcomes{Measured: reengagement.MeasureAnswers | reengagement.MeasureBillAndLabs, Answer: answer})
 			row.Exposures -= 1
 		}
 	}

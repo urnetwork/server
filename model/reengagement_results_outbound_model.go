@@ -45,7 +45,7 @@ func loadReengagementOutboundResultsInConn(ctx context.Context, conn server.PgCo
 				AND to_regclass('network_team') IS NOT NULL,
 				to_regclass('device') IS NOT NULL
 		`).Scan(&hasTeam, &hasDevice))
-		measured := reengagement.MeasureAnswers
+		measured := reengagement.MeasureAnswers | reengagement.MeasureBillAndLabs
 		if hasTeam && server.SidecarMg1Linked() && server.SidecarMg6Linked() {
 			loadOutboundTeamResultsInConn(ctx, conn, settings, team)
 			measured |= reengagement.MeasureTeams | reengagement.MeasureTeammatesInvited

@@ -82,3 +82,17 @@ const reengagementResultsOutboundSql = `
 func ReengagementResultsOutboundMigrationVersion() int {
 	return sqlMigrationVersion(reengagementResultsOutboundSql)
 }
+
+// The seven-choice launch adds two counters without reusing the files column.
+// The coverage bit remains unset on rows written by previous releases.
+const reengagementResultsTeamAnswersSql = `
+        SET LOCAL lock_timeout = '2s';
+        ALTER TABLE reengagement_results_daily
+            ADD COLUMN answers_bill integer NOT NULL DEFAULT 0,
+            ADD COLUMN answers_labs integer NOT NULL DEFAULT 0
+    `
+
+// Locate the two new counters in the migration list linked by this binary.
+func ReengagementResultsTeamAnswersMigrationVersion() int {
+	return sqlMigrationVersion(reengagementResultsTeamAnswersSql)
+}

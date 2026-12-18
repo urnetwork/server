@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
 )
 
@@ -36,7 +37,7 @@ type outboundAnswerEpisode struct {
 	platform     string
 	experimentId string
 	variant      string
-	// the saved answer, "" when none of the six is
+	// the saved answer, "" when none is
 	answer string
 }
 
@@ -89,21 +90,36 @@ func lockOutboundAnswerEpisodeInTx(tx server.PgTx, ctx context.Context, networkI
 	return
 }
 
+// A current link belongs only to the episode that sent it. An older link
+// carries no episode and cannot modify a choice exclusive to the new version.
+func (self *outboundAnswerEpisode) matches(claims *onboarding.TokenClaims) bool {
+	if claims.AnswerVersion == "" {
+		return claims.TeamEpisode == 0 && (self.answer == "" || reengagement.IsLaunchAnswer("", self.answer))
+	}
+	return claims.AnswerVersion == onboarding.TeamAnswerVersion && claims.TeamEpisode == self.episode
+}
+
 // ----- the one-tap answer (Q-OB-4, Q-OB-14) -----
 
 // Saves a one-tap answer on the network's open Team episode and writes its
 // event. A later press with another answer replaces it, and one with the same
 // answer changes nothing. Returns whether the answer is the saved one now: an
-// answer outside the six, and a network with no open Team episode past
+// choice outside the launch, and a network with no open Team episode past
 // team_1_launch, save nothing.
-func SetNetworkOutboundAnswer(ctx context.Context, networkId server.Id, answer string, now time.Time) (saved bool) {
-	if !reengagement.IsOutboundAnswer(answer) {
+func SetNetworkOutboundAnswer(ctx context.Context, networkId server.Id, answer string, now time.Time) bool {
+	return SetLaunchAnswer(ctx, &onboarding.TokenClaims{NetworkId: networkId}, answer, now)
+}
+
+// Save only a choice offered by the signed launch on the same episode.
+func SetLaunchAnswer(ctx context.Context, claims *onboarding.TokenClaims, answer string, now time.Time) (saved bool) {
+	networkId := claims.NetworkId
+	if !reengagement.IsLaunchAnswer(claims.AnswerVersion, answer) {
 		return false
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		saved = false
 		episode := lockOutboundAnswerEpisodeInTx(tx, ctx, networkId)
-		if episode == nil {
+		if episode == nil || !episode.matches(claims) {
 			return
 		}
 		saved = true
@@ -171,16 +187,24 @@ const (
 	OutboundCallEnded = "ended"
 	// the network has no email address left to write to
 	OutboundCallNoAddress = "no_address"
+	// The saved choice no longer matches the invitation on screen.
+	OutboundCallChanged = "changed"
 )
 
 // Records a yes to the call invite on the network's open Team episode, once:
 // a second press of the same campaign finds the first one's event and records
 // nothing. Returns the yes, or why there is none. Requires a read committed
 // transaction, which the caller's email task joins.
-func AddNetworkOutboundCallInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) (yes *OutboundCallYes, refusal string) {
+func AddNetworkOutboundCallInTx(tx server.PgTx, ctx context.Context, claims *onboarding.TokenClaims, answer string, now time.Time) (yes *OutboundCallYes, refusal string) {
+	networkId := claims.NetworkId
 	episode := lockOutboundAnswerEpisodeInTx(tx, ctx, networkId)
-	if episode == nil {
+	if episode == nil || !episode.matches(claims) {
 		return nil, OutboundCallEnded
+	}
+	if claims.AnswerVersion != "" || answer != "" {
+		if !reengagement.IsLaunchAnswer(claims.AnswerVersion, answer) || episode.answer != answer {
+			return nil, OutboundCallChanged
+		}
 	}
 	if getOutboundReaderEmail(ctx, tx, networkId) == "" {
 		return nil, OutboundCallNoAddress

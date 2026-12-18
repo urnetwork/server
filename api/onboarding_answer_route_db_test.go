@@ -89,7 +89,7 @@ func TestOnboardingAnswerRoutes(t *testing.T) {
 		}
 		requireSaved("a scanner", "")
 
-		require(http.MethodPost, "/onboarding/answer", answerBody, `{"ok":true,"answer":"agents","follow_up":"product"}`)
+		require(http.MethodPost, "/onboarding/answer", answerBody, `{"ok":true,"answer":"agents","follow_up":"product","call_available":true}`)
 		requireSaved("a press", "agents")
 		require(http.MethodGet, link, "", `{"ok":true,"step":"feedback","answer":"agents","follow_up":"product","answer_saved":true}`)
 		for range 2 {

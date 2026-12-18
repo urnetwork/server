@@ -952,9 +952,11 @@ type OnboardingFeedbackTokenResult struct {
 	Reason string `json:"reason,omitempty"`
 	// an outbound launch link's answer (?job=), the follow-up it picks, and
 	// whether an answer is saved (reengagement_outbound_answer.go)
-	Answer      string `json:"answer,omitempty"`
-	FollowUp    string `json:"follow_up,omitempty"`
-	AnswerSaved bool   `json:"answer_saved,omitempty"`
+	Answer        string `json:"answer,omitempty"`
+	FollowUp      string `json:"follow_up,omitempty"`
+	AnswerSaved   bool   `json:"answer_saved,omitempty"`
+	AnswerVersion string `json:"answer_version,omitempty"`
+	Locale        string `json:"locale,omitempty"`
 	// invalid | expired
 	Error string `json:"error,omitempty"`
 }

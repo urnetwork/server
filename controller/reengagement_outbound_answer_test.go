@@ -45,7 +45,7 @@ func (self *outboundFixture) launched(name string) (networkId server.Id, token s
 	if len(sends) != 1 {
 		self.t.Fatalf("launch sends %d", len(sends))
 	}
-	for _, answer := range reengagement.OutboundAnswers() {
+	for _, answer := range reengagement.LaunchAnswers(onboarding.TeamAnswerVersion) {
 		_, path, found := strings.Cut(outboundParam(sends[0], "job_url_"+answer), "/f/")
 		linkToken, query, _ := strings.Cut(path, "?")
 		if !found || query != "job="+answer || (token != "" && token != linkToken) {
@@ -84,8 +84,18 @@ func (self *outboundFixture) press(token string, answer string) *OnboardingAnswe
 	return result
 }
 
+// Exercises an original link and its token-only call contract.
+func (self *outboundFixture) legacyLaunch(name string) (server.Id, string) {
+	networkId, _ := self.launched(name)
+	return networkId, outboundTestToken(self.t, networkId, onboarding.StepTm1, false)
+}
+
 func (self *outboundFixture) askCall(token string) *OnboardingAnswerCallResult {
-	result, err := OnboardingAnswerCall(&OnboardingAnswerCallArgs{Token: token}, self.visitor())
+	return self.confirmCall(token, "")
+}
+
+func (self *outboundFixture) confirmCall(token string, answer string) *OnboardingAnswerCallResult {
+	result, err := OnboardingAnswerCall(&OnboardingAnswerCallArgs{Token: token, Answer: answer}, self.visitor())
 	if err != nil {
 		self.t.Fatal("ask for a call", err)
 	}
@@ -180,7 +190,7 @@ func outboundTestToken(t testing.TB, networkId server.Id, flowStep string, expir
 	return token
 }
 
-// Opening an answer link, twice and all six, as a mail scanner does, answers
+// Opening an answer link, twice and all seven, as a mail scanner does, answers
 // what each link stands for and saves nothing. Once an answer is saved, the
 // page is told that one is, and not which.
 func TestOutboundOpeningAnAnswerLinkSavesNothing(t *testing.T) {
@@ -190,9 +200,9 @@ func TestOutboundOpeningAnAnswerLinkSavesNothing(t *testing.T) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
 		networkId, token := f.launched("scanned")
 		for range 2 {
-			for _, answer := range reengagement.OutboundAnswers() {
+			for _, answer := range reengagement.LaunchAnswers(onboarding.TeamAnswerVersion) {
 				got := f.open(token, answer)
-				want := OnboardingFeedbackTokenResult{Ok: true, Step: onboarding.SlugFeedback, Answer: answer, FollowUp: reengagement.OutboundFollowUp(answer)}
+				want := OnboardingFeedbackTokenResult{Ok: true, AnswerVersion: onboarding.TeamAnswerVersion, Locale: "en", Step: onboarding.SlugFeedback, Answer: answer, FollowUp: reengagement.OutboundFollowUp(answer)}
 				if *got != want {
 					t.Errorf("the %s link answers %+v, want %+v", answer, *got, want)
 				}
@@ -201,7 +211,7 @@ func TestOutboundOpeningAnAnswerLinkSavesNothing(t *testing.T) {
 		// a link whose answer was cut off still opens the page, and R2's and the
 		// onboarding emails' queries mean nothing on it
 		bare, err := OnboardingFeedbackToken(token, "4", "stopped", "", f.visitor())
-		if want := (OnboardingFeedbackTokenResult{Ok: true, Step: onboarding.SlugFeedback}); err != nil || *bare != want {
+		if want := (OnboardingFeedbackTokenResult{Ok: true, AnswerVersion: onboarding.TeamAnswerVersion, Locale: "en", Step: onboarding.SlugFeedback}); err != nil || *bare != want {
 			t.Errorf("a link with no answer: %+v %v", bare, err)
 		}
 		for _, job := range []string{"stopped", "Agents", "agents ", "agents,files"} {
@@ -211,15 +221,15 @@ func TestOutboundOpeningAnAnswerLinkSavesNothing(t *testing.T) {
 		}
 		f.requireNothingSaved(networkId, "opening a link")
 
-		if result := f.press(token, reengagement.AnswerFiles); !result.Ok {
+		if result := f.press(token, reengagement.AnswerBill); !result.Ok {
 			t.Fatalf("press %+v", result)
 		}
 		got := f.open(token, reengagement.AnswerAgents)
-		want := OnboardingFeedbackTokenResult{Ok: true, Step: onboarding.SlugFeedback, Answer: reengagement.AnswerAgents, FollowUp: reengagement.VariantProduct, AnswerSaved: true}
+		want := OnboardingFeedbackTokenResult{Ok: true, AnswerVersion: onboarding.TeamAnswerVersion, Locale: "en", Step: onboarding.SlugFeedback, Answer: reengagement.AnswerAgents, FollowUp: reengagement.VariantProduct, AnswerSaved: true}
 		if *got != want {
 			t.Errorf("after a press: %+v, want %+v", *got, want)
 		}
-		if row := f.row(networkId); row.Reason != reengagement.AnswerFiles {
+		if row := f.row(networkId); row.Reason != reengagement.AnswerBill {
 			t.Errorf("opening another link changed the answer to %q", row.Reason)
 		}
 	})
@@ -234,7 +244,7 @@ func TestOutboundPressSavesTheAnswerAndASecondChangesIt(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
 		networkId, token := f.launched("presses")
-		if got, want := *f.press(token, reengagement.AnswerAgents), (OnboardingAnswerResult{Ok: true, Answer: reengagement.AnswerAgents, FollowUp: reengagement.VariantProduct}); got != want {
+		if got, want := *f.press(token, reengagement.AnswerAgents), (OnboardingAnswerResult{Ok: true, CallAvailable: true, Answer: reengagement.AnswerAgents, FollowUp: reengagement.VariantProduct}); got != want {
 			t.Fatalf("first press %+v, want %+v", got, want)
 		}
 		row := f.row(networkId)
@@ -249,7 +259,7 @@ func TestOutboundPressSavesTheAnswerAndASecondChangesIt(t *testing.T) {
 			t.Errorf("first event %+v", e)
 		}
 
-		if got, want := *f.press(token, reengagement.AnswerSecurity), (OnboardingAnswerResult{Ok: true, Answer: reengagement.AnswerSecurity, FollowUp: reengagement.VariantSecurity}); got != want {
+		if got, want := *f.press(token, reengagement.AnswerSecurity), (OnboardingAnswerResult{Ok: true, CallAvailable: true, Answer: reengagement.AnswerSecurity, FollowUp: reengagement.VariantSecurity}); got != want {
 			t.Fatalf("second press %+v, want %+v", got, want)
 		}
 		changed := f.row(networkId)
@@ -297,7 +307,7 @@ func TestOutboundPressAfterTheEpisodeEndedSavesNothing(t *testing.T) {
 			if got := f.press(token, reengagement.AnswerAgents); *got != ended {
 				t.Errorf("%s: press %+v", when, got)
 			}
-			if got := f.askCall(token); *got != endedCall {
+			if got := f.confirmCall(token, reengagement.AnswerMachines); *got != endedCall {
 				t.Errorf("%s: call %+v", when, got)
 			}
 			if row := f.row(networkId); row.Reason != reason {
@@ -417,7 +427,7 @@ func TestOutboundCallYesSendsOneEmail(t *testing.T) {
 		networkId, token := f.launched("asks")
 		f.press(token, reengagement.AnswerAgents)
 		for range 2 {
-			if got := f.askCall(token); *got != (OnboardingAnswerCallResult{Ok: true}) {
+			if got := f.confirmCall(token, reengagement.AnswerAgents); *got != (OnboardingAnswerCallResult{Ok: true}) {
 				t.Fatalf("call %+v", got)
 			}
 		}
@@ -446,8 +456,8 @@ func TestOutboundCallYesSendsOneEmail(t *testing.T) {
 			"to":          []any{map[string]any{"email": "support@ur.io"}},
 			"replyTo":     map[string]any{"email": readerEmail},
 			"subject":     "A reader asked for a call about Team",
-			"textContent": "A reader of the Team launch email asked for a call about Team.\n\nThe answer they tapped: My AI agents\n",
-			"htmlContent": "<p>A reader of the Team launch email asked for a call about Team.</p><p>The answer they tapped: My AI agents</p>",
+			"textContent": "A reader of the Team launch email asked for a call about Team.\n\nThe answer they tapped: Agents that get stuck\n",
+			"htmlContent": "<p>A reader of the Team launch email asked for a call about Team.</p><p>The answer they tapped: Agents that get stuck</p>",
 			"tags":        []any{"outbound_call"},
 		}
 		got, err := json.Marshal(sends[0])
@@ -466,7 +476,7 @@ func TestOutboundCallYesSendsOneEmail(t *testing.T) {
 			t.Errorf("the yes moved the episode: %+v", row)
 		}
 		// a third press, after the send
-		if got := f.askCall(token); !got.Ok || len(f.events(networkId, model.EventReengageOutboundCallAsked)) != 1 {
+		if got := f.confirmCall(token, reengagement.AnswerAgents); !got.Ok || len(f.events(networkId, model.EventReengageOutboundCallAsked)) != 1 {
 			t.Errorf("a press after the send %+v", got)
 		}
 		if tasks, _ := f.callTasks(); len(tasks) != 1 {
@@ -482,7 +492,7 @@ func TestOutboundCallYesWithNoSavedAnswerNamesNone(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
-		networkId, token := f.launched("no-answer")
+		networkId, token := f.legacyLaunch("no-answer")
 		f.open(token, reengagement.AnswerSecurity)
 		if got := f.askCall(token); !got.Ok {
 			t.Fatalf("call %+v", got)
@@ -515,6 +525,9 @@ func TestOutboundPressesAtOnceCountOnce(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
 		networkId, token := f.launched("at-once")
+		if !f.press(token, reengagement.AnswerOther).Ok {
+			t.Fatal("save before asking")
+		}
 		const presses = 8
 		start := make(chan struct{})
 		var wait sync.WaitGroup
@@ -532,7 +545,7 @@ func TestOutboundPressesAtOnceCountOnce(t *testing.T) {
 			go func() {
 				defer wait.Done()
 				<-start
-				if got, err := OnboardingAnswerCall(&OnboardingAnswerCallArgs{Token: token}, visitors[1]); err != nil || !got.Ok {
+				if got, err := OnboardingAnswerCall(&OnboardingAnswerCallArgs{Token: token, Answer: reengagement.AnswerOther}, visitors[1]); err != nil || !got.Ok {
 					failures <- "a call press failed"
 				}
 			}()
@@ -560,8 +573,8 @@ func TestOutboundCallWaitsWhileTheProgramIsOff(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
-		askedNetworkId, askedToken := f.launched("asked-before")
-		lateNetworkId, lateToken := f.launched("asks-while-off")
+		askedNetworkId, askedToken := f.legacyLaunch("asked-before")
+		lateNetworkId, lateToken := f.legacyLaunch("asks-while-off")
 		if got := f.askCall(askedToken); !got.Ok {
 			t.Fatalf("call %+v", got)
 		}
@@ -621,8 +634,8 @@ func TestOutboundCallNeedsAnAddressToReplyTo(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
-		gone, goneToken := f.launched("address-gone")
-		loses, losesToken := f.launched("loses-address")
+		gone, goneToken := f.legacyLaunch("address-gone")
+		loses, losesToken := f.legacyLaunch("loses-address")
 		dropAddress := func(networkId server.Id) {
 			server.Tx(f.ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(f.ctx, `UPDATE network_user SET user_auth = NULL FROM network WHERE network.network_id = $1 AND network_user.user_id = network.admin_user_id`, networkId))
@@ -654,7 +667,7 @@ func TestOutboundCallEmailFailureIsTriedAgain(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
-		networkId, token := f.launched("brevo-down")
+		networkId, token := f.legacyLaunch("brevo-down")
 		f.askCall(token)
 		tasks, _ := f.callTasks()
 		if len(tasks) != 1 {
@@ -693,11 +706,11 @@ func TestOutboundCallEmailFailureIsTriedAgain(t *testing.T) {
 		cancel()
 		stopped := session.NewLocalClientSession(canceled, "", nil)
 		defer stopped.Cancel()
-		route, ok := outboundCallRoute()
+		route, ok := outboundCallRoute("")
 		if !ok {
 			t.Fatal("no route")
 		}
-		if err := brevoSendOutboundCall(stopped.Ctx, route, readerEmail, reengagement.NewOutboundCallMessage("")); err == nil || strings.Contains(err.Error(), readerEmail) {
+		if err := brevoSendOutboundCall(stopped.Ctx, route, readerEmail, reengagement.NewOutboundCallMessage("", "")); err == nil || strings.Contains(err.Error(), readerEmail) {
 			t.Errorf("a canceled send: %v", err)
 		}
 	})
@@ -750,7 +763,7 @@ func TestOutboundCallEmailRunsInTheWorker(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
-		_, token := f.launched("worker")
+		_, token := f.legacyLaunch("worker")
 		if got := f.askCall(token); !got.Ok {
 			t.Fatalf("call %+v", got)
 		}
@@ -813,6 +826,116 @@ func TestOutboundCallEmailRunsInTheWorker(t *testing.T) {
 		}
 		if sends := f.supportSends(); len(sends) != 1 {
 			t.Errorf("%d emails to support, want one", len(sends))
+		}
+	})
+}
+
+// A stale tab, a link from another episode or a choice from the wrong version
+// can neither change the answer nor request a call about another answer.
+func TestOutboundLaunchRequiresTheDisplayedAnswer(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		f := newOutboundFixture(t, outboundTestConfig(outboundTeamTemplates()...))
+		networkId, token := f.launched("displayed")
+		legacy := outboundTestToken(t, networkId, onboarding.StepTm1, false)
+		for _, answer := range reengagement.LaunchAnswers("") {
+			if got := f.open(legacy, answer); !got.Ok || got.Answer != answer || got.AnswerVersion != "" || got.Locale != "" {
+				t.Errorf("legacy %s %+v", answer, got)
+			}
+		}
+		for _, link := range []OnboardingAnswerArgs{
+			{Token: legacy, Answer: "bill"}, {Token: legacy, Answer: "labs"}, {Token: token, Answer: "files"},
+		} {
+			if f.open(link.Token, link.Answer).Error != "invalid" || f.press(link.Token, link.Answer).Error != "invalid" ||
+				f.confirmCall(link.Token, link.Answer).Error != "invalid" {
+				t.Errorf("choice from wrong version %s", link.Answer)
+			}
+		}
+		if f.askCall(token).Error != "invalid" || f.confirmCall(token, "agents").Error != "invalid" {
+			t.Fatal("caller had no saved answer")
+		}
+		f.requireNothingSaved(networkId, "invalid consent")
+		if !f.press(token, "agents").Ok || !f.press(token, "bill").Ok || f.confirmCall(token, "agents").Error != "invalid" {
+			t.Fatal("stale confirmation")
+		}
+		claims, err := onboarding.Parse(token, server.NowUtc())
+		server.Raise(err)
+		claims.TeamEpisode++
+		stale, err := onboarding.NewToken(claims)
+		server.Raise(err)
+		if f.press(stale, "other").Error != "ended" || f.confirmCall(stale, "bill").Error != "ended" ||
+			f.row(networkId).Reason != "bill" || len(f.events(networkId, model.EventReengageOutboundCallAsked)) != 0 {
+			t.Fatal("changed episode")
+		}
+		if tasks, _ := f.callTasks(); len(tasks) != 0 {
+			t.Fatal("scheduled an unconfirmed call")
+		}
+	})
+}
+
+// Only the explicitly configured mailbox can receive a labs reader's message,
+// including when a worker retries after that mailbox has been withdrawn.
+func TestOutboundLabsCallAndMailRequireHumanMailbox(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		cfg := outboundTestConfig(outboundTeamTemplates()...)
+		f := newOutboundFixture(t, cfg)
+		networkId, token := f.launched("private")
+		if got := f.press(token, "labs"); !got.Ok || got.CallAvailable || got.FollowUp != "labs" {
+			t.Fatalf("save with no mailbox %+v", got)
+		}
+		if f.confirmCall(token, "labs").Error != "unavailable" || len(f.events(networkId, model.EventReengageOutboundCallAsked)) != 0 {
+			t.Fatal("accepted a request without a mailbox")
+		}
+		for _, address := range []string{"", "bad", "support@ur.io", "SUPPORT+tag@ur.io", "a@example.org,b@example.org"} {
+			candidate := outboundTestConfig(outboundTeamTemplates()...)
+			candidate.Outbound.HumanReplyTo = address
+			if candidate.OutboundHumanMailbox() != "" {
+				t.Errorf("accepted %q", address)
+			}
+			for _, template := range []string{reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply} {
+				if candidate.OutboundStepState(template, "labs", server.NowUtc()).Live() {
+					t.Errorf("selected %s with %q", template, address)
+				}
+			}
+		}
+		const human = "human@example.org"
+		ready := outboundTestConfig(outboundTeamTemplates()...)
+		ready.Outbound.HumanReplyTo = human
+		restore := model.Testing_SetReengagementConfig(ready)
+		if !f.press(token, "labs").CallAvailable || !f.confirmCall(token, "labs").Ok || !f.confirmCall(token, "labs").Ok {
+			t.Fatal("no human route")
+		}
+		tasks, _ := f.callTasks()
+		if len(tasks) != 1 || tasks[0].Answer != "labs" || tasks[0].AnswerVersion != onboarding.TeamAnswerVersion {
+			t.Fatal("expected a single labs request")
+		}
+		restore()
+		if got, err := outboundCallEmailAt(tasks[0], f.owner, server.NowUtc()); err != nil || got.Outcome != outboundCallHeld {
+			t.Fatalf("worker with mailbox removed %+v %v", got, err)
+		}
+		for _, template := range []string{reengagement.TemplateTeamFollow, reengagement.TemplateTeamReply} {
+			plan := &ReengagementSendPlan{Template: template, Variant: "labs", ReplyTo: human}
+			if _, err := brevoSendReengagementTemplate(f.ctx, "reader@example.org", plan); err == nil {
+				t.Errorf("sent %s after revocation", template)
+			}
+		}
+		defer model.Testing_SetReengagementConfig(ready)()
+		if got, err := outboundCallEmailAt(tasks[0], f.owner, server.NowUtc()); err != nil || got.Outcome != outboundCallSent {
+			t.Fatalf("delivery %+v %v", got, err)
+		}
+		_, readerEmail, _ := model.GetNetworkAdminUserAuth(f.ctx, networkId)
+		f.stateLock.Lock()
+		defer f.stateLock.Unlock()
+		if len(f.sends) != 2 {
+			t.Fatalf("expected launch and request, got %d", len(f.sends))
+		}
+		request := f.sends[1]
+		if request["to"].([]any)[0].(map[string]any)["email"] != human || request["replyTo"].(map[string]any)["email"] != readerEmail ||
+			!strings.Contains(request["textContent"].(string), "Frontier labs taking our IP") {
+			t.Fatal("call did not reach its designated mailbox with the reader's reply address")
 		}
 	})
 }

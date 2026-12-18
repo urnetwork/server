@@ -109,7 +109,7 @@ func TestListReengagementCohortEpisodesOutbound(t *testing.T) {
 	env := &server.TestEnv{ApplyDbMigrations: false, RerunCount: 0}
 	env.Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		server.ApplyDbMigrationsUpTo(ctx, server.ReengagementResultsOutboundMigrationVersion())
+		server.ApplyDbMigrationsUpTo(ctx, server.ReengagementResultsTeamAnswersMigrationVersion())
 		defer Testing_SetReengagementConfig(&ReengagementConfig{Outbound: ReengagementOutboundConfig{
 			Steps: map[string]map[string]*ReengagementOutboundStepConfig{
 				reengagement.TemplateRelaunchBot: {reengagement.VariantLapsed: {Released: map[string]string{"macos": "2026-12-20", "ios": "2026-12-01"}}},
@@ -284,7 +284,7 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 		write(
 			row("control",
 				reengagement.EpisodeOutcomes{Measured: team, Teams21d: true, TeammatesInvited21d: 3, Answer: reengagement.AnswerAgents, Reactivation90d: true},
-				reengagement.EpisodeOutcomes{Measured: team, CliTwoDevices21d: true},
+				reengagement.EpisodeOutcomes{Measured: team, CliTwoDevices21d: true, Answer: reengagement.AnswerBill},
 			),
 			// the team tables were not there
 			row(ExperimentVariantHoldout, reengagement.EpisodeOutcomes{
@@ -298,7 +298,7 @@ func TestReengagementResultsRowsKeepWhatTheyMeasured(t *testing.T) {
 			t.Fatalf("rows %v", rows)
 		}
 		if control.Measured() != team || !is(control.Teams21d, 1) || !is(control.TeammatesInvited21d, 3) || !is(control.CliTwoDevices21d, 1) ||
-			!is(control.AnswersAgents, 1) || !is(control.AnswersFiles, 0) || !is(control.Reactivation90d, 1) ||
+			!is(control.AnswersBill, 1) || !is(control.AnswersLabs, 0) || !is(control.AnswersAgents, 1) || !is(control.AnswersFiles, 0) || !is(control.Reactivation90d, 1) ||
 			control.BurnerAddress14d != nil || control.BotReleased != nil {
 			t.Errorf("control %+v", control)
 		}

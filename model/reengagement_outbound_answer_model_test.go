@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
 )
 
@@ -67,7 +68,7 @@ func TestOutboundAnswerPageStore(t *testing.T) {
 		}
 		ask := func(at time.Time) (yes *OutboundCallYes, refusal string) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				yes, refusal = AddNetworkOutboundCallInTx(tx, ctx, networkId, at)
+				yes, refusal = AddNetworkOutboundCallInTx(tx, ctx, &onboarding.TokenClaims{NetworkId: networkId}, "", at)
 			}, server.TxReadCommitted)
 			return
 		}

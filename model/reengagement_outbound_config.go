@@ -42,6 +42,7 @@ package model
 // Every value absent or non-positive takes reengagement.DefaultOutboundSettings'.
 
 import (
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -60,6 +61,8 @@ type ReengagementOutboundConfig struct {
 	// mmm/reengagement's write-config replaces whole. reply_to and
 	// company_line fall back to the program's
 	Brevo OnboardingBrevoConfig `yaml:"brevo"`
+	// A mailbox verified by operations to exclude AI readers. No default.
+	HumanReplyTo string `yaml:"human_reply_to"`
 	// the switch of each template version, template -> variant
 	Steps    map[string]map[string]*ReengagementOutboundStepConfig `yaml:"steps"`
 	Team     ReengagementOutboundCampaignConfig                    `yaml:"team"`
@@ -270,6 +273,9 @@ func (c *ReengagementConfig) outboundStep(template string, variant string) *Reen
 // (confirmed_by and a confirmed_at on or before now), and uploaded (an id in
 // `outbound.brevo.templates`).
 func (c *ReengagementConfig) OutboundStepState(template string, variant string, now time.Time) reengagement.OutboundStepState {
+	if variant == reengagement.VariantLabs && c.OutboundHumanMailbox() == "" {
+		return reengagement.OutboundStepState{}
+	}
 	state := reengagement.OutboundStepState{
 		TemplateReady: c.Outbound.Brevo.HasTemplateVariant(template, variant),
 	}
@@ -408,4 +414,32 @@ func (c *ReengagementConfig) EffectiveOutboundSupportEmail() string {
 		return v
 	}
 	return c.EffectiveOutboundReplyTo()
+}
+
+// Only operations can confirm who reads a mailbox. Refuse absent or malformed
+// settings and the known support and sender mailboxes, including plus tags.
+func (self *ReengagementConfig) OutboundHumanMailbox() string {
+	address := strings.TrimSpace(self.Outbound.HumanReplyTo)
+	human, err := mail.ParseAddress(address)
+	if err != nil || human.Address != address {
+		return ""
+	}
+	mailbox := func(address string) string {
+		local, domain, _ := strings.Cut(strings.ToLower(address), "@")
+		name, _, _ := strings.Cut(local, "+")
+		return name + "@" + domain
+	}
+	for _, other := range []string{
+		self.EffectiveOutboundSupportEmail(), self.EffectiveOutboundReplyTo(), self.EffectiveReplyTo(),
+		self.OutboundSettings().Call.SenderEmail, reengagement.DefaultOutboundCallSettings().SenderEmail,
+	} {
+		if other == "" {
+			continue
+		}
+		parsed, err := mail.ParseAddress(other)
+		if err != nil || mailbox(parsed.Address) == mailbox(address) {
+			return ""
+		}
+	}
+	return address
 }
