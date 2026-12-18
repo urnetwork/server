@@ -1280,7 +1280,7 @@ func TestIdempotentCallerScopeSeparatesCallers(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
+		ctx := Testing_WithIdempotencyPepper(t.Context(), idempotencyTestPepper)
 		testRoute, runs := newIdempotencyTestCallerRoute(ctx, &IdempotencyPolicy{
 			Store:    RedisIdempotencyStore(),
 			Scope:    IdempotencyScopeCaller,
@@ -1319,7 +1319,7 @@ func TestIdempotentReplayIsRefusedToACredentialNoLongerValid(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
+		ctx := Testing_WithIdempotencyPepper(t.Context(), idempotencyTestPepper)
 		testRoute, runs := newIdempotencyTestCallerRoute(ctx, &IdempotencyPolicy{
 			Store:    RedisIdempotencyStore(),
 			Scope:    IdempotencyScopeCaller,
@@ -1335,6 +1335,12 @@ func TestIdempotentReplayIsRefusedToACredentialNoLongerValid(t *testing.T) {
 		key := server.NewId().String()
 
 		first := testRoute.serve(ctx, clientToken, key, `{}`)
+		// Exercise an actual stored reply before retiring the credential.
+		// An unrecorded request can also be refused after retirement.
+		repeated := testRoute.serve(ctx, clientToken, key, `{}`)
+		if repeated.Code != http.StatusOK || repeated.Header().Get(IdempotentReplayedHeader) != "true" || repeated.Body.String() != first.Body.String() {
+			t.Fatal("the active client's keyed answer was not replayed")
+		}
 		// the client is removed
 		server.Db(ctx, func(conn server.PgConn) {
 			tag := server.RaisePgResult(conn.Exec(ctx, `UPDATE network_client SET active = false WHERE client_id = $1`, clientId))
@@ -1363,7 +1369,7 @@ func TestIdempotentNetworkTokenScopeIsItsPrincipalAndRoles(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
+		ctx := Testing_WithIdempotencyPepper(t.Context(), idempotencyTestPepper)
 		testRoute, runs := newIdempotencyTestCallerRoute(ctx, &IdempotencyPolicy{
 			Store:    RedisIdempotencyStore(),
 			Scope:    IdempotencyScopeCaller,

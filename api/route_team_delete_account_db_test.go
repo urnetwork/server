@@ -21,8 +21,10 @@ import (
 // A legacy empty request stays a self request. The last Owner refusal must
 // name the current Team, and the same person can leave once another owns it.
 func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-converted-team-deletion"))
 		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
 		networkId, userId := server.NewId(), server.NewId()
@@ -114,8 +116,10 @@ func TestConvertedTeamSelfDeletionThroughTheApi(t *testing.T) {
 // operations. In particular, the second person cannot see the first
 // person's last Owner refusal, which may name a different Team.
 func TestAccountDeletionKeysSeparateTeamMembers(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := router.Testing_WithIdempotencyPepper(t.Context(), []byte("synthetic-member-deletion-retry"))
 		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
 		id, first, second := server.NewId(), server.NewId(), server.NewId()

@@ -32,9 +32,14 @@ func deletionTestRouter(t testing.TB, path string, handler http.HandlerFunc) htt
 // A duplicate stops at the same claim, including while the first copy is
 // running. Different request content must not borrow the saved response.
 func TestAccountDeletionKeysDeduplicateStoreOperations(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
+		// The durable claim and its encrypted answer use the real store.
+		// Supply a request-local test secret so no service secret is needed.
+		ctx = router.Testing_WithIdempotencyPepper(ctx, []byte("synthetic-account-deletion-retry"))
 		fixture := newRouteAccessDbFixture(t, ctx)
 		for _, path := range []string{"/auth/network-delete", "/network/team-delete"} {
 			key := server.NewId().String()
@@ -70,6 +75,8 @@ func TestAccountDeletionKeysDeduplicateStoreOperations(t *testing.T) {
 			go func() { first <- serve(ctx, key, body) }()
 			select {
 			case <-entered:
+			case answer := <-first:
+				t.Fatalf("%s answered %d before the store step", path, answer.Code)
 			case <-ctx.Done():
 				t.Fatal("the first request did not reach the store step")
 			}
