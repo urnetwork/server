@@ -1,3 +1,4 @@
+// Run mail record checks in bounded passes and schedule the next batch through the task queue.
 package work
 
 import (
@@ -16,11 +17,13 @@ type MailRecordsArgs struct {
 	Pass *model.MailDnsPass `json:"pass,omitempty"`
 }
 
+// Carry the continuation state and failure signal to the scheduling step.
 type MailRecordsResult struct {
 	Pass   *model.MailDnsPass `json:"pass,omitempty"`
 	Failed bool               `json:"failed"`
 }
 
+// Queue a pass at the requested time only when the mail DNS tables are linked.
 func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, pass *model.MailDnsPass, runAt time.Time) {
 	if !server.SidecarMailDnsLinked() {
 		return
@@ -29,10 +32,12 @@ func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, p
 		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(15*time.Minute))
 }
 
+// Begin a fresh pass at the current server time.
 func ScheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx) {
 	scheduleMailRecords(clientSession, tx, nil, server.NowUtc())
 }
 
+// Run the worker against the configured DNS root when the required schema is available.
 func MailRecords(args *MailRecordsArgs, clientSession *session.ClientSession) (*MailRecordsResult, error) {
 	root := model.DnsUserRoot()
 	if !server.SidecarMailDnsLinked() || root == "" {
@@ -46,6 +51,7 @@ func MailRecords(args *MailRecordsArgs, clientSession *session.ClientSession) (*
 	return &MailRecordsResult{Pass: pass, Failed: err != nil}, nil
 }
 
+// Continue a partial pass promptly and delay the next poll after completion or failure.
 func MailRecordsPost(args *MailRecordsArgs, result *MailRecordsResult, clientSession *session.ClientSession, tx server.PgTx) error {
 	now := server.NowUtc()
 	if result.Pass == nil || result.Failed {

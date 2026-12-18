@@ -1,3 +1,4 @@
+// Keep DMARC source evidence for verified domains that opted in to managed enforcement.
 package model
 
 import (
@@ -36,6 +37,7 @@ func (self *SmtpEdgeStore) ManagedDmarcDomains(ctx context.Context, networkId si
 	return domains, err
 }
 
+// Insert the aggregate and its managed source evidence together under the mail DNS schema gate.
 func (self *SmtpEdgeStore) InsertManagedAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, networkId sidecar.Id, sources []smtpedgeservice.SmtpDmarcSource) (bool, error) {
 	var inserted bool
 	err := self.call(ctx, server.SidecarMailDnsLinked, ErrSmtpReportUnlinked, func(ctx context.Context) (err error) {

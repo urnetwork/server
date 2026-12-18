@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Check metered subscription setup for personal and team accounts.
 package controller
 
 import (

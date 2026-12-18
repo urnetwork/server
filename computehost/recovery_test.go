@@ -1,3 +1,4 @@
+// Check an existing compute listener during a recovery hold and after the primary is restored.
 package computehost
 
 import (

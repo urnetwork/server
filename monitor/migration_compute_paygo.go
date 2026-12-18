@@ -1,3 +1,4 @@
+// Tie metered billing schema checks to the versions of the corresponding compute migrations.
 package monitor
 
 import "github.com/urnetwork/server"

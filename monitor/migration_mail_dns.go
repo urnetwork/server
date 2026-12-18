@@ -1,3 +1,4 @@
+// Register mail DNS schema checks only for builds that carry the corresponding migration.
 package monitor
 
 import "github.com/urnetwork/server"

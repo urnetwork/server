@@ -1,3 +1,4 @@
+// Compare the same compute queue with ordinary processing and with a recovery hold.
 package taskworker
 
 // Compute recovery (QD-2005). Drive the real sidecar queue, including a continuation publishing its
@@ -22,10 +23,12 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
+// The continuation must advance when normal processing is enabled.
 func TestComputeContinuationAdvancesOnTheQueue(t *testing.T) {
 	testComputeRecoveryQueue(t, false)
 }
 
+// A restore hold must leave queued work available for recovery.
 func TestComputeRestoreHoldPreservesQueuedWork(t *testing.T) {
 	testComputeRecoveryQueue(t, true)
 }

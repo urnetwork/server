@@ -1,3 +1,4 @@
+// Exercise shared mail alarms with independent authority and validator answers.
 package monitor
 
 import (
@@ -9,12 +10,14 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// Capture the questions and control the answers from the authority and second resolver.
 type mailDnsTestReader struct {
 	queries   []model.MailDnsQuestion
 	authority string
 	second    string
 }
 
+// Record this question before returning the configured evidence.
 func (self *mailDnsTestReader) ReadMailRecord(ctx context.Context, q model.MailDnsQuestion) model.MailDnsEvidence {
 	self.queries = append(self.queries, q)
 	return model.MailDnsEvidence{
@@ -23,6 +26,7 @@ func (self *mailDnsTestReader) ReadMailRecord(ctx context.Context, q model.MailD
 	}
 }
 
+// Check when a discrepancy in platform records warrants an alarm.
 func TestMailDnsPlatformAlarm(t *testing.T) {
 	root := "mail.example."
 	settings := dnsservice.DefaultDnsSettings()

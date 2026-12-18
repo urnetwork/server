@@ -1,3 +1,4 @@
+// Check due mail records in batches and bound repairs across the networks in a pass.
 package model
 
 import (
@@ -25,6 +26,7 @@ type MailDnsPass struct {
 	Warned      bool            `json:"warned,omitempty"`
 }
 
+// Collect the reader, timing policy and notifications used by one worker.
 type MailDnsJob struct {
 	Settings *MailDnsSettings
 	Reader   MailDnsReader
@@ -32,6 +34,7 @@ type MailDnsJob struct {
 	KeyHint  func(context.Context, server.Id, time.Time) error
 }
 
+// Wire the supplied DNS reader to the default policy and notification hooks.
 func NewMailDnsJob(reader MailDnsReader) *MailDnsJob {
 	return &MailDnsJob{
 		Settings: DefaultMailDnsSettings(), Reader: reader, KeyHint: HintMailRecords,
@@ -68,6 +71,7 @@ func HintMailRecords(ctx context.Context, networkId server.Id, now time.Time) er
 	})
 }
 
+// Backfill missing networks first, then select due checks or repairs from the current pass.
 func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailDnsPass) ([]server.Id, bool) {
 	var ids []server.Id
 	backfill := false
@@ -106,6 +110,7 @@ func (self *MailDnsJob) candidates(ctx context.Context, root string, pass *MailD
 	return ids, backfill
 }
 
+// Count distinct affected networks by repair kind before allowing a batch of writes.
 func (self *MailDnsJob) approvals(ctx context.Context, root string, pass *MailDnsPass) {
 	pass.Allowed = map[string]bool{}
 	server.Db(ctx, func(conn server.PgConn) {
@@ -168,6 +173,7 @@ func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root str
 	return err
 }
 
+// Snapshot one network's targets before reading DNS and reconciling the answers.
 func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, now time.Time) error {
 	var snapshot *mailDnsSnapshot
 	var err error
@@ -327,6 +333,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	return nil
 }
 
+// Check strict DKIM alignment and the minimum enforcement level before accepting a policy.
 func judgeMailDmarc(check *mailDnsCheck, finding *MailDnsObservation) {
 	if finding.State != "wrong" && finding.State != "ok" || finding.Have == "" {
 		return
@@ -367,6 +374,7 @@ func (self *MailDnsPass) failedRepair(networkId server.Id) bool {
 	return true
 }
 
+// Advance one bounded batch only when the schema and a DNS root are available.
 func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass, now time.Time) (*MailDnsPass, error) {
 	if !server.SidecarMailDnsLinked() || root == "" {
 		return nil, nil

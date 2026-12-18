@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Check domain ownership, consent and retention against the linked mail DNS tables.
 package model
 
 import (
@@ -23,11 +24,13 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Supply controlled values and an optional failure state to the record worker.
 type fakeMailDnsHost struct {
 	values map[string]string
 	state  string
 }
 
+// Start with the expected value and substitute the configured observation for this question.
 func (self *fakeMailDnsHost) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
 	answer := MailDnsObservation{State: "ok", Have: q.Want}
 	if value, ok := self.values[q.Owner+" "+q.Type]; ok {
@@ -92,6 +95,7 @@ func TestMailDnsJobRepairsOnlyItsRows(t *testing.T) {
 	})
 }
 
+// Exercise verified team consent without making one network's source evidence visible to another.
 func TestMailDnsVerifiedTeamConsentAndSourceIsolation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -236,6 +240,7 @@ func TestMailDnsGraceReadsThePreviousAnswer(t *testing.T) {
 	})
 }
 
+// Only the owner or an authorized administrator may request a repair.
 func TestMailDnsRepairRequiresAnOwnerOrAdministrator(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -275,6 +280,7 @@ func TestMailDnsRepairRequiresAnOwnerOrAdministrator(t *testing.T) {
 	})
 }
 
+// Insert one dated source observation to test deletion and retention boundaries.
 func testMailDnsSourceRow(ctx context.Context, tx server.PgTx, networkId server.Id, domain string, day time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `
         INSERT INTO smtp_dmarc_source (
@@ -284,6 +290,7 @@ func testMailDnsSourceRow(ctx context.Context, tx server.PgTx, networkId server.
     `, networkId, domain, smtpUtcDay(day)))
 }
 
+// Check the source cutoff and the exceptions that keep rows under a hold.
 func TestMailDnsSourceRetention(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

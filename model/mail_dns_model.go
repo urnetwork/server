@@ -1,3 +1,4 @@
+// Describe a network's mail records and decide when to retry, surface or repair a finding.
 package model
 
 import (
@@ -14,6 +15,7 @@ type MailRecords struct {
 	Fixes   []string      `json:"fixes"`
 }
 
+// Group the displayed records and next action for a single domain.
 type MailDomain struct {
 	Domain  string        `json:"domain"`
 	Kind    string        `json:"kind"`
@@ -23,6 +25,7 @@ type MailDomain struct {
 	Records []*MailRecord `json:"records"`
 }
 
+// Show the expected and observed answers together with the reason for any difference.
 type MailRecord struct {
 	Owner   string `json:"owner"`
 	Type    string `json:"type"`
@@ -34,6 +37,7 @@ type MailRecord struct {
 	Fixed   int64  `json:"fixed,omitempty"`
 }
 
+// Control batch size, observation deadlines, cache grace and repair limits.
 type MailDnsSettings struct {
 	BatchSize     int
 	CheckTimeout  time.Duration
@@ -48,6 +52,7 @@ type MailDnsSettings struct {
 	RepairMinimum int
 }
 
+// Set the initial polling intervals and the bounds used by the repair worker.
 func DefaultMailDnsSettings() *MailDnsSettings {
 	return &MailDnsSettings{
 		BatchSize: 64, CheckTimeout: 10 * time.Second, StaleAfter: 10 * time.Minute,
@@ -69,6 +74,7 @@ type MailDnsQuestion struct {
 	Private bool
 }
 
+// Capture an answer and the positive or negative cache lifetimes that may delay a change.
 type MailDnsObservation struct {
 	Have        string
 	State       string
@@ -78,15 +84,18 @@ type MailDnsObservation struct {
 	SoaTtl      time.Duration
 }
 
+// Keep authority observations separate from the two validating resolvers.
 type MailDnsEvidence struct {
 	Authorities []MailDnsObservation
 	Validators  [2]MailDnsObservation
 }
 
+// Collect the independent observations for one expected record.
 type MailDnsReader interface {
 	ReadMailRecord(ctx context.Context, question MailDnsQuestion) MailDnsEvidence
 }
 
+// Track the public record alongside its private failure, retry and departure history.
 type mailDnsCheck struct {
 	MailRecord
 	domain       string
@@ -103,6 +112,7 @@ type mailDnsCheck struct {
 	repairPass   *time.Time
 }
 
+// Bound the grace period using the replaced record and the prior negative cache lifetime.
 func (self *mailDnsCheck) grace(settings *MailDnsSettings, written time.Time, previous MailDnsObservation) {
 	window := max(previous.ReplacedTtl, min(previous.SoaMinimum, previous.SoaTtl))
 	until := written.Add(min(window, settings.GraceLimit))
@@ -131,10 +141,12 @@ func (self *mailDnsCheck) cacheGrace(settings *MailDnsSettings, now time.Time, e
 	self.cacheSeconds = int(min(cache, settings.GraceLimit) / time.Second)
 }
 
+// Allow a previous answer to remain in caches until the grace deadline.
 func (self *mailDnsCheck) pending(now time.Time) bool {
 	return self.graceUntil != nil && now.Before(*self.graceUntil)
 }
 
+// Require repeated failures separated by the retry interval appropriate to the finding.
 func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
 	if self.firstFail == nil || self.failCount < 2 {
 		return false
@@ -146,10 +158,12 @@ func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
 	return self.lastCheck.Sub(*self.firstFail) >= minimum
 }
 
+// Identify TLSA and DKIM records whose values represent key material.
 func (self *mailDnsCheck) key() bool {
 	return self.Type == "TLSA" || self.Type == "TXT" && strings.Contains(self.Owner, "._domainkey.")
 }
 
+// Decide whether to hide a transient failure or direct the next action to the responsible party.
 func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 	if self.State == "bogus" && self.kind != "custom" {
 		return "ours"
@@ -169,6 +183,7 @@ func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 	return "fix"
 }
 
+// Apply the observation and update the failure history used by the next check.
 func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, finding MailDnsObservation) {
 	previous := self.State
 	self.State, self.Reason, self.Have = finding.State, finding.Reason, finding.Have
@@ -187,6 +202,7 @@ func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, find
 	}
 }
 
+// Honor cache grace first, then select the retry or routine polling deadline.
 func (self *mailDnsCheck) nextCheck(settings *MailDnsSettings) time.Time {
 	if self.pending(self.lastCheck) {
 		return *self.graceUntil
@@ -234,12 +250,14 @@ func (self *mailDnsCheck) finding(now time.Time, evidence MailDnsEvidence) MailD
 	return result
 }
 
+// Compare unordered record sets without duplicates or changes to the input slice.
 func mailDnsCanonicalValues(values []string) string {
 	ordered := slices.Clone(values)
 	slices.Sort(ordered)
 	return strings.Join(slices.Compact(ordered), "\n")
 }
 
+// Stop a repair kind when its network count exceeds both the absolute and proportional limits.
 func mailDnsRepairBlocked(settings *MailDnsSettings, count int, networks int) bool {
 	return count > max(settings.RepairMinimum, networks/100)
 }

@@ -1,3 +1,4 @@
+// Parse and compare DMARC policies while preserving the order of retained tags.
 package model
 
 import (
@@ -21,6 +22,7 @@ type mailDmarcPolicy struct {
 
 var errMailDmarcPolicy = errors.New("invalid or ambiguous DMARC policy")
 
+// Keep the first position of each tag when replacing its value.
 func (self *mailDmarcPolicy) set(tag, value string) {
 	if _, ok := self.tags[tag]; !ok {
 		self.order = append(self.order, tag)
@@ -28,6 +30,7 @@ func (self *mailDmarcPolicy) set(tag, value string) {
 	self.tags[tag] = value
 }
 
+// Emit nonempty tags in their original order.
 func (self *mailDmarcPolicy) String() string {
 	parts := []string{}
 	for _, tag := range self.order {
@@ -38,6 +41,7 @@ func (self *mailDmarcPolicy) String() string {
 	return strings.Join(parts, "; ")
 }
 
+// Rank enforcement from monitoring to rejection and mark unknown policies invalid.
 func mailDmarcLevel(value string) int {
 	switch value {
 	case "none":
@@ -50,6 +54,7 @@ func mailDmarcLevel(value string) int {
 	return -1
 }
 
+// Resolve inherited policy tags, including the fallback from nonexistent domains to subdomains.
 func (self *mailDmarcPolicy) effective(tag string) string {
 	if value := self.tags[tag]; value != "" {
 		return value
@@ -60,6 +65,7 @@ func (self *mailDmarcPolicy) effective(tag string) string {
 	return self.tags["p"]
 }
 
+// Supply a monitoring policy for an empty value and validate each supplied tag.
 func parseMailDmarcPolicy(value string) (*mailDmarcPolicy, error) {
 	if value == "" {
 		value = "v=DMARC1; p=none"
@@ -151,6 +157,7 @@ func managedMailDmarcPolicy(current, floor, report string) (step, served string,
 	return step, served, nil
 }
 
+// Track the report coverage and failures used to decide whether enforcement can advance.
 type mailDmarcWindow struct {
 	days          int
 	reporters     int

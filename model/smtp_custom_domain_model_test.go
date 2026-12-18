@@ -91,6 +91,7 @@ func newTestSmtpCustomDomainSigner(t testing.TB, domain string) *testSmtpCustomD
 	return &testSmtpCustomDomainSigner{selector: smtpTestSelector(), domain: domain, key: key}
 }
 
+// Sign with the delegated selector beneath the domain's .ur namespace.
 func (self *testSmtpCustomDomainSigner) DkimSelector() string { return self.selector + ".ur" }
 func (self *testSmtpCustomDomainSigner) DkimDomain() string   { return self.domain }
 func (self *testSmtpCustomDomainSigner) SignDkim(digest []byte) ([]byte, error) {

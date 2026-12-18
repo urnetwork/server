@@ -293,6 +293,7 @@ func InsertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggreg
 	return insertSmtpAggregate(ctx, report, server.Id{}, nil)
 }
 
+// Record a deduplicated aggregate, including any supplied source rows in the same transaction.
 func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource) (inserted bool, returnErr error) {
 	if !server.SidecarMg5Linked() {
 		returnErr = ErrSmtpReportUnlinked

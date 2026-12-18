@@ -94,6 +94,7 @@ func (self *outboundFixture) askCall(token string) *OnboardingAnswerCallResult {
 	return self.confirmCall(token, "")
 }
 
+// Request a call as the visitor who submitted the answer and return the confirmation.
 func (self *outboundFixture) confirmCall(token string, answer string) *OnboardingAnswerCallResult {
 	result, err := OnboardingAnswerCall(&OnboardingAnswerCallArgs{Token: token, Answer: answer}, self.visitor())
 	if err != nil {

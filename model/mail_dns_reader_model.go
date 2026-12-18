@@ -1,3 +1,4 @@
+// Compare authoritative and validated mail records while keeping private names inside their permitted scope.
 package model
 
 import (
@@ -25,6 +26,7 @@ type mailDnsReader struct {
 	exchange    func(context.Context, *dns.Msg, string, string) (*dns.Msg, error)
 }
 
+// Use the configured zone settings to choose the authorities and validating resolvers.
 func NewMailDnsReader(root string) MailDnsReader {
 	return MailDnsReaderFor(root, dnsZoneSettings())
 }
@@ -62,6 +64,7 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 	return reader
 }
 
+// Query one server, retrying over TCP when a UDP response is too large or truncated.
 func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, address string, recursive bool) (*dns.Msg, error) {
 	request := new(dns.Msg)
 	request.SetQuestion(dns.Fqdn(name), rrtype)
@@ -112,6 +115,7 @@ func (self *mailDnsReader) customerAuthorities(ctx context.Context, domain strin
 	return slices.Compact(addresses)
 }
 
+// Normalize DNS names, addresses, text fragments and certificate digests for comparison.
 func mailDnsRecordValue(record dns.RR) string {
 	switch row := record.(type) {
 	case *dns.PTR:
@@ -134,6 +138,7 @@ func mailDnsRecordValue(record dns.RR) string {
 	return ""
 }
 
+// Require usable key material and reject selectors marked for testing.
 func mailDnsDkimValid(value string) bool {
 	var key string
 	for _, pair := range strings.Split(value, ";") {
@@ -157,6 +162,7 @@ func mailDnsDkimValid(value string) bool {
 	return err == nil && ok && rsaKey.N.BitLen() == 2048
 }
 
+// Distinguish transport failure, missing data and an incorrect value for one answer.
 func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailDnsObservation {
 	answer := MailDnsObservation{State: "unreachable", Reason: "transport"}
 	if reply == nil {
@@ -235,6 +241,7 @@ func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailD
 	return answer
 }
 
+// Gather bounded observations, including a conflicting DMARC record of the other type.
 func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
 	ctx, cancel := context.WithTimeout(ctx, DefaultMailDnsSettings().CheckTimeout)
 	defer cancel()

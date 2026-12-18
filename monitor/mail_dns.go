@@ -1,3 +1,4 @@
+// Monitor shared mail DNS through configured resolvers and cache the latest findings between checks.
 package monitor
 
 import (
@@ -22,6 +23,7 @@ type mailDnsMonitor struct {
 	findings  []finding
 }
 
+// Reuse the current findings until the next scheduled observation.
 func (self *mailDnsMonitor) check(ctx context.Context, settings *dnsservice.DnsSettings, now time.Time) []finding {
 	self.stateLock.Lock()
 	if now.Before(self.next) {
@@ -45,6 +47,7 @@ func (self *mailDnsMonitor) check(ctx context.Context, settings *dnsservice.DnsS
 	return findings
 }
 
+// Compare the platform's expected mail records with the observations from the supplied reader.
 func checkSharedMailDns(ctx context.Context, root string, settings *dnsservice.DnsSettings, reader model.MailDnsReader) []finding {
 	var findings []finding
 	read := func(owner, rrtype, want, kind string) {

@@ -1,3 +1,4 @@
+// Exercise mail transport policy and TLS negotiation with controlled sender connections.
 package model
 
 import (

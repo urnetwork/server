@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Exercise metered compute billing against the ledger with a controllable payment provider.
 package computet3
 
 import (
@@ -21,16 +22,19 @@ type testPaygoMeter struct {
 	payerGone bool
 }
 
+// Return a synthetic setup address without contacting a payment service.
 func (self *testPaygoMeter) PaygoCheckout(context.Context, *controller.ComputePaygoChange, *model.ComputePaygoBilling) (string, error) {
 	return "https://checkout.example/setup", nil
 }
 
+// Simulate the payer disappearing between setup and the next charge.
 func (self *testPaygoMeter) PaygoMayBill(context.Context, *model.ComputePaygoBilling) (bool, error) {
 	return !self.payerGone, nil
 }
 
 var errPaygoNoReceipt = errors.New("synthetic lost receipt")
 
+// Count each reference, optionally losing the next receipt after the report arrives.
 func (self *testPaygoMeter) PaygoMeter(ctx context.Context, item *model.ComputePaygoUsage) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

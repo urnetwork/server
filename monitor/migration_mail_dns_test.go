@@ -1,3 +1,4 @@
+// Check the version and contents of the mail DNS migration contract.
 package monitor
 
 import (
@@ -7,6 +8,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// Require the contract to follow the linked migration marker and stay absent otherwise.
 func TestMailDnsMigrationContractFollowsTheMarker(t *testing.T) {
 	version := server.SidecarMailDnsMigrationVersion()
 	contracts := mailDnsMigrationContracts()

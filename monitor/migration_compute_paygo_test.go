@@ -1,3 +1,4 @@
+// Verify linked billing artifacts and detect drift after individual columns or indexes change.
 package monitor
 
 import (

@@ -1,3 +1,4 @@
+// Match invoice lines to the configured compute meter before paying for usage.
 package controller
 
 import (
@@ -9,6 +10,7 @@ import (
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
 
+// Accept both price representations and reject a missing or unrelated price.
 func TestComputePaygoInvoiceChecksTheMeterPrice(t *testing.T) {
 	row := &sidecarmodel.ComputePaygoBilling{CustomerId: "cus_team", ItemId: "si_compute", StripeSub: "sub_team"}
 	for _, test := range []struct {

@@ -1,3 +1,4 @@
+// Test MTA-STS policy and SMTP transport from the sender's perspective without submitting mail.
 package model
 
 import (
@@ -28,6 +29,7 @@ type mailDnsSender struct {
 	roots     *x509.CertPool
 }
 
+// Limit connections to mail and HTTPS ports on public addresses returned by the configured validator.
 func (self *mailDnsReader) sender() *mailDnsSender {
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
@@ -57,6 +59,7 @@ func (self *mailDnsReader) sender() *mailDnsSender {
 	return &mailDnsSender{dial: dial, transport: &http.Transport{DialContext: dial, DisableKeepAlives: true}}
 }
 
+// Read a bounded policy from the domain's MTA-STS host and check its hosts and lifetime.
 func (self *mailDnsSender) policy(ctx context.Context, domain string, hosts []string, maxAge time.Duration) string {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://mta-sts."+domain+"/.well-known/mta-sts.txt", nil)
 	if err != nil {
@@ -71,7 +74,7 @@ func (self *mailDnsSender) policy(ctx context.Context, domain string, hosts []st
 	if err != nil || response.StatusCode != http.StatusOK || media != "text/plain" {
 		return "policy_type"
 	}
-	const policyLimit = 64 << 10
+	const policyLimit = 64 * 1024
 	body, err := io.ReadAll(io.LimitReader(response.Body, policyLimit+1))
 	if err != nil || len(body) > policyLimit {
 		return "policy_size"
@@ -88,6 +91,7 @@ func (self *mailDnsSender) policy(ctx context.Context, domain string, hosts []st
 	return ""
 }
 
+// Check whether the named mail host offers a usable TLS upgrade on the SMTP port.
 func (self *mailDnsSender) startTls(ctx context.Context, host string, tlsa string) string {
 	host = strings.TrimSuffix(host, ".")
 	conn, err := self.dial(ctx, "tcp", net.JoinHostPort(host, "25"))

@@ -1,3 +1,4 @@
+// Persist mail record observations and present the most urgent available action for each domain.
 package model
 
 import (
@@ -14,16 +15,19 @@ import (
 var ErrMailDnsRefused = errors.New("mail records permission refused")
 var ErrMailDnsPending = errors.New("a current authoritative answer is required")
 
+// A record is identified within a network by domain, owner and DNS type.
 type mailDnsKey struct {
 	domain string
 	owner  string
 	rrtype string
 }
 
+// Use the same lookup key as the corresponding expected record.
 func (self *mailDnsCheck) id() mailDnsKey {
 	return mailDnsKey{domain: self.domain, owner: self.Owner, rrtype: self.Type}
 }
 
+// Load the stored checks for one network, including retry and departure state.
 func mailDnsRows(ctx context.Context, query server.PgCanQuery, networkId server.Id) []*mailDnsCheck {
 	checks := []*mailDnsCheck{}
 	result, err := query.Query(ctx, `
@@ -49,6 +53,7 @@ func mailDnsRows(ctx context.Context, query server.PgCanQuery, networkId server.
 	return checks
 }
 
+// Insert or refresh the current observation and repair state for this record.
 func (self *mailDnsCheck) store(ctx context.Context, tx server.PgTx, networkId server.Id) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		INSERT INTO mail_dns_check (network_id, domain, owner, rrtype, kind, state, reason, want, have,
@@ -67,6 +72,7 @@ func (self *mailDnsCheck) store(ctx context.Context, tx server.PgTx, networkId s
 		self.graceUntil, self.departTime, self.repairKind, self.repairPass, self.cacheSeconds))
 }
 
+// Attribute a mail record event to its requesting session or to the background worker.
 func mailDnsEvent(ctx context.Context, tx server.PgTx, networkId server.Id, action string, clientSession *session.ClientSession) {
 	event := &AdminEvent{
 		NetworkId: networkId, ActorKind: AdminEventActorSystem, Action: "mail.records." + action,
@@ -78,6 +84,7 @@ func mailDnsEvent(ctx context.Context, tx server.PgTx, networkId server.Id, acti
 	AddAdminEventInTx(ctx, tx, event)
 }
 
+// Check active team permissions or personal ownership before offering administrative actions.
 func mailDnsAdmin(ctx context.Context, query server.PgTx, clientSession *session.ClientSession) bool {
 	byJwt := clientSession.ByJwt
 	member := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
@@ -94,6 +101,7 @@ func mailDnsAdmin(ctx context.Context, query server.PgTx, clientSession *session
 	return personal
 }
 
+// Group records by domain and choose the highest priority prompt visible to the caller.
 func mailDnsDisplay(rows []*mailDnsCheck, admin bool, settings *MailDnsSettings) *MailRecords {
 	answer := &MailRecords{Domains: []*MailDomain{}, Fixes: []string{}}
 	var current *MailDomain
@@ -156,6 +164,7 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 	return answer, nil
 }
 
+// Mark active custom records as departing and cancel their outstanding repairs.
 func departMailDomainInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string, now time.Time) {
 	if !server.SidecarMailDnsLinked() {
 		return

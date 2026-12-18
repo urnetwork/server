@@ -1,3 +1,4 @@
+// Check repair thresholds, selector compatibility and cache timing using synthetic DNS answers.
 package model
 
 import (
@@ -73,6 +74,7 @@ func TestMailDnsPersistence(t *testing.T) {
 	}
 }
 
+// Exercise both bounds of the per-kind repair limit, including equality.
 func TestMailDnsRepairBreaker(t *testing.T) {
 	for _, test := range []struct {
 		affected int
@@ -173,6 +175,7 @@ func TestMailDnsSignedTemplate(t *testing.T) {
 	}
 }
 
+// Check the destinations consulted for a private name without sending a public query.
 func TestMailDnsPrivateAnswers(t *testing.T) {
 	reader := &mailDnsReader{authorities: []string{"ns1", "ns2"}, validators: [2]string{"inside", "outside"}}
 	var calls []string
@@ -200,6 +203,7 @@ func TestMailDnsPrivateAnswers(t *testing.T) {
 	}
 }
 
+// Retain the legacy selector owner and record type only for the applicable delegation mode.
 func TestMailDnsCustomSelectorFallback(t *testing.T) {
 	for _, tc := range []struct {
 		mode      string
@@ -239,6 +243,7 @@ func TestMailDnsCustomSelectorFallback(t *testing.T) {
 	}
 }
 
+// Multiple failed repairs for one network must contribute just one warning.
 func TestMailDnsRepairWarnsOncePerNetwork(t *testing.T) {
 	pass := MailDnsPass{}
 	first, other := server.NewId(), server.NewId()
@@ -247,6 +252,7 @@ func TestMailDnsRepairWarnsOncePerNetwork(t *testing.T) {
 	}
 }
 
+// A changed answer can stay cached for the old TTL even if its replacement expires sooner.
 func TestMailDnsCustomChangeUsesReplacedTtl(t *testing.T) {
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	settings := DefaultMailDnsSettings()

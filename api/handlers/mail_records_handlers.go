@@ -1,3 +1,4 @@
+// Serve mail record checks and require the matching write gates for DNS changes.
 package handlers
 
 import (
@@ -13,6 +14,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Require the mail schema for every read and a writable MX service for an explicit repair.
 func mailRecordsRoute(w http.ResponseWriter, r *http.Request, force, repair bool) {
 	if !mailRoutesOpen() || !server.SidecarMailDnsLinked() {
 		server.WriteGateClosed(w, 0)
@@ -31,18 +33,22 @@ func mailRecordsRoute(w http.ResponseWriter, r *http.Request, force, repair bool
 	router.WrapRequireClient(router.PrivateErrors(impl), w, r)
 }
 
+// Read the current records, honoring a requested check where the model permits it.
 func GetMailRecords(w http.ResponseWriter, r *http.Request) {
 	mailRecordsRoute(w, r, false, false)
 }
 
+// Ask for a fresh observation without authorizing any repair.
 func CheckMailRecords(w http.ResponseWriter, r *http.Request) {
 	mailRecordsRoute(w, r, true, false)
 }
 
+// Request a fresh check and repair under the calling network's write gate.
 func RepairMailRecords(w http.ResponseWriter, r *http.Request) {
 	mailRecordsRoute(w, r, true, true)
 }
 
+// Expose refusal, pending checks and service failure without leaking internal errors.
 func mailDnsRouteError(err error) error {
 	switch {
 	case err == nil:
@@ -56,6 +62,7 @@ func mailDnsRouteError(err error) error {
 	}
 }
 
+// Refuse changes while mail routes, the migration or DNS writes are unavailable.
 func mailDnsCanWrite(w http.ResponseWriter) bool {
 	gate := server.CurrentSidecarConfig().Service(sidecar.ServiceGateDns)
 	if !mailRoutesOpen() || !server.SidecarMailDnsLinked() || !gate.Enabled() || !gate.Writes() {
@@ -65,6 +72,7 @@ func mailDnsCanWrite(w http.ResponseWriter) bool {
 	return true
 }
 
+// Return the records for manual application until an approved provider is configured.
 func ConnectMailDns(w http.ResponseWriter, r *http.Request) {
 	if !mailDnsCanWrite(w) {
 		return
@@ -79,6 +87,7 @@ func ConnectMailDns(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
+// Apply the authenticated caller's choice of DMARC management for one domain.
 func ManageMailDmarc(w http.ResponseWriter, r *http.Request) {
 	if !mailDnsCanWrite(w) {
 		return

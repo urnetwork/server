@@ -1,3 +1,4 @@
+// Derive expected mail records from the network zone and repair only records managed by the service.
 package model
 
 import (
@@ -15,6 +16,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// Pair the DNS question with any managed record set eligible for repair.
 type mailDnsTarget struct {
 	MailDnsQuestion
 	set        *dnsservice.DnsRecordSet
@@ -22,10 +24,12 @@ type mailDnsTarget struct {
 	repairKind string
 }
 
+// Identify the stored observation for this target by its domain, owner and type.
 func (self *mailDnsTarget) id() mailDnsKey {
 	return mailDnsKey{domain: self.Domain, owner: self.Owner, rrtype: self.Type}
 }
 
+// Render the expected record set in the same form as the reader's answers.
 func mailDnsValues(set *dnsservice.DnsRecordSet) string {
 	if set == nil {
 		return ""
@@ -40,6 +44,7 @@ func mailDnsValues(set *dnsservice.DnsRecordSet) string {
 	return mailDnsCanonicalValues(set.Rdata)
 }
 
+// Keep the versioned zone state and its derived targets together during a check.
 type mailDnsSnapshot struct {
 	networkId   server.Id
 	root        string
@@ -53,6 +58,7 @@ type mailDnsSnapshot struct {
 	checks      map[mailDnsKey]*mailDnsCheck
 }
 
+// Normalize the owner and domain before adding the question to the snapshot.
 func (self *mailDnsSnapshot) addTarget(kind, domain, owner, rrtype, want string) *mailDnsTarget {
 	target := &mailDnsTarget{MailDnsQuestion: MailDnsQuestion{
 		Domain: strings.TrimSuffix(domain, "."), Owner: dns.CanonicalName(owner),
@@ -144,6 +150,7 @@ func mailDnsSnapshotInTx(ctx context.Context, tx server.PgTx, networkId server.I
 	return snapshot, nil
 }
 
+// Derive certificate records and selectors from the mail devices' published keys.
 func (self *mailDnsSnapshot) addDeviceRecords(ctx context.Context, tx server.PgTx, apexes []string, mail bool) {
 	if !mail {
 		return
@@ -204,6 +211,7 @@ func (self *mailDnsSnapshot) addDeviceRecords(ctx context.Context, tx server.PgT
 	})
 }
 
+// Incorporate verified custom domains and their applicable alignment requirements.
 func (self *mailDnsSnapshot) addCustomDomains(ctx context.Context) {
 	domains := GetNetworkVerifiedDomains(ctx, self.networkId)
 	if len(domains) == 0 {
@@ -237,6 +245,7 @@ func (self *mailDnsSnapshot) addCustomDomains(ctx context.Context) {
 	})
 }
 
+// Add a custom domain's expected records for its current delegation mode.
 func (self *mailDnsSnapshot) addCustomDomain(domain, token, management, step, mode string, strict []string) {
 	add := func(owner, rrtype, want string) {
 		self.addTarget("custom", domain, owner, rrtype, want)
@@ -291,6 +300,7 @@ func (self *mailDnsSnapshot) addCustomDomain(domain, token, management, step, mo
 	}
 }
 
+// Assemble the eligible repairs and apply the managed changes in the zone transaction.
 func (self *mailDnsSnapshot) repairInTx(ctx context.Context, tx server.PgTx, allowed map[string]bool, backfill bool, now time.Time) (int, error) {
 	var managed []dnsservice.DnsRecordKey
 	var desired []dnsservice.DnsRecordSet
@@ -345,6 +355,7 @@ type mailDnsWrite struct {
 	due    time.Time
 }
 
+// Remember the previous values needed to estimate cache grace after a zone write.
 func previousMailDnsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, write *dnsservice.DnsZoneWrite, now time.Time) *mailDnsWrite {
 	change := &mailDnsWrite{}
 	include := func(owner string, rrtype uint16) {
@@ -392,6 +403,7 @@ func previousMailDnsInTx(ctx context.Context, tx server.PgTx, networkId server.I
 	return change
 }
 
+// Bring the next check forward without delaying an earlier one.
 func (self *mailDnsWrite) scheduleInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE network_dns_zone SET mail_records_due = least(mail_records_due,$3) WHERE network_id = $1 AND root = $2

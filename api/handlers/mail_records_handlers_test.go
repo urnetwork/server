@@ -1,5 +1,6 @@
 //go:build !sidecar_pending
 
+// Exercise mail record endpoints on a build without the pending DNS schema.
 package handlers
 
 import (
@@ -8,6 +9,7 @@ import (
 	"testing"
 )
 
+// Each route must refuse the request before relying on any unlinked table.
 func TestMailDnsRoutesRefuseBeforeMigration(t *testing.T) {
 	for _, route := range []struct {
 		method  string

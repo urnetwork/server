@@ -295,6 +295,7 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 	})
 }
 
+// Seed the departing network's mail data so deletion can be checked across related tables.
 func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId server.Id, domain string) {
 	t.Helper()
 	now := server.NowUtc()

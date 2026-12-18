@@ -1,3 +1,4 @@
+// Manage a verified custom domain's DNS records, provider handoff and DMARC policy transitions.
 package model
 
 import (
@@ -21,16 +22,19 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// Identify the domain and record groups the caller wants to apply.
 type MailDnsConnectArgs struct {
 	Domain string   `json:"domain"`
 	Groups []string `json:"groups"`
 }
 
+// Choose whether to manage DMARC for one domain.
 type MailDnsManageArgs struct {
 	Domain string `json:"domain"`
 	Manage bool   `json:"manage"`
 }
 
+// Return the records to copy and the provider link when one is available.
 type MailDnsChange struct {
 	Domain   string        `json:"domain"`
 	ApplyUrl string        `json:"apply_url,omitempty"`
@@ -45,11 +49,13 @@ type MailDnsProvider struct {
 	SupportsNs bool
 }
 
+// Pair host discovery with the key used to sign a provider handoff.
 type MailDnsConnectHost struct {
 	Discover   func(ctx context.Context, name string) (*MailDnsProvider, error)
 	SigningKey *rsa.PrivateKey
 }
 
+// Keep the domain's delegation, zone policy and latest observations together during a change.
 type mailDnsCustom struct {
 	networkId  server.Id
 	domain     string
@@ -66,6 +72,7 @@ type mailDnsCustom struct {
 	mx         *mailDnsCheck
 }
 
+// Read the domain token and lock its network zone before consulting policy and active records.
 func mailDnsCustomInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root, domain string) *mailDnsCustom {
 	custom := &mailDnsCustom{networkId: networkId, domain: domain, root: root}
 	result, err := tx.Query(ctx, `
@@ -103,10 +110,12 @@ func mailDnsCustomInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	return custom
 }
 
+// Locate this domain's delegated DMARC record under the network apex.
 func (self *mailDnsCustom) managedOwner() string {
 	return self.token + "._dmarc." + self.apex
 }
 
+// Publish the policy at its token owner or remove the record when the policy is empty.
 func (self *mailDnsCustom) writePolicy(ctx context.Context, tx server.PgTx, served string) error {
 	key := dnsservice.DnsRecordKey{Owner: self.managedOwner(), Type: dns.TypeTXT}
 	var sets []dnsservice.DnsRecordSet
@@ -117,6 +126,7 @@ func (self *mailDnsCustom) writePolicy(ctx context.Context, tx server.PgTx, serv
 	return err
 }
 
+// Give the domain a bounded period of more frequent checks after a change.
 func (self *mailDnsCustom) poll(ctx context.Context, tx server.PgTx, now time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE network_domain SET mail_poll_until = $3 WHERE network_id = $1 AND domain = $2
@@ -126,6 +136,7 @@ func (self *mailDnsCustom) poll(ctx context.Context, tx server.PgTx, now time.Ti
 	`, self.networkId, self.root, now))
 }
 
+// Require both administrative and policy permission in the transaction making the change.
 func mailDnsAuthorizesChange(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
 	return teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionAdmin) &&
 		teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionPolicy)
@@ -208,6 +219,7 @@ func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSessi
 	return answer, nil
 }
 
+// Bind the chosen groups and ownership parameters to the approved HTTPS endpoint.
 func (self *MailDnsConnectHost) signedUrl(provider *MailDnsProvider, custom *mailDnsCustom, groups []string) (string, error) {
 	base, err := url.Parse(provider.ApplyBase)
 	if err != nil || base.Scheme != "https" || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || provider.Id == "" {
@@ -450,6 +462,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 	return nil
 }
 
+// Hold the policy in the leaving state while cached answers expire.
 func (self *mailDnsCustom) beginDrain(ctx context.Context, tx server.PgTx, now time.Time) {
 	server.RaisePgResult(tx.Exec(ctx, `
 		UPDATE network_domain SET dmarc_management = 'leaving', dmarc_hold = 'cache', dmarc_since = $3
@@ -457,6 +470,7 @@ func (self *mailDnsCustom) beginDrain(ctx context.Context, tx server.PgTx, now t
 	`, self.networkId, self.domain, now))
 }
 
+// Withdraw the managed policy before recording that management has stopped.
 func (self *mailDnsCustom) endManagement(ctx context.Context, tx server.PgTx) error {
 	if err := self.writePolicy(ctx, tx, ""); err != nil {
 		return err
@@ -469,6 +483,7 @@ func (self *mailDnsCustom) endManagement(ctx context.Context, tx server.PgTx) er
 	return nil
 }
 
+// Recheck the domain under the zone lock before applying an observation to its management state.
 func settleMailDmarc(ctx context.Context, networkId server.Id, root string, row *mailDnsCheck, now time.Time) error {
 	return dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
