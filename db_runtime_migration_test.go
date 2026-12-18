@@ -145,13 +145,18 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // triggers. Then the usage archive's capture that leaves no copy of a
 // zero-byte snapshot, 1072 (db_provider_usage_archive.go), a function body
 // only; the release that ships with it deletes zero-usage contracts at close,
-// which a head without it would archive, so it takes no allowance. Binaries
-// require the full head 1072. Pinned to this list: whoever appends migration
-// 1073 updates this test, and decides there whether binaries with it run
-// against a head without it.
+// which a head without it would archive, so it takes no allowance. Then a
+// parent's active children by the parent, 1073
+// (db_network_client_active_child_index.go), an index built online, which the
+// descendant walk of the release that ships with it reads; that walk reads the
+// parents' devices while the index is missing or invalid, but a head without
+// it leaves every walk on the devices' history, so it takes no allowance.
+// Binaries require the full head 1073. Pinned to this list: whoever appends
+// migration 1074 updates this test, and decides there whether binaries with it
+// run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1072 || required != 1072 {
-		t.Fatalf("%d migrations require head %d, want 1072 requiring 1072", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1073 || required != 1073 {
+		t.Fatalf("%d migrations require head %d, want 1073 requiring 1073", count, required)
 	}
 }
 

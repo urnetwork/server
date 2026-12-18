@@ -1272,6 +1272,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the usage archive's capture leaves no copy of a zero-byte snapshot,
 		// versioned by its position
 		[]snMainnetMigrationContract{providerUsageArchiveZeroByteSkipMigrationContract()},
+		// active child clients by parent, built online, versioned by its
+		// position
+		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},
 	))
 })
 
