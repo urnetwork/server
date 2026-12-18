@@ -245,6 +245,12 @@ var pageClasses = []pageClass{
 		action:         "compute_reconcile's report: the provider's bill against our charges and spends; raise a billing fault before the next week's transfer",
 	},
 	{
+		class:          "compute-cache-day",
+		row:            "a model's daily cached input share below 80% or down ten points from its seven-day median",
+		firstMilestone: "M12",
+		action:         "compare the model's bench reports and template probe, then check provider routing and cache lifetime",
+	},
+	{
 		class:          "compute-rollup-mismatch",
 		row:            "a day's spend rollup differing from its charges, or a network's totals from its day rows and pruned sums",
 		firstMilestone: "M12",

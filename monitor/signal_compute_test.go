@@ -136,7 +136,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := strings.Index(string(catalog), "## 32. ")
+	start := strings.Index(string(catalog), "## 33. Compute ")
 	if start < 0 {
 		t.Fatal("SIGNALS.md has no §33")
 	}
@@ -166,12 +166,15 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	}
 }
 
-// No family's query keeps a label but a provider's catalog id, or matches on one that could name a network, member,
+// No family's query keeps a label but a catalog provider or cache alert model, or matches on one that could name a network, member,
 // sidecar or request: its matchers are the environment and closed sets (I-13).
 func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 	for _, family := range computeTestFamilies() {
 		query := computeFamilyQuery("synthetic", DefaultComputeMonitorSettings(), family)
 		for _, group := range regexp.MustCompile(`by \(([^)]*)\)`).FindAllStringSubmatch(query, -1) {
+			if group[1] == "model" && family.family == computeFamilyLedger && strings.Count(query, "by (model)") == 1 && strings.Contains(query, "max by (model) (("+computeMetricCacheDay) {
+				continue
+			}
 			if group[1] != "provider" {
 				t.Errorf("%s keeps %q", family.key, group[1])
 			}
@@ -198,8 +201,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 26 {
-		t.Errorf("the families report %d page classes, §14.7 twenty-six", len(ruleClasses))
+	if len(ruleClasses) != 28 {
+		t.Errorf("the families report %d page classes, §14.7, §14.10 and §50.5 twenty-eight", len(ruleClasses))
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {
