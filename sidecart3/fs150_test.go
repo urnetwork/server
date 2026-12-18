@@ -33,3 +33,10 @@ func TestFs150ConfigStatementsOnT3(t *testing.T) {
 		RunRegisteredClause(tb, "FS-150", "config statements", nil)
 	})
 }
+
+// Check the listener's admission verdict separately from the ticket's evidence.
+func TestFs150AdmissionTicketOnT3(t *testing.T) {
+	testEnv().Run(t, func(tb testing.TB) {
+		RunRegisteredClause(tb, "FS-150", "admission ticket", nil)
+	})
+}
