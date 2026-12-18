@@ -378,10 +378,11 @@ func socketRegistrationRecord(registration *sidecar.SocketRegistration) string {
 
 // Where m:<L>'s lease fields begin, by its field count: an m with 17.2.10's two lists has fourteen
 // registration fields, one from before has twelve, and either may carry the three lease fields or not; an
-// m the group script writes now carries store_genesis and the stated expiry as a fifteenth and sixteenth
-// registration field and always the three lease fields, nineteen in all, and one written before the stated
-// expiry eighteen. A record of registration fields alone is never written with store_genesis, so fifteen
-// keeps meaning twelve and the lease's three. 0 for no lease, -1 for a count no record has.
+// m the group script writes now carries store_genesis, the stated expiry and the lease's ticket_key as a
+// fifteenth, sixteenth and seventeenth field and always the three lease fields, twenty in all, one written
+// before the ticket_key nineteen, and one written before the stated expiry eighteen. A record of registration
+// fields alone is never written with store_genesis, so fifteen keeps meaning twelve and the lease's three. 0
+// for no lease, -1 for a count no record has.
 func socketLeaseFieldIndex(fieldCount int) int {
 	switch fieldCount {
 	case 12, 14:
@@ -394,8 +395,29 @@ func socketLeaseFieldIndex(fieldCount int) int {
 		return 15
 	case 19:
 		return 16
+	case 20:
+		return 17
 	}
 	return -1
+}
+
+// The ticket_key field of an m, in hex, after the stated expiry and before the lease's three (§9.6, D-SOCK-23): the
+// lease's MAC key, which a Find MACs its listener's tickets under. Empty for none.
+func socketTicketKeyField(ticketKey []byte) string {
+	return hex.EncodeToString(ticketKey)
+}
+
+// The lease's ticket_key from m:<L>'s record, nil for a record written before keys were kept or one with none.
+func socketParseTicketKey(record string) ([]byte, error) {
+	fields := strings.Split(record, ";")
+	if len(fields) != 20 || fields[16] == "" {
+		return nil, nil
+	}
+	ticketKey, err := hex.DecodeString(fields[16])
+	if err != nil || len(ticketKey) != sidecar.SocketTicketKeyByteCount {
+		return nil, errors.New("socket store: a malformed lease ticket key")
+	}
+	return ticketKey, nil
 }
 
 // The store_genesis field of an m, in hex, after acme and before the stated expiry (DESIGN §9.8's
@@ -506,7 +528,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 	if registration.Claim, err = base64.StdEncoding.DecodeString(fields[11]); err != nil {
 		return nil, 0, malformed
 	}
-	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 || len(fields) == 19 {
+	if len(fields) == 14 || len(fields) == 17 || len(fields) == 18 || len(fields) == 19 || len(fields) == 20 {
 		if fields[12] != "" {
 			for _, nameHex := range strings.Split(fields[12], ",") {
 				name, err := hexText(nameHex)
@@ -534,7 +556,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 			}
 		}
 	}
-	if len(fields) == 18 || len(fields) == 19 {
+	if len(fields) == 18 || len(fields) == 19 || len(fields) == 20 {
 		if registration.StoreGenesis, err = hex.DecodeString(fields[14]); err != nil {
 			return nil, 0, malformed
 		}
@@ -542,7 +564,7 @@ func socketParseRegistrationRecord(record string, inflightRecord string) (*sidec
 			registration.StoreGenesis = nil
 		}
 	}
-	if len(fields) == 19 && fields[15] != "" {
+	if (len(fields) == 19 || len(fields) == 20) && fields[15] != "" {
 		// the stated expiry, positive where written
 		if registration.GrantExpireMillis, err = strconv.ParseInt(fields[15], 10, 64); err != nil || registration.GrantExpireMillis <= 0 {
 			return nil, 0, malformed
@@ -583,6 +605,10 @@ func socketParseListener(values []string) (*socketsservice.SocketStoreListener, 
 		return nil, err
 	}
 	sidecarId, policyVersion, setVersion, err := socketParseLeaseRecord(values[2])
+	if err != nil {
+		return nil, err
+	}
+	ticketKey, err := socketParseTicketKey(values[2])
 	if err != nil {
 		return nil, err
 	}
@@ -655,6 +681,7 @@ func socketParseListener(values []string) (*socketsservice.SocketStoreListener, 
 		SidecarId:     sidecarId,
 		PolicyVersion: policyVersion,
 		SetVersion:    setVersion,
+		TicketKey:     ticketKey,
 	}, nil
 }
 
@@ -719,25 +746,37 @@ func (self *SocketStore) delCall(networkId connect.Id, nameKey []byte, listenerC
 }
 
 // What a group's put or del answered: its status, its flag, the newest lease and a position, with put's
-// fence cause.
+// fence cause and an ok put's lease ticket_key.
 type socketGroupAnswer struct {
 	status         string
 	flag           bool
 	maxLeaseMillis int64
 	position       uint64
 	cause          socketsservice.SocketRemoveCause
+	ticketKey      []byte
 }
 
-// A put's reply, six values, or a del's, five.
+// A put's reply, six values, an ok put's seven with the lease's ticket_key in hex, or a del's, five.
 func socketParseGroupReply(reply any) (*socketGroupAnswer, error) {
 	values, err := socketReplyStrings(reply)
 	if err != nil {
 		return nil, err
 	}
-	if len(values) != 5 && len(values) != 6 {
+	if len(values) != 5 && len(values) != 6 && len(values) != 7 {
 		return nil, errors.New("socket store: a malformed group reply")
 	}
-	answer := &socketGroupAnswer{status: values[0], flag: values[1] == "1"}
+	var ticketKey []byte
+	if len(values) == 7 {
+		if ticketKey, err = hex.DecodeString(values[6]); err != nil ||
+			(len(ticketKey) != 0 && len(ticketKey) != sidecar.SocketTicketKeyByteCount) {
+			return nil, errors.New("socket store: a malformed lease ticket key")
+		}
+		if len(ticketKey) == 0 {
+			ticketKey = nil
+		}
+		values = values[:6]
+	}
+	answer := &socketGroupAnswer{status: values[0], flag: values[1] == "1", ticketKey: ticketKey}
 	if answer.maxLeaseMillis, err = strconv.ParseInt(values[3], 10, 64); err != nil {
 		return nil, err
 	}
@@ -845,10 +884,16 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 
 		calls := []*socketScriptCall{}
 		pageNameKeys := map[string]bool{}
-		for _, registration := range page.Registrations {
+		for index, registration := range page.Registrations {
 			exclusive := "0"
 			if registration.Exclusive {
 				exclusive = "1"
+			}
+			// the page's fresh ticket_key, which the script takes unless the live lease of the same listen holds one
+			// (D-SOCK-23)
+			var ticketKey []byte
+			if index < len(page.TicketKeys) {
+				ticketKey = page.TicketKeys[index]
 			}
 			pageNameKeys[string(registration.NameKey())] = true
 			calls = append(calls, &socketScriptCall{
@@ -859,7 +904,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 					socketRegistrationRecord(registration), registration.Inflight,
 					hex.EncodeToString([]byte(registration.Protocol)), exclusive,
 					sidecarHex, setVersion, policyVersion, socketStoreGenesisField(registration),
-					socketStatedExpireField(registration),
+					socketStatedExpireField(registration), socketTicketKeyField(ticketKey),
 				},
 			})
 		}
@@ -914,6 +959,7 @@ func (self *SocketStore) ApplyPage(ctx context.Context, page *socketsservice.Soc
 			case "ok":
 				outcome.FirstListener = answer.flag
 				outcome.PriorPolicyVersion = answer.position
+				outcome.TicketKey = answer.ticketKey
 				heldNameKeys[string(registration.NameKey())] = true
 				update := &socketNameUpdate{nameKey: registration.NameKey(), maxLeaseMillis: answer.maxLeaseMillis, kind: "e"}
 				if len(registration.NameToken) != 0 {
@@ -1151,6 +1197,56 @@ func (self *SocketStore) ListListeners(ctx context.Context, networkId connect.Id
 		return a.Candidate.ListenerClientId.Cmp(b.Candidate.ListenerClientId)
 	})
 	return listeners, nil
+}
+
+// See socketsservice.SocketStore. One script on the group's slot, which reads each named listener's m while its
+// lease is live.
+func (self *SocketStore) LeaseTicketKeys(ctx context.Context, networkId connect.Id, nameKey []byte, listenerClientIds []connect.Id) ([]*socketsservice.SocketStoreLeaseKey, error) {
+	leaseKeys := make([]*socketsservice.SocketStoreLeaseKey, len(listenerClientIds))
+	if len(listenerClientIds) == 0 {
+		return leaseKeys, nil
+	}
+	nowMillis := self.clock.Now().UnixMilli()
+	args := []any{nowMillis}
+	for _, listenerClientId := range listenerClientIds {
+		args = append(args, socketHexId(listenerClientId))
+	}
+	err := self.redis(ctx, func(client server.RedisClient) error {
+		reply, err := self.runScript(ctx, client, "lease_keys", socketGroupKeys(networkId, nameKey), args...)
+		if err != nil {
+			return err
+		}
+		values, err := socketReplyStrings(reply)
+		if err != nil {
+			return err
+		}
+		if len(values) != len(listenerClientIds) {
+			return errors.New("socket store: a malformed lease keys reply")
+		}
+		for index, record := range values {
+			if record == "" {
+				continue
+			}
+			ticketKey, err := socketParseTicketKey(record)
+			if err != nil {
+				return err
+			}
+			if ticketKey == nil {
+				// a lease written before keys were kept
+				continue
+			}
+			listenId, err := socketParseHexId(strings.SplitN(record, ";", 2)[0])
+			if err != nil {
+				return err
+			}
+			leaseKeys[index] = &socketsservice.SocketStoreLeaseKey{ListenId: listenId, TicketKey: ticketKey}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return leaseKeys, nil
 }
 
 var _ socketsservice.SocketListenersStore = (*SocketStore)(nil)
