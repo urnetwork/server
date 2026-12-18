@@ -20,6 +20,7 @@ import (
 // The worker talks only to its configured validating resolvers and to the
 // authorities. It never falls back to the system resolver for a private name.
 type mailDnsReader struct {
+	limits      *MailDnsSettings
 	authorities []string
 	validators  [2]string
 	exchange    func(context.Context, *dns.Msg, string, string) (*dns.Msg, error)
@@ -35,7 +36,7 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 	if records == nil || len(settings.MailValidators) != 2 {
 		return nil
 	}
-	reader := &mailDnsReader{}
+	reader := &mailDnsReader{limits: DefaultMailDnsSettings()}
 	for index, endpoint := range settings.MailValidators {
 		address, err := netip.ParseAddrPort(endpoint)
 		if err != nil || !address.Addr().IsPrivate() && !address.Addr().IsLoopback() {
@@ -55,7 +56,7 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 		}
 	}
 	reader.exchange = func(ctx context.Context, message *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
-		client := &dns.Client{Net: transport, Timeout: 2 * time.Second}
+		client := &dns.Client{Net: transport, Timeout: reader.limits.ResolverTimeout}
 		answer, _, err := client.ExchangeContext(ctx, message, endpoint)
 		return answer, err
 	}
@@ -67,10 +68,10 @@ func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, 
 	request.SetQuestion(dns.Fqdn(name), rrtype)
 	request.RecursionDesired = recursive
 	if recursive {
-		request.SetEdns0(1232, true)
+		request.SetEdns0(self.limits.effective().DnsEdnsMaxBytes, true)
 	}
 	answer, err := self.exchange(ctx, request, address, "udp")
-	if err == nil && answer != nil && (answer.Truncated || answer.Len() > 512) {
+	if err == nil && answer != nil && (answer.Truncated || answer.Len() > self.limits.effective().DnsUdpMaxBytes) {
 		return self.exchange(ctx, request, address, "tcp")
 	}
 	return answer, err
@@ -157,7 +158,8 @@ func mailDnsDkimValid(value string) bool {
 	return err == nil && ok && rsaKey.N.BitLen() == 2048
 }
 
-func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailDnsObservation {
+func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailDnsObservation {
+	limits := self.limits.effective()
 	answer := MailDnsObservation{State: "unreachable", Reason: "transport"}
 	if reply == nil {
 		return answer
@@ -212,7 +214,7 @@ func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailD
 			answer.Reason = "nonminimal_answer"
 			return answer
 		}
-		if q.Type == "TXT" && reply.Len() > 512 && (q.Owner != dns.Fqdn(q.Domain) || reply.Len() > 1232) {
+		if q.Type == "TXT" && reply.Len() > limits.DnsUdpMaxBytes && (q.Owner != dns.Fqdn(q.Domain) || reply.Len() > int(limits.DnsEdnsMaxBytes)) {
 			answer.Reason = "large_answer"
 			return answer
 		}
@@ -225,7 +227,7 @@ func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailD
 		answer.Reason = "invalid_key"
 		return answer
 	}
-	if strings.HasPrefix(q.Want, "v=spf1") && len(answer.Have) > 450 || strings.HasPrefix(q.Want, "v=DMARC1") && len(answer.Have) > 255 {
+	if strings.HasPrefix(q.Want, "v=spf1") && len(answer.Have) > limits.SpfMaxBytes || strings.HasPrefix(q.Want, "v=DMARC1") && len(answer.Have) > limits.DmarcMaxBytes {
 		answer.Reason = "large_record"
 		return answer
 	}
@@ -236,7 +238,7 @@ func judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailD
 }
 
 func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
-	ctx, cancel := context.WithTimeout(ctx, DefaultMailDnsSettings().CheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, self.limits.effective().CheckTimeout)
 	defer cancel()
 	evidence := MailDnsEvidence{}
 	authorities := self.authorities
@@ -251,7 +253,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 	}
 	for _, address := range authorities {
 		reply, _ := self.ask(ctx, q.Owner, dns.StringToType[q.Type], address, false)
-		answer := judgeMailDnsAnswer(q, reply, false)
+		answer := self.judgeMailDnsAnswer(q, reply, false)
 		if answer.State == "missing" && q.Kind == "custom" && strings.HasPrefix(q.Owner, "_dmarc.") {
 			other := q
 			if q.Type == "CNAME" {
@@ -260,7 +262,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 				other.Type, other.Want = "CNAME", ""
 			}
 			alternate, _ := self.ask(ctx, q.Owner, dns.StringToType[other.Type], address, false)
-			if observed := judgeMailDnsAnswer(other, alternate, false); observed.Have != "" {
+			if observed := self.judgeMailDnsAnswer(other, alternate, false); observed.Have != "" {
 				answer.State, answer.Reason, answer.Have = "wrong", "other_policy", observed.Have
 			}
 		}
@@ -268,7 +270,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 	}
 	for index, address := range self.validators {
 		reply, _ := self.ask(ctx, q.Owner, dns.StringToType[q.Type], address, true)
-		evidence.Validators[index] = judgeMailDnsAnswer(q, reply, true)
+		evidence.Validators[index] = self.judgeMailDnsAnswer(q, reply, true)
 	}
 	if q.Kind == "platform" {
 		// External platform names are checked from both private validating sites.
@@ -284,9 +286,9 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 		case q.Type == "TLSA" && q.Want != "" && strings.HasPrefix(q.Owner, "_25._tcp."):
 			reason = self.sender().startTls(ctx, strings.TrimPrefix(q.Owner, "_25._tcp."), q.Want)
 		case strings.HasPrefix(q.Owner, "_mta-sts.") && len(q.MxHosts) > 0:
-			age := 14 * 24 * time.Hour
+			age := self.limits.effective().RootPolicyAge
 			if q.Kind == "custom" {
-				age = 24 * time.Hour
+				age = self.limits.effective().CustomPolicyAge
 			}
 			reason = self.sender().policy(ctx, q.Domain, q.MxHosts, age)
 		}

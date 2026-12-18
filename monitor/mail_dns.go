@@ -29,7 +29,7 @@ func (self *mailDnsMonitor) check(ctx context.Context, settings *dnsservice.DnsS
 		self.stateLock.Unlock()
 		return findings
 	}
-	self.next = now.Add(time.Hour)
+	self.next = now.Add(model.DefaultMailDnsSettings().MonitorInterval)
 	self.stateLock.Unlock()
 	var findings []finding
 	for _, root := range settings.Roots {

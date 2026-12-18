@@ -419,7 +419,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 			}
 			return nil
 		}
-		if now.Before(self.since.Add(24 * time.Hour)) {
+		if now.Before(self.since.Add(DefaultMailDnsSettings().PolicyObservation)) {
 			return nil
 		}
 		return self.endManagement(ctx, tx)
@@ -436,7 +436,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 			self.transition(ctx, tx, "changed", self.step, "CNAME", nil)
 			return nil
 		}
-		if observed.firstFail != nil && !now.Before(observed.firstFail.AddDate(0, 0, 90)) {
+		if observed.firstFail != nil && !now.Before(observed.firstFail.AddDate(0, 0, DefaultMailDnsSettings().DepartureDays)) {
 			return self.endManagement(ctx, tx)
 		}
 		if self.hold != "removed" {
@@ -447,7 +447,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 		}
 		return nil
 	}
-	if now.Before(self.since.AddDate(0, 0, 30)) && self.hold != "removed" {
+	if now.Before(self.since.AddDate(0, 0, DefaultMailDnsSettings().PolicyStepDays)) && self.hold != "removed" {
 		return nil
 	}
 	window := mailDmarcWindowInTx(ctx, tx, self.networkId, self.domain, now)
@@ -529,7 +529,7 @@ func removeDepartedMailDomains(ctx context.Context, root string, now time.Time, 
 		domain    string
 	}
 	var page []departed
-	cutoff := now.AddDate(0, 0, -90)
+	cutoff := now.AddDate(0, 0, -DefaultMailDnsSettings().DepartureDays)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(ctx, `
 			SELECT DISTINCT c.network_id, c.domain FROM mail_dns_check c

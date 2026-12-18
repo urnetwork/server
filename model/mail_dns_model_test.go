@@ -264,3 +264,45 @@ func TestMailDnsCustomChangeUsesReplacedTtl(t *testing.T) {
 		t.Fatalf("new authoritative answer %+v", check)
 	}
 }
+
+// A worker can narrow its own thresholds without changing the policy at another worker or the monitor.
+func TestMailDnsSettingsSeparateWorkerAndReaderLimits(t *testing.T) {
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	limits := DefaultMailDnsSettings()
+	other := DefaultMailDnsSettings()
+	limits.JitterBuckets = 0
+	limits.Daily = 17 * time.Minute
+	check := &mailDnsCheck{domain: "shop.example", lastCheck: now}
+	if next := check.nextCheck(limits); !next.Equal(now.Add(limits.Daily)) {
+		t.Fatalf("unexpected next read %v", next)
+	}
+	limits.RepairMinimum = 1
+	limits.RepairDenominator = 50
+	if mailDnsRepairBlocked(limits, 2, 100) || !mailDnsRepairBlocked(limits, 3, 100) || mailDnsRepairBlocked(other, 3, 100) {
+		t.Fatal("the repair breaker ignored its own limits")
+	}
+	limits.ReportMinDays = 17
+	step := "v=DMARC1; p=none"
+	window := mailDmarcWindow{limits: limits, days: 16, reporters: 3, messages: 1000}
+	since := now.AddDate(0, 0, -limits.PolicyStepDays)
+	if got, hold, err := window.next(step, since, now); err != nil || got != step || hold != "waiting_for_reports" {
+		t.Fatal("an insufficient reporting window advanced the policy", err)
+	}
+	window.limits = other
+	if got, hold, err := window.next(step, since, now); err != nil || got == step || hold != "" {
+		t.Fatal("a separate worker inherited the tighter threshold", err)
+	}
+	limits.DnsEdnsMaxBytes = 1100
+	limits.DnsUdpMaxBytes = 1
+	transports := []string{}
+	reader := &mailDnsReader{limits: limits, exchange: func(_ context.Context, message *dns.Msg, _, transport string) (*dns.Msg, error) {
+		transports = append(transports, transport)
+		if message.IsEdns0() == nil || message.IsEdns0().UDPSize() != limits.DnsEdnsMaxBytes {
+			t.Fatal("EDNS bound not applied")
+		}
+		return new(dns.Msg).SetReply(message), nil
+	}}
+	if _, err := reader.ask(t.Context(), "shop.example", dns.TypeTXT, "fake", true); err != nil || !slices.Equal(transports, []string{"udp", "tcp"}) {
+		t.Fatal("resolver did not honor its transport bound", err)
+	}
+}

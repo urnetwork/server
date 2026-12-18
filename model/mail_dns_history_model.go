@@ -98,9 +98,10 @@ func mailDnsVisibleHold(hold string) string {
 	if err != nil || prefix != prefix.Masked() || prefix.Addr().Is4In6() {
 		return ""
 	}
-	bits := 48
+	limits := DefaultMailDnsSettings()
+	bits := limits.ReportIPv6PrefixBits
 	if prefix.Addr().Is4() {
-		bits = 24
+		bits = limits.ReportIPv4PrefixBits
 	}
 	if prefix.Bits() != bits {
 		return ""

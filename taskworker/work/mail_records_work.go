@@ -26,7 +26,7 @@ func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, p
 		return
 	}
 	task.ScheduleTaskInTx(tx, MailRecords, &MailRecordsArgs{Pass: pass}, clientSession,
-		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(15*time.Minute))
+		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(model.DefaultMailDnsSettings().WorkerTimeout))
 }
 
 func ScheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx) {

@@ -64,7 +64,7 @@ func parseMailDmarcPolicy(value string) (*mailDmarcPolicy, error) {
 	if value == "" {
 		value = "v=DMARC1; p=none"
 	}
-	if len(value) > 255 || strings.ContainsAny(value, "\x00\r\n\x22\\") {
+	if len(value) > DefaultMailDnsSettings().DmarcMaxBytes || strings.ContainsAny(value, "\x00\r\n\x22\\") {
 		return nil, errMailDmarcPolicy
 	}
 	policy := &mailDmarcPolicy{tags: map[string]string{}}
@@ -145,13 +145,14 @@ func managedMailDmarcPolicy(current, floor, report string) (step, served string,
 		policy.set("rua", addresses+","+report)
 	}
 	served = policy.String()
-	if len(served) > 255 {
+	if len(served) > DefaultMailDnsSettings().DmarcMaxBytes {
 		return "", "", errMailDmarcPolicy
 	}
 	return step, served, nil
 }
 
 type mailDmarcWindow struct {
+	limits        *MailDnsSettings
 	days          int
 	reporters     int
 	messages      int64
@@ -167,7 +168,7 @@ func mailDmarcWindowInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		WITH reports AS (
 			SELECT day, reporter, source_prefix, message_count, dmarc_pass, dkim_pass, spf_pass, override_reason
 			FROM smtp_dmarc_source
-			WHERE network_id = $1 AND domain = $2 AND day >= $3::date - 30 AND day < $3::date
+			WHERE network_id = $1 AND domain = $2 AND day >= $3::date - $4::int AND day < $3::date
 		), failing AS (
 			SELECT source_prefix, sum(message_count) AS failures FROM reports
 			WHERE NOT (dmarc_pass OR dkim_pass OR spf_pass) AND override_reason NOT IN ('forwarded', 'mailing_list')
@@ -177,20 +178,21 @@ func mailDmarcWindowInTx(ctx context.Context, tx server.PgTx, networkId server.I
 			LEAST(coalesce((SELECT failures FROM failing), 0), 9223372036854775807)::bigint,
 			coalesce((SELECT source_prefix::text FROM failing), '')
 		FROM reports
-	`, networkId, domain, smtpUtcDay(now)).Scan(&window.days, &window.reporters, &window.messages, &window.failingCount, &window.failingPrefix))
+	`, networkId, domain, smtpUtcDay(now), DefaultMailDnsSettings().ReportWindowDays).Scan(&window.days, &window.reporters, &window.messages, &window.failingCount, &window.failingPrefix))
 	return window
 }
 
 // A step never moves backwards. A source must meet both thresholds. Divide
 // the denominator with a round up so a large message count cannot overflow.
 func (self mailDmarcWindow) next(step string, since, now time.Time) (string, string, error) {
-	if now.Before(since.AddDate(0, 0, 30)) {
+	limits := self.limits.effective()
+	if now.Before(since.AddDate(0, 0, limits.PolicyStepDays)) {
 		return step, "", nil
 	}
-	if self.days < 14 || self.reporters < 2 || self.messages < 100 {
+	if limits.ReportFailureDenominator <= 0 || self.days < limits.ReportMinDays || self.reporters < limits.ReportMinSources || self.messages < limits.ReportMinMessages {
 		return step, "waiting_for_reports", nil
 	}
-	if self.failingCount >= 10 && self.failingCount >= 1+(self.messages-1)/200 {
+	if self.failingCount >= limits.ReportMinFailures && self.failingCount >= 1+(self.messages-1)/limits.ReportFailureDenominator {
 		return step, fmt.Sprintf("unsigned %d %s", self.failingCount, self.failingPrefix), nil
 	}
 	policy, err := parseMailDmarcPolicy(step)
