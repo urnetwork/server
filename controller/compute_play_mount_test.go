@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Exercise the mounted Play report, webhook and buyer statement as one purchase flow.
 package controller_test
 
 import (
@@ -301,6 +302,7 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 	})
 }
 
+// One subscription period and both proofs issued by the test store.
 type playMountedPurchase struct {
 	path            string
 	acknowledgePath string
@@ -310,12 +312,20 @@ type playMountedPurchase struct {
 	notification    *computetest.FakeStoreNotification
 }
 
+// Lose the keyed report's first answer and deliver the replay to the app.
 func checkMountedPlaySdkReport(ctx context.Context, t testing.TB, handler http.Handler, jwt string, proof []byte) {
 	t.Helper()
-	// The SDK's keyed report reaches the real Postgres idempotency store.
-	// Drop its first answer and replay the identical request. The SDK must
-	// still see credited, and the buyer's ledger must carry only one lot.
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The strategy discovers its route before reporting the purchase.
+		if r.Method == http.MethodGet && r.URL.Path == "/hello" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != playReportPath {
+			t.Errorf("unexpected request to the purchase fixture, method %s", r.Method)
+			http.NotFound(w, r)
+			return
+		}
 		if r.Header.Get(router.UrIdempotencyKeyHeader) == "" {
 			t.Error("the SDK omitted the purchase report's idempotency key")
 			w.WriteHeader(http.StatusBadRequest)
@@ -404,6 +414,7 @@ type playMountedRace struct {
 	acknowledged        atomic.Int64
 }
 
+// Hold the unacknowledged reads together, then count acknowledgement results.
 func (self *playMountedRace) observe(response *http.Response) error {
 	request := response.Request
 	switch {
@@ -453,6 +464,7 @@ func readMountedPlayResponse(response *http.Response, answer any) error {
 	return json.Unmarshal(body, answer)
 }
 
+// Read the committed period independently of the transaction responding to Play.
 func checkMountedPlayLot(ctx context.Context, networkId server.Id, orderId string) (returnErr error) {
 	var count int
 	server.HandleError(func() {
@@ -482,6 +494,7 @@ func checkMountedPlayLot(ctx context.Context, networkId server.Id, orderId strin
 	return returnErr
 }
 
+// Verify all purchases credited the intended network exactly once.
 func requireMountedPlayTotal(ctx context.Context, t testing.TB, networkId server.Id, wantCount int) {
 	t.Helper()
 	var count int
@@ -497,6 +510,7 @@ func requireMountedPlayTotal(ctx context.Context, t testing.TB, networkId server
 	}
 }
 
+// Compare the member's mounted balance and statement to the committed periods.
 func requireMountedPlayView(ctx context.Context, t testing.TB, handler http.Handler, bearer string, month string, wantCount int) {
 	t.Helper()
 	get := func(path string, answer any) {
