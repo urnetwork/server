@@ -1,0 +1,119 @@
+{
+  "uid": "urnetwork-sidecar-abuse",
+  "title": "urnetwork / sidecar abuse review",
+  "description": "Authenticated fleet view for one environment. Rolling hourly estimates include a newly observed series from its first count. Each stage records its own outcomes, so adding stages would double count reports. Worker gauges can retain earlier observations.",
+  "tags": ["urnetwork", "sidecar", "abuse"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "templating": {"list": [
+    {"name": "env", "label": "env", "type": "query", "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "query": "label_values(go_goroutines, env)", "refresh": 2, "sort": 1, "multi": false, "includeAll": false}
+  ]},
+  "panels": [
+    {"id": 1, "type": "row", "title": "Review and preservation", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "collapsed": false, "panels": []},
+    {
+      "id": 2, "type": "timeseries", "title": "Open cases past review",
+      "description": "Highest count reported by a worker at its last clock pass. A late review keeps the case open until a reviewer acts. Check the clock pass if this stays elevated.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max(urnetwork_abuse_review_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "overdue"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Preservation holds",
+      "description": "Highest worker observation for each kind and state at the last hold pass. Investigate unrecorded or unreadable holds before relying on the live count.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (kind, state) (urnetwork_abuse_holds{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{kind}} · {{state}}"}
+      ]
+    },
+    {"id": 4, "type": "row", "title": "Intake and decisions · last hour", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9}, "collapsed": false, "panels": []},
+    {
+      "id": 5, "type": "timeseries", "title": "Reports processed",
+      "description": "API submissions and automated reports by intake result. Refused input failed validation. A failed intake could also mean the store was unavailable.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (service, result) ((increase(urnetwork_abuse_intake_reports_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_abuse_intake_reports_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_abuse_intake_reports_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{service}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Network matches and case creation",
+      "description": "Compare how reports matched a network with how often they opened a case or joined an existing one. Unjoined reports stop before the case step.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (result) ((increase(urnetwork_abuse_report_joins_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_abuse_report_joins_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_abuse_report_joins_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "match · {{result}}"},
+        {"refId": "B", "expr": "sum by (result) ((increase(urnetwork_abuse_case_reports_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_abuse_case_reports_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_abuse_case_reports_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "case · {{result}}"}
+      ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Action effects",
+      "description": "Results of individual enforcement and notification steps after a decision commits. Several effects may follow a single decision.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (step, result) ((increase(urnetwork_abuse_action_steps_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_abuse_action_steps_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_abuse_action_steps_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{step}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Review notifications",
+      "description": "Page outcomes by notice class, including repeat pages. Owed and repeat obligations still need attention.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (class, result) ((increase(urnetwork_abuse_notices_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_abuse_notices_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_abuse_notices_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{class}} · {{result}}"}
+      ]
+    },
+    {"id": 9, "type": "row", "title": "Automatic detection · last hour", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 26}, "collapsed": false, "panels": []},
+    {
+      "id": 10, "type": "timeseries", "title": "Scan runs",
+      "description": "Completed scan attempts by scanner and result. Compare failed runs with feed limits before interpreting a fall in hits.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (scan, result) ((increase(urnetwork_abuse_scan_runs_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_abuse_scan_runs_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_abuse_scan_runs_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{scan}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "Scanner hits",
+      "description": "Individual findings and what became of them. One run can generate multiple hits or finish without a hit.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (scan, result) ((increase(urnetwork_abuse_scan_hits_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_abuse_scan_hits_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_abuse_scan_hits_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{scan}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "Feed cutoffs",
+      "description": "Times a feed reached its byte, line or hit bound. A cutoff can leave entries outside the pass.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (bound) ((increase(urnetwork_abuse_feed_cuts_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_abuse_feed_cuts_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_abuse_feed_cuts_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{bound}} limit"}
+      ]
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "Mail review",
+      "description": "Complaint intake, delivery halts and rechecks processed by the mail worker. One item can produce multiple recorded effects.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (kind, result) ((increase(urnetwork_abuse_mail_items_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]) and urnetwork_abuse_mail_items_total{env=\"$env\",service=\"taskworker\",instance!=\"\"} offset 1h) or urnetwork_abuse_mail_items_total{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{kind}} · {{result}}"}
+      ]
+    }
+  ]
+}
