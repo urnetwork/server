@@ -69,3 +69,27 @@ func TestChainStopRowHoldsNoUser(t *testing.T) {
 		}
 	})
 }
+
+// The stop advances on a different host while an answer is in flight. An
+// older match may never advance the acknowledgment on this newer incident.
+func TestChainStopReorderedSignerAnswer(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		stop := computeservice.NewComputeChainStop(t3.db)
+		first, err := stop.Set(t3.ctx, "watcher", "unrecorded transfer")
+		if err != nil {
+			t3.t.Fatal(err)
+		}
+		// Simulate the later committed stop, still awaiting its first delivery.
+		t3.mustExec("UPDATE compute_chain_stop SET revision=revision+2 WHERE singleton")
+		if err := stop.Acknowledge(t3.ctx, first.Revision); err == nil {
+			t3.t.Fatal("accepted an out-of-order answer")
+		}
+		status, err := stop.Status(t3.ctx)
+		if err != nil || status.Revision != first.Revision+2 || status.SignerRevision != first.SignerRevision {
+			t3.t.Fatalf("stale answer changed the pending stop: %+v %v", status, err)
+		}
+		if err := stop.Acknowledge(t3.ctx, status.Revision); err != nil {
+			t3.t.Fatal(err)
+		}
+	})
+}
