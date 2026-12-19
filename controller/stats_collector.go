@@ -12,6 +12,7 @@ package controller
 //	urnetwork_stats_epoch_end_block                  the next epoch's first chain block (epoch clock)
 //	urnetwork_stats_prev_epoch_start_seconds         unix time the last finished epoch started (epoch clock)
 //	urnetwork_stats_total_networks                   total networks (db)
+//	urnetwork_stats_mcp_enclaves_created             MCP enclaves ever created, where MG-C3 links (stats_mcp_enclaves.go)
 //	urnetwork_stats_epoch_users                      unique top-level identities with contract usage this epoch (db)
 //	urnetwork_stats_online_providers                 connected valid public providers (db)
 //	urnetwork_stats_countries                        countries with connected valid providers (db)
@@ -1107,6 +1108,7 @@ func statsRefreshDb(ctx context.Context, window statsEpochWindow) {
 	now := time.Now()
 
 	statsTotalNetworksGauge.set(float64(model.CountNetworks(ctx)))
+	statsRefreshMcpEnclaves(ctx)
 
 	// one scan of the connected valid public provider population gives the
 	// per-country counts, the country count, and the region and city reach
