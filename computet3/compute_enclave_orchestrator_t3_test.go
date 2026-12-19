@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -130,11 +131,17 @@ func newComputeT3Enclave(t3 *computeT3, credit int64) *computeT3Enclave {
 	return fixture
 }
 
+// The synthetic provider accepts paid launches during the lifecycle checks.
+func (self *computeT3Enclave) Standing(ctx context.Context) (bool, error) {
+	return false, ctx.Err()
+}
+
+// The same stop reader applies to a replica taking over an incarnation.
 func (self *computeT3Enclave) newOrchestrator(clock sidecar.Clock) *computeservice.EnclaveOrchestrator {
 	self.t3.t.Helper()
 	orchestrator, err := computeservice.NewEnclaveOrchestrator(&computeservice.EnclaveOrchestratorArgs{
 		Env: self.t3.env, Redis: self.t3.redis, Provider: self.provider, FirstHold: self.accounting, Clock: clock,
-		Settings: self.enclaveSettings,
+		Settings: self.enclaveSettings, ChainStop: self,
 	})
 	if err != nil {
 		self.t3.t.Fatal(err)
@@ -158,15 +165,34 @@ func (self *computeT3Enclave) launch() *computeservice.EnclaveLaunchRequest {
 	self.t3.t.Helper()
 	ref := computeservice.EnclaveIncarnation{NetworkId: self.networkId, EnclaveId: sidecar.NewEnclaveId(), Incarnation: 1}
 	role := protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS
-	return &computeservice.EnclaveLaunchRequest{
+	request := &computeservice.EnclaveLaunchRequest{
 		NetworkId: self.networkId, SidecarId: self.sidecarId, Role: role,
 		PricePerHourNanoUsd: computeT3EnclavePricePerHourNanoUsd,
 		Authorization: &computeservice.EnclaveAuthorization{
-			ApprovalId: server.NewId(), EffectKey: sha256.Sum256(append([]byte("t3 effect "), ref.EnclaveId.Bytes()...)),
+			ApprovalId: server.NewId(),
 		},
 		Shape: &computeservice.ComputeProviderShape{ShapeId: computeT3EnclaveShapeId, Label: sidecar.ComputeLabelNone},
 		Spec:  self.launchSpec(ref, self.sidecarId, role),
 	}
+	self.approveLaunch(request)
+	return request
+}
+
+// Resolve the month once at approval and bind those bytes to this effect.
+func (self *computeT3Enclave) approveLaunch(request *computeservice.EnclaveLaunchRequest) {
+	self.t3.t.Helper()
+	fields := &protocol.EnclaveFields{EnclaveId: request.Spec.EnclaveId.Bytes(), Incarnation: request.Spec.Incarnation,
+		Provider: sidecar.EnclaveProviderCathedral, Shape: request.Shape.ShapeId, PricePerHour: uint64(request.PricePerHourNanoUsd)}
+	if err := sidecar.SetEnclaveReserveChoice(fields, request.ReserveMonth, request.Role == protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, request.Kept); err != nil {
+		self.t3.t.Fatal(err)
+	}
+	stored, err := sidecartest.EnclaveLaunchApproval(request.NetworkId, fields, request.Role)
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	request.ApprovedAction = stored.Bytes
+	approvalId := request.Authorization.ApprovalId
+	request.Authorization.EffectKey = sidecar.ApprovalEffectKey(approvalId, stored.ActionId(approvalId))
 }
 
 func (self *computeT3Enclave) launchSpec(ref computeservice.EnclaveIncarnation, sidecarId server.Id, role protocol.EnclaveRole) *computeservice.ComputeVmSpec {
@@ -283,12 +309,21 @@ func TestComputeEnclaveOrchestratorLifecycleOnT3(t *testing.T) {
 		var running *computeservice.EnclaveRecord
 		for _, to := range []protocol.EnclaveState{
 			protocol.EnclaveState_ENCLAVE_STATE_ATTESTING, protocol.EnclaveState_ENCLAVE_STATE_PROVISIONED,
-			protocol.EnclaveState_ENCLAVE_STATE_JOINING, protocol.EnclaveState_ENCLAVE_STATE_RUNNING,
+			protocol.EnclaveState_ENCLAVE_STATE_JOINING,
 		} {
 			running, err = fixture.orchestrator.Transition(t3.ctx, ref, to)
 			if err != nil || running == nil || running.State != to {
 				t3.t.Fatalf("transition to %v: %+v, %v", to, running, err)
 			}
+		}
+		running, err = fixture.orchestrator.Ready(t3.ctx, &computeservice.ComputeCaller{
+			NetworkId: fixture.networkId, SidecarId: request.SidecarId, MemberId: fixture.memberId, Consented: true,
+		}, computeservice.EnclaveReadinessReport{
+			Ref: ref, Role: request.Role, BootstrapSha256: created.BootstrapSha256,
+			Health: sidecar.EnclaveReadiness{HarnessServing: true, CardsTakenOver: true}, HostKeyVerified: true,
+		})
+		if err != nil || running == nil || running.State != protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+			t3.t.Fatalf("readiness: %+v, %v", running, err)
 		}
 		window, err := fixture.store.ReadRunWindow(t3.ctx, ref)
 		if err != nil || window.RunningFrom.IsZero() || !window.RunningUntil.IsZero() ||

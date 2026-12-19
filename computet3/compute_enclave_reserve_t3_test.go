@@ -231,6 +231,7 @@ func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
 		fixture := newComputeT3Enclave(t3, 2*month)
 		request := fixture.launch()
 		request.Kept = true
+		fixture.approveLaunch(request)
 		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
 			t3.t.Fatal(err)
 		}
@@ -310,6 +311,7 @@ func TestComputeEnclaveMonthRenewalRollsBackAndRetries(t *testing.T) {
 		fixture := newComputeT3Enclave(t3, 3*month)
 		request := fixture.launch()
 		request.Kept = true
+		fixture.approveLaunch(request)
 		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
 			t3.t.Fatal(err)
 		}
@@ -365,6 +367,7 @@ func testComputeEnclaveMonthTopUp(t *testing.T, cancel bool) {
 		fixture := newComputeT3Enclave(t3, 2*month)
 		request := fixture.launch()
 		request.Kept = true
+		fixture.approveLaunch(request)
 		if _, err := fixture.orchestrator.Create(t3.ctx, request); err != nil {
 			t3.t.Fatal(err)
 		}
