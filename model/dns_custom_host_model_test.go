@@ -196,6 +196,30 @@ func TestDnsCustomHostPersonalLimitsAndReplay(t *testing.T) {
 	})
 }
 
+// A hosted network's endpoint count must not use the hourly abuse
+// scan's extra live-page enumeration. An unavailable live list still
+// blocks the scan itself, without changing the custom-host quota.
+func TestDnsCustomHostDoesNotScanProgramPages(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		world := newTestDnsCustomHostWorld(t, ctx)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})()
+		live := TlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) {
+			return nil, ErrTlsPublishedNamesUnavailable
+		})
+		old := tlsLiveNamesSource.Swap(&live)
+		defer tlsLiveNamesSource.Store(old)
+		now := server.NowUtc()
+		if count, err := dnsPublishedEndpointCount(ctx, world.networkId, now); err != nil || count != 0 {
+			t.Fatalf("endpoint count on a new hosted network = %d, %v", count, err)
+		}
+		network := &tlsPublishedNamesNetwork{networkId: world.networkId}
+		if _, err := tlsPublishedNamesOfNetwork(ctx, nil, &live, network, now, false, true); !errors.Is(err, ErrTlsPublishedNamesUnavailable) {
+			t.Fatalf("abuse scan skipped its live names = %v", err)
+		}
+	})
+}
+
 // Community's current listener takes one unit even without a hosted log. The pending mapping takes the other,
 // including at the listen gate. Replaying that mapping is safe during a listing outage, adding a new one is not.
 func TestDnsCustomHostSharedCommunityEndpoints(t *testing.T) {

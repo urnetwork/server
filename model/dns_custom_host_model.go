@@ -376,7 +376,8 @@ func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now tim
 	if installed := tlsLiveNamesSource.Load(); installed != nil {
 		live = *installed
 	}
-	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal)
+	// Only abuse scanning adds program-page leases to a hosted projection.
+	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal, false)
 	if err != nil {
 		return 0, err
 	}
