@@ -552,16 +552,21 @@ func ResolveNetworkSsoLoginInTx(
 ) (*NetworkSsoLogin, error) {
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
-	switch {
-	case linked:
-		login.UserId = userId
-	case linkingUserId != nil:
-		if err := LinkIdpIdentityInTx(ctx, tx, idp.IdpId, identity.Sub, *linkingUserId); err != nil {
+	if !linked {
+		if linkingUserId == nil {
+			return nil, ErrNetworkSsoLinkRequired
+		}
+		userId = *linkingUserId
+	}
+	if !lockNetworkJoinInTx(ctx, tx, idp.NetworkId, userId) {
+		return nil, ErrNetworkSsoLinkRequired
+	}
+	login.UserId = userId
+	if !linked {
+		if err := LinkIdpIdentityInTx(ctx, tx, idp.IdpId, identity.Sub, userId); err != nil {
 			return nil, err
 		}
-		login.UserId, login.Linked = *linkingUserId, true
-	default:
-		return nil, ErrNetworkSsoLinkRequired
+		login.Linked = true
 	}
 	member := GetNetworkMemberOfUserInTx(ctx, tx, idp.NetworkId, login.UserId)
 	if member == nil {

@@ -313,6 +313,9 @@ type IdempotencyStore interface {
 type IdempotencyPolicy struct {
 	Store IdempotencyStore
 	Scope IdempotencyScope
+	// A person's action inside a Team is scoped to their sign-in, including
+	// the current membership. Other routes keep their network identity.
+	BindMembership bool
 	// The request headers that change what the handler does, part of a
 	// request's fingerprint. Credentials never are: the scope covers them.
 	FingerprintHeaders []string
@@ -553,7 +556,7 @@ var idempotencyApiKeyLookup = func(ctx context.Context, apiKey string) *apikey.N
 // principals or roles are different callers; a client token is its client.
 // A bearer that is not a well formed API key is never looked up, so a junk
 // bearer costs no store write.
-func idempotencyCaller(r *http.Request) (string, idempotencyCallerOutcome) {
+func idempotencyCaller(r *http.Request, bindMembership bool) (string, idempotencyCallerOutcome) {
 	const bearerPrefix = "Bearer "
 	authorization := r.Header.Get("Authorization")
 	if !strings.HasPrefix(authorization, bearerPrefix) {
@@ -600,6 +603,17 @@ func idempotencyCaller(r *http.Request) (string, idempotencyCallerOutcome) {
 		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
 		identity.Write(length[:])
 		identity.Write([]byte(part))
+	}
+	if bindMembership {
+		// A converted network's earlier credential is adopted as the
+		// first Owner, whose member id equals the user id. A later rejoin
+		// gets its own id and cannot replay the earlier member's answer.
+		memberId := byJwt.UserId
+		if byJwt.MemberId != nil {
+			memberId = *byJwt.MemberId
+		}
+		return fmt.Sprintf("network:%s:user:%s:member:%s:key:%v:identity:%x",
+			byJwt.NetworkId, byJwt.UserId, memberId, byJwt.ApiKeyId, identity.Sum(nil)), idempotencyCallerVerified
 	}
 	return fmt.Sprintf("network:%s:identity:%x", byJwt.NetworkId, identity.Sum(nil)), idempotencyCallerVerified
 }
@@ -1380,7 +1394,7 @@ func idempotencyGate(policy *IdempotencyPolicy, routeId string, handler http.Han
 		scope := "route"
 		credentialed := false
 		if policy.Scope == IdempotencyScopeCaller || policy.Scope == IdempotencyScopeCallerOrRoute && r.Header.Get("Authorization") != "" {
-			caller, callerOutcome := idempotencyCaller(r)
+			caller, callerOutcome := idempotencyCaller(r, policy.BindMembership)
 			switch callerOutcome {
 			case idempotencyCallerRefused:
 				// the handler refuses the credential, and runs nothing, or

@@ -411,7 +411,7 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteExpiredMessage}}
 			return
 		}
-		if !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
+		if !lockNetworkJoinInTx(ctx, tx, invite.networkId, byJwt.UserId) || !networkInviteEmailOfUserInTx(ctx, tx, byJwt.UserId, invite.email) {
 			answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteOtherEmailMessage}}
 			return
 		}

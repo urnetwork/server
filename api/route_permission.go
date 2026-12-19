@@ -82,7 +82,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /test/balance-restore": model.RolePermissionOwner,
 
 	// the Owner's: deletion and the network's sessions
-	"POST /auth/network-delete": model.RolePermissionOwner,
+	"POST /network/team-delete": model.RolePermissionOwner,
 	"POST /network/idp":         model.RolePermissionOwner,
 	"POST /network/scim-token":  model.RolePermissionOwner,
 	// Only the Owner may request an Embed pack and accept its terms.
@@ -99,6 +99,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /network/session-operations/([^/]+)": model.RolePermissionOwner,
 
 	// the caller's own credential, account and preferences
+	"POST /auth/network-delete":                  model.RolePermissionAccount,
 	"POST /auth/network-refresh":                 model.RolePermissionSelf,
 	"GET /network/user":                          model.RolePermissionSelf,
 	"POST /preferences/set-preferences":          model.RolePermissionSelf,

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -38,6 +39,12 @@ func TestNetworkRemoveRefusesTheAdminsClientToken(t *testing.T) {
 		result, err := NetworkRemove(adminSession)
 		if err != nil || result == nil || result.Error != nil {
 			tb.Fatalf("the admin's sign-in: remove = %#v, %v", result, err)
+		}
+		if result.DeletedNetworkId == nil || *result.DeletedNetworkId != networkId || !model.IsNetworkDeleted(ctx, networkId) {
+			tb.Fatal("the confirmed personal deletion did not report its committed network")
+		}
+		if body, err := json.Marshal(result); err != nil || string(body) != `{"deleted_network_id":"`+networkId.String()+`"}` {
+			tb.Fatalf("unexpected personal deletion answer: %s %v", body, err)
 		}
 		if model.GetNetwork(adminSession) != nil {
 			tb.Fatal("the admin's sign-in did not delete the network")

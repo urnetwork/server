@@ -25,6 +25,7 @@ import (
 var intendedNetworkReportedRoutes = []string{
 	// account deletion
 	"POST /auth/network-delete",
+	"POST /network/team-delete",
 	// subscription checkout, cancel and resume, the Stripe portal
 	"POST /stripe/create-checkout-session",
 	"POST /subscription/stripe/payment-sheet",

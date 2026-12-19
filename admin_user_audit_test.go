@@ -95,9 +95,6 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"controller/email_unsubscribe.go": {
 		"emailUnsubscribePost": {count: 1, class: adminUserIdOwner, why: "unsubscribe uses the account's current mail address and schedules the account's product update sync"},
 	},
-	"controller/network_controller.go": {
-		"NetworkRemove": {count: 1, class: adminUserIdMember, why: "deletion is the owner's: refused to every team member until TEAM-M6-03's Owner permission"},
-	},
 	"controller/product_updates_controller.go": {
 		"mirrorProductUpdatesNetworkAdmins":        {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"scheduleSyncProductUpdatesForNetworkInTx": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
@@ -124,8 +121,11 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/account_model.go": {
 		"FindNetworksByName":              {count: 1, class: adminUserIdOwner, why: "an operator's search for the account"},
 		"FindNetworksByUserAuth":          {count: 1, class: adminUserIdNetwork, why: "the network a sign-in owns"},
-		"RemoveNetworkWithRemovals":       {count: 3, class: adminUserIdOwner, why: "the account's deletion"},
+		"removeNetworkWithAuthority":      {count: 4, class: adminUserIdOwner, why: "the account's deletion"},
 		"lockPaymentNetworkForRemoveInTx": {count: 3, class: adminUserIdOwner, why: "the account's deletion"},
+	},
+	"model/account_removal_target.go": {
+		"AccountRemoval.resolveInTx": {count: 2, class: adminUserIdMember, why: "self-deletion finds the caller's personal network, Team deletion requires the confirmed Owner membership and a separate synthetic owner of record"},
 	},
 	"model/account_owner.go": {
 		"networkAdminInTx": {count: 1, class: adminUserIdMember, why: "main's payout wallet disconnect, which the network's own sign-in alone may make: a team member's user never matches the owner of record, so it fails closed for a team; the email change, the person's own account in a team too (QD-1716), asks it and else a live membership (networkAccountHolderInTx)"},

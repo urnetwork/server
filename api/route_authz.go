@@ -424,6 +424,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /mail/records":                             routeAccessClient,
 	"POST /mail/records/check":                      routeAccessClient,
 	"POST /mail/records/repair":                     routeAccessClient,
+	"POST /network/team-delete":                     routeAccessNetwork,  // an Owner's signed-in, confirmed deletion of that Team
 	"POST /network/dns/records":                     routeAccessNetwork,  // writes the network's own records (§12.8), the DNS permission by the role gate
 	"POST /network/dns/label-reclaim":               routeAccessNetwork,  // re-binds a name after a restore (§12.8), the DNS permission by the role gate
 	"POST /network/dns/alias-claim":                 routeAccessNetwork,  // claims the network's name as its alias (§12.5), the DNS permission by the role gate

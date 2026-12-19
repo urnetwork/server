@@ -537,6 +537,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/oauth-client-revoke", handlers.RevokeNetworkOauthClient),
 		// §7.5's team networks and their members (TEAM-M6-01)
 		router.NewRoute("POST", "/network/team-create", handlers.CreateNetworkTeam),
+		router.NewRoute("POST", "/network/team-delete", handlers.DeleteNetworkTeam),
 		router.NewRoute("GET", "/network/members", handlers.GetNetworkMembers),
 		// §7.10's member removal: the server's denial at once (TEAM-M6-11)
 		router.NewRoute("POST", "/network/member-remove", handlers.RemoveNetworkMember),

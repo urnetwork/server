@@ -364,6 +364,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/member-invite-accept": {path: "/network/member-invite-accept", body: map[string]any{"invite_bearer": "attacker"}},
 		"POST /auth/network-switch":          {path: "/auth/network-switch", body: map[string]any{"network_id": self.networkId}},
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
+		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/members":               {path: "/network/members"},
 		"POST /network/team-checkout":        {path: "/network/team-checkout", body: map[string]any{}},
 		// AN-12's reads: the person's networks, a team's IdP, SCIM, domains and seats

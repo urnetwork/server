@@ -188,6 +188,9 @@ type HoldCopyPartHeader struct {
 	Complete bool `json:"complete,omitempty"`
 	// placement manifest: the last contiguous part made in its transaction
 	PlacementLastPart int `json:"placement_last_part,omitempty"`
+	// A Team placement also captured the members and Team identities.
+	// Earlier manifests cannot certify these data and never backfill them.
+	PlacementTeam bool `json:"placement_team,omitempty"`
 	// soft state: the repo whose keys these are
 	RepoId *server.Id `json:"repo_id,omitempty"`
 	// soft state no source could read, recorded so no one reads its absence as none existing
@@ -400,6 +403,8 @@ func RunAbuseHoldCopy(ctx context.Context, networkId server.Id, caseId server.Id
 	softStateDone := false
 	placementLastPart := 0
 	placementParts := map[int]bool{}
+	placementTeam := false
+	teamParts := map[string]bool{}
 	tableProgress := map[string]*holdCopyTableProgress{}
 	for _, part := range parts {
 		if part.header.CaseId != caseId {
@@ -410,11 +415,16 @@ func RunAbuseHoldCopy(ctx context.Context, networkId server.Id, caseId server.Id
 		case holdPlacementManifest:
 			if part.part == 1 && part.header.Complete {
 				placementLastPart = part.header.PlacementLastPart
+				placementTeam = part.header.PlacementTeam
 			}
 		case HoldCopyPartKindSoftState:
 			placementParts[part.part] = !part.header.Unavailable
 			softStateDone = softStateDone || (part.header.Complete && !part.header.Unavailable)
 		case HoldCopyPartKindRows:
+			if placementTeam && part.part <= placementLastPart && (part.header.Table == "network_member" || part.header.Table == "network_idp_identity") {
+				placementParts[part.part] = true
+				teamParts[part.header.Table] = part.header.Complete
+			}
 			for _, table := range holdContractTables {
 				if part.header.Table == table.name {
 					placementParts[part.part] = true
@@ -434,6 +444,9 @@ func RunAbuseHoldCopy(ctx context.Context, networkId server.Id, caseId server.Id
 	}
 
 	missingPlacement := !softStateDone || placementLastPart < 2 || placementLastPart > maxPart
+	if placementTeam && (!teamParts["network_member"] || !teamParts["network_idp_identity"]) {
+		missingPlacement = true
+	}
 	for i := 2; !missingPlacement && i <= placementLastPart; i++ {
 		if !placementParts[i] {
 			missingPlacement = true

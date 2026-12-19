@@ -89,6 +89,19 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableNetworkExtenderReleaseRequest, how: retentionSweepOutside, detail: "no §2.8 row: the extender tier's ledger"},
 	{sweep: RetentionTableNetworkExtenderRelease, how: retentionSweepOutside, detail: "no §2.8 row: the extender tier's ledger"},
 	{sweep: RetentionTableNetworkExtenderBlockReport, how: retentionSweepOutside, detail: "no §2.8 row: the extender tier's ledger"},
+
+	// QD-2097. Existing stores without a listed §2.8 row. Preserve the
+	// independent census cutoff and the six in-scope gaps above.
+	{sweep: RetentionTableNetworkExtenderReleaseCountry, how: retentionSweepOutside, detail: "The extender ledger's per-country release counts name no client."},
+	{sweep: RetentionTableNetworkExtenderBlockCountry, how: retentionSweepOutside, detail: "The extender ledger's per-country block counts name no client."},
+	{sweep: RetentionTableNetworkExtenderActivation, how: retentionSweepOutside, detail: "The extender directory ages activation history after its retention window and any pending capture-the-flag census."},
+	{sweep: RetentionTableNetworkExtenderAddress, how: retentionSweepOutside, detail: "The extender directory ages out inactive address history."},
+	{sweep: RetentionTableNetworkExtenderPublish, how: retentionSweepOutside, detail: "The extender directory ages out its publication and revocation queue records."},
+	{sweep: RetentionTableFeedbackLogUpload, how: retentionSweepOutside, detail: "The legacy log upload metadata expires with the uploaded file after seven days. Support entries have their own store."},
+	{sweep: RetentionTableHttpIdempotencyRecord, how: retentionSweepOutside, detail: "The HTTP replay store drops expired claims and answers after their retry window."},
+	{sweep: RetentionTableProxyClientOpenVpnProfile, how: retentionSweepOutside, detail: "The hosted proxy removes replaced OpenVPN profiles past expiry. The client's hosted mark lives in proxy_device_config."},
+	{sweep: RetentionTableProxyClientWgPeer, how: retentionSweepOutside, detail: "The hosted proxy removes replaced WireGuard peers past expiry. The client's hosted mark lives in proxy_device_config."},
+
 	{sweep: RetentionTableStClientKeyHistory, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyHead, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},
 	{sweep: RetentionTableStClientKeyGone, how: retentionSweepOutside, detail: "no §2.8 row: gone clients' signed key history"},

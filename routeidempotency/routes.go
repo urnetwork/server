@@ -54,6 +54,19 @@ func earlyAccessPolicy() *router.IdempotencyPolicy {
 	}
 }
 
+// Both deletions can cancel renewals and close a compute account. Keep the
+// answer durably per person and membership. A fresh operation or an unkeyed
+// request rechecks the live authority and remaining store obligations. After
+// removal the sign-in no longer authenticates, so even a replay is refused.
+func deletionPolicy() *router.IdempotencyPolicy {
+	return &router.IdempotencyPolicy{
+		Store:          router.PgIdempotencyStore(),
+		Scope:          router.IdempotencyScopeCaller,
+		BindMembership: true,
+		Settings:       router.DefaultDurableIdempotencySettings(),
+	}
+}
+
 // The table, by "METHOD pattern" (Key). A keyed request to a route with a
 // policy runs at most once per caller and key, and its repeats get its first
 // answer; a request without a key runs as before. The api's
@@ -75,6 +88,8 @@ var byRoute = map[string]Entry{
 	// the original place, repeating leave after leaving changes nothing.
 	"POST /early-access/request": {Policy: earlyAccessPolicy},
 	"POST /early-access/leave":   {Policy: earlyAccessPolicy},
+	"POST /auth/network-delete":  {Policy: deletionPolicy},
+	"POST /network/team-delete":  {Policy: deletionPolicy},
 
 	// mails or texts a verification code: the address's live code again, or a
 	// new one that voids the code sent before it (model auth_code_resend.go).

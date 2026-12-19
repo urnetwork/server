@@ -60,6 +60,9 @@ type networkRemoveSteps struct {
 	// reports whether any of the App Store subscriptions may still renew; an
 	// error counts as renewing
 	appleRenewing func(clientSession *session.ClientSession, originalTransactionIds []string) (bool, error)
+	// rechecks the sign-in after provider reads and before each
+	// cancellation or balance closure, only for signed-in requests
+	storeRefusal func(context.Context) *model.RemoveNetworkResult
 	// cancels and closes the network's Stripe subscriptions
 	unsubscribeStripe func(clientSession *session.ClientSession) error
 	// cancels the renewal of the Google Play subscriptions
@@ -86,9 +89,6 @@ type networkRemoveSteps struct {
 }
 
 var defaultNetworkRemoveSteps = networkRemoveSteps{
-	lastOwnerTeam: func(clientSession *session.ClientSession) *model.LastOwnerTeam {
-		return model.GetLastOwnerTeam(clientSession.Ctx, clientSession.ByJwt.UserId, clientSession.ByJwt.NetworkId)
-	},
 	storeSnapshot: func(clientSession *session.ClientSession) *model.RemoveNetworkStoreSnapshot {
 		return model.GetRemoveNetworkStoreSnapshot(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 	},
@@ -98,14 +98,28 @@ var defaultNetworkRemoveSteps = networkRemoveSteps{
 	computeStores:        networkRemoveComputeStores,
 	computeAppleRenewing: networkRemoveComputeAppleRenewing,
 	closeCompute:         networkRemoveCloseCompute,
-	removeNetwork: func(clientSession *session.ClientSession, storeSnapshot *model.RemoveNetworkStoreSnapshot) *model.RemoveNetworkResult {
-		return RemoveNetworkAndContacts(
-			clientSession,
-			clientSession.ByJwt.NetworkId,
-			&clientSession.ByJwt.UserId,
-			storeSnapshot,
-		)
-	},
+}
+
+// Bind the store steps to the preflight's target. A person with no network
+// of their own skips every provider, including the Team's compute balance.
+func removePreparedAccount(clientSession *session.ClientSession, removal *model.AccountRemoval, steps networkRemoveSteps) (*NetworkRemoveResult, error) {
+	if removal == nil {
+		return nil, fmt.Errorf("403 Could not remove network")
+	}
+	steps.storeRefusal = removal.StoreRefusal
+	steps.lastOwnerTeam = func(*session.ClientSession) *model.LastOwnerTeam {
+		return removal.LastOwnerTeam(clientSession.Ctx)
+	}
+	steps.removeNetwork = func(scoped *session.ClientSession, snapshot *model.RemoveNetworkStoreSnapshot) *model.RemoveNetworkResult {
+		return removal.Remove(scoped.Ctx, snapshot, scheduleAccountRemovals(scoped))
+	}
+	if scoped := removal.StoreSession(clientSession); scoped != nil {
+		return networkRemoveWithSteps(scoped, &steps)
+	}
+	if last := steps.lastOwnerTeam(clientSession); last != nil {
+		return networkRemoveLastTeamOwnerError(last), nil
+	}
+	return networkRemovalAnswer(clientSession, steps.removeNetwork(clientSession, nil))
 }
 
 // RemoveNetworkAndContacts removes the network and its users
@@ -113,8 +127,8 @@ var defaultNetworkRemoveSteps = networkRemoveSteps{
 // before the sign-in addresses are deleted, queues RemoveProductUpdates for
 // each of them, which deletes its Brevo contact, and the cleanup of
 // everything else the network leaves (RemoveDeletedNetworkData, owner
-// 2026-11-16). Both the account deletion (NetworkRemove) and the operator's
-// `bringyourctl network remove` go through it. Until the 2026-11-13 review the
+// 2026-11-16). The operator's `bringyourctl network remove` uses this path.
+// It shares its scheduler with the sign-in paths. Until the 2026-11-13 review the
 // operator path dropped the addresses and queued nothing, so the contact
 // stayed in Brevo, and the account deletion queued the removals in a second
 // transaction after the commit, which a crash in between could lose. Until
@@ -131,21 +145,29 @@ func RemoveNetworkAndContacts(
 		networkId,
 		adminUserId,
 		storeSnapshot,
-		func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
-			for userAuth, _ := range userAuths {
-				ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
-			}
+		scheduleAccountRemovals(clientSession),
+	)
+}
+
+// The operator and signed-in paths schedule the same cleanup. A user-only
+// removal has no network marketing preferences to delete.
+func scheduleAccountRemovals(clientSession *session.ClientSession) model.ScheduleNetworkRemovalsInTx {
+	return func(tx server.PgTx, deletedNetwork *model.DeletedNetwork, userAuths map[string]bool) {
+		for userAuth, _ := range userAuths {
+			ScheduleRemoveProductUpdates(clientSession, userAuth, tx)
+		}
+		if !deletedNetwork.UserOnly {
 			// the product-updates addresses of a network with no email login,
 			// with their consent records: deleted with the network, and their
 			// Brevo contacts with them
-			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, networkId) {
+			for _, email := range model.DeleteProductUpdatesEmailsInTx(tx, clientSession.Ctx, deletedNetwork.NetworkId) {
 				if !userAuths[email] {
 					ScheduleRemoveProductUpdates(clientSession, email, tx)
 				}
 			}
-			ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
-		},
-	)
+		}
+		ScheduleRemoveDeletedNetworkDataInTx(clientSession.Ctx, tx, deletedNetwork, server.NowUtc())
+	}
 }
 
 func networkRemoveError(message string) *NetworkRemoveResult {
@@ -224,16 +246,33 @@ func networkRemoveWithSteps(
 		}
 	}
 
+	recheck := func() *model.RemoveNetworkResult {
+		if steps.storeRefusal != nil {
+			return steps.storeRefusal(clientSession.Ctx)
+		}
+		return nil
+	}
+	if refusal := recheck(); refusal != nil {
+		return networkRemovalAnswer(clientSession, refusal)
+	}
 	if err := steps.unsubscribeStripe(clientSession); err != nil {
 		glog.Errorf("Failed to unsubscribe Stripe: %v", err)
 		return networkRemoveError(networkRemoveStripeFailedMessage), nil
 	}
 
+	if len(storeSnapshot.PlayPurchaseTokens) != 0 {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
+	}
 	if err := steps.cancelPlay(clientSession, storeSnapshot.PlayPurchaseTokens); err != nil {
 		glog.Errorf("[network]remove failed to cancel Google Play: %v\n", err)
 		return networkRemoveError(networkRemovePlayFailedMessage), nil
 	}
 	if 0 < len(computeStores.GooglePlayPurchaseTokens) {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
 		if err := steps.cancelPlay(clientSession, computeStores.GooglePlayPurchaseTokens); err != nil {
 			glog.Errorf("[network]remove failed to cancel the compute Google Play subscription: %v\n", err)
 			return networkRemoveError(networkRemovePlayFailedMessage), nil
@@ -243,6 +282,9 @@ func networkRemoveWithSteps(
 	// the compute balance closed while its billing contacts still read, as the store steps run: a refusal of the
 	// removal after it leaves the account closed, which a deletion the caller asked for would have made anyway
 	if steps.closeCompute != nil {
+		if refusal := recheck(); refusal != nil {
+			return networkRemovalAnswer(clientSession, refusal)
+		}
 		err := steps.closeCompute(clientSession, computeStores)
 		if errors.Is(err, sidecarcontroller.ErrComputeCloseStoresChanged) {
 			// a retry reads and checks the new store subscription
@@ -255,10 +297,14 @@ func networkRemoveWithSteps(
 		}
 	}
 
-	removal := steps.removeNetwork(clientSession, storeSnapshot)
+	return networkRemovalAnswer(clientSession, steps.removeNetwork(clientSession, storeSnapshot))
+}
+
+// Translate the final locked decision, including a concurrent change.
+func networkRemovalAnswer(clientSession *session.ClientSession, removal *model.RemoveNetworkResult) (*NetworkRemoveResult, error) {
 	switch removal.Outcome {
 	case model.RemoveNetworkRemoved:
-		return &NetworkRemoveResult{}, nil
+		return &NetworkRemoveResult{DeletedNetworkId: removal.DeletedNetworkId}, nil
 	case model.RemoveNetworkLastTeamOwner:
 		// another Owner left the team, or lost the role, after the first check;
 		// the store steps ran (the file header)

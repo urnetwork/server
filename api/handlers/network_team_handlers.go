@@ -24,6 +24,11 @@ func CreateNetworkTeam(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.CreateNetworkTeam, w, r)
 }
 
+// POST /network/team-delete requires the signed-in Owner's confirmation.
+func DeleteNetworkTeam(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.DeleteNetworkTeam, w, r)
+}
+
 // GET /network/members?after=<member_id>: the team's members, a page at a
 // time. A network outside the team tier is refused with a QuotaRefusal (402).
 // An account session pages by its query. A one-command admin token's request
