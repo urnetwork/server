@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -125,13 +127,72 @@ func mailDnsDisplay(rows []*mailDnsCheck, admin bool, settings *MailDnsSettings)
 		if priority[prompt] > priority[current.Prompt] {
 			current.Prompt = prompt
 		}
-		if prompt == "fix" {
+		if prompt == "fix" && row.Want != "" {
 			answer.Fixes = append(answer.Fixes, fmt.Sprintf("%s %s  %s → %s", row.Owner, row.Type, row.Have, row.Want))
 		}
 		current.Checked = max(current.Checked, row.lastCheck.UnixMilli())
 		current.Records = append(current.Records, &row.MailRecord)
 	}
 	return answer
+}
+
+// Only former public custom records can be removed. Exclude the customer's
+// own SPF and DMARC text, private labels and any unsupported owner or type.
+func (self *mailDnsCheck) departure(settings *MailDnsSettings, now time.Time) bool {
+	if self.departTime == nil || self.kind != "custom" || self.Want == "" ||
+		self.Reason != "remove_delegation" || self.departTime.After(now) ||
+		!now.Before(self.departTime.AddDate(0, 0, settings.DepartureDays)) {
+		return false
+	}
+	name, err := NormalizeNetworkDomain(self.domain)
+	if err != nil || name != self.domain {
+		return false
+	}
+	domain := dns.Fqdn(name)
+	if !dns.IsSubDomain(domain, self.Owner) || dns.CanonicalName(self.Owner) != self.Owner {
+		return false
+	}
+	delegation := "_domainkey." + domain
+	switch self.Type {
+	case "NS":
+		return self.Owner == delegation || self.Owner == "ur."+delegation
+	case "MX":
+		return self.Owner == domain || self.Owner == "b."+domain
+	case "TXT":
+		return self.Owner == "b."+domain && strings.HasPrefix(self.Want, "v=spf1 include:_spf.")
+	case "CNAME":
+		switch self.Owner {
+		case "_dmarc." + domain, "mta-sts." + domain, "_mta-sts." + domain,
+			"_smtp._tls." + domain, "_acme-challenge.mta-sts." + domain:
+			return true
+		}
+		selector, ok := strings.CutSuffix(self.Owner, "."+delegation)
+		selector = strings.TrimSuffix(selector, ".ur")
+		return ok && isDnsCtLabel(selector)
+	case "A", "AAAA", "TLSA":
+		host := self.Owner
+		if self.Type == "TLSA" {
+			var ok bool
+			if host, ok = strings.CutPrefix(host, "_25._tcp."); !ok {
+				return false
+			}
+		}
+		current, err := NormalizeNetworkDomain(strings.TrimSuffix(host, "."))
+		return err == nil && dns.Fqdn(current) == host && dns.IsSubDomain(domain, host)
+	}
+	return false
+}
+
+// Another verification ends the former owner's authority to track this domain.
+func mailDnsReverified(ctx context.Context, query server.PgCanQuery, domain string) bool {
+	var found bool
+	result, err := query.Query(ctx, `
+		SELECT 1 FROM network_domain WHERE domain=$1 AND verify_time IS NOT NULL LIMIT 1
+	`, domain)
+	server.WithPgResult(result, err, func() {
+		found = result.Next()
+	})
+	return found
 }
 
 // The read answers from the last committed check. A concurrent open and
@@ -153,8 +214,24 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 			return
 		}
 		rows := mailDnsRows(ctx, tx, networkId)
+		reverified := map[string]bool{}
 		rows = slices.DeleteFunc(rows, func(row *mailDnsCheck) bool {
-			return row.departTime != nil && !row.departTime.After(now.AddDate(0, 0, -settings.DepartureDays))
+			if row.departTime == nil {
+				if row.kind == "custom" && (row.Type == "A" || row.Type == "AAAA") &&
+					(row.lastCheck.After(now) || now.Sub(row.lastCheck) > settings.StaleAfter) {
+					row.Want = ""
+				}
+				return false
+			}
+			if !admin || !row.departure(settings, now) {
+				return true
+			}
+			if _, seen := reverified[row.domain]; !seen {
+				reverified[row.domain] = mailDnsReverified(ctx, tx, row.domain)
+			}
+			// Never return another provider's answers in the removal list.
+			row.Have = ""
+			return reverified[row.domain]
 		})
 		answer = mailDnsDisplay(rows, admin, settings)
 		if admin {

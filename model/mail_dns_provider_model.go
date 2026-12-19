@@ -56,8 +56,8 @@ func defaultMailDnsProviderSettings() *mailDnsProviderSettings {
 	}}
 }
 
-// Identity is the exact _domainconnect TXT data. Only Name may be
-// displayed on the strength of a configured nameserver suffix alone.
+// The configured identity is exact. An omitted NS capability is unknown,
+// distinct from an explicit refusal to delegate at an underscore owner.
 type mailDnsHostSettings struct {
 	Identity    string   `yaml:"identity"`
 	Name        string   `yaml:"name"`
@@ -65,7 +65,7 @@ type mailDnsHostSettings struct {
 	Approved    bool     `yaml:"onboarded"`
 	Apply       string   `yaml:"apply_base"`
 	Groups      []string `yaml:"groups"`
-	Ns          bool     `yaml:"ns"`
+	Ns          *bool    `yaml:"ns"`
 }
 
 // The API supplies settings, the private key loader and only the site's existing validators.
@@ -241,8 +241,16 @@ func (self *mailDnsReader) providerAnswer(ctx context.Context, name string, qtyp
 	return first, true
 }
 
-// Nameservers afford a display name only. A conflicting or ambiguous
-// approved suffix cannot select or override another provider.
+// A matched name never grants signing. A configured refusal can guide
+// manual setup when the exact identity or the entire NS set identifies it.
+func (self *mailDnsHostSettings) display() *MailDnsProvider {
+	return &MailDnsProvider{
+		Name: self.Name, SupportsNs: self.Ns != nil && *self.Ns,
+		RefusesNs: self.Ns != nil && !*self.Ns,
+	}
+}
+
+// A conflicting or ambiguous suffix cannot select or override another provider.
 func (self *mailDnsReader) discoverHost(ctx context.Context, name string, settings *mailDnsProviderSettings) *MailDnsProvider {
 	domain, ok := strings.CutPrefix(name, "_domainconnect.")
 	if !ok || !settings.hostname(domain) {
@@ -287,12 +295,16 @@ func (self *mailDnsReader) discoverHost(ctx context.Context, name string, settin
 	}
 	if selected == nil {
 		if display != nil {
+			if len(txt) == 0 {
+				return display.display()
+			}
 			return &MailDnsProvider{Name: display.Name}
 		}
 		return nil
 	}
-	if !selected.Approved {
-		return &MailDnsProvider{Name: selected.Name}
+	provider := selected.display()
+	if selected.Approved {
+		provider.Id, provider.ApplyBase, provider.Groups = selected.Identity, selected.Apply, selected.Groups
 	}
-	return &MailDnsProvider{Id: selected.Identity, Name: selected.Name, ApplyBase: selected.Apply, Groups: selected.Groups, SupportsNs: selected.Ns}
+	return provider
 }

@@ -4,6 +4,7 @@ package model
 import (
 	"context"
 	"encoding/hex"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -55,6 +56,8 @@ type mailDnsSnapshot struct {
 	records     map[dnsservice.DnsRecordKey]*dnsservice.DnsRecordSet
 	delegations []string
 	selectors   map[string][]string
+	addresses   mailDnsAddresses
+	domains     []mailDnsScope
 	checks      map[mailDnsKey]*mailDnsCheck
 }
 
@@ -211,38 +214,158 @@ func (self *mailDnsSnapshot) addDeviceRecords(ctx context.Context, tx server.PgT
 	})
 }
 
-// Incorporate verified custom domains and their applicable alignment requirements.
-func (self *mailDnsSnapshot) addCustomDomains(ctx context.Context) {
-	domains := GetNetworkVerifiedDomains(ctx, self.networkId)
-	if len(domains) == 0 {
-		return
-	}
-	strict := map[string][]string{}
-	for _, row := range DnsStrictMxHostRows(ctx, self.networkId) {
-		if row.State != sidecar.DnsCustomHostStateActive {
-			continue
-		}
-		for _, domain := range domains {
-			if dns.IsSubDomain(dns.Fqdn(domain), dns.Fqdn(row.Host)) {
-				strict[domain] = append(strict[domain], dns.CanonicalName(row.Host))
+// Bind the strict MX names and the policy host to different subsets of
+// the same public inventory. Neither role may borrow the other one's list.
+type mailDnsAddresses struct {
+	router4 string
+	router6 string
+	edge4   string
+	edge6   string
+}
+
+// A missing family is unavailable. Reject scoped, private and mapped addresses.
+func mailDnsPublicAddress(address netip.Addr, ipv4 bool) bool {
+	return address.Is4() == ipv4 && !address.Is4In6() && address.Zone() == "" &&
+		address.IsGlobalUnicast() && !address.IsPrivate()
+}
+
+// Produce all four canonical answers together, including every router in the edge set.
+func mailDnsPublicSets(interfaces []server.ServicesMailInterface) mailDnsAddresses {
+	var router4, router6, edge4, edge6 []string
+	roles := map[netip.Addr]bool{}
+	for _, entry := range interfaces {
+		for index, address := range []netip.Addr{entry.Ipv4, entry.Ipv6} {
+			if !address.IsValid() {
+				continue
 			}
-		}
-	}
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(ctx, `
-			SELECT domain, coalesce(acme_token,''), coalesce(dmarc_management,'off'), coalesce(dmarc_step,''), coalesce(mail_delegation,'')
-			FROM network_domain WHERE network_id = $1 AND verify_time IS NOT NULL ORDER BY domain
-		`, self.networkId)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var domain, token, management, step, mode string
-				server.Raise(result.Scan(&domain, &token, &management, &step, &mode))
-				if slices.Contains(domains, domain) {
-					self.addCustomDomain(domain, token, management, step, mode, strict[domain])
+			if !mailDnsPublicAddress(address, index == 0) {
+				return mailDnsAddresses{}
+			}
+			if router, seen := roles[address]; seen && router != entry.Router {
+				return mailDnsAddresses{}
+			}
+			roles[address] = entry.Router
+			if address.Is4() {
+				edge4 = append(edge4, address.String())
+				if entry.Router {
+					router4 = append(router4, address.String())
+				}
+			} else {
+				edge6 = append(edge6, address.String())
+				if entry.Router {
+					router6 = append(router6, address.String())
 				}
 			}
-		})
+		}
+	}
+	if len(router4) == 0 || len(router6) == 0 {
+		return mailDnsAddresses{}
+	}
+	return mailDnsAddresses{
+		router4: mailDnsCanonicalValues(router4), router6: mailDnsCanonicalValues(router6),
+		edge4: mailDnsCanonicalValues(edge4), edge6: mailDnsCanonicalValues(edge6),
+	}
+}
+
+// A verified domain and the inputs that must still agree when a check returns.
+type mailDnsScope struct {
+	domain     string
+	token      string
+	management string
+	step       string
+	mode       string
+	verified   time.Time
+	strict     []string
+	invalid    bool
+}
+
+// QD-1129 counts hosts at or below the domain. A mismatched active MX
+// owner must withhold the copy, never silently switch it to normal mode.
+func (self *mailDnsSnapshot) strictHosts(domain string, rows []*DnsCustomHostRow) ([]string, bool) {
+	var hosts []string
+	for _, row := range rows {
+		if !row.StrictMx() || row.State != sidecar.DnsCustomHostStateActive ||
+			!dns.IsSubDomain(dns.Fqdn(domain), dns.Fqdn(row.Host)) {
+			continue
+		}
+		name, err := NormalizeNetworkDomain(row.Host)
+		if err != nil || name != row.Host || name == "mta-sts."+domain ||
+			row.NetworkId != self.networkId || row.Root != self.root || row.Owner != "mx."+self.apex {
+			return nil, false
+		}
+		hosts = append(hosts, dns.CanonicalName(row.Host))
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts), true
+}
+
+// Lock the verified rows before the zone on the committing pass, in the
+// same order as Connect. The first pass never holds a lock during DNS.
+func (self *mailDnsSnapshot) customScopes(ctx context.Context, query server.PgTx, lock bool) []mailDnsScope {
+	if !server.SidecarMg6Linked() {
+		if lock {
+			lockDnsZoneInTx(ctx, query, self.root, self.networkId)
+		}
+		return nil
+	}
+	sql := `
+		SELECT domain, coalesce(acme_token,''), coalesce(dmarc_management,'off'), coalesce(dmarc_step,''), coalesce(mail_delegation,''), verify_time
+		FROM network_domain WHERE network_id = $1 AND verify_time IS NOT NULL ORDER BY domain
+	`
+	if lock {
+		sql += " FOR UPDATE"
+	}
+	var domains []mailDnsScope
+	result, err := query.Query(ctx, sql, self.networkId)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var row mailDnsScope
+			server.Raise(result.Scan(&row.domain, &row.token, &row.management, &row.step, &row.mode, &row.verified))
+			domains = append(domains, row)
+		}
 	})
+	if lock {
+		lockDnsZoneInTx(ctx, query, self.root, self.networkId)
+	}
+	if len(domains) != 0 && dnsCustomHostLinked() {
+		rows := getNetworkDnsCustomHostsInTx(ctx, query, self.networkId)
+		for i := range domains {
+			row := &domains[i]
+			hosts, ok := self.strictHosts(row.domain, rows)
+			row.strict, row.invalid = hosts, !ok
+		}
+	}
+	return domains
+}
+
+// An observation from a previous verification or consent cannot take effect.
+func sameMailDnsScope(a, b mailDnsScope) bool {
+	return a.domain == b.domain && a.token == b.token && a.management == b.management &&
+		a.step == b.step && a.mode == b.mode && a.verified.Equal(b.verified) &&
+		a.invalid == b.invalid && slices.Equal(a.strict, b.strict)
+}
+
+// Read the active inventory outside the transaction and only for strict mail.
+func (self *mailDnsSnapshot) publicAddresses(job *MailDnsJob) mailDnsAddresses {
+	if job.Interfaces == nil || !slices.ContainsFunc(self.domains, func(row mailDnsScope) bool {
+		return len(row.strict) != 0
+	}) {
+		return mailDnsAddresses{}
+	}
+	return mailDnsPublicSets(job.Interfaces(dnsZoneSettings().Probe.SmtpPort))
+}
+
+// Incorporate verified custom domains and their applicable alignment requirements.
+func (self *mailDnsSnapshot) addCustomDomains(ctx context.Context, job *MailDnsJob) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		self.domains = self.customScopes(ctx, tx, false)
+	}, server.TxReadCommitted)
+	self.addresses = self.publicAddresses(job)
+	for _, row := range self.domains {
+		if !row.invalid {
+			self.addCustomDomain(row.domain, row.token, row.management, row.step, row.mode, row.strict)
+		}
+	}
 }
 
 // Add a custom domain's expected records for its current delegation mode.
@@ -255,17 +378,23 @@ func (self *mailDnsSnapshot) addCustomDomain(domain, token, management, step, mo
 	if len(strict) == 0 {
 		add("mta-sts."+domain, "CNAME", "mta-sts."+self.apex)
 	} else {
+		var tlsa string
+		for _, target := range self.targets {
+			if target.Kind == "label" && target.Type == "TLSA" && target.Owner == dnsTlsaOwner("mx", self.apex) {
+				tlsa = target.Want
+			}
+		}
 		mx = nil
 		for _, host := range strict {
 			mx = append(mx, "10 "+host)
-			add(host, "A", "")
-			add(host, "AAAA", "")
-			add("_25._tcp."+host, "TLSA", mailDnsValues(self.records[dnsservice.DnsRecordKey{Owner: dnsTlsaOwner("mx", self.apex), Type: dns.TypeTLSA}]))
+			add(host, "A", self.addresses.router4)
+			add(host, "AAAA", self.addresses.router6)
+			add("_25._tcp."+host, "TLSA", tlsa)
 		}
 		add("b."+domain, "MX", mailDnsCanonicalValues(mx))
 		add("b."+domain, "TXT", "v=spf1 include:_spf."+strings.TrimSuffix(self.root, ".")+" ~all")
-		add("mta-sts."+domain, "A", "")
-		add("mta-sts."+domain, "AAAA", "")
+		add("mta-sts."+domain, "A", self.addresses.edge4)
+		add("mta-sts."+domain, "AAAA", self.addresses.edge6)
 	}
 	add(domain, "MX", mailDnsCanonicalValues(mx))
 	delegation := "_domainkey." + dns.Fqdn(domain)

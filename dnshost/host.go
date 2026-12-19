@@ -58,7 +58,6 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
@@ -213,25 +212,6 @@ func readHostSecret(settings *HostSettings, name string) ([]byte, error) {
 	return os.ReadFile(filepath.Join(settings.SecretDirectory, name))
 }
 
-// The warp service W4 sends a router interface's TCP 25 to: mxedge's router
-// (§19.5), as against mxedge-platform on rpt.bringyour.com's two interfaces.
-const hostRouterService = "mxedge"
-
-// What the router list reads of services.yml's active lb version: the
-// version's stream services, and each interface's own, which override the
-// version's port by port (warp's SetDefaultStreamPortServices).
-type hostStreamServicesYaml struct {
-	Domain   string `yaml:"domain"`
-	Versions []struct {
-		Lb struct {
-			TcpStreamPortServices map[int]string `yaml:"tcp_stream_port_services"`
-			Interfaces            map[string]map[string]struct {
-				TcpStreamPortServices map[int]string `yaml:"tcp_stream_port_services"`
-			} `yaml:"interfaces"`
-		} `yaml:"lb"`
-	} `yaml:"versions"`
-}
-
 // An lb interface's name as the feed, sidecar.yml's drained list, the
 // `<env>-lb` sets and lbmap name it (TLS-M5-03, TLS-M6-01): `<host>-<iface>`,
 // the host the inventory's short one with its dots made hyphens.
@@ -247,47 +227,16 @@ func hostLbInterfaceName(host string, interfaceName string) string {
 // names mxedge no interface is a router, and mx answers no address: the closed
 // direction.
 func hostLbInterfaces(servicesYaml []byte, routerPort int) ([]dnsservice.DnsLbInterface, error) {
-	inventory, err := server.ParseServicesLbInventory(servicesYaml)
+	inventory, err := server.ParseServicesMailInterfaces(servicesYaml, routerPort)
 	if err != nil {
 		return nil, err
 	}
-	var streamServices hostStreamServicesYaml
-	if err := yaml.Unmarshal(servicesYaml, &streamServices); err != nil {
-		return nil, fmt.Errorf("services.yml: %w", err)
-	}
-	if len(streamServices.Versions) == 0 {
-		return nil, errors.New("services.yml: no active version")
-	}
-	active := &streamServices.Versions[0].Lb
-	routerNames := map[string]bool{}
-	for configuredHost, configuredInterfaces := range active.Interfaces {
-		host := server.ServicesLbHostName(streamServices.Domain, configuredHost)
-		for interfaceName, configured := range configuredInterfaces {
-			service, ok := configured.TcpStreamPortServices[routerPort]
-			if !ok {
-				service = active.TcpStreamPortServices[routerPort]
-			}
-			routerNames[host+"/"+interfaceName] = service == hostRouterService
-		}
-	}
-	interfaces := []dnsservice.DnsLbInterface{}
-	for host, hostInterfaces := range inventory.Interfaces {
-		for _, lbInterface := range hostInterfaces {
-			// the host by its inventory name, which each edge block's report names its own by (owner decision 810)
-			entry := dnsservice.DnsLbInterface{Name: hostLbInterfaceName(host, lbInterface.Interface), Host: host}
-			entry.Router = routerNames[host+"/"+lbInterface.Interface]
-			if lbInterface.Ipv4 != "" {
-				if entry.Ipv4, err = netip.ParseAddr(lbInterface.Ipv4); err != nil {
-					return nil, err
-				}
-			}
-			if lbInterface.Ipv6 != "" {
-				if entry.Ipv6, err = netip.ParseAddr(lbInterface.Ipv6); err != nil {
-					return nil, err
-				}
-			}
-			interfaces = append(interfaces, entry)
-		}
+	interfaces := make([]dnsservice.DnsLbInterface, 0, len(inventory))
+	for _, entry := range inventory {
+		interfaces = append(interfaces, dnsservice.DnsLbInterface{
+			Name: hostLbInterfaceName(entry.Host, entry.Interface), Host: entry.Host,
+			Ipv4: entry.Ipv4, Ipv6: entry.Ipv6, Router: entry.Router,
+		})
 	}
 	return interfaces, nil
 }
