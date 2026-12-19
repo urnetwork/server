@@ -32,7 +32,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
@@ -53,34 +52,9 @@ const (
 	userPayPlayReportPath  = "/subscription/verify-play-purchase"
 )
 
-// The wallet journey depends on the hosted enclave lifecycle and native inference settlement.
+// Compare the ordinary and reserved rooms across a funded restart.
 func TestE2eUserPay3(t *testing.T) {
-	// Inspect the linked handler table without starting a listener or making a request.
-	engine, err := computeservice.NewComputeEngine(t.Context(), &sidecar.ServiceHost{
-		Metrics: sidecartest.NewFakeMetrics(nil),
-	}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(engine.Close)
-
-	unbuilt := engine.UnbuiltRoutes()
-	var missing []string
-	if slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveCreate) {
-		missing = append(missing, "hosted enclave creation")
-	}
-	if slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveList) &&
-		slices.Contains(unbuilt, computeservice.ComputeRouteEnclaveGet) {
-		missing = append(missing, "hosted enclave readback")
-	}
-	if slices.Contains(unbuilt, computeservice.ComputeRouteInferSettle) &&
-		work.RegisteredJob(work.ComputeJobDirectSettle) == nil {
-		missing = append(missing, "native direct inference settlement")
-	}
-	if len(missing) != 0 {
-		t.Skipf("PAY-3 still lacks %s", strings.Join(missing, ", "))
-	}
-	t.Fatal("PAY-3's route and worker probes no longer block the journey. Verify automatic enclave stop and funded restart with indexer continuity, and paid inference on a replacement broker.")
+	runUserPayEnclaveKeeper(t)
 }
 
 // Interrupt paid work using the durable operator stop and a local wallet watcher.
