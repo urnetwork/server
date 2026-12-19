@@ -7,9 +7,9 @@ package controller
 //	             the ledger change's own transaction (core.ServerTxOf), so the notice exists exactly when the change
 //	             commits: a Team's Owners and Billing admins, a personal network's account (QD-1219's billing
 //	             recipients, stripePaymentFailedNoticeEmailsInTx), each keyed by the notice's key and the address, so a
-//	             change run again owes each once. It runs under a savepoint, so a notice that cannot be owed never
-//	             fails the change it reports (a state change is what refuses spending): it counts as failed, and the
-//	             change commits without it; a failure that reruns the whole transaction is the change's.
+//	             change run again owes each once. A personal meter invoice binds its usage once. Enqueue errors
+//	             must roll back that binding so a webhook retry can owe the notice. No contact means no mail.
+//	             Other notices retain the prior handling for changes that must refuse spending even if mail fails.
 //	HintDevices  hints every active sidecar of the network on the compute topic (QD-1238), version the clock's
 //	             milliseconds, which the hint script raises past the stored value; each device reads the balance route
 //	             on it. Lossy: a device that misses one reads the state at its next poll.
@@ -146,6 +146,15 @@ func (self *ComputeServerNotifier) NoticeInTx(env operator.Env, ctx context.Cont
 	if !ok {
 		return errComputeNoticeTx
 	}
+	if notice.Kind == sidecarcontroller.ComputeNoticePaygoFailed {
+		// The caller's core.Db.Tx propagates a failed insert to the webhook.
+		result := "failed"
+		defer func() {
+			computeNoticeCounter.WithLabelValues(string(notice.Kind), result).Inc()
+		}()
+		result = self.oweInTx(ctx, pgTx, notice)
+		return nil
+	}
 	if _, err := tx.Exec(ctx, `SAVEPOINT compute_notice`); err != nil {
 		return err
 	}
@@ -181,7 +190,11 @@ func (self *ComputeServerNotifier) oweInTx(ctx context.Context, tx server.PgTx, 
 	if len(emails) == 0 {
 		return "no_email"
 	}
-	template := computeNoticeTemplateOf(notice, self.renewUrl())
+	renewUrl := ""
+	if notice.Kind != sidecarcontroller.ComputeNoticePaygoFailed {
+		renewUrl = self.renewUrl()
+	}
+	template := computeNoticeTemplateOf(notice, renewUrl)
 	networkId := notice.NetworkId
 	messages := []*accountMessage{}
 	for _, email := range emails {

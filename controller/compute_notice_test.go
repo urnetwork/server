@@ -177,6 +177,12 @@ func TestComputeNoticeOwedOnceInTheChangesTransaction(t *testing.T) {
 		}); err != nil || testComputeNoticeRows(ctx, elsewhere) != 0 {
 			tb.Fatalf("a network with no email: %v", err)
 		}
+		paygo := &sidecarcontroller.ComputeNotice{NetworkId: elsewhere, Kind: sidecarcontroller.ComputeNoticePaygoFailed, Key: "paygo/" + elsewhere.String() + "/in_synthetic"}
+		if err := db.Tx(ctx, func(tx operator.DbTx) error {
+			return notifier.NoticeInTx(env, ctx, tx, paygo)
+		}); err != nil || testComputeNoticeRows(ctx, elsewhere) != 0 {
+			tb.Fatalf("a personal meter with no billing email: %v", err)
+		}
 		// a transaction another Db made owes nothing and says so
 		if err := notifier.NoticeInTx(env, ctx, nil, notice); err == nil {
 			tb.Fatal("a transaction not of core's owed a notice")
