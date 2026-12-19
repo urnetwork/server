@@ -34,7 +34,14 @@ func TestContractCreateRecordSealsRoundTrip(t *testing.T) {
 		if len(value) != settings.recordFormat.sealsByteCount {
 			t.Fatalf("seals take %d bytes, want %d", len(value), settings.recordFormat.sealsByteCount)
 		}
-		parsed := parseContractCreateRecordSeals(value, request)
+		parsed := parseContractCreateRecordSeals(contractCreateRecordSealedVersion, value, request)
+		if parsed.sourceSubjectSidecarHeld {
+			t.Fatal("a version 2 record acquired a sidecar mark")
+		}
+		marked := parseContractCreateRecordSeals(contractCreateRecordSidecarVersion, value, request)
+		if !marked.sourceSubjectSidecarHeld {
+			t.Fatal("a version 3 record lost its sidecar mark")
+		}
 		if (parsed.sourceSubjectClientId == nil) != (seals.sourceSubjectClientId == nil) ||
 			(parsed.sourceSubjectClientId != nil && *parsed.sourceSubjectClientId != *seals.sourceSubjectClientId) {
 			t.Fatalf("subject %v, want %v", parsed.sourceSubjectClientId, seals.sourceSubjectClientId)
@@ -52,7 +59,7 @@ func TestContractCreateRecordSealsRoundTrip(t *testing.T) {
 	}
 }
 
-// A retry reads both versions through Redis. The sealed record keeps its
+// A retry reads all three versions through Redis. The sealed record keeps its
 // original subject and class, but a request with a different delegation
 // cannot reuse the record even though the record stores no delegation bytes.
 func TestContractCreateRecordReplaysOnlyTheSealedRequest(t *testing.T) {
@@ -60,13 +67,20 @@ func TestContractCreateRecordReplaysOnlyTheSealedRequest(t *testing.T) {
 		ctx := t.Context()
 		clientId := server.NewId()
 		networkId := server.NewId()
-		for _, seals := range []contractSeals{
+		for index, seals := range []contractSeals{
 			{},
 			{
 				sourceSubjectClientId: &clientId,
 				sourceNetworkId:       &networkId,
 				contractClass:         protocol.ContractClass_ContractClassData,
 				windowDelegation:      []byte("first delegation"),
+			},
+			{
+				sourceSubjectClientId:    &clientId,
+				sourceSubjectSidecarHeld: true,
+				sourceNetworkId:          &networkId,
+				contractClass:            protocol.ContractClass_ContractClassData,
+				windowDelegation:         []byte("marked delegation"),
 			},
 		} {
 			request := contractCreateRequestTestCreate(server.NewId(), server.NewId())
@@ -79,7 +93,22 @@ func TestContractCreateRecordReplaysOnlyTheSealedRequest(t *testing.T) {
 			record.created(ctx, created)
 			record.finish(ctx)
 
-			_, claim, replay, err := beginContractCreateRecord(ctx, clientId, request)
+			// Pin all existing encodings. The payload of a marked record
+			// has the same length as an ordinary sealed one.
+			settings := DefaultContractCreateRequestSettings()
+			version := byte(index + 1)
+			expectedLength := settings.recordFormat.createdByteCount
+			if version != 1 {
+				expectedLength += settings.recordFormat.sealsByteCount
+			}
+			settings.afterClaimForTest = func(previous []byte, claimed bool, err error) ([]byte, bool, error) {
+				if err != nil || claimed || len(previous) != expectedLength || previous[0] != version {
+					t.Fatalf("expected record version %d of length %d, got length %d, claimed %t, error %v", version, expectedLength, len(previous), claimed, err)
+				}
+				return previous, claimed, err
+			}
+			repeatCtx := withContractCreateRequestSettings(ctx, settings)
+			_, claim, replay, err := beginContractCreateRecord(repeatCtx, clientId, request)
 			if err != nil || claim != contractCreateRepeat || replay.contractId != created.contractId {
 				t.Fatalf("repeat got claim %d (%v) or a different contract", claim, err)
 			}
@@ -89,10 +118,29 @@ func TestContractCreateRecordReplaysOnlyTheSealedRequest(t *testing.T) {
 				}
 				continue
 			}
-			if replay.seals.sourceSubjectClientId == nil || *replay.seals.sourceSubjectClientId != clientId ||
+			if replay.seals.sourceSubjectSidecarHeld != seals.sourceSubjectSidecarHeld ||
+				replay.seals.sourceSubjectClientId == nil || *replay.seals.sourceSubjectClientId != clientId ||
 				replay.seals.sourceNetworkId == nil || *replay.seals.sourceNetworkId != networkId ||
 				replay.seals.contractClass != seals.contractClass || !bytes.Equal(replay.seals.windowDelegation, seals.windowDelegation) {
 				t.Fatal("the repeated request lost its contract seals")
+			}
+
+			// The record exists, but a signer that cannot read its
+			// version or payload must neither replay nor create.
+			for _, truncated := range []bool{false, true} {
+				settings.afterClaimForTest = func(previous []byte, claimed bool, err error) ([]byte, bool, error) {
+					if err == nil && !claimed && 0 < len(previous) {
+						if truncated {
+							previous = previous[:len(previous)-1]
+						} else {
+							previous[0] = 255
+						}
+					}
+					return previous, claimed, err
+				}
+				if record, claim, _, err := beginContractCreateRecord(repeatCtx, clientId, request); err != nil || claim != contractCreateConflict || record != nil {
+					t.Fatalf("unreadable record got claim %d (%v), want conflict", claim, err)
+				}
 			}
 
 			request.WindowDelegation = []byte("another delegation")

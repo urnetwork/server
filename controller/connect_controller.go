@@ -1098,8 +1098,8 @@ func CreateContract(
 		timingResult = server.ContractCreationRejected
 		return []*protocol.Frame{frame}, nil
 	case contractCreateConflict:
-		// an id sent again with other content: refused as Invalid and, like
-		// in progress above, not counted as a rejection
+		// An id with different content or an unreadable record is Invalid.
+		// As with in progress above, this does not count as a rejection.
 		contractError := protocol.ContractError_Invalid
 		frame, err := connect.ToFrame(&protocol.CreateContractResult{Error: &contractError}, connect.DefaultProtocolVersion)
 		if err != nil {
@@ -1596,7 +1596,8 @@ func signedContractResultFrame(
 }
 
 // C13's seals for one contract (D-PROTO-19, §6.10.1 item 4, D-ACL-3): the subject the platform stored for the
-// source client, the source's network, the contract class and the source window client's WindowDelegation. A value.
+// source client, its sidecar mark (QD-1872), the source's network, the contract class and the source window
+// client's WindowDelegation. A value.
 //
 // Every seal but the delegation comes from the platform's own records, the relationship's one query, never from a
 // request field, since a client-asserted subject is forgeable; the delegation is the customer-signed statement the
@@ -1611,6 +1612,8 @@ func signedContractResultFrame(
 type contractSeals struct {
 	// nil when the platform does not know the subject: no subject row, or MG2 not linked
 	sourceSubjectClientId *server.Id
+	// The same end's binding or owner marks, including for a companion.
+	sourceSubjectSidecarHeld bool
 	// nil for a client the server does not have
 	sourceNetworkId  *server.Id
 	contractClass    protocol.ContractClass
@@ -1637,20 +1640,18 @@ func contractSealsFor(
 	case sidecar.AclContractClassControl:
 		seals.contractClass = protocol.ContractClass_ContractClassControl
 	}
-	if createContract.Companion || companion {
-		// the forward contract's source is this request's destination
-		seals.sourceNetworkId = details.DestinationNetworkId
-		if details.DestinationAcl != nil {
-			seals.sourceSubjectClientId = details.DestinationAcl.SubjectClientId
-		}
-		return seals
-	}
+	end := details.SourceAcl
 	seals.sourceNetworkId = details.SourceNetworkId
-	if details.SourceAcl != nil {
-		seals.sourceSubjectClientId = details.SourceAcl.SubjectClientId
-	}
-	if 0 < len(createContract.WindowDelegation) {
+	if createContract.Companion || companion {
+		// The forward contract's source is this request's destination.
+		end = details.DestinationAcl
+		seals.sourceNetworkId = details.DestinationNetworkId
+	} else if 0 < len(createContract.WindowDelegation) {
 		seals.windowDelegation = createContract.WindowDelegation
+	}
+	if end != nil {
+		seals.sourceSubjectClientId = end.SubjectClientId
+		seals.sourceSubjectSidecarHeld = end.SidecarId != nil || end.StrictExp || end.Tagged
 	}
 	return seals
 }
@@ -1764,6 +1765,7 @@ func (self contractSeals) seal(storedContract *protocol.StoredContract) {
 	if self.sourceNetworkId != nil {
 		storedContract.SourceNetworkId = self.sourceNetworkId.Bytes()
 	}
+	storedContract.SourceSubjectSidecarHeld = self.sourceSubjectSidecarHeld
 	storedContract.ContractClass = self.contractClass
 	storedContract.WindowDelegation = self.windowDelegation
 }

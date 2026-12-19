@@ -95,19 +95,38 @@ func TestCreateContractSealSubjectFromStoredRow(t *testing.T) {
 		forged := net.sidecarClient(other)
 
 		delegation := bridgeSealTestDelegation(net.networkId, other, window, b)
-		request := &protocol.CreateContract{DestinationId: b.Bytes(), WindowDelegation: delegation}
+		request := &protocol.CreateContract{DestinationId: b.Bytes(), RequestId: server.NewId().Bytes(), WindowDelegation: delegation}
 		unknown := protowire.AppendTag(nil, 13, protowire.BytesType)
 		unknown = protowire.AppendBytes(unknown, forged.Bytes())
 		request.ProtoReflect().SetUnknown(unknown)
 		_, storedContract := sealTestCreate(t, ctx, window, request)
 		sealTestExpect(t, "a's window client to b", storedContract, &a, net.networkId, protocol.ContractClass_ContractClassData, delegation)
+		if !storedContract.SourceSubjectSidecarHeld {
+			t.Fatal("the window's stored subject lost its sidecar mark")
+		}
+
+		_, repeated := sealTestCreate(t, ctx, window, request)
+		sealTestExpect(t, "a's repeated window contract", repeated, &a, net.networkId, protocol.ContractClass_ContractClassData, delegation)
+		if !repeated.SourceSubjectSidecarHeld || !bytes.Equal(repeated.ContractId, storedContract.ContractId) {
+			t.Fatal("a repeated request lost its sidecar mark or changed contract")
+		}
 
 		// a top-level sidecar's own client acts as itself
 		_, storedContract = sealTestCreate(t, ctx, a, &protocol.CreateContract{DestinationId: b.Bytes()})
 		sealTestExpect(t, "a to b", storedContract, &a, net.networkId, protocol.ContractClass_ContractClassData, nil)
+		if !storedContract.SourceSubjectSidecarHeld {
+			t.Fatal("the bound subject lost its sidecar mark")
+		}
+
+		app := net.appClient(true)
+		_, storedContract = sealTestCreate(t, ctx, app, &protocol.CreateContract{DestinationId: b.Bytes()})
+		sealTestExpect(t, "app to b", storedContract, &app, net.networkId, protocol.ContractClass_ContractClassData, nil)
+		if storedContract.SourceSubjectSidecarHeld {
+			t.Fatal("an enforcing app inherited the destination's sidecar mark")
+		}
 
 		// a child minted before MG2, with no stored subject, is sealed with none rather than as itself (D-ACL-3)
-		unresolved := net.child(net.appClient(true), nil)
+		unresolved := net.child(app, nil)
 		_, storedContract = sealTestCreate(t, ctx, unresolved, &protocol.CreateContract{DestinationId: b.Bytes()})
 		sealTestExpect(t, "an unresolved child to b", storedContract, nil, net.networkId, protocol.ContractClass_ContractClassData, nil)
 	})
@@ -166,13 +185,21 @@ func TestCreateContractSealCompanionNormalized(t *testing.T) {
 		_, forward := sealTestCreate(t, ctx, window, &protocol.CreateContract{DestinationId: b.Bytes(), WindowDelegation: delegation})
 		sealTestExpect(t, "the forward contract", forward, &a, net.networkId, protocol.ContractClass_ContractClassData, delegation)
 
-		contract, companion := sealTestCreate(t, ctx, b, &protocol.CreateContract{DestinationId: window.Bytes(), Companion: true})
+		request := &protocol.CreateContract{DestinationId: window.Bytes(), Companion: true, RequestId: server.NewId().Bytes()}
+		contract, companion := sealTestCreate(t, ctx, b, request)
 		if contract.ProvideMode != protocol.ProvideMode_Network {
 			t.Fatalf("a same-network companion: %s", contract.ProvideMode)
 		}
 		sealTestExpect(t, "the normalized companion", companion, &a, net.networkId, protocol.ContractClass_ContractClassData, nil)
-		if !bytes.Equal(companion.SourceSubjectClientId, forward.SourceSubjectClientId) || !bytes.Equal(companion.SourceNetworkId, forward.SourceNetworkId) || companion.ContractClass != forward.ContractClass {
+		if !forward.SourceSubjectSidecarHeld || !companion.SourceSubjectSidecarHeld ||
+			!bytes.Equal(companion.SourceSubjectClientId, forward.SourceSubjectClientId) || !bytes.Equal(companion.SourceNetworkId, forward.SourceNetworkId) || companion.ContractClass != forward.ContractClass {
 			t.Errorf("the companion's seals differ from its forward contract's")
+		}
+		// The repeat signer reads only the original companion record.
+		_, repeated := sealTestCreate(t, ctx, b, request)
+		sealTestExpect(t, "the repeated normalized companion", repeated, &a, net.networkId, protocol.ContractClass_ContractClassData, nil)
+		if !repeated.SourceSubjectSidecarHeld || !bytes.Equal(repeated.ContractId, companion.ContractId) {
+			t.Fatal("a repeated companion lost its sidecar mark or changed contract")
 		}
 	})
 }
@@ -235,7 +262,54 @@ func TestContractSealsReadNothing(t *testing.T) {
 
 	storedContract := &protocol.StoredContract{}
 	control.seal(storedContract)
-	if storedContract.SourceSubjectClientId != nil || storedContract.SourceNetworkId != nil || storedContract.ContractClass != protocol.ContractClass_ContractClassUnset || storedContract.WindowDelegation != nil {
+	if storedContract.SourceSubjectSidecarHeld || storedContract.SourceSubjectClientId != nil || storedContract.SourceNetworkId != nil || storedContract.ContractClass != protocol.ContractClass_ContractClassUnset || storedContract.WindowDelegation != nil {
 		t.Errorf("the control id's contract was sealed: %+v", storedContract)
 	}
+}
+
+// Field 17 must describe the same subject as field 13, including on a
+// normalized companion and a stream fallback. The relationship already
+// holds all three ways a subject can be a sidecar's (QD-1872).
+func TestContractSealsSidecarMark(t *testing.T) {
+	source, destination := server.NewId(), server.NewId()
+	subject, sidecarId := server.NewId(), server.NewId()
+	app := &model.ProvideRelationshipAclEnd{SubjectClientId: &destination, AclEnforcing: true}
+	attempts, stop := server.DenyPostgresForTest(t)
+	defer stop()
+	for _, end := range []*model.ProvideRelationshipAclEnd{
+		{SubjectClientId: &subject, SidecarId: &sidecarId},
+		{SubjectClientId: &subject, StrictExp: true},
+		{SubjectClientId: &subject, Tagged: true},
+	} {
+		for _, test := range []struct {
+			source      *model.ProvideRelationshipAclEnd
+			destination *model.ProvideRelationshipAclEnd
+			requested   bool
+			companion   bool
+			marked      bool
+		}{
+			{source: end, destination: app, marked: true},
+			{source: app, destination: end},
+			{source: end, destination: app, requested: true},
+			{source: app, destination: end, requested: true, marked: true},
+			{source: app, destination: end, companion: true, marked: true},
+			{source: end, destination: app, companion: true},
+			{destination: end},
+			{source: end, requested: true},
+		} {
+			details := &model.ProvideRelationshipDetails{SourceAcl: test.source, DestinationAcl: test.destination}
+			request := &protocol.CreateContract{Companion: test.requested}
+			seals := contractSealsFor(source, destination, details, request, test.companion, sidecar.AclContractClassData)
+			stored := &protocol.StoredContract{}
+			seals.seal(stored)
+			if stored.SourceSubjectSidecarHeld != test.marked || (test.marked && !bytes.Equal(stored.SourceSubjectClientId, subject.Bytes())) {
+				t.Errorf("end %+v, case %+v, got mark %t and subject %x", end, test, stored.SourceSubjectSidecarHeld, stored.SourceSubjectClientId)
+			}
+			control := contractSealsFor(source, ControlId, details, request, test.companion, sidecar.AclContractClassData)
+			if !control.empty() {
+				t.Error("a control contract acquired seals")
+			}
+		}
+	}
+	connect.AssertEqual(t, attempts(), uint64(0))
 }
