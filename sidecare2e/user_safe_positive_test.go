@@ -160,7 +160,7 @@ type userSafetySupportFixture struct {
 	policy  *sidecar.ComputePolicyStore
 }
 
-func runUserSafetySupport(t *testing.T, run func(context.Context, testing.TB, *userSafetySupportFixture)) {
+func runUserSafetySupport(t *testing.T, run func(context.Context, testing.TB, *userSafetySupportFixture), setup ...func(testing.TB, *userSafetySupportFixture) func(*sidecar.SupportClientArgs)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -201,13 +201,17 @@ func runUserSafetySupport(t *testing.T, run func(context.Context, testing.TB, *u
 			world: world, network: network, vault: vault, service: service, release: release, policy: device.Store,
 		}
 		f.publishNotice(t, 1, 1, 0, safetyNoticeFirst, "none")
+		var configure []func(*sidecar.SupportClientArgs)
+		for _, prepare := range setup {
+			configure = append(configure, prepare(t, f))
+		}
 		registry, err := sidecar.NewComputeDisclosureRegistry(&sidecar.ComputeDisclosureRegistryArgs{Source: f.policy})
 		if err != nil {
 			t.Fatal(err)
 		}
 		open := func(device *sidecart3.T3Device, name string) userSafetySupportDevice {
 			acks, check := userHelpDisclosure(t, device, registry)
-			client, _ := openUserHelpClient(t, ctx, device.Sidecar(), f.policy, check, httpClient, name)
+			client, _ := openUserHelpClient(t, ctx, device.Sidecar(), f.policy, check, httpClient, name, configure...)
 			app := openUserHelpApp(t, ctx, device.Sidecar(), client, registry, acks, check)
 			return userSafetySupportDevice{device: device, app: app, client: client, check: check}
 		}

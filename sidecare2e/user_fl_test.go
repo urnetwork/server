@@ -5,13 +5,22 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/urnetwork/sdk"
@@ -19,6 +28,8 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
 
 // Both devices have a current key to the same private vault and to the
@@ -395,5 +406,652 @@ func TestE2eUserFl5(t *testing.T) {
 		denied()
 		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelNone, "*")
 		read()
+	})
+}
+
+// Compare both paths and bytes without following any links. Harness config,
+// skills and metadata all belong in the isolated home.
+func userFlTree(t testing.TB, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			files[path] = "directory"
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return errors.New("unexpected link or special file under the fixture home")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[path] = "file:" + string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// Drive the actual controlling terminal. Inspect the home while the CLI is
+// blocked waiting for the person's decision, then decline and inspect it again.
+func declineUserFlPreview(t testing.TB, ctx context.Context, cli *userGatewayCli, name string) string {
+	t.Helper()
+	args := []string{"install"}
+	if name != "" {
+		args = append(args, name)
+	}
+	return declineUserFlCommand(t, ctx, cli, args...)
+}
+
+// Only install has a selection checklist. A declined disclosure is the
+// expected terminal refusal for run and must never reach its task prompt.
+func declineUserFlCommand(t testing.TB, ctx context.Context, cli *userGatewayCli, args ...string) string {
+	t.Helper()
+	before := userFlTree(t, cli.home)
+	commandCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := cli.command(commandCtx, cli.executable, args...)
+	terminal, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	waited := false
+	defer func() {
+		if !waited {
+			cancel()
+			cmd.Wait()
+		}
+	}()
+	selected, replied := len(args) > 1, false
+	var transcript bytes.Buffer
+	buffer := make([]byte, 4096)
+	for {
+		n, readErr := terminal.Read(buffer)
+		transcript.Write(buffer[:n])
+		if !selected && bytes.Contains(transcript.Bytes(), []byte("row numbers to select, or 0 for none: ")) {
+			rows := []string{}
+			for _, line := range strings.Split(transcript.String(), "\n") {
+				number, rest, found := strings.Cut(line, " [")
+				if _, err := strconv.Atoi(number); err != nil || !found {
+					continue
+				}
+				if strings.Contains(rest, "Claude Code") || strings.Contains(rest, "Codex") {
+					rows = append(rows, number)
+				}
+			}
+			if len(rows) != 2 {
+				t.Fatalf("expected two supported rows in %q", transcript.String())
+			}
+			if _, err := terminal.WriteString(strings.Join(rows, " ") + "\n"); err != nil {
+				t.Fatal(err)
+			}
+			selected = true
+		}
+		if !replied && bytes.Contains(transcript.Bytes(), []byte("[y/N]")) {
+			if !selected || !reflect.DeepEqual(before, userFlTree(t, cli.home)) {
+				t.Fatal("command wrote before confirmation")
+			}
+			if _, err := terminal.WriteString("n\n"); err != nil {
+				t.Fatal(err)
+			}
+			replied = true
+		}
+		if readErr != nil {
+			break
+		}
+	}
+	err = cmd.Wait()
+	waited = true
+	declined := err == nil
+	if args[0] == "run" {
+		declined = err != nil && commandCtx.Err() == nil && bytes.Contains(transcript.Bytes(), []byte("disclosure_required")) &&
+			!bytes.Contains(transcript.Bytes(), []byte("Send a task"))
+	}
+	if !declined || !replied || !reflect.DeepEqual(before, userFlTree(t, cli.home)) {
+		t.Fatalf("decline failed or changed harness files: %v, %q", err, transcript.String())
+	}
+	return strings.ReplaceAll(transcript.String(), "\r\n", "\n")
+}
+
+// A private, non-service instance with no daemon. Program discovery and
+// config writes in this case are confined to temporary directories.
+func newUserFlHome(t testing.TB, executable string) *userGatewayCli {
+	t.Helper()
+	home, state, runtime, config := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	return &userGatewayCli{executable: executable, home: home, instance: "floor", env: []string{
+		"HOME=" + home, "XDG_STATE_HOME=" + state, "XDG_RUNTIME_DIR=" + runtime, "XDG_CONFIG_HOME=" + config,
+		"UR_INSTANCE=floor", "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}
+}
+
+const userFlClaudeReaders = "Anthropic reads what Claude Code reads through ur: the files, mail and history it opens with ur's tools, under your Anthropic account's terms. Claude Code also reads this computer's files without ur."
+const userFlCodexReaders = "OpenAI reads what Codex reads through ur: the files, mail and history it opens with ur's tools, under your OpenAI account's terms. Codex also reads this computer's files without ur."
+
+// A terminal decline does not suppress the next notice. Check every released
+// install adapter while leaving unreleased harnesses out of the live checklist.
+func TestE2eUserFl7(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	expected := map[string]string{
+		"claude": userFlClaudeReaders, "codex": userFlCodexReaders,
+		"grok":    "SpaceXSI, and for another company's model, that company, reads what Grok Build reads through ur:",
+		"gemini":  "Google reads what Gemini CLI reads through ur:",
+		"agy":     "Google, and for another company's model, that company, reads what Antigravity reads through ur:",
+		"copilot": "GitHub, and for another company's model, that company, reads what Copilot CLI reads through ur:",
+	}
+	names := mcp.HarnessNames()
+	if len(names) < 3 {
+		t.Fatal("missing the initial release harnesses")
+	}
+	for _, name := range names {
+		notice := expected[name]
+		if notice == "" {
+			t.Fatalf("unreviewed harness %q", name)
+		}
+		cli := newUserFlHome(t, executable)
+		for range 2 {
+			text := declineUserFlPreview(t, t.Context(), cli, name)
+			diff, line, question := strings.Index(text, "+++ b"), strings.Index(text, notice), strings.Index(text, "[y/N]")
+			if diff < 0 || line < diff || question < line || strings.Count(text, notice) != 1 || strings.Count(text, "[y/N]") != 1 {
+				t.Fatalf("incorrect %s placement in %q", name, text)
+			}
+		}
+		before := userFlTree(t, cli.home)
+		cmd := cli.command(t.Context(), executable, "install", name)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Run(); err == nil || !reflect.DeepEqual(before, userFlTree(t, cli.home)) {
+			t.Fatalf("a missing terminal confirmed %s", name)
+		}
+	}
+}
+
+// This isolated daemon supplies only the ordinary status.settings projection
+// used by the installer. The read rule comes from the currently enrolled device.
+func userFlSettings(running *sidecar.Sidecar) *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "status.settings", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
+		identity := running.Identity()
+		rule, err := running.McpModelFloor(ctx, identity.NetworkId)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"networks": []map[string]any{{"network_id": identity.NetworkId, "mcp_read_rule": rule}}}, nil
+	}}
+}
+
+// One approval covers only the checked harnesses. An unattended preview has
+// the same text on stdout and cannot act as a disclosure acknowledgment.
+func TestE2eUserFl8(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	withUserFlWorld(t, func(t testing.TB, ctx context.Context, world *userFlWorld) {
+		cli := newUserModelPolicyCli(t, ctx, executable, world.phone.Sidecar(), userFlSettings(world.phone.Sidecar()))
+		directory := filepath.Join(cli.home, ".local", "bin")
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"claude", "codex", "grok", "gemini"} {
+			if err := os.WriteFile(filepath.Join(directory, name), []byte("fixture only"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const floor = "With TEE only on, ur gives it none of them until its model calls go through ur"
+		const approval = "Write these changes to 2 harnesses' files and seal them?"
+		check := func(text string, count int) {
+			t.Helper()
+			if strings.Count(text, userFlClaudeReaders) != 1 || strings.Count(text, userFlCodexReaders) != 1 ||
+				strings.Contains(text, "reads what Grok Build") || strings.Contains(text, "reads what Gemini CLI") || strings.Count(text, floor) != count {
+				t.Fatalf("incorrect selected notices: %q", text)
+			}
+		}
+		for _, count := range []int{0, 2} {
+			if count > 0 {
+				world.teeOnly(t, ctx, true)
+			}
+			text := declineUserFlPreview(t, ctx, cli, "")
+			check(text, count)
+			prompt := strings.Index(text, approval)
+			if strings.Count(text, "[y/N]") != 1 || prompt < strings.Index(text, userFlClaudeReaders) || prompt < strings.Index(text, userFlCodexReaders) {
+				t.Fatalf("expected a single decision after the two notices: %q", text)
+			}
+		}
+		before := userFlTree(t, cli.home)
+		dry, err := cli.command(ctx, executable, "install", "claude", "codex", "--dry-run").Output()
+		if err != nil || !reflect.DeepEqual(before, userFlTree(t, cli.home)) {
+			t.Fatalf("dry run failed or wrote files: %v", err)
+		}
+		check(string(dry), 2)
+		yes, err := cli.command(ctx, executable, "install", "codex", "--yes").Output()
+		if err != nil || reflect.DeepEqual(before, userFlTree(t, cli.home)) || !bytes.Contains(yes, []byte(userFlCodexReaders)) || bytes.Count(yes, []byte(floor)) != 1 {
+			t.Fatalf("confirmed install failed to show both notices or write the change: %v", err)
+		}
+	})
+}
+
+// Publish a synthetic signed destination and its complete private disclosure.
+// The release pair, the deployment switch and the live agreement stay absent.
+func publishUserFlReaders(t testing.TB, f *userSafetySupportFixture, triage bool, version uint64) string {
+	t.Helper()
+	current := f.release.NewPolicy(version)
+	line := &sidecar.SupportPolicyLine{Host: userHelpHost, Subprocessors: []*sidecar.SupportSubprocessor{}}
+	summary := "A person on URnetwork's support team will read this message."
+	if triage {
+		summary = "A person on URnetwork's support team, the AI agent and its model's provider will read this message."
+		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: "Synthetic review provider", Purpose: "test triage", Retention: "none"})
+	}
+	support, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Support = support
+	notice := current.Disclosure(sidecar.SupportDisclosureId)
+	notice.Version, notice.Revision, notice.GraceDays = uint32(version), 0, 0
+	notice.Locales[0].Summary = summary
+	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
+	notice.Locales[0].Private = []string{"Other fixture records stay private."}
+	signed, err := f.release.Sign(current, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := f.policy.Offer(signed.Document, signed.Signature); err != nil || installed.Version != version {
+		t.Fatalf("offer the synthetic signed route: %v", err)
+	}
+	return summary
+}
+
+// A verified clean run sends without a floor, then needs a distinct device
+// decision for every draft under a local or Team restriction.
+func TestE2eUserFl6(t *testing.T) {
+	for _, triage := range []bool{false, true} {
+		name := "personal"
+		if triage {
+			name = "team"
+		}
+		t.Run(name, func(t *testing.T) {
+			var summary string
+			setup := func(t testing.TB, f *userSafetySupportFixture) func(*sidecar.SupportClientArgs) {
+				summary = publishUserFlReaders(t, f, triage, 2)
+				return func(args *sidecar.SupportClientArgs) {
+					if err := sidecar.SetRecordedSupportFloorForTest(args, triage); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			runUserSafetySupport(t, func(ctx context.Context, t testing.TB, f *userSafetySupportFixture) {
+				laptop, phone := f.laptop.device, f.phone.device
+				save := func(source string) {
+					t.Helper()
+					if _, err := f.world.SaveAclPolicy(ctx, f.network, laptop, source); err != nil {
+						t.Fatal(err)
+					}
+				}
+				save(`{"evidenceDefault":["device"]}`)
+				writer := bindUserMailApprovalRecord(ctx, t, laptop, f.vault)
+				phoneRecord := bindUserMailApprovalRecord(ctx, t, phone, f.vault)
+				gate, err := f.world.InstallApprovalGate(ctx, laptop)
+				if err != nil {
+					t.Fatal(err)
+				}
+				shown := safetySupportView(t, f.phone.app)
+				if shown.Version != 2 || shown.Covered || shown.Summary != summary {
+					t.Fatal("wrong synthetic reader notice")
+				}
+				sources, err := f.phone.app.Disclosures()
+				if err != nil || strings.Contains(sources, "Synthetic review provider") != triage {
+					t.Fatalf("inconsistent signed reader list: %v", err)
+				}
+				client := f.laptop.client
+				send := func(text string) (*sidecar.SupportSendResult, error) {
+					return client.Send(ctx, &sidecar.SupportSendArgs{
+						Surface: sidecar.SupportSurfaceHarness, Run: &sidecar.SupportRun{RunId: sidecar.NewId(), ToolCallId: "floor-check", MarksKnown: true},
+						Sender: &sidecar.SupportSender{AgentName: "builder", Where: "harness"}, Entry: userHelpEntry, Kind: "bug", Text: text,
+					})
+				}
+				if got, err := send("The first attempt has no acknowledgment."); err == nil || got != nil || f.service.messageCount() != 0 {
+					t.Fatal("sent without the new notice")
+				}
+				if err := f.phone.app.AckDisclosure(sidecar.SupportDisclosureId); err != nil {
+					t.Fatal(err)
+				}
+				awaitUserHelp(t, ctx, "the exact support acknowledgment", func() bool {
+					return f.laptop.check.Require(ctx, sidecar.SupportDisclosureId, "en") == nil
+				})
+				sendSafetySupportReport(ctx, t, f.service, f.phone, "The build status needs a correction.")
+				clean, err := send("The first step completed.")
+				if err != nil || clean.Outcome != sidecar.SupportOutcomeQueued || clean.ApprovalId != nil {
+					t.Fatalf("clean send: %v", err)
+				}
+				awaitUserHelp(t, ctx, "the unrestricted clean report", func() bool {
+					_ = client.Wake(ctx)
+					return f.service.message(clean.ClientRef) != nil
+				})
+				if triage {
+					save(`{"evidenceDefault":["device"],"compute":{"assurance_floor":"AP","providers":["*"]}}`)
+				} else {
+					models := net6SdkApp(t, ctx, phone.Sidecar(), sidecar.DaemonInferMethods(nil)).Models()
+					if err := models.SetSettings(`{"tee_only":true}`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				expected := sidecar.ComputeModelRuleTeeOnly
+				if triage {
+					expected = sidecar.ComputeModelRuleFloor
+				}
+				awaitUserHelp(t, ctx, "the member's fresh floor", func() bool {
+					got, err := laptop.Sidecar().McpModelFloor(ctx, f.network.NetworkId)
+					return err == nil && got == expected
+				})
+				seen := map[sidecar.Id]bool{}
+				decide := func(text, verdict string) string {
+					t.Helper()
+					pending, err := send(text)
+					if err != nil || pending.Outcome != sidecar.SupportOutcomeApprovalPending || pending.ApprovalId == nil {
+						t.Fatalf("fresh floor request: %v", err)
+					}
+					id := *pending.ApprovalId
+					if seen[id] || f.service.attemptCount(pending.ClientRef) != 0 {
+						t.Fatal("a previous decision released the next draft")
+					}
+					seen[id] = true
+					if err := writer.Flush(ctx); err != nil {
+						t.Fatal(err)
+					}
+					request := userHelpPendingRequest(t, ctx, writer, f.vault, id, "requesting device").Request
+					action := request.Action.Action
+					support := action.GetSupport()
+					readers := uint32(1)
+					if triage {
+						readers = 2
+					}
+					if !slices.Equal(action.GetAuto().GetRules(), []uint32{18}) || support.GetReaders() != readers || len(support.GetReaderScope()) != 32 ||
+						support.GetText() != text || support.GetEntry() != userHelpEntry {
+						t.Fatal("request lost its reader proof or exact draft")
+					}
+					if _, err := writer.ApprovalNotices().Pass(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if checked, err := phoneRecord.Approvals().CheckNotices(ctx, f.vault); err != nil || !slices.Contains(checked.Backed, id) {
+						t.Fatalf("missing signed phone notice: %v", err)
+					}
+					approvals := f.phone.app.GetApprovals()
+					card := awaitUserRecordApprovalItem(ctx, t, approvals, id)
+					if card.Action != "support_send" || card.Uses != 1 || card.Channel != "device" || !strings.Contains(card.Text, text) ||
+						!strings.Contains(card.Text, summary) || strings.Index(card.Text, summary) > strings.Index(card.Text, text) {
+						t.Fatal("the phone did not show the verified readers before the message")
+					}
+					approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, id, verdict, phone.Sidecar().Identity().SidecarId, request)
+					return pending.ClientRef
+				}
+				const allowed = "The progress bar was hidden after a restart."
+				ref := decide(allowed, sdk.SidecarDecisionApprove)
+				awaitUserHelp(t, ctx, "only the newly approved report", func() bool {
+					_ = client.Wake(ctx)
+					return f.service.message(ref) != nil
+				})
+				post := f.service.message(ref)
+				if post.Body.Text != allowed || post.Approved != sidecar.SupportApprovedPerson || post.Tier != sidecar.SupportTierReleased || f.service.messageCount() != 3 {
+					t.Fatal("approval did not release the exact signed message once")
+				}
+				denied := decide("The second step ran twice.", sdk.SidecarDecisionDeny)
+				_ = client.Wake(ctx)
+				if f.service.attemptCount(denied) != 0 || f.service.messageCount() != 3 {
+					t.Fatal("a declined report reached support")
+				}
+				publishUserFlReaders(t, f, !triage, 3)
+				if got, err := send("The new reader set has no consent."); err == nil || got != nil || f.service.messageCount() != 3 {
+					t.Fatal("reused the old reader set")
+				}
+			}, setup)
+		})
+	}
+}
+
+// Render only in the private frontend namespace. Use independent Node
+// processes so no Vite module or browser state can cross between the two runs.
+func TestE2eUserFl10(t *testing.T) {
+	frontend := site1Input(t, "UR_SITE1_FRONTEND_ROOT")
+	site1Private(t)
+	script := site1Read(t, filepath.Join("testdata", "fl", "readers.mjs"))
+	for _, mode := range []string{"dark", "preview"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			home := t.TempDir()
+			cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-", mode)
+			cmd.Stdin = bytes.NewReader(script)
+			cmd.Dir = filepath.Join(frontend, "ur.io", "astro")
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
+				"ASTRO_TELEMETRY_DISABLED=1", "npm_config_offline=true", "PUBLIC_BUILD_ENV=main",
+				"PUBLIC_SITE_URL=https://ur.io", "PUBLIC_WALLETCONNECT_PROJECT_ID=0000000000000000000000000000test",
+				"URNETWORK_ROOT=" + filepath.Dir(frontend), "URNETWORK_MMM_ROOT=" + frontend,
+			}
+			data, err := cmd.CombinedOutput()
+			rows := "5"
+			if mode == "preview" {
+				rows = "7"
+			}
+			if err != nil || !bytes.Contains(data, []byte("FL-10 "+mode+" bot=1 security=6 rows="+rows)) {
+				t.Fatalf("the private site did not verify the %s reader tables: %v\n%s", mode, err, data)
+			}
+		})
+	}
+}
+
+// Verify every page offline. A change to the shared OpenAI setting must
+// invalidate both dependent texts in the same check.
+func checkUserFlTrainingPages(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(safetyDisclosureModule(t), "sidecartest", "conformance", "testdata", "training_pages.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtures := map[string]string{}
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	const setting = "Improve the model for everyone"
+	pages := conformance.DefaultTrainingPages()
+	seen := map[string]int{}
+	var shared string
+	for _, page := range pages {
+		if fixtures[page.Url] == "" || seen[page.Url] != 0 {
+			t.Fatalf("absent or duplicate training source %s", page.Url)
+		}
+		seen[page.Url] = 1
+		if slices.Contains(page.Words, setting) && slices.Contains(page.TextIds, "harness:codex") && slices.Contains(page.TextIds, "plan:chatgpt") {
+			shared = page.Url
+		}
+	}
+	if shared == "" || len(seen) != len(fixtures) {
+		t.Fatal("training sources are incomplete")
+	}
+	read := func(ctx context.Context, url string) (string, error) {
+		if seen[url] == 0 || fixtures[url] == "" {
+			return "", errors.New("missing training source")
+		}
+		seen[url]++
+		return fixtures[url], ctx.Err()
+	}
+	review, err := conformance.CheckTrainingPages(t.Context(), pages, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"harness:grok", "harness:agy", "plan:chatgpt"} {
+		if !slices.ContainsFunc(review, func(p conformance.TrainingPage) bool { return slices.Contains(p.TextIds, id) }) {
+			t.Fatalf("%s lost its required manual review", id)
+		}
+	}
+	fixtures[shared] = strings.ReplaceAll(fixtures[shared], setting, "renamed setting")
+	_, err = conformance.CheckTrainingPages(t.Context(), pages, read)
+	for _, want := range []string{"harness:codex", "plan:chatgpt", setting} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("the changed setting did not flag %s: %v", want, err)
+		}
+	}
+	for url, n := range seen {
+		if n != 3 {
+			t.Errorf("read %s %d times, want two reads", url, n-1)
+		}
+	}
+}
+
+// The private control daemon can return these two synthetic recordings
+// for review. It has no send method. Policy and notices come from the
+// enrolled caller's paired, signed policy.
+func userFlRecordedOffers() *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "runs.offers", Network: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+		if call.Hello == nil || call.Hello.Mode != sidecar.DaemonModeControl || call.Sidecar == nil {
+			return nil, sidecar.ErrDaemonAgentsUnconfirmed
+		}
+		var params sidecar.DaemonRunsParams
+		if err := json.Unmarshal(call.Params, &params); err != nil {
+			return nil, err
+		}
+		var search sidecar.DaemonRunSearch
+		if err := json.Unmarshal(params.Request, &search); err != nil {
+			return nil, err
+		}
+		for _, binary := range []string{"claude", "codex"} {
+			if search.Model == "harness/"+binary+"/recorded" {
+				return sidecar.RecordedFloorTaskForTest(ctx, call.Sidecar, binary)
+			}
+		}
+		return nil, errors.New("unknown fixture recording")
+	}}
+}
+
+// The exact settings text must cover every lab, including the ones whose
+// defaults or treatment of a third-party login are still unknown.
+func TestE2eUserFl9(t *testing.T) {
+	requireUserSdkFixture(t)
+	checkUserFlTrainingPages(t)
+	disclosures := readSafetySettingsDisclosureFixture(t)
+	executable := buildUserGatewayUr(t)
+	facts := map[string][]string{
+		"harness:claude":  {"Help Improve our AI models", "Settings › Privacy", "up to 5 years"},
+		"harness:codex":   {"Improve the model for everyone", "Settings › Data controls", "by default on Free, Plus and Pro"},
+		"harness:grok":    {"Improve the model", "Settings › Data Controls", "default not stated"},
+		"harness:agy":     {"Enable Telemetry", "Settings › Account", "doesn't say whether it starts on"},
+		"harness:gemini":  {"Gemini Code Assist Standard or Enterprise", "a free API key's", "people may read them"},
+		"harness:copilot": {"Allow GitHub to use my data for AI model training", "Disabled", "Copilot settings"},
+		"plan:chatgpt":    {"Improve the model for everyone", "Settings › Data controls", "doesn't say whether that covers apps that use your plan"},
+		"plan:grok":       {"Improve the model", "Settings › Data Controls", "doesn't say whether that starts on"},
+	}
+	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
+		facts["plan:google"] = []string{"Enable Telemetry", "Antigravity's settings", "staff and contractors may read them"}
+	}
+	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+		network, _ := addSafetyDisclosurePair(ctx, t, world, "dana-training")
+		core := network.Owner().Sidecar()
+		device, _ := installUserModelRunnerPolicy(t, ctx, world, core, world.apiClient(), nil, world.clock)
+		publish := func(version uint64, rows []*sidecar.ComputePolicyDisclosure) {
+			t.Helper()
+			policy := world.fakePolicy.NewPolicy(version)
+			policy.Disclosures = rows
+			signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			publishSafetyRoutePolicy(ctx, t, world, signed, device)
+		}
+		publish(2, disclosures)
+		methods := sidecar.DaemonComputeDisclosureMethods(nil)
+		app := net6SdkApp(t, ctx, core, methods)
+		app.SetDisclosureLocale("en")
+		cli := newUserModelPolicyCli(t, ctx, executable, core, userFlRecordedOffers(), userFlSettings(core))
+		for _, entry := range disclosures {
+			words, ok := facts[entry.Id]
+			if !ok {
+				continue
+			}
+			shown := safetyRouteView(t, app, entry.Id)
+			if !shown.Asks || shown.Covered || shown.Acknowledged != 0 || shown.Version != entry.Version || shown.Label != sidecar.ComputeLabelNone {
+				t.Fatalf("%s was already acknowledged or mislabeled", entry.Id)
+			}
+			text := strings.Join(shown.Exposed, "\n")
+			if strings.HasPrefix(entry.Id, "harness:") && !strings.Contains(text, "through ur's tools") {
+				t.Fatalf("%s lost what the harness reads through ur", entry.Id)
+			}
+			for _, word := range words {
+				if !strings.Contains(text, word) {
+					t.Errorf("%s omitted %s", entry.Id, word)
+				}
+			}
+			delete(facts, entry.Id)
+		}
+		if len(facts) != 0 {
+			t.Fatal("missing lab texts", facts)
+		}
+
+		var codex uint32
+		ask := func(binary string, view *sidecar.ComputeDisclosureView) {
+			t.Helper()
+			text := declineUserFlCommand(t, ctx, cli, "run", "--model=harness/"+binary+"/recorded", "review this recorded task")
+			whole := view.TerminalText()
+			if !strings.Contains(text, whole) || strings.Index(text, whole) > strings.Index(text, "Accept this disclosure for your account?") {
+				t.Fatalf("incomplete %s disclosure before the first task: %q", binary, text)
+			}
+			if after := safetyRouteView(t, app, view.Id); after.Acknowledged != view.Acknowledged || after.Covered {
+				t.Fatal("declining acknowledged the disclosure")
+			}
+		}
+		for _, binary := range []string{"claude", "codex"} {
+			cmd := cli.command(ctx, executable, "install", binary, "--yes")
+			output, err := cmd.CombinedOutput()
+			line := userFlClaudeReaders
+			if binary == "codex" {
+				line = userFlCodexReaders
+			}
+			if err != nil || !bytes.Contains(output, []byte(line)) {
+				t.Fatalf("%s install failed: %v\n%s", binary, err, output)
+			}
+			view := safetyRouteView(t, app, "harness:"+binary)
+			if view.Covered || view.Acknowledged != 0 {
+				t.Fatal("installation acknowledged training terms")
+			}
+			ask(binary, view)
+			if binary == "codex" {
+				codex = view.Version
+			}
+		}
+		if err := app.AckDisclosure("harness:codex"); err != nil {
+			t.Fatal(err)
+		}
+		if view := safetyRouteView(t, app, "harness:codex"); view.Acknowledged != codex || !view.Covered {
+			t.Fatal("missing explicit acknowledgment")
+		}
+
+		revised := slices.Clone(disclosures)
+		for i, entry := range revised {
+			if entry.Id != "harness:codex" {
+				continue
+			}
+			notice := *entry
+			notice.Version = codex + 1
+			notice.GraceDays = 0
+			notice.SinceMs = world.clock.Now().UnixMilli()
+			notice.Locales = slices.Clone(entry.Locales)
+			text := *notice.Locales[0]
+			text.Exposed = slices.Clone(text.Exposed)
+			for j, fact := range text.Exposed {
+				text.Exposed[j] = strings.ReplaceAll(fact, "as it is by default on Free, Plus and Pro", "which starts off in this private fixture")
+			}
+			notice.Locales[0] = &text
+			revised[i] = &notice
+		}
+		publish(3, revised)
+		changed := safetyRouteView(t, app, "harness:codex")
+		if changed.Covered || changed.GraceDays != 0 || changed.Version != codex+1 || !strings.Contains(changed.TerminalText(), "starts off in this private fixture") {
+			t.Fatal("the new default did not require immediate review")
+		}
+		ask("codex", changed)
+		requireUserDirectCalls(t, world, 0)
 	})
 }

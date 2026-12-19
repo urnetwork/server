@@ -476,7 +476,7 @@ func (self *userHelpSources) SupportToken(context.Context) (string, error) { ret
 func (self *userHelpSources) SupportSecrets() [][]byte { return [][]byte{[]byte(userHelpSecret)} }
 
 func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar, policy *sidecar.ComputePolicyStore, check *sidecar.ComputeDisclosureCheck,
-	httpClient *http.Client, name string) (*sidecar.SupportClient, *sidecar.SupportLog) {
+	httpClient *http.Client, name string, configure ...func(*sidecar.SupportClientArgs)) (*sidecar.SupportClient, *sidecar.SupportLog) {
 	t.Helper()
 	settings := sidecar.DefaultSupportSettings()
 	settings.ServiceEnabled = true
@@ -490,11 +490,15 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 	}
 	t.Cleanup(log.Close)
 	sources := &userHelpSources{ctx: ctx, check: check, token: "fixture-" + name}
-	client, err := sidecar.NewSupportClient(&sidecar.SupportClientArgs{
+	args := &sidecar.SupportClientArgs{
 		Host: core, Settings: settings, Log: log, HttpClient: httpClient,
 		Store:   func() (sidecar.SidecarStore, error) { return core.LocalStore().Directory("user-help", "user-help") },
 		Sources: &sidecar.SupportSources{Policy: policy, Tokens: sources, Disclosures: sources, Secrets: sources},
-	})
+	}
+	for _, setup := range configure {
+		setup(args)
+	}
+	client, err := sidecar.NewSupportClient(args)
 	if err != nil {
 		t.Fatal(err)
 	}
