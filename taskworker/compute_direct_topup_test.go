@@ -93,3 +93,15 @@ func TestComputeDirectTopUpTask(t *testing.T) {
 		lifetime.Wait()
 	}
 }
+
+// A fallback-only worker reaches the read-only K-112 job on the existing tick. A missing
+// verifier makes the run fail and cannot become a payment or an automatic switch.
+func TestComputeDirectTopUpTaskUsdcFallback(t *testing.T) {
+	deps := &work.ComputeJobDeps{Settings: work.DefaultComputeJobSettings()}
+	InstallComputeChutesUsdcTopUp(&computeservice.ComputeChutesUsdcTopUpJob{})
+	defer InstallComputeChutesUsdcTopUp(nil)
+	installComputeDirectTopUpRun(deps)
+	if deps.DirectTopUpRun == nil || deps.DirectTopUpRun(t.Context()) == nil {
+		t.Fatal("worker did not reach the fallback's approval check")
+	}
+}

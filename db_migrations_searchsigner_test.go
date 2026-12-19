@@ -20,11 +20,11 @@ import (
 	"github.com/urnetwork/sidecar/searchsigner"
 )
 
-// The five tables of §14.4's MG-S1 row.
-var searchSignerTestTables = []string{"search_signer_nonce", "search_signer_day", "search_signer_cursor", "search_signer_facilitator", "search_signer_screen"}
+// The six tables of §14.4's MG-S1 row.
+var searchSignerTestTables = []string{"search_signer_nonce", "search_signer_day", "search_signer_cursor", "search_signer_facilitator", "search_signer_screen", "search_signer_operator_stop"}
 
 // server's slice holds no statement that creates or names the signer's tables or its runner's audit, and no MG-S1
-// marker, in this build whichever groups it links; MG-S1's own list, where this binary links it, is SRCH's five tables
+// marker, in this build whichever groups it links; MG-S1's own list, where this binary links it, is SRCH's six tables
 // as searchsigner gives them, then its marker, and nothing else.
 func TestServerMigrationsNeverHoldTheSignerTables(t *testing.T) {
 	names := append(slices.Clone(searchSignerTestTables), SearchSignerMigrationAuditTable, sidecarMgS1MigrationId)

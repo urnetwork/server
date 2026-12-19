@@ -163,7 +163,9 @@ func TestComputeDirectUsdHourlyJobAndBroker(t *testing.T) {
 			t.Fatalf("duplicate hold: %+v", refusal)
 		}
 		stopped = true
-		refuse(computeservice.ComputeDirectUsdCapacityPaused)
+		if refusal := account.Admit(ctx, sidecar.NewId(), dollar); refusal == nil || refusal.Code != computeservice.ComputeRefusalPaused || refusal.Reason != "" || refusal.RetryAfter <= 0 {
+			t.Fatalf("paused call: %+v", refusal)
+		}
 		for range 2 {
 			if err := account.Settle(ctx, winner.key, dollar); err != nil {
 				t.Fatal(err)

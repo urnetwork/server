@@ -29,6 +29,7 @@ import (
 
 // One real ledger and a verifier that can lose the first billing answer.
 type computeT3Tee struct {
+	gamma                      *computeT3GammaService
 	policy                     atomic.Pointer[sidecar.ComputePolicy]
 	ledger                     *computeT3Direct
 	eligibility                computeservice.ComputeTeeEligibility
@@ -57,6 +58,9 @@ func (self *computeT3Tee) CheckTechnical(context.Context, *sidecar.ComputePolicy
 
 // A fixed test contract leaves room above the final five-unit bill.
 func (self *computeT3Tee) Quote(context.Context, string, uint64) (computeservice.ComputeTeeQuote, error) {
+	if self.gamma != nil {
+		return computeservice.ComputeTeeQuote{ContractId: "prices", BillingScope: "billing", Until: self.eligibility.Until, ReserveUnits: 176, NanoUsdPerUnit: 1}, nil
+	}
 	return computeservice.ComputeTeeQuote{ContractId: "prices", BillingScope: "billing", Until: self.eligibility.Until, ReserveUnits: 8, NanoUsdPerUnit: 22}, nil
 }
 
@@ -72,11 +76,15 @@ func (self *computeT3Tee) Lookup(ctx context.Context, lookup computeservice.Comp
 		return computeservice.ComputeTeeBill{}, errors.New("lookup pending")
 	}
 	usage, err := self.Usage(ctx, "served")
-	return computeservice.ComputeTeeBill{Lookup: lookup, Usage: *usage, Units: 5}, err
+	units, _ := self.Price(ctx, "prices", *usage)
+	return computeservice.ComputeTeeBill{Lookup: lookup, Usage: *usage, Units: units}, err
 }
 
 // The confirmed usage always costs five test units.
 func (self *computeT3Tee) Price(context.Context, string, computeservice.ComputeUsage) (int64, error) {
+	if self.gamma != nil {
+		return 110, nil
+	}
 	return 5, nil
 }
 
@@ -109,7 +117,16 @@ func (self *computeT3Tee) Region(addr netip.Addr) (*computeservice.ComputeRegion
 // Accept exactly the two documented requests. Check the prepaid reservation and
 // operation fence before accepting an opaque envelope.
 func (self *computeT3Tee) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Host != "api.chutes.test" || req.Header.Get("Authorization") != "Bearer fixture-key" {
+	reserved := int64(8)
+	if self.gamma != nil {
+		if req.URL.Host == "api.chutes.ai" {
+			return self.gamma.read(req)
+		}
+		if req.URL.Host != "api.chutes.test" || !self.gamma.authorized(req) {
+			return nil, errors.New("unsigned gamma relay")
+		}
+		reserved = 176
+	} else if req.URL.Host != "api.chutes.test" || req.Header.Get("Authorization") != "Bearer fixture-key" {
 		return nil, errors.New("unexpected provider or credential")
 	}
 	header := http.Header{}
@@ -127,7 +144,7 @@ func (self *computeT3Tee) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, errors.New("unexpected sealed request")
 		}
 		t3 := self.ledger.t3
-		if t3.queryInt(`SELECT held_units FROM compute_usdc_account`) != 8 || t3.queryInt(`SELECT COUNT(*) FROM compute_tee_grant WHERE op_key=$1 AND dispatched`, self.lookup.OpKey) != 1 {
+		if t3.queryInt(`SELECT held_units FROM compute_usdc_account`) != reserved || t3.queryInt(`SELECT COUNT(*) FROM compute_tee_grant WHERE op_key=$1 AND dispatched`, self.lookup.OpKey) != 1 {
 			t3.t.Fatal("invocation before the two holds and dispatch fence")
 		}
 		header.Set("X-Test-Invocation", "served")
@@ -180,9 +197,15 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 	t3 := self.ledger.t3
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	self.eligibility = computeservice.ComputeTeeEligibility{AccountId: "test-usdc-account", UnitId: "test-unit", Until: now.Add(time.Hour)}
+	if self.gamma != nil {
+		self.eligibility.AccountId = self.gamma.account.Ss58()
+		self.eligibility.UnitId = computeservice.ComputeChutesGammaUnit
+	}
 	account := model.ComputeUsdcAccountRef{Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: self.eligibility.AccountId, UnitId: self.eligibility.UnitId}
-	if err := model.ComputeUsdcObserveBalance(t3.env, t3.ctx, account, model.ComputeUsdcBalance{Units: 100, ReadTime: now}, nil); err != nil {
-		t.Fatal(err)
+	if self.gamma == nil {
+		if err := model.ComputeUsdcObserveBalance(t3.env, t3.ctx, account, model.ComputeUsdcBalance{Units: 100, ReadTime: now}, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t3.mustExec(`INSERT INTO compute_provider(provider,slug,kind,status,status_time,history) VALUES($1,'chutes',$2,$3,$4,'[]')`,
 		account.Provider, int16(computeservice.ComputeProviderKindInference), int16(computeservice.ComputeProviderStatusGated), now)
@@ -231,12 +254,21 @@ func (self *computeT3Tee) install(t *testing.T) (*computeservice.ComputeEngine, 
 	settings.Compute.Providers.Environment = "local"
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{"local"}
 	settings.Compute.Providers.Chutes = computeservice.DefaultComputeChutesProviderSettings()
+	var signer computeservice.ComputeHotkeySigner
+	if self.gamma == nil {
+		settings.Compute.Providers.Chutes.UsdcFallback = true
+	} else {
+		self.gamma.clock = clock
+		self.gamma.metrics = fake.Metrics
+		signer = self.gamma
+		settings.Compute.Providers.Chutes.Gamma = self.gamma.config
+	}
 	settings.Compute.Providers.Chutes.Tee.InvocationIdHeader = "X-Test-Invocation"
 	usdc := computeservice.DefaultComputeChutesUsdcSettings()
 	usdc.AccountId, usdc.UnitId = account.AccountId, account.UnitId
 	host, err := computehost.NewHost(t.Context(), fake.ServiceHost(), settings, &computehost.HostDeps{
 		Env: t3.env, AdmissionsRedis: t3.redis, AuthState: self, RegionLookup: self,
-		Policy: self.policy.Load, ProviderHttpClient: &http.Client{Transport: self},
+		Policy: self.policy.Load, ProviderHttpClient: &http.Client{Transport: self}, HotkeySigner: signer,
 		Tee:        &computeservice.ComputeTeeInstallation{Account: usdc, Authority: self, Ledger: self.ledger.settings},
 		SecretFile: func(name string) ([]byte, error) { return []byte("chutes:\n  api_key: fixture-key\n"), nil },
 	})
