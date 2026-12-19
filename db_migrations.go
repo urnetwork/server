@@ -12451,6 +12451,8 @@ var migrations = append([]any{
 	// the running release never reads them. Apply before deploying the api and
 	// taskworker that read and write them.
 	earlyAccessMigration,
+	// Add the two new Team choices before deploying a rollup that writes them.
+	newSqlMigration(reengagementResultsTeamAnswersSql),
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App

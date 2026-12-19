@@ -23,8 +23,7 @@ var computeApiRouteKeys = []string{
 	"GET /compute/balance",
 	"POST /compute/checkout",
 	"POST /compute/credits/x402",
-	"GET /compute/auto-renew",
-	"POST /compute/auto-renew",
+	"GET /compute/paygo",
 	"GET /compute/charges",
 	"GET /compute/statement",
 	"GET /compute/spend",
@@ -78,10 +77,15 @@ func TestComputeApiRoutesAreClassified(t *testing.T) {
 			t.Errorf("%s lacks the guest gate, the intended network screen or the restore hold", key)
 		}
 	}
-	// and no other route under /compute/ but the public model routes
+	// Setup accepts no device credential.
+	setup := byKey["POST /compute/paygo"]
+	if setup == nil || routeAccessByRoute["POST /compute/paygo"] != routeAccessNetwork || !setup.RefusesClientCredentials() || !setup.RefusesStrictExpCredentials() {
+		t.Fatal("paygo setup does not require the network login")
+	}
+	// The web-only setup sits beside the member reads.
 	for key := range byKey {
 		_, path, _ := strings.Cut(key, " ")
-		if strings.HasPrefix(path, "/compute/") && !slices.Contains(computeApiRouteKeys, key) && !slices.Contains(computeModelRouteKeys, key) {
+		if key != "POST /compute/paygo" && strings.HasPrefix(path, "/compute/") && !slices.Contains(computeApiRouteKeys, key) && !slices.Contains(computeModelRouteKeys, key) {
 			t.Errorf("%s is under /compute/ and is neither an api/compute route nor a model route", key)
 		}
 	}

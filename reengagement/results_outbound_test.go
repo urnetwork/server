@@ -203,7 +203,7 @@ func TestOutboundMeasuredOnlyWhatItsSourcesHold(t *testing.T) {
 
 	team := compute(OutboundCampaignTeam, all)
 	if want := (EpisodeOutcomes{
-		Measured: MeasureReactivation90d | MeasureTeams | MeasureCliTwoDevices | MeasureTeammatesInvited | MeasureAnswers,
+		Measured: MeasureReactivation90d | MeasureTeams | MeasureCliTwoDevices | MeasureTeammatesInvited | MeasureAnswers | MeasureBillAndLabs,
 		Teams21d: true, CliTwoDevices21d: true, TeammatesInvited21d: 1, Answer: AnswerAgents,
 	}); team != want {
 		t.Errorf("team: %+v, want %+v", team, want)
@@ -217,7 +217,7 @@ func TestOutboundMeasuredOnlyWhatItsSourcesHold(t *testing.T) {
 	// the Team tables are absent
 	team = compute(OutboundCampaignTeam, all&^(MeasureTeams|MeasureTeammatesInvited))
 	if want := (EpisodeOutcomes{
-		Measured:         MeasureReactivation90d | MeasureCliTwoDevices | MeasureAnswers,
+		Measured:         MeasureReactivation90d | MeasureCliTwoDevices | MeasureAnswers | MeasureBillAndLabs,
 		CliTwoDevices21d: true, Answer: AnswerAgents,
 	}); team != want {
 		t.Errorf("team without its tables: %+v, want %+v", team, want)
@@ -234,7 +234,7 @@ func TestResultsMeasureBits(t *testing.T) {
 	seen := ResultsMeasures(0)
 	for measure, want := range map[ResultsMeasures]int{
 		MeasureReactivation90d: 1, MeasureTeams: 2, MeasureCliTwoDevices: 4, MeasureTeammatesInvited: 8,
-		MeasureAnswers: 16, MeasureBurnerAddress: 32, MeasureBotReleased: 64,
+		MeasureAnswers: 16, MeasureBurnerAddress: 32, MeasureBotReleased: 64, MeasureBillAndLabs: 128,
 	} {
 		if int(measure) != want || seen&measure != 0 {
 			t.Errorf("bit %d, want %d, of its own", int(measure), want)
@@ -272,12 +272,13 @@ func TestOutboundNotMeasured(t *testing.T) {
 	}{
 		{"no outbound rows", nil, []string{}},
 		{"the Team launch, everything there", []ResultsMeasures{MeasureReactivation90d | team}, []string{}},
+		{"a six-choice row", []ResultsMeasures{team &^ MeasureBillAndLabs}, []string{"team/answers_bill_labs:not_computed"}},
 		{"the relaunch", []ResultsMeasures{MeasureReactivation90d | relaunch&^MeasureBurnerAddress}, []string{burner, localModel}},
 		{"the Team launch without the team tables", []ResultsMeasures{MeasureReactivation90d | team&^(MeasureTeams|MeasureTeammatesInvited)},
 			[]string{"team/teams_21d:source_absent", "team/teammates_invited_21d:source_absent"}},
 		{"both campaigns", []ResultsMeasures{MeasureReactivation90d | team, MeasureReactivation90d | relaunch&^MeasureBurnerAddress}, []string{burner, localModel}},
 		{"a row an older release wrote", []ResultsMeasures{0}, []string{
-			"team/teams_21d:not_computed", "team/cli_two_devices_21d:not_computed", "team/teammates_invited_21d:not_computed", "team/answers:not_computed",
+			"team/teams_21d:not_computed", "team/cli_two_devices_21d:not_computed", "team/teammates_invited_21d:not_computed", "team/answers:not_computed", "team/answers_bill_labs:not_computed",
 			burner, "relaunch/bot_released:not_computed", localModel,
 		}},
 	} {

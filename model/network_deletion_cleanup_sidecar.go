@@ -89,6 +89,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "team_subscription", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
+	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	// QD-1621 (the file header): "withdrawn at once when their network is deleted" (dns-1), "the account row with its
@@ -177,6 +179,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// network's rows stay, so a subscription still live keeps the reference that cancels it, and they are owed
 	{table: "compute_tier", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	{table: "compute_paygo", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	{table: "compute_paygo_setup", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
+	{table: "compute_paygo_usage", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 }
 
 // The sidecar's tables of the groups the binary links that end as end.
@@ -215,6 +219,25 @@ var deletedNetworkHeldTables = map[string]bool{
 // credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 	tables := []*holdDeletionTable{
+		{
+			table:     "mail_dns_check",
+			keyColumn: "network_id",
+			columns: []string{
+				"network_id", "domain", "owner", "rrtype", "kind", "state", "reason", "want", "have",
+				"first_fail_time", "last_check_time", "last_pass_time", "fail_count", "fixed_time", "fixed_by",
+				"grace_until", "cache_seconds", "depart_time", "repair_kind", "repair_pass",
+			},
+			linked: server.SidecarMailDnsLinked,
+		},
+		{
+			table:     "smtp_dmarc_source",
+			keyColumn: "network_id",
+			columns: []string{
+				"network_id", "domain", "day", "reporter", "source_prefix",
+				"dmarc_pass", "dkim_pass", "spf_pass", "override_reason", "message_count",
+			},
+			linked: server.SidecarMailDnsLinked,
+		},
 		{
 			table:     "network_dns_custom_host",
 			keyColumn: "network_id",
@@ -324,6 +347,10 @@ func removeNetworkDomainTlsAccountInTx(ctx context.Context, tx server.PgTx, netw
 //
 // A live hold's copy of them was written at the deletion's start (deletedNetworkSidecarHoldTables).
 func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	if server.SidecarMailDnsLinked() {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM mail_dns_check WHERE network_id = $1`, networkId))
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM smtp_dmarc_source WHERE network_id = $1`, networkId))
+	}
 	if server.SidecarMg5Linked() {
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_tls_account WHERE network_id = $1`, networkId))
 	}

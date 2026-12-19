@@ -5,6 +5,7 @@ package sidecarhost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -177,4 +178,68 @@ func TestTasksTargetIsRunSidecarTask(t *testing.T) {
 	if !strings.HasSuffix(name, "/sidecarhost.RunSidecarTask") {
 		t.Fatalf("target %q", name)
 	}
+}
+
+// A failed callback cannot advance its cursor. On success a concurrent wake can advance
+// the due time, but cannot substitute another payload for the completed batch's cursor.
+func TestTasksContinuationSurvivesInterruptionAndWake(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		tasks := NewTasks(nil)
+		worker := newSidecarTaskWorker(ctx, tasks)
+		defer worker.Close()
+		const name = "sidecarhost-test-continuation"
+		first := &sidecar.TaskRequest{Name: name, OnceKey: "test", Args: []byte("first"), RunAt: server.NowUtc().Add(-2 * time.Second)}
+		next := *first
+		next.Args = []byte("next")
+		next.RunAt = server.NowUtc().Truncate(time.Second).Add(time.Hour)
+		wake := *first
+		wake.Args = []byte("other")
+		wake.RunAt = next.RunAt.Add(-time.Minute)
+		attempt := 0
+		tasks.Register(name, func(ctx context.Context, args []byte) error {
+			attempt += 1
+			if string(args) != "first" {
+				return errors.New("lost original arguments")
+			}
+			if err := ScheduleContinuation(ctx, tasks, &next); err != nil {
+				return err
+			}
+			if attempt == 1 {
+				return errors.New("interrupted before handback")
+			}
+			if err := ScheduleContinuation(ctx, tasks, &next); err == nil {
+				return errors.New("accepted a second continuation")
+			}
+			next.Args[0] = 'x'
+			return tasks.Schedule(ctx, &wake)
+		})
+		for i := range 2 {
+			if err := tasks.Schedule(ctx, first); err != nil {
+				tb.Fatal(err)
+			}
+			finished, retried, posts, err := worker.EvalTasks(1)
+			if err != nil || len(finished) != i || len(retried) != 1-i || len(posts) != 0 {
+				tb.Fatalf("attempt %d returned %v/%v/%v, %v", i, finished, retried, posts, err)
+			}
+			pending := pendingSidecarJobs(ctx, name)
+			if len(pending) != 1 {
+				tb.Fatalf("attempt %d left %d owners", i, len(pending))
+			}
+			var args SidecarTaskArgs
+			if err := json.Unmarshal([]byte(pending[0].ArgsJson), &args); err != nil {
+				tb.Fatal(err)
+			}
+			if i == 0 && (pending[0].TaskId != retried[0] || string(args.Args) != "first") {
+				tb.Fatal("the failed run replaced its original cursor")
+			}
+			// Only the finished attempt's private lease delays an immediate second claim.
+			if i == 0 && !task.ReleaseTask(ctx, retried[0]) {
+				tb.Fatal("the failed run lost its lease row")
+			}
+			if i == 1 && (pending[0].TaskId == finished[0] || string(args.Args) != "next" || !pending[0].RunAt.Equal(wake.RunAt)) {
+				tb.Fatalf("the next cursor was %q at %v", args.Args, pending[0].RunAt)
+			}
+		}
+	})
 }

@@ -1,0 +1,145 @@
+{
+  "uid": "urnetwork-sidecar-access",
+  "title": "urnetwork / sidecar access and delivery",
+  "description": "Authenticated fleet view for one environment. Refusals are grouped by cause, with route, client and network details removed. Hourly counts are rolling estimates and include the first observation of a newly seen label set. Gaps indicate missing observations.",
+  "tags": ["urnetwork", "sidecar", "access"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "time": {"from": "now-24h", "to": "now"},
+  "templating": {"list": [
+    {"name": "env", "label": "env", "type": "query", "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "query": "label_values(go_goroutines, env)", "refresh": 2, "sort": 1, "multi": false, "includeAll": false}
+  ]},
+  "panels": [
+    {"id": 1, "type": "row", "title": "API gates", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0}, "collapsed": false, "panels": []},
+    {
+      "id": 2, "type": "timeseries", "title": "Client and token policy calls · last hour",
+      "description": "The result separates enforced refusals from historical log-only observations. A failed client lookup also appears in the client policy count.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (refusal, result) ((increase(urnetwork_auth_child_admin_calls_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_auth_child_admin_calls_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_auth_child_admin_calls_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "{{refusal}} · {{result}}"},
+        {"refId": "B", "expr": "sum(increase(urnetwork_auth_client_admin_lookup_errors_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]))", "legendFormat": "client lookup errors"}
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Role and internal access refusals · last hour",
+      "description": "Missing role permissions on application calls and rejected credentials on internal service calls. The internal gate refuses before reading the request body.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 1},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (permission) ((increase(urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_auth_role_permission_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "role · {{permission}}"},
+        {"refId": "B", "expr": "sum by (refusal) ((increase(urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_internal_gate_refusals_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "internal · {{refusal}}"}
+      ]
+    },
+    {"id": 4, "type": "row", "title": "Authorization log and revocation", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9}, "collapsed": false, "panels": []},
+    {
+      "id": 5, "type": "timeseries", "title": "Authorization log appends · last hour",
+      "description": "Log append attempts grouped by entry type and outcome across API writers. Compare failed or retried writes with storage traffic below.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (kind, outcome) ((increase(urnetwork_config_log_appends_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_config_log_appends_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_config_log_appends_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "{{kind}} · {{outcome}}"}
+      ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Revocation objects · last hour",
+      "description": "The API signs and writes revocations. A current result means a sufficiently recent object already existed. The worker deletes expired objects after the retention window.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (outcome) ((increase(urnetwork_sidecar_rev_writes_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]) and urnetwork_sidecar_rev_writes_total{env=\"$env\",service=\"api\",instance!=\"\"} offset 1h) or urnetwork_sidecar_rev_writes_total{env=\"$env\",service=\"api\",instance!=\"\"})", "legendFormat": "write · {{outcome}}"},
+        {"refId": "B", "expr": "sum(increase(urnetwork_sidecar_rev_deletes_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))", "legendFormat": "expired and deleted"}
+      ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Immediate storage writes",
+      "description": "Projection and revocation traffic sent to object storage outside the queue. Retries contribute bytes on every attempt.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "Bps", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(urnetwork_config_log_p0_bytes_total{env=\"$env\",service=\"api\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "authorization projections"},
+        {"refId": "B", "expr": "sum(rate(urnetwork_sidecar_rev_p0_bytes_total{env=\"$env\",service=\"api\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "revocation objects"}
+      ]
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Conflicting ACL heads · last hour",
+      "description": "A writer refused a different chain digest at the same log position. Each increase warrants checking the affected service for a divergent head.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (service) (increase(urnetwork_acl_head_forks_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]))", "legendFormat": "{{service}}"}
+      ]
+    },
+    {"id": 9, "type": "row", "title": "Publisher and client propagation", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 26}, "collapsed": false, "panels": []},
+    {
+      "id": 10, "type": "timeseries", "title": "Publisher starts",
+      "description": "Resident publishers created for eligible clients and exchanges that could not start a publisher because settings failed validation. This measures attempts per second.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(urnetwork_sidecar_publishers_started_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "started"},
+        {"refId": "B", "expr": "sum(rate(urnetwork_sidecar_publisher_settings_refused_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "invalid settings"}
+      ]
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "Dispatched key events",
+      "description": "Connect dispatches sidecar push hints to resident publishers and ACL version changes to the gate cache. A dispatch precedes client delivery.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(urnetwork_key_events_dispatched_sidecar_push_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "sidecar push"},
+        {"refId": "B", "expr": "sum(rate(urnetwork_key_events_dispatched_acl_version_total{env=\"$env\",service=\"connect\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "ACL version"}
+      ]
+    },
+    {
+      "id": 12, "type": "timeseries", "title": "First ACL acknowledgement · p95",
+      "description": "Delay from the authorization entry timestamp to a client’s first acknowledgement of that version. Only acknowledged changes contribute. The last finite histogram boundary is one hour.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(urnetwork_acl_ack_delay_seconds_bucket{env=\"$env\",service=\"api\",instance!=\"\"}[$__rate_interval])))", "legendFormat": "p95"}
+      ]
+    },
+    {
+      "id": 13, "type": "timeseries", "title": "DNS front door refusals · last hour",
+      "description": "TCP connections closed by Connect on port 53 because the block runs no DNS edge. Address family is retained across interfaces.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 35},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (family) ((increase(urnetwork_connect_front_dns_refused_total{env=\"$env\",service=\"connect\",instance!=\"\"}[1h]) and urnetwork_connect_front_dns_refused_total{env=\"$env\",service=\"connect\",instance!=\"\"} offset 1h) or urnetwork_connect_front_dns_refused_total{env=\"$env\",service=\"connect\",instance!=\"\"})", "legendFormat": "{{family}}"}
+      ]
+    },
+    {"id": 14, "type": "row", "title": "Authoritative DNS and TLS canaries", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 43}, "collapsed": false, "panels": []},
+    {
+      "id": 15, "type": "timeseries", "title": "DNS propagation checks · last hour",
+      "description": "Each journal write must reach both authoritative servers by the propagation deadline. Canceled monitor runs produce no observation.",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 44},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (result) ((increase(urnetwork_monitor_dns_propagation_total{env=\"$env\",service=\"monitor\",instance!=\"\"}[1h]) and urnetwork_monitor_dns_propagation_total{env=\"$env\",service=\"monitor\",instance!=\"\"} offset 1h) or urnetwork_monitor_dns_propagation_total{env=\"$env\",service=\"monitor\",instance!=\"\"})", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "id": 16, "type": "timeseries", "title": "Warm TLS checks within 300 ms",
+      "description": "Fraction of verified warm edge handshakes with at most 300 ms of additional setup time over the direct origin. The objective is 95%. The panel stays empty without observations.",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 44},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+      "targets": [
+        {"refId": "A", "expr": "sum(increase(urnetwork_monitor_tlsedge_warm_setup_overhead_seconds_bucket{env=\"$env\",service=\"monitor\",instance!=\"\",le=\"0.3\"}[1h])) / (sum(increase(urnetwork_monitor_tlsedge_warm_setup_overhead_seconds_count{env=\"$env\",service=\"monitor\",instance!=\"\"}[1h])) > 0)", "legendFormat": "within target"}
+      ]
+    }
+  ]
+}

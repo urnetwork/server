@@ -467,6 +467,7 @@ func InstallComputeAutoRenew() {
 		InstallComputeLedgerSecrets()
 		sidecarcontroller.RegisterComputeTierEnclavePrice(computeServerTierEnclavePrice{})
 		sidecarcontroller.RegisterComputeStripeRenew(computeStripeProcess())
+		sidecarcontroller.RegisterComputePaygoStripe(computeStripeProcess())
 		sidecarcontroller.RegisterComputeAutoRenewPayers(ComputeServerPayers{})
 	})
 }

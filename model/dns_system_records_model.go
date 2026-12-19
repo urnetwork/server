@@ -5,7 +5,7 @@ package model
 // state, so every toggle recomputes the whole set rather than patching it, and
 // M8's mail rows join this one place.
 //
-//   - <net>.<root> with mail off (M5): @ and * MX 0 . (RFC 7505), @ TXT
+//   - <net>.<root> with mail off (M5): @ and * MX 0 . (RFC 7505), @ and * TXT
 //     v=spf1 -all, and _dmarc p=reject with strict alignment, never ruf or fo;
 //     * A and AAAA, kind edge, only with an edge grant, and @'s only while the
 //     apex is published (plan-DNS-edge-record-trigger). * is never a CNAME.
@@ -15,8 +15,8 @@ package model
 //     every burner label under * takes mail with no record and no state (F10;
 //     §15.9); mx A and AAAA, kind router, which an edge answers from the router
 //     interfaces whose 25 banner passes (§12.6); and b, the envelope domain
-//     (§14.6), MX 10 mx.<net>.<root> and TXT v=spf1 include:_spf.<root> -all.
-//     @'s SPF stays -all, since SPF never aligns on the header domain
+//     (§14.6), MX 10 mx.<net>.<root> and TXT v=spf1 include:_spf.<root> ~all.
+//     @, * and mx have SPF -all, since SPF never aligns on the header domain
 //     (D-SMTP-5). Mail off takes all of it back to the M5 set. _25._tcp.mx's
 //     TLSA is /dns/key-record's (DNS-M7-02), and a direct MX's addresses at mx
 //     are DNS-M7-03's, which this function's state then carries: rows of kind
@@ -71,8 +71,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// _dmarc's policy for every zone (§12.7, §14.6): strict, never ruf or fo.
-const dnsDmarcPolicy = "v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s"
+// A label or alias ends the organizational domain walk. A scope inherits
+// its network's organization. Only the platform root can carry psd=y.
+const dnsDmarcPolicy = "v=DMARC1; p=reject; sp=reject; np=reject; psd=n; adkim=s; aspf=s"
+const dnsDmarcBasePolicy = "v=DMARC1; p=reject; sp=reject; np=reject; adkim=s; aspf=s"
 
 // SPF that sends from nowhere (§14.6).
 const dnsSpfNone = "v=spf1 -all"
@@ -141,6 +143,8 @@ type DnsZoneMailPolicy struct {
 	// The policy the receivers serve, whose id _mta-sts carries. nil
 	// publishes no _mta-sts.
 	MtaSts *sidecar.MtaStsSettings
+	// The UTC policy-change stamp. Empty for an older, unregistered zone.
+	MtaStsId string
 }
 
 // The rua every report record of the zone names, "" when the zone has no
@@ -175,7 +179,10 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 		return nil, fmt.Errorf("%w: %s is no zone below %q", ErrDnsOwnerOutsideZone, apex, state.Root)
 	}
 	wildcard := "*." + apex
-	dmarc := dnsDmarcPolicy
+	dmarc := dnsDmarcBasePolicy
+	if dns.CountLabel(apex) == dns.CountLabel(root)+1 {
+		dmarc = dnsDmarcPolicy
+	}
 	rua := state.MailPolicy.rua()
 	if rua != "" {
 		dmarc += "; rua=" + rua
@@ -188,6 +195,7 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 		{Owner: apex, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: mx},
 		dnsSystemTxt(apex, dnsSpfNone, ttl.MailPolicy),
 		{Owner: wildcard, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: mx},
+		dnsSystemTxt(wildcard, dnsSpfNone, ttl.MailPolicy),
 		dnsSystemTxt("_dmarc."+apex, dmarc, ttl.MailPolicy),
 	}
 	if state.Mail {
@@ -204,11 +212,15 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 		}
 		sets = append(sets,
 			dnsservice.DnsRecordSet{Owner: envelope, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: mx},
-			dnsSystemTxt(envelope, "v=spf1 include:"+spfInclude+" -all", ttl.MailPolicy),
+			dnsSystemTxt(mailHost, dnsSpfNone, ttl.MailPolicy),
+			dnsSystemTxt(envelope, "v=spf1 include:"+spfInclude+" ~all", ttl.MailPolicy),
 		)
 		// M8's policy records (reading 15)
 		if policy := state.MailPolicy; policy != nil && policy.MtaSts != nil {
-			id := sidecar.MtaStsPolicyId(sidecar.MtaStsPolicy(mailHost, policy.MtaSts), policy.MtaSts)
+			id := policy.MtaStsId
+			if id == "" {
+				id = sidecar.MtaStsPolicyId(sidecar.MtaStsPolicy(mailHost, policy.MtaSts), policy.MtaSts)
+			}
 			sets = append(sets, dnsSystemTxt(dnsMtaStsLabel+"."+apex, "v=STSv1; id="+id, ttl.MailPolicy))
 		}
 		if rua != "" {
@@ -276,9 +288,11 @@ func dnsZoneSystemKeys(apex string) []dnsservice.DnsRecordKey {
 		{Owner: apex, Type: dns.TypeA},
 		{Owner: apex, Type: dns.TypeAAAA},
 		{Owner: wildcard, Type: dns.TypeMX},
+		{Owner: wildcard, Type: dns.TypeTXT},
 		{Owner: wildcard, Type: dns.TypeA},
 		{Owner: wildcard, Type: dns.TypeAAAA},
 		{Owner: "_dmarc." + apex, Type: dns.TypeTXT},
+		{Owner: mailHost, Type: dns.TypeTXT},
 		{Owner: mailHost, Type: dns.TypeA},
 		{Owner: mailHost, Type: dns.TypeAAAA},
 		{Owner: envelope, Type: dns.TypeMX},
@@ -405,7 +419,7 @@ func DnsRootRecords(root string, settings *dnsservice.DnsSettings) ([]dnsservice
 	}
 	sets = append(sets, dnsservice.DnsRecordSet{Owner: root, Type: dns.TypeCAA, Ttl: ttl.Caa, Kind: dnsservice.DnsRecordKindSystem, Rdata: caa})
 	mx := []string{"0 ."}
-	dmarc := dnsDmarcPolicy
+	dmarc := dnsDmarcBasePolicy
 	if records.ReportMx != "" {
 		reportMx := dns.CanonicalName(records.ReportMx)
 		mx = []string{"10 " + reportMx}
@@ -571,7 +585,24 @@ func DnsReconcileRootRecords(ctx context.Context, settings *dnsservice.DnsSettin
 	return errors.Join(errs...)
 }
 
-// Delegates each domain's _domainkey zone to the network's label zone in root
+// The network's existing delegation determines which selector namespace it owns.
+// Read it under the same zone lock as the reconcile so a new row cannot replace a
+// legacy delegation from an earlier pass.
+func dnsDelegatedApexes(ctx context.Context, query server.PgCanQuery, root string, networkId server.Id) []string {
+	var apexes []string
+	result, err := query.Query(ctx, `
+		SELECT rdata FROM network_dns_record
+		WHERE network_id = $1 AND root = $2 AND rrtype = $3 AND kind = $4
+	`, networkId, root, dnsservice.DnsDelegatedType, dnsservice.DnsRecordKindDelegated)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&apexes))
+		}
+	})
+	return apexes
+}
+
+// Delegates each domain's ur._domainkey zone to the network's label zone in root
 // (v1, §14.6, D-SMTP-15; plan reading 17; DNS-M9-02), in the caller's
 // transaction, which must be read committed: the one delegated row at
 // <label>.<root>, written through §12.6's one path, or withdrawn with no
@@ -594,7 +625,9 @@ func DnsSetDelegatedZonesInTx(ctx context.Context, tx server.PgTx, root string, 
 	apex := label + "." + root
 	desired := []dnsservice.DnsRecordSet{}
 	if len(domains) != 0 {
-		row, err := dnsservice.NewDnsDelegatedRow(dnsZoneSettings(), root, apex, domains)
+		lockDnsZoneInTx(ctx, tx, root, networkId)
+		previous := dnsDelegatedApexes(ctx, tx, root, networkId)
+		row, err := dnsservice.NewDnsMailDelegatedRow(dnsZoneSettings(), root, apex, domains, previous)
 		if err != nil {
 			return nil, err
 		}

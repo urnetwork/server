@@ -192,11 +192,13 @@ func TestDnsBurnerSelectorsKeepTheLabelsMail(t *testing.T) {
 		}, []dnsservice.DnsLbInterface{{Name: "lb-2", Ipv4: netip.MustParseAddr("192.0.2.2"), Router: true}})
 		blabel := "maple-1234." + world.apex
 		requireDnsViewAnswer(t, view, both, blabel, dns.TypeMX, dns.RcodeSuccess, "10 mx."+world.apex)
+		requireDnsViewAnswer(t, view, both, blabel, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsViewAnswer(t, view, both, blabel, dns.TypeA, dns.RcodeSuccess, "192.0.2.1", "192.0.2.2")
 		requireDnsViewAnswer(t, view, dropped, blabel, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
 		requireDnsViewAnswer(t, view, both, "s1._domainkey."+blabel, dns.TypeTXT, dns.RcodeSuccess, `"`+testDkimValue(64)+`"`)
 		// a receive-only burner's label, with no selector, answers the same through * itself
 		requireDnsViewAnswer(t, view, both, "cedar-0042."+world.apex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+world.apex)
+		requireDnsViewAnswer(t, view, both, "cedar-0042."+world.apex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 
 		if _, err := testDkimWrite(ctx, DnsPutBurnerSelectorInTx, selector("s2")); err != nil {
 			t.Fatal(err)
@@ -217,6 +219,7 @@ func TestDnsBurnerSelectorsKeepTheLabelsMail(t *testing.T) {
 		}
 		view, _ = world.view(t, ctx)
 		requireDnsViewAnswer(t, view, both, blabel, dns.TypeMX, dns.RcodeSuccess, "10 mx."+world.apex)
+		requireDnsViewAnswer(t, view, both, blabel, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 	})
 }
 

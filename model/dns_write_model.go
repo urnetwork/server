@@ -442,6 +442,10 @@ func dnsCommitInTx(ctx context.Context, tx server.PgTx, write *dnsservice.DnsZon
 		withheld[key] = true
 	}
 	networkId := server.Id(write.NetworkId)
+	var mail *mailDnsWrite
+	if networkId != (server.Id{}) && server.SidecarMailDnsLinked() {
+		mail = previousMailDnsInTx(ctx, tx, networkId, write, now)
+	}
 	dnsWriteBarrier(DnsWriteBarrierBefore, write.Root)
 	result, err := tx.Query(
 		ctx,
@@ -576,6 +580,9 @@ func dnsCommitInTx(ctx context.Context, tx server.PgTx, write *dnsservice.DnsZon
 			)
 		}
 	})
+	if mail != nil {
+		mail.scheduleInTx(ctx, tx, networkId, write.Root)
+	}
 	dnsWriteBarrier(DnsWriteBarrier, write.Root)
 	return serial, nil
 }

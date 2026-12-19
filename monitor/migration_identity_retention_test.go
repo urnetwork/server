@@ -184,7 +184,11 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 	// their own registrations. A missing registration must remain visible.
 	contracts := migrationCurrentSuffixContracts()
 	registered := server.RegisteredMigrationCount()
-	linked := migrationCurrentSuffixContractsInVersionOrder(competitionSidecarSourceMigrationContracts())
+	linked := migrationCurrentSuffixContractsInVersionOrder(slices.Concat(
+		competitionSidecarSourceMigrationContracts(),
+		computePaygoMigrationContracts(),
+		mailDnsMigrationContracts(),
+	))
 	linked = slices.DeleteFunc(linked, func(contract snMainnetMigrationContract) bool {
 		return contract.artifact.requiredVersion <= registered
 	})

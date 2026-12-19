@@ -661,13 +661,29 @@ func buildReengagementSendPlan(ctx context.Context, row *model.NetworkReengageme
 		expiresAt = now.Add(cfg.OutboundSettings().TokenTtl)
 		companyLine = cfg.EffectiveOutboundCompanyLine()
 		replyTo = cfg.EffectiveOutboundReplyTo()
+		if decision.Variant == reengagement.VariantLabs {
+			// TemplateIdForReader may normally fall back to the default variant.
+			if brevo.Templates[decision.Template][decision.Variant][locale] != templateId {
+				return nil, fmt.Errorf("missing labs template")
+			}
+			replyTo = cfg.OutboundHumanMailbox()
+			if replyTo == "" {
+				return nil, fmt.Errorf("human-only reply mailbox unavailable")
+			}
+		}
 	}
-	token, err := onboarding.NewToken(&onboarding.TokenClaims{
+	claims := &onboarding.TokenClaims{
 		NetworkId: row.NetworkId,
 		Step:      slug,
 		FlowStep:  step,
 		ExpiresAt: expiresAt.Unix(),
-	})
+	}
+	if decision.Template == reengagement.TemplateTeamLaunch {
+		claims.AnswerVersion = onboarding.TeamAnswerVersion
+		claims.TeamEpisode = row.Episode
+		claims.AnswerLocale = locale
+	}
+	token, err := onboarding.NewToken(claims)
 	if err != nil {
 		return nil, fmt.Errorf("mint landing token: %w", err)
 	}
@@ -737,7 +753,17 @@ func brevoSendReengagementTemplate(ctx context.Context, to string, plan *Reengag
 	}
 	cfg := model.Reengagement()
 	replyTo := plan.ReplyTo
-	if replyTo == "" {
+	if plan.Variant == reengagement.VariantLabs {
+		// Both the mailbox and the exact template can change after selection.
+		// Never allow the usual default variant here, even in a preview.
+		if plan.TemplateId <= 0 || cfg.Outbound.Brevo.Templates[plan.Template][plan.Variant][plan.Locale] != plan.TemplateId {
+			return "", fmt.Errorf("missing labs template")
+		}
+		replyTo = cfg.OutboundHumanMailbox()
+		if replyTo == "" {
+			return "", fmt.Errorf("human-only reply mailbox unavailable")
+		}
+	} else if replyTo == "" {
 		replyTo = cfg.EffectiveReplyTo()
 	}
 	return brevoPostSmtpEmail(ctx, &brevoSmtpEmailArgs{

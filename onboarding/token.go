@@ -43,6 +43,30 @@ type TokenClaims struct {
 	ExpiresAt int64  `json:"e"`
 	Rating    int    `json:"r,omitempty"`
 	Reason    string `json:"w,omitempty"`
+	// Only the Team launch carries the answer contract (QD-2012).
+	AnswerVersion string `json:"v,omitempty"`
+	AnswerLocale  string `json:"l,omitempty"`
+	TeamEpisode   int    `json:"p,omitempty"`
+}
+
+// The seven choices in team_1_launch. Earlier links omit the whole contract.
+const TeamAnswerVersion = "team-2"
+
+// A partial contract cannot be treated as the earlier six-choice launch.
+func (self *TokenClaims) validTeamLaunch() bool {
+	if self.AnswerVersion == "" {
+		return self.AnswerLocale == "" && self.TeamEpisode == 0
+	}
+	if self.AnswerVersion != TeamAnswerVersion || self.Step != SlugFeedback || self.FlowStep != StepTm1 || self.TeamEpisode <= 0 {
+		return false
+	}
+	// The page has a complete translation for each of these mail locales.
+	switch self.AnswerLocale {
+	case "en", "ar", "cs", "de", "el", "es", "es-419", "es-MX", "fa", "fr", "he", "hi", "id", "it", "ja",
+		"ko", "nl", "pl", "pt", "pt-BR", "pt-PT", "ru", "sv", "sw", "th", "tr", "uk", "vi", "zh", "zh-HK":
+		return true
+	}
+	return false
 }
 
 // Expiry is the claims' expiry as a time.
@@ -53,7 +77,7 @@ func (c *TokenClaims) Expiry() time.Time {
 // SignToken encodes and signs claims with one key: base64url(json) "." base64url(hmac-sha256).
 func SignToken(key []byte, claims *TokenClaims) (string, error) {
 	if claims == nil || claims.NetworkId == (server.Id{}) || strings.TrimSpace(claims.Step) == "" ||
-		(claims.FlowStep != "" && !IsTokenFlowStep(claims.FlowStep)) {
+		(claims.FlowStep != "" && !IsTokenFlowStep(claims.FlowStep)) || !claims.validTeamLaunch() {
 		return "", ErrTokenInvalid
 	}
 	payload, err := json.Marshal(claims)
@@ -106,7 +130,7 @@ func ParseToken(keys [][]byte, token string, now time.Time) (*TokenClaims, error
 		return nil, ErrTokenInvalid
 	}
 	if claims.NetworkId == (server.Id{}) || strings.TrimSpace(claims.Step) == "" ||
-		(claims.FlowStep != "" && !IsTokenFlowStep(claims.FlowStep)) {
+		(claims.FlowStep != "" && !IsTokenFlowStep(claims.FlowStep)) || !claims.validTeamLaunch() {
 		return nil, ErrTokenInvalid
 	}
 	if claims.ExpiresAt <= 0 || !now.Before(claims.Expiry()) {

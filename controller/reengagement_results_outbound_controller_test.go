@@ -40,7 +40,7 @@ func TestBuildReengagementResultsRowsOutbound(t *testing.T) {
 	rows := buildReengagementResultsRows(day, []*model.ReengagementCohortEpisode{
 		episode(team, "control", "macos", reengagement.OutboundResultsFacts{Answer: reengagement.AnswerAgents, TeamCreatedAts: []time.Time{at(2)}, TeammateInvitedAts: []time.Time{at(3), at(4)}}),
 		episode(team, "control", "macos", reengagement.OutboundResultsFacts{Answer: reengagement.AnswerOther, CliDeviceAts: []time.Time{at(1), at(6)}}),
-		episode(team, "control", "macos", reengagement.OutboundResultsFacts{}),
+		episode(team, "control", "macos", reengagement.OutboundResultsFacts{Answer: reengagement.AnswerLabs}),
 		episode(team, model.ExperimentVariantHoldout, "macos", reengagement.OutboundResultsFacts{TeamCreatedAts: []time.Time{at(8)}}),
 		episode(relaunch, "control", "ios", reengagement.OutboundResultsFacts{BotReleasedAt: &released}),
 		episode(relaunch, model.ExperimentVariantHoldout, "ios", reengagement.OutboundResultsFacts{BotReleasedAt: &released}),
@@ -71,16 +71,16 @@ func TestBuildReengagementResultsRowsOutbound(t *testing.T) {
 	}
 	for key, want := range map[string]string{
 		"outbound_team_test/control": `"reactivation_90d":3,"teams_21d":1,"cli_two_devices_21d":1,"teammates_invited_21d":2,` +
-			`"answers_machines":0,"answers_domain":0,"answers_agents":1,"answers_files":0,"answers_security":0,"answers_other":1,` +
+			`"answers_machines":0,"answers_domain":0,"answers_agents":1,"answers_files":0,"answers_security":0,"answers_other":1,"answers_bill":0,"answers_labs":1,` +
 			`"burner_address_14d":null,"bot_released":null`,
 		"outbound_team_test/holdout": `"reactivation_90d":1,"teams_21d":1,"cli_two_devices_21d":0,"teammates_invited_21d":0,` +
-			`"answers_machines":0,"answers_domain":0,"answers_agents":0,"answers_files":0,"answers_security":0,"answers_other":0,` +
+			`"answers_machines":0,"answers_domain":0,"answers_agents":0,"answers_files":0,"answers_security":0,"answers_other":0,"answers_bill":0,"answers_labs":0,` +
 			`"burner_address_14d":null,"bot_released":null`,
 		"outbound_relaunch_test/control": `"reactivation_90d":1,"teams_21d":null,"cli_two_devices_21d":null,"teammates_invited_21d":null,` +
-			`"answers_machines":null,"answers_domain":null,"answers_agents":null,"answers_files":null,"answers_security":null,"answers_other":null,` +
+			`"answers_machines":null,"answers_domain":null,"answers_agents":null,"answers_files":null,"answers_security":null,"answers_other":null,"answers_bill":null,"answers_labs":null,` +
 			`"burner_address_14d":null,"bot_released":1`,
 		"outbound_relaunch_test/holdout": `"reactivation_90d":2,"teams_21d":null,"cli_two_devices_21d":null,"teammates_invited_21d":null,` +
-			`"answers_machines":null,"answers_domain":null,"answers_agents":null,"answers_files":null,"answers_security":null,"answers_other":null,` +
+			`"answers_machines":null,"answers_domain":null,"answers_agents":null,"answers_files":null,"answers_security":null,"answers_other":null,"answers_bill":null,"answers_labs":null,` +
 			`"burner_address_14d":null,"bot_released":1`,
 	} {
 		if summary[key] != want {

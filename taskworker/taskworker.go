@@ -353,6 +353,7 @@ func initTaskSchedule(ctx context.Context) {
 		// §15.15's {mxr_} route projection, following the label map and
 		// rebuilding a page a run; not scheduled without MG7
 		work.ScheduleMailRouteProjection(clientSession, tx)
+		work.ScheduleMailRecords(clientSession, tx)
 		// §18.7's token pass every 60 s: slots whose master changed reconciled,
 		// lost applies swept, removed rows deleted at 24 h; not scheduled
 		// without MG8
@@ -1113,6 +1114,7 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.SmtpDkimExpiry,
 			work.SmtpDkimExpiryPost,
 		),
+		task.NewTaskTargetWithPost(work.MailRecords, work.MailRecordsPost),
 		task.NewTaskTargetWithPost(
 			work.MailRouteProjection,
 			work.MailRouteProjectionPost,

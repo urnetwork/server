@@ -25,7 +25,7 @@ func TestOutboundCallMessageSaysOnlyTheCallAndTheAnswer(t *testing.T) {
 		"<a href=https://site.example>": "They have not saved an answer.",
 	}
 	for answer, words := range tapped {
-		message := NewOutboundCallMessage(answer)
+		message := NewOutboundCallMessage("", answer)
 		if message.Subject != "A reader asked for a call about Team" || strings.ContainsAny(message.Subject, "\r\n") {
 			t.Errorf("%q: subject %q", answer, message.Subject)
 		}
@@ -36,7 +36,7 @@ func TestOutboundCallMessageSaysOnlyTheCallAndTheAnswer(t *testing.T) {
 			t.Errorf("%q: html %q, want %q", answer, message.Html, want)
 		}
 	}
-	if len(tapped) < len(OutboundAnswers()) {
+	if len(tapped) < len(LaunchAnswers("")) {
 		t.Error("an answer is untested")
 	}
 }

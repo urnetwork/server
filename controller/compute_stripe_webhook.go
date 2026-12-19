@@ -112,7 +112,12 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 		}
 		return true, &StripeWebhookResult{}, nil
 	}
-	// auto-renew's top-ups and monthly plan first, told apart by their compute_renewal metadata
+	// A Team invoice keeps going to the seat and transfer handlers after
+	// the compute item has been processed.
+	if handled, err := self.paygoWebhook(ctx, event, object); handled || err != nil {
+		return answer(err)
+	}
+	// The remaining top-ups and monthly plans carry compute_renewal metadata.
 	// (compute_stripe_renew.go; BAL-M12-11)
 	if handled, err := self.renewWebhook(ctx, event, object); handled {
 		return answer(err)

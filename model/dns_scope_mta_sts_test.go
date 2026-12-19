@@ -67,7 +67,7 @@ func TestDnsScopeMtaStsVerifiedNetworkPublishesTheZonesAlone(t *testing.T) {
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
-		networkMtaSts := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		networkMtaSts := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, networkMtaSts) {
 			t.Fatalf("the verified network's mail on wrote _mta-sts %v, want %v", rows, networkMtaSts)
 		}
@@ -92,9 +92,9 @@ func TestDnsScopeMtaStsVerifiedNetworkPublishesTheZonesAlone(t *testing.T) {
 				t.Errorf("after %s, eng's TLSA reads %v, want %v", writer, lines, tlsaLines)
 			}
 			view, healthy := testDnsEdgeView(t, ctx, root)
-			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, testDnsMtaStsValue(apex))
+			requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=STSv1; id=`+testMailDnsPolicyId(t, ctx, root, apex)+`"`)
 			for _, scopeApex := range []string{engApex, opsApex} {
-				requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess)
+				requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+scopeApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 				requireDnsViewAnswer(t, view, healthy, scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
 				requireDnsViewAnswer(t, view, healthy, "mx."+scopeApex, dns.TypeA, dns.RcodeSuccess, "192.0.2.2")
 				requireDnsViewAnswer(t, view, healthy, "b."+scopeApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+scopeApex)
@@ -164,7 +164,7 @@ func TestDnsMtaStsRefreshTakesAScopesLeftoverRecord(t *testing.T) {
 		if want := testDnsWithCopyLines(dnsSystemRecordLines([]dnsservice.DnsRecordSet{leftover}), leftover.Owner); !slices.Equal(leftoverLines, want) {
 			t.Fatalf("the leftover reads %v, want %v", leftoverLines, want)
 		}
-		networkMtaSts := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		networkMtaSts := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		withLeftoverMtaSts := maps.Clone(networkMtaSts)
 		withLeftoverMtaSts[leftover.Owner] = testDnsMtaStsValue(engApex)
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, withLeftoverMtaSts) {
@@ -234,7 +234,7 @@ func TestDnsMtaStsRefreshLeavesAWithheldScopesLeftoverToItsLift(t *testing.T) {
 		}
 		// the scope's leftover is stored withheld, as the suspension left it
 		withheld := map[string]string{
-			dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex),
+			dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`,
 			leftover.Owner:              testDnsMtaStsValue(engApex),
 		}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, withheld) {
@@ -248,12 +248,12 @@ func TestDnsMtaStsRefreshLeavesAWithheldScopesLeftoverToItsLift(t *testing.T) {
 			t.Fatal(err)
 		}
 		UpdateNetworkVerified(ctx, networkId)
-		want := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		want := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, want) {
 			t.Fatalf("after the lift and a refresh _mta-sts %v, want %v", rows, want)
 		}
 		view, healthy := testDnsEdgeView(t, ctx, root)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
 	})
 }

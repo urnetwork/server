@@ -132,7 +132,7 @@ func TestDnsMtaStsFollowsVerificationAtTheRefresh(t *testing.T) {
 		if len(journal) != 1 || !slices.Equal(upsertKeys(journal[0]), []dnsservice.DnsRecordKey{mtaStsCopyKey, mtaStsKey}) || len(journal[0].Deletes) != 0 {
 			t.Fatalf("the verifying refresh wrote %+v", journal)
 		}
-		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(root, apex); !slices.Equal(got, want) {
+		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(t, ctx, root, apex); !slices.Equal(got, want) {
 			t.Fatalf("verified serves\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 
@@ -181,11 +181,11 @@ func TestDnsMtaStsVerifiedNetworkAsDnsM801Wrote(t *testing.T) {
 		if err != nil || on == nil || on.Serial != mailOffSerial+1 {
 			t.Fatalf("mail on %+v %v", on, err)
 		}
-		want := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		want := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, want) {
 			t.Fatalf("_mta-sts %v, want %v", rows, want)
 		}
-		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(root, apex); !slices.Equal(got, want) {
+		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOnGolden(t, ctx, root, apex); !slices.Equal(got, want) {
 			t.Fatalf("mail on serves\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		UpdateNetworkVerified(ctx, networkId)
@@ -209,7 +209,7 @@ func TestDnsMtaStsFollowsAPaidBalanceThroughThePaymentRefresh(t *testing.T) {
 		server.Db(ctx, func(conn server.PgConn) {
 			UpdateProNetworkInConn(conn, ctx, networkId)
 		})
-		want := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		want := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, want) {
 			t.Fatalf("after the payment's refresh _mta-sts %v, want %v", rows, want)
 		}
@@ -251,7 +251,7 @@ func TestDnsMtaStsScopePublishesNoneAtAnyVerification(t *testing.T) {
 		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypePhone, true)
 		UpdateNetworkVerified(ctx, networkId)
 		engApex := "eng." + apex
-		want := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		want := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, want) {
 			t.Fatalf("verified, _mta-sts %v, want the zone's alone %v", rows, want)
 		}
@@ -316,7 +316,7 @@ func TestDnsMtaStsRefreshWaitsOutASuspension(t *testing.T) {
 			t.Fatalf("Restore returned %v", rows)
 		}
 		UpdateNetworkVerified(ctx, networkId)
-		want := map[string]string{dnsMtaStsLabel + "." + apex: testDnsMtaStsValue(apex)}
+		want := map[string]string{dnsMtaStsLabel + "." + apex: `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`}
 		if rows := testDnsMtaStsRows(t, ctx, root, networkId); !maps.Equal(rows, want) {
 			t.Fatalf("after Restore and a refresh _mta-sts %v, want %v", rows, want)
 		}
@@ -445,4 +445,18 @@ func TestDnsMtaStsRefreshMakesNoZone(t *testing.T) {
 			}
 		})
 	})
+}
+
+// Read the change timestamp, independent of the TXT the DNS writer computed.
+func testMailDnsPolicyId(t testing.TB, ctx context.Context, root, apex string) string {
+	t.Helper()
+	var changed time.Time
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT z.mail_policy_change FROM network_dns_zone z
+			JOIN dns_label l ON l.network_id = z.network_id AND l.root = z.root
+			WHERE z.root = $1 AND l.label = $2
+		`, root, strings.TrimSuffix(apex, "."+root)).Scan(&changed))
+	})
+	return changed.UTC().Format("20060102150405")
 }

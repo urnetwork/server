@@ -65,10 +65,10 @@ func TestDnsSetDelegatedZonesWritesOneRowTheEdgeAnswers(t *testing.T) {
 		}
 
 		view, _ := world.view(t, ctx)
-		if got := view.Delegated().Apexes(); !slices.Equal(got, []string{"_domainkey.corp.example.", "_domainkey.shop.example."}) {
+		if got := view.Delegated().Apexes(); !slices.Equal(got, []string{"ur._domainkey.corp.example.", "ur._domainkey.shop.example."}) {
 			t.Fatalf("delegated apexes %v", got)
 		}
-		name := "s20261118a._domainkey.corp.example."
+		name := "s20261118a.ur._domainkey.corp.example."
 		apex, labelApex, ok := view.Delegated().Lookup(name)
 		if !ok || labelApex != world.apex {
 			t.Fatalf("lookup %s %s %t", apex, labelApex, ok)
@@ -79,6 +79,10 @@ func TestDnsSetDelegatedZonesWritesOneRowTheEdgeAnswers(t *testing.T) {
 		reply := dnsservice.AnswerDelegated(&dnsservice.DnsQuery{Message: query}, view, apex, labelApex)
 		if reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 1 || !strings.HasPrefix(reply.Answer[0].(*dns.TXT).Txt[0], "v=DKIM1") {
 			t.Fatalf("the selector under the delegated zone %v", reply)
+		}
+
+		if _, _, ok := view.Delegated().Lookup("s1._domainkey.corp.example."); ok {
+			t.Fatal("delegated another sender's selector")
 		}
 
 		// GET /network/dns's RRsets do not show the delegation

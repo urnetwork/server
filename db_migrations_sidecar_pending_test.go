@@ -77,6 +77,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		sidecarComputeProjectionRecoveryMigrations(),
 		sidecarAbuseFlaggerAttributionMigrations(),
 		sidecarComputeRollupMigrations(),
+		sidecarMg5MailDnsMigrations(),
 	) {
 		identity, err := migrationIdentity(migration)
 		if err != nil {
@@ -96,6 +97,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMg6Linked, SidecarMg7Linked, SidecarMg8Linked, SidecarMg9Linked,
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
+		SidecarMailDnsLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -117,6 +119,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		}
 	}
 	for _, finding := range sidecarGroupFindings("compute projection recovery", sidecarComputeProjectionRecoveryMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("mail records", sidecarMg5MailDnsMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("abuse flagger attribution", sidecarAbuseFlaggerAttributionMigrations()) {

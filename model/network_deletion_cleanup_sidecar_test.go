@@ -156,16 +156,16 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 	}
 }
 
-// QD-1621's nine tables: those the deletion's own transaction now deletes from, and those the closed compute account
+// The deletion removes the domain, mail and account rows in the first list. The closed compute account
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
 		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
 		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
-		"compute_tier", "compute_paygo"}
+		"compute_tier", "compute_paygo", "compute_paygo_setup", "compute_paygo_usage"}
 )
 
 // An ACME account row of the network for domain, as POST /tls/custom-account's create writes it.
@@ -260,20 +260,56 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			int16(sidecarmodel.ComputeMarketAppStore),
 			int16(sidecarmodel.ComputeTierStateActive),
 		))
+		// A Stripe subscription names one network. Keep its private setup
+		// and usage alongside the public row until closure finishes.
+		suffix := networkId.String()
+		subscription := "sub_synthetic_" + suffix
+		customer := "cus_synthetic_" + suffix
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO compute_paygo (network_id, stripe_sub, threshold_nano_usd, bill_at_nano_usd, cap_nano_usd, period_start,
 					period_blocks_nano_usd, first_paid, state, update_time)
-				VALUES ($1, 'sub_synthetic_paygo', 5000000000, 50000000000, 200000000000, now(), 0, false, $2, now())
+				VALUES ($1, $3, 5000000000, 50000000000, 200000000000, now(), 5000000000, false, $2, now())
 			`,
 			networkId,
 			int16(sidecarmodel.ComputePaygoStateOn),
+			subscription,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_paygo_setup (network_id, setup_id, member_id, payer_hash, customer_id, item_id, anchor, team)
+				VALUES ($1, $2, $3, $4, $5, $6, now(), false)
+			`,
+			networkId, "seti_synthetic_"+suffix, server.NewId(), []byte("synthetic-payer"), customer, "si_synthetic_"+suffix,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_paygo_usage (reference, network_id, stripe_sub, customer_id, create_time, sent)
+				VALUES ($1, $2, $3, $4, now(), true)
+			`,
+			"block_synthetic_"+suffix, networkId, subscription, customer,
 		))
 	})
 }
 
-// How many rows of the network each of QD-1621's nine tables holds.
+// Seed the departing network's mail data so deletion can be checked across related tables.
+func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId server.Id, domain string) {
+	t.Helper()
+	now := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		check := &mailDnsCheck{
+			MailRecord: MailRecord{Owner: domain + ".", Type: "MX", State: "ok", Want: "10 mx.example.", Have: "10 mx.example."},
+			domain:     domain, kind: "custom", lastCheck: now, lastPass: &now,
+		}
+		check.store(ctx, tx, networkId)
+		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
+	})
+}
+
+// How many rows of the network each deletion table holds.
 func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId server.Id) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -287,7 +323,7 @@ func countDeletedNetworkOwedRows(t testing.TB, ctx context.Context, networkId se
 	return counts
 }
 
-// A custom-host world holding rows in all nine tables: an active weak-mode host, which the map holds, a pending
+// A custom-host world holding rows in each deletion table: an active weak-mode host, which the map holds, a pending
 // strong-mode one, the ACME accounts of its verified domain and of a domain a removal before QD-1621 left behind, and
 // compute rows of an account in state.
 func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecarmodel.ComputeAccountState) (*testDnsCustomHostWorld, string) {
@@ -302,6 +338,7 @@ func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecar
 	}
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, "removed-"+world.domain)
+	addDeletedNetworkMailRows(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkComputeRows(t, ctx, world.networkId, state)
 	return world, weak
 }
@@ -319,7 +356,7 @@ func deletedNetworkCustomHostMap(t testing.TB, ctx context.Context, root string)
 	return customHostMap.Version, customHostMap.Hosts
 }
 
-// A deleted network's rows in the nine tables go in its deletion's own transaction (QD-1621): its custom hosts, the
+// A deleted network's rows in the deletion tables go in its deletion's own transaction (QD-1621): its custom hosts, the
 // active one leaving the custom-host map at a new version; its ACME accounts, its verified domain's and one a domain's
 // removal left; and its closed compute account's terms, auto-renew rows, operator's hold and mismatches. The closed
 // account, its lifetime total and its pruned sum stay under the rollup's retention (QD-1700).
@@ -333,6 +370,7 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 		liveId := server.NewId()
 		Testing_CreateNetwork(ctx, liveId, "live-"+liveId.String()[24:], server.NewId())
 		addDeletedNetworkTlsAccount(t, ctx, liveId, "live-"+world.domain)
+		addDeletedNetworkMailRows(t, ctx, liveId, "live-"+world.domain)
 		addDeletedNetworkComputeRows(t, ctx, liveId, sidecarmodel.ComputeAccountStateActive)
 		liveBefore := countDeletedNetworkOwedRows(t, ctx, liveId)
 

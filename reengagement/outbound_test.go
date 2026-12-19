@@ -42,8 +42,7 @@ func outboundFacts(step string) Facts {
 	}
 }
 
-// The six one-tap answers pick §3's five follow-ups; no answer, and anything
-// that is not one of the six, picks the general one.
+// Every known answer picks its follow-up. No answer picks the general one.
 func TestOutboundAnswerPicksItsFollowUp(t *testing.T) {
 	want := map[string]string{
 		AnswerMachines: VariantOps,
@@ -52,6 +51,8 @@ func TestOutboundAnswerPicksItsFollowUp(t *testing.T) {
 		AnswerFiles:    VariantGeneral,
 		AnswerSecurity: VariantSecurity,
 		AnswerOther:    VariantGeneral,
+		AnswerBill:     VariantGeneral,
+		AnswerLabs:     VariantLabs,
 		"":             VariantGeneral,
 		"stopped":      VariantGeneral,
 	}
@@ -60,7 +61,7 @@ func TestOutboundAnswerPicksItsFollowUp(t *testing.T) {
 			t.Errorf("answer %q picks %q, want %q", answer, got, variant)
 		}
 	}
-	if len(OutboundAnswers()) != 6 {
+	if len(OutboundAnswers()) != 8 {
 		t.Fatalf("answers: %v", OutboundAnswers())
 	}
 	for _, answer := range OutboundAnswers() {
@@ -483,7 +484,7 @@ func TestOutboundParamsMatchManifests(t *testing.T) {
 	if p["job_url_agents"] != "https://ur.io/f/T?job=agents" || p["job_url_machines"] != "https://ur.io/f/T?job=machines" || p["company_line"] != "co" {
 		t.Errorf("launch params %v", p)
 	}
-	for variant, slug := range map[string]string{VariantDev: "cli", VariantSecurity: "learn", VariantOps: "team", VariantProduct: "team", VariantGeneral: "team"} {
+	for variant, slug := range map[string]string{VariantLabs: "labs", VariantDev: "cli", VariantSecurity: "learn", VariantOps: "team", VariantProduct: "team", VariantGeneral: "team"} {
 		p := BuildParams(withTemplate(base, TemplateTeamFollow, variant))
 		if p["cta_url"] != "https://ur.io/o/"+slug+"?t=T" {
 			t.Errorf("%s cta %q", variant, p["cta_url"])
@@ -503,6 +504,31 @@ func TestOutboundParamsMatchManifests(t *testing.T) {
 	root := filepath.Join(mmm, "outbound", "templates")
 	if _, err := os.Stat(root); err != nil {
 		t.Skip("mmm/outbound/templates is not checked out next to server (set URNETWORK_MMM_ROOT)")
+	}
+	// This is the same catalog the standalone React page imports. Verify
+	// both launch versions against the server's current and historic labels.
+	catalog, err := os.ReadFile(filepath.Join(mmm, "ur.io", "react", "src", "pages", "standalone", "teamAnswerCopy.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages map[string]struct {
+		Current map[string]string `json:"current"`
+		Legacy  map[string]string `json:"legacy"`
+	}
+	if err := json.Unmarshal(catalog, &pages); err != nil {
+		t.Fatal(err)
+	}
+	for locale, page := range pages {
+		for version, labels := range map[string]map[string]string{"": page.Legacy, onboarding.TeamAnswerVersion: page.Current} {
+			if len(labels) != len(LaunchAnswers(version)) {
+				t.Errorf("unexpected choices for %s %s", locale, version)
+			}
+			for _, answer := range LaunchAnswers(version) {
+				if labels[answer] == "" || (locale == "en" && labels[answer] != OutboundAnswerWords(version, answer)) {
+					t.Errorf("incorrect label %s %s %s", locale, version, answer)
+				}
+			}
+		}
 	}
 	for _, template := range []string{TemplateTeamLaunch, TemplateTeamFollow, TemplateTeamReply, TemplateRelaunchBurner, TemplateRelaunchBot} {
 		for _, variant := range OutboundTemplateVariants(template) {
@@ -563,4 +589,32 @@ func TestOutboundParamsMatchManifests(t *testing.T) {
 func withTemplate(in ParamsInput, template string, variant string) ParamsInput {
 	in.Template, in.Variant = template, variant
 	return in
+}
+
+// Check both complete choice sets. The stored union is never the set of
+// choices a single reader is offered.
+func TestOutboundLaunchVersions(t *testing.T) {
+	if !slices.Equal(LaunchAnswers(""), []string{"machines", "domain", "agents", "files", "security", "other"}) ||
+		!slices.Equal(LaunchAnswers(onboarding.TeamAnswerVersion), []string{"bill", "agents", "domain", "machines", "security", "labs", "other"}) ||
+		LaunchAnswers("invalid") != nil {
+		t.Fatal("answer contract drift")
+	}
+	for _, answer := range LaunchAnswers(onboarding.TeamAnswerVersion) {
+		words := OutboundAnswerWords(onboarding.TeamAnswerVersion, answer)
+		message := NewOutboundCallMessage(onboarding.TeamAnswerVersion, answer)
+		if words == "" || !strings.Contains(message.Text, words) || !strings.Contains(message.Html, words) {
+			t.Errorf("message for %s: %+v", answer, message)
+		}
+	}
+	for _, step := range []string{StepTeamFollow, StepTeamReply} {
+		facts := outboundFacts(step)
+		facts.Outbound.Answer = AnswerLabs
+		if d := Decide(step, facts, DefaultSchedule); d.Action != ActionSend || d.Variant != VariantLabs {
+			t.Errorf("%s with human mailbox: %+v", step, d)
+		}
+		delete(facts.Outbound.Versions, VariantLabs)
+		if d := Decide(step, facts, DefaultSchedule); d.Action != ActionSkip {
+			t.Errorf("%s without human mailbox: %+v", step, d)
+		}
+	}
 }

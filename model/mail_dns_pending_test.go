@@ -1,0 +1,321 @@
+//go:build sidecar_pending
+
+// Check domain ownership, consent and retention against the linked mail DNS tables.
+package model
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
+)
+
+// Supply controlled values and an optional failure state to the record worker.
+type fakeMailDnsHost struct {
+	values map[string]string
+	state  string
+}
+
+// Start with the expected value and substitute the configured observation for this question.
+func (self *fakeMailDnsHost) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
+	answer := MailDnsObservation{State: "ok", Have: q.Want}
+	if value, ok := self.values[q.Owner+" "+q.Type]; ok {
+		answer.Have = value
+		if value == "" {
+			answer.State = "missing"
+		} else if value != q.Want {
+			answer.State = "wrong"
+		}
+	}
+	if self.state != "" {
+		answer.State = self.state
+	}
+	return MailDnsEvidence{Authorities: []MailDnsObservation{answer, answer}, Validators: [2]MailDnsObservation{answer, answer}}
+}
+
+// A stale source row takes one journal repair after backfill. A serving
+// disagreement with the correct database row takes no journal serial.
+func TestMailDnsJobRepairsOnlyItsRows(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		now := server.NowUtc().Truncate(time.Microsecond)
+		reader := &fakeMailDnsHost{values: map[string]string{}}
+		job := NewMailDnsJob(reader)
+		var alarms []string
+		job.Alarm = func(reason string, page bool) { alarms = append(alarms, reason) }
+		pass, err := job.Run(ctx, root, nil, now)
+		if err != nil || pass == nil {
+			t.Fatalf("backfill %+v %v", pass, err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				DELETE FROM network_dns_record WHERE network_id=$1 AND root=$2 AND owner=$3 AND rrtype=$4
+			`, networkId, root, "*."+apex, dns.TypeTXT))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_dns_zone SET mail_records_due=$2 WHERE network_id=$1`, networkId, now))
+		})
+		for i := 0; i < 5 && pass != nil; i++ {
+			pass, err = job.Run(ctx, root, pass, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if pass != nil {
+			t.Fatal("bounded pass did not finish")
+		}
+		requireDnsSerial(t, ctx, root, 2)
+		row := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: "*." + apex, Type: dns.TypeTXT}]
+		if len(row.Rdata) != 1 || row.Rdata[0] != `"v=spf1 -all"` {
+			t.Fatalf("wildcard repair %+v", row)
+		}
+		now = now.Add(25 * time.Hour)
+		reader.values[apex+" MX"] = "10 other.example."
+		if err := job.check(ctx, networkId, root, &MailDnsPass{Before: now}, now); err != nil {
+			t.Fatal(err)
+		}
+		requireDnsSerial(t, ctx, root, 2)
+		if len(alarms) != 1 || alarms[0] != "edge_disagreement" {
+			t.Fatalf("operator alarms %v", alarms)
+		}
+	})
+}
+
+// Exercise verified team consent without making one network's source evidence visible to another.
+func TestMailDnsVerifiedTeamConsentAndSourceIsolation(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		domain := "shop-" + server.NewId().String()[:8] + ".example"
+		networkId, owner, _ := newTestVerifiedDomain(t, ctx, newTestDomains(), domain)
+		settings := dnsservice.DefaultDnsSettings()
+		settings.RootRecords = map[string]*dnsservice.DnsRootRecordSettings{root: {ReportMx: "rpt.report.example"}}
+		previous := dnsZoneSettings
+		dnsZoneSettings = func() *dnsservice.DnsSettings { return settings }
+		t.Cleanup(func() { dnsZoneSettings = previous })
+		if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		host := &fakeMailDnsHost{values: map[string]string{
+			"_dmarc." + domain + ". TXT": "v=DMARC1; p=quarantine; sp=reject; rua=mailto:admin@shop.example",
+		}}
+		job := NewMailDnsJob(host)
+		now := server.NowUtc().Truncate(time.Microsecond)
+		if err := job.check(ctx, networkId, root, &MailDnsPass{Before: now}, now); err != nil {
+			t.Fatal(err)
+		}
+		args := &MailDnsManageArgs{Domain: domain, Manage: true}
+		for _, role := range []NetworkMemberRole{NetworkMemberRoleMember, NetworkMemberRoleNetworkAdmin} {
+			member := newTestTeamMemberSession(t, ctx, networkId, role, false)
+			if _, err := ManageMailDmarc(args, member, root); !errors.Is(err, ErrMailDnsRefused) {
+				t.Fatalf("role %s managed policy %v", role, err)
+			}
+		}
+		change, err := ManageMailDmarc(args, owner, root)
+		if err != nil || len(change.Records) != 1 || change.Records[0].Type != "CNAME" {
+			t.Fatalf("management %+v %v", change, err)
+		}
+		target := change.Records[0].Want
+		served := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: target, Type: dns.TypeTXT}]
+		if len(served.Rdata) != 1 || !strings.Contains(served.Rdata[0], "p=quarantine") || !strings.Contains(served.Rdata[0], "sp=reject") || !strings.Contains(served.Rdata[0], "@rpt.report.example") {
+			t.Fatalf("served before consent %+v", served)
+		}
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connect := &MailDnsConnectHost{SigningKey: key, Discover: func(ctx context.Context, name string) (*MailDnsProvider, error) {
+			if name != "_domainconnect."+domain {
+				t.Fatalf("discovery %s", name)
+			}
+			return &MailDnsProvider{Id: "dns.example", ApplyBase: "https://consent.example", SupportsNs: true}, nil
+		}}
+		request := &MailDnsConnectArgs{Domain: domain, Groups: []string{"managed"}}
+		var copyOnly *MailDnsConnectHost
+		copyResult, err := copyOnly.Connect(request, owner, root)
+		if err != nil || copyResult.ApplyUrl != "" || len(copyResult.Records) != 1 || copyResult.Records[0].Want != target {
+			t.Fatalf("manual consent %+v %v", copyResult, err)
+		}
+		request.Groups = []string{"managed", "delegate"}
+		owner.ClientAddress = "192.0.2.39:51301"
+		signed, err := connect.Connect(request, owner, root)
+		if err != nil || !strings.HasPrefix(signed.ApplyUrl, "https://consent.example/") {
+			t.Fatalf("consent %+v %v", signed, err)
+		}
+		events := GetNetworkAdminEvents(ctx, networkId, 0, 0)
+		if len(events) == 0 {
+			t.Fatal("missing consent event")
+		}
+		event := events[len(events)-1]
+		// QD-1975 keeps consent records in the existing I-13 event chain.
+		record, err := json.Marshal(event)
+		if err != nil || strings.Contains(string(record), domain) || strings.Contains(string(record), "192.0.2.39") || strings.Contains(string(record), "dns.example") {
+			t.Fatalf("name or address in consent event %v %v", event, err)
+		}
+		if event.Action != "mail.records.connect.delegate.managed" || event.TargetKind != AdminEventTargetDomain || event.TargetId != nil || event.ActorKind != AdminEventActorUser || event.ActorId == nil || *event.ActorId != owner.ByJwt.UserId {
+			t.Fatalf("consent event %+v", event)
+		}
+		request.Groups = []string{"dmarc"}
+		if _, err := connect.Connect(request, owner, root); !errors.Is(err, ErrMailDnsRefused) {
+			t.Fatalf("overwrote existing DMARC %v", err)
+		}
+		request.Groups = []string{"mx"}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE mail_dns_check SET state='wrong', have='10 other.example.'
+				WHERE network_id=$1 AND domain=$2 AND rrtype='MX'
+			`, networkId, domain))
+		})
+		if _, err := connect.Connect(request, owner, root); !errors.Is(err, ErrMailDnsRefused) {
+			t.Fatalf("overwrote another mail service %v", err)
+		}
+		request.Domain = "other.example"
+		if _, err := connect.Connect(request, owner, root); !errors.Is(err, ErrMailDnsRefused) {
+			t.Fatalf("cross-domain apply %v", err)
+		}
+		report := smtpTestAggregate("reporter.example", smtpTestReportId(), sidecar.Id(networkId), 12)
+		report.Day, report.ArrivalTime = now.AddDate(0, 0, -1), now
+		report.Counts[0].Domain = domain
+		sources := []smtpedgeservice.SmtpDmarcSource{
+			{Domain: domain, Prefix: netip.MustParsePrefix("203.0.113.0/24"), MessageCount: 12},
+			{Domain: domain, Prefix: netip.MustParsePrefix("2001:db8::/48"), MessageCount: 20, OverrideReason: "forwarded"},
+			{Domain: "other.example", Prefix: netip.MustParsePrefix("203.0.113.0/24"), MessageCount: 200},
+		}
+		for _, expected := range []bool{true, false} {
+			inserted, err := insertSmtpAggregate(ctx, report, networkId, sources)
+			if err != nil || inserted != expected {
+				t.Fatalf("insert %v %v", inserted, err)
+			}
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			got := mailDmarcWindowInTx(ctx, tx, networkId, domain, now)
+			if got.messages != 32 || got.failingCount != 12 || got.failingPrefix != "203.0.113.0/24" {
+				t.Fatalf("source window %+v", got)
+			}
+			if other := mailDmarcWindowInTx(ctx, tx, networkId, "other.example", now); other.messages != 0 {
+				t.Fatalf("other domain %+v", other)
+			}
+		})
+		args.Manage = false
+		leaving, err := ManageMailDmarc(args, owner, root)
+		if err != nil || leaving.Records[0].Type != "TXT" || strings.Contains(leaving.Records[0].Want, "@rpt.report.example") {
+			t.Fatalf("stop %+v %v", leaving, err)
+		}
+	})
+}
+
+// The replacement advertises a minute. The old answer persists for two hours.
+func TestMailDnsGraceReadsThePreviousAnswer(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, apex := testDnsNetwork(t, ctx, root)
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE network_dns_record SET ttl=7200
+				WHERE network_id=$1 AND root=$2 AND owner=$3 AND rrtype=$4
+			`, networkId, root, apex, dns.TypeMX))
+			change := previousMailDnsInTx(ctx, tx, networkId, &dnsservice.DnsZoneWrite{
+				Root: root, Upserts: []dnsservice.DnsRecordSet{{Owner: apex, Type: dns.TypeMX, Ttl: 60, Kind: dnsservice.DnsRecordKindSystem}},
+			}, now)
+			if change == nil || !change.due.Equal(now.Add(2*time.Hour)) {
+				t.Fatalf("replacement grace %+v", change)
+			}
+		})
+	})
+}
+
+// Only the owner or an authorized administrator may request a repair.
+func TestMailDnsRepairRequiresAnOwnerOrAdministrator(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		root := testDnsRoot(t, ctx)
+		networkId, userId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "mail-"+userId.String(), userId)
+		if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		owner := session.NewLocalClientSession(ctx, "192.0.2.4:3000", session.NewByJwt(networkId, userId, "personal", false, false))
+		t.Cleanup(owner.Cancel)
+		if result, err := GetMailRecords(owner, true, true, true); err != nil || result == nil {
+			t.Fatalf("personal owner %+v %v", result, err)
+		}
+		if _, err := GetMailRecords(owner, true, true, true); err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, action := range testAdminEventActions(ctx, networkId) {
+			if action == "mail.records.requested" {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("replayed check wrote %d events", count)
+		}
+		team, teamOwner := newTestDomainTeam(t, ctx)
+		for _, role := range []NetworkMemberRole{NetworkMemberRoleMember, NetworkMemberRoleNetworkAdmin} {
+			member := newTestTeamMemberSession(t, ctx, team, role, false)
+			if _, err := GetMailRecords(member, false, false, true); !errors.Is(err, ErrMailDnsRefused) {
+				t.Fatalf("repair with role %s returned %v", role, err)
+			}
+		}
+		if _, err := GetMailRecords(teamOwner, false, false, true); err != nil {
+			t.Fatalf("team owner %v", err)
+		}
+	})
+}
+
+// Insert one dated source observation to test deletion and retention boundaries.
+func testMailDnsSourceRow(ctx context.Context, tx server.PgTx, networkId server.Id, domain string, day time.Time) {
+	server.RaisePgResult(tx.Exec(ctx, `
+        INSERT INTO smtp_dmarc_source (
+            network_id, domain, day, reporter, source_prefix,
+            dmarc_pass, dkim_pass, spf_pass, override_reason, message_count
+        ) VALUES ($1,$2,$3,'reporter.example','203.0.113.0/24',false,false,false,'',12)
+    `, networkId, domain, smtpUtcDay(day)))
+}
+
+// Check the source cutoff and the exceptions that keep rows under a hold.
+func TestMailDnsSourceRetention(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		networkId, heldId := server.NewId(), server.NewId()
+		cutoff := smtpUtcDay(now).AddDate(0, 0, -60)
+		past := cutoff.AddDate(0, 0, -1)
+		tlsTestPlaceHold(ctx, heldId, now.AddDate(-1, 0, 0), now.AddDate(1, 0, 0))
+		server.Tx(ctx, func(tx server.PgTx) {
+			testMailDnsSourceRow(ctx, tx, networkId, "domain.example", past)
+			testMailDnsSourceRow(ctx, tx, networkId, "domain.example", cutoff)
+			testMailDnsSourceRow(ctx, tx, heldId, "held.example", past)
+		})
+		result := RemoveExpiredSmtpRows(ctx, now, DefaultSmtpRetentionSettings())
+		if result.More || result.RemovedCounts[RetentionTableSmtpDmarcSource] != 1 {
+			t.Fatalf("source retention %+v", result)
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			for id, day := range map[server.Id]time.Time{networkId: cutoff, heldId: past} {
+				var count int
+				server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM smtp_dmarc_source WHERE network_id=$1 AND day=$2`, id, day).Scan(&count))
+				if count != 1 {
+					t.Errorf("source rows at %v for %s = %d, want 1", day, id, count)
+				}
+			}
+		})
+	})
+}

@@ -45,6 +45,8 @@ const (
 	MeasureAnswers          ResultsMeasures = 16
 	MeasureBurnerAddress    ResultsMeasures = 32
 	MeasureBotReleased      ResultsMeasures = 64
+	// The earlier six-choice counts do not establish coverage of these two.
+	MeasureBillAndLabs ResultsMeasures = 128
 )
 
 // Whether every measure of m is among these.
@@ -68,6 +70,7 @@ func outboundMeasures() []outboundMeasure {
 		{measure: MeasureCliTwoDevices, name: "cli_two_devices_21d", campaign: OutboundCampaignTeam, unavailable: "CLI installation requires device registrations."},
 		{measure: MeasureTeammatesInvited, name: "teammates_invited_21d", campaign: OutboundCampaignTeam, unavailable: "Invitations require the Team tables."},
 		{measure: MeasureAnswers, name: "answers", campaign: OutboundCampaignTeam, unavailable: "Answer counts require saved answers."},
+		{measure: MeasureBillAndLabs, name: "answers_bill_labs", campaign: OutboundCampaignTeam, unavailable: "Bill and frontier labs counts require the seven-choice launch."},
 		{measure: MeasureBurnerAddress, name: "burner_address_14d", campaign: OutboundCampaignRelaunch, unavailable: "First Burner address creation stays in each network's encrypted mail configuration, outside the rollup's sources."},
 		{measure: MeasureBotReleased, name: "bot_released", campaign: OutboundCampaignRelaunch, unavailable: "Bot release reach requires the configured release dates."},
 	}
@@ -213,6 +216,10 @@ func OutboundNotMeasured(rows []ResultsMeasures) []*NotMeasured {
 		absent := slices.ContainsFunc(rows, func(row ResultsMeasures) bool {
 			return row&campaign != 0 && !row.Has(m.measure)
 		})
+		if m.measure == MeasureBillAndLabs && absent {
+			add(m, NotMeasuredNotComputed, m.unavailable)
+			continue
+		}
 		if absent {
 			add(m, NotMeasuredSourceAbsent, m.unavailable+" Its source was unavailable when the rollup ran.")
 		}

@@ -6,7 +6,7 @@
 //
 //   - §22.5's hot-path gate: Find's whole authenticated request with every PostgreSQL acquisition in the process
 //     refused, and every Redis call the store makes counted (sidecart3.InlinePath on budgets.yml's sockets.find): one
-//     script, the group's;
+//     script, the group's. QD-2052 adds one shared lease read for eligible failed tickets (sockets.find.reports);
 //   - §22.4's slot rule over every script the composed engine runs, registration, listing, Find, sweep and removal:
 //     each script's keys under one hash tag (the runtime half on three masters waits on T3's cluster, TEST-M1-08);
 //   - D-SOCK-3's 3,000 names in three pages on real Redis, and the listing that opens them all;
@@ -406,6 +406,64 @@ func TestT3FindIsOneScriptWithPostgresRefused(t *testing.T) {
 		if result.RedisCallCount != 1 || result.RedisCalls["script:sockets.pick"] != 1 {
 			t.Fatalf("the counted Find made %v", result.RedisCalls)
 		}
+	})
+}
+
+// QD-2052. Count the real handler's Redis calls with PostgreSQL refused.
+// A two-ticket retry has the same cost as a one-ticket retry. Ineligible
+// tickets cost no lease read and an oversized request never reaches Pick.
+func TestT3FindReadsTheReportedLeasesTogether(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		world := newT3World(t)
+		for range 4 {
+			listener := world.sidecarOf(world.listener.device)
+			world.registerOk(listener, 1, world.registration(listener, "app/db"))
+		}
+		nameToken, _ := world.keys.TokenPath("app/db")
+		networkId := world.networkId
+		find := func(picks int, reads int, failed ...*sidecar.SocketFailedTicket) *sidecar.SocketFindResult {
+			t.Helper()
+			budget := "sockets.find"
+			if reads != 0 {
+				budget = "sockets.find.reports"
+			}
+			args := &sidecar.SocketFindArgs{NameToken: nameToken, NetworkId: &networkId, FailedTickets: failed}
+			var code int
+			var answer []byte
+			counted := sidecart3.InlinePath(t, budget, sidecarhost.NewRedis(nil), func(redis sidecar.Redis) {
+				world.store.Testing_RunScriptsThrough(redis)
+				defer world.store.Testing_RunScriptsThrough(nil)
+				recorder := hostTestServe(world.host, http.MethodPost, "/socket/find", world.dialer.token, args, "")
+				code = recorder.Code
+				answer = recorder.Body.Bytes()
+			})
+			if counted.RedisCallCount != picks+reads || counted.RedisCalls["script:sockets.pick"] != picks || counted.RedisCalls["script:sockets.lease_keys"] != reads {
+				t.Fatalf("Find with %d failed tickets made %v, want %d picks and %d reads", len(failed), counted.RedisCalls, picks, reads)
+			}
+			result := &sidecar.SocketFindResult{}
+			if code != http.StatusOK || json.Unmarshal(answer, result) != nil {
+				t.Fatalf("Find returned %d or an unreadable reply", code)
+			}
+			if picks == 0 {
+				if result.Error == nil || result.Error.Code != sidecar.SocketErrorCodeInvalid || result.Primary != nil {
+					t.Fatal("an oversized request was not refused as invalid")
+				}
+			} else if result.Error != nil || result.Primary == nil || result.Backup == nil {
+				t.Fatalf("Find did not return both tickets: %+v", result.Error)
+			}
+			return result
+		}
+
+		original := find(1, 0)
+		primary := &sidecar.SocketFailedTicket{Ticket: original.Primary.Ticket, Reason: sidecar.SocketFailedReasonTimeout}
+		backup := &sidecar.SocketFailedTicket{Ticket: original.Backup.Ticket, Reason: sidecar.SocketFailedReasonTimeout}
+		invalid := &sidecar.SocketFailedTicket{Ticket: []byte("invalid"), Reason: sidecar.SocketFailedReasonTimeout}
+		find(1, 0, invalid)
+		find(0, 0, primary, backup, invalid)
+		find(1, 1, primary)
+		find(1, 1, primary, backup)
 	})
 }
 

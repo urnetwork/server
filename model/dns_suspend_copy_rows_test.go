@@ -244,7 +244,8 @@ func TestDnsExpiredChallengeInASuspendedZoneLeavesNoCopy(t *testing.T) {
 		requireDnsCopiesAsPlanned(t, ctx, world.root, world.apex)
 		view, healthy := world.view(t, ctx)
 		requireDnsViewAnswer(t, view, healthy, owner, dns.TypeA, dns.RcodeSuccess, testDnsCopyEdgeAddresses...)
-		requireDnsViewAnswer(t, view, healthy, owner, dns.TypeTXT, dns.RcodeSuccess)
+		// No owner-specific TXT remains. The wildcard now supplies the no-sender policy (§15.9.1).
+		requireDnsViewAnswer(t, view, healthy, owner, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
 	})
 }
 

@@ -71,7 +71,7 @@ func TestTeamCheckoutAnchorTime(t *testing.T) {
 }
 
 // A subscription is sold with the base and the seats, with transfer overage while pro.yml prices
-// it and storage overage only once it is priced; no base or seat price, no price id for a priced
+// it and no storage item even if the old price remains; no base or seat price, no price id for a priced
 // item, and no prices at all sell nothing.
 func TestStripeTeamCheckoutItems(t *testing.T) {
 	defer model.Testing_SetTeamPrices(testTeamPrices())()
@@ -98,16 +98,15 @@ func TestStripeTeamCheckoutItems(t *testing.T) {
 	connect.AssertEqual(t, ok, true)
 	connect.AssertEqual(t, len(items), 3)
 
-	// storage priced: its item, and its price id is required
+	// A legacy storage price never adds a second charge.
 	priced := testTeamPrices()
 	priced.StorageGibMonthUsd = 0.02
 	restore := model.Testing_SetTeamPrices(priced)
 	items, ok = stripeTeamCheckoutItems(withStorageId, config)
 	connect.AssertEqual(t, ok, true)
-	connect.AssertEqual(t, len(items), 4)
-	connect.AssertEqual(t, items[3].item, stripeTeamItemStorageOverage)
+	connect.AssertEqual(t, len(items), 3)
 	_, ok = stripeTeamCheckoutItems(prices, config)
-	connect.AssertEqual(t, ok, false)
+	connect.AssertEqual(t, ok, true)
 	restore()
 
 	// transfer overage unpriced: withheld, so no item

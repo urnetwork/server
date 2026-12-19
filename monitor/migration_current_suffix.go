@@ -1270,11 +1270,13 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
 		[]snMainnetMigrationContract{earlyAccessMigrationContract()},
+		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},
 		// MG0's permissive competition step, once this binary links MG0: the
 		// widened source guards with the epoch-three source recovery's custody, at
-		// the step's position among the pending groups. It stays last, so the list
-		// above keeps one contract per version in order.
+		// the step's position among the pending groups.
 		competitionSidecarSourceMigrationContracts(),
+		computePaygoMigrationContracts(),
+		mailDnsMigrationContracts(),
 	))
 })
 

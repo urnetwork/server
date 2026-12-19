@@ -83,6 +83,11 @@ func TestDnsSetScopeRecordsWritesTheScopesSet(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := testDnsZoneLinesBelow(t, ctx, root, networkId, scopeApex)
+		for _, line := range lines {
+			if strings.Contains(line, "psd=") || strings.HasPrefix(line, "_mta-sts.") {
+				t.Errorf("scope claims its own organization or policy %q", line)
+			}
+		}
 		for _, line := range []string{"*." + scopeApex + " A edge ", "mx." + scopeApex + " A router ", scopeApex + " MX system 10 mx." + scopeApex} {
 			if !slices.Contains(lines, line) {
 				t.Errorf("no %q in\n%s", line, strings.Join(lines, "\n"))

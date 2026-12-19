@@ -65,7 +65,7 @@ import (
 func NewDnsCanarySignal() Signal {
 	return &signalAdapter{
 		number: "34.1", key: "dns-canary", name: "DNS canary, nameservers and DNSKEY window",
-		probe: dnsCanaryProbe{clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
+		probe: dnsCanaryProbe{mail: &mailDnsMonitor{}, clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
 	}
 }
 
@@ -238,6 +238,7 @@ type dnsCanaryGauges interface {
 // serial at each minute's read, which the blocks' lag is judged against. A probe with no serials reads no
 // listing.
 type dnsCanaryProbe struct {
+	mail        *mailDnsMonitor
 	clean       *dnsCanaryCleanCounter
 	gauges      func() dnsCanaryGauges
 	edgeSerials *dnsEdgeSerialHistory
@@ -309,6 +310,9 @@ func (self dnsCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding,
 		}
 	}
 	findings := check.run(ctx, env.now())
+	if self.mail != nil {
+		findings = append(findings, self.mail.check(ctx, settings.Dns, env.now())...)
+	}
 	observations.Wait()
 	return findings, nil
 }
