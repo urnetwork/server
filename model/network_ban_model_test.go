@@ -3,13 +3,16 @@ package model
 // Network bans (network_ban_model.go): one record per network, holding the
 // network, the reason and the time and nothing else; a ban removes the
 // network's hosted proxies and refuses every credential the network asks for
-// after it, and touches no other network.
+// after it, and touches no other network. An operator's unban lifts it by its
+// reason, and touches no other network either.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -184,5 +187,137 @@ func TestNetworkBanRecordHoldsOnlyTheNetworkTheReasonAndTheTime(t *testing.T) {
 		if !slices.Equal(columns, []string{"network_id", "reason", "ban_time"}) {
 			t.Fatalf("network_ban columns = %v, want network_id, reason and ban_time only", columns)
 		}
+	})
+}
+
+// The network_unbanned audit events of the network, oldest first: each
+// event's id and details.
+func networkUnbanTestAuditEvents(t testing.TB, ctx context.Context, networkId server.Id) (eventIds []server.Id, details []map[string]any) {
+	t.Helper()
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT event_id, event_details
+				FROM audit_network_event
+				WHERE network_id = $1 AND event_type = $2
+				ORDER BY event_time, event_id
+			`,
+			networkId,
+			AuditEventTypeNetworkUnbanned,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var eventId server.Id
+				var text string
+				server.Raise(result.Scan(&eventId, &text))
+				detail := map[string]any{}
+				server.Raise(json.Unmarshal([]byte(text), &detail))
+				eventIds = append(eventIds, eventId)
+				details = append(details, detail)
+			}
+		})
+	})
+	return
+}
+
+func networkUnbanTestUnban(ctx context.Context, networkId server.Id, reason string, source NetworkUnbanSource) (unbanned *NetworkUnbanned) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		unbanned = UnbanNetworkInTx(ctx, tx, networkId, reason, source)
+	})
+	return
+}
+
+func networkUnbanTestSignIn(ctx context.Context, network *proxyTrimTestNetwork, name string) error {
+	_, err := session.MintNetworkSession(ctx, session.NewByJwt(network.networkId, network.session.ByJwt.UserId, name, false, false), "password")
+	return err
+}
+
+func networkUnbanTestRequireBanned(t testing.TB, ctx context.Context, network *proxyTrimTestNetwork, name string) {
+	t.Helper()
+	connect.AssertEqual(t, NetworkBanned(ctx, network.networkId), true)
+	err := networkUnbanTestSignIn(ctx, network, name)
+	var refusal *session.SessionError
+	if !errors.As(err, &refusal) || refusal.Code != "network_banned" {
+		t.Fatalf("a banned network's sign-in = %v; want the network_banned refusal", err)
+	}
+}
+
+// An operator lifts a ban by its reason (UnbanNetworkInTx): a reason that is
+// not the ban's removes and records nothing, and the network stays banned;
+// the ban's reason removes exactly that network's row and records one
+// network_unbanned audit event with the ban and what lifted it, in the same
+// transaction; the network then signs in and creates a client and a hosted
+// proxy again. Another network's ban is untouched, and a second unban finds
+// nothing to remove.
+func TestUnbanNetworkLiftsOnlyTheMatchingBan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_LiftProxyClientLimits()()
+		network := newProxyTrimTestNetwork(t, ctx, "unban", 0, 0)
+		other := newProxyTrimTestNetwork(t, ctx, "unbanother", 0, 0)
+		connect.AssertEqual(t, BanNetwork(ctx, network.networkId, NetworkBanReasonHostedProxySmtp), true)
+		connect.AssertEqual(t, BanNetwork(ctx, other.networkId, NetworkBanReasonHostedProxySmtp), true)
+		networkUnbanTestRequireBanned(t, ctx, network, "unban")
+		networkUnbanTestRequireBanned(t, ctx, other, "unbanother")
+
+		var ban *NetworkBan
+		server.Tx(ctx, func(tx server.PgTx) {
+			ban = GetNetworkBanInTx(ctx, tx, network.networkId, false)
+		})
+		connect.AssertEqual(t, ban != nil, true)
+		connect.AssertEqual(t, ban.NetworkId, network.networkId)
+		connect.AssertEqual(t, ban.Reason, NetworkBanReasonHostedProxySmtp)
+
+		source := NetworkUnbanSource{Command: "test unban", Digest: "0123456789abcdef"}
+
+		// a reason that is not the ban's removes and records nothing
+		connect.AssertEqual(t, networkUnbanTestUnban(ctx, network.networkId, "another_reason", source) == nil, true)
+		count, reason := networkBanTestCount(t, ctx, network.networkId)
+		connect.AssertEqual(t, count, 1)
+		connect.AssertEqual(t, reason, NetworkBanReasonHostedProxySmtp)
+		eventIds, _ := networkUnbanTestAuditEvents(t, ctx, network.networkId)
+		connect.AssertEqual(t, len(eventIds), 0)
+		networkUnbanTestRequireBanned(t, ctx, network, "unban")
+
+		// the ban's reason lifts it
+		unbanned := networkUnbanTestUnban(ctx, network.networkId, NetworkBanReasonHostedProxySmtp, source)
+		connect.AssertEqual(t, unbanned != nil, true)
+		connect.AssertEqual(t, unbanned.Ban.NetworkId, network.networkId)
+		connect.AssertEqual(t, unbanned.Ban.Reason, NetworkBanReasonHostedProxySmtp)
+		connect.AssertEqual(t, unbanned.Ban.BanTime.Equal(ban.BanTime), true)
+		count, _ = networkBanTestCount(t, ctx, network.networkId)
+		connect.AssertEqual(t, count, 0)
+		connect.AssertEqual(t, NetworkBanned(ctx, network.networkId), false)
+
+		// one audit event records the ban removed and what removed it
+		eventIds, details := networkUnbanTestAuditEvents(t, ctx, network.networkId)
+		connect.AssertEqual(t, len(eventIds), 1)
+		connect.AssertEqual(t, eventIds[0], unbanned.AuditEventId)
+		connect.AssertEqual(t, details[0]["reason"], NetworkBanReasonHostedProxySmtp)
+		connect.AssertEqual(t, details[0]["command"], "test unban")
+		connect.AssertEqual(t, details[0]["digest"], "0123456789abcdef")
+		auditBanTime, err := time.Parse(time.RFC3339Nano, details[0]["ban_time"].(string))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, auditBanTime.Equal(ban.BanTime), true)
+
+		// the network_banned check passes: it signs in and mints again
+		connect.AssertEqual(t, networkUnbanTestSignIn(ctx, network, "unban"), nil)
+		client := proxyTrimTestCreateClient(t, network.session, false)
+		proxy := proxyTrimTestCreateClient(t, network.session, true)
+		connect.AssertEqual(t, len(proxyTrimTestActive(t, ctx, []server.Id{client, proxy})), 2)
+
+		// another network's ban is untouched
+		count, reason = networkBanTestCount(t, ctx, other.networkId)
+		connect.AssertEqual(t, count, 1)
+		connect.AssertEqual(t, reason, NetworkBanReasonHostedProxySmtp)
+		networkUnbanTestRequireBanned(t, ctx, other, "unbanother")
+		eventIds, _ = networkUnbanTestAuditEvents(t, ctx, other.networkId)
+		connect.AssertEqual(t, len(eventIds), 0)
+
+		// a second unban finds nothing to remove, and records nothing
+		connect.AssertEqual(t, networkUnbanTestUnban(ctx, network.networkId, NetworkBanReasonHostedProxySmtp, source) == nil, true)
+		eventIds, _ = networkUnbanTestAuditEvents(t, ctx, network.networkId)
+		connect.AssertEqual(t, len(eventIds), 1)
 	})
 }
