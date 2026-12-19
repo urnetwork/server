@@ -17,12 +17,18 @@ type MailRecords struct {
 
 // Group the displayed records and next action for a single domain.
 type MailDomain struct {
-	Domain  string        `json:"domain"`
-	Kind    string        `json:"kind"`
-	Prompt  string        `json:"prompt"`
-	Device  string        `json:"device"`
-	Checked int64         `json:"checked"`
-	Records []*MailRecord `json:"records"`
+	Departed   int64               `json:"departed,omitempty"`
+	Management string              `json:"management,omitempty"`
+	Stage      string              `json:"stage,omitempty"`
+	Since      int64               `json:"since,omitempty"`
+	Hold       string              `json:"hold,omitempty"`
+	History    []*MailRecordChange `json:"history,omitempty"`
+	Domain     string              `json:"domain"`
+	Kind       string              `json:"kind"`
+	Prompt     string              `json:"prompt"`
+	Device     string              `json:"device"`
+	Checked    int64               `json:"checked"`
+	Records    []*MailRecord       `json:"records"`
 }
 
 // Show the expected and observed answers together with the reason for any difference.
@@ -50,6 +56,38 @@ type MailDnsSettings struct {
 	SecondRetry   time.Duration
 	Daily         time.Duration
 	RepairMinimum int
+	HistoryDays   int
+	DepartureDays int
+	// Worker and monitor schedules. The worker's own DNS queries use a shorter deadline.
+	WorkerTimeout   time.Duration
+	MonitorInterval time.Duration
+	ResolverTimeout time.Duration
+	// Uniform domain jitter is one bucket times the retry interval divided by the scale.
+	JitterBuckets uint32
+	JitterScale   int64
+	// The circuit breaker also permits up to this reciprocal fraction of the networks.
+	RepairDenominator int
+	// DNS transport and RR wire limits. Altering these changes the format contract.
+	DnsUdpMaxBytes  int
+	DnsEdnsMaxBytes uint16
+	SpfMaxBytes     int
+	DmarcMaxBytes   int
+	// MTA-STS policy ceilings and required ages.
+	PolicyMaxBytes  int
+	RootPolicyAge   time.Duration
+	CustomPolicyAge time.Duration
+	// Managed DMARC promotion uses complete reporting days and both failure thresholds.
+	PolicyObservation        time.Duration
+	PolicyStepDays           int
+	ReportWindowDays         int
+	ReportMinDays            int
+	ReportMinSources         int
+	ReportMinMessages        int64
+	ReportMinFailures        int64
+	ReportFailureDenominator int64
+	// Only aggregate prefixes of these exact lengths can be stored or displayed.
+	ReportIPv4PrefixBits int
+	ReportIPv6PrefixBits int
 }
 
 // Set the initial polling intervals and the bounds used by the repair worker.
@@ -59,7 +97,24 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		NowInterval: time.Minute, PollInterval: 30 * time.Second, PollDuration: 10 * time.Minute,
 		GraceLimit: 24 * time.Hour, FirstRetry: time.Hour, SecondRetry: 6 * time.Hour,
 		Daily: 24 * time.Hour, RepairMinimum: 50,
+		HistoryDays: 30, DepartureDays: 90,
+		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
+		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
+		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,
+		PolicyMaxBytes: 64 * 1024, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
+		PolicyObservation: 24 * time.Hour, PolicyStepDays: 30, ReportWindowDays: 30,
+		ReportMinDays: 14, ReportMinSources: 2, ReportMinMessages: 100,
+		ReportMinFailures: 10, ReportFailureDenominator: 200,
+		ReportIPv4PrefixBits: 24, ReportIPv6PrefixBits: 48,
 	}
+}
+
+// A reader without its own limits follows the same default settings as the worker.
+func (self *MailDnsSettings) effective() *MailDnsSettings {
+	if self == nil {
+		return DefaultMailDnsSettings()
+	}
+	return self
 }
 
 // The authority and the two reserved validators are independent observations.
@@ -215,7 +270,10 @@ func (self *mailDnsCheck) nextCheck(settings *MailDnsSettings) time.Time {
 	}
 	hash := fnv.New32a()
 	hash.Write([]byte(self.domain))
-	jitter := time.Duration(hash.Sum32()%1000) * (delay / 20000)
+	var jitter time.Duration
+	if settings.JitterBuckets != 0 && settings.JitterScale > 0 {
+		jitter = time.Duration(hash.Sum32()%settings.JitterBuckets) * (delay / time.Duration(settings.JitterScale))
+	}
 	return self.lastCheck.Add(delay + jitter)
 }
 
@@ -259,5 +317,5 @@ func mailDnsCanonicalValues(values []string) string {
 
 // Stop a repair kind when its network count exceeds both the absolute and proportional limits.
 func mailDnsRepairBlocked(settings *MailDnsSettings, count int, networks int) bool {
-	return count > max(settings.RepairMinimum, networks/100)
+	return settings.RepairDenominator <= 0 || count > max(settings.RepairMinimum, networks/settings.RepairDenominator)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/urnetwork/sidecar"
 
@@ -72,16 +73,43 @@ func mailDnsCanWrite(w http.ResponseWriter) bool {
 	return true
 }
 
+// The public template, W11 key pin and provider settings are provisioned
+// independently. No account or DNS-host credential belongs to this process.
+var configuredMailDnsHost = sync.OnceValue(func() *model.MailDnsConnectHost {
+	config, err := server.Config.SimpleResource("mail-dns-connect.yml")
+	if err != nil {
+		return nil
+	}
+	data, err := config.BytesE()
+	if err != nil {
+		return nil
+	}
+	return model.NewMailDnsConnectHost(model.DnsUserRoot(), data, func() []byte {
+		resource, err := server.Vault.SimpleResource("mail-dns-connect-dck1.pem")
+		if err != nil {
+			return nil
+		}
+		key, err := resource.BytesE()
+		if err != nil {
+			return nil
+		}
+		return key
+	})
+})
+
 // Return the records for manual application until an approved provider is configured.
 func ConnectMailDns(w http.ResponseWriter, r *http.Request) {
+	connectMailDns(w, r, configuredMailDnsHost)
+}
+
+// Resolve the approved settings only inside the authenticated route. The
+// model confirms current role and ownership before any DNS request.
+func connectMailDns(w http.ResponseWriter, r *http.Request, host func() *model.MailDnsConnectHost) {
 	if !mailDnsCanWrite(w) {
 		return
 	}
 	impl := func(args *model.MailDnsConnectArgs, clientSession *session.ClientSession) (*model.MailDnsChange, error) {
-		// Copy-only until K-113 and K-114 provision the public template
-		// and its approved provider. No DNS-host credential is accepted.
-		var host *model.MailDnsConnectHost
-		change, err := host.Connect(args, clientSession, model.DnsUserRoot())
+		change, err := host().Connect(args, clientSession, model.DnsUserRoot())
 		return change, mailDnsRouteError(err)
 	}
 	router.WrapWithInputRequireAuth(impl, w, r)
