@@ -53,6 +53,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
@@ -110,6 +111,11 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
+	// The newest verified policy, the deployment's provider transport and its K-112
+	// account bindings. Without them the TEE routes cannot reserve or dispatch.
+	Policy             func() *sidecar.ComputePolicy
+	ProviderHttpClient *http.Client
+	Tee                *computeservice.ComputeTeeInstallation
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
@@ -125,6 +131,8 @@ type HostDeps struct {
 	// Where an admission's address is (§17.2). nil: the process's GeoLite2 City reader, which refuses every admission
 	// where this process has no database (hostRegionLookup).
 	RegionLookup computeservice.ComputeRegionLookup
+	// The separately approved direct provider account and stop reader. Nil keeps it disabled.
+	DirectUsd *computeservice.ComputeDirectUsdInstallation
 
 	// RunHost's alone, each nil taking the block's own:
 	//
@@ -228,6 +236,9 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, hostComputeSettings(settings.Compute), &computeservice.ComputeEngineDeps{
 		SearchRecoveryHeld: self.recoveryHeld,
+		Policy:             deps.Policy,
+		ProviderHttpClient: deps.ProviderHttpClient,
+		Tee:                deps.Tee,
 		AuthState:          deps.AuthState,
 		Env:                deps.Env,
 		AdmissionsRedis:    deps.AdmissionsRedis,
@@ -236,6 +247,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		RegionLookup:       regionLookup,
 		ServiceLog:         serviceLog,
 		Log:                hostLogger{},
+		DirectUsd:          deps.DirectUsd,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
@@ -476,6 +488,7 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 		owners.Close()
 		closeCache()
 	}
+	controller.InstallComputeProviderNotices(cache)
 	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
 }
 

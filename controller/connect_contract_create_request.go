@@ -39,7 +39,8 @@
 //     error, which tells the client to ask again with the same id.
 //   - A repeat whose id names different request content (the fingerprint
 //     excludes the id itself and the used contract ids, which change between a
-//     need's retries) is refused as Invalid and creates nothing.
+//     need's retries) is refused as Invalid and creates nothing. The same
+//     applies when the existing record cannot be decoded (QD-1965).
 //
 // The id makes a retry's answer repeatable; integrity does not rest on it. A
 // second request for one need under another id, or with none (a client from
@@ -151,7 +152,7 @@ type ContractCreateRequestSettings struct {
 	afterClaimForTest func(previous []byte, claimed bool, err error) ([]byte, bool, error)
 }
 
-// The shared prefix and the variable parts of the two record versions.
+// The shared prefix and the variable parts of the request record versions.
 type contractCreateRecordFormat struct {
 	headerByteCount  int
 	claimByteCount   int
@@ -161,8 +162,8 @@ type contractCreateRecordFormat struct {
 
 // A new instance on every call.
 func DefaultContractCreateRequestSettings() *ContractCreateRequestSettings {
-	// Both versions begin with the version, state and fingerprint. A claim
-	// adds its token. A creation adds its facts, followed in version 2 by
+	// All versions begin with the version, state and fingerprint. A claim
+	// adds its token. A creation adds its facts, followed in versions 2 and 3 by
 	// two optional ids, the class and a window delegation presence byte.
 	headerByteCount := 2 + 16
 	return &ContractCreateRequestSettings{
@@ -210,7 +211,7 @@ var contractCreateRequestResults = []string{
 
 var contractCreateRequestCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_connect_contract_create_requests_total",
-	Help: "CreateContract requests that carry a request id, by what the id's record did: claimed (created under the id), repeat (answered with the contract the id created), in_progress (answered to ask again while another copy held the id), conflict (the id named other request content), unrecorded (the record was off or unavailable, so it created without holding the id; a failed claim, which may have landed, is then recorded under or given back), malformed (an id that is not 16 bytes, created without a record), recorded and record_failed (the write of a created contract's record), released and release_failed (a claim given back without a contract).",
+	Help: "CreateContract requests that carry a request id, by what the id's record did: claimed (created under the id), repeat (answered with the contract the id created), in_progress (answered to ask again while another copy held the id), conflict (the id named other request content or an unreadable record), unrecorded (the record was off or unavailable, so it created without holding the id; a failed claim, which may have landed, is then recorded under or given back), malformed (an id that is not 16 bytes, created without a record), recorded and record_failed (the write of a created contract's record), released and release_failed (a claim given back without a contract).",
 }, []string{"result"})
 
 func init() {
@@ -232,7 +233,7 @@ const (
 	contractCreateRepeat
 	// another request still holds the id: answer to ask again
 	contractCreateInProgress
-	// the id named other request content: refuse
+	// Refuse an id with different request content or an unreadable record.
 	contractCreateConflict
 )
 
@@ -256,6 +257,10 @@ const contractCreateRecordVersion = 1
 // seals writes version 1 instead.
 const contractCreateRecordSealedVersion = 2
 
+// A created record with the same layout as version 2 and a marked sidecar
+// subject (QD-1965). Unmarked creations keep the earlier encodings.
+const contractCreateRecordSidecarVersion = 3
+
 const (
 	contractCreateRecordClaimed = 1
 	contractCreateRecordCreated = 2
@@ -263,10 +268,11 @@ const (
 
 // Whether the seals seal nothing.
 func (self contractSeals) empty() bool {
-	return self.sourceSubjectClientId == nil && self.sourceNetworkId == nil && self.contractClass == protocol.ContractClass_ContractClassUnset && len(self.windowDelegation) == 0
+	return self.sourceSubjectClientId == nil && !self.sourceSubjectSidecarHeld && self.sourceNetworkId == nil &&
+		self.contractClass == protocol.ContractClass_ContractClassUnset && len(self.windowDelegation) == 0
 }
 
-// Appends the seals in the version 2 layout.
+// Appends the seal fields shared by versions 2 and 3.
 func appendContractCreateRecordSeals(value []byte, seals contractSeals) []byte {
 	for _, id := range []*server.Id{seals.sourceSubjectClientId, seals.sourceNetworkId} {
 		if id != nil {
@@ -286,10 +292,10 @@ func appendContractCreateRecordSeals(value []byte, seals contractSeals) []byte {
 	return value
 }
 
-// Reads the seals of a version 2 layout, the window delegation from the
+// Reads the seals of a version 2 or 3 record, the window delegation from the
 // repeat's own request, which the fingerprint makes the creation's.
-func parseContractCreateRecordSeals(facts []byte, createContract *protocol.CreateContract) contractSeals {
-	seals := contractSeals{}
+func parseContractCreateRecordSeals(version byte, facts []byte, createContract *protocol.CreateContract) contractSeals {
+	seals := contractSeals{sourceSubjectSidecarHeld: version == contractCreateRecordSidecarVersion}
 	if facts[0] == 1 {
 		subjectClientId := server.Id(facts[1:17])
 		seals.sourceSubjectClientId = &subjectClientId
@@ -368,13 +374,19 @@ func beginContractCreateRecord(
 	// Reads a record value: its state and fingerprint, and the created
 	// contract when it holds one.
 	parse := func(value []byte) (state byte, recordFingerprint [16]byte, recordCreated contractCreated, err error) {
-		if len(value) < settings.recordFormat.headerByteCount || (value[0] != contractCreateRecordVersion && value[0] != contractCreateRecordSealedVersion) {
+		if len(value) < settings.recordFormat.headerByteCount {
 			err = errors.New("contract create request record has an unknown format")
 			return
 		}
 		createdLength := settings.recordFormat.createdByteCount
-		if value[0] == contractCreateRecordSealedVersion {
+		version := value[0]
+		switch version {
+		case contractCreateRecordVersion:
+		case contractCreateRecordSealedVersion, contractCreateRecordSidecarVersion:
 			createdLength += settings.recordFormat.sealsByteCount
+		default:
+			err = errors.New("contract create request record has an unknown format")
+			return
 		}
 		state = value[1]
 		copy(recordFingerprint[:], value[2:settings.recordFormat.headerByteCount])
@@ -399,8 +411,8 @@ func beginContractCreateRecord(
 				streamId := server.Id(facts[45:61])
 				recordCreated.streamId = &streamId
 			}
-			if value[0] == contractCreateRecordSealedVersion {
-				recordCreated.seals = parseContractCreateRecordSeals(value[settings.recordFormat.createdByteCount:], createContract)
+			if version != contractCreateRecordVersion {
+				recordCreated.seals = parseContractCreateRecordSeals(version, value[settings.recordFormat.createdByteCount:], createContract)
 			}
 		default:
 			err = errors.New("contract create request record has an unknown state")
@@ -462,12 +474,9 @@ func beginContractCreateRecord(
 			return newRecord(), contractCreateClaimed, contractCreated{}, nil
 		}
 		state, recordFingerprint, recordCreated, err := parse(previous)
-		if err != nil {
-			// a value this release cannot read: create without the record
-			contractCreateRequestCounter.WithLabelValues("unrecorded").Inc()
-			return nil, contractCreateUnrecorded, contractCreated{}, nil
-		}
-		if recordFingerprint != fingerprint {
+		// An unreadable record already holds the id. Creating again would
+		// lose its seals and could reserve a second contract (QD-1965).
+		if err != nil || recordFingerprint != fingerprint {
 			contractCreateRequestCounter.WithLabelValues("conflict").Inc()
 			return nil, contractCreateConflict, contractCreated{}, nil
 		}
@@ -516,6 +525,9 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 	length := self.settings.recordFormat.createdByteCount
 	if !created.seals.empty() {
 		version = contractCreateRecordSealedVersion
+		if created.seals.sourceSubjectSidecarHeld {
+			version = contractCreateRecordSidecarVersion
+		}
 		length += self.settings.recordFormat.sealsByteCount
 	}
 	value := make([]byte, 0, length)
@@ -535,7 +547,7 @@ func (self *contractCreateRecord) created(ctx context.Context, created contractC
 		value = append(value, 0)
 		value = append(value, make([]byte, 16)...)
 	}
-	if version == contractCreateRecordSealedVersion {
+	if version != contractCreateRecordVersion {
 		value = appendContractCreateRecordSeals(value, created.seals)
 	}
 	redisCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), self.settings.RedisTimeout)

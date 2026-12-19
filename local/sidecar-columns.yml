@@ -889,6 +889,22 @@ tables:
       exposure_time: compute-7
       published_time: compute-7
       version: compute-7
+  # One-use instance grants and settlement receipts under compute-1 (QD-1966).
+  compute_tee_grant:
+    group: MG-C2
+    columns:
+      admission_digest: compute-1
+      decision: compute-1
+      dispatched: compute-1
+      expires: compute-1
+      finished: compute-1
+      issued: compute-1
+      key_digest: compute-1
+      lookup_id: compute-1
+      nonce_digest: compute-1
+      op_key: compute-1
+      operation: compute-1
+      request_digest: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, GAMMA's part (GAMMA-M12-01; CONTRACTS C-49), registered from sidecar/model's
   # compute_gamma_schema.go: compute-7's provider balances and reconciliation's reviews, gamma's top-up steps, and the
   # recorded payment, as the owner's QD-1636 to QD-1638 leave the treasury
@@ -965,6 +981,30 @@ tables:
       settle_time: compute-1
       state: compute-1
       unit_id: compute-1
+  # The directly paid provider account and the per-call holds it serves (QD-1797).
+  compute_direct_usd_account:
+    group: MG-C2
+    columns:
+      account_id: compute-7
+      balance_nano_usd: compute-7
+      balance_read_time: compute-7
+      held_nano_usd: compute-7
+      pause_payment_id: compute-7
+      pause_time: compute-7
+      provider: compute-7
+      unreflected_nano_usd: compute-7
+  compute_direct_usd_request:
+    group: MG-C2
+    columns:
+      account_id: compute-1
+      held_nano_usd: compute-1
+      hold_time: compute-1
+      provider: compute-1
+      reflected_time: compute-1
+      request_id: compute-1
+      served_nano_usd: compute-1
+      settle_time: compute-1
+      state: compute-1
   # DESIGN-COMPUTE §14.4's MG-C2, SRCH's part (SRCH-M13-08), registered from sidecar/model's compute_search.go: the
   # sanctions records under compute-10, the review's time and reference by the owner's answer QD-1374
   # (compute-plan-search-suspension-clear), and the hourly outcome counts across all networks under compute-11
@@ -1031,9 +1071,11 @@ tables:
       absorbed_nano_usd: compute-1
       agent_id: compute-1
       amount_nano_usd: compute-1
+      binding_budget: compute-3
       catalog_id: compute-1
       charge_id: compute-1
       cost_nano_usd: compute-1
+      declared_id: compute-3
       enclave_id: compute-1
       end_time: compute-1
       kind: compute-1
@@ -1109,6 +1151,7 @@ tables:
     columns:
       agent_id: compute-1
       attempt: compute-1
+      binding_budget: compute-1
       catalog_id: compute-1
       catalog_version: compute-1
       costliest_nano_usd: compute-1
@@ -1144,6 +1187,23 @@ tables:
       review_ref: compute-1
       review_time: compute-1
       served_model: compute-1
+  # One question per network and provider. Its answer and pause change at a known revision (§44.7).
+  compute_overrun_question:
+    group: MG-C1
+    columns:
+      answer: compute-6
+      answer_time: compute-6
+      first_time: compute-6
+      latest_time: compute-6
+      network_id: compute-6
+      overrun_count: compute-6
+      overrun_nano_usd: compute-6
+      paused: compute-6
+      provider: compute-6
+      revision: compute-6
+      sidecar_id: compute-6
+      since_answer: compute-6
+      window_start: compute-6
   compute_auto_renew:
     group: MG-C1
     columns:
@@ -1358,3 +1418,105 @@ tables:
       state: compute-4
       state_sequence: compute-4
       state_time: compute-4
+  # QD-1690's MG-F1, the feedback service's own group (SUP-M13-07; db_migrations_feedback_pending.go): support-1's
+  # store, FB's entries, their events, each member's conversation's place and the attachments' rows
+  feedback_entry:
+    group: MG-F1
+    columns:
+      agent: support-1
+      agent_where: support-1
+      approved: support-1
+      body: support-1
+      body_removed_time: support-1
+      client_arch: support-1
+      client_os: support-1
+      client_ref: support-1
+      client_version: support-1
+      close_reason: support-1
+      create_time: support-1
+      disclosure: support-1
+      entry_id: support-1
+      final_time: support-1
+      fingerprint: support-1
+      fixed_in: support-1
+      harness: support-1
+      harness_version: support-1
+      kind: support-1
+      member_id: support-1
+      network_id: support-1
+      occurrence_count: support-1
+      product: support-1
+      removed_by: support-1
+      report: support-1
+      sender_person: support-1
+      sender_sidecar_id: support-1
+      sender_tagged: support-1
+      seq: support-1
+      status: support-1
+      tainted: support-1
+      tier: support-1
+      update_time: support-1
+  feedback_thread:
+    group: MG-F1
+    columns:
+      member_id: support-1
+      product: support-1
+      thread_seq: support-1
+  feedback_event:
+    group: MG-F1
+    columns:
+      agent: support-1
+      body: support-1
+      by_role: support-1
+      client_ref: support-1
+      close_reason: support-1
+      create_time: support-1
+      entry_id: support-1
+      event_type: support-1
+      final: support-1
+      fixed_in: support-1
+      from_status: support-1
+      member_id: support-1
+      note: support-1
+      product: support-1
+      sender_sidecar_id: support-1
+      seq: support-1
+      status: support-1
+      thread_seq: support-1
+      tier: support-1
+      triage_author: support-1
+      triage_write_id: support-1
+  feedback_pause:
+    group: MG-F1
+    columns:
+      agent: support-1
+      author: support-1
+      create_time: support-1
+      network_id: support-1
+  feedback_attachment:
+    group: MG-F1
+    columns:
+      attachment_key: support-1
+      attachment_kind: support-1
+      blob_key: support-1
+      byte_count: support-1
+      content_type: support-1
+      create_time: support-1
+      entry_id: support-1
+      removed_time: support-1
+      seq: support-1
+      sha256: support-1
+  feedback_coalesced_ref:
+    group: MG-F1
+    columns:
+      client_ref: support-1
+      create_time: support-1
+      entry_id: support-1
+      sender_sidecar_id: support-1
+      seq: support-1
+  feedback_blob_cleanup:
+    group: MG-F1
+    columns:
+      blob_key: support-1
+      due_time: support-1
+      uploading: support-1

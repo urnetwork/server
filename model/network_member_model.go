@@ -155,6 +155,20 @@ type AddNetworkMemberArgs struct {
 	Pending   bool
 }
 
+// An invite or an IdP sign-in must not recreate a membership after a
+// concurrent account or Team deletion. Shared locks let joins run together
+// and serialize them against both deletion paths. A conversion already holds
+// its network's update lock.
+func lockNetworkJoinInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (found bool) {
+	result, err := tx.Query(ctx, `
+		SELECT 1 FROM network n, network_user u
+		WHERE n.network_id = $1 AND u.user_id = $2
+		FOR KEY SHARE OF n, u
+	`, networkId, userId)
+	server.WithPgResult(result, err, func() { found = result.Next() })
+	return
+}
+
 // Adds a membership in the caller's transaction, with a member_id new to this
 // join unless args names one, and returns it. A user that already holds a
 // membership in the network is refused with ErrNetworkMemberExists and nothing
@@ -349,7 +363,41 @@ func removeNetworkMembershipsOfUserInTx(ctx context.Context, tx server.PgTx, use
 	if !server.SidecarMg6Linked() {
 		return
 	}
-	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_member WHERE user_id = $1`, userId))
+	// Take the same revocation path as a member removal. The account row
+	// has gone, so the fallback creates no personal network for it.
+	members := []*NetworkMember{}
+	result, err := tx.Query(ctx, `
+		SELECT `+networkMemberColumns+` FROM network_member WHERE user_id = $1
+		ORDER BY network_id, member_id FOR UPDATE
+	`, userId)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			members = append(members, scanNetworkMember(result))
+		}
+	})
+	for _, member := range members {
+		now := server.NowUtc()
+		copyHeldMemberKeysInTx(ctx, tx, member, now)
+		event := &AdminEvent{
+			NetworkId:  member.NetworkId,
+			ActorKind:  AdminEventActorUser,
+			ActorId:    &userId,
+			Action:     AdminEventActionMemberRemove,
+			TargetKind: AdminEventTargetMember,
+			TargetId:   &member.MemberId,
+			Result:     AdminEventResultOk,
+		}
+		if requestId, ok := session.RequestIdFromContext(ctx); ok {
+			event.RequestId = &requestId
+		}
+		_, err := DenyNetworkMemberInTx(ctx, tx, &NetworkMemberDenial{
+			NetworkId: member.NetworkId,
+			MemberId:  member.MemberId,
+			Time:      now,
+			Event:     event,
+		})
+		server.Raise(err)
+	}
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_idp_identity WHERE user_id = $1`, userId))
 }
 

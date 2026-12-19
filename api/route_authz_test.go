@@ -343,6 +343,7 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 		"POST /auth/generate-seedphrase":   routeAccessNetwork,
 		"POST /auth/regenerate-seedphrase": routeAccessNetwork,
 		"POST /auth/network-delete":        routeAccessNetwork,
+		"POST /network/team-delete":        routeAccessNetwork,
 		"POST /network/auth-client":        routeAccessOwnClient,
 		"POST /network/remove-client":      routeAccessOwnClient,
 	} {

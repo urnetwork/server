@@ -143,21 +143,6 @@ func (self *directFixtureLedger) mismatchCount(networkId sidecar.Id) int {
 	return len(rows)
 }
 
-// Preserve the fixture's refusal reason while using the ledger's review and window rules.
-func (self *directFixtureLedger) checkMismatch(request *computeservice.ComputeRequest) *computeservice.ComputeRefusal {
-	if request.Route().Name != computeservice.ComputeRouteInferAuthorize {
-		return nil
-	}
-	allowed, err := self.DirectAllowed(request.Ctx, request.Caller.NetworkId)
-	if err != nil {
-		return computeservice.NewComputeRefusal(computeservice.ComputeRefusalUnavailable)
-	}
-	if !allowed {
-		return &computeservice.ComputeRefusal{Code: computeservice.ComputeRefusalModelRefused, Reason: "direct_mismatch"}
-	}
-	return nil
-}
-
 // Captures each attempt the device hands to settlement and mismatch reporting.
 type directFixtureEvents struct {
 	stateLock sync.Mutex

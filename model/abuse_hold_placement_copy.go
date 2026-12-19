@@ -217,11 +217,15 @@ func prepareLegalHoldSnapshot(ctx context.Context, placing *LegalHold, mirrorExi
 		if err := copyPlacementContracts(ctx, stage, placing, &part, settings); err != nil {
 			return err
 		}
+		beforeTeam := part
+		if err := copyPlacementTeamInTx(ctx, stage, placing, &part, settings); err != nil {
+			return err
+		}
 		if !placing.Live(legalHoldTime(clock())) {
 			return ErrLegalHoldExpired
 		}
 		header := &HoldCopyPartHeader{Version: holdCopyPartVersion, CaseId: placing.CaseId,
-			Kind: holdPlacementManifest, Complete: true, PlacementLastPart: part}
+			Kind: holdPlacementManifest, Complete: true, PlacementLastPart: part, PlacementTeam: beforeTeam < part}
 		manifest, err := encodeHoldCopyPart(header, nil, settings)
 		if err != nil {
 			return err
@@ -318,58 +322,70 @@ func copyPlacementContracts(ctx context.Context, tx server.PgTx, hold *LegalHold
 		}
 		// DECLARE accepts bind parameters in its SELECT. Both directions count;
 		// a contract internal to the network is still read just once.
-		query := `DECLARE hold_contract_snapshot NO SCROLL CURSOR FOR SELECT json_build_array(` + strings.Join(selected, ",") +
+		query := `SELECT json_build_array(` + strings.Join(selected, ",") +
 			`)::text FROM ` + table.from + ` WHERE (c.source_network_id = $1 OR c.destination_network_id = $1)
 			AND c.create_time <= $2 AND ` + table.at + ` <= $2`
-		if _, err := tx.Exec(ctx, query, hold.NetworkId, hold.PlaceTime); err != nil {
+		header := HoldCopyPartHeader{Kind: HoldCopyPartKindRows, Table: table.name, Columns: table.columns}
+		if err := copyHeldSnapshotRowsInTx(ctx, tx, hold, number, settings, header, query, hold.NetworkId, hold.PlaceTime); err != nil {
 			return err
 		}
-		var lines [][]byte
-		rawSize := 0
-		flush := func(complete bool) error {
-			err := writePlacementPart(ctx, tx, hold, number, HoldCopyPartHeader{
-				Kind: HoldCopyPartKindRows, Table: table.name, Columns: table.columns, Complete: complete,
-			}, lines, settings)
-			lines, rawSize = nil, 0
+	}
+	return nil
+}
+
+// Stream a placement or deletion query in the caller's transaction. Only
+// placement records an empty last part. A deletion copies actual rows only.
+func copyHeldSnapshotRowsInTx(ctx context.Context, tx server.PgTx, hold *LegalHold, number *int, settings *AbuseHoldCopySettings, header HoldCopyPartHeader, query string, args ...any) error {
+	if _, err := tx.Exec(ctx, "DECLARE hold_snapshot NO SCROLL CURSOR FOR "+query, args...); err != nil {
+		return err
+	}
+	var lines [][]byte
+	rawSize := 0
+	flush := func(complete bool) error {
+		if len(lines) == 0 && header.Kind == HoldCopyPartKindDeletion {
+			return nil
+		}
+		header.Complete = complete
+		err := writePlacementPart(ctx, tx, hold, number, header, lines, settings)
+		lines, rawSize = nil, 0
+		return err
+	}
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM hold_snapshot", settings.ReadBatchRowCount))
+		if err != nil {
 			return err
 		}
-		for {
-			rows, err := tx.Query(ctx, fmt.Sprintf("FETCH FORWARD %d FROM hold_contract_snapshot", settings.ReadBatchRowCount))
-			if err != nil {
+		var batch [][]byte
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				rows.Close()
 				return err
 			}
-			var batch [][]byte
-			for rows.Next() {
-				var line string
-				if err := rows.Scan(&line); err != nil {
-					rows.Close()
-					return err
-				}
-				batch = append(batch, []byte(line))
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			for _, line := range batch {
-				if len(lines) != 0 && rawSize+len(line)+1 > settings.PartRawMaxByteCount {
-					if err := flush(false); err != nil {
-						return err
-					}
-				}
-				lines = append(lines, line)
-				rawSize += len(line) + 1
-			}
-			if len(batch) < settings.ReadBatchRowCount {
-				if err := flush(true); err != nil {
-					return err
-				}
-				break
-			}
+			batch = append(batch, []byte(line))
 		}
-		if _, err := tx.Exec(ctx, "CLOSE hold_contract_snapshot"); err != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
 		}
+		for _, line := range batch {
+			if len(lines) != 0 && rawSize+len(line)+1 > settings.PartRawMaxByteCount {
+				if err := flush(false); err != nil {
+					return err
+				}
+			}
+			lines = append(lines, line)
+			rawSize += len(line) + 1
+		}
+		if len(batch) < settings.ReadBatchRowCount {
+			if err := flush(true); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if _, err := tx.Exec(ctx, "CLOSE hold_snapshot"); err != nil {
+		return err
 	}
 	return nil
 }

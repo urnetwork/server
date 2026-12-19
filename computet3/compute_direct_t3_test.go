@@ -8,7 +8,7 @@ package computet3
 // fake adapter's costlier receipt charged whole to the network past its agent's, device's and member's room, every
 // budget counting the overrun and refusing the calls after it, nothing absorbed, booked and shown; the open shortfalls,
 // the network's exposure, held within $5; CO-42's ordinary call on a small balance; a price read while a call is open
-// applying only to calls after it; a second mismatch refusing direct calls only; an alias no mismatch; a bound the
+// applying only to calls after it; mismatches kept for review; an alias no mismatch; a bound the
 // provider enforces absorbing nothing; and an unanswered hold released at no charge after a day.
 //
 // Beside the plan's tests, for the owner's answer (QD-1678): nothing absorbed on any path, the settlement, a repeat, a
@@ -18,8 +18,7 @@ package computet3
 //
 // The mismatch record, compute_direct_mismatch, is in the registered groups (QD-1476, bal-direct-mismatch-register), so
 // every test's database holds it: beside the plan's tests, the record in a database built from the groups, the
-// shortfall bound D-BAL-15's now that the record is kept, a lying device bounded as §9.7 says, a review of the network's
-// refusing at once, and the record's purge at 400 days and with its network.
+// shortfall bound D-BAL-15's now that the record is kept, a lying device bounded as §9.7 says, advisory reviews, and the record's purge at 400 days and with its network.
 
 import (
 	"sync"
@@ -138,7 +137,7 @@ func (self *computeT3Direct) exposure() *model.ComputeDirectExposure {
 
 func (self *computeT3Direct) allowed() bool {
 	self.t3.t.Helper()
-	allowed, err := controller.ComputeDirectAllowed(self.t3.env, self.t3.ctx, self.settings, self.networkId)
+	allowed, err := controller.ComputeDirectAllowed(self.t3.env, self.t3.ctx, self.settings, self.networkId, self.providerId)
 	if err != nil {
 		self.t3.t.Fatal(err)
 	}
@@ -455,12 +454,9 @@ func TestDirectPriceReadWhileOpenAppliesOnlyAfter(t *testing.T) {
 	})
 }
 
-// A second mismatch within 30 days refuses the network's direct calls, model_refused naming the mismatch, and nothing
-// else: its TEE calls are admitted as before, and an enclave interval's hold is taken, since only a direct hold asks
-// the record (the interval path's admission is BAL-M14-01's; its hold through the prelude is what it will take). A
-// first mismatch flags; two 31 days apart refuse nothing, a third 9 days after the second counting afresh; a review that
-// dismisses one of two admits the network again, and one that finds a single mismatch the network's refuses it.
-func TestDirectSecondMismatchRefusesDirectCallsOnly(t *testing.T) {
+// Section 44 narrows the prior network-wide mismatch refusal to unanswered overruns by one provider.
+// Reviews and mismatches still leave the same audit evidence.
+func TestDirectMismatchesRemainAdvisory(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		direct := newComputeT3Direct(t3)
@@ -484,21 +480,21 @@ func TestDirectSecondMismatchRefusesDirectCallsOnly(t *testing.T) {
 			t.Fatalf("a second, 31 days after the first: %+v", apart)
 		}
 		second := report(now)
-		if !second.Recorded || !second.Refused || direct.allowed() {
+		if !second.Recorded || second.Refused || !direct.allowed() {
 			t.Fatalf("a second within 30 days: %+v", second)
 		}
-		refused := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines))
-		if refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != controller.ComputeRefusalMismatch {
-			t.Fatalf("a direct call of a refused network: %+v", refused)
+		if hold := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines)); !hold.Admitted {
+			t.Fatalf("a mismatch alone stopped a direct call: %+v", hold.Refusal)
 		}
-		if reply := controller.ComputeRefusalAnswer(refused.Refusal); reply.Code != "model_refused" || reply.Reason != "mismatch" {
-			t.Errorf("the refusal replies %+v", reply)
-		}
-		if tee := direct.holdCall(direct.teeRequest(computeT3Usd(2.58))); !tee.Admitted {
-			t.Errorf("a TEE call of a refused network: %+v", tee.Refusal)
+		// Both calls use the same budget lines. The direct call still holds $3,
+		// so adding $2.58 would exceed a fresh request's default $5 daily cap.
+		teeRequest := direct.teeRequest(computeT3Usd(2.58))
+		teeRequest.Lines = lines
+		if tee := direct.holdCall(teeRequest); !tee.Admitted {
+			t.Errorf("a TEE call after a mismatch: %+v", tee.Refusal)
 		}
 		if outcome := direct.classHold(server.NewId(), computeT3Usd(1), "interval", nil); outcome != "taken" {
-			t.Errorf("an enclave interval of a refused network: %s", outcome)
+			t.Errorf("an enclave interval after a mismatch: %s", outcome)
 		}
 		// a review dismisses the one 9 days back: the two left are 40 days apart
 		mismatches, err := model.ComputeDirectMismatchesOf(t3.env, t3.ctx, direct.networkId)
@@ -515,9 +511,9 @@ func TestDirectSecondMismatchRefusesDirectCallsOnly(t *testing.T) {
 		if admitted := direct.hold(direct.request(computeT3Usd(0.05), computeT3Usd(3), lines)); !admitted.Admitted {
 			t.Errorf("a direct call after the dismissal: %+v", admitted.Refusal)
 		}
-		// a review that finds one the network's refuses on its own
+		// a review never overrides the network’s choice
 		refusedAgain, err := controller.ComputeDirectReview(t3.env, t3.ctx, direct.settings, mismatches[0].OpKey, model.ComputeDirectMismatchReviewNetwork, "case-2072")
-		if err != nil || !refusedAgain || direct.allowed() {
+		if err != nil || refusedAgain || !direct.allowed() {
 			t.Errorf("after the review that found it the network's: %v, %v", refusedAgain, err)
 		}
 		// a receipt delivered twice records once
@@ -742,7 +738,7 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 		if settled.ChargedNanoUsd != computeT3Usd(10) || !settled.MismatchRecorded || !settled.Refused {
 			t.Fatalf("the second lie's settlement %+v", settled)
 		}
-		if _, third := short(); third.Admitted || third.Refusal == nil || third.Refusal.Reason != controller.ComputeRefusalMismatch {
+		if _, third := short(); third.Admitted || third.Refusal == nil || third.Refusal.Reason != controller.ComputeRefusalProviderPaused {
 			t.Errorf("a third lie: %+v", third)
 		}
 		if tee := direct.holdCall(direct.teeRequest(computeT3Usd(2.58))); !tee.Admitted {
@@ -766,10 +762,8 @@ func TestDirectLyingDeviceBoundedAsSection97Says(t *testing.T) {
 	})
 }
 
-// A review that finds a mismatch the network's refuses its direct calls at once, the first mismatch alone, and a later
-// review dismissing it admits them again; a dismissed mismatch counts nowhere, so one within a day of it refuses
-// nothing, and a third within a day of that one does.
-func TestDirectReviewRefusesAtOnceAndDismissedCountsNowhere(t *testing.T) {
+// Operator reviews keep evidence but never restrict the network’s choice.
+func TestDirectReviewKeepsEvidenceWithoutRefusing(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		now := time.Now().UTC()
@@ -780,15 +774,15 @@ func TestDirectReviewRefusesAtOnceAndDismissedCountsNowhere(t *testing.T) {
 			t.Fatalf("a first mismatch: %+v", first)
 		}
 		opKey := reviewed.mismatches()[0].OpKey
-		if !reviewed.review(opKey, model.ComputeDirectMismatchReviewNetwork, "case-3101") || reviewed.allowed() {
-			t.Fatal("a review that found the first mismatch the network's did not refuse it")
+		if reviewed.review(opKey, model.ComputeDirectMismatchReviewNetwork, "case-3101") || !reviewed.allowed() {
+			t.Fatal("a review refused direct calls")
 		}
 		row := reviewed.mismatches()[0]
 		if row.Review == nil || *row.Review != model.ComputeDirectMismatchReviewNetwork || row.ReviewTime == nil || row.ReviewRef == nil || *row.ReviewRef != "case-3101" {
 			t.Errorf("the reviewed row %+v", row)
 		}
 		lines := reviewed.lines(computeT3Usd(500), computeT3Usd(500), computeT3Usd(500))
-		if refused := reviewed.hold(reviewed.request(computeT3Usd(0.05), computeT3Usd(3), lines)); refused.Admitted || refused.Refusal == nil || refused.Refusal.Reason != controller.ComputeRefusalMismatch {
+		if refused := reviewed.hold(reviewed.request(computeT3Usd(0.05), computeT3Usd(3), lines)); !refused.Admitted {
 			t.Errorf("a direct call after the review: %+v", refused)
 		}
 		if reviewed.review(opKey, model.ComputeDirectMismatchReviewDismissed, "case-3102") || !reviewed.allowed() {
@@ -804,15 +798,14 @@ func TestDirectReviewRefusesAtOnceAndDismissedCountsNowhere(t *testing.T) {
 		if second := dismissed.reportMismatch(now.Add(-time.Hour)); second.Refused || !dismissed.allowed() {
 			t.Errorf("a mismatch an hour after a dismissed one: %+v", second)
 		}
-		if third := dismissed.reportMismatch(now); !third.Refused || dismissed.allowed() {
+		if third := dismissed.reportMismatch(now); third.Refused || !dismissed.allowed() {
 			t.Errorf("a mismatch an hour after an undismissed one: %+v", third)
 		}
 	})
 }
 
 // The record is kept 400 days and deleted with its network (compute-1's ttl, QD-1476). A network's two mismatches two
-// days apart refuse it until compute_rollup_day deletes the one past 400 days, the other kept, and the network is
-// admitted again. A network's compute closure, its deletion's step, deletes its mismatches in its transaction, and the
+// days apart remain advisory until compute_rollup_day deletes the one past 400 days. A network's compute closure, its deletion's step, deletes its mismatches in its transaction, and the
 // rollup's pass deletes one a late settlement records after the closure, a closed account's.
 func TestDirectMismatchPurgedAtFourHundredDaysAndWithTheNetwork(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
@@ -823,7 +816,7 @@ func TestDirectMismatchPurgedAtFourHundredDaysAndWithTheNetwork(t *testing.T) {
 		kept := newComputeT3Direct(t3)
 		kept.fund(computeT3Usd(20))
 		kept.reportMismatch(now.Add(-retention - 24*time.Hour))
-		if second := kept.reportMismatch(now.Add(-retention + 24*time.Hour)); !second.Refused || kept.allowed() {
+		if second := kept.reportMismatch(now.Add(-retention + 24*time.Hour)); second.Refused || !kept.allowed() {
 			t.Fatalf("two mismatches two days apart: %+v", second)
 		}
 
@@ -968,7 +961,7 @@ func TestDirectAbsorbsNothingOnEveryPath(t *testing.T) {
 		// the second's outcome committed with no script after it: its hold stays in the projection until the booking
 		secondAgentId, _, second := direct.agentCall(computeT3Usd(0.05), computeT3Usd(8))
 		outcome := computeT3Outcome(whole)
-		if moved, err := model.ComputeOpSettle(t3.env, t3.ctx, direct.networkId, second.OpKey, true, outcome); err != nil || !moved.Moved {
+		if moved, err := model.ComputeOpSettle(t3.env, t3.ctx, direct.settings, direct.networkId, second.OpKey, true, outcome); err != nil || !moved.Moved {
 			t.Fatalf("the second's outcome: %+v, %v", moved, err)
 		}
 		if charged := direct.charged(secondAgentId, model.ComputeBudgetAgent); charged != 0 {
@@ -1002,7 +995,14 @@ func TestDirectAbsorbsNothingOnEveryPath(t *testing.T) {
 		if exposure := direct.exposure(); exposure.ExposureNanoUsd != 0 || exposure.ShortfallNanoUsd != 0 {
 			t.Errorf("the sums after the booking %+v", exposure)
 		}
-		// the first agent's day, spent past its cap, refuses its next call
+		// The unanswered second overrun paused this provider. Keeping it
+		// lifts only that pause. The first agent's spent day must still refuse.
+		if direct.allowed() {
+			t.Fatal("second unanswered overrun left provider enabled")
+		}
+		if err := controller.ComputeAnswerOverrun(t3.env, t3.ctx, &model.ComputeOverrunDecision{NetworkId: direct.networkId, Provider: direct.providerId, SidecarId: direct.sidecarId, Revision: 2, Answer: "keep"}); err != nil {
+			t.Fatal(err)
+		}
 		firstRequest.RequestId = server.NewId()
 		if next := direct.hold(firstRequest); next.Admitted || next.Refusal == nil || next.Refusal.Reason != controller.ComputeRefusalBudget {
 			t.Errorf("the first agent's next call: %+v", next)

@@ -46,27 +46,17 @@ func TestComputeOpStalePagesPastEitherLine(t *testing.T) {
 	}
 }
 
-// compute_rollup_day's alarm pages within the window; absorbed charges past $50 a day page, and $49 does not.
-func TestComputeLedgerAlarmsAndAbsorbedCharges(t *testing.T) {
+// compute_rollup_day's alarm pages within the window.
+func TestComputeLedgerAlarms(t *testing.T) {
 	settings := computeTestSettings("ledger")
 	findings := computeFamilyJudge(computeLedgerFamily(), settings, []*sidecarStorageSample{
 		computeTestLive(),
 		computeTestSample("compute-rollup-mismatch", "alarms", 1, nil),
-		computeTestSample("compute-direct-absorbed-high", "absorbed", 51*1000*1000*1000, nil),
 	})
 	if rollup := computeTestFindings(findings, "compute-rollup-mismatch")["compute"]; rollup.healthy {
 		t.Errorf("a rollup alarm: %+v", rollup)
 	}
-	if absorbed := computeTestFindings(findings, "compute-direct-absorbed-high")["compute"]; absorbed.healthy {
-		t.Errorf("$51 absorbed: %+v", absorbed)
-	}
-	findings = computeFamilyJudge(computeLedgerFamily(), settings, []*sidecarStorageSample{
-		computeTestLive(),
-		computeTestSample("compute-direct-absorbed-high", "absorbed", 49*1000*1000*1000, nil),
-	})
-	if absorbed := computeTestFindings(findings, "compute-direct-absorbed-high")["compute"]; !absorbed.healthy {
-		t.Errorf("$49 absorbed: %+v", absorbed)
-	}
+
 }
 
 // Each model is its own target. Nothing identifies a device or network.

@@ -72,6 +72,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "sidecar_identity", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_identity_binding", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "network_sidecar_limit", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	// A support pause cascades with its network, after a live hold has copied it.
+	{table: "feedback_pause", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_head", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_config_handback", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
@@ -100,6 +102,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_terms", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_overrun_question", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 
 	// 400 days (api-8)
@@ -167,6 +170,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
 	// (tier-storage-retention-reserve, tier-month-reserve-shapes)
 	{table: "compute_reserve", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
+	// FB section 10.4's retention (support-1): bodies and files 180 days after the item is final, bundles and
+	// client_refs 7 days, each by the feedback service's own sweep; the item's id and status stay
+	{table: "feedback_entry", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarRetained},
 
 	// 13 months, and 7 years (api-13, compute-2)
 	{table: "stripe_meter_report", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarFinancial},
@@ -237,6 +243,12 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 				"dmarc_pass", "dkim_pass", "spf_pass", "override_reason", "message_count",
 			},
 			linked: server.SidecarMailDnsLinked,
+		},
+		{
+			table:     "feedback_pause",
+			keyColumn: "network_id",
+			columns:   []string{"network_id", "agent", "author", "create_time"},
+			linked:    server.SidecarFeedbackTriageLinked,
 		},
 		{
 			table:     "network_dns_custom_host",

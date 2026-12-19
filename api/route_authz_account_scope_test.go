@@ -20,6 +20,7 @@ import (
 // network's sign-in can.
 var accountScopeRoutes = []string{
 	"POST /auth/network-delete",
+	"POST /network/team-delete",
 	"POST /auth/remove-auth",
 	"POST /auth/add-auth",
 	"POST /auth/code-create",

@@ -1276,7 +1276,11 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the step's position among the pending groups.
 		competitionSidecarSourceMigrationContracts(),
 		computePaygoMigrationContracts(),
+		computeOverrunMigrationContracts(),
+		computePaymentMigrationContracts(),
 		mailDnsMigrationContracts(),
+		feedbackMigrationContracts(),
+		feedbackTriageMigrationContracts(),
 	))
 })
 

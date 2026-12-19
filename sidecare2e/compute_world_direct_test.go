@@ -237,7 +237,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		},
 	}
 	if err := computeservice.SetComputeEngineTestDeps(deps, &computeservice.ComputeEngineTestDeps{
-		AdmissionChecks: []computeservice.ComputeAdmissionCheck{self.ledger.checkMismatch},
+		// The production broker asks the real ledger about the request's provider.
 	}); err != nil {
 		return err
 	}
@@ -327,7 +327,20 @@ func (self *directComputeWorld) addCallers(ctx context.Context, name string, cou
 // Lets a case begin with an empty ledger and fund the enrolled network later.
 func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name string, count int, initialNanoUsd int64) []*directComputeCaller {
 	self.t.Helper()
-	network := self.addNetwork(ctx, name, count, self.configureDirectDevice)
+	// The fixture hosts the config log and member vault. Establish that
+	// storage entitlement before enrollment, independently of compute funding.
+	account, err := self.T3().AddNetwork(ctx, name)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if err := self.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
+		self.t.Fatal(err)
+	}
+	network, err := self.addNetworkDevices(ctx, account, count, self.configureDirectDevice)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.awaitApiProjection(ctx, network.Clients[len(network.Clients)-1])
 	for _, device := range network.Clients {
 		if _, err := device.EvsClient(); err != nil {
 			self.t.Fatal(err)

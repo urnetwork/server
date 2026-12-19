@@ -347,12 +347,6 @@ var pageClasses = []pageClass{
 		firstMilestone: "M13",
 		action:         "the signer stops at max_unsettled on its own; read Base's finalized head and the facilitator's backlog",
 	},
-	{
-		class:          "compute-direct-absorbed-high",
-		row:            "absorbed direct-call charges above $50 in a day across networks",
-		firstMilestone: "M12",
-		action:         "compute_direct_settle: a provider whose lookups fail keeps its holds pending; raise its usage lookup with it",
-	},
 }
 
 // The class's row; false for a class that does not page the rota.

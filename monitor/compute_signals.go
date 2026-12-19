@@ -102,9 +102,6 @@ type ComputeMonitorSettings struct {
 	SearchScreenStaleMax time.Duration
 	// The signer's value not yet final past 80% of max_unsettled (§21.5).
 	SignerUnsettledShare float64
-	// Absorbed direct-call charges above $50 in a day across networks (§9.7), in nano-USD.
-	DirectAbsorbedMaxNanoUsd float64
-	DirectAbsorbedWindow     time.Duration
 }
 
 // §14.7's lines.
@@ -140,8 +137,6 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		SearchUnattributedShare:      0.01,
 		SearchScreenStaleMax:         24 * time.Hour,
 		SignerUnsettledShare:         0.8,
-		DirectAbsorbedMaxNanoUsd:     50 * 1000 * 1000 * 1000,
-		DirectAbsorbedWindow:         24 * time.Hour,
 	}
 }
 
@@ -517,8 +512,6 @@ const (
 	// projection rebuilds by cause, and their length
 	computeMetricProjectionRebuilds       = "urnetwork_compute_projection_rebuilds_total"
 	computeMetricProjectionRebuildSeconds = "urnetwork_compute_projection_rebuild_seconds"
-	// direct-call charges URnetwork absorbed, by provider, in nano-USD
-	computeMetricDirectAbsorbed = "urnetwork_compute_direct_absorbed_nano_usd_total"
 	// today's unattributed and settled search value, in nano-USD, and whether the day before does not balance (1)
 	computeMetricSearchUnattributed  = "urnetwork_compute_search_unattributed_nano_usd"
 	computeMetricSearchSettled       = "urnetwork_compute_search_settled_nano_usd"
@@ -548,7 +541,7 @@ var computeMetricNames = []string{
 	computeMetricGammaOps,
 	computeMetricEnclaves, computeMetricDisputes, computeMetricDisputeNetworks, computeMetricSearchAuthorizations,
 	computeMetricSearchOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
-	computeMetricProjectionRebuildSeconds, computeMetricDirectAbsorbed, computeMetricSearchUnattributed,
+	computeMetricProjectionRebuildSeconds, computeMetricSearchUnattributed,
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
 	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchScreenAge,
 	computeMetricPolicyExpiry, computeMetricTicketHorizon, computeMetricReconcileGap, computeMetricCanaryGap,

@@ -36,6 +36,7 @@ func TestReconcileSumsChargesNotRollups(t *testing.T) {
 		addCharge(day.Add(time.Hour), 80, 40)
 		addCharge(day.Add(2*time.Hour), -10, -5)
 		addCharge(end, 200, 200)
+		t3.mustExec(`UPDATE compute_charge SET overrun_nano_usd=7 WHERE network_id=$1 AND amount_nano_usd>0`, networkId)
 		t3.mustExec(`INSERT INTO compute_charge_day (network_id, day, kind, sidecar_id, provider, input_tokens, output_tokens,
 			cached_tokens, seconds, egress_bytes, searches, amount_nano_usd, refunded_nano_usd, count)
 			VALUES ($1, $2::date, $3, $4, $5, 0, 0, 0, 0, 0, 0, 200, 10, 3)`,
@@ -70,7 +71,7 @@ func TestReconcileSumsChargesNotRollups(t *testing.T) {
 		before := read()
 		t3.mustExec(`UPDATE compute_charge_day SET amount_nano_usd = amount_nano_usd + $2 WHERE network_id = $1`, networkId, int64(1_000_000))
 		after := read()
-		if before.CostNanoUsd != 100 || before.PaidNanoUsd != 96 || before != after {
+		if before.CostNanoUsd != 100 || before.PaidNanoUsd != 96 || before.OverrunCount != 2 || before.OverrunNanoUsd != 14 || before != after {
 			t.Fatalf("before rollup edit %+v, after %+v", before, after)
 		}
 	})

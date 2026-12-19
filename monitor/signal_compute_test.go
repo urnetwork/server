@@ -201,8 +201,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 27 {
-		t.Errorf("the families report %d page classes, §14.7 and §50.5 twenty-seven", len(ruleClasses))
+	if len(ruleClasses) != 26 {
+		t.Errorf("the families report %d page classes, want 26 including the cache alarm after §44.11 replaced the daily absorbed-charge rule", len(ruleClasses))
 	}
 	for _, row := range pageClasses {
 		if strings.HasPrefix(row.class, "compute-") && !ruleClasses[row.class] {

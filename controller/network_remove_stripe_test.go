@@ -238,6 +238,9 @@ func TestNetworkRemoveStripeCancellationIsFailClosedAndRetryable(t *testing.T) {
 		if first == nil || first.Error == nil {
 			t.Fatal("first remove succeeded despite a provider cancellation failure")
 		}
+		if first.DeletedNetworkId != nil {
+			t.Fatal("a failed store cancellation identified a key to remove")
+		}
 		if model.GetNetwork(userSession) == nil {
 			t.Fatal("provider failure deleted the network")
 		}
@@ -251,6 +254,9 @@ func TestNetworkRemoveStripeCancellationIsFailClosedAndRetryable(t *testing.T) {
 		second, err := NetworkRemove(userSession)
 		if err != nil || second == nil || second.Error != nil {
 			t.Fatalf("retry remove = %#v, %v", second, err)
+		}
+		if second.DeletedNetworkId == nil || *second.DeletedNetworkId != networkId {
+			t.Fatal("the successful retry did not identify the personal network")
 		}
 		if model.GetNetwork(userSession) != nil {
 			t.Fatal("retry did not delete the network after all cancellations succeeded")

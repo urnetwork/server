@@ -263,6 +263,8 @@ var sidecarAllowlist = []string{
 	"POST /compute/credits/x402",
 	"GET /compute/paygo",
 	"GET /compute/charges",
+	"GET /compute/overruns",
+	"POST /compute/overruns",
 	"GET /compute/statement",
 	"GET /compute/spend",
 	"POST /compute/refund",

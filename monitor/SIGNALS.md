@@ -20290,12 +20290,16 @@ initialized cells are:
   result that has neither contract nor error, which asks again with the same
   id, and created nothing. A claim that failed during the wait may still have
   landed, so it is given back first.
-- `conflict`: the id named other request content and was refused `Invalid`.
-- `unrecorded`: the record was off, unreadable or unavailable at the claim,
-  so the request created without holding the id, as before the id. A claim
-  that failed may still have landed: the request's contract is then recorded
-  under it, or where nothing holds the id (`recorded`, `record_failed`), and a
-  request that created nothing gives it back (`released`, `release_failed`).
+- `conflict` counts a retry refused as `Invalid` because the id named
+  different request content or its record was unreadable. An unknown
+  version or a truncated record still holds the id. The signer refuses
+  the retry to preserve the original contract and its seals (QD-1965).
+- `unrecorded` counts requests created without holding the id because
+  recording was off or Redis was unavailable at the claim. A failed
+  claim may still have landed. The request then records the contract
+  under its claim or where nothing holds the id (`recorded`,
+  `record_failed`). A request that created nothing gives the claim
+  back (`released`, `release_failed`).
 - `malformed`: an id that is not 16 bytes; created without a record.
 - `recorded` and `record_failed`: the write of a created contract's record.
 - `released` and `release_failed`: a claim given back without a contract.
@@ -24692,6 +24696,34 @@ re-creates them from the same day's contracts. To lift a wrong burst sooner,
 stop the judge first (roll the Taskworker back to a build without it), then
 delete the rows; ask the owner before either. Verify with fewer than 100
 verdicts made in the trailing hour on two cadences.
+
+### 2.33 Direct-call inference overruns
+Probe: `inference-overruns`
+
+Every five minutes `pg/inference-overruns` reads settled direct charges
+from the trailing hour on the read-only PostgreSQL connection. Before
+MG-C1 the probe is off. After migration a missing overrun column, failed
+query or malformed aggregate reports a visibility failure. One grouped
+read of `compute_charge` counts positive overruns and their nano-USD sums
+for each provider and each served model. PostgreSQL counts distinct
+networks for the provider across all its models. No network names leave it.
+The monitor maps provider codes to slugs and groups models outside the
+checked published catalog under `other`.
+
+- `inference-overrun` **WARN** on the first direct call charged beyond its
+  budget reservation. Compare the model served with the declared model
+  under DESIGN-COMPUTE §6.6. If the provider substituted a model, open a
+  §4.7 review and remove that model or provider from the catalog. One
+  affected network may have a modified client. Its admins were asked.
+- `inference-overrun-surge` **PAGE** when the same provider overruns in at
+  least three networks or exceeds $50 in the hour. Check for substitution
+  immediately and compare provider pricing with the broker's view (§9.7).
+
+Both incidents raise on the first observation. Each target
+`inference/<provider>` clears after a full hour without an overrun from
+that provider. The monitor posts through its Slack notifier. The internal
+inference dashboard draws the one-call and $50 lines. Its counters carry
+no network labels, so only the monitor can assess the spread.
 
 ---
 
@@ -52603,7 +52635,12 @@ The metrics:
   (open, settled, applied).
 - `urnetwork_compute_projection_rebuilds_total{cause}` and
   `urnetwork_compute_projection_rebuild_seconds{cause}`.
-- `urnetwork_compute_direct_absorbed_nano_usd_total{provider}`.
+- The internal inference dashboard reads
+  `urnetwork_compute_direct_settled_total`, `urnetwork_compute_direct_mismatches_total`,
+  `urnetwork_compute_direct_overruns_total` and `urnetwork_compute_direct_overrun_nano_usd_total`
+  by provider and served catalog model, with unknown models under `other`.
+  `urnetwork_compute_direct_overrun_answers_total` counts keep, stop, resume
+  and pause by provider. §2.33 alerts from booked charges.
 - `urnetwork_compute_search_unattributed_nano_usd`,
   `urnetwork_compute_search_settled_nano_usd` and
   `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
@@ -52643,8 +52680,6 @@ Classes:
 - `compute-cache-day` **PAGE** per model when the daily share of input served from cache falls below 80% or drops at least ten percentage points below its prior seven-day median. The rollup reads fleet sums only. Check the model's latest bench report and template probe, then provider routing and cache lifetime.
 - `compute-rollup-mismatch` **PAGE**: `compute_rollup_day`'s alarm
   (`rollup_day`, `rollup_total`) within the alarm window.
-- `compute-direct-absorbed-high` **PAGE**: absorbed direct-call charges above
-  $50 in a day across networks.
 - `compute-ledger-unobservable` (visibility).
 
 ### 33.2 Compute providers

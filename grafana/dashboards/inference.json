@@ -1,0 +1,425 @@
+{
+  "uid": "urnetwork-inference",
+  "title": "urnetwork / inference",
+  "description": "Direct inference calls, overruns and decisions over the last hour.",
+  "tags": [
+    "urnetwork",
+    "compute",
+    "inference"
+  ],
+  "schemaVersion": 39,
+  "refresh": "1m",
+  "timezone": "utc",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "env",
+        "type": "query",
+        "label": "Environment",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "warp-mimir"
+        },
+        "query": "label_values(urnetwork_compute_direct_settled_total, env)",
+        "refresh": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Overruns",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "Overruns, last hour",
+      "description": "Direct calls charged past their budget reservations.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Past the budgets, last hour",
+      "description": "Total amount charged past the reservations, converted from nano-USD into dollars.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 1,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Share of direct calls that overran, last hour",
+      "description": "Direct calls charged past their reservations as a share of all direct calls settled with a charge.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 1,
+        "w": 8,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / sum((increase(urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_settled_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": true,
+          "range": false,
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "row",
+      "title": "By provider",
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 4,
+      "title": "Overruns per hour, by provider",
+      "description": "Direct calls charged past their budget reservations. The orange line at 1 marks WARN. SIGNALS.md §2.33 also pages for 3 or more networks in an hour. Only the monitor can count them because the metrics omit network labels.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Past the budgets per hour, by provider",
+      "description": "Amount charged past reservations, in dollars. The red line marks $50. Above $50 the signal raises PAGE. SIGNALS.md §2.33 also pages for 3 or more networks in an hour. Only the monitor can count them because the metrics omit network labels.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 6,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 50
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}}"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "By model",
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 6,
+      "title": "Overruns per hour, by provider and model",
+      "description": "Direct calls charged past their reservations, grouped by the model served. Models outside the catalog appear as other.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overruns_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}} {{model}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Past the budgets per hour, by provider and model",
+      "description": "Amount charged past reservations, in dollars, grouped by the model served. Models outside the catalog appear as other.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, model) ((increase(urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_nano_usd_total{env=\"$env\",service=\"compute\",instance!=\"\"}) / 1e9",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}} {{model}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "Mismatches and answers",
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 24,
+        "h": 1
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 8,
+      "title": "Mismatches per hour, by provider",
+      "description": "Direct calls settled with a charge whose receipt named a different model than declared. Aliases count as matches.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider) ((increase(urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_mismatches_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}}"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Answers and pauses per hour, by provider",
+      "description": "Answers to overrun questions grouped by keep, stop or resume, and pauses set by the broker.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (provider, answer) ((increase(urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"}[1h]) and urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"} offset 1h) or urnetwork_compute_direct_overrun_answers_total{env=\"$env\",service=\"compute\",instance!=\"\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{provider}} {{answer}}"
+        }
+      ]
+    }
+  ]
+}

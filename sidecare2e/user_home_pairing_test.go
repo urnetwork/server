@@ -382,7 +382,8 @@ func home2PairReadIdentity(ctx context.Context, t testing.TB, world *World, netw
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatalf("follow the Owner's signed admissions: %v", err)
 	}
-	admission := config.State().SidecarRow(sidecarId)
+	state := config.State()
+	admission := state.SidecarRow(sidecarId)
 	if admission == nil || len(admission.GetAdmissionSha256()) != sha256.Size ||
 		admission.GetRevokedAt() != 0 || admission.GetParkedAt() != 0 ||
 		!bytes.Equal(admission.GetMemberId(), network.MemberId().Bytes()) ||
@@ -397,9 +398,11 @@ func home2PairReadIdentity(ctx context.Context, t testing.TB, world *World, netw
 	if err := json.Unmarshal(body, &identity); err != nil {
 		t.Fatalf("decode the daemon's binding history: %v", err)
 	}
+	// The admission stores only a digest. Resolve the full key from that same verified state.
+	admittedKey := state.IdentityKey(sidecarId)
 	if identity.SidecarId != server.Id(sidecarId) || identity.Status != model.SidecarIdentityStatusActive ||
 		identity.IdentityAlg != model.SidecarIdentityAlgDouble ||
-		!bytes.Equal(identity.IdentityPublicKey, admission.GetIdentityPublicKey()) ||
+		!worldAdmissionKeyEqual(admittedKey, identity.IdentityPublicKey) ||
 		len(identity.Bindings) == 0 || len(identity.Bindings) != len(clientIds) || !bytes.Equal(identity.Binding, identity.Bindings[0]) {
 		t.Fatal("the stored active identity or its current binding disagrees with the signed admission")
 	}
@@ -412,7 +415,7 @@ func home2PairReadIdentity(ctx context.Context, t testing.TB, world *World, netw
 		binding, err := sidecar.VerifySidecarIdentityBinding(signed)
 		if err != nil || binding == nil || binding.Generation != generation || binding.SidecarId != sidecarId ||
 			binding.ClientId != clientIds[index] || binding.NetworkId != sidecar.Id(network.NetworkId) ||
-			!bytes.Equal(binding.IdentityPublicKey, admission.GetIdentityPublicKey()) {
+			!worldAdmissionKeyEqual(admittedKey, binding.IdentityPublicKey) {
 			t.Fatalf("the stored signed binding for generation %d disagrees with the admitted identity or client: %v", generation, err)
 		}
 		evidence.bindings = append(evidence.bindings, binding)

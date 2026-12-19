@@ -158,7 +158,7 @@ func TestE2eUserSafe1FetchWithRecordedVerdict(t *testing.T) {
 			t.Fatal(err)
 		}
 		sources := component.AutoSources()
-		sources.Mode = safetyReviewMode{ctx: ctx, check: notice, memberId: laptop.MemberId}
+		sources.Mode = safetyReviewMode{check: notice, memberId: laptop.MemberId}
 		verdict := sidecar.SafetyAutoOk(ctx, &sidecar.SafetyAutoArgs{
 			Kind: kind, Action: request.Action.Action, Tainted: request.Request.GetTainted(),
 			RunId: runId, MemberId: laptop.MemberId, Payload: url, Destination: destination,
@@ -286,17 +286,18 @@ func TestE2eUserSafe1FetchWithRecordedVerdict(t *testing.T) {
 	})
 }
 
+// Only the enrolled member's unlisted fetch can request the automatic mode in this fixture.
 type safetyReviewMode struct {
-	ctx      context.Context
 	check    *sidecar.ComputeDisclosureCheck
 	memberId sidecar.Id
 }
 
-func (f safetyReviewMode) Mode(memberId sidecar.Id, kind sidecar.SidecarActionKind) (bool, bool, error) {
-	if memberId != f.memberId || kind != sidecar.SidecarActionFetchUnlistedUrl {
+// Read the disclosure under the classifier's current cancellation and deadline.
+func (self safetyReviewMode) Mode(ctx context.Context, memberId sidecar.Id, kind sidecar.SidecarActionKind) (bool, bool, error) {
+	if memberId != self.memberId || kind != sidecar.SidecarActionFetchUnlistedUrl {
 		return false, false, nil
 	}
-	notice, err := f.check.Check(f.ctx, "approvals:auto")
+	notice, err := self.check.Check(ctx, "approvals:auto")
 	if err != nil {
 		return false, false, err
 	}
