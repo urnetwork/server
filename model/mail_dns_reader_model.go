@@ -57,12 +57,44 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 			reader.authorities = append(reader.authorities, net.JoinHostPort(ip, "53"))
 		}
 	}
-	reader.exchange = func(ctx context.Context, message *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
-		client := &dns.Client{Net: transport, Timeout: reader.limits.ResolverTimeout}
-		answer, _, err := client.ExchangeContext(ctx, message, endpoint)
-		return answer, err
-	}
 	return reader
+}
+
+// Use one job's limits without changing the reader shared by another job.
+func (self *MailDnsJob) readerForCheck() MailDnsReader {
+	reader, ok := self.Reader.(*mailDnsReader)
+	if !ok {
+		return self.Reader
+	}
+	if reader == nil {
+		return nil
+	}
+	local := *reader
+	local.limits = self.Settings
+	return &local
+}
+
+// Apply the same resolver budget to both transports.
+func (self *mailDnsReader) client(transport string) *dns.Client {
+	return &dns.Client{Net: transport, Timeout: self.limits.effective().ResolverTimeout}
+}
+
+// Keep the synthetic exchange local to a reader. Only the production reader opens a connection.
+func (self *mailDnsReader) query(ctx context.Context, message *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
+	if self.exchange != nil {
+		return self.exchange(ctx, message, endpoint, transport)
+	}
+	answer, _, err := self.client(transport).ExchangeContext(ctx, message, endpoint)
+	return answer, err
+}
+
+// The policy published for a custom domain has a separate maximum age.
+func (self *mailDnsReader) policyAge(kind string) time.Duration {
+	limits := self.limits.effective()
+	if kind == "custom" {
+		return limits.CustomPolicyAge
+	}
+	return limits.RootPolicyAge
 }
 
 // Query one server, retrying over TCP when a UDP response is too large or truncated.
@@ -73,9 +105,9 @@ func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, 
 	if recursive {
 		request.SetEdns0(self.limits.effective().DnsEdnsMaxBytes, true)
 	}
-	answer, err := self.exchange(ctx, request, address, "udp")
+	answer, err := self.query(ctx, request, address, "udp")
 	if err == nil && answer != nil && (answer.Truncated || answer.Len() > self.limits.effective().DnsUdpMaxBytes) {
-		return self.exchange(ctx, request, address, "tcp")
+		return self.query(ctx, request, address, "tcp")
 	}
 	return answer, err
 }
@@ -293,11 +325,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 		case q.Type == "TLSA" && q.Want != "" && strings.HasPrefix(q.Owner, "_25._tcp."):
 			reason = self.sender().startTls(ctx, strings.TrimPrefix(q.Owner, "_25._tcp."), q.Want)
 		case strings.HasPrefix(q.Owner, "_mta-sts.") && len(q.MxHosts) > 0:
-			age := self.limits.effective().RootPolicyAge
-			if q.Kind == "custom" {
-				age = self.limits.effective().CustomPolicyAge
-			}
-			reason = self.sender().policy(ctx, q.Domain, q.MxHosts, age)
+			reason = self.sender().policy(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
 		}
 		if reason != "" {
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason

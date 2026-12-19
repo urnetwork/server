@@ -407,7 +407,7 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 // A managed CNAME is authoritative only at its own DNS host. A different
 // CNAME or an independent TXT starts a one-day cache drain. An empty owner
 // keeps the last policy available for a 90-day recovery.
-func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed *mailDnsCheck, now time.Time) error {
+func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed *mailDnsCheck, now time.Time, observation time.Duration) error {
 	if self.management == "off" {
 		if observed.Type == "TXT" && observed.Have != "" {
 			current, err := parseMailDmarcPolicy(observed.Have)
@@ -431,7 +431,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 			}
 			return nil
 		}
-		if now.Before(self.since.Add(DefaultMailDnsSettings().PolicyObservation)) {
+		if now.Before(self.since.Add(observation)) {
 			return nil
 		}
 		return self.endManagement(ctx, tx)
@@ -521,14 +521,14 @@ func (self *mailDnsCustom) endManagement(ctx context.Context, tx server.PgTx) er
 }
 
 // Recheck the domain under the zone lock before applying an observation to its management state.
-func settleMailDmarc(ctx context.Context, networkId server.Id, root string, row *mailDnsCheck, now time.Time) error {
+func (self *MailDnsJob) settleMailDmarc(ctx context.Context, networkId server.Id, root string, row *mailDnsCheck, now time.Time) error {
 	return dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			custom := mailDnsCustomInTx(ctx, tx, networkId, root, row.domain)
 			if custom == nil {
 				return
 			}
-			if err := custom.settle(ctx, tx, row, now); err != nil {
+			if err := custom.settle(ctx, tx, row, now, self.Settings.PolicyObservation); err != nil {
 				panic(dnsWriteRefusal{err: err})
 			}
 		}, server.TxReadCommitted)
