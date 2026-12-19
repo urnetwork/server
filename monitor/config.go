@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/dnshost"
 	"github.com/urnetwork/server/model"
 	"gopkg.in/yaml.v3"
 )
@@ -1667,6 +1668,7 @@ func yamlString(v any) string {
 // its bearer are. dns.yml gives the roots, the NS glue, the anchors and which roots' DS is published
 // (ds_published, DNS-M7-04), so both copies read the one file the anchors the DS names are in.
 type dnsCanaryYaml struct {
+	MailAuth *MailAuthSettings `yaml:"mail_auth"`
 	// site or outside
 	Source string `yaml:"source"`
 	ApiUrl string `yaml:"api_url"`
@@ -1700,17 +1702,13 @@ func loadDnsCanarySettings(block *dnsCanaryYaml) *DnsCanarySettings {
 		}
 		settings.PublicResolvers = append(settings.PublicResolvers, address)
 	}
-	dnsResource, err := server.Config.SimpleResource("dns.yml")
+	// Use the authorities' complete inventory, including smtpedge.yml for SPF and the daily test.
+	dnsSettings, err := dnshost.LoadHostDnsSettings()
 	if err != nil {
-		return refuse("config has no dns.yml")
+		return refuse("host DNS settings do not read")
 	}
-	dnsData, err := dnsResource.BytesE()
-	if err != nil {
-		return refuse("dns.yml does not read")
-	}
-	if settings.Dns, err = dnsservice.LoadDnsSettings(dnsData); err != nil {
-		return refuse(err.Error())
-	}
+	settings.Dns = dnsSettings
+	settings.MailAuth = block.MailAuth
 	settings.NsAddresses = dnsCanaryNsAddresses(settings.Dns)
 	bearerResource, err := server.Vault.SimpleResource(strings.TrimSpace(block.BearerFile))
 	if err != nil {

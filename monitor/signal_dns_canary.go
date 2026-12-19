@@ -65,7 +65,7 @@ import (
 func NewDnsCanarySignal() Signal {
 	return &signalAdapter{
 		number: "34.1", key: "dns-canary", name: "DNS canary, nameservers and DNSKEY window",
-		probe: dnsCanaryProbe{mail: &mailDnsMonitor{}, clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
+		probe: dnsCanaryProbe{auth: &mailAuthMonitor{}, mail: &mailDnsMonitor{}, clean: newDnsCanaryCleanCounter(), gauges: defaultDnsCanaryGauges, edgeSerials: newDnsEdgeSerialHistory()},
 	}
 }
 
@@ -86,6 +86,12 @@ const (
 
 // The canary's settings: monitor.yml's dns_canary block beside dns.yml (config.go).
 type DnsCanarySettings struct {
+	// Optional site-only test mailboxes. Nil leaves the live canary dark.
+	MailAuth *MailAuthSettings
+	// Daily delivery budget from UTC midnight. Non-positive refuses the canary.
+	MailAuthWait time.Duration
+	// Bound the complete daily reply in bytes. Non-positive refuses the canary.
+	MailAuthMaxBytes int64
 	// dnsservice.DnsCanarySourceSite, which writes and reports, or DnsCanarySourceOutside, which reads
 	// and reports.
 	Source string
@@ -146,6 +152,8 @@ type DnsCanarySettings struct {
 func DefaultDnsCanarySettings() *DnsCanarySettings {
 	return &DnsCanarySettings{
 		Source:                dnsservice.DnsCanarySourceSite,
+		MailAuthWait:          time.Hour,
+		MailAuthMaxBytes:      1024 * 1024,
 		Timeout:               10 * time.Second,
 		RolloutStatusMaxBytes: 8 * 1024,
 		PropagationTarget:     60 * time.Second,
@@ -171,6 +179,10 @@ func cloneDnsCanarySettings(settings *DnsCanarySettings) *DnsCanarySettings {
 		return nil
 	}
 	clone := *settings
+	if settings.MailAuth != nil {
+		auth := *settings.MailAuth
+		clone.MailAuth = &auth
+	}
 	clone.PublicResolvers = slices.Clone(settings.PublicResolvers)
 	clone.NsAddresses = map[string][]netip.AddrPort{}
 	for ns, addresses := range settings.NsAddresses {
@@ -238,6 +250,7 @@ type dnsCanaryGauges interface {
 // serial at each minute's read, which the blocks' lag is judged against. A probe with no serials reads no
 // listing.
 type dnsCanaryProbe struct {
+	auth        *mailAuthMonitor
 	mail        *mailDnsMonitor
 	clean       *dnsCanaryCleanCounter
 	gauges      func() dnsCanaryGauges
@@ -313,6 +326,7 @@ func (self dnsCanaryProbe) check(ctx context.Context, env *probeEnv) ([]finding,
 	if self.mail != nil {
 		findings = append(findings, self.mail.check(ctx, settings.Dns, env.now())...)
 	}
+	findings = append(findings, self.checkMailAuth(ctx, settings, env.now())...)
 	observations.Wait()
 	return findings, nil
 }
