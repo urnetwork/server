@@ -1301,8 +1301,8 @@ func (self *Exchange) NominateLocalResidentWithContext(
 
 // What a nomination carries beyond the resident to replace.
 type residentNominationArgs struct {
-	// the transport declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the transport declared provide intent: the client limit never refuses it
+	// (model.CanConnectNetworkPeer)
 	provideIntent bool
 	// the move whose intent this nomination takes over by (MOVE.md §5.3);
 	// zero for an ordinary nomination
@@ -1388,11 +1388,10 @@ func (self *Exchange) nominateLocalResident(
 	}
 
 	// Refuse to nominate a resident for a client that would push the network past
-	// its limit, which keeps the client from becoming active. An intent provider
-	// is judged by its provider intent check and a re-nomination of an
-	// already-connected client is not a new connection (see
-	// model.CanConnectNetworkPeer). This is a no-op while
-	// enforce_concurrent_clients is false in pro.yml.
+	// its limit, which keeps the client from becoming active. A declared
+	// provider is never refused, and a re-nomination of an already-connected
+	// client is not a new connection (see model.CanConnectNetworkPeer). This is
+	// a no-op while enforce_concurrent_clients is false in pro.yml.
 	if !model.CanConnectNetworkPeer(admissionCtx, clientId, args.provideIntent) {
 		nominationRefusedCounter.WithLabelValues("concurrent_client_limit").Inc()
 		if glog.V(1) {
@@ -3861,8 +3860,8 @@ type ResidentTransport struct {
 // How the connection behind a resident transport is admitted against the
 // network's concurrent client limit.
 type ResidentTransportAdmission struct {
-	// the connection declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the connection declared provide intent: the client limit never refuses
+	// it (model.CanConnectNetworkPeer)
 	ProvideIntent bool
 	// called when a nomination is refused for the concurrent client limit, so
 	// the connection closes with the client limit exceeded signal. It must not

@@ -1,10 +1,11 @@
 // Provider intent on a network whose peers are off (model.NetworkPeersEnabled:
 // more recently signed-in top-level clients than the peer limit). Such a
-// network registers none of its ordinary connections as peers, so before its
-// providers were counted every normal slot decision found room under its client
-// limit. Its intent connections and provider installs are counted now, while
-// qualified and not yet judged providers stay exempt and ordinary connections
-// stay uncounted and unchecked.
+// network registers none of its ordinary connections as peers. Its intent
+// connections are recorded in its provider registry and counted apart from its
+// normal clients, exempt from its client limit whatever their qualification
+// (owner decision 2026-12-19); its provider installs without intent and its
+// hosted proxies count as normal clients, and its ordinary connections stay
+// uncounted and unchecked.
 package connect
 
 import (
@@ -33,8 +34,7 @@ func testingTurnNetworkPeersOff(t testing.TB, ctx context.Context, networkId ser
 	}
 }
 
-// Creates a client whose qualification failed: its connections take a normal
-// slot when one is free.
+// Creates a client whose qualification failed.
 func (self *providerIntentTestServer) createFailedProvider() (clientId server.Id, byJwt string) {
 	clientId, byJwt = self.createClient()
 	now := server.NowUtc()
@@ -47,7 +47,7 @@ func (self *providerIntentTestServer) createFailedProvider() (clientId server.Id
 }
 
 // Dials H1 with intent and requires the connection to be served. The writer
-// starts only after the provider intent check decided and counted the
+// starts only after the provider intent check started and recorded the
 // connection, so its first message orders the caller after both: a heartbeat
 // or a test, never the close.
 func (self *providerIntentTestServer) requireServedProviderH1(t testing.TB, byJwt string) *websocket.Conn {
@@ -66,11 +66,14 @@ func (self *providerIntentTestServer) requireServedProviderH1(t testing.TB, byJw
 	return ws
 }
 
-// A network with peers off and a limit of 2, with two intent clients that
-// failed qualification connected in its two normal slots.
+// A network with peers off and a limit of 2, both normal slots held by hosted
+// proxy clients, with two intent clients that failed qualification connected.
 func newProviderIntentPeersOffTestServer(t testing.TB, ctx context.Context) *providerIntentTestServer {
 	testServer := newProviderIntentTestServer(t, ctx)
 	testingTurnNetworkPeersOff(t, ctx, testServer.networkId)
+	for range 2 {
+		model.AddNetworkProxyPeer(ctx, testServer.networkId, server.NewId(), time.Hour)
+	}
 	for range 2 {
 		_, byJwt := testServer.createFailedProvider()
 		testServer.requireServedProviderH1(t, byJwt)
@@ -78,11 +81,11 @@ func newProviderIntentPeersOffTestServer(t testing.TB, ctx context.Context) *pro
 	return testServer
 }
 
-// At a limit of 2 the third intent client that failed qualification finds no
-// normal slot: the two before it are counted, and its connection gets the
-// client limit exceeded signal. Before, none of them was counted and all three
-// were served.
-func TestConnectProvideIntentCountsFailedProvidersWithPeersOff(t *testing.T) {
+// The intent clients that failed qualification are recorded and counted apart
+// from the normal clients, and a third one is served with the normal slots
+// full. Before, the failed ones took the normal slots and the third got the
+// client limit exceeded signal.
+func TestConnectProvideIntentFailedProvidersStayExemptWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -92,13 +95,14 @@ func TestConnectProvideIntentCountsFailedProvidersWithPeersOff(t *testing.T) {
 
 		normalCount, exemptCount := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
 		connect.AssertEqual(t, normalCount, 2)
-		connect.AssertEqual(t, exemptCount, 0)
+		connect.AssertEqual(t, exemptCount, 2)
 
 		clientId, byJwt := testServer.createFailedProvider()
-		ws := testServer.dialH1(t, byJwt, true)
-		testingReadClientLimitExceededControl(t, ws)
-		testingRequireClientLimitExceededClose(t, ws)
-		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusOverLimit)
+		testServer.requireServedProviderH1(t, byJwt)
+		normalCount, exemptCount = model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
+		connect.AssertEqual(t, normalCount, 2)
+		connect.AssertEqual(t, exemptCount, 3)
+		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusNormal)
 	})
 }
 
@@ -124,7 +128,7 @@ func TestConnectProvideIntentQualifiedProviderStaysWithPeersOff(t *testing.T) {
 
 		normalCount, exemptCount := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
 		connect.AssertEqual(t, normalCount, 2)
-		connect.AssertEqual(t, exemptCount, 1)
+		connect.AssertEqual(t, exemptCount, 3)
 		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusQualified)
 	})
 }
@@ -145,15 +149,15 @@ func TestConnectProvideIntentPendingProviderStaysExemptWithPeersOff(t *testing.T
 
 		normalCount, exemptCount := model.GetNetworkConnectedClientCounts(ctx, testServer.networkId)
 		connect.AssertEqual(t, normalCount, 2)
-		connect.AssertEqual(t, exemptCount, 1)
+		connect.AssertEqual(t, exemptCount, 3)
 		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusPending)
 	})
 }
 
 // An ordinary connection (no intent, not a provider install) of the same
-// network stays uncounted and unchecked: it is served with the counted
-// providers at the limit, the counts do not change, and client creation is not
-// held against the providers either.
+// network stays uncounted and unchecked: it is served with the normal slots
+// full, the counts do not change, and client creation is not held against the
+// counted clients either.
 func TestConnectOrdinaryClientUncountedWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())

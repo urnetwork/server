@@ -319,13 +319,12 @@ func TestNetworkClientAllowanceAppliesToTheConcurrentLimit(t *testing.T) {
 		if result.Error == nil || !result.Error.UpgradeRequired {
 			t.Fatal("the tier's concurrent limit did not refuse creation")
 		}
-		connect.AssertEqual(t, networkNormalClientLimit(ctx, network.networkId), 2)
+		connect.AssertEqual(t, networkConcurrentClientLimit(ctx, network.networkId), 2)
 
 		// an Embed plan of 5 lifts both gates at once (Set refreshes this
 		// process's cache)
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, 5), nil)
 		connect.AssertEqual(t, networkConcurrentClientLimit(ctx, network.networkId), 5)
-		connect.AssertEqual(t, networkNormalClientLimit(ctx, network.networkId), 5)
 		connect.AssertEqual(t, NetworkConcurrentClientsExceeded(ctx, network.networkId), false)
 		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, clientIds[2], false), true)
 		result = provisionTopLevel(t, network)

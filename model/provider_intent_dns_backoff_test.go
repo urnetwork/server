@@ -43,8 +43,8 @@ func testingProviderIntentFailedTrial(t testing.TB, state *ProviderIntentState, 
 		t.Fatalf("no trial started at %s", start)
 	}
 	// the first check requests probe priority and waits for the end of the grace
-	pending, _, _ = providerIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start)
-	failed, event, _ := providerIntentCheckState(pending, evidence, pending.GraceEndTime)
+	pending, _ = providerIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start)
+	failed, event := providerIntentCheckState(pending, evidence, pending.GraceEndTime)
 	if event != providerIntentEventFailed || !failed.Status.Failed() {
 		t.Fatalf("the trial at %s did not fail: %s %+v", start, event, failed)
 	}
@@ -128,14 +128,14 @@ func TestProviderIntentPassEndsDnsBackoff(t *testing.T) {
 
 	// a pass seen at the look starts the next trial at once
 	passed := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true}
-	restarted, event, _ := providerIntentCheckState(failed, passed, look)
+	restarted, event := providerIntentCheckState(failed, passed, look)
 	connect.AssertEqual(t, event, providerIntentEventStarted)
 	connect.AssertEqual(t, restarted.Status, ProviderIntentStatusPending)
 	connect.AssertEqual(t, restarted.AttemptTime, look)
 
 	// that trial fails at DNS again: one allowance, as the first of a run
-	pending, _, _ := providerIntentCheckState(restarted, &providerIntentEvidence{ProbeCycleReady: true}, look)
-	failedAgain, event, _ := providerIntentCheckState(pending, dnsOnly, pending.GraceEndTime)
+	pending, _ := providerIntentCheckState(restarted, &providerIntentEvidence{ProbeCycleReady: true}, look)
+	failedAgain, event := providerIntentCheckState(pending, dnsOnly, pending.GraceEndTime)
 	connect.AssertEqual(t, event, providerIntentEventFailed)
 	connect.AssertEqual(t, testingProviderIntentEarliestRetry(t, failedAgain).Sub(look), 8*time.Hour)
 
@@ -146,11 +146,11 @@ func TestProviderIntentPassEndsDnsBackoff(t *testing.T) {
 	start = testingProviderIntentEarliestRetry(t, failed)
 	pending, started := providerIntentConnectState(failed, start)
 	connect.AssertEqual(t, started, true)
-	pending, _, _ = providerIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start)
-	qualified, event, _ := providerIntentCheckState(pending, passed, pending.GraceEndTime)
+	pending, _ = providerIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start)
+	qualified, event := providerIntentCheckState(pending, passed, pending.GraceEndTime)
 	connect.AssertEqual(t, event, providerIntentEventQualified)
 	recheckTime := qualified.CheckTime
-	recheckFailed, event, _ := providerIntentCheckState(qualified, testingProviderIntentOtherFailureEvidence(), recheckTime)
+	recheckFailed, event := providerIntentCheckState(qualified, testingProviderIntentOtherFailureEvidence(), recheckTime)
 	connect.AssertEqual(t, event, providerIntentEventRecheckFailed)
 	retry := testingProviderIntentEarliestRetry(t, recheckFailed)
 	connect.AssertEqual(t, retry.Sub(recheckTime), 8*time.Hour)
@@ -337,7 +337,6 @@ func testingProviderIntentStoredTrial(t testing.TB, ctx context.Context, network
 // tried again every eight hours.
 func TestProviderIntentDnsOnlyTrialsBackOffThroughTheStores(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		networkId := testingProviderIntentNetwork(ctx)
 		dnsClientId := testingProviderIntentConnectedClient(ctx, networkId)

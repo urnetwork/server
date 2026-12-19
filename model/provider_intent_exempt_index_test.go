@@ -24,7 +24,9 @@ import (
 )
 
 // count_clients as of 9c80fdb79, before the exempt index, verbatim but for its
-// name: the oracle every index count must equal.
+// name and the exemption of a live record of any status (owner decision
+// 2026-12-19; before, only pending and qualified were): the oracle every index
+// count must equal.
 const testingProviderIntentWalkOracleLua = `
 local function oracle_count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, live_min, skip_member)
 	local live_min_ms = tonumber(live_min)
@@ -40,8 +42,7 @@ local function oracle_count_clients(pi_key, present_key, expire_key, connected_k
 				if present and expire and live_min_ms <= tonumber(present) and live_min_ms <= tonumber(expire) then
 					local record = redis.call('HGET', pi_key, member)
 					if record then
-						local status = string.match(record, '^(%S+)')
-						exempt = status == 'pending' or status == 'qualified'
+						exempt = true
 					end
 				end
 				if exempt then
@@ -262,7 +263,7 @@ func (self *testingExemptHistory) applyIntent() {
 		presenceExpireTime = now.Add(self.randomTtl())
 	}
 	record, _ := getProviderIntentRecord(self.ctx, self.networkId, clientId, now)
-	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, self.randomIntentState(now), false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
+	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, self.randomIntentState(now), presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		self.t.Fatalf("intent state not applied")
 	}
@@ -272,52 +273,6 @@ func (self *testingExemptHistory) applyIntent() {
 func (self *testingExemptHistory) observeIntent() {
 	now := self.randomIntentNow()
 	observeProviderIntentAt(self.ctx, self.networkId, self.randomClientId(), self.randomTtl(), now)
-}
-
-// A failed client's slot decision, made by the apply script with its count.
-// The decision must match the oracle's count of the state it decided on.
-func (self *testingExemptHistory) decideSlot() {
-	clientId := self.randomClientId()
-	now := server.NowUtc().Add(self.randomDuration(-time.Minute, time.Minute))
-	// prune at the decision's clock first, as the decision's own write does,
-	// so the oracle sees the state the decision counts. Each write prunes a
-	// bounded batch, and a history has fewer expired entries than four.
-	for range 4 {
-		pruneId := server.NewId()
-		pruneRecord, _ := getProviderIntentRecord(self.ctx, self.networkId, pruneId, now)
-		applyProviderIntentState(self.ctx, self.networkId, pruneId, pruneRecord, &ProviderIntentState{
-			Status:      ProviderIntentStatusNormal,
-			AttemptTime: now,
-		}, false, 0, time.Time{}, now, DefaultProviderIntentSettings())
-	}
-
-	liveMin := strconv.FormatInt(now.UnixMilli()+1, 10)
-	counts, _ := self.counts([]string{liveMin}, []string{string(clientId.Bytes())})
-	limit := 1 + self.random.IntN(len(self.clientIds))
-	expectOverLimit := int64(limit) <= counts[0].oracleNormal
-
-	normal := &ProviderIntentState{
-		Status:      ProviderIntentStatusNormal,
-		AttemptTime: now,
-		CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-	}
-	presenceExpireTime := time.Time{}
-	if self.random.IntN(2) == 0 {
-		presenceExpireTime = now.Add(self.randomTtl())
-	}
-	record, _ := getProviderIntentRecord(self.ctx, self.networkId, clientId, now)
-	result := applyProviderIntentState(self.ctx, self.networkId, clientId, record, normal, true, limit, presenceExpireTime, now, DefaultProviderIntentSettings())
-	if !result.applied {
-		self.t.Fatalf("slot decision not applied")
-	}
-	if result.overLimit != expectOverLimit {
-		self.t.Fatalf(
-			"slot decision over limit %t with limit %d, oracle normal count %d",
-			result.overLimit,
-			limit,
-			counts[0].oracleNormal,
-		)
-	}
 }
 
 // The production count must match the oracle at its clock.
@@ -620,7 +575,6 @@ func (self *testingExemptHistory) run(writeCount int, weights []int) {
 		self.removeProvider,
 		self.applyIntent,
 		self.observeIntent,
-		self.decideSlot,
 		self.countClients,
 		self.dropIndex,
 		self.writeLegacyState,
@@ -657,7 +611,7 @@ func TestProviderIntentExemptIndexMatchesWalk(t *testing.T) {
 		ctx := t.Context()
 		for seed := uint64(1); seed <= 4; seed += 1 {
 			history := newTestingExemptHistory(t, ctx, seed, 24, providerIntentExemptBuildLimit)
-			history.run(400, []int{6, 6, 3, 1, 6, 3, 10, 6, 3, 2, 1, 2, 3, 1})
+			history.run(400, []int{6, 6, 3, 1, 6, 3, 10, 6, 2, 1, 2, 3, 1})
 			t.Logf(
 				"seed %d: %d checks, %d with the index complete, %d counts compared; %d writes without the index under it (%d dropped it, %d exact), %d source keys lost",
 				seed,
@@ -746,7 +700,7 @@ func TestProviderIntentExemptIndexMatchesWalkWhileBuilding(t *testing.T) {
 		history.clientIds = append(history.clientIds, legacyIds[:48]...)
 		history.clientIds = append(history.clientIds, legacyIds[len(legacyIds)-24:]...)
 
-		history.run(240, []int{6, 6, 3, 1, 6, 3, 10, 6, 1, 1, 2, 0, 1, 1})
+		history.run(240, []int{6, 6, 3, 1, 6, 3, 10, 6, 1, 2, 0, 1, 1})
 		t.Logf(
 			"%d checks, %d with the index complete, %d whose production count walked while it built, %d counts compared",
 			history.checkCount,
@@ -939,7 +893,7 @@ func TestProviderIntentExemptIndexFollowsEachWriter(t *testing.T) {
 		// writes a state at `now`, pruning expired records and presences first
 		apply := func(history *testingExemptHistory, clientId server.Id, state *ProviderIntentState, presenceExpireTime time.Time, now time.Time) {
 			record, _ := getProviderIntentRecord(ctx, history.networkId, clientId, now)
-			result := applyProviderIntentState(ctx, history.networkId, clientId, record, state, false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
+			result := applyProviderIntentState(ctx, history.networkId, clientId, record, state, presenceExpireTime, now, DefaultProviderIntentSettings())
 			if !result.applied {
 				t.Fatalf("intent state not applied")
 			}
@@ -1463,9 +1417,9 @@ func TestProviderIntentExemptScriptsRunBySha(t *testing.T) {
 			name string
 			call func()
 		}{
-			{"slot decision", func() {
+			{"intent write", func() {
 				record, _ := getProviderIntentRecord(ctx, networkId, connectedIds[0], now)
-				applyProviderIntentState(ctx, networkId, connectedIds[0], record, normal, true, 1<<20, now.Add(time.Minute), now, DefaultProviderIntentSettings())
+				applyProviderIntentState(ctx, networkId, connectedIds[0], record, normal, now.Add(time.Minute), now, DefaultProviderIntentSettings())
 			}},
 			{"count", func() {
 				getNetworkConnectedClientCountsAt(ctx, networkId, now)
@@ -1492,88 +1446,5 @@ func TestProviderIntentExemptScriptsRunBySha(t *testing.T) {
 				t.Fatalf("%s: %d EVALSHA calls for 8 calls", c.name, evalShaCount)
 			}
 		}
-	})
-}
-
-// The production count (count_clients, its build step included) and the walk,
-// both without ARGV[2] skipped, in one script:
-// {normal, exempt, path, walk normal, walk exempt}.
-var testingProviderIntentCountAndWalkLua = fmt.Sprintf(`%s
-%s
-local normal, exempt, path = count_clients(KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], KEYS[7], ARGV[1], ARGV[2], ARGV[3], ARGV[4])
-local walk_normal, walk_exempt = oracle_count_clients(KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6], ARGV[1], ARGV[2])
-return {normal, exempt, path, walk_normal, walk_exempt}
-`, providerIntentCountLua, testingProviderIntentWalkOracleLua)
-
-func testingProviderIntentCountAndWalk(ctx context.Context, networkId server.Id, now time.Time, skipId server.Id) (counts []int64) {
-	server.Redis(ctx, func(r server.RedisClient) {
-		var err error
-		counts, err = r.Eval(
-			ctx,
-			testingProviderIntentCountAndWalkLua,
-			providerIntentKeys(networkId),
-			now.UnixMilli()+1,
-			string(skipId.Bytes()),
-			providerIntentExemptBuildLimit,
-			int64(networkPeerKeyTtl/time.Second),
-		).Int64Slice()
-		server.Raise(err)
-	})
-	return
-}
-
-// A stale entry offset by a live member without one. A writer without the
-// index removes an exempt registration and leaves its entry; a failed client,
-// live and without an entry, makes up the difference, so the counts match
-// before the skip. A slot decision skips the deciding client: taken out, it
-// leaves more live exempt entries than live registrations, and the count drops
-// the index and walks instead of counting a negative normal.
-func TestProviderIntentExemptIndexDroppedWhenTheSkipLeavesStaleEntries(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		now := server.NowUtc()
-		networkId, connectedIds := testingProviderIntentExemptNetwork(t, ctx, now)
-		failedId := server.NewId()
-		addNetworkPeerWithProvideModesLoader(ctx, networkId, &NetworkPeer{ClientId: failedId}, server.NewId(), 5*time.Minute, func() (map[ProvideMode]bool, error) {
-			return map[ProvideMode]bool{}, nil
-		})
-		normal := &ProviderIntentState{
-			Status:      ProviderIntentStatusNormal,
-			AttemptTime: now,
-			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-		}
-		testingSetProviderIntentState(t, ctx, networkId, failedId, normal, 10*time.Minute, now)
-		server.Redis(ctx, func(r server.RedisClient) {
-			err := r.ZRem(ctx, networkPeerConnectedKey(networkId), string(connectedIds[2].Bytes())).Err()
-			server.Raise(err)
-		})
-
-		// skipping the failed client: 4 live registrations, 5 live exempt entries
-		counts := testingProviderIntentCountAndWalk(ctx, networkId, now, failedId)
-		t.Logf("skipping the failed client: normal %d exempt %d (path %d), walk normal %d exempt %d", counts[0], counts[1], counts[2], counts[3], counts[4])
-		connect.AssertEqual(t, counts[2], int64(3))
-		connect.AssertEqual(t, counts[0], counts[3])
-		connect.AssertEqual(t, counts[1], counts[4])
-		connect.AssertEqual(t, testingProviderIntentExemptBuildState(ctx, networkId), "")
-
-		// the failed client's production slot decision finds the same, with the
-		// rebuilt index: it has no stale entry left to drop
-		lostCounter := providerIntentCountsCounter.WithLabelValues(providerIntentCountPathLost)
-		getNetworkConnectedClientCountsAt(ctx, networkId, now)
-		connect.AssertEqual(t, testingProviderIntentExemptBuildState(ctx, networkId), "#ready")
-		server.Redis(ctx, func(r server.RedisClient) {
-			// the stale entry again, as the writer without the index left it
-			err := r.ZAdd(ctx, providerIntentExemptKey(networkId), redis.Z{
-				Score:  float64(now.Add(5 * time.Minute).UnixMilli()),
-				Member: "c" + string(connectedIds[2].Bytes()),
-			}).Err()
-			server.Raise(err)
-		})
-		lostBefore := testutil.ToFloat64(lostCounter)
-		record, _ := getProviderIntentRecord(ctx, networkId, failedId, now)
-		result := applyProviderIntentState(ctx, networkId, failedId, record, normal, true, 1, now.Add(10*time.Minute), now, DefaultProviderIntentSettings())
-		connect.AssertEqual(t, result.applied, true)
-		connect.AssertEqual(t, result.overLimit, false)
-		connect.AssertEqual(t, testutil.ToFloat64(lostCounter)-lostBefore, float64(1))
 	})
 }
