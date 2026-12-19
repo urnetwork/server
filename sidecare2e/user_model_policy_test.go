@@ -431,7 +431,7 @@ func installUserModelPolicyRouter(t testing.TB, ctx context.Context, world *dire
 
 // Starts the regular model control methods on a private Unix socket, including
 // the signed labels and policy reasons from the enrolled device's catalog.
-func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar) *userGatewayCli {
+func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar, extra ...*sidecar.DaemonMethod) *userGatewayCli {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-model-policy-")
 	if err != nil {
@@ -464,7 +464,7 @@ func newUserModelPolicyCli(t testing.TB, ctx context.Context, executable string,
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}) {
+	for _, method := range append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), extra...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
